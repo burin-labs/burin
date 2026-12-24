@@ -3460,6 +3460,6 @@
     }
   },
   "generatedBy": "scripts/generate-headless-cli-arguments.harn from Harn --argument-schema",
-  "harnVersion": "v0.10.204",
+  "harnVersion": "v0.10.205",
   "schemaVersion": 1
 }

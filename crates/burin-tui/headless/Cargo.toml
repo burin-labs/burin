@@ -48,8 +48,8 @@ burin-tui-session-core = { path = "../session-core" }
 clap = { workspace = true }
 # Shares the upstream help projection while wording and BURIN_LOCALE remain
 # owned by the terminal product. Requires the release carrying cli-localization.
-harn-hostlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204", default-features = false, features = ["cli-localization"] }
-harn-session-store = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+harn-hostlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205", default-features = false, features = ["cli-localization"] }
+harn-session-store = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }

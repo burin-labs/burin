@@ -11,23 +11,23 @@ repository.workspace = true
 [dependencies]
 burin-tui-durable-file = { path = "../durable-file" }
 burin-tui-host = { path = "../host" }
-harn-stdlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+harn-stdlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205" }
 burin-monitor = { path = "../monitor" }
 # Deterministic tools + sqlite scripting. Postgres/sqlx stays off (#4067).
 # Requires the Harn lean-embed cutover (harn#6416 / #6417).
-harn-serve = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204", features = [
+harn-serve = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205", features = [
     "hostlib",
     "vm-sqlite",
 ] }
 # Rules/lint builtins. Upstream keeps this lean (ast + grammar-harn only).
-harn-rules-hostlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+harn-rules-hostlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205" }
 # Lean VM: sqlite only — no postgres/sqlx, AWS, or content/compression families.
-harn-vm = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204", default-features = false, features = [
+harn-vm = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205", default-features = false, features = [
     "native-keyring",
     "sqlite",
 ] }
 # Guard catalog/store support; neural inference stays behind `guard-neural`.
-harn-guard = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+harn-guard = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205" }
 # Pure ACP wire types shared with the host responder.
 burin-tui-protocol = { path = "../protocol" }
 # Burin owns policy persistence; this model-only dependency is projected into
@@ -77,7 +77,7 @@ test-support = []
 # helper/remote/null transports without requiring Wayland/PipeWire headers.
 # Computer-use, PTY, and the supported grammar families. Enterprise grammars
 # remain outside the native engine's linked parser set.
-harn-hostlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204", default-features = false, features = [
+harn-hostlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205", default-features = false, features = [
     "computer-local",
     "terminal-session",
     "ast",
@@ -90,7 +90,7 @@ harn-hostlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204", 
 ] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-harn-hostlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204", default-features = false, features = [
+harn-hostlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205", default-features = false, features = [
     "computer",
     "terminal-session",
     "ast",
@@ -108,8 +108,8 @@ harn-hostlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204", 
 process-wrap = { version = "11.0.0", default-features = false, features = ["std", "job-object"] }
 
 [dev-dependencies]
-harn-parser = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
-harn-session-store = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+harn-parser = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205" }
+harn-session-store = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205" }
 # `test-support` exposes `test_env::EnvGuard`: the ONE environment lock every
 # env-mutating test in this binary must share. A per-crate copy cannot
 # serialize against the other crates' tests here.

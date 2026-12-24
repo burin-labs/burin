@@ -17,7 +17,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
-harn-execution-policy = { git = "https://github.com/burin-labs/harn.git", tag = "v0.10.204" }
+harn-execution-policy = { git = "https://github.com/burin-labs/harn.git", tag = "v0.10.205" }
 # The host-responder traits (`HostResponder`/`HostResponse`) + JSON-RPC code
 # constants live in the harn-free protocol crate, which keeps `host` off the
 # heavy harn build path.
