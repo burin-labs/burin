@@ -67,8 +67,8 @@ strsim = "0.11"
 # `secret_scan` paths. Pure data (zero deps) so this fast-lane crate stays off
 # the Harn runtime while sourcing token shapes from the single source of truth
 # instead of a hand-maintained fork. `regex` compiles the catalog patterns.
-harn-secret-catalog = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
-harn-session-store = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+harn-secret-catalog = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205" }
+harn-session-store = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205" }
 strip-ansi-escapes = "0.2"
 shlex = "2"
 futures = "0.3"

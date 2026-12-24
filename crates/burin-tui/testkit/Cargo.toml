@@ -22,4 +22,4 @@ name = "burin_tui_testkit"
 path = "src/lib.rs"
 
 [dependencies]
-harn-terminal = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+harn-terminal = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205" }

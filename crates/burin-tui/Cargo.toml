@@ -79,7 +79,7 @@ publish = false
 repository = "https://github.com/burin-labs/burin"
 
 [workspace.dependencies]
-harn-provider-catalog = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+harn-provider-catalog = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205" }
 uniffi = { version = "=0.32.2", default-features = false }
 ratatui = "0.30.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "io-util"] }

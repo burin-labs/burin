@@ -2,14 +2,14 @@
   "schema": "burin.user_facing_prose_vocabulary.v1",
   "doc": "Control-plane words the agent must never put in a user-facing closing message. The tool-name and stop-reason halves are GENERATED from their Burin owners at check time and are deliberately absent here. This file carries only the terms whose owner lives in Harn, which Burin cannot import, so they are vendored under a version pin that fails when the pin moves.",
   "vendoredFrom": {
-    "harnVersion": "v0.10.204",
+    "harnVersion": "v0.10.205",
     "reason": "DirectiveAuthority, the completion-judge vocabulary, and the directive envelope are Harn-owned. Burin has no importable projection of them.",
     "sources": [
       "crates/harn-vm/src/llm/helpers/options/reminders.rs (directive envelope)",
       "crates/harn-stdlib/src/stdlib/agent/judge_internals.harn (gap classes)",
       "crates/harn-stdlib/src/stdlib/llm/prompts/directive_envelope_instructions.harn.prompt"
     ],
-    "previousHarnVersion": "v0.10.200"
+    "previousHarnVersion": "v0.10.204"
   },
   "phrases": [
     {

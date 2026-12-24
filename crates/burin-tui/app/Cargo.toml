@@ -38,10 +38,10 @@ burin-tui-headless = { path = "../headless" }
 # The whole Harn toolchain, so `burin` also answers as `harn`, `harn-lsp` and
 # `harn-dap` through links named for them. The features are the release
 # `harn` binary's: hostlib, the embedded stdlib, and mimalloc.
-harn-cli = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204", features = ["embedded-stdlib"] }
+harn-cli = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205", features = ["embedded-stdlib"] }
 # The stdlib artifacts `embedded-stdlib` compiles in, registered for in-process
 # runs too, not only the `harn` entry.
-harn-stdlib-artifacts = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+harn-stdlib-artifacts = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205" }
 mimalloc = { version = "0.1.52", default-features = false }
 burin-tui-render = { path = "../render" }
 burin-tui-state = { path = "../state" }
@@ -103,7 +103,7 @@ vt100 = "0.16"
 # graph rather than resolving a second one.
 rusqlite = { version = "0.41", features = ["bundled"] }
 sha2 = { workspace = true }
-harn-session-store = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+harn-session-store = { git = "https://github.com/burin-labs/harn", tag = "v0.10.205" }
 # `agent_server` drives the local Agents API over HTTP.
 reqwest = { workspace = true }
 
