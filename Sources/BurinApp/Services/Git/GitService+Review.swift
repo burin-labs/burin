@@ -67,16 +67,26 @@ extension GitService {
 
     // MARK: - Listing review state
 
+    /// Standard output of a review read. A failed read throws git's message, so
+    /// it can never pass for a branch with no changes.
+    private func reviewOutput(_ arguments: [String], at path: String) async throws -> String {
+        let result = await runGitWithStatus(arguments, at: path)
+        guard result.exitCode == 0 else {
+            let detail = result.stderr.trimmedNonEmpty ?? "exit code \(result.exitCode)"
+            throw GitError.commandFailed("git \(arguments[0]) failed: \(detail)")
+        }
+        return result.stdout
+    }
+
     /// List commits reachable from `headRef` but not from `baseRef`, newest first.
-    func reviewCommits(at path: String, baseRef: String, headRef: String) async -> [ReviewCommit] {
+    func reviewCommits(at path: String, baseRef: String, headRef: String) async throws -> [ReviewCommit] {
         let format = "%H%x1f%h%x1f%s%x1f%an%x1f%ad"
-        let result = await runGitWithStatus(
+        let output = try await reviewOutput(
             ["log", "--no-merges", "--date=short", "--pretty=format:\(format)", "\(baseRef)..\(headRef)"],
             at: path
         )
-        guard result.exitCode == 0 else { return [] }
 
-        return result.stdout
+        return output
             .components(separatedBy: "\n")
             .compactMap { line -> ReviewCommit? in
                 guard !line.isEmpty else { return nil }
@@ -94,15 +104,14 @@ extension GitService {
 
     /// File-level changes between `baseRef` and `headRef` (treats every file as
     /// "unstaged" for display alongside uncommitted changes).
-    func reviewChangedFiles(at path: String, baseRef: String, headRef: String) async -> [GitFileChange] {
-        let result = await runGitWithStatus(
+    func reviewChangedFiles(at path: String, baseRef: String, headRef: String) async throws -> [GitFileChange] {
+        let output = try await reviewOutput(
             ["diff", "--name-status", "\(baseRef)...\(headRef)"],
             at: path
         )
-        guard result.exitCode == 0 else { return [] }
 
         var changes: [GitFileChange] = []
-        for line in result.stdout.components(separatedBy: "\n") where !line.isEmpty {
+        for line in output.components(separatedBy: "\n") where !line.isEmpty {
             let columns = line.components(separatedBy: "\t")
             guard let statusToken = columns.first, let firstStatusChar = statusToken.first else { continue }
 
@@ -122,35 +131,28 @@ extension GitService {
     }
 
     /// Hunks for a single file between `baseRef` and `headRef`.
-    func reviewDiff(at path: String, baseRef: String, headRef: String, file: String) async -> [DiffHunk] {
-        let result = await runGitWithStatus(
+    func reviewDiff(at path: String, baseRef: String, headRef: String, file: String) async throws -> [DiffHunk] {
+        let output = try await reviewOutput(
             ["diff", "\(baseRef)...\(headRef)", "--", file],
             at: path
         )
-        guard result.exitCode == 0, !result.stdout.isEmpty else { return [] }
-        return parseDiffOutput(result.stdout)
+        return output.isEmpty ? [] : parseDiffOutput(output)
     }
 
     /// Raw textual diff between `baseRef` and `headRef`. Used by the
     /// review-bot preflight, which feeds the entire diff to Harn's
     /// `secret_scan` and `self_review` builtins.
-    func diffText(at path: String, baseRef: String, headRef: String) async -> String {
-        let result = await runGitWithStatus(
-            ["diff", "\(baseRef)...\(headRef)"],
-            at: path
-        )
-        guard result.exitCode == 0 else { return "" }
-        return result.stdout
+    func diffText(at path: String, baseRef: String, headRef: String) async throws -> String {
+        try await reviewOutput(["diff", "\(baseRef)...\(headRef)"], at: path)
     }
 
     /// Numeric `--shortstat` summary for the review range.
-    func reviewSummary(at path: String, baseRef: String, headRef: String) async -> ReviewSummary {
-        let result = await runGitWithStatus(
+    func reviewSummary(at path: String, baseRef: String, headRef: String) async throws -> ReviewSummary {
+        let output = try await reviewOutput(
             ["diff", "--shortstat", "\(baseRef)...\(headRef)"],
             at: path
         )
-        guard result.exitCode == 0 else { return ReviewSummary.empty }
-        return ReviewSummary(parsing: result.stdout)
+        return ReviewSummary(parsing: output)
     }
 
     // MARK: - Apply / merge actions
@@ -238,14 +240,15 @@ extension GitService {
     /// Returns the URL printed by `gh pr create` plus the review-bot
     /// outcome (when one ran). When the bot reports a blocking finding
     /// and policy gates on blocking, this throws before pushing — the
-    /// branch stays local until the user remediates.
+    /// branch stays local until the user remediates. A self-review that
+    /// throws because it could not read the changes also stops the push.
     @discardableResult
     func openPullRequest(
         request: PullRequestRequest,
         ghExecutablePath: String? = nil,
-        selfReview: ((PullRequestRequest) async -> ReviewBotPreflightOutcome?)? = nil
+        selfReview: ((PullRequestRequest) async throws -> ReviewBotPreflightOutcome?)? = nil
     ) async throws -> OpenPullRequestResult {
-        let reviewOutcome = await selfReview?(request)
+        let reviewOutcome = try await selfReview?(request)
         if case .blocked = reviewOutcome?.decision {
             throw GitError.commandFailed(reviewBotBlockedMessage(reviewOutcome))
         }

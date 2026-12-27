@@ -238,11 +238,15 @@ public enum SubprocessDrain {
         let stdoutReadError = MutexBox<String?>(initialState: nil)
         let stderrReadError = MutexBox<String?>(initialState: nil)
         let drainGroup = DispatchGroup()
-        let drainQueue = DispatchQueue(label: drainQueueLabel, attributes: .concurrent)
+        // One serial queue per stream. Callers often block a Swift concurrency
+        // thread here, and once every core's thread is blocked, work on a
+        // concurrent queue gets no thread at all: the readers would never start
+        // and the caller would wait on them. A serial queue always gets a thread.
+        let streamQueue = { (stream: String) in DispatchQueue(label: "\(drainQueueLabel).\(stream)") }
 
         let drain = { (stream: SubprocessStream, pipe: Pipe, box: MutexBox<Data>, errorBox: MutexBox<String?>) in
             drainGroup.enter()
-            drainQueue.async {
+            streamQueue(stream.rawValue).async {
                 defer { drainGroup.leave() }
                 do {
                     let data = try outputReader(stream, pipe.fileHandleForReading)
@@ -263,7 +267,7 @@ public enum SubprocessDrain {
             closePipeForParentWrite(stdoutPipe)
             closePipeForParentWrite(stderrPipe)
             if let stdinPipe, case let .data(input) = standardInput {
-                drainQueue.async {
+                streamQueue("stdin").async {
                     // A child that exits before reading everything closes the
                     // pipe under us. That is a normal outcome, not an error to
                     // report: the exit code and output already describe it.
