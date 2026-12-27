@@ -209,6 +209,37 @@ final class SubprocessDrainTests: XCTestCase {
         XCTAssertEqual(result.stderr, "stderr")
     }
 
+    /// Callers block a Swift concurrency thread per child. With one child per
+    /// core, every such thread is blocked at once, and the readers must still run.
+    /// A single round can start its readers before the last thread blocks, so
+    /// this runs several.
+    func testReadersRunWhileEveryConcurrencyThreadIsBlocked() async {
+        let width = ProcessInfo.processInfo.activeProcessorCount
+        for round in 1...20 {
+            let outputs = await withTaskGroup(of: String.self) { group in
+                for _ in 0..<width {
+                    group.addTask(priority: .userInitiated) {
+                        do {
+                            return try SubprocessDrain.run(
+                                executable: "/bin/sh",
+                                arguments: ["-c", "printf ok"],
+                                currentDirectory: nil,
+                                environment: nil,
+                                timeout: 30
+                            ).stdout
+                        } catch {
+                            return error.localizedDescription
+                        }
+                    }
+                }
+                return await group.reduce(into: [String]()) { $0.append($1) }
+            }
+            guard outputs == Array(repeating: "ok", count: width) else {
+                return XCTFail("Round \(round): \(Set(outputs))")
+            }
+        }
+    }
+
     func testChildClosingStdinDuringWriteDoesNotTerminateHost() throws {
         let result = try SubprocessDrain.run(
             executable: "/bin/sh",

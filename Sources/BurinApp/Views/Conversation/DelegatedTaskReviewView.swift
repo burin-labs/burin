@@ -153,12 +153,14 @@ struct DelegatedTaskReviewView: View {
                 value: (model.targetRepoPath as NSString).abbreviatingWithTildeInPath
             )
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(model.summaryStatLine)
-                    .font(.burin(BurinFontSize.body, weight: .medium))
-                Text("Commits: \(model.commits.count)")
-                    .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.secondary)
+            if model.loadError == nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.summaryStatLine)
+                        .font(.burin(BurinFontSize.body, weight: .medium))
+                    Text("Commits: \(model.commits.count)")
+                        .font(.burin(BurinFontSize.caption))
+                        .foregroundColor(.secondary)
+                }
             }
 
             Spacer()
@@ -235,7 +237,9 @@ struct DelegatedTaskReviewView: View {
 
     private var filesTab: some View {
         Group {
-            if model.changedFiles.isEmpty {
+            if let loadError = model.loadError {
+                errorState(loadError)
+            } else if model.changedFiles.isEmpty {
                 emptyState(message: L10n.DelegatedReview.noFiles, symbol: "doc.on.doc")
             } else {
                 HSplitView {
@@ -306,6 +310,8 @@ struct DelegatedTaskReviewView: View {
                     } else {
                         diffHunkList(file: file, hunks: hunks)
                     }
+                } else if let diffError = model.diffErrors[file.path] {
+                    errorState(diffError)
                 } else {
                     VStack(spacing: 8) {
                         ProgressView()
@@ -416,7 +422,9 @@ struct DelegatedTaskReviewView: View {
 
     private var commitsTab: some View {
         Group {
-            if model.commits.isEmpty {
+            if let loadError = model.loadError {
+                errorState(loadError)
+            } else if model.commits.isEmpty {
                 emptyState(message: L10n.DelegatedReview.noCommits, symbol: "list.bullet.rectangle")
             } else {
                 ScrollView {
@@ -532,6 +540,11 @@ struct DelegatedTaskReviewView: View {
         }
         .padding(24)
         .fillFrame()
+    }
+
+    private func errorState(_ message: String) -> some View {
+        emptyState(message: message, symbol: "exclamationmark.triangle")
+            .textSelection(.enabled)
     }
 
     private var missingMetadataState: some View {
