@@ -58,6 +58,8 @@ final class DelegatedTaskReviewModel: ObservableObject {
     @Published private(set) var changedFiles: [GitFileChange] = []
     @Published var selectedFile: GitFileChange?
     @Published private(set) var fileDiffs: [String: [DiffHunk]] = [:]
+    /// Why a file's diff could not be read, keyed by path.
+    @Published private(set) var diffErrors: [String: String] = [:]
     @Published private(set) var summary: ReviewSummary = .empty
     @Published private(set) var isLoading = false
     @Published private(set) var loadError: String?
@@ -114,10 +116,7 @@ final class DelegatedTaskReviewModel: ObservableObject {
             let base = baseRef?.trimmedNonEmpty,
             FileManager.default.fileExists(atPath: sourceRepoPath)
         else {
-            commits = []
-            changedFiles = []
-            summary = .empty
-            loadError = missingMetadataMessage()
+            showLoadFailure(missingMetadataMessage())
             return
         }
 
@@ -125,13 +124,12 @@ final class DelegatedTaskReviewModel: ObservableObject {
         async let filesTask = gitService.reviewChangedFiles(at: sourceRepoPath, baseRef: base, headRef: branch)
         async let summaryTask = gitService.reviewSummary(at: sourceRepoPath, baseRef: base, headRef: branch)
 
-        let loadedCommits = await commitsTask
-        let loadedFiles = await filesTask
-        let loadedSummary = await summaryTask
-
-        commits = loadedCommits
-        changedFiles = loadedFiles
-        summary = loadedSummary
+        do {
+            (commits, changedFiles, summary) = try await (commitsTask, filesTask, summaryTask)
+        } catch {
+            showLoadFailure(error.localizedDescription)
+            return
+        }
 
         if commitMessage.isEmpty {
             commitMessage = await gitService.suggestedCommitMessage(
@@ -148,15 +146,24 @@ final class DelegatedTaskReviewModel: ObservableObject {
             prBody = defaultPullRequestBody()
         }
 
-        if selectedFile == nil, let first = loadedFiles.first {
+        if selectedFile == nil, let first = changedFiles.first {
             await selectFile(first)
         }
+    }
+
+    private func showLoadFailure(_ message: String) {
+        commits = []
+        changedFiles = []
+        summary = .empty
+        selectedFile = nil
+        loadError = message
     }
 
     func refresh() async {
         actionInProgress = .refresh
         defer { actionInProgress = nil }
         fileDiffs.removeAll()
+        diffErrors.removeAll()
         await load()
     }
 
@@ -170,8 +177,14 @@ final class DelegatedTaskReviewModel: ObservableObject {
     private func loadDiff(for file: GitFileChange) async {
         if fileDiffs[file.path] != nil { return }
         guard let branch = workerBranch?.trimmedNonEmpty, let base = baseRef?.trimmedNonEmpty else { return }
-        let hunks = await gitService.reviewDiff(at: sourceRepoPath, baseRef: base, headRef: branch, file: file.path)
-        fileDiffs[file.path] = hunks
+        diffErrors[file.path] = nil
+        do {
+            fileDiffs[file.path] = try await gitService.reviewDiff(
+                at: sourceRepoPath, baseRef: base, headRef: branch, file: file.path
+            )
+        } catch {
+            diffErrors[file.path] = error.localizedDescription
+        }
     }
 
     // MARK: - Actions
@@ -256,13 +269,13 @@ final class DelegatedTaskReviewModel: ObservableObject {
         let branchRefValue = branch
         let gitForReview = gitService
 
-        let selfReview: (PullRequestRequest) async -> ReviewBotPreflightOutcome? = { request in
-            let diff = await gitForReview.diffText(
+        let selfReview: (PullRequestRequest) async throws -> ReviewBotPreflightOutcome? = { request in
+            let diff = try await gitForReview.diffText(
                 at: preflightSource,
                 baseRef: baseRefValue,
                 headRef: branchRefValue
             )
-            let changed = await gitForReview.reviewChangedFiles(
+            let changed = try await gitForReview.reviewChangedFiles(
                 at: preflightSource,
                 baseRef: baseRefValue,
                 headRef: branchRefValue

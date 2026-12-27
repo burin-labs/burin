@@ -70,6 +70,36 @@ final class DelegatedTaskReviewModelTests: XCTestCase {
         XCTAssertTrue(model.hasUnreviewableMetadata)
     }
 
+    /// A read git refuses must not look like a branch with nothing to review:
+    /// the screen says why, and opening a pull request stops before the push.
+    func testFailedGitReadIsReportedAndStopsThePullRequest() async throws {
+        let repo = try await makeFeatureRepo(branch: "feature/bad-base")
+        let origin = tmpDir + "/origin.git"
+        try await runGit(["init", "--bare", origin], in: repo)
+        try await runGit(["remote", "add", "origin", origin], in: repo)
+
+        let task = makeTask(
+            branch: "feature/bad-base",
+            baseRef: "no-such-base",
+            worktreePath: repo,
+            repoPath: repo
+        )
+        let model = DelegatedTaskReviewModel(task: task, parentProjectRoot: repo)
+        await model.load()
+
+        let loadError = try XCTUnwrap(model.loadError)
+        XCTAssertTrue(loadError.contains("no-such-base"), loadError)
+
+        await model.openPullRequest()
+
+        guard case .failure(let message) = model.actionResult else {
+            return XCTFail("Expected the pull request to stop, got \(String(describing: model.actionResult))")
+        }
+        XCTAssertTrue(message.contains("git diff failed") && message.contains("no-such-base"), message)
+        let pushed = try await runGitOutput(["ls-remote", "origin"], in: repo)
+        XCTAssertEqual(pushed, "", "The branch was pushed without a review")
+    }
+
     // MARK: - Diff selection caches results
 
     func testSelectFileLoadsAndCachesDiff() async throws {
@@ -85,7 +115,7 @@ final class DelegatedTaskReviewModelTests: XCTestCase {
         await model.load()
 
         guard let file = model.changedFiles.first else {
-            XCTFail("Expected at least one changed file")
+            XCTFail("Expected at least one changed file, load error: \(model.loadError ?? "none")")
             return
         }
 

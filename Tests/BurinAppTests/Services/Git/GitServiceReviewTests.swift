@@ -63,21 +63,21 @@ final class GitServiceReviewTests: XCTestCase {
 
         let service = GitService()
 
-        let commits = await service.reviewCommits(at: repo, baseRef: "main", headRef: "feature/x")
+        let commits = try await service.reviewCommits(at: repo, baseRef: "main", headRef: "feature/x")
         XCTAssertEqual(commits.count, 2)
         XCTAssertEqual(commits.first?.subject, "Update a.txt")
         XCTAssertEqual(commits.last?.subject, "Add a.txt")
         XCTAssertEqual(commits.first?.shortSha.count, 7)
 
-        let changedFiles = await service.reviewChangedFiles(at: repo, baseRef: "main", headRef: "feature/x")
+        let changedFiles = try await service.reviewChangedFiles(at: repo, baseRef: "main", headRef: "feature/x")
         XCTAssertEqual(changedFiles.count, 1)
         XCTAssertEqual(changedFiles.first?.path, "a.txt")
 
-        let hunks = await service.reviewDiff(at: repo, baseRef: "main", headRef: "feature/x", file: "a.txt")
+        let hunks = try await service.reviewDiff(at: repo, baseRef: "main", headRef: "feature/x", file: "a.txt")
         XCTAssertFalse(hunks.isEmpty)
         XCTAssertTrue(hunks.flatMap(\.lines).contains(where: { $0.type == .addition && $0.text.contains("hello") }))
 
-        let summary = await service.reviewSummary(at: repo, baseRef: "main", headRef: "feature/x")
+        let summary = try await service.reviewSummary(at: repo, baseRef: "main", headRef: "feature/x")
         XCTAssertGreaterThanOrEqual(summary.filesChanged, 1)
         XCTAssertGreaterThanOrEqual(summary.insertions, 3)
     }
@@ -87,10 +87,10 @@ final class GitServiceReviewTests: XCTestCase {
         try await runGit(["checkout", "-b", "feature/y"], in: repo)
 
         let service = GitService()
-        let commits = await service.reviewCommits(at: repo, baseRef: "main", headRef: "feature/y")
+        let commits = try await service.reviewCommits(at: repo, baseRef: "main", headRef: "feature/y")
         XCTAssertTrue(commits.isEmpty)
 
-        let files = await service.reviewChangedFiles(at: repo, baseRef: "main", headRef: "feature/y")
+        let files = try await service.reviewChangedFiles(at: repo, baseRef: "main", headRef: "feature/y")
         XCTAssertTrue(files.isEmpty)
     }
 
