@@ -238,9 +238,9 @@ second code path with no owner.
 
 **`runtime_feedback+verify_completion` does not restate the goal pin.** The
 disposition above was written from a run that predates the goal-pin and
-grading work in #7370, #7371, #7376, #7378, #7435 and #7439, where the frame
+grading work, where the frame
 re-pasted the objective, the acceptance checklist and the runtime contract that
-the goal pin already carried the same turn. Re-measured on `eval-go-feat-20260829-175658` (gpt-5.6-luna, post-#7435):
+the goal pin already carried the same turn. Re-measured on `eval-go-feat-20260829-175658` (gpt-5.6-luna, after that work):
 22 fires, 30,874 bytes, 6 distinct bodies, 72.7% repeat. The body is a per-turn
 diagnostic frame — the first failing diagnostic and its source line, the
 consecutive-failure count, a same-file edit-batching hint, and the clean-checkout

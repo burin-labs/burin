@@ -47,7 +47,7 @@ public enum HarnPromptFailureNotice {
 
     public static func runtimeSetupRemedy(isFromSource: Bool) -> String {
         if isFromSource {
-            return "Run `make setup` in your burin-code checkout, then restart Burin."
+            return "Run `make setup` in your Burin checkout, then restart Burin."
         }
         return "Reinstall Burin, then reopen it."
     }

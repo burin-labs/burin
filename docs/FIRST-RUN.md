@@ -4,31 +4,27 @@ The shortest path from nothing to running the Burin coding agent (`burin`) in
 one of your own repositories, written for someone who has never used Burin. The
 last section lists the rough edges you will meet on the way.
 
-Scope: this covers the **prebuilt Linux x86_64 tarball** of the terminal UI. The
-macOS desktop app ships separately (a signed `.app`, tracked in #481). The
-prebuilt tarball needs no source checkout or Rust toolchain.
+This guide covers the terminal UI on macOS, Linux, and Windows, built from
+source. The macOS desktop app builds from the same clone; see the
+[README](../README.md#macos-ide).
 
-## 1. Install
+## 1. Build it
 
-Download the tarball for your platform (`burin-<version>-<commit>-linux-x86_64.tar.gz`),
-then extract it and put its directory on your `PATH`:
+There are no prebuilt downloads. You need Git, Node.js at the version in
+`.node-version`, and [rustup](https://rustup.rs), which installs the pinned Rust
+toolchain on the first build:
 
 ```sh
-tar -xzf burin-*-linux-x86_64.tar.gz
-cd burin-*-linux-x86_64
-# Run it in place:
-./burin --version
-# ...or add the package directory to PATH for `burin` anywhere:
-export PATH="$PWD:$PATH"
+git clone https://github.com/burin-labs/burin.git
+cd burin
+./scripts/fetch-harn.sh
+make build ARGS=--release
+export PATH="$PWD/crates/burin-tui/target/release:$PATH"
+burin --version
 ```
 
-The package is a relocatable installation directory. Keep `burin`, `pipelines/`,
-`provider-catalog/`, `providers.toml`, `harn.toml`, `harn.lock`, and `.harn/`
-together. You can move or rename the directory without resource settings; copying
-only the binary will leave its runtime resources behind.
-
-No Rust toolchain, no build, and no separate Harn install are required: the agent
-runtime is linked into the binary.
+Keep the clone where you built it. `burin` reads its pipelines and provider
+catalog from the checkout, so copying only the binary leaves them behind.
 
 ## 2. Set up a model provider
 
@@ -104,10 +100,9 @@ inspect or undo what the agent did.
   curated grammar cutover (was ~219 MB unstripped / ~66 MB gzip-9). Remaining
   size is mostly the in-process Harn runtime and the curated language-grammar
   set.
-- **No self-update for the tarball.** The `burin update` subcommand only updates a
-  git-checkout install; a tarball user updates by downloading a newer tarball.
+- **Updates come from Git.** Pull the clone and build again to update.
 - **Offline example scope.** Recorded responses cover one sample task. A live
   local assistant needs a supported installed model and capable hardware; a
   cloud assistant needs provider credentials.
-- **Keep the package intact.** The binary reads its bundled pipelines, provider
-  catalog, and frozen Harn package from its installation directory.
+- **Keep the checkout.** The binary reads its bundled pipelines, provider
+  catalog, and Harn package from the clone it was built in.

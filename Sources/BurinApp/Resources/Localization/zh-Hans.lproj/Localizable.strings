@@ -502,7 +502,6 @@
 "Auto-Review" = "自动审查";
 "Auto-close brackets and quotes" = "自动关闭括号和引号";
 "Auto-detect indentation" = "自动检测缩进";
-"Auto-distilled memories enter as **pending** and never reach the prompt until you accept them. Distillation runs on a free local model (Ollama / vLLM) — never billed against your managed-tier credits." = "自动蒸馏的记忆会进入**待处理**状态，在你接受之前不会进入提示词。蒸馏运行在免费的本地模型（Ollama / vLLM）上——绝不会计入你的托管层额度。";
 "Auto-generate conversation titles" = "自动生成对话标题";
 "Auto-learned preferences" = "自动学习的偏好";
 "Auto-redeploy" = "自动重新部署";
@@ -916,7 +915,6 @@
 "Create New File" = "创建新文件";
 "Create New Worktree..." = "创建新的工作树...";
 "Create Root AGENTS.md" = "创建根目录 AGENTS.md";
-"Create a Burin account or sign in to activate settings sync. Model providers still use keys you save below." = "创建 Burin 账户或登录以启用设置同步。模型提供方仍会使用你在下方保存的密钥。";
 "Create a new file" = "创建新文件";
 "Create a non-fast-forward merge commit that preserves the worker history." = "创建一个非快进合并提交，以保留 worker 历史。";
 "Create a pane below the current editor" = "在当前编辑器下方创建一个窗格";
@@ -1705,7 +1703,6 @@
 "Manage personas..." = "管理人格...";
 "Manage recovery copies" = "管理恢复副本";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "可选的设备端模型，用于检查网页和 MCP 工具结果中是否含有针对代理的指令。提示注入防护设为本地 ML 时使用。";
-"Managed requests pass through Burin and Harn Cloud. The gateway admits only attested physical routes whose catalog policy excludes training; unknown or training routes are refused before egress. No per-request retention control or zero-retention guarantee is provided." = "托管请求通过 Burin 和 Harn Cloud 传输。网关仅接受已验证的物理路由，其目录策略排除训练；未知路由或训练路由会在出站前被拒绝。未提供按请求保留控制或零保留保证。";
 "Manifest" = "清单";
 "Manifest default (%@)" = "清单默认值（%1$@）";
 "Manifest file" = "清单文件";
