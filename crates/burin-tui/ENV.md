@@ -213,11 +213,10 @@ override `BURIN_FLAGS_LOCAL_FILE`, or `~/.burin/flags.local.json` by default.
 
 ## Owned by other subsystems
 
-These variables are owned by the portal, Harn Cloud, and flags subsystems
+These variables are owned by the portal and flags subsystems
 rather than by the TUI render and engine surface. Some are read inside
 `crates/burin-tui/`, but the behavior each one selects is defined by its owning
 subsystem, so document a change to one there:
-`BURIN_CLOUD_API_KEY`, `BURIN_CLOUD_GATEWAY_URL`,
 `BURIN_PORTAL_ROOT`, `BURIN_PORTAL_URL`, `BURIN_WORKSPACE_TRUST_PATH`, `BURIN_TUI_COMPOSER_CONFIG_PATH`,
 `BURIN_TUI_PROMPT_INTERPRETER_ENABLED`, `BURIN_TUI_VOICE_ENABLED`,
 `BURIN_TUI_RENDER_V`, `BURIN_LOCAL_AGENT__*`, `BURIN_BRIDGE_DRIFT_LOG` and

@@ -7,8 +7,9 @@ Burin is a coding agent workbench. One agent runtime, built on the
 - `burin headless`, the same agent for scripts and CI;
 - a native macOS IDE written in SwiftUI and AppKit.
 
-You bring your own model: a provider API key or a local model server. No
-account is required.
+You bring your own model: a provider API key or a local model server. Burin is a
+free hobby project with one maintainer. It has no paid plan, account, or hosted
+service, and support is best effort.
 
 ## What it does
 
@@ -25,6 +26,8 @@ account is required.
   prompts.
 
 ## Install from source
+
+There are no prebuilt downloads. Build either surface from a clone.
 
 ### Terminal UI and headless (macOS, Linux, Windows)
 
@@ -96,6 +99,12 @@ editor-extension/       VS Code extension
 docs/                   tutorials, how-to guides, reference, and design notes
 ```
 
+## Report a problem
+
+Open an [issue](https://github.com/burin-labs/burin/issues) for a bug or a
+question. Report a security problem privately, as the
+[security policy](https://github.com/burin-labs/burin/security/policy) describes.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for build and test commands and the pull
@@ -108,3 +117,6 @@ or [MIT license](LICENSE-MIT), at your option. Unless you explicitly state
 otherwise, any contribution you intentionally submit for inclusion in Burin, as
 defined in the Apache-2.0 license, is dual licensed as above, without any
 additional terms or conditions.
+
+The tree-sitter grammars Burin links keep their own licenses, listed in
+[THIRD-PARTY-GRAMMARS.txt](THIRD-PARTY-GRAMMARS.txt).

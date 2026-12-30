@@ -502,7 +502,6 @@
 "Auto-Review" = "自動レビュー";
 "Auto-close brackets and quotes" = "括弧と引用符を自動で閉じる";
 "Auto-detect indentation" = "インデントを自動検出";
-"Auto-distilled memories enter as **pending** and never reach the prompt until you accept them. Distillation runs on a free local model (Ollama / vLLM) — never billed against your managed-tier credits." = "自動抽出されたメモリーは **保留中** として入ります。受け入れるまでプロンプトには反映されません。抽出は無料のローカルモデル（Ollama / vLLM）で実行され、管理対象ティアのクレジットは請求されません。";
 "Auto-generate conversation titles" = "会話タイトルを自動生成";
 "Auto-learned preferences" = "自動学習された設定";
 "Auto-redeploy" = "自動再デプロイ";
@@ -916,7 +915,6 @@
 "Create New File" = "新規ファイルを作成";
 "Create New Worktree..." = "新規ワークツリーを作成...";
 "Create Root AGENTS.md" = "ルートの AGENTS.md を作成";
-"Create a Burin account or sign in to activate settings sync. Model providers still use keys you save below." = "設定同期を有効にするには、Burin アカウントを作成するかサインインしてください。モデルプロバイダは、以下に保存したキーを引き続き使用します。";
 "Create a new file" = "新しいファイルを作成";
 "Create a non-fast-forward merge commit that preserves the worker history." = "worker の履歴を保持する non-fast-forward のマージコミットを作成します。";
 "Create a pane below the current editor" = "現在のエディタの下にペインを作成";
@@ -1705,7 +1703,6 @@
 "Manage personas..." = "ペルソナを管理...";
 "Manage recovery copies" = "復旧コピーを管理";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Web ページや MCP ツールの結果に、エージェントに向けた指示が含まれていないかを確認するオプションのオンデバイスモデルです。プロンプトインジェクション防御がローカルMLのときに使用されます。";
-"Managed requests pass through Burin and Harn Cloud. The gateway admits only attested physical routes whose catalog policy excludes training; unknown or training routes are refused before egress. No per-request retention control or zero-retention guarantee is provided." = "管理されたリクエストはBurinとHarn Cloudを経由します。ゲートウェイは、カタログポリシーで学習を除外している認証済みの物理経路のみを許可し、不明な経路や学習用の経路は送信前に拒否します。リクエストごとの保持制御やゼロ保持保証は提供されません。";
 "Manifest" = "マニフェスト";
 "Manifest default (%@)" = "マニフェストのデフォルト (%1$@)";
 "Manifest file" = "マニフェストファイル";

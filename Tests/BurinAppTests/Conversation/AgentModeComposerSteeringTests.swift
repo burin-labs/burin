@@ -335,9 +335,12 @@ private func steerFakeHarnBridge(script: URL, log: URL, supportsSteer: Bool = tr
     ).bridge
 }
 
+/// Preparing the bridge's launch inputs is CPU work that takes seconds on a busy
+/// machine, so the deadline matches the bridge's own 30-second limit. A passing
+/// wait returns as soon as the condition holds.
 @MainActor
 private func steerEventually(
-    timeout: TimeInterval = 3,
+    timeout: TimeInterval = 30,
     _ condition: @escaping () -> Bool
 ) async -> Bool {
     let deadline = Date().addingTimeInterval(timeout)

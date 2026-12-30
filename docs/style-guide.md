@@ -64,11 +64,10 @@ Where each mode lives:
 
 | Repository | Tutorial and how-to | Reference | Explanation |
 | --- | --- | --- | --- |
-| burin-code | `site/src/content/help/en/` with a `category` in frontmatter | Same corpus, `category: "reference"`; internal contracts in `docs/` | `docs/design/` for records, help corpus for reader-facing |
+| burin | `docs/`, plus `docs/customization/` and `docs/workflows/` | `docs/` and `docs/reference/` | `docs/design/`, `docs/architecture/` |
 | harn | `docs/src/tutorials/`, `docs/src/cookbooks/` | `docs/src/` root, `docs/src/spec/`, `docs/src/stdlib/` | `docs/src/concepts/`, `docs/src/adr/` |
 
-In burin-code the `category` frontmatter is the declaration and it is checked.
-Set it honestly. A how-to labeled reference is a lie a checker cannot catch.
+Label each page honestly. A how-to labeled reference is a lie a checker cannot catch.
 
 Evidence records are not documentation. Dated eval reports, audits, and design
 records describe what was true on a day. Say so near the title, so a reader

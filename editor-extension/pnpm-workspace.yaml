@@ -20,8 +20,9 @@ allowBuilds:
   # same question every release and answers it by breaking CI.
   "@vscode/vsce-sign": true
 overrides:
-  # GHSA-g3hv-75wg-m249: development consumers still request minimatch 10.
-  "minimatch@^10": "^11.0.1"
+  # GHSA-g3hv-75wg-m249, GHSA-p9q2-3w37-w9wr: development consumers still
+  # request older minimatch releases.
+  minimatch@<11.0.25: "^11.0.25"
   brace-expansion: "^5.0.12"
   fast-uri: "^3.1.7"
   # VSCE's typed-rest-client range permits this first non-vulnerable release.

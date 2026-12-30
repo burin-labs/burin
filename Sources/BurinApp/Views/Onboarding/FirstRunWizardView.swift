@@ -713,7 +713,7 @@ private extension LLMProviderType {
         case .vercelAIGateway:
             return URL(string: "https://vercel.com/ai-gateway")!
         default:
-            return URL(string: "https://burin.dev")!
+            return URL(string: "https://github.com/burin-labs/burin#set-up-a-model-bring-your-own-key")!
         }
     }
 }

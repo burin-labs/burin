@@ -16,8 +16,9 @@ minimumReleaseAgeExclude:
   - js-yaml@4.3.1
 
 overrides:
-  # GHSA-g3hv-75wg-m249: development consumers still request minimatch 10.
-  "minimatch@^10": "^11.0.1"
+  # GHSA-g3hv-75wg-m249, GHSA-p9q2-3w37-w9wr: development consumers still
+  # request older minimatch releases.
+  minimatch@<11.0.25: "^11.0.25"
   # Keep the patched floor without downgrading newer direct dependencies.
   js-yaml@<4.3.2: "^4.3.2"
   js-yaml@>=5.0.0 <5.4.1: "^5.4.1"
