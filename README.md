@@ -108,3 +108,6 @@ or [MIT license](LICENSE-MIT), at your option. Unless you explicitly state
 otherwise, any contribution you intentionally submit for inclusion in Burin, as
 defined in the Apache-2.0 license, is dual licensed as above, without any
 additional terms or conditions.
+
+The tree-sitter grammars Burin links keep their own licenses, listed in
+[THIRD-PARTY-GRAMMARS.txt](THIRD-PARTY-GRAMMARS.txt).
