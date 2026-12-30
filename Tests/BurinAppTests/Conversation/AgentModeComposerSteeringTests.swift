@@ -335,8 +335,9 @@ private func steerFakeHarnBridge(script: URL, log: URL, supportsSteer: Bool = tr
     ).bridge
 }
 
-/// The deadline covers a cold `python3` launch on a shared CI runner, so it matches
-/// the bridge's own 30-second limit. A passing wait returns as soon as it can.
+/// Preparing the bridge's launch inputs is CPU work that takes seconds on a busy
+/// machine, so the deadline matches the bridge's own 30-second limit. A passing
+/// wait returns as soon as the condition holds.
 @MainActor
 private func steerEventually(
     timeout: TimeInterval = 30,
