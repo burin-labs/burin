@@ -1,8 +1,7 @@
 name: Public CI
 
-# The CI of the open-source repository, burin-labs/burin. The private source
-# repository exports this file and never runs it: every job is gated on the
-# public repository's name. Jobs use GitHub-hosted Linux and macOS runners and no
+# The CI of burin-labs/burin. Every job is gated on the repository's name, so a
+# fork does not run it. Jobs use GitHub-hosted Linux and macOS runners and no
 # secrets.
 
 on:

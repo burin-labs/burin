@@ -426,6 +426,6 @@ treating its two digests as a pair.
 
 The ledger's owner is `burin_tui_util::mutation_receipt`, which is shared
 rather than permission-specific — the boundary it draws is "mutates durable
-state", not "runs under the agent engine" (#6472). Other subsystems that keep
+state", not "runs under the agent engine". Other subsystems that keep
 their own ad-hoc ledgers (`.burin/worktree-lifecycle-runs.jsonl`, the harnpack
 import receipts) have not been folded in yet.

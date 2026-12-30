@@ -88,7 +88,7 @@ fn missing_pipeline_message(pipeline_entry: &Path) -> Option<String> {
         return None;
     }
     Some(format!(
-        "Burin could not find its agent pipelines (expected {}). You can still open the app, but agent turns will fail until the pipelines are found. Set BURIN_PIPELINE_DIR to the pipelines root (the folder that holds mode/auto.harn), or run from a burin-code checkout.",
+        "Burin could not find its agent pipelines (expected {}). You can still open the app, but agent turns will fail until the pipelines are found. Set BURIN_PIPELINE_DIR to the pipelines root (the folder that holds mode/auto.harn), or run from a Burin checkout.",
         pipeline_entry.display()
     ))
 }

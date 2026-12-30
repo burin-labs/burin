@@ -502,7 +502,6 @@
 "Auto-Review" = "Auto-Review";
 "Auto-close brackets and quotes" = "Auto-close brackets and quotes";
 "Auto-detect indentation" = "Auto-detect indentation";
-"Auto-distilled memories enter as **pending** and never reach the prompt until you accept them. Distillation runs on a free local model (Ollama / vLLM) — never billed against your managed-tier credits." = "Auto-distilled memories enter as **pending** and never reach the prompt until you accept them. Distillation runs on a free local model (Ollama / vLLM) — never billed against your managed-tier credits.";
 "Auto-generate conversation titles" = "Auto-generate conversation titles";
 "Auto-learned preferences" = "Auto-learned preferences";
 "Auto-redeploy" = "Auto-redeploy";
@@ -916,7 +915,6 @@
 "Create New File" = "Create New File";
 "Create New Worktree..." = "Create New Worktree...";
 "Create Root AGENTS.md" = "Create Root AGENTS.md";
-"Create a Burin account or sign in to activate settings sync. Model providers still use keys you save below." = "Create a Burin account or sign in to activate settings sync. Model providers still use keys you save below.";
 "Create a new file" = "Create a new file";
 "Create a non-fast-forward merge commit that preserves the worker history." = "Create a non-fast-forward merge commit that preserves the worker history.";
 "Create a pane below the current editor" = "Create a pane below the current editor";
@@ -1705,7 +1703,6 @@
 "Manage personas..." = "Manage personas...";
 "Manage recovery copies" = "Manage recovery copies";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML.";
-"Managed requests pass through Burin and Harn Cloud. The gateway admits only attested physical routes whose catalog policy excludes training; unknown or training routes are refused before egress. No per-request retention control or zero-retention guarantee is provided." = "Managed requests pass through Burin and Harn Cloud. The gateway admits only attested physical routes whose catalog policy excludes training; unknown or training routes are refused before egress. No per-request retention control or zero-retention guarantee is provided.";
 "Manifest" = "Manifest";
 "Manifest default (%@)" = "Manifest default (%1$@)";
 "Manifest file" = "Manifest file";

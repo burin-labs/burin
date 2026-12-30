@@ -23,5 +23,5 @@ prefix.
 
 This record describes transport completeness. It does not establish that a
 model reviewed the supplied source. Review completion and change attribution
-belong to the Harn receipt owner; their consumer integration is tracked in
-issue #10240.
+belong to the Harn receipt owner; their consumer integration is separate
+work.

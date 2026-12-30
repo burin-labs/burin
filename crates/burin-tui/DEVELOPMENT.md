@@ -172,12 +172,12 @@ locally; `cargo xtask ci` treats them as non-fatal, matching CI.
 A 2025–2026 SOTA review looked at the rest of the ratatui DX landscape. These
 were considered and left out on purpose:
 
-- **`subsecond` hot-reload** — closed by measurement in #3323; do not wire into
+- **`subsecond` hot-reload** — closed by measurement; do not wire into
   the documented loop. Release builds remain a no-op (`debug_assertions` off),
   so this was never a product feature — only a candidate for the inner loop.
-  Upstream tip-crate-only (#4160) was fixed by DioxusLabs/dioxus#5291 (workspace
+  Upstream tip-crate-only patching was fixed by DioxusLabs/dioxus#5291 (workspace
   hot-patching in `dioxus-cli`), and every high-churn `burin-tui-*` crate is
-  already a **direct** dep of tip `app` (so the #5314 "indirect dep not watched"
+  already a **direct** dep of tip `app` (so the "indirect dep not watched"
   bug would not bite our layout). Git history since the Rust TUI scaffold
   (2026-05-29 → 2026-08-09) still shows tip `app` at only ~33% of line churn /
   ~21% of commit-touches (~37% of day-to-day product-crate lines); the rest is

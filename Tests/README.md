@@ -2,7 +2,7 @@
 
 This file documents the patterns Burin tests reach for when they need
 something beyond the standard XCTest building blocks — primarily, the
-`harn test-bench` substrate (#595).
+`harn test-bench` substrate.
 
 ## When to reach for the testbench
 
@@ -15,7 +15,7 @@ plain XCTest. Use the testbench harness when the test needs **any of**:
 - Filesystem writes that must not leak into the working tree.
 - A subprocess invocation that needs to be recorded or sandboxed.
 - A deny-by-default network policy so a runaway test can't dial out.
-- An event tape — the same canonical artifact #583's IDE replay surface
+- An event tape — the same canonical artifact the IDE replay surface
   consumes.
 
 ## The Swift harness

@@ -502,7 +502,6 @@
 "Auto-Review" = "Revisão automática";
 "Auto-close brackets and quotes" = "Fechar automaticamente parênteses, colchetes, chaves e aspas";
 "Auto-detect indentation" = "Detectar indentação automaticamente";
-"Auto-distilled memories enter as **pending** and never reach the prompt until you accept them. Distillation runs on a free local model (Ollama / vLLM) — never billed against your managed-tier credits." = "As memórias destiladas automaticamente entram como **pendentes** e nunca chegam ao prompt até você aceitá-las. A destilação é executada em um modelo local gratuito (Ollama / vLLM) — nunca cobrada dos seus créditos do nível gerenciado.";
 "Auto-generate conversation titles" = "Gerar títulos de conversa automaticamente";
 "Auto-learned preferences" = "Preferências aprendidas automaticamente";
 "Auto-redeploy" = "Redistribuição automática";
@@ -916,7 +915,6 @@
 "Create New File" = "Criar Novo Arquivo";
 "Create New Worktree..." = "Criar Novo Worktree...";
 "Create Root AGENTS.md" = "Criar AGENTS.md na raiz";
-"Create a Burin account or sign in to activate settings sync. Model providers still use keys you save below." = "Crie uma conta Burin ou entre para ativar a sincronização de configurações. Os provedores de modelos ainda usam as chaves que você salvar abaixo.";
 "Create a new file" = "Criar um novo arquivo";
 "Create a non-fast-forward merge commit that preserves the worker history." = "Crie um commit de merge não fast-forward que preserve o histórico do worker.";
 "Create a pane below the current editor" = "Criar um painel abaixo do editor atual";
@@ -1705,7 +1703,6 @@
 "Manage personas..." = "Gerenciar personas...";
 "Manage recovery copies" = "Gerenciar cópias de recuperação";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Modelos opcionais no dispositivo que verificam páginas da web e resultados de ferramentas MCP em busca de instruções direcionadas ao agente. Usados quando Defesa contra injeção de prompt está definida como ML local.";
-"Managed requests pass through Burin and Harn Cloud. The gateway admits only attested physical routes whose catalog policy excludes training; unknown or training routes are refused before egress. No per-request retention control or zero-retention guarantee is provided." = "Solicitações gerenciadas passam pelo Burin e pelo Harn Cloud. O gateway aceita apenas rotas físicas attestadas cujo policy do catálogo exclui treinamento; rotas desconhecidas ou de treinamento são recusadas antes da saída. Não é fornecido controle de retenção por solicitação nem garantia de retenção zero.";
 "Manifest" = "Manifesto";
 "Manifest default (%@)" = "Padrão do manifesto (%1$@)";
 "Manifest file" = "Arquivo do manifesto";

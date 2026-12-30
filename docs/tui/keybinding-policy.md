@@ -7,7 +7,7 @@ extend this file in the same commit. The Rust TUI's default command table lives
 at `crates/burin-tui/input/src/defaults.rs`, and user override parsing/conflict
 resolution lives under `crates/burin-tui/input/src/`.
 
-## Ctrl+D — DebugOverlay toggle (issue #870)
+## Ctrl+D — DebugOverlay toggle
 
 **`Ctrl+D` is reserved exclusively for the DebugOverlay toggle.**
 
@@ -72,6 +72,6 @@ for the full file-format reference.)
 
 - Re-binding `Ctrl+D` to anything other than the overlay toggle.
   Muscle-memory stability is more valuable than the chord itself.
-- Centralized dispatch table (issue #837 / H4). That is a separate
+- Centralized dispatch table. That is a separate
   refactor; the policy here is the load-bearing piece and will plug into
-  the table without semantic changes when H4 lands.
+  the table without semantic changes when that table lands.

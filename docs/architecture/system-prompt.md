@@ -73,7 +73,7 @@ Swift/Rust code hand-carries persona strings.
 ### Slot schema (v0) — ordering IS the prefix-stability invariant
 
 The assembler **enforces** slot order so no future contributor can silently break
-prompt caching. This makes the #3183 cache win structural instead of a
+prompt caching. This makes the cache win structural instead of a
 default-OFF flag.
 
 **Stable prefix** (cacheable, byte-identical turn-to-turn), emitted first, in

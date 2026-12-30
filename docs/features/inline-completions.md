@@ -151,4 +151,4 @@ the Harn helper is only invoked when emission is on.
 
 - Multi-line ghost text beyond ~5 lines.
 - Cross-file edit prediction.
-- Cloud-only completion path until launch readiness (issue #481) is met.
+- A cloud-only completion path.
