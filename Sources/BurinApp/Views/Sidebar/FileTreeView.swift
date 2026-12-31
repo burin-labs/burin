@@ -484,7 +484,8 @@ struct FileTreeView: View {
 
 struct FileNodeView: View {
     let node: FileNode
-    @ObservedObject var fileSystem: FileSystemModel
+    /// For actions only. The tree passes each row the values it draws.
+    let fileSystem: FileSystemModel
     @Binding var selectedFilePath: String?
     @Binding var highlightedDirectoryPath: String?
     let blurb: FileTreeBlurbRecord?
