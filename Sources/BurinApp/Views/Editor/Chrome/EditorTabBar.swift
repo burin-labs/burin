@@ -148,13 +148,12 @@ extension EditorView {
                 Observing(EditorFeatureSettings.shared) { features in
                     if fileSystem.rootPath != nil, features.isEnabled(.runConfigurations) {
                         Observing(worktreeSyncStatusStore) { store in
-                            RunConfigDropdown(
-                                configManager: RunConfigurationManager.shared,
-                                activeFilePath: selectedFilePath,
-                                syncStatus: store.status(for: fileSystem.rootPath),
-                                onRun: launchRunConfiguration,
-                                onEditConfigurations: { showRunConfigurationEditor = true }
-                            )
+                            Observing(RunConfigurationManager.shared) { configurations in
+                                runMenu(
+                                    configurations.configurationToRun(activeFilePath: selectedFilePath),
+                                    syncStatus: store.status(for: fileSystem.rootPath)
+                                )
+                            }
                         }
                     }
                 }
@@ -184,6 +183,24 @@ extension EditorView {
         .workbenchHeader()
         .background(colors.panelBackground)
         .accessibilityIdentifier("burin.tabBar")
+    }
+
+    private struct RunMenuInputs: Equatable {
+        let configuration: RunConfiguration?
+        let syncStatus: WorktreeSyncProgress?
+    }
+
+    private func runMenu(_ configuration: RunConfiguration?, syncStatus: WorktreeSyncProgress?) -> some View {
+        RedrawBoundary(inputs: RunMenuInputs(configuration: configuration, syncStatus: syncStatus)) {
+            RunConfigDropdown(
+                configManager: RunConfigurationManager.shared,
+                runnableConfig: configuration,
+                syncStatus: syncStatus,
+                onRun: launchRunConfiguration,
+                onEditConfigurations: { showRunConfigurationEditor = true }
+            )
+        }
+        .equatable()
     }
 
     private var allTabPaths: [String] {

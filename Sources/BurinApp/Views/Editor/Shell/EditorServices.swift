@@ -25,6 +25,7 @@ final class EditorServices: ObservableObject {
     /// Starts auto-save with the window.
     let autoSaveService = AutoSaveService.shared
 
+    let selection = SelectedFile()
     let caret = EditorCaret()
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
@@ -44,6 +45,11 @@ extension EditorView {
     var harnNotebook: HarnNotebook { services.harnNotebook }
     var harnNotebookRunner: HarnNotebookRunner { services.harnNotebookRunner }
     var caret: EditorCaret { services.caret }
+    var selectedFilePath: String? {
+        get { services.selection.path }
+        nonmutating set { services.selection.path = newValue }
+    }
+    var selectedFileBinding: Binding<String?> { Bindable(services.selection).path }
     var paneSizes: WorkbenchPaneSizes { services.paneSizes }
 
     var secrets: SecretsManager { .shared }

@@ -74,17 +74,20 @@ extension EditorView {
     }
 
     private var fileTreePanel: some View {
-        ProjectSidebarView(
-            fileSystem: fileSystem,
-            selectedFilePath: $selectedFilePath,
-            highlightedDirectoryPath: $highlightedDirectoryPath,
-            orchestratorStore: harnSidebarStore,
-            proposalStore: workflowProposalStore,
-            taskStore: conversation.taskState,
-            crystallizationStore: crystallizationInboxStore,
-            sliceService: sliceService,
-            selectedTab: $projectSidebarTab
-        )
+        RedrawBoundary(inputs: ObjectIdentifier(services)) {
+            ProjectSidebarView(
+                fileSystem: fileSystem,
+                selection: services.selection,
+                highlightedDirectoryPath: $highlightedDirectoryPath,
+                orchestratorStore: harnSidebarStore,
+                proposalStore: workflowProposalStore,
+                taskStore: conversation.taskState,
+                crystallizationStore: crystallizationInboxStore,
+                sliceService: sliceService,
+                selectedTab: $projectSidebarTab
+            )
+        }
+        .equatable()
         .background(colors.panelBackground)
     }
 
@@ -138,15 +141,18 @@ extension EditorView {
                         }
                     )
                 } else {
-                    LLMPanelView(
-                        conversation: conversation,
-                        harnSidebarStore: harnSidebarStore,
-                        openHitlInbox: { openSidebar(.hitl) },
-                        openWorkflowInbox: { openSidebar(.inbox) },
-                        onCreateTaskFromChat: { request in
-                            createHomeTaskFromChat(request)
-                        }
-                    )
+                    RedrawBoundary(inputs: ObjectIdentifier(services)) {
+                        LLMPanelView(
+                            conversation: conversation,
+                            harnSidebarStore: harnSidebarStore,
+                            openHitlInbox: { openSidebar(.hitl) },
+                            openWorkflowInbox: { openSidebar(.inbox) },
+                            onCreateTaskFromChat: { request in
+                                createHomeTaskFromChat(request)
+                            }
+                        )
+                    }
+                    .equatable()
                 }
             }
             // Under the mode row, the panel's own header is not at the top.
@@ -169,7 +175,7 @@ extension EditorView {
                     fileTree: fileTreePanel,
                     assistant: llmPanel,
                     center: centerColumn.background(colors.editorBackground),
-                    debugSidebar: DebugSidebarView(debugManager: debugManager, selectedFilePath: $selectedFilePath)
+                    debugSidebar: DebugSidebarView(debugManager: debugManager, selectedFilePath: selectedFileBinding)
                         .background(colors.panelBackground),
                     sessions: AgentSessionsPane().background(colors.panelBackground)
                 )
@@ -221,7 +227,7 @@ extension EditorView {
                         isPresented: $showCommandPalette,
                         mode: $commandPaletteMode,
                         fileSystem: fileSystem,
-                        selectedFilePath: $selectedFilePath,
+                        selectedFilePath: selectedFileBinding,
                         extensionCommands: extensionRegistry.commands,
                         agentManifests: conversation.availablePersonas,
                         onExtensionCommand: { cmd in
@@ -248,7 +254,7 @@ extension EditorView {
             if showSymbolSearch {
                 SymbolSearchView(
                     isPresented: $showSymbolSearch,
-                    selectedFilePath: $selectedFilePath
+                    selectedFilePath: selectedFileBinding
                 )
             }
 

@@ -19,7 +19,7 @@ extension EditorView {
             if showProjectSearch, let root = fileSystem.rootPath {
                 ProjectSearchView(
                     isPresented: $showProjectSearch,
-                    selectedFilePath: $selectedFilePath,
+                    selectedFilePath: selectedFileBinding,
                     projectRoot: root,
                     onEditAll: { results, query in
                         if let doc = MultibufferService.shared.createFromSearchResults(results, query: query) {
@@ -278,7 +278,7 @@ extension EditorView {
                         tabManager: terminalTabManager
                     )
                 case .problems:
-                    ProblemPanelView(diagnosticsManager: diagnosticsManager, selectedFilePath: $selectedFilePath)
+                    ProblemPanelView(diagnosticsManager: diagnosticsManager, selectedFilePath: selectedFileBinding)
                 case .output:
                     HarnLogsView()
                 }

@@ -8,6 +8,7 @@
 //  BurinCore.ProviderRegistry, backed by Harn's generated provider catalog.
 //
 
+import Combine
 import Foundation
 import BurinCore
 
@@ -125,7 +126,18 @@ class ModelRegistry: ObservableObject {
 
     /// Models loaded from BurinCore.ProviderRegistry. Single source of truth
     /// for the IDE model catalog.
-    @Published private(set) var builtInModels: [LLMModel]
+    @Published private(set) var builtInModels: [LLMModel] {
+        didSet { cachedModels = nil }
+    }
+
+    /// The catalog plus the local server's models. Views ask for the selected
+    /// model several times per redraw, and building this decodes settings.
+    private var cachedModels: [LLMModel]?
+    /// Where the selected model would run, and the model that was worked out for.
+    private var cachedRoute: (model: LLMModel, route: HarnLLMEnvironment.Route)?
+    private var settingsObservers: Set<AnyCancellable> = []
+    /// Can hold the key that decides `selectedRoute`.
+    private let credentialFile: WatchedEnvFile?
 
     static func loadModelsFromConfig(registry: ProviderRegistry = .shared) -> [LLMModel] {
         registry.llmModels()
@@ -182,7 +194,12 @@ class ModelRegistry: ObservableObject {
         self.selectionPersistenceError = nil
         let backendRaw = defaults.string(forKey: "burin_openWeightBackend") ?? "OpenRouter"
         self.openWeightBackend = LLMProviderType(rawValue: backendRaw) ?? .openrouter
+        // Only the app's own registry follows the app's own files.
+        self.credentialFile = defaults === UserDefaults.standard
+            ? WatchedEnvFile(paths: SecretsManager.defaultEnvCandidates(environment: ProcessInfo.processInfo.environment))
+            : nil
         if selectionPreference == .user { repairSelectionIfNeeded() }
+        observeSettings()
         catalogObserver = NotificationCenter.default.addObserver(
             forName: ProviderRegistry.catalogDidChange, object: providerRegistry, queue: .main
         ) { [weak self] _ in
@@ -196,6 +213,40 @@ class ModelRegistry: ObservableObject {
         scheduleSelection()
     }
 
+    /// Clears what was worked out from settings, and redraws what shows it.
+    private func observeSettings() {
+        let center = NotificationCenter.default
+        // A save must be visible to the caller's next line, so no scheduler.
+        center.publisher(for: LocalLLMSettings.didChange, object: userDefaults)
+            .merge(with: center.publisher(for: WatchedEnvFile.didChange, object: LocalLLMSettings.environmentFile))
+            .sink { [weak self] _ in
+                self?.cachedModels = nil
+                self?.objectWillChange.send()
+            }
+            .store(in: &settingsObservers)
+        let keys = SecretsManager.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher()
+        let files = credentialFile.map {
+            center.publisher(for: WatchedEnvFile.didChange, object: $0).map { _ in () }.eraseToAnyPublisher()
+        } ?? Empty().eraseToAnyPublisher()
+        // Keys publish before they change, and one field at a time.
+        keys.merge(with: files)
+            .debounce(for: .milliseconds(20), scheduler: DispatchQueue.main)
+            .sink { [weak self] in
+                self?.cachedRoute = nil
+                self?.objectWillChange.send()
+            }
+            .store(in: &settingsObservers)
+    }
+
+    /// Where the selected model would run. For display: a turn resolves its own.
+    var selectedRoute: HarnLLMEnvironment.Route {
+        let model = selectedModel
+        if let cachedRoute, cachedRoute.model == model { return cachedRoute.route }
+        let route = HarnLLMEnvironment.route(providerName: model.provider.harnName, modelName: model.id)
+        cachedRoute = (model, route)
+        return route
+    }
+
     /// Open-weight models filtered to the selected backend (+ HuggingFace).
     var openWeightModels: [LLMModel] {
         let providers: [LLMProviderType] = [.huggingface, openWeightBackend]
@@ -203,12 +254,14 @@ class ModelRegistry: ObservableObject {
     }
 
     var allModels: [LLMModel] {
+        if let cachedModels { return cachedModels }
         var seen = Set<LLMModel>()
         var models: [LLMModel] = []
         for model in builtInModels + localModels where !seen.contains(model) {
             seen.insert(model)
             models.append(model)
         }
+        cachedModels = models
         return models
     }
 

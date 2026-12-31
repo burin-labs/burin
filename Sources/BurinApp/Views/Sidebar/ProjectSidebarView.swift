@@ -70,7 +70,7 @@ enum ProjectSidebarTab: String, CaseIterable, Identifiable {
 
 struct ProjectSidebarView: View {
     @ObservedObject var fileSystem: FileSystemModel
-    @Binding var selectedFilePath: String?
+    let selection: SelectedFile
     @Binding var highlightedDirectoryPath: String?
     @ObservedObject var orchestratorStore: HarnOrchestratorSidebarStore
     @ObservedObject var proposalStore: WorkflowProposalSidebarStore
@@ -81,6 +81,7 @@ struct ProjectSidebarView: View {
     @StateObject private var testbenchReplayStore = TestbenchReplayStore()
 
     var body: some View {
+        let _ = BodyCounts.note(Self.self)
         VStack(spacing: 0) {
             tabBar
             Divider()
@@ -89,7 +90,7 @@ struct ProjectSidebarView: View {
             case .files:
                 FileTreeView(
                     fileSystem: fileSystem,
-                    selectedFilePath: $selectedFilePath,
+                    selection: selection,
                     highlightedDirectoryPath: $highlightedDirectoryPath
                 )
             case .tasks:

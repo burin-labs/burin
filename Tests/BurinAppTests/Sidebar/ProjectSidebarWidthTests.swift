@@ -13,7 +13,7 @@ final class ProjectSidebarWidthTests: XCTestCase {
         let orchestrator = longWorkflowState()
         for tab in ProjectSidebarTab.allCases {
             let hosting = NSHostingView(rootView: ProjectSidebarView(
-                fileSystem: FileSystemModel(), selectedFilePath: .constant(nil), highlightedDirectoryPath: .constant(nil),
+                fileSystem: FileSystemModel(), selection: SelectedFile(), highlightedDirectoryPath: .constant(nil),
                 orchestratorStore: orchestrator, proposalStore: WorkflowProposalSidebarStore(),
                 taskStore: tasks, crystallizationStore: CrystallizationInboxStore(),
                 sliceService: FlowSliceService(), selectedTab: .constant(tab)))

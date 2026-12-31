@@ -34,10 +34,8 @@ struct CatalogModelPickerButton: View {
     }
 
     var body: some View {
-        let route = HarnLLMEnvironment.route(
-            providerName: modelRegistry.selectedModel.provider.harnName,
-            modelName: modelRegistry.selectedModel.id
-        )
+        let _ = BodyCounts.note(Self.self)
+        let route = modelRegistry.selectedRoute
         Button(action: { isPresented.toggle() }, label: {
             HStack(spacing: 4) {
                 // While loading there is no model yet, so no route to name.
@@ -175,10 +173,7 @@ struct CatalogModelPickerContent: View {
     }
 
     private var pickerHeader: some View {
-        let route = HarnLLMEnvironment.route(
-            providerName: modelRegistry.selectedModel.provider.harnName,
-            modelName: modelRegistry.selectedModel.id
-        )
+        let route = modelRegistry.selectedRoute
         let current = selection
         return HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 3) {

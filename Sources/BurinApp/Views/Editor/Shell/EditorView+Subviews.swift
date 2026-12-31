@@ -22,7 +22,6 @@ struct EditorView: View {
     @StateObject var codeReviewService = CodeReviewService()
     @StateObject var pairReviewService = PairReviewService()
 
-    @State var selectedFilePath: String?
     @State var highlightedDirectoryPath: String?
     @State var openDocuments: [String: DocumentModel] = [:]
     @State var openTabPaths: [String] = []

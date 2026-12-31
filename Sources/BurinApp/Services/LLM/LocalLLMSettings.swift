@@ -16,6 +16,16 @@ enum LocalLLMSettings {
     static let baseURLEnvKey = "LOCAL_LLM_BASE_URL"
     static let modelIDEnvKey = "LOCAL_LLM_MODEL"
 
+    /// Posted when a save changes the settings. The object is the user defaults
+    /// they were saved to. A change to `environmentFile` posts its own.
+    static let didChange = Notification.Name("BurinLocalLLMSettingsDidChange")
+
+    static let environmentFile = WatchedEnvFile(paths: [
+        Bundle.main.bundlePath + "/../../.env",
+        FileManager.default.currentDirectoryPath + "/.env",
+        NSHomeDirectory() + "/projects/burin-code/.env"
+    ])
+
     struct RemoteModel: Codable, Equatable {
         let id: String
         let name: String
@@ -25,7 +35,7 @@ enum LocalLLMSettings {
         nonEmpty(
             userDefaults.string(forKey: baseURLDefaultsKey)
                 ?? ProcessInfo.processInfo.environment[baseURLEnvKey]
-                ?? loadDotEnv()[baseURLEnvKey]
+                ?? environmentFile.values[baseURLEnvKey]
         ).map(normalizedBaseURL)
     }
 
@@ -33,7 +43,7 @@ enum LocalLLMSettings {
         nonEmpty(
             userDefaults.string(forKey: modelIDDefaultsKey)
                 ?? ProcessInfo.processInfo.environment[modelIDEnvKey]
-                ?? loadDotEnv()[modelIDEnvKey]
+                ?? environmentFile.values[modelIDEnvKey]
         )
     }
 
@@ -54,6 +64,7 @@ enum LocalLLMSettings {
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         guard let data = try? JSONEncoder().encode(deduped) else { return }
         userDefaults.set(data, forKey: discoveredModelsDefaultsKey)
+        NotificationCenter.default.post(name: didChange, object: userDefaults)
     }
 
     static func discoveredLLMModels(userDefaults: UserDefaults = .standard) -> [LLMModel] {
@@ -106,6 +117,7 @@ enum LocalLLMSettings {
     static func saveConfiguration(baseURL: String, modelID: String, userDefaults: UserDefaults = .standard) {
         userDefaults.set(normalizedBaseURL(baseURL), forKey: baseURLDefaultsKey)
         userDefaults.set(modelID.trimmingCharacters(in: .whitespacesAndNewlines), forKey: modelIDDefaultsKey)
+        NotificationCenter.default.post(name: didChange, object: userDefaults)
     }
 
     private static func modelsURL(from baseURL: String) -> URL? {
@@ -126,31 +138,5 @@ enum LocalLLMSettings {
             return String(trimmed.dropLast(4))
         }
         return trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    }
-
-    private static func loadDotEnv() -> [String: String] {
-        let candidates = [
-            Bundle.main.bundlePath + "/../../.env",
-            FileManager.default.currentDirectoryPath + "/.env",
-            NSHomeDirectory() + "/projects/burin-code/.env"
-        ]
-
-        for path in candidates {
-            let resolved = (path as NSString).standardizingPath
-            guard let contents = try? String(contentsOfFile: resolved, encoding: .utf8) else { continue }
-            var result: [String: String] = [:]
-            for line in contents.components(separatedBy: .newlines) {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { continue }
-                let parts = trimmed.split(separator: "=", maxSplits: 1)
-                guard parts.count == 2 else { continue }
-                result[String(parts[0]).trimmingCharacters(in: .whitespaces)] =
-                    String(parts[1]).trimmingCharacters(in: .whitespaces)
-            }
-            if !result.isEmpty {
-                return result
-            }
-        }
-        return [:]
     }
 }
