@@ -69,6 +69,7 @@ struct PaletteAction: Identifiable {
             notification: .openHomeDashboard
         ),
         PaletteAction.catalogued(id: "toggleTerminal", icon: "terminal", shortcut: defaultShortcut(.toggleTerminal), notification: .toggleTerminal),
+        PaletteAction.catalogued(id: "toggleFileSidebar", icon: "sidebar.left", shortcut: "\u{2303}\u{2318}S", notification: .toggleFileSidebar),
         PaletteAction.catalogued(id: "toggleSidebar", icon: "sidebar.right", shortcut: "\u{2318}B", notification: .toggleSidebar),
         PaletteAction.catalogued(id: "newFile", icon: "doc.badge.plus", shortcut: "\u{2318}N", notification: .newFile),
         PaletteAction.catalogued(id: "saveFile", icon: "square.and.arrow.down", shortcut: defaultShortcut(.save), notification: .saveFile),
@@ -101,13 +102,13 @@ struct PaletteAction: Identifiable {
         PaletteAction.catalogued(id: "symbolSearch", icon: "number", shortcut: "\u{2318}T", notification: .symbolSearch),
         PaletteAction.catalogued(id: "gitCommit", icon: "arrow.triangle.branch", shortcut: "\u{21E7}\u{2318}C", notification: .gitCommit, group: "Git"),
         PaletteAction.catalogued(id: "gitPush", icon: "arrow.up.circle", shortcut: "\u{21E7}\u{2318}U", notification: .gitPush, group: "Git"),
-        PaletteAction(id: "gitPull", title: "Git: Pull", icon: "arrow.down.circle", shortcut: "\u{21E7}\u{2318}L", notification: .gitPull),
+        PaletteAction(id: "gitPull", title: "Git: Pull", icon: "arrow.down.circle", shortcut: nil, notification: .gitPull),
         PaletteAction.catalogued(id: "toggleDiffView", icon: "doc.on.doc", shortcut: "\u{21E7}\u{2318}D", notification: .toggleDiffView),
         PaletteAction.catalogued(id: "toggleBlame", icon: "person.text.rectangle", shortcut: "\u{2325}\u{2318}B", notification: .toggleBlame),
-        PaletteAction.catalogued(id: "splitEditorRight", icon: "rectangle.split.1x2", shortcut: "\u{2318}\\", notification: .splitEditorRight),
-        PaletteAction.catalogued(id: "splitEditorDown", icon: "rectangle.split.2x1", shortcut: "\u{21E7}\u{2318}\\", notification: .splitEditorDown),
-        PaletteAction.catalogued(id: "navigateBack", icon: "chevron.left", shortcut: "\u{2318}[", notification: .navigateBack),
-        PaletteAction.catalogued(id: "navigateForward", icon: "chevron.right", shortcut: "\u{2318}]", notification: .navigateForward),
+        PaletteAction.catalogued(id: "splitEditorRight", icon: "rectangle.split.2x1", shortcut: "\u{2318}\\", notification: .splitEditorRight),
+        PaletteAction.catalogued(id: "splitEditorDown", icon: "rectangle.split.1x2", shortcut: "\u{21E7}\u{2318}\\", notification: .splitEditorDown),
+        PaletteAction.catalogued(id: "navigateBack", icon: "chevron.left", shortcut: "\u{2303}-", notification: .navigateBack),
+        PaletteAction.catalogued(id: "navigateForward", icon: "chevron.right", shortcut: "\u{2303}\u{21E7}-", notification: .navigateForward),
         PaletteAction.catalogued(id: "previousTab", icon: "arrow.left.square", shortcut: defaultShortcut(.previousTab), notification: .previousTab),
         PaletteAction.catalogued(id: "nextTab", icon: "arrow.right.square", shortcut: defaultShortcut(.nextTab), notification: .nextTab),
         PaletteAction.catalogued(id: "runSelectedConfiguration", icon: "play.fill", shortcut: "\u{2318}R", notification: .runSelectedConfiguration),
@@ -117,9 +118,9 @@ struct PaletteAction: Identifiable {
         PaletteAction(id: "restartCurrentLSP", title: "LSP: Restart Current Language Server", icon: "arrow.clockwise.circle", shortcut: defaultShortcut(.restartLSP), notification: .restartCurrentLSP),
         PaletteAction(id: "restartAllLSP", title: "LSP: Restart All Language Servers", icon: "arrow.clockwise.circle.fill", shortcut: nil, notification: .restartAllLSP),
         PaletteAction(id: "showLSPStatus", title: "LSP: Show Language Server Status", icon: "server.rack", shortcut: nil, notification: .showLSPStatus),
-        PaletteAction.catalogued(id: "projectDiff", icon: "arrow.triangle.branch", shortcut: "\u{21E7}\u{2318}D", notification: .projectDiff, group: "Git"),
+        PaletteAction.catalogued(id: "projectDiff", icon: "arrow.triangle.branch", shortcut: "\u{2325}\u{21E7}\u{2318}D", notification: .projectDiff, group: "Git"),
         PaletteAction(id: "extensionBrowser", title: "Extensions: Browse Extensions", icon: "puzzlepiece.extension", shortcut: nil, notification: .extensionBrowser),
-        PaletteAction(id: "reviewBranch", title: "Git: Review Branch", icon: "eye.circle", shortcut: "\u{2325}\u{21E7}R", notification: .reviewBranch),
+        PaletteAction(id: "reviewBranch", title: "Git: Review Branch", icon: "eye.circle", shortcut: nil, notification: .reviewBranch),
         PaletteAction(id: "pairReview", title: "AI: Pair Review Working Changes", icon: "person.2.circle", shortcut: nil, notification: .pairReview)
     ]
 }

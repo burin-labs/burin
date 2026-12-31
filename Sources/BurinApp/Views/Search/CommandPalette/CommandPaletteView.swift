@@ -114,14 +114,14 @@ struct CommandPaletteView: View {
                 }
             }
             .background(
-                RoundedRectangle(cornerRadius: 10)
+                RoundedRectangle(cornerRadius: BurinCornerRadius.xl)
                     .fill(.ultraThickMaterial)
                     .shadow(color: .black.opacity(0.5), radius: 20, y: 8)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .clipShape(RoundedRectangle(cornerRadius: BurinCornerRadius.xl))
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color(nsColor: .separatorColor).opacity(0.3), lineWidth: 1)
+                RoundedRectangle(cornerRadius: BurinCornerRadius.xl)
+                    .stroke(BurinColors.border, lineWidth: BurinControlTokens.borderWidth)
             )
             .frame(width: 560)
             .frame(maxHeight: .infinity, alignment: .top)
@@ -143,7 +143,7 @@ struct CommandPaletteView: View {
         let results = state.fileResults
         if !results.isEmpty {
             Divider()
-                .background(Color(nsColor: .separatorColor).opacity(0.3))
+                .background(BurinColors.border)
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -169,7 +169,7 @@ struct CommandPaletteView: View {
             }
         } else if !state.searchText.isEmpty && !state.isFileResultsPending {
             Divider()
-                .background(Color(nsColor: .separatorColor).opacity(0.3))
+                .background(BurinColors.border)
 
             Text(L10n.CommandPalette.noMatchingFiles)
                 .foregroundColor(.secondary)
@@ -186,7 +186,7 @@ struct CommandPaletteView: View {
         let results = filteredActionResults
         if !results.isEmpty {
             Divider()
-                .background(Color(nsColor: .separatorColor).opacity(0.3))
+                .background(BurinColors.border)
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -212,7 +212,7 @@ struct CommandPaletteView: View {
             }
         } else if !state.searchText.isEmpty {
             Divider()
-                .background(Color(nsColor: .separatorColor).opacity(0.3))
+                .background(BurinColors.border)
 
             Text(L10n.CommandPalette.noMatchingCommands)
                 .foregroundColor(.secondary)
@@ -282,7 +282,7 @@ struct CommandPaletteView: View {
         .accessibilityHint(directory.isEmpty ? L10n.CommandPaletteExt.openFileHint : L10n.CommandPaletteExt.openFileFrom(directory))
     }
 
-    /// Builds a Text view with matched characters highlighted in orange+bold.
+    /// Builds a Text view with matched characters in bold and the accent color.
     /// `offset` is the starting index of this substring within the full relative path.
     private func highlightedText(
         _ text: String,
@@ -301,7 +301,7 @@ struct CommandPaletteView: View {
             let end = characters.indices[start...].first { matchSet.contains($0) != isMatch } ?? characters.count
             var run = AttributedString(String(characters[start..<end]))
             run.font = isMatch ? font.bold() : font
-            run.foregroundColor = isMatch ? .orange : baseColor
+            run.foregroundColor = isMatch ? BurinColors.accent : baseColor
             highlighted += run
             start = end
         }
