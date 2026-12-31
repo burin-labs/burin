@@ -180,6 +180,28 @@ final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    /// How many clearly different hues the text in `area` uses.
+    func hues(in area: CGRect) throws -> Int {
+        guard let frame = queue.sync(execute: { previous }) else { throw Failure("no frame to read") }
+        CVPixelBufferLockBaseAddress(frame, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(frame) else { return 0 }
+        let stride = CVPixelBufferGetBytesPerRow(frame)
+        let bounds = area.intersection(CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(frame), height: CVPixelBufferGetHeight(frame)))
+        var counts = [Int](repeating: 0, count: 6)
+        for y in Int(bounds.minY)..<Int(bounds.maxY) {
+            let row = (base + y * stride).assumingMemoryBound(to: UInt8.self)
+            for x in Int(bounds.minX)..<Int(bounds.maxX) {
+                let blue = Double(row[x * 4]), green = Double(row[x * 4 + 1]), red = Double(row[x * 4 + 2])
+                let high = max(red, green, blue), chroma = high - min(red, green, blue)
+                guard chroma > 70 else { continue }
+                let hue = high == red ? (green - blue) / chroma : high == green ? 2 + (blue - red) / chroma : 4 + (red - green) / chroma
+                counts[Int((hue + 6.5).truncatingRemainder(dividingBy: 6))] += 1
+            }
+        }
+        return counts.filter { $0 > 150 }.count
+    }
+
     func savePNG(_ path: String) throws {
         guard let pixels = queue.sync(execute: { previous }) else { throw Failure("no frame to save") }
         let image = CIImage(cvPixelBuffer: pixels)
@@ -634,6 +656,19 @@ final class Session {
         return ["first_ms": ms(start, shown[0]), "gaps_ms": gaps, "duration_ms": ms(shown[0], end)]
     }
 
+    /// The main window's title and document, to show which file is in front.
+    func title() -> [String: Any] {
+        var window: CFTypeRef?, found: [String: Any] = [:]
+        AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXMainWindowAttribute as CFString, &window)
+        guard let window else { return [:] }
+        for (key, name) in [("title", kAXTitleAttribute), ("document", kAXDocumentAttribute)] {
+            var value: CFTypeRef?
+            AXUIElementCopyAttributeValue(window as! AXUIElement, name as CFString, &value)
+            found[key] = value as? String
+        }
+        return found
+    }
+
     /// Where the focused text view says its caret is, or nothing if it does not say.
     func caret() -> [String: Any] {
         func read(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -681,6 +716,11 @@ final class Session {
         case "type": return try type(command)
         case "motion": return try motion(command)
         case "caret": return caret()
+        case "title": return title()
+        case "hues":
+            let frame = try checkedWindow()
+            return ["hues": try live().hues(in: CGRect(x: frame.minX + frame.width * 0.3, y: frame.minY + frame.height * 0.2,
+                                                       width: frame.width * 0.35, height: frame.height * 0.4))]
         case "still": return try still(command)
         case "usage": return try usage(pid)
         case "png": try live().savePNG(command["path"] as? String ?? ""); return [:]

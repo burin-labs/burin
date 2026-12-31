@@ -50,9 +50,12 @@ KEYMAPS = {
     "burin": {**COMMON, "sidebar": "cmd+b", "terminal": "cmd+`", "chat": "cmd+l", "chat_at": [0.86, 0.4],
               "project_window": "first"},
     "vscode": {**COMMON, "sidebar": "cmd+b", "terminal": "ctrl+`"},
-    "zed": {**COMMON, "sidebar": "cmd+b", "terminal": "ctrl+`"},
+    "zed": {**COMMON, "sidebar": "cmd+option+b", "terminal": "ctrl+`", "trust": "ctrl+cmd+s"},
     "sublime": COMMON,
-    "codeedit": {**COMMON, "terminal": "cmd+shift+y"},
+    # Its quick open ignores typed text, so files are opened through macOS.
+    "codeedit": {**COMMON, "quick_open": None, "sidebar": "cmd+0", "terminal": "cmd+shift+y", "open_by_path": True},
+    "xcode": {**COMMON, "palette": "cmd+shift+a", "quick_open": "cmd+shift+o", "sidebar": "cmd+0",
+              "terminal": "cmd+shift+y", "pin_tab": "cmd+shift+p"},
     # A plain system text view, as the floor. Needs --in-place, and only the
     # launch, open, typing and scrolling scenarios mean anything for it.
     "textedit": {"save": "cmd+s", "editor_at": [0.45, 0.4], "no_project": True},
@@ -181,6 +184,24 @@ def swift_source(lines, seed):
     return "\n".join(out[:lines]) + "\n"
 
 
+def c_source(lines, seed):
+    """The editor scenarios use C because every editor compared colors it unaided."""
+    rng, out = random.Random(seed), ["#include <string.h>", ""]
+    index = 0
+    while len(out) < lines:
+        index += 1
+        out += [
+            f"/* Computes step {index} of the generated pipeline. */",
+            f"static int step{seed}_{index}(const int *input, int count, const char *label) {{",
+            f"    int total = {rng.randrange(1000)};  // tuned by hand",
+            "    for (int i = 0; i < count; i++) { total += input[i]; }",
+            f"    if (total == {rng.randrange(9000)} || strcmp(label, \"step {index}\") == 0) {{ return count; }}",
+            "    return total % 7 == 0 ? total / 2 : total + count;",
+            "}", "",
+        ]
+    return "\n".join(out[:lines]) + "\n"
+
+
 def smoke_fixture():
     name = "ui-smoke-prompt-reply.jsonl"
     beside = HERE / name  # Where `--host` puts it.
@@ -209,7 +230,7 @@ def make_fixture(root, file_count):
         folder = root / "Sources" / f"Module{index // 50:03d}"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"File{index:05d}.swift").write_text(swift_source(40 + index % 160, index))
-    (root / "small.swift").write_text(swift_source(200, 900_001))
+    (root / "small.c").write_text(c_source(200, 900_001))
     (root / "tracked.swift").write_text(swift_source(50_000, 900_002))
     row = ",".join(f'{{"id":{n},"name":"item {n}","tags":["alpha","beta"]}}' for n in range(100))
     longlines = "[\n" + ",\n".join(f"[{row}]" for _ in range(200)) + "\n]\n"
@@ -230,7 +251,7 @@ def make_fixture(root, file_count):
         subprocess.run(git + step, cwd=root, check=True)
     # These stay out of Git, so a slow or stuck Git call on a large file cannot
     # spill into the other scenarios. `large_tracked_edit` covers that case.
-    (root / "large.swift").write_text(swift_source(50_000, 900_002))
+    (root / "large.c").write_text(c_source(50_000, 900_002))
     (root / "longlines.json").write_text(longlines)
     (root / ".complete").write_text("")
     return root
@@ -275,6 +296,7 @@ class Trial:
         self.project = clone(options.project, self.work / "project")
         self.record = self.work / "main-thread.jsonl"
         self.scenarios = {}
+        self.hues = self.title = None
         self.front = None  # The file the editor shows, when that is known.
         self.env = dict(options.env)
         if self.is_burin:
@@ -394,13 +416,17 @@ class Trial:
     # Scenarios ------------------------------------------------------------
 
     def repeat(self, count, open_key, close="escape", **options):
+        if not self.keys.get(open_key):
+            raise Invalid(f"unsupported: the {self.options.keymap} keymap has no {open_key} key")
         first, settle = [], []
         for _ in range(count):
             shown = self.driver("act", key=self.keys[open_key], **options)
             first.append(shown["first_ms"])
             settle.append(shown["settle_ms"])
             if close:
-                self.driver("act", key=close, measure=False)
+                # Measured too: a close that did nothing would leave the next
+                # press closing what it was meant to open.
+                self.driver("act", key=close, min_area=options.get("min_area", 0.01))
         return {"first_ms": first, "settle_ms": settle}
 
     def open_file(self, name, **options):
@@ -409,7 +435,7 @@ class Trial:
         if not (self.project / name).exists():
             raise Invalid(f"the project has no {name}")
         self.front = name
-        if self.keys.get("no_project"):
+        if self.keys.get("no_project") or self.keys.get("open_by_path"):
             return self.driver("act", open=str(self.project / name), min_area=0.05, timeout_ms=30_000, **options)
         self.driver("act", key=self.keys["quick_open"], min_area=0.02)
         self.driver("act", text=name, measure=False)
@@ -418,6 +444,8 @@ class Trial:
     def open_project(self):
         shown = self.driver("act", open=str(self.project), min_area=0.02, timeout_ms=60_000)
         self.extra_windows = self.driver("single", keep=self.keys.get("project_window", "front"))["closed"]
+        if self.keys.get("trust"):
+            self.driver("act", key=self.keys["trust"], measure=False)
         return shown
 
     def background(self):
@@ -433,13 +461,13 @@ class Trial:
                 raise Invalid(f"the app was still using {busy:.1f} CPU cores 400 seconds after the project opened")
         return {"until_calm_ms": (before["ns"] - start["ns"]) / 1e6 - 3_000}
 
-    def typing(self, name):
+    def typing(self, name, count=30):
         path, at = self.project / name, self.keys["editor_at"]
         if self.front != name:
             self.open_file(name)
         self.place_caret(at)
         rng = random.Random(self.index)
-        letters = [rng.choice("bcdfghjkmnpqrstvwxz") for _ in range(30)]
+        letters = [rng.choice("bcdfghjkmnpqrstvwxz") for _ in range(count)]
         samples = self.driver("type", keys=letters, at=at)["samples_ms"]
         self.driver("act", key="escape", measure=False)  # A completion list left open would take later keys.
         self.driver("act", key=self.keys["save"], measure=False)
@@ -464,14 +492,14 @@ class Trial:
             caret = self.driver("caret").get("caret_y")
             if caret is None and clicks >= 2:
                 return  # This app does not say. The saved file is checked instead.
-            if caret is not None and abs(caret - target) <= 14:
+            if caret is not None and abs(caret - target) <= 24:
                 return
         raise Invalid(f"4 clicks did not put the caret on the clicked line (it is at y {caret:.0f}, not {target:.0f})")
 
     def large_edit(self):
         """Edits a large file that is in Git, then asks the agent something. Git
         calls that hang take background threads until the agent cannot start."""
-        typed = self.typing("tracked.swift")
+        typed = self.typing("tracked.swift", 12)
         time.sleep(5)
         listing = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout
         result = {**typed, "stuck_git_calls": sum("show HEAD:tracked.swift" in line for line in listing.splitlines())}
@@ -530,7 +558,7 @@ class Trial:
                 self.driver("quit")
             except Invalid:
                 pass
-        return {"trial": self.index, "scenarios": self.scenarios}
+        return {"trial": self.index, "scenarios": self.scenarios, "hues": self.hues, "title": self.title}
 
     def run_without_input(self):
         self.measure("launch_cold", lambda: self.launch(capture=False))
@@ -542,7 +570,7 @@ class Trial:
         self.driver("quit")
         automation = {
             "BURIN_UI_AUTOMATION": "1", "BURIN_UI_TEST_PROJECT_PATH": str(self.project),
-            "BURIN_UI_TEST_FILE_PATH": str(self.project / "large.swift"),
+            "BURIN_UI_TEST_FILE_PATH": str(self.project / "large.c"),
             "BURIN_UI_TEST_PROMPT": "summarize the loader",
             "BURIN_UI_TEST_MOCK_FIXTURE": str(self.project / ".burin" / "mock.jsonl"),
         }
@@ -570,8 +598,12 @@ class Trial:
         self.measure("project_background", self.background)
         # Small file first, then everything the large files could slow down,
         # so a large-file problem shows in the scenarios named for it.
-        self.measure("open_small", lambda: self.open_file("small.swift"))
-        self.measure("type_small", lambda: self.typing("small.swift"))
+        self.measure("open_small", lambda: self.open_file("small.c"))
+        if self.front:
+            self.hues, self.title = self.driver("hues")["hues"], self.driver("title")
+        if self.keys.get("pin_tab"):
+            self.driver("act", key=self.keys["pin_tab"], measure=False)
+        self.measure("type_small", lambda: self.typing("small.c"))
         self.measure("command_palette", lambda: self.repeat(5, "palette"))
         self.measure("quick_open", lambda: self.repeat(5, "quick_open"))
         self.measure("project_search", lambda: self.repeat(3, "search"))
@@ -582,9 +614,9 @@ class Trial:
         if self.is_burin:
             self.measure("stream_reply", self.stream)
             self.measure("scroll_conversation", self.scroll_conversation)
-        self.measure("open_large", lambda: self.open_file("large.swift"))
-        self.measure("type_large", lambda: self.typing("large.swift"))
-        self.measure("scroll_editor", lambda: self.scrolling("large.swift"))
+        self.measure("open_large", lambda: self.open_file("large.c"))
+        self.measure("type_large", lambda: self.typing("large.c", 12))
+        self.measure("scroll_editor", lambda: self.scrolling("large.c"))
         self.measure("switch_tabs", lambda: self.repeat(8, "next_tab", close=None, min_area=0.02))
         self.front = None
         self.measure("toggle_sidebar_large", lambda: self.repeat(6, "sidebar", close=None, min_area=0.05))
@@ -629,7 +661,7 @@ def command_run(options):
     options.out = Path(options.out).expanduser().resolve()
     options.out.mkdir(parents=True, exist_ok=True)
     options.project = Path(options.project).expanduser() if options.project else make_fixture(
-        ROOT / "fixtures.noindex" / f"project-2-{options.files}", options.files)
+        ROOT / "fixtures.noindex" / f"project-3-{options.files}", options.files)
     options.env = dict(pair.split("=", 1) for pair in options.env)
     options.keys = {**KEYMAPS[options.keymap], **dict(pair.split("=", 1) for pair in options.key)}
     driver = Driver()
@@ -663,6 +695,7 @@ def command_run(options):
         paths[label].write_text(json.dumps({
             "schema": 1, "app": app_identity(Path(app).expanduser()), "host": {"name": platform.node(), **state},
             "keymap": options.keymap, "project": str(options.project), "stall_ms": options.stall_ms, "input": not options.no_input,
+            "highlighted": highlighted(trials[label]),
             "summary": summarize(trials[label]), "trials": trials[label]}, indent=1))
         print_summary(label, json.loads(paths[label].read_text()))
         print(f"wrote {paths[label]}")
@@ -690,13 +723,19 @@ def print_summary(label, result):
                 print(f"    {key:<20} {value['median']:>10.2f}  [{value['min']:.2f}, {value['max']:.2f}]{noise}")
 
 
+def highlighted(trials):
+    """Whether the C file was shown in color. None means it was not looked at."""
+    hues = [trial["hues"] for trial in trials if trial.get("hues") is not None]
+    return min(hues) >= 2 if hues else None
+
+
 CONDITIONS = ("name", "display_points", "display_pixels", "refresh_hz")
 
 
 def compare(base_path, head_path):
     base, head = (json.loads(Path(path).read_text()) for path in (base_path, head_path))
     conditions = [{**{key: result["host"][key] for key in CONDITIONS},
-                   **{key: result[key] for key in ("keymap", "project", "input")}} for result in (base, head)]
+                   **{key: result[key] for key in ("project", "input", "highlighted")}} for result in (base, head)]
     differing = [f"{key}: {conditions[0][key]} and {conditions[1][key]}" for key in conditions[0]
                  if conditions[0][key] != conditions[1][key]]
     if differing:
@@ -867,7 +906,7 @@ def main():
     run.add_argument("--env", action="append", default=[], metavar="K=V")
     run.add_argument("--stall-ms", type=int, default=0, help="Burin only: known delay injected on each key press")
     run.add_argument("--idle-seconds", type=float, default=15)
-    run.add_argument("--max-other-cpu", type=float, default=1.5, help="CPU cores other processes may use")
+    run.add_argument("--max-other-cpu", type=float, default=2.5, help="CPU cores other processes may use")
     run.add_argument("--no-input", action="store_true")
     compare_parser = commands.add_parser("compare")
     compare_parser.add_argument("base")

@@ -26,7 +26,7 @@ def result_file(folder, name, values, host=HOST):
         for index, value in enumerate(values)]
     path = Path(folder) / name
     path.write_text(json.dumps({
-        "host": host, "keymap": "burin", "project": "p", "input": True, "summary": ide_perf.summarize(trials), "trials": trials}))
+        "host": host, "keymap": "burin", "project": "p", "input": True, "highlighted": True, "summary": ide_perf.summarize(trials), "trials": trials}))
     return path
 
 
