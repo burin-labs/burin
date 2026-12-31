@@ -1604,7 +1604,6 @@
 "LLM Model" = "LLMモデル";
 "LLM call" = "LLM 呼び出し";
 "LLM metadata" = "LLMメタデータ";
-"LLM model" = "LLMモデル";
 "LSP servers" = "LSP サーバー";
 "Label" = "ラベル";
 "Language and tips" = "言語とヒント";
@@ -2590,7 +2589,6 @@
 "Reset to Auto-Detect" = "自動検出にリセット";
 "Reset to default" = "デフォルトに戻す";
 "Reset to defaults" = "デフォルトに戻す";
-"Reset to profile defaults" = "プロファイルのデフォルトに戻す";
 "Residual risk: %@" = "残留リスク: %1$@";
 "Resolve" = "解決";
 "Resolve conflicts manually, then save" = "競合を手動で解決してから保存";
@@ -3446,7 +3444,6 @@
 "When on, Burin spawns Harn with the OTLP exporter configured to use the endpoint below. The current session-redaction policy still scrubs auth headers and OAuth tokens before they leave the process." = "有効にすると、Burin は下のエンドポイントを使用するよう設定された OTLP エクスポーター付きで Harn を起動します。現在のセッション赤線除去ポリシーでは、auth ヘッダーと OAuth トークンはプロセスを離れる前に引き続き除去されます。";
 "When the Ship Captain proposes a candidate slice, it will appear here for ≤1-minute review." = "Ship Captain が候補スライスを提案すると、ここに表示され、最大 1 分間レビューできます。";
 "When the agent sees this" = "エージェントがこれを見ると";
-"Where Burin can send model requests" = "Burin がモデル要求を送信できる場所";
 "Where model requests may go" = "モデル要求を送信できる先";
 "Whether the terminal follows the editor appearance or stays dark/light." = "ターミナルがエディタの外観に従うか、ダーク/ライトのままにするかを指定します。";
 "Whole word" = "完全一致";

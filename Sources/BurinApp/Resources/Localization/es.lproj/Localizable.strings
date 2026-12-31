@@ -1604,7 +1604,6 @@
 "LLM Model" = "Modelo LLM";
 "LLM call" = "Llamada al LLM";
 "LLM metadata" = "Metadatos del LLM";
-"LLM model" = "Modelo LLM";
 "LSP servers" = "Servidores LSP";
 "Label" = "Etiqueta";
 "Language and tips" = "Idioma y consejos";
@@ -2590,7 +2589,6 @@
 "Reset to Auto-Detect" = "Restablecer a detección automática";
 "Reset to default" = "Restablecer al valor predeterminado";
 "Reset to defaults" = "Restablecer a los valores predeterminados";
-"Reset to profile defaults" = "Restablecer a los valores predeterminados del perfil";
 "Residual risk: %@" = "Riesgo residual: %1$@";
 "Resolve" = "Resolver";
 "Resolve conflicts manually, then save" = "Resuelve los conflictos manualmente y luego guarda";
@@ -3446,7 +3444,6 @@
 "When on, Burin spawns Harn with the OTLP exporter configured to use the endpoint below. The current session-redaction policy still scrubs auth headers and OAuth tokens before they leave the process." = "Cuando está activado, Burin inicia Harn con el exportador OTLP configurado para usar el extremo indicado abajo. La política actual de redacción de la sesión sigue limpiando los encabezados de autenticación y los tokens OAuth antes de que salgan del proceso.";
 "When the Ship Captain proposes a candidate slice, it will appear here for ≤1-minute review." = "Cuando el Ship Captain proponga un fragmento candidato, aparecerá aquí para revisión durante ≤1 minuto.";
 "When the agent sees this" = "Cuando el agente vea esto";
-"Where Burin can send model requests" = "Dónde puede enviar Burin las solicitudes de modelo";
 "Where model requests may go" = "A dónde pueden ir las solicitudes de modelo";
 "Whether the terminal follows the editor appearance or stays dark/light." = "Si la terminal sigue la apariencia del editor o permanece en oscuro/claro.";
 "Whole word" = "Palabra completa";

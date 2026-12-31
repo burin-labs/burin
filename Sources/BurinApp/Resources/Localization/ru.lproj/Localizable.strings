@@ -1604,7 +1604,6 @@
 "LLM Model" = "Модель LLM";
 "LLM call" = "Вызов LLM";
 "LLM metadata" = "Метаданные LLM";
-"LLM model" = "Модель LLM";
 "LSP servers" = "Серверы LSP";
 "Label" = "Метка";
 "Language and tips" = "Язык и подсказки";
@@ -2590,7 +2589,6 @@
 "Reset to Auto-Detect" = "Сбросить на автоопределение";
 "Reset to default" = "Сбросить до значений по умолчанию";
 "Reset to defaults" = "Сбросить настройки по умолчанию";
-"Reset to profile defaults" = "Сбросить настройки профиля по умолчанию";
 "Residual risk: %@" = "Остаточный риск: %1$@";
 "Resolve" = "Разрешить";
 "Resolve conflicts manually, then save" = "Разрешите конфликты вручную, затем сохраните";
@@ -3445,7 +3443,6 @@
 "When on, Burin spawns Harn with the OTLP exporter configured to use the endpoint below. The current session-redaction policy still scrubs auth headers and OAuth tokens before they leave the process." = "Когда включено, Burin запускает Harn с экспортером OTLP, настроенным на конечную точку ниже. Текущая политика редактирования сеанса по-прежнему скрывает заголовки аутентификации и токены OAuth, прежде чем они покинут процесс.";
 "When the Ship Captain proposes a candidate slice, it will appear here for ≤1-minute review." = "Когда Ship Captain предложит кандидата на фрагмент, он появится здесь для проверки в течение ≤1 минуты.";
 "When the agent sees this" = "Когда агент видит это";
-"Where Burin can send model requests" = "Куда Burin может отправлять запросы к модели";
 "Where model requests may go" = "Куда могут направляться запросы к модели";
 "Whether the terminal follows the editor appearance or stays dark/light." = "Следует ли терминалу оформлению редактора или оставаться в тёмной/светлой теме.";
 "Whole word" = "Слово целиком";

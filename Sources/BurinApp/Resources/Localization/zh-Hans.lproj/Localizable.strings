@@ -1604,7 +1604,6 @@
 "LLM Model" = "LLM 模型";
 "LLM call" = "LLM 调用";
 "LLM metadata" = "LLM 元数据";
-"LLM model" = "LLM 模型";
 "LSP servers" = "LSP 服务器";
 "Label" = "标签";
 "Language and tips" = "语言与提示";
@@ -2590,7 +2589,6 @@
 "Reset to Auto-Detect" = "重置为自动检测";
 "Reset to default" = "重置为默认值";
 "Reset to defaults" = "重置为默认设置";
-"Reset to profile defaults" = "重置为配置文件默认值";
 "Residual risk: %@" = "残余风险：%1$@";
 "Resolve" = "解决";
 "Resolve conflicts manually, then save" = "手动解决冲突，然后保存";
@@ -3446,7 +3444,6 @@
 "When on, Burin spawns Harn with the OTLP exporter configured to use the endpoint below. The current session-redaction policy still scrubs auth headers and OAuth tokens before they leave the process." = "开启后，Burin 会启动 Harn，并将 OTLP 导出器配置为使用下方的端点。当前的会话脱敏策略仍会在 auth headers 和 OAuth tokens 离开进程之前将其清除。";
 "When the Ship Captain proposes a candidate slice, it will appear here for ≤1-minute review." = "当 Ship Captain 提出一个候选切片时，它会显示在这里供 ≤1 分钟审核。";
 "When the agent sees this" = "当 agent 看到这条内容时";
-"Where Burin can send model requests" = "Burin 可以将模型请求发送到的位置";
 "Where model requests may go" = "模型请求可能发送到的位置";
 "Whether the terminal follows the editor appearance or stays dark/light." = "终端是跟随编辑器外观还是保持深色/浅色。";
 "Whole word" = "全字匹配";
