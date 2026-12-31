@@ -90,6 +90,8 @@ jobs:
         run: |
           ./scripts/harnw test scripts/tests/test_check_chrome_colors_harn.harn
           ./scripts/harnw run scripts/check-chrome-colors.harn -- --check
+      - name: Check that the help pages match the commands, shortcuts and settings
+        run: ./scripts/harnw run scripts/check-documentation-contracts.harn
 
   # The Swift package links one Rust library and its tests drive one Rust binary.
   # Each has its own job, because together they took 31 minutes on one runner.
