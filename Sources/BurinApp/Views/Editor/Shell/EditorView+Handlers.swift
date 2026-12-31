@@ -118,10 +118,17 @@ extension EditorView {
     func handleCursorMoved(_ notification: Notification) {
         guard let line = notification.userInfo?["line"] as? Int,
               let column = notification.userInfo?["column"] as? Int else { return }
+        // Another window may show the same file, with a caret of its own.
+        if let source = notification.object as? NSWindow, source !== services.window { return }
+        let file = (notification.userInfo?["filePath"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? selectedFilePath
         let isOnNewLine = caret.line != line
-        caret.move(toLine: line, column: column, in: selectedFilePath)
-        EditorStateProvider.shared.cursorLine = line
-        EditorStateProvider.shared.cursorColumn = column
+        caret.move(toLine: line, column: column, in: file)
+        if services.window?.isBehindAnotherProject != true {
+            EditorStateProvider.shared.cursorLine = line
+            EditorStateProvider.shared.cursorColumn = column
+        }
+        // The other half of a split can show another file.
+        guard file == selectedFilePath else { return }
         services.selection.outline.moveCaret(toLine: line)
         if isOnNewLine { showCaretScope() }
     }

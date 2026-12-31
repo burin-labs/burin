@@ -80,6 +80,61 @@ final class FileSwitchRedrawTests: XCTestCase {
         }
     }
 
+    /// The panes skip the window's redraws, so each has to notice a theme itself.
+    /// Both themes are dark: a change between light and dark redraws everything.
+    func testPanesTakeANewThemeWithoutAChangeOfAppearance() throws {
+        let themes = ThemeManager.shared
+        let (pack, scheme) = (themes.themePack, themes.colorScheme)
+        defer { (themes.themePack, themes.colorScheme) = (pack, scheme) }
+        themes.colorScheme = .dark
+        themes.themePack = .cornflowerGarden
+        try openWindow()
+        let before = try picture(of: window)
+        themes.themePack = .heritageViolet
+        window.settle(2)
+        let after = try picture(of: window)
+
+        let fresh = try MountedEditorWindow(beside: window)
+        defer { fresh.close() }
+        XCTAssertTrue(fresh.wait { fresh.services.conversation.projectRoot == fresh.directory.path })
+        fresh.services.selection.path = window.services.selection.path
+        fresh.settle(3)
+        let expected = try picture(of: fresh)
+
+        let sizes = window.services.paneSizes
+        for (name, pane) in [
+            ("sidebar", 0..<sizes.fileTree), ("assistant", window.hosting.bounds.width - sizes.assistant..<window.hosting.bounds.width)
+        ] {
+            XCTAssertGreaterThan(difference(before, after, across: pane), 0.2, "\(name) shows both themes alike")
+            XCTAssertLessThan(difference(after, expected, across: pane), 0.01, "\(name) kept colors of the old theme")
+        }
+    }
+
+    private func picture(of window: MountedEditorWindow) throws -> NSBitmapImageRep {
+        let view = window.hosting
+        let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: image)
+        return image
+    }
+
+    /// The share of sampled points whose color differs.
+    private func difference(_ one: NSBitmapImageRep, _ two: NSBitmapImageRep, across pane: Range<CGFloat>) -> Double {
+        let scale = CGFloat(one.pixelsWide) / window.hosting.bounds.width
+        var (different, total) = (0, 0)
+        for x in stride(from: Int(pane.lowerBound * scale) + 6, to: Int(pane.upperBound * scale) - 6, by: 7) {
+            for y in stride(from: 4, to: one.pixelsHigh - 60, by: 7) {
+                guard let a = one.colorAt(x: x, y: y), let b = two.colorAt(x: x, y: y) else { continue }
+                total += 1
+                let gap = max(
+                    abs(a.redComponent - b.redComponent), abs(a.greenComponent - b.greenComponent),
+                    abs(a.blueComponent - b.blueComponent)
+                )
+                if gap > 0.012 { different += 1 }
+            }
+        }
+        return Double(different) / Double(max(total, 1))
+    }
+
     private func redraws(during change: () -> Void) -> [String: Int] {
         let before = BodyCounts.counts
         change()

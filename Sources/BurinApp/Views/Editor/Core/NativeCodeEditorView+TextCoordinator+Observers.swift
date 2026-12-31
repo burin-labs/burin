@@ -44,8 +44,9 @@ extension NativeCodeEditorView.Coordinator {
     /// agent, a rename, the other pane. Only what differs is replaced, as one
     /// undo step. Replacing everything unseen by the undo manager would leave
     /// earlier steps pointing at the wrong text.
-    func takeOutsideChange(_ newText: String) {
-        guard let textView else { return }
+    @discardableResult
+    func takeOutsideChange(_ newText: String) -> TextReplacement? {
+        guard let textView else { return nil }
         var target = newText
         let isComposing = textView.hasMarkedText()
         if isComposing {
@@ -54,7 +55,8 @@ extension NativeCodeEditorView.Coordinator {
             textView.unmarkText()
         }
         documentText = newText
-        if let change = TextDifference.replacement(from: currentText, to: target) {
+        let replaced = TextDifference.replacement(from: currentText, to: target)
+        if let change = replaced {
             let selections = textView.burinSelectedRanges.map { $0.moved(by: change) }
             isTakingOutsideChange = true
             textView.breakUndoCoalescing()
@@ -68,10 +70,10 @@ extension NativeCodeEditorView.Coordinator {
             textView.setBurinSelectedRanges(selections)
             isTakingOutsideChange = false
         }
-        guard isComposing else { return }
         // The document lacks the composed characters. Not now: this can run
         // while SwiftUI is updating its views.
-        DispatchQueue.main.async { [weak self] in self?.sendTextToDocument() }
+        if isComposing { DispatchQueue.main.async { [weak self] in self?.sendTextToDocument() } }
+        return replaced
     }
 
     /// `newText` with the characters being composed put where they now belong.
@@ -130,7 +132,7 @@ extension NativeCodeEditorView.Coordinator {
         let cursor = textView.lspPosition(at: primarySelection.location)
         NotificationCenter.default.post(
             name: .editorCursorMoved,
-            object: nil,
+            object: textView.window,
             userInfo: ["line": cursor.line + 1, "column": cursor.character + 1, "filePath": filePath ?? ""]
         )
     }
@@ -144,6 +146,7 @@ extension NativeCodeEditorView.Coordinator {
               primary.length > 0,
               NSMaxRange(primary) <= nsText.length else {
             MainActor.assumeIsolated {
+                guard textView.window?.isBehindAnotherProject != true else { return }
                 EditorStateProvider.shared.selections = editorSelections
                 EditorStateProvider.shared.selectedText = ""
             }
@@ -152,6 +155,7 @@ extension NativeCodeEditorView.Coordinator {
         }
         selectedText = nsText.substring(with: primary)
         MainActor.assumeIsolated {
+            guard textView.window?.isBehindAnotherProject != true else { return }
             EditorStateProvider.shared.selections = editorSelections
             EditorStateProvider.shared.selectedText = selectedText
         }
@@ -161,7 +165,7 @@ extension NativeCodeEditorView.Coordinator {
     private func postSelectionsChanged(_ ranges: [NSRange]) {
         NotificationCenter.default.post(
             name: .editorSelectionsChanged,
-            object: nil,
+            object: lineIndex,
             userInfo: [
                 "ranges": ranges,
                 "filePath": filePath ?? ""
@@ -480,9 +484,11 @@ extension NativeCodeEditorView.Coordinator {
     }
 }
 
-private extension NSRange {
+typealias TextReplacement = (range: NSRange, text: String)
+
+extension NSRange {
     /// Where the same text is once `change` has been made.
-    func moved(by change: (range: NSRange, text: String)) -> NSRange {
+    func moved(by change: TextReplacement) -> NSRange {
         let added = change.text.utf16.count
         func moved(_ position: Int) -> Int {
             if position <= change.range.location { return position }

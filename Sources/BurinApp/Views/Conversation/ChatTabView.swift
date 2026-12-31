@@ -11,9 +11,10 @@ import BurinCore
 enum ChatTabPage {
     static let size = 12
 
-    /// The page holding the active chat. Choosing another tab on it moves none of them.
+    /// The page holding the active chat. Choosing another tab on it moves none
+    /// of them, so the last page is short rather than borrowing from the one before.
     static func range(count: Int, active: Int?) -> Range<Int> {
-        let start = min((active ?? 0) / size * size, max(0, count - size))
+        let start = (active ?? 0) / size * size
         return start..<min(count, start + size)
     }
 }

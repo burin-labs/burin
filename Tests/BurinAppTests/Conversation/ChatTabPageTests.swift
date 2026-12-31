@@ -4,17 +4,22 @@ import XCTest
 
 @MainActor
 final class ChatTabPageTests: XCTestCase {
-    func testThePageHoldsTheActiveChatAndNeverMoreThanItsSize() {
+    func testChoosingAnyTabOnAPageMovesNoTabs() {
         XCTAssertEqual(ChatTabPage.range(count: 0, active: nil), 0..<0)
         XCTAssertEqual(ChatTabPage.range(count: 5, active: 4), 0..<5)
         XCTAssertEqual(ChatTabPage.range(count: 500, active: nil), 0..<12)
         XCTAssertEqual(ChatTabPage.range(count: 500, active: 11), 0..<12)
         XCTAssertEqual(ChatTabPage.range(count: 500, active: 12), 12..<24)
-        XCTAssertEqual(ChatTabPage.range(count: 500, active: 499), 488..<500)
-        for active in 0..<500 {
-            let page = ChatTabPage.range(count: 500, active: active)
-            XCTAssertTrue(page.contains(active))
-            XCTAssertEqual(page.count, ChatTabPage.size)
+        XCTAssertEqual(ChatTabPage.range(count: 500, active: 499), 492..<500)
+        for count in [1, 11, 12, 13, 24, 25, 500] {
+            for active in 0..<count {
+                let page = ChatTabPage.range(count: count, active: active)
+                XCTAssertTrue(page.contains(active))
+                XCTAssertLessThanOrEqual(page.count, ChatTabPage.size)
+                for other in page {
+                    XCTAssertEqual(ChatTabPage.range(count: count, active: other), page, "\(active) to \(other) of \(count)")
+                }
+            }
         }
     }
 

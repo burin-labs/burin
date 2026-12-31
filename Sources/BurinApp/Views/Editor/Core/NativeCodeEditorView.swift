@@ -218,7 +218,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.enableGhostText = enableGhostText
 
         // Each of these restyles the whole document, even when nothing changed.
-        if didFontChange { documentView.keepingPlace { textView.font = font } }
+        if didFontChange { documentView.keepingPlace { textView.font = font; return nil } }
         if didTextColorChange {
             textView.textColor = textColor
             context.coordinator.gutterView?.currentLineColor = textColor
@@ -762,16 +762,24 @@ final class NativeEditorDocumentView: NSView {
     }
 
     /// Runs a change that leaves the document without layout, such as new text
-    /// or a new font, and puts the same line back at the top of the view.
-    func keepingPlace(_ change: () -> Void) {
-        guard let coordinator = textView.editorCoordinator else { return change() }
+    /// or a new font, and puts the same line back at the top of the view. The
+    /// change returns the text it replaced, which can move that line.
+    func keepingPlace(_ change: () -> TextReplacement?) {
+        guard let coordinator = textView.editorCoordinator else { return _ = change() }
         let top = hasTextWithoutLayout ? heldLine : topVisibleLine()
         let line = top.map { max(0, coordinator.lineIndex.lineCount(startingBefore: $0.character + 1) - 1) }
         let column = top.flatMap { top in line.map { top.character - coordinator.currentLineStarts[$0] } }
         placeText {
-            change()
-            guard let top, let line, let column, textLength > 0 else { return heldLine = nil }
+            let replaced = change()
+            guard let top, var line, var column, textLength > 0 else { return heldLine = nil }
             let starts = coordinator.currentLineStarts
+            // Text above grew or shrank. Inside the replaced text no line is
+            // the same one, so there the line number has to do.
+            if let replaced, top.character >= NSMaxRange(replaced.range) {
+                let moved = NSRange(location: top.character, length: 0).moved(by: replaced).location
+                line = max(0, coordinator.lineIndex.lineCount(startingBefore: moved + 1) - 1)
+                column = moved - starts[line]
+            }
             let start = starts[min(line, starts.count - 1)]
             let end = line + 1 < starts.count ? starts[line + 1] : textLength
             let character = min(start + column, max(start, end - 1), textLength - 1)

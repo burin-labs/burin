@@ -1,3 +1,4 @@
+import BurinCore
 import XCTest
 @testable import BurinApp
 
@@ -26,5 +27,22 @@ final class WatchedEnvFileTests: XCTestCase {
         }
         try expect("four", after: "replacing it") { try "MODEL=four\n".write(to: file, atomically: true, encoding: .utf8) }
         try expect(nil, after: "deleting it") { try FileManager.default.removeItem(at: file) }
+
+        // Launched from Finder the watched folder is "/": other files must not count as a change.
+        let quiet = expectation(forNotification: WatchedEnvFile.didChange, object: env)
+        quiet.isInverted = true
+        for i in 0..<50 { try "x".write(to: folder.appendingPathComponent("\(i)"), atomically: true, encoding: .utf8) }
+        wait(for: [quiet], timeout: 0.5)
+    }
+
+    func testAFileThatStopsCountingGivesNothingAtOnce() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).env")
+        try "MODEL=one\n".write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let isTrusted = MutexBox(initialState: true)
+        let env = WatchedEnvFile(paths: [file.path], counting: { _ in isTrusted.withLock { $0 } })
+        XCTAssertEqual(env.values["MODEL"], "one")
+        isTrusted.withLock { $0 = false }
+        XCTAssertNil(env.values["MODEL"])
     }
 }

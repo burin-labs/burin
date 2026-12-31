@@ -133,10 +133,12 @@ class ModelRegistry: ObservableObject {
     /// The catalog plus the local server's models. Views ask for the selected
     /// model several times per redraw, and building this decodes settings.
     private var cachedModels: [LLMModel]?
-    /// Where the selected model would run, and the model that was worked out for.
-    private var cachedRoute: (model: LLMModel, route: HarnLLMEnvironment.Route)?
+    /// Where the selected model would run from each project, and the model that
+    /// was worked out for. A project's own `.env` can hold the deciding key.
+    private var cachedRoutes: [String?: (model: LLMModel, route: HarnLLMEnvironment.Route)] = [:]
+    private var projectFiles: [String: (file: WatchedEnvFile, changes: AnyCancellable)] = [:]
     private var settingsObservers: Set<AnyCancellable> = []
-    /// Can hold the key that decides `selectedRoute`.
+    /// Can hold the key that decides the route.
     private let credentialFile: WatchedEnvFile?
 
     static func loadModelsFromConfig(registry: ProviderRegistry = .shared) -> [LLMModel] {
@@ -196,7 +198,13 @@ class ModelRegistry: ObservableObject {
         self.openWeightBackend = LLMProviderType(rawValue: backendRaw) ?? .openrouter
         // Only the app's own registry follows the app's own files.
         self.credentialFile = defaults === UserDefaults.standard
-            ? WatchedEnvFile(paths: SecretsManager.defaultEnvCandidates(environment: ProcessInfo.processInfo.environment))
+            ? WatchedEnvFile(paths: CredentialPrecedence.defaultDotEnvCandidates(
+                environment: ProcessInfo.processInfo.environment,
+                projectRoots: CredentialPrecedence.projectRoots(
+                    explicit: nil, environment: ProcessInfo.processInfo.environment
+                ),
+                extraCandidates: [Bundle.main.bundlePath + "/../../.env"]
+            ))
             : nil
         if selectionPreference == .user { repairSelectionIfNeeded() }
         observeSettings()
@@ -207,6 +215,7 @@ class ModelRegistry: ObservableObject {
                 guard let self else { return }
                 self.installedLocalModel = nil
                 self.selectedLocalModelStatus = nil
+                self.forgetRoutes()
                 self.scheduleSelection()
             }
         }
@@ -221,7 +230,7 @@ class ModelRegistry: ObservableObject {
             .merge(with: center.publisher(for: WatchedEnvFile.didChange, object: LocalLLMSettings.environmentFile))
             .sink { [weak self] _ in
                 self?.cachedModels = nil
-                self?.objectWillChange.send()
+                self?.forgetRoutes()
             }
             .store(in: &settingsObservers)
         let keys = SecretsManager.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher()
@@ -232,19 +241,9 @@ class ModelRegistry: ObservableObject {
         keys.merge(with: files)
             .debounce(for: .milliseconds(20), scheduler: DispatchQueue.main)
             .sink { [weak self] in
-                self?.cachedRoute = nil
-                self?.objectWillChange.send()
+                self?.forgetRoutes()
             }
             .store(in: &settingsObservers)
-    }
-
-    /// Where the selected model would run. For display: a turn resolves its own.
-    var selectedRoute: HarnLLMEnvironment.Route {
-        let model = selectedModel
-        if let cachedRoute, cachedRoute.model == model { return cachedRoute.route }
-        let route = HarnLLMEnvironment.route(providerName: model.provider.harnName, modelName: model.id)
-        cachedRoute = (model, route)
-        return route
     }
 
     /// Open-weight models filtered to the selected backend (+ HuggingFace).
@@ -661,6 +660,31 @@ class ModelRegistry: ObservableObject {
     func createProviderInfo() -> LLMProviderInfo {
         let model = selectedModel
         return LLMProviderInfo(providerName: model.provider.rawValue, modelId: model.id)
+    }
+}
+
+extension ModelRegistry {
+    private func forgetRoutes() {
+        cachedRoutes = [:]
+        objectWillChange.send()
+    }
+
+    /// Where the selected model would run for a turn in `projectRoot`. For
+    /// display: a turn resolves its own.
+    func selectedRoute(in projectRoot: String?) -> HarnLLMEnvironment.Route {
+        let model = selectedModel
+        if let cached = cachedRoutes[projectRoot], cached.model == model { return cached.route }
+        if let projectRoot, projectFiles[projectRoot] == nil {
+            let file = WatchedEnvFile(paths: [(projectRoot as NSString).appendingPathComponent(".env")])
+            let changes = NotificationCenter.default.publisher(for: WatchedEnvFile.didChange, object: file)
+                .sink { [weak self] _ in self?.forgetRoutes() }
+            projectFiles[projectRoot] = (file, changes)
+        }
+        let route = HarnLLMEnvironment.route(
+            providerName: model.provider.harnName, modelName: model.id, projectRoot: projectRoot
+        )
+        cachedRoutes[projectRoot] = (model, route)
+        return route
     }
 }
 

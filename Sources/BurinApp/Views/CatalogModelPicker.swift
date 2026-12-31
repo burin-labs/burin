@@ -10,6 +10,8 @@ import BurinCore
 
 struct CatalogModelPickerButton: View {
     @ObservedObject var modelRegistry: ModelRegistry
+    /// Its `.env` can hold the key a turn would use.
+    let projectRoot: String?
 
     let accessibilityIdentifier: String
     let isProviderConfigured: (LLMProviderType) -> Bool
@@ -21,12 +23,14 @@ struct CatalogModelPickerButton: View {
 
     init(
         modelRegistry: ModelRegistry,
+        projectRoot: String?,
         accessibilityIdentifier: String,
         isProviderConfigured: @escaping (LLMProviderType) -> Bool,
         wraps: Bool = false,
         onSelection: ((LLMModel) -> Void)? = nil
     ) {
         self.modelRegistry = modelRegistry
+        self.projectRoot = projectRoot
         self.accessibilityIdentifier = accessibilityIdentifier
         self.isProviderConfigured = isProviderConfigured
         self.wraps = wraps
@@ -35,13 +39,13 @@ struct CatalogModelPickerButton: View {
 
     var body: some View {
         let _: Void = BodyCounts.note(Self.self)
-        let route = modelRegistry.selectedRoute
+        let route = modelRegistry.selectedRoute(in: projectRoot)
         Button(action: { isPresented.toggle() }, label: {
             HStack(spacing: 4) {
                 // While loading there is no model yet, so no route to name.
                 Text(modelRegistry.isAwaitingAutomaticModel
                      ? modelRegistry.selectedModelStatusName
-                     : "\(modelRegistry.selectedModelStatusName) (\(route.supply.shortLabel))")
+                     : "\(modelRegistry.selectedModelStatusName) (\(route.shortLabel))")
                     .font(.burin(BurinFontSize.label))
                     .foregroundColor(.secondary)
                     .lineLimit(wraps ? nil : 1)
@@ -59,6 +63,7 @@ struct CatalogModelPickerButton: View {
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             CatalogModelPickerContent(
                 modelRegistry: modelRegistry,
+                projectRoot: projectRoot,
                 isProviderConfigured: isProviderConfigured,
                 onSelection: { model in
                     onSelection?(model)
@@ -71,13 +76,15 @@ struct CatalogModelPickerButton: View {
         .accessibilityLabel("Model picker")
         .accessibilityValue(
             "\(modelRegistry.selectedProvider.rawValue), \(modelRegistry.selectedModelDisplayName), "
-                + "\(route.supply.displayLabel), \(modelRegistry.selectionOriginLabel)"
+                + "\(route.displayLabel), \(modelRegistry.selectionOriginLabel)"
         )
     }
 }
 
 struct CatalogModelPickerContent: View {
     @ObservedObject var modelRegistry: ModelRegistry
+    /// Its `.env` can hold the key a turn would use.
+    let projectRoot: String?
 
     /// Extra credential knowledge the embedding surface already has. Every
     /// read ORs this with `ModelProviderStatus.isConfigured`, so the default
@@ -97,12 +104,14 @@ struct CatalogModelPickerContent: View {
 
     init(
         modelRegistry: ModelRegistry,
+        projectRoot: String? = nil,
         showsCatalog: Bool = false,
         scrollsContent: Bool = true,
         isProviderConfigured: @escaping (LLMProviderType) -> Bool = { _ in false },
         onSelection: ((LLMModel) -> Void)? = nil
     ) {
         self.modelRegistry = modelRegistry
+        self.projectRoot = projectRoot
         self.isProviderConfigured = isProviderConfigured
         self.onSelection = onSelection
         self.scrollsContent = scrollsContent
@@ -173,7 +182,7 @@ struct CatalogModelPickerContent: View {
     }
 
     private var pickerHeader: some View {
-        let route = modelRegistry.selectedRoute
+        let route = modelRegistry.selectedRoute(in: projectRoot)
         let current = selection
         return HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 3) {
@@ -188,7 +197,7 @@ struct CatalogModelPickerContent: View {
                     .foregroundColor(modelRegistry.selectionFallbackReason == nil ? .secondary : .orange)
             }
             Spacer()
-            Text("\(modelRegistry.selectionOriginLabel), \(route.supply.displayLabel)")
+            Text("\(modelRegistry.selectionOriginLabel), \(route.displayLabel)")
                 .font(.burin(BurinFontSize.caption, weight: .medium))
                 .foregroundColor(.secondary)
         }

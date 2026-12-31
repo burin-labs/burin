@@ -13,10 +13,16 @@ final class MountedEditorWindow {
     let directory: URL
     private let window: NSWindow
     private var savedEnvironment: [String: String?] = [:]
+    private let ownsDirectory: Bool
 
-    init(files: [String: String], opensProject: Bool = true, prepare: (URL) throws -> Void = { _ in }) throws {
+    /// `beside` opens a second window on that window's project.
+    init(
+        files: [String: String] = [:], beside other: MountedEditorWindow? = nil, opensProject: Bool = true,
+        prepare: (URL) throws -> Void = { _ in }
+    ) throws {
         let services = services
-        directory = FileManager.default.temporaryDirectory
+        ownsDirectory = other == nil
+        directory = other?.directory ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("EditorWindow-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for (name, text) in files {
@@ -46,7 +52,7 @@ final class MountedEditorWindow {
         for (key, value) in savedEnvironment {
             if let value { setenv(key, value, 1) } else { unsetenv(key) }
         }
-        try? FileManager.default.removeItem(at: directory)
+        if ownsDirectory { try? FileManager.default.removeItem(at: directory) }
     }
 
     func path(_ name: String) -> String { directory.appendingPathComponent(name).path }

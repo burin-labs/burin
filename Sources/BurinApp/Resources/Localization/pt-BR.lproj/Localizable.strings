@@ -2054,6 +2054,7 @@
 "Omitted" = "Omitido";
 "On" = "Ativado";
 "On a timer" = "Em um temporizador";
+"On another computer" = "Em outro computador";
 "On this Mac" = "Neste Mac";
 "On this Mac only" = "Somente neste Mac";
 "On-device — runs locally, free, no data leaves your Mac." = "No dispositivo — executa localmente, gratuito, nenhum dado sai do seu Mac.";
@@ -2746,6 +2747,7 @@
 "Runs" = "Execuções";
 "Runs appear after a trigger dispatches." = "As execuções aparecem depois que um acionador é disparado.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "Executa tudo automaticamente. Sem confirmações. Modo mais rápido — confie totalmente no agente.";
+"Runs on %@, not on this Mac." = "Executado em %1$@, não neste Mac.";
 "Runs on the local %@ provider." = "Executa no provedor local %1$@.";
 "Runtime" = "Tempo de execução";
 "Runtime environment" = "Ambiente de execução";
@@ -3630,6 +3632,7 @@
 "off" = "desativado";
 "ok" = "ok";
 "on" = "ativado";
+"on another computer" = "em outro computador";
 "on this Mac" = "neste Mac";
 "over budget" = "acima do orçamento";
 "p50 %@" = "p50 %1$@";

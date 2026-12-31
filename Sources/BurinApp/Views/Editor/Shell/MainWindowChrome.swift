@@ -25,6 +25,13 @@ final class WindowButtonSpace: ObservableObject {
 extension NSWindow {
     /// True for a window that holds a project, not Settings or a panel.
     var isProjectWindow: Bool { toolbar?.identifier == MainWindowChrome.toolbarIdentifier }
+
+    /// True while the person works in a different project window. Its editors
+    /// can still move, when that window edits a file both show.
+    var isBehindAnotherProject: Bool {
+        guard let key = NSApp.keyWindow, key !== self else { return false }
+        return key.isProjectWindow
+    }
 }
 
 /// Merges the pane headers into the system title bar.
@@ -41,6 +48,7 @@ struct MainWindowChrome: NSViewRepresentable {
     let documents: OpenDocuments
     let buttonSpace: WindowButtonSpace
     let conversation: ConversationManager
+    var didMove: (NSWindow?) -> Void = { _ in }
 
     func makeNSView(context: Context) -> BindingView { BindingView() }
 
@@ -53,6 +61,8 @@ struct MainWindowChrome: NSViewRepresentable {
         view.headersFillTitleBar = headersFillTitleBar
         view.buttonSpace = buttonSpace
         view.conversation = conversation
+        view.didMove = didMove
+        if let window = view.window { didMove(window) }
         view.apply()
         view.follow(documents)
     }
@@ -63,6 +73,7 @@ struct MainWindowChrome: NSViewRepresentable {
         var headersFillTitleBar = true
         weak var buttonSpace: WindowButtonSpace?
         weak var conversation: ConversationManager?
+        var didMove: (NSWindow?) -> Void = { _ in }
         private var documents: OpenDocuments?
         private var openings: AnyCancellable?
         private var edits: AnyCancellable?
@@ -71,6 +82,7 @@ struct MainWindowChrome: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             documents?.isInWindow = window != nil
+            didMove(window)
             apply()
             showEdited()
             observeWindow()

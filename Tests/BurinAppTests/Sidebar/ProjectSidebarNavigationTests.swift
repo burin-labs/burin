@@ -1,3 +1,4 @@
+#if DEBUG // uses applyTestState, which release builds leave out
 import AppKit
 import SwiftUI
 import ViewInspector
@@ -128,3 +129,4 @@ final class ProjectSidebarNavigationTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 }
+#endif

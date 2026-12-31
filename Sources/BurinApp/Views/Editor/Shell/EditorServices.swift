@@ -25,6 +25,8 @@ final class EditorServices: ObservableObject {
     /// Starts auto-save with the window.
     let autoSaveService = AutoSaveService.shared
 
+    /// The window showing these services, once it has one.
+    weak var window: NSWindow?
     let documents = OpenDocuments()
     let selection = SelectedFile()
     let caret = EditorCaret()
