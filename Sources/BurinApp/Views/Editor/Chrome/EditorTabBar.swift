@@ -90,6 +90,9 @@ extension EditorView {
                                 }
                             }
                         )
+                        // The strip covers the header, so its empty end needs its own.
+                        .frame(minWidth: geo.size.width, alignment: .leading)
+                        .background(WindowDragArea())
                     }
                     .horizontalStripScroll()
                     .onChange(of: selectedFilePath) { _, newPath in
@@ -141,15 +144,18 @@ extension EditorView {
             }
 
             HStack(spacing: BurinSpacing.sm) {
-                if fileSystem.rootPath != nil && EditorProfileManager.shared.isEnabled(.showRunConfigurations) {
-                    Observing(worktreeSyncStatusStore) { store in
-                        RunConfigDropdown(
-                            configManager: RunConfigurationManager.shared,
-                            activeFilePath: selectedFilePath,
-                            syncStatus: store.status(for: fileSystem.rootPath),
-                            onRun: launchRunConfiguration,
-                            onEditConfigurations: { showRunConfigurationEditor = true }
-                        )
+                // Settings can switch this off while the window is open.
+                Observing(EditorFeatureSettings.shared) { features in
+                    if fileSystem.rootPath != nil, features.isEnabled(.runConfigurations) {
+                        Observing(worktreeSyncStatusStore) { store in
+                            RunConfigDropdown(
+                                configManager: RunConfigurationManager.shared,
+                                activeFilePath: selectedFilePath,
+                                syncStatus: store.status(for: fileSystem.rootPath),
+                                onRun: launchRunConfiguration,
+                                onEditConfigurations: { showRunConfigurationEditor = true }
+                            )
+                        }
                     }
                 }
 
@@ -170,7 +176,7 @@ extension EditorView {
 
                 BurinIconButton(title: L10n.Tooltip.settings, systemImage: "gear",
                                 help: L10n.withShortcut(L10n.TabBarExt.settingsHint, for: .settings)) {
-                    showSettings = true
+                    NotificationCenter.default.post(name: .openSettings, object: nil)
                 }
             }
             .padding(.horizontal, BurinSpacing.md)

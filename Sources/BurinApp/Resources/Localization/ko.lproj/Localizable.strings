@@ -308,7 +308,6 @@
 "Add Hook" = "훅 추가";
 "Add Kubernetes manifests" = "Kubernetes 매니페스트 추가";
 "Add Root" = "루트 추가";
-"Add Root..." = "루트 추가...";
 "Add Workspace Root" = "워크스페이스 루트 추가";
 "Add a comment before requesting changes." = "변경을 요청하기 전에 댓글을 추가하세요.";
 "Add a cursor above" = "위에 커서 추가";
@@ -827,7 +826,6 @@
 "Context window:" = "컨텍스트 창:";
 "Continue" = "계속";
 "Continue %@" = "%1$@ 계속";
-"Continue (F5)" = "계속 (F5)";
 "Continue child transcript" = "하위 대화 기록 계속";
 "Continue to privacy choices" = "개인정보 보호 선택으로 계속";
 "Continue to the demo step" = "데모 단계로 계속";
@@ -1809,7 +1807,6 @@
 "Use my first line" = "내 첫 줄 사용";
 "Name is required" = "이름이 필요합니다";
 "Name:" = "이름:";
-"Navigate" = "이동";
 "Navigate to this code scope" = "이 코드 범위로 이동";
 "Needs attention" = "확인이 필요합니다";
 "Needs review" = "검토 필요";
@@ -2244,8 +2241,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "패치가 더 이상 %1$lld행과 일치하지 않습니다: 예상값 %2$@, 발견값 %3$@";
 "Path:" = "경로:";
 "Pause" = "일시 중지";
-"Pause (F6)" = "일시 중지 (F6)";
-"Pause (⌘⌃Y)" = "일시중지 (⌘⌃Y)";
 "Pause all panes" = "모든 창 일시 중지";
 "Pause teaching replay" = "teaching replay 일시 중지";
 "Pause to evaluate" = "평가를 위해 일시 중지";
@@ -2406,7 +2401,6 @@
 "Raw record" = "원본 레코드";
 "Re-anchor" = "다시 고정";
 "Re-anchor Workspace" = "작업 공간 다시 고정";
-"Re-anchor Workspace..." = "작업 공간 다시 고정...";
 "Re-check" = "다시 확인";
 "Reachable" = "도달 가능";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "/.well-known/mcp.json을 읽고 MCP 엔드포인트를 입력하세요.";
@@ -3070,12 +3064,6 @@
 "Steer the agent" = "에이전트를 제어";
 "Step %lld" = "단계 %1$lld";
 "Step %lld of %lld" = "단계 %1$lld/%2$lld";
-"Step Into (F11)" = "들어가기(F11)";
-"Step Out (Shift+F11)" = "나가기(Shift+F11)";
-"Step Over (F10)" = "다음 줄로(F10)";
-"Step in (F7)" = "한 단계 들어가기(F7)";
-"Step out (F8)" = "한 단계 나가기(F8)";
-"Step over (F6)" = "한 단계씩 넘기기(F6)";
 "Stepping in..." = "함수 안으로 실행 중...";
 "Stepping out..." = "함수 밖으로 실행 중...";
 "Stepping..." = "단계 실행 중...";
@@ -3083,14 +3071,12 @@
 "Steps: %lld" = "단계: %1$lld";
 "Stop" = "중지";
 "Stop %@. Active sessions will be terminated." = "%1$@ 중지. 활성 세션이 종료됩니다.";
-"Stop (Shift+F5)" = "중지(Shift+F5)";
 "Stop Generation" = "생성 중지";
 "Stop highlighting this failure" = "이 실패 강조 표시 중지";
 "Stop local server" = "로컬 서버 중지";
 "Stop on entry" = "진입 시 중지";
 "Stop on-device dictation" = "기기 내 받아쓰기 중지";
 "Stop the current agent operation" = "현재 에이전트 작업 중지";
-"Stop the current debugging session" = "현재 디버깅 세션 중지";
 "Stopped" = "중지됨";
 "Stops what the agent is doing so it reads this first." = "에이전트가 하던 작업을 멈추고 먼저 이것을 읽도록 합니다.";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "저장된 완료 결과는 store가 true가 아닌 한 꺼져 있습니다. 별도의 남용 모니터링 저장소는 계정 수준의 애플리케이션이며 요청 필드가 아닙니다.";
@@ -3957,6 +3943,7 @@
 "(commands not recorded)" = "(명령이 기록되지 않음)";
 "(command not recorded)" = "(명령이 기록되지 않음)";
 "(not recorded)" = "(기록되지 않음)";
+"Add Folder to Project..." = "프로젝트에 폴더 추가...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "이 작업 공간에 다른 폴더를 추가할 때 미리 선택됩니다. 폴더마다 변경할 수 있습니다. 어떤 작업에 승인이 필요한지는 승인 모드에서 정합니다.";
 "Show end-of-turn summary" = "턴 종료 요약 표시";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "에이전트 턴이 끝날 때마다 현재 상황, 완료한 작업, 다음 할 일을 짧은 카드로 보여 줍니다.";
@@ -3987,3 +3974,18 @@
 "Analyze Project Conventions..." = "프로젝트 규칙 분석...";
 "Appearance & accessibility" = "모양 및 손쉬운 사용";
 "Approvals and safety" = "승인 및 안전";
+"Change Project Folder..." = "프로젝트 폴더 변경...";
+"Continue debugging" = "디버깅 계속";
+"Find Next" = "다음 찾기";
+"Find Previous" = "이전 찾기";
+"Pause debugging" = "디버깅 일시 정지";
+"Rename Symbol..." = "심볼 이름 바꾸기...";
+"Step Into" = "들어가기";
+"Step Out" = "나가기";
+"Step Over" = "다음 줄로";
+"Step into" = "들어가기";
+"Step out" = "나가기";
+"Step over" = "다음 줄로";
+"Stop debugging" = "디버깅 중지";
+"Toggle Breakpoint" = "중단점 전환";
+"Toggle Comment" = "주석 전환";

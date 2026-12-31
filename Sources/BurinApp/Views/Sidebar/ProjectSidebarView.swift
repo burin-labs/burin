@@ -159,32 +159,50 @@ struct ProjectSidebarView: View {
         "\(selectedTab.rawValue)::\(fileSystem.rootPath ?? "")"
     }
 
-    /// Labeled tabs when the sidebar is wide enough, icon-only tabs otherwise,
-    /// so a narrow sidebar never clips a tab behind the divider.
+    private enum TabBarDensity {
+        case labels, icons
+        /// The current tab, with everything else in the menu.
+        case currentOnly
+    }
+
+    /// The most that fits, so a narrow sidebar never clips a tab behind the
+    /// divider or slides one under the window's buttons.
     private var tabBar: some View {
         ViewThatFits(in: .horizontal) {
-            tabBarRow(showsLabels: true)
-            tabBarRow(showsLabels: false)
+            tabBarRow(.labels)
+            tabBarRow(.icons)
+            tabBarRow(.currentOnly)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .workbenchHeader()
     }
 
-    private func tabBarRow(showsLabels: Bool) -> some View {
-        HStack(spacing: 4) {
-            BurinIconButton(title: "Open Burin Home", systemImage: "house.fill", help: "Open your workbench dashboard") {
-                NotificationCenter.default.post(name: .openHomeDashboard, object: nil)
+    private func openHome() {
+        NotificationCenter.default.post(name: .openHomeDashboard, object: nil)
+    }
+
+    private func tabBarRow(_ density: TabBarDensity) -> some View {
+        let primary = ProjectSidebarTab.allCases.filter(\.isPrimary)
+        let shown = density == .currentOnly ? [selectedTab.isPrimary ? selectedTab : .files] : primary
+        return HStack(spacing: 4) {
+            if density != .currentOnly {
+                BurinIconButton(title: "Open Burin Home", systemImage: "house.fill",
+                                help: "Open your workbench dashboard", action: openHome)
+                    .disabled(fileSystem.rootPath == nil)
+
+                Divider()
+                    .frame(height: 18)
             }
-            .disabled(fileSystem.rootPath == nil)
 
-            Divider()
-                .frame(height: 18)
-
-            ForEach(ProjectSidebarTab.allCases.filter(\.isPrimary)) { tab in
-                tabButton(for: tab, showsLabel: showsLabels)
+            ForEach(shown) { tab in
+                tabButton(for: tab, showsLabel: density == .labels)
             }
             Menu {
-                ForEach(ProjectSidebarTab.allCases.filter { !$0.isPrimary }) { tab in
+                if density == .currentOnly {
+                    Button(action: openHome) { Label("Open Burin Home", systemImage: "house.fill") }
+                    Divider()
+                }
+                ForEach(ProjectSidebarTab.allCases.filter { !shown.contains($0) }) { tab in
                     Button { selectedTab = tab } label: { Label(tab.rawValue, systemImage: tab.iconName) }
                         .help(tab.help)
                 }

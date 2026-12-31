@@ -23,6 +23,7 @@ struct WorkbenchColumns<FileTree: View, Assistant: View, Center: View, DebugSide
     typealias Pane = WorkbenchColumnLayout.Pane
 
     @ObservedObject var sizes: WorkbenchPaneSizes
+    @ObservedObject var buttonSpace: WindowButtonSpace
     let openPanes: Set<Pane>
     let sessionsWidth: CGFloat
     let fileTreeOnLeft: Bool
@@ -51,16 +52,19 @@ struct WorkbenchColumns<FileTree: View, Assistant: View, Center: View, DebugSide
             HStack(alignment: .top, spacing: 0) {
                 if fileTreeOnLeft, let width = columns.width(of: .fileTree) {
                     fileTree.frame(width: width)
+                        .environment(\.windowButtonSpace, space(for: .fileTree, in: columns))
                     fileTreeDivider
                 }
                 if !assistantOnRight, let width = columns.width(of: .agent) {
                     assistant.frame(width: width)
+                        .environment(\.windowButtonSpace, space(for: .agent, in: columns))
                     assistantDivider
                 }
 
                 center
                     .environment(\.workbenchHeight, geometry.size.height)
                     .environment(\.isSessionPaneVisible, columns.width(of: .sessions) != nil)
+                    .environment(\.windowButtonSpace, space(for: nil, in: columns))
                     .frame(width: columns.centerWidth)
 
                 if !fileTreeOnLeft, let width = columns.width(of: .fileTree) {
@@ -86,6 +90,18 @@ struct WorkbenchColumns<FileTree: View, Assistant: View, Center: View, DebugSide
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
             .clipped()
         }
+    }
+
+    /// The window's buttons sit over the leftmost pane; `nil` is the center.
+    private func space(for pane: Pane?, in columns: WorkbenchColumnLayout) -> CGFloat {
+        let leftmost: Pane? = if fileTreeOnLeft, columns.width(of: .fileTree) != nil {
+            .fileTree
+        } else if !assistantOnRight, columns.width(of: .agent) != nil {
+            .agent
+        } else {
+            nil
+        }
+        return pane == leftmost ? buttonSpace.leading : 0
     }
 
     private var fileTreeDivider: some View {
@@ -129,6 +145,8 @@ struct WorkbenchBottomPanel<Content: View>: View {
 }
 
 extension EnvironmentValues {
+    /// Room a pane's top header leaves for the window's buttons.
+    @Entry var windowButtonSpace: CGFloat = 0
     /// Height the workbench columns share.
     @Entry var workbenchHeight: CGFloat = .infinity
     /// False when the sessions pane is closed or the window has no room for it.

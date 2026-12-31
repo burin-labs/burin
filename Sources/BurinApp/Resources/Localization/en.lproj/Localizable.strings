@@ -308,7 +308,6 @@
 "Add Hook" = "Add Hook";
 "Add Kubernetes manifests" = "Add Kubernetes manifests";
 "Add Root" = "Add Root";
-"Add Root..." = "Add Root...";
 "Add Workspace Root" = "Add Workspace Root";
 "Add a comment before requesting changes." = "Add a comment before requesting changes.";
 "Add a cursor above" = "Add a cursor above";
@@ -827,7 +826,6 @@
 "Context window:" = "Context window:";
 "Continue" = "Continue";
 "Continue %@" = "Continue %1$@";
-"Continue (F5)" = "Continue (F5)";
 "Continue child transcript" = "Continue child transcript";
 "Continue to privacy choices" = "Continue to privacy choices";
 "Continue to the demo step" = "Continue to the demo step";
@@ -1809,7 +1807,6 @@
 "Use my first line" = "Use my first line";
 "Name is required" = "Name is required";
 "Name:" = "Name:";
-"Navigate" = "Navigate";
 "Navigate to this code scope" = "Navigate to this code scope";
 "Needs attention" = "Needs attention";
 "Needs review" = "Needs review";
@@ -2244,8 +2241,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "Patch no longer matches line %1$lld: expected %2$@, found %3$@";
 "Path:" = "Path:";
 "Pause" = "Pause";
-"Pause (F6)" = "Pause (F6)";
-"Pause (⌘⌃Y)" = "Pause (⌘⌃Y)";
 "Pause all panes" = "Pause all panes";
 "Pause teaching replay" = "Pause teaching replay";
 "Pause to evaluate" = "Pause to evaluate";
@@ -2406,7 +2401,6 @@
 "Raw record" = "Raw record";
 "Re-anchor" = "Re-anchor";
 "Re-anchor Workspace" = "Re-anchor Workspace";
-"Re-anchor Workspace..." = "Re-anchor Workspace...";
 "Re-check" = "Re-check";
 "Reachable" = "Reachable";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "Read /.well-known/mcp.json and fill the MCP endpoint.";
@@ -3070,12 +3064,6 @@
 "Steer the agent" = "Steer the agent";
 "Step %lld" = "Step %1$lld";
 "Step %lld of %lld" = "Step %1$lld of %2$lld";
-"Step Into (F11)" = "Step Into (F11)";
-"Step Out (Shift+F11)" = "Step Out (Shift+F11)";
-"Step Over (F10)" = "Step Over (F10)";
-"Step in (F7)" = "Step in (F7)";
-"Step out (F8)" = "Step out (F8)";
-"Step over (F6)" = "Step over (F6)";
 "Stepping in..." = "Stepping in...";
 "Stepping out..." = "Stepping out...";
 "Stepping..." = "Stepping...";
@@ -3083,14 +3071,12 @@
 "Steps: %lld" = "Steps: %1$lld";
 "Stop" = "Stop";
 "Stop %@. Active sessions will be terminated." = "Stop %1$@. Active sessions will be terminated.";
-"Stop (Shift+F5)" = "Stop (Shift+F5)";
 "Stop Generation" = "Stop Generation";
 "Stop highlighting this failure" = "Stop highlighting this failure";
 "Stop local server" = "Stop local server";
 "Stop on entry" = "Stop on entry";
 "Stop on-device dictation" = "Stop on-device dictation";
 "Stop the current agent operation" = "Stop the current agent operation";
-"Stop the current debugging session" = "Stop the current debugging session";
 "Stopped" = "Stopped";
 "Stops what the agent is doing so it reads this first." = "Stops what the agent is doing so it reads this first.";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field.";
@@ -3957,6 +3943,7 @@
 "(commands not recorded)" = "(commands not recorded)";
 "(command not recorded)" = "(command not recorded)";
 "(not recorded)" = "(not recorded)";
+"Add Folder to Project..." = "Add Folder to Project...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK.";
 "Show end-of-turn summary" = "Show end-of-turn summary";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "After each agent turn, show a short card with where things stand, what was done, and what comes next.";
@@ -3987,3 +3974,18 @@
 "Analyze Project Conventions..." = "Analyze Project Conventions...";
 "Appearance & accessibility" = "Appearance & accessibility";
 "Approvals and safety" = "Approvals and safety";
+"Change Project Folder..." = "Change Project Folder...";
+"Continue debugging" = "Continue debugging";
+"Find Next" = "Find Next";
+"Find Previous" = "Find Previous";
+"Pause debugging" = "Pause debugging";
+"Rename Symbol..." = "Rename Symbol...";
+"Step Into" = "Step Into";
+"Step Out" = "Step Out";
+"Step Over" = "Step Over";
+"Step into" = "Step into";
+"Step out" = "Step out";
+"Step over" = "Step over";
+"Stop debugging" = "Stop debugging";
+"Toggle Breakpoint" = "Toggle Breakpoint";
+"Toggle Comment" = "Toggle Comment";

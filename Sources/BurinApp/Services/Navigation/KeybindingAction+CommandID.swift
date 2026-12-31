@@ -55,7 +55,13 @@ extension KeybindingAction {
         "editor.action.insertCursorAbove": .addCursorAbove,
         "editor.action.insertCursorBelow": .addCursorBelow,
         "cursorColumnSelectUp": .columnSelectAbove,
-        "cursorColumnSelectDown": .columnSelectBelow
+        "cursorColumnSelectDown": .columnSelectBelow,
+        "workbench.action.debug.continue": .debugContinue,
+        "workbench.action.debug.pause": .debugPause,
+        "workbench.action.debug.stepOver": .debugStepOver,
+        "workbench.action.debug.stepInto": .debugStepIn,
+        "workbench.action.debug.stepOut": .debugStepOut,
+        "workbench.action.debug.stop": .debugStop
     ]
 
     /// Resolve a string identifier (Burin canonical ID or VS Code alias) back

@@ -53,9 +53,8 @@ final class EditorFeatureSettings: ObservableObject {
     }
 }
 
-// The editor's two readers still use the old names; both lines go when they switch.
+// CodeEditorView still uses the old names; this goes when it switches.
 typealias EditorProfileManager = EditorFeatureSettings
 extension EditorFeature {
     static let showMinimap = EditorFeature.minimap
-    static let showRunConfigurations = EditorFeature.runConfigurations
 }

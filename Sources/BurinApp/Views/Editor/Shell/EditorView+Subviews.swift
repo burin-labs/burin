@@ -28,8 +28,6 @@ struct EditorView: View {
     @State var openTabPaths: [String] = []
     @State var pinnedTabPaths: Set<String> = []
     @State var previewTabPath: String?
-    @State var showSettings = false
-    @State var settingsDestination: SettingsDestination = .defaultSettings
     @State var showAbout = false
     @State var showCommandPalette = false
     @State var commandPaletteMode: PaletteMode = .files
@@ -37,8 +35,6 @@ struct EditorView: View {
     @State var showSymbolSearch = false
     @State var showLoadSkillPicker = false
     @State var showAgentContextWorkbench = false
-    /// Settings asked for the workbench; it opens once the Settings sheet is gone.
-    @State var openWorkbenchAfterSettings = false
     @State var showHypothesisCapture = false
     @State var hypothesisCaptureDraft = HumanHypothesisDraft()
     @State var showAddHookSheet = false
@@ -244,8 +240,18 @@ struct EditorView: View {
         .navigationTitle(windowTitle)
         .background(MainWindowChrome(
             representedPath: selectedFilePath ?? fileSystem.rootPath,
-            backgroundColor: colors.panelBackground
+            backgroundColor: colors.panelBackground,
+            headersFillTitleBar: !isAgentMode,
+            documents: Array(openDocuments.values),
+            buttonSpace: services.windowButtonSpace,
+            conversation: conversation
         ))
+        .onReceive(NotificationCenter.default.publisher(for: .settingsDidClose)) { _ in
+            checkEnrichmentNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .layoutPreferenceDidSave)) { _ in
+            adoptPanePositions()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .showAbout)) { _ in
             showAbout = true
         }
@@ -262,6 +268,8 @@ struct EditorView: View {
 
     private var nonAgentModeContent: some View {
         bodyWithAIHandlers
+        // The pane headers are the title bar.
+        .ignoresSafeArea(.container, edges: .top)
         .onReceive(NotificationCenter.default.publisher(for: .toggleAgentMode)) { _ in
             isAgentMode = SettingsRegistry.bool(for: SettingsRegistry.agentModeEnabled)
         }
@@ -311,6 +319,18 @@ struct EditorView: View {
         layoutPreference.showTerminal = showTerminal
         layoutPreference.showLLMPanel = showLLMPanel
         Self.debouncedSave(layoutPreference)
+    }
+
+    /// Settings can move a pane while this window is open.
+    private func adoptPanePositions() {
+        let saved = LayoutPreference.load()
+        guard !layoutPreference.hasSamePanePositions(as: saved) else { return }
+        layoutPreference.fileTreePosition = saved.fileTreePosition
+        layoutPreference.llmPanelPosition = saved.llmPanelPosition
+        layoutPreference.terminalPosition = saved.terminalPosition
+        layoutPreference.debugSidebarPosition = saved.debugSidebarPosition
+        // Settings wrote the sizes it read when it opened.
+        saveLayoutDimensions()
     }
 
     private static var saveWorkItem: DispatchWorkItem?

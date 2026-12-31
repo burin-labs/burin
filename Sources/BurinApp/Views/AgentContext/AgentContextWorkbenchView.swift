@@ -471,20 +471,11 @@ private enum ContextWorkbenchTab: CaseIterable {
 struct AgentContextWorkbenchObserverModifier: ViewModifier {
     let projectRoot: String?
     @Binding var showAgentContextWorkbench: Bool
-    @Binding var showSettings: Bool
-    @Binding var openAfterSettings: Bool
 
     func body(content: Content) -> some View {
         content
             .onReceive(NotificationCenter.default.publisher(for: .openAgentContextWorkbench)) { _ in
-                // Settings is a sheet on this window too, and only one sheet shows
-                // at a time: close it and open the workbench once it is gone.
-                if showSettings {
-                    openAfterSettings = true
-                    showSettings = false
-                } else {
-                    showAgentContextWorkbench = true
-                }
+                showAgentContextWorkbench = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .cycleOutputStyle)) { _ in
                 cycleOutputStyle()
