@@ -11,7 +11,6 @@ import Foundation
 import Combine
 import BurinCore
 import os
-import LSPClient
 
 private let testRunnerLog = Logger(subsystem: "com.burin.code", category: "TestRunner")
 
@@ -290,48 +289,33 @@ final class TestRunnerService: ObservableObject {
         lastOutput = ""
 
         Task {
-            do {
-                let result = try await executeProcess(command: command, workingDirectory: projectRoot)
-                lastOutput = result.output
-                runStatus = result.exitCode == 0 ? .passed : .failed(result.output)
-            } catch {
-                lastOutput = error.localizedDescription
-                runStatus = .failed(error.localizedDescription)
-            }
+            let result = await executeProcess(command: command, workingDirectory: projectRoot)
+            lastOutput = result.output
+            runStatus = result.exitCode == 0 ? .passed : .failed(result.output)
 
             // After test run completes, refresh coverage data
             CoverageService.shared.collect()
         }
     }
 
-    private func executeProcess(command: String, workingDirectory: String) async throws -> (output: String, exitCode: Int32) {
-        try await withCheckedThrowingContinuation { continuation in
+    private func executeProcess(command: String, workingDirectory: String) async -> (output: String, exitCode: Int32) {
+        await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                let pipe = Pipe()
-                let errPipe = Pipe()
-
-                process.executableURL = URL(fileURLWithPath: ShellPathResolver.preferredShell())
-                process.arguments = ["-c", command]
-                process.currentDirectoryURL = URL(fileURLWithPath: workingDirectory)
-                process.standardOutput = pipe
-                process.standardError = errPipe
-
                 var env = ProcessInfo.processInfo.environment
                 env["TERM"] = "xterm-256color"
-                process.environment = env
-
-                do {
-                    try ChildProcessLaunch.launch(process)
-                    process.waitUntilExit()
-                    let outData = pipe.fileHandleForReading.readDataToEndOfFile()
-                    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                    var output = String(data: outData, encoding: .utf8) ?? ""
-                    let errOutput = String(data: errData, encoding: .utf8) ?? ""
-                    if !errOutput.isEmpty { output += errOutput }
-                    continuation.resume(returning: (output, process.terminationStatus))
-                } catch {
-                    continuation.resume(throwing: error)
+                switch SubprocessDrain.capture(
+                    executable: ShellPathResolver.preferredShell(),
+                    arguments: ["-c", command],
+                    currentDirectory: workingDirectory,
+                    environment: env,
+                    timeout: nil
+                ) {
+                case .success(let result):
+                    continuation.resume(returning: (result.stdout + result.stderr, result.exitCode))
+                case .failure(let failure):
+                    let output = failure.output.stdout + failure.output.stderr
+                    let message = failure.error.localizedDescription
+                    continuation.resume(returning: (output.isEmpty ? message : output + "\n" + message, -1))
                 }
             }
         }

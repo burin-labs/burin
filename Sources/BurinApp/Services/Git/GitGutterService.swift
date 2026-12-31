@@ -7,7 +7,7 @@
 //
 
 import Foundation
-import LSPClient
+import BurinCore
 
 enum GitLineStatus {
     case added
@@ -29,6 +29,14 @@ class GitGutterService: ObservableObject {
     @Published var gutterInfo: [String: GitGutterInfo] = [:]  // filePath → info
 
     private var debounceTimers: [String: Timer] = [:]
+    private var headVersions: [String: HeadVersion] = [:]
+
+    /// A file's committed text. `commit` is nil when only Git itself could read
+    /// HEAD, and such a version is never reused.
+    private struct HeadVersion: Sendable {
+        let commit: String?
+        let text: String
+    }
 
     func updateGutter(forFile path: String, currentContent: String) {
         debounceTimers[path]?.invalidate()
@@ -41,25 +49,29 @@ class GitGutterService: ObservableObject {
 
     func clearGutter(forFile path: String) {
         gutterInfo.removeValue(forKey: path)
+        headVersions.removeValue(forKey: path)
         debounceTimers[path]?.invalidate()
         debounceTimers.removeValue(forKey: path)
     }
 
     func computeGutter(forFile path: String, currentContent: String) async {
         // Run EVERYTHING off the main actor to avoid blocking UI
-        let result = await Task.detached(priority: .userInitiated) {
-            guard let gitContent = Self.getGitHeadContentSync(forFile: path) else {
-                return GitGutterInfo.empty
+        let known = headVersions[path]
+        let (result, head) = await Task.detached(priority: .userInitiated) { () -> (GitGutterInfo, HeadVersion?) in
+            guard let head = Self.headVersion(forFile: path, known: known) else {
+                return (.empty, nil)
             }
-            let oldLines = gitContent.components(separatedBy: "\n")
+            let oldLines = head.text.components(separatedBy: "\n")
             let newLines = currentContent.components(separatedBy: "\n")
-            return Self.computeLineDiff(old: oldLines, new: newLines)
+            return (Self.computeLineDiff(old: oldLines, new: newLines), head)
         }.value
+        headVersions[path] = head
         gutterInfo[path] = result
     }
 
-    /// Synchronous git content retrieval — must ONLY be called from a background thread
-    private nonisolated static func getGitHeadContentSync(forFile path: String) -> String? {
+    /// Returns `known` while HEAD still names its commit, and asks Git otherwise.
+    /// Blocks, so it must only be called from a background thread.
+    private nonisolated static func headVersion(forFile path: String, known: HeadVersion?) -> HeadVersion? {
         var dir = (path as NSString).deletingLastPathComponent
         var gitRoot: String?
         while dir != "/" {
@@ -70,27 +82,54 @@ class GitGutterService: ObservableObject {
             dir = (dir as NSString).deletingLastPathComponent
         }
 
-        guard let root = gitRoot, let executable = WorkspaceGit.executable() else { return nil }
+        guard let root = gitRoot else { return nil }
+        let commit = headCommit(repositoryRoot: root)
+        if let known, let commit, known.commit == commit { return known }
+
+        guard let executable = WorkspaceGit.executable() else { return nil }
         let relativePath = String(path.dropFirst(root.count + 1))
+        // Naming the commit, not HEAD, keeps the text and its key together when
+        // HEAD moves between the two reads.
+        guard let result = try? SubprocessDrain.run(
+            executable: executable.path,
+            arguments: ["show", "\(commit ?? "HEAD"):\(relativePath)"],
+            currentDirectory: root,
+            environment: nil,
+            timeout: 20,
+            outputMode: .discardStderr
+        ), result.exitCode == 0,
+        let text = String(data: result.stdoutData, encoding: .utf8) else { return nil }
+        return HeadVersion(commit: commit, text: text)
+    }
 
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = ["show", "HEAD:\(relativePath)"]
-        process.currentDirectoryURL = URL(fileURLWithPath: root)
-
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
-
-        do {
-            try ChildProcessLaunch.launch(process)
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { return nil }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            return String(data: data, encoding: .utf8)
-        } catch {
-            return nil
+    /// The commit HEAD names, read from the repository's files. Nil for any
+    /// layout this does not recognize, such as reftable storage.
+    private nonisolated static func headCommit(repositoryRoot: String) -> String? {
+        func read(_ url: URL) -> String? {
+            (try? String(contentsOf: url, encoding: .utf8))?.trimmingCharacters(in: .newlines)
         }
+        func objectID(_ text: some StringProtocol) -> String? {
+            [40, 64].contains(text.utf8.count) && text.allSatisfy(\.isHexDigit) ? String(text) : nil
+        }
+
+        let root = URL(fileURLWithPath: repositoryRoot, isDirectory: true)
+        var gitDirectory = root.appendingPathComponent(".git", isDirectory: true)
+        // Linked worktrees and submodules have a `.git` file naming the real directory.
+        if let pointer = read(root.appendingPathComponent(".git")), pointer.hasPrefix("gitdir: ") {
+            gitDirectory = URL(fileURLWithPath: String(pointer.dropFirst(8)), isDirectory: true, relativeTo: root)
+        }
+        guard let head = read(gitDirectory.appendingPathComponent("HEAD")) else { return nil }
+        guard head.hasPrefix("ref: refs/heads/") else { return objectID(head) }
+
+        // Branches live in the repository a linked worktree shares.
+        let branch = String(head.dropFirst(5))
+        let sharedDirectory = read(gitDirectory.appendingPathComponent("commondir")).map {
+            URL(fileURLWithPath: $0, isDirectory: true, relativeTo: gitDirectory)
+        } ?? gitDirectory
+        if let loose = read(sharedDirectory.appendingPathComponent(branch)) { return objectID(loose) }
+        let packed = read(sharedDirectory.appendingPathComponent("packed-refs"))
+        return packed?.split(separator: "\n").first { $0.hasSuffix(" \(branch)") }
+            .flatMap { line in objectID(line.prefix { $0 != " " }) }
     }
 
     /// Pair deleted and inserted lines within each change block as modifications.

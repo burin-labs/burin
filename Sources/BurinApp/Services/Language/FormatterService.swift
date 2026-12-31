@@ -11,7 +11,6 @@ import Foundation
 import BurinCore
 import Combine
 import os
-import LSPClient
 
 private let formatterLogger = Logger(subsystem: "com.burin.code", category: "FormatterService")
 
@@ -355,34 +354,27 @@ final class FormatterService: ObservableObject {
         command: String, arguments: [String], filePath: String,
         captureStdout: Bool, continuation: CheckedContinuation<String, any Error>
     ) {
-        let process = Process()
-        let stderrPipe = Pipe()
-
-        process.executableURL = URL(fileURLWithPath: command)
-        process.arguments = arguments + [filePath]
-
-        let stdoutPipe = Pipe()
-        if captureStdout { process.standardOutput = stdoutPipe }
-        process.standardError = stderrPipe
-
+        let result: SubprocessDrainResult
         do {
-            try ChildProcessLaunch.launch(process)
-            process.waitUntilExit()
+            result = try SubprocessDrain.run(
+                executable: command,
+                arguments: arguments + [filePath],
+                currentDirectory: nil,
+                environment: nil,
+                timeout: nil
+            )
         } catch {
-            continuation.resume(throwing: FormatterError.formatFailed("Failed to launch \(command): \(error.localizedDescription)"))
+            continuation.resume(throwing: FormatterError.formatFailed("Failed to run \(command): \(error.localizedDescription)"))
             return
         }
 
-        guard process.terminationStatus == 0 else {
-            let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-            let stderrOutput = String(data: stderrData, encoding: .utf8) ?? "Unknown error"
-            continuation.resume(throwing: FormatterError.formatFailed("\(command) exited with code \(process.terminationStatus): \(stderrOutput)"))
+        guard result.exitCode == 0 else {
+            continuation.resume(throwing: FormatterError.formatFailed("\(command) exited with code \(result.exitCode): \(result.stderr)"))
             return
         }
 
         if captureStdout {
-            let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-            if let formatted = String(data: stdoutData, encoding: .utf8) {
+            if let formatted = String(data: result.stdoutData, encoding: .utf8) {
                 continuation.resume(returning: formatted)
             } else {
                 continuation.resume(throwing: FormatterError.formatFailed("Could not decode formatter output as UTF-8."))

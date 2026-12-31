@@ -7,7 +7,6 @@
 
 import Foundation
 import BurinCore
-import LSPClient
 
 struct FirstRunDemoLaunchRequest: Equatable {
     let projectPath: String
@@ -150,21 +149,18 @@ enum FirstRunDemoProject {
     }
 
     private static func runGit(_ arguments: [String], at url: URL, executable: URL) throws {
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
-        process.currentDirectoryURL = url
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        try ChildProcessLaunch.launch(process)
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let output = String(data: data, encoding: .utf8) ?? ""
+        let result = try SubprocessDrain.run(
+            executable: executable.path,
+            arguments: arguments,
+            currentDirectory: url.path,
+            environment: nil,
+            timeout: nil,
+            outputMode: .combined
+        )
+        guard result.exitCode == 0 else {
             throw FirstRunProblem.demoProjectSetupFailed(
                 diagnostic: "git \(arguments.joined(separator: " ")) "
-                    + "exited \(process.terminationStatus): \(output)"
+                    + "exited \(result.exitCode): \(result.stdout)"
             )
         }
     }
