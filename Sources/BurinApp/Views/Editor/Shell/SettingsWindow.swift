@@ -26,8 +26,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         NotificationCenter.default.publisher(for: .openSettings)
             .sink { [weak self] in self?.open($0.object as? SettingsDestination) }
             .store(in: &events)
-        // The context workbench is a sheet on the project window.
+        // The context workbench and the trust records show in the project window.
         NotificationCenter.default.publisher(for: .openAgentContextWorkbench)
+            .merge(with: NotificationCenter.default.publisher(for: .openTrustRecords))
             .sink { [weak self] _ in
                 guard let self, window?.isKeyWindow == true else { return }
                 projectWindow?.makeKeyAndOrderFront(nil)

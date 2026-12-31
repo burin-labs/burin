@@ -1,10 +1,21 @@
+"Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here.";
+"Back to Workflows" = "Back to Workflows";
 "Burin could not save your key. Try again." = "Burin could not save your key. Try again.";
 /* App interface translations. Keys retain compiler interpolation types. */
+"Failed work" = "Failed work";
 "Folder (project root if empty)" = "Folder (project root if empty)";
 "" = "";
 " " = " ";
 "  • %@" = "  • %1$@";
 " vs " = " vs ";
+"Inbox, requests: %lld, notifications: %lld" = "Inbox, requests: %1$lld, notifications: %2$lld";
+"Learned from your sessions" = "Learned from your sessions";
+"More tabs. Current view: %@" = "More tabs. Current view: %1$@";
+"Permission records" = "Permission records";
+"Proposed workflow changes" = "Proposed workflow changes";
+"Recorded changes" = "Recorded changes";
+"See what agents were allowed to do in this project." = "See what agents were allowed to do in this project.";
+"Show in sidebar" = "Show in sidebar";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks.";
 "When you rewind to a message" = "When you rewind to a message";
 "\"Hello, \\(name)!\"" = "\"Hello, \\(name)!\"";
@@ -352,7 +363,6 @@
 "Agent activity: %@" = "Agent activity: %1$@";
 "Agent model picker" = "Agent model picker";
 "Agent pane layout" = "Agent pane layout";
-"Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "Agent questions, approvals, and escalations will appear here when a Harn session needs your input.";
 "Agent response complete." = "Agent response complete.";
 "Agent run mode" = "Agent run mode";
 "Agent sessions" = "Agent sessions";
@@ -438,7 +448,6 @@
 "Approval needed" = "Approval needed";
 "Approval policy" = "Approval policy";
 "Approvals" = "Approvals";
-"Approvals, permissions, workflow history, and recovery tools. Current view: %@" = "Approvals, permissions, workflow history, and recovery tools. Current view: %1$@";
 "Approve" = "Approve";
 "Approve & execute" = "Approve & execute";
 "Approved" = "Approved";
@@ -781,7 +790,6 @@
 "Compare conflict" = "Compare conflict";
 "Compatibility: %@" = "Compatibility: %1$@";
 "Completed" = "Completed";
-"Completed, failed, blocked, and missed workflow sessions will appear here." = "Completed, failed, blocked, and missed workflow sessions will appear here.";
 "Composing day plan..." = "Composing day plan...";
 "Composition" = "Composition";
 "Composition %@ %@, %@, %lld child operations" = "Composition %1$@ %2$@, %3$@, %4$lld child operations";
@@ -3459,9 +3467,6 @@
 "Worker branch and base ref are required for review actions." = "Worker branch and base ref are required for review actions.";
 "Workflow" = "Workflow";
 "Workflow %@" = "Workflow %1$@";
-"Workflow Center" = "Workflow Center";
-"Workflow Proposals" = "Workflow Proposals";
-"Workflow crystallization" = "Workflow crystallization";
 "Workflow inbox" = "Workflow inbox";
 "Workflow notifications: %lld" = "Workflow notifications: %1$lld";
 "Workflows" = "Workflows";

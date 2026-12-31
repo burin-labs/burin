@@ -1,10 +1,21 @@
+"Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "智能体的问题、审批以及已完成、失败或错过的工作流会话将显示在此处。";
+"Back to Workflows" = "返回工作流";
 "Burin could not save your key. Try again." = "Burin未能保存您的密钥。请重试。";
 /* App interface translations. Keys retain compiler interpolation types. */
+"Failed work" = "失败的工作";
 "Folder (project root if empty)" = "文件夹（留空表示项目根目录）";
 "" = "";
 " " = " ";
 "  • %@" = "  • %1$@";
 " vs " = " vs ";
+"Inbox, requests: %lld, notifications: %lld" = "收件箱，请求：%1$lld，通知：%2$lld";
+"Learned from your sessions" = "从你的会话中学到的内容";
+"More tabs. Current view: %@" = "更多标签页。当前视图：%1$@";
+"Permission records" = "权限记录";
+"Proposed workflow changes" = "建议的工作流更改";
+"Recorded changes" = "已记录的更改";
+"See what agents were allowed to do in this project." = "查看智能体在此项目中获准执行的操作。";
+"Show in sidebar" = "在边栏中显示";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "显示回退会恢复哪些文件并先询问，或直接回退。如果回退会保留某个文件或无法撤销某些操作，仍会询问。";
 "When you rewind to a message" = "回退到某条消息时";
 "\"Hello, \\(name)!\"" = "\"Hello, \\(name)!\"";
@@ -352,7 +363,6 @@
 "Agent activity: %@" = "代理活动：%1$@";
 "Agent model picker" = "代理模型选择器";
 "Agent pane layout" = "代理窗格布局";
-"Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "当 Harn 会话需要你的输入时，代理问题、审批和升级将显示在这里。";
 "Agent response complete." = "代理响应已完成。";
 "Agent run mode" = "代理运行模式";
 "Agent sessions" = "代理会话";
@@ -438,7 +448,6 @@
 "Approval needed" = "需要批准";
 "Approval policy" = "批准策略";
 "Approvals" = "批准";
-"Approvals, permissions, workflow history, and recovery tools. Current view: %@" = "审批、权限、工作流历史和恢复工具。当前视图：%1$@";
 "Approve" = "批准";
 "Approve & execute" = "批准并执行";
 "Approved" = "已批准";
@@ -781,7 +790,6 @@
 "Compare conflict" = "比较冲突";
 "Compatibility: %@" = "兼容性：%1$@";
 "Completed" = "已完成";
-"Completed, failed, blocked, and missed workflow sessions will appear here." = "已完成、失败、阻塞和错过的工作流会话将显示在此处。";
 "Composing day plan..." = "正在制定日计划...";
 "Composition" = "合成";
 "Composition %@ %@, %@, %lld child operations" = "组合 %1$@ %2$@、%3$@、%4$lld 个子操作";
@@ -3459,9 +3467,6 @@
 "Worker branch and base ref are required for review actions." = "执行审查操作需要 worker 分支和 base ref。";
 "Workflow" = "工作流";
 "Workflow %@" = "工作流 %1$@";
-"Workflow Center" = "工作流中心";
-"Workflow Proposals" = "工作流提案";
-"Workflow crystallization" = "工作流凝练";
 "Workflow inbox" = "工作流收件箱";
 "Workflow notifications: %lld" = "工作流通知：%1$lld";
 "Workflows" = "工作流";

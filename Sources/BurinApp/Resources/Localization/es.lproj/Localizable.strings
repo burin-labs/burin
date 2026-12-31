@@ -1,10 +1,21 @@
+"Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Las preguntas y aprobaciones de los agentes y las sesiones de flujo de trabajo terminadas, fallidas u omitidas aparecerán aquí.";
+"Back to Workflows" = "Volver a Flujos de trabajo";
 "Burin could not save your key. Try again." = "Burin no pudo guardar tu clave. Inténtalo de nuevo.";
 /* App interface translations. Keys retain compiler interpolation types. */
+"Failed work" = "Trabajo fallido";
 "Folder (project root if empty)" = "Carpeta (raíz del proyecto si está vacía)";
 "" = "";
 " " = " ";
 "  • %@" = "  • %1$@";
 " vs " = " vs ";
+"Inbox, requests: %lld, notifications: %lld" = "Bandeja de entrada, solicitudes: %1$lld, notificaciones: %2$lld";
+"Learned from your sessions" = "Aprendido de tus sesiones";
+"More tabs. Current view: %@" = "Más pestañas. Vista actual: %1$@";
+"Permission records" = "Registros de permisos";
+"Proposed workflow changes" = "Cambios propuestos en los flujos de trabajo";
+"Recorded changes" = "Cambios registrados";
+"See what agents were allowed to do in this project." = "Consulta lo que los agentes pudieron hacer en este proyecto.";
+"Show in sidebar" = "Mostrar en la barra lateral";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Muestra qué archivos restaura el rebobinado y pregunta primero, o rebobina directamente. Si el rebobinado conservaría un archivo o no puede deshacer algo, siempre pregunta.";
 "When you rewind to a message" = "Al rebobinar a un mensaje";
 "\"Hello, \\(name)!\"" = "\"¡Hola, \\(name)!\"";
@@ -352,7 +363,6 @@
 "Agent activity: %@" = "Actividad del agente: %1$@";
 "Agent model picker" = "Selector de modelo del agente";
 "Agent pane layout" = "Diseño del panel del agente";
-"Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "Las preguntas del agente, las aprobaciones y las escaladas aparecerán aquí cuando una sesión de Harn necesite tu entrada.";
 "Agent response complete." = "La respuesta del agente se completó.";
 "Agent run mode" = "Modo de ejecución del agente";
 "Agent sessions" = "Sesiones del agente";
@@ -438,7 +448,6 @@
 "Approval needed" = "Aprobación necesaria";
 "Approval policy" = "Política de aprobación";
 "Approvals" = "Aprobaciones";
-"Approvals, permissions, workflow history, and recovery tools. Current view: %@" = "Aprobaciones, permisos, historial del flujo de trabajo y herramientas de recuperación. Vista actual: %1$@";
 "Approve" = "Aprobar";
 "Approve & execute" = "Aprobar y ejecutar";
 "Approved" = "Aprobado";
@@ -781,7 +790,6 @@
 "Compare conflict" = "Comparar conflicto";
 "Compatibility: %@" = "Compatibilidad: %1$@";
 "Completed" = "Completado";
-"Completed, failed, blocked, and missed workflow sessions will appear here." = "Las sesiones de flujo de trabajo completadas, fallidas, bloqueadas y omitidas aparecerán aquí.";
 "Composing day plan..." = "Componiendo el plan del día...";
 "Composition" = "Composición";
 "Composition %@ %@, %@, %lld child operations" = "Composición %1$@ %2$@, %3$@, %4$lld operaciones secundarias";
@@ -3459,9 +3467,6 @@
 "Worker branch and base ref are required for review actions." = "La rama del trabajador y la referencia base son obligatorias para las acciones de revisión.";
 "Workflow" = "Flujo de trabajo";
 "Workflow %@" = "Flujo de trabajo %1$@";
-"Workflow Center" = "Centro de flujo de trabajo";
-"Workflow Proposals" = "Propuestas de flujo de trabajo";
-"Workflow crystallization" = "Cristalización del flujo de trabajo";
 "Workflow inbox" = "Bandeja de entrada del flujo de trabajo";
 "Workflow notifications: %lld" = "Notificaciones del flujo de trabajo: %1$lld";
 "Workflows" = "Flujos de trabajo";
