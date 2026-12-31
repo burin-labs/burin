@@ -7,11 +7,40 @@
 
 import AppKit
 import BurinCore
+import Observation
 import SwiftUI
 
 enum ThemePreferenceKeys {
     static let colorScheme = "burin_colorScheme"
     static let pack = "burin_themePack"
+}
+
+/// The theme pack and the light or dark version of it that is on screen.
+struct ActiveTheme: Equatable, Sendable {
+    var pack: BurinThemePack
+    var scheme: BurinResolvedColorScheme
+
+    var colors: BurinThemeColors { pack.colors(for: scheme) }
+}
+
+/// Holds the theme `ThemeManager` chose, for colors read outside the main
+/// actor. A view that reads it is redrawn when it changes.
+final class ActiveThemeStore: Observable, @unchecked Sendable {
+    static let shared = ActiveThemeStore()
+
+    private let registrar = ObservationRegistrar()
+    private let box = MutexBox(initialState: ActiveTheme(pack: .defaultPack, scheme: .light))
+
+    var theme: ActiveTheme {
+        get {
+            registrar.access(self, keyPath: \.theme)
+            return box.withLock { $0 }
+        }
+        set {
+            guard newValue != box.withLock({ $0 }) else { return }
+            registrar.withMutation(of: self, keyPath: \.theme) { box.withLock { $0 = newValue } }
+        }
+    }
 }
 
 extension BurinThemeColor {
@@ -38,25 +67,16 @@ extension BurinColorScheme {
     var displayName: String {
         rawValue.capitalized
     }
+}
 
-    var swiftUIColorScheme: ColorScheme? {
-        switch self {
-        case .light: .light
-        case .dark: .dark
-        case .system: nil
-        }
+extension BurinResolvedColorScheme {
+    init(_ appearance: NSAppearance) {
+        self = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
     }
 
-    func resolved(using appearance: NSAppearance = .currentDrawing()) -> BurinResolvedColorScheme {
-        switch self {
-        case .light:
-            .light
-        case .dark:
-            .dark
-        case .system:
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
-        }
-    }
+    var swiftUIColorScheme: ColorScheme { self == .dark ? .dark : .light }
+
+    var appearance: NSAppearance? { NSAppearance(named: self == .dark ? .darkAqua : .aqua) }
 }
 
 struct ThemeColors {

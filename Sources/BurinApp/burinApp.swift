@@ -728,6 +728,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         // so anything later than this runs against the wrong catalog.
         ConversationLanguagePreference.applyAtLaunch()
 
+        // Choose the theme before any window reads a color.
+        _ = ThemeManager.shared
+
         // Bootstrap structured crash reporting before anything else can
         // throw. Reads the consent flag from UserDefaults / env, installs
         // the Apple uncaught-exception handler when consent is granted,

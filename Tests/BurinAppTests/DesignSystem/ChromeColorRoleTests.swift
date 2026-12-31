@@ -12,35 +12,26 @@ import AcceptanceSupport
 final class ChromeColorRoleTests: XCTestCase {
     private let packs = BurinThemePack.allCases
     private let schemes = BurinResolvedColorScheme.allCases
-    private var ownedDefaultsSuites: [String] = []
+    private let original = ActiveThemeStore.shared.theme
 
     override func tearDown() {
-        for suiteName in ownedDefaultsSuites {
-            UserDefaults.standard.removePersistentDomain(forName: suiteName)
-        }
-        ownedDefaultsSuites.removeAll()
+        ActiveThemeStore.shared.theme = original
         super.tearDown()
     }
 
     // MARK: - Role lookup reaches the generated authority
 
-    func testSemanticRolesFollowTheSelectedPackAndScheme() throws {
+    func testColorsFollowTheActiveTheme() {
         for pack in packs {
             for scheme in schemes {
-                let defaults = try makeDefaults(pack: pack, scheme: scheme)
-                let resolved = BurinColors.semanticRoles(defaults: defaults)
-                let generated = pack.colors(for: scheme).roles
-
-                XCTAssertEqual(
-                    resolved.accent,
-                    generated.accent,
-                    "accent must come from the generated \(pack.rawValue)/\(scheme.rawValue) table"
-                )
-                XCTAssertEqual(resolved.info, generated.info)
-                XCTAssertEqual(resolved.reasoning, generated.reasoning)
-                XCTAssertEqual(resolved.success, generated.success)
-                XCTAssertEqual(resolved.danger, generated.danger)
-                XCTAssertEqual(resolved.warning, generated.warning)
+                use(pack, scheme)
+                let expected = pack.colors(for: scheme)
+                let label = "\(pack.rawValue)/\(scheme.rawValue)"
+                XCTAssertEqual(BurinColors.AppKit.accent, expected.roles.accent.nsColor, label)
+                XCTAssertEqual(BurinColors.AppKit.background, expected.roles.background.nsColor, label)
+                XCTAssertEqual(BurinColors.AppKit.diffAddedStrong, expected.roles.success.nsColor, label)
+                XCTAssertEqual(BurinColors.surfaceChrome, expected.roles.surface.swiftUIColor, label)
+                XCTAssertEqual(BurinColors.modeAccents, expected.modeAccents, label)
             }
         }
     }
@@ -120,53 +111,28 @@ final class ChromeColorRoleTests: XCTestCase {
         }
     }
 
-    func testChatModeAccentFollowsTheSelectedPack() throws {
-        let cornflower = try makeDefaults(pack: .cornflowerGarden, scheme: .dark)
-        let heritage = try makeDefaults(pack: .heritageViolet, scheme: .dark)
-
+    func testChatModeAccentFollowsTheSelectedPack() {
         for mode in ChatMode.allCases {
-            let fromCornflower = mode.themeAccent(
-                BurinColors.semanticModeAccents(defaults: cornflower)
-            )
-            let fromHeritage = mode.themeAccent(
-                BurinColors.semanticModeAccents(defaults: heritage)
-            )
-            XCTAssertNotEqual(fromCornflower, fromHeritage, "\(mode) must differ between packs")
+            use(.cornflowerGarden, .dark)
+            let cornflower = mode.themeAccent(BurinColors.modeAccents)
+            use(.heritageViolet, .dark)
+            XCTAssertNotEqual(cornflower, mode.themeAccent(BurinColors.modeAccents), "\(mode) must differ between packs")
         }
-    }
-
-    /// SwiftPM may execute XCTest methods concurrently. Each fixture must own
-    /// its preference domain so another invocation cannot erase or replace the
-    /// selected pack between setup and lookup.
-    func testPreferenceFixturesDoNotShareDomains() throws {
-        let first = try makeDefaults(pack: .cornflowerGarden, scheme: .dark)
-        let second = try makeDefaults(pack: .cornflowerGarden, scheme: .dark)
-
-        second.set(BurinThemePack.heritageViolet.rawValue, forKey: ThemePreferenceKeys.pack)
-        second.set(BurinColorScheme.light.rawValue, forKey: ThemePreferenceKeys.colorScheme)
-
-        XCTAssertEqual(BurinColors.selectedPack(defaults: first), .cornflowerGarden)
-        XCTAssertEqual(BurinColors.selectedColors(defaults: first).scheme, .dark)
-        XCTAssertEqual(BurinColors.selectedPack(defaults: second), .heritageViolet)
-        XCTAssertEqual(BurinColors.selectedColors(defaults: second).scheme, .light)
     }
 
     // MARK: - Scheme-pinned AppKit chrome
 
     /// The terminal pins its own light/dark appearance independently of the
     /// app-wide scheme preference, so its projection must take the scheme.
-    func testAppKitSchemePinnedRolesIgnoreTheAppWideSchemePreference() throws {
-        let lightApp = try makeDefaults(pack: .cornflowerGarden, scheme: .light)
-        let darkRoles = BurinColors.semanticRoles(scheme: .dark, defaults: lightApp)
-        let lightRoles = BurinColors.semanticRoles(scheme: .light, defaults: lightApp)
-
+    func testAppKitSchemePinnedRolesIgnoreTheAppWideSchemePreference() {
+        use(.cornflowerGarden, .light)
         XCTAssertEqual(
-            darkRoles.background,
-            BurinThemePack.cornflowerGarden.colors(for: .dark).roles.background
+            BurinColors.AppKit.background(.dark),
+            BurinThemePack.cornflowerGarden.colors(for: .dark).roles.background.nsColor
         )
         XCTAssertNotEqual(
-            darkRoles.background,
-            lightRoles.background,
+            BurinColors.AppKit.background(.dark),
+            BurinColors.AppKit.background,
             "a dark-pinned terminal must not inherit the light app background"
         )
     }
@@ -174,16 +140,16 @@ final class ChromeColorRoleTests: XCTestCase {
     func testPanelBoundaryRemainsStrongerThanInternalSeparatorInEveryPack() throws {
         for pack in packs {
             for scheme in schemes {
-                let defaults = try makeDefaults(pack: pack, scheme: scheme)
+                use(pack, scheme)
                 let label = "\(pack.rawValue)/\(scheme.rawValue)"
                 let base = pack.colors(for: scheme).roles.border.nsColor
-                let panel = BurinColors.boundaryNSColor(.panel, defaults: defaults)
-                let separator = BurinColors.boundaryNSColor(.separator, defaults: defaults)
+                let panel = BurinColors.boundaryNSColor(.panel)
+                let separator = BurinColors.boundaryNSColor(.separator)
                 let highContrastPanel = BurinColors.boundaryNSColor(
-                    .panel, increasedContrast: true, defaults: defaults
+                    .panel, increasedContrast: true
                 )
                 let highContrastSeparator = BurinColors.boundaryNSColor(
-                    .separator, increasedContrast: true, defaults: defaults
+                    .separator, increasedContrast: true
                 )
 
                 XCTAssertEqual(panel.withAlphaComponent(1), base, "panel theme in \(label)")
@@ -204,7 +170,7 @@ final class ChromeColorRoleTests: XCTestCase {
     func testRenderedBoundaryFixtureSeparatesMajorAndInternalSeams() throws {
         for pack in packs {
             for scheme in schemes {
-                let defaults = try makeDefaults(pack: pack, scheme: scheme)
+                use(pack, scheme)
                 let roles = pack.colors(for: scheme).roles
                 let surfaces = [
                     ("shell", roles.background.nsColor),
@@ -232,11 +198,11 @@ final class ChromeColorRoleTests: XCTestCase {
                         surface.setFill()
                         NSRect(x: 0, y: 0, width: 24, height: 8).fill()
                         BurinColors.boundaryNSColor(
-                            .panel, increasedContrast: increasedContrast, defaults: defaults
+                            .panel, increasedContrast: increasedContrast
                         ).setFill()
                         NSRect(x: 8, y: 0, width: 4, height: 8).fill()
                         BurinColors.boundaryNSColor(
-                            .separator, increasedContrast: increasedContrast, defaults: defaults
+                            .separator, increasedContrast: increasedContrast
                         ).setFill()
                         NSRect(x: 16, y: 0, width: 4, height: 8).fill()
                         context.flushGraphics()
@@ -283,16 +249,7 @@ final class ChromeColorRoleTests: XCTestCase {
             + abs(left.blueComponent - right.blueComponent)
     }
 
-    private func makeDefaults(
-        pack: BurinThemePack,
-        scheme: BurinResolvedColorScheme
-    ) throws -> UserDefaults {
-        let name = "chrome-color-role-tests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(TestUserDefaults.suite(name))
-        ownedDefaultsSuites.append(name)
-        defaults.removePersistentDomain(forName: name)
-        defaults.set(pack.rawValue, forKey: ThemePreferenceKeys.pack)
-        defaults.set(scheme.rawValue, forKey: ThemePreferenceKeys.colorScheme)
-        return defaults
+    private func use(_ pack: BurinThemePack, _ scheme: BurinResolvedColorScheme) {
+        ActiveThemeStore.shared.theme = ActiveTheme(pack: pack, scheme: scheme)
     }
 }
