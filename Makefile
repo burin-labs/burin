@@ -8,6 +8,9 @@
 
 TUI := crates/burin-tui
 
+# At most two builds or test runs at once on one machine; see the script.
+SLOT := "$(CURDIR)/scripts/build-slot.sh"
+
 # tree-sitter-dart names its tree-sitter submodule by SSH address, which fails
 # without a GitHub key. This maps that one address to HTTPS, only for commands
 # started from here, and writes no Git settings.
@@ -24,19 +27,19 @@ setup:
 	else echo "pnpm not found: skipped the Node tools. Building Burin does not need them."; fi
 
 build:
-	cd $(TUI) && cargo build -p burin-tui-app $(ARGS)
+	cd $(TUI) && $(SLOT) cargo build -p burin-tui-app $(ARGS)
 
 run:
 	cd $(TUI) && cargo run -p burin-tui-app $(ARGS)
 
 check:
-	cd $(TUI) && cargo check --locked $(ARGS)
+	cd $(TUI) && $(SLOT) cargo check --locked $(ARGS)
 
 test:
-	cd $(TUI) && cargo test --locked $(ARGS)
+	cd $(TUI) && $(SLOT) cargo test --locked $(ARGS)
 
 lint:
-	cd $(TUI) && cargo clippy --locked --all-targets $(ARGS) -- -D warnings
+	cd $(TUI) && $(SLOT) cargo clippy --locked --all-targets $(ARGS) -- -D warnings
 
 fmt:
 	cd $(TUI) && cargo fmt --all $(ARGS)
@@ -55,7 +58,7 @@ host-core:
 	MACOSX_DEPLOYMENT_TARGET="$$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' $(CURDIR)/Sources/BurinApp/Info.plist)" \
 	LIBSQLITE3_SYS_USE_PKG_CONFIG=1 SQLITE3_NO_PKG_CONFIG=1 SQLITE3_STATIC=0 \
 	SQLITE3_LIB_DIR="$$SDK/usr/lib" SQLITE3_INCLUDE_DIR="$$SDK/usr/include" \
-	cargo build --locked --target-dir $(HOST_CORE_TARGET) -p burin-host-core-ffi
+	$(SLOT) cargo build --locked --target-dir $(HOST_CORE_TARGET) -p burin-host-core-ffi
 	mkdir -p $(HOST_CORE)
 	bash ./scripts/host-core/publish-library.sh $(HOST_CORE_TARGET)/debug/libburin_host_core_ffi.dylib $(HOST_CORE)/libburin_host_core_ffi.dylib
 
@@ -63,15 +66,15 @@ swift-packages:
 	swift package resolve
 
 swift-build: host-core
-	swift build $(SWIFT_LINK) $(ARGS)
+	$(SLOT) swift build $(SWIFT_LINK) $(ARGS)
 
 tui-binary:
-	cd $(TUI) && cargo build --locked -p burin-tui-app --bin burin
+	cd $(TUI) && $(SLOT) cargo build --locked -p burin-tui-app --bin burin
 
 # Without Rust edits, `make -o host-core -o tui-binary swift-test` reuses the
 # library and the binary that an earlier run built.
 swift-test: host-core tui-binary
-	BURIN_CLI_BINARY=$(CURDIR)/$(TUI)/target/debug/burin swift test $(SWIFT_LINK) $(ARGS)
+	BURIN_CLI_BINARY=$(CURDIR)/$(TUI)/target/debug/burin $(SLOT) swift test $(SWIFT_LINK) $(ARGS)
 
 # Every test a Mac can run without prompting. Run it before a merge: it includes
 # the tests that start a real agent, which CI's hosted Macs cannot run. The two
