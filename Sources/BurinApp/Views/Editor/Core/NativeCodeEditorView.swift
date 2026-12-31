@@ -915,8 +915,12 @@ final class NativeEditorDocumentView: NSView {
         let folds = coordinator.foldedLineRanges
         let laidOutLines = coordinator.lineIndex.lineCount(startingBefore: layoutManager.firstUnlaidCharacterIndex())
         let remaining = folds.row(ofLine: coordinator.currentLineStarts.count) - folds.row(ofLine: laidOutLines)
-        let lineHeight = layoutManager.defaultLineHeight(for: textView.font ?? .monospacedSystemFont(ofSize: 12, weight: .regular))
+        let lineHeight = defaultLineHeight(in: layoutManager)
         growDocument(to: laidOutBottom + CGFloat(max(0, remaining)) * lineHeight + 8)
+    }
+
+    private func defaultLineHeight(in layoutManager: NSLayoutManager) -> CGFloat {
+        layoutManager.defaultLineHeight(for: textView.font ?? .monospacedSystemFont(ofSize: 12, weight: .regular))
     }
 
     private func growDocument(to height: CGFloat) {
@@ -1085,7 +1089,7 @@ final class NativeEditorDocumentView: NSView {
 
         let tailGlyphRange = layoutManager.glyphRange(forCharacterRange: tailRange, actualCharacterRange: nil)
         let tailRect = layoutManager.boundingRect(forGlyphRange: tailGlyphRange, in: textContainer)
-        let lineHeight = layoutManager.defaultLineHeight(for: textView.font ?? .monospacedSystemFont(ofSize: 12, weight: .regular))
+        let lineHeight = defaultLineHeight(in: layoutManager)
         let extraBottom = layoutManager.extraLineFragmentTextContainer === textContainer
             ? layoutManager.extraLineFragmentRect.maxY
             : 0
