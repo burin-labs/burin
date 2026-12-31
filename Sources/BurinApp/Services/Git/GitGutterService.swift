@@ -86,15 +86,17 @@ class GitGutterService: ObservableObject {
         let commit = headCommit(repositoryRoot: root)
         if let known, let commit, known.commit == commit { return known }
 
-        guard let executable = WorkspaceGit.executable() else { return nil }
         let relativePath = String(path.dropFirst(root.count + 1))
         // Naming the commit, not HEAD, keeps the text and its key together when
         // HEAD moves between the two reads.
-        guard let result = try? SubprocessDrain.run(
-            executable: executable.path,
-            arguments: ["show", "\(commit ?? "HEAD"):\(relativePath)"],
+        guard let launch = ProjectGit.launch(
+            ["show", "\(commit ?? "HEAD"):\(relativePath)"],
+            at: root, trusted: WorkspaceTrustStore.shared.allowsProjectPrograms(in: root)
+        ), let result = try? SubprocessDrain.run(
+            executable: launch.executable,
+            arguments: launch.arguments,
             currentDirectory: root,
-            environment: nil,
+            environment: launch.environment,
             timeout: 20,
             outputMode: .discardStderr
         ), result.exitCode == 0,

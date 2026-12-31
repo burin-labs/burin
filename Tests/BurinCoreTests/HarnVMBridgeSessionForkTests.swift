@@ -173,6 +173,7 @@ final class HarnVMBridgeSessionForkTests: XCTestCase {
     func testLoadsParentBeforeForkAndDoesNotReplayItIntoChild() async throws {
         let fixture = try fixture()
         let bridge = fixture.bridge, root = fixture.root, log = fixture.log
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root.path)
         let notifications = MutexBox(initialState: [String]())
         // Record every notification that arrives, so a parent frame the
         // filter missed shows up here instead of being dropped unseen.

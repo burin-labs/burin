@@ -300,6 +300,9 @@ final class FormatterService: ObservableObject {
     /// - Returns: The formatted file content, or nil if formatting is disabled for this language.
     /// - Throws: `FormatterError` if the formatter fails.
     func format(filePath: String, languageId: String) async throws -> String? {
+        // A formatter loads the project's plugins and configuration.
+        if let root = WorkspaceSelection.shared.projectRoot,
+           !WorkspaceTrustStore.shared.allowsProjectPrograms(in: root) { return nil }
         let configs = availableFormatters()
 
         guard let config = configs[languageId] else {

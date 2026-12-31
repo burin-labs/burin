@@ -82,6 +82,20 @@ final class HarnBundledPipelineStageOwner: @unchecked Sendable {
     }
 }
 
+extension HarnPipelineLaunchEnvironment {
+    /// The pipeline's own Git calls only read until the folder is trusted.
+    func readingOnlyUntilTrusted(_ workspaceRoot: String?) -> ([String: String], HarnSessionEnvironmentPolicy) {
+        guard let workspaceRoot, !WorkspaceTrustStore.shared.allowsProjectPrograms(in: workspaceRoot) else {
+            return (environment, sessionPolicy)
+        }
+        let git = ProjectGit.pipelineEnvironment(at: workspaceRoot, over: environment)
+        return (
+            environment.merging(git) { _, new in new },
+            sessionPolicy.alsoGranting(environmentVariables: git.keys)
+        )
+    }
+}
+
 // MARK: - Pipeline Resolution
 
 extension HarnVMBridge {

@@ -13,6 +13,13 @@ import LSPClient
 
 @MainActor
 final class DAPAdapterLaunchTests: XCTestCase {
+    override func setUp() async throws {
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: "/tmp")
+    }
+
+    override func tearDown() async throws {
+        WorkspaceTrustStore.shared.forget(projectRoot: "/tmp")
+    }
 
     func testInvalidSavedPrivacyRefusesBeforeReplacingTheActiveDebugSession() async throws {
         let root = FileManager.default.temporaryDirectory

@@ -378,7 +378,8 @@ public final class HarnVMBridge: @unchecked Sendable {
             in: hostEnvironment,
             sessionPolicy: sessionPolicy
         )
-        var childEnvironment = launchEnvironment.environment
+        let (readyEnvironment, admittedPolicy) = launchEnvironment.readingOnlyUntilTrusted(workspaceRoot)
+        var childEnvironment = readyEnvironment
         if let workspaceRoot {
             // Match Burin's bootstrap root to the ACP session's declared workspace.
             childEnvironment["HARN_PROJECT_ROOT"] = workspaceRoot
@@ -395,7 +396,7 @@ public final class HarnVMBridge: @unchecked Sendable {
         ProcessSignalSupport.isolateInOwnProcessGroup(pid: process.processIdentifier)
         startReading()
         startStderrCapture()
-        return launchEnvironment.sessionPolicy
+        return admittedPolicy
     }
 
     /// Send a JSON-RPC request and wait for the response.

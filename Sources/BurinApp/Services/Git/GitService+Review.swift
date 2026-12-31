@@ -363,16 +363,37 @@ extension GitService {
         return nil
     }
 
+    /// Git in a project folder. Until the folder is trusted this only reads.
+    nonisolated static func runGit(
+        _ arguments: [String], at directory: String, openedFolder: String? = nil
+    ) async -> GitProcessResult {
+        let launch = await Task.detached(priority: .userInitiated) {
+            ProjectGit.launch(
+                arguments, at: directory,
+                trusted: WorkspaceTrustStore.shared.allowsProjectPrograms(in: directory)
+                    || openedFolder.map { WorkspaceTrustStore.shared.allowsProjectPrograms(in: $0) } == true
+            )
+        }.value
+        guard let launch else {
+            return GitProcessResult(stdout: "", stderr: needsTrustMessage, exitCode: -1)
+        }
+        return await runProcess(
+            executable: launch.executable, arguments: launch.arguments,
+            workingDirectory: directory, environment: launch.environment
+        )
+    }
+
     nonisolated static func runProcess(
         executable: String,
         arguments: [String],
-        workingDirectory: String
+        workingDirectory: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) async -> GitProcessResult {
         await Task.detached(priority: .userInitiated) {
             switch SubprocessDrain.capture(
                 executable: executable, arguments: arguments,
                 currentDirectory: workingDirectory,
-                environment: ProcessInfo.processInfo.environment, timeout: nil
+                environment: environment, timeout: nil
             ) {
             case .success(let output):
                 return GitProcessResult(stdout: output.stdout, stderr: output.stderr, exitCode: Int(output.exitCode))
