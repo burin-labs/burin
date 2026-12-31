@@ -88,18 +88,33 @@ final class ProjectFileEditorTests: XCTestCase {
         let path = try file("old\n")
         let document = open(path)
         document.content = "typed old\n\nold\n"
-        let search = ProjectSearchModel()
-        search.projectRoot = directory.path
-        search.query = "old"
-        search.replaceText = "new"
-        search.search()
-        for _ in 0..<200 where search.isSearching { try await Task.sleep(for: .milliseconds(25)) }
+        let search = try await searchForOld()
         XCTAssertEqual(search.resultCount, 1)
         search.replaceAll()
         XCTAssertEqual(document.content, "typed new\n\nnew\n")
         XCTAssertEqual(try disk(path), "old\n")
         let notice = NotificationManager.shared.notifications.map { "\($0)" }.joined()
         XCTAssertTrue(notice.contains("on 2 lines. The results listed 1"), notice)
+    }
+
+    func testReplaceInProjectNamesTheFilesItCouldNotWrite() async throws {
+        let locked = directory.appendingPathComponent("locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        let path = locked.appendingPathComponent("\(UUID().uuidString).txt").path
+        try "old\n".write(toFile: path, atomically: true, encoding: .utf8)
+        let writable = try file("old\n")
+        let search = try await searchForOld()
+        XCTAssertEqual(search.resultCount, 2)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+
+        let shown = Set(NotificationManager.shared.notifications.map(\.id))
+        search.replaceAll()
+        XCTAssertEqual(try disk(path), "old\n")
+        XCTAssertEqual(try disk(writable), "new\n")
+        let notice = NotificationManager.shared.notifications.filter { !shown.contains($0.id) }.map { "\($0)" }.joined()
+        XCTAssertTrue(notice.contains(URL(fileURLWithPath: path).lastPathComponent), notice)
+        XCTAssertFalse(notice.contains("since the search"), notice)
     }
 
     /// The server's positions are for the text it had when it was asked.
@@ -126,6 +141,16 @@ final class ProjectFileEditorTests: XCTestCase {
         let notice = NotificationManager.shared.notifications.map { "\($0)" }.joined()
         for path in [closed, tab] { XCTAssertTrue(notice.contains(URL(fileURLWithPath: path).lastPathComponent), notice) }
         XCTAssertFalse(notice.contains(URL(fileURLWithPath: untouched).lastPathComponent), notice)
+    }
+
+    private func searchForOld() async throws -> ProjectSearchModel {
+        let search = ProjectSearchModel()
+        search.projectRoot = directory.path
+        search.query = "old"
+        search.replaceText = "new"
+        search.search()
+        for _ in 0..<200 where search.isSearching { try await Task.sleep(for: .milliseconds(25)) }
+        return search
     }
 
     private func rename(_ path: String, line: Int, from character: Int) {

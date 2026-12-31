@@ -116,6 +116,7 @@ class ProjectSearchModel: ObservableObject {
               let pattern = SearchPattern(query: request.query, caseSensitive: caseSensitive, regex: useRegex, wholeWord: wholeWord)
         else { return }
         var replaced = 0
+        var failures: [String: Error] = [:]
         for (filePath, _) in groupedResults {
             do {
                 // Every line, not the line numbers found: an open tab's unsaved
@@ -131,10 +132,12 @@ class ProjectSearchModel: ObservableObject {
                 }
                 replaced += found
             } catch {
+                failures[filePath] = error
                 projectSearchLogger.error("Failed to replace in \(filePath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
             }
         }
-        if replaced != resultCount {
+        ProjectFileEditor.warn(about: failures)
+        if failures.isEmpty, replaced != resultCount {
             NotificationManager.shared.addNotification(.warning(String(
                 localized: "Replaced matches on \(replaced) lines. The results listed \(resultCount), because files have changed since the search."
             )))

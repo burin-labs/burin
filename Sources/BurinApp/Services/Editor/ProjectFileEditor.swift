@@ -45,7 +45,7 @@ enum ProjectFileEditor {
 
     /// Changes every file it can, and names the ones it could not.
     static func apply(_ edit: LSPWorkspaceEdit) {
-        var failures: [String] = []
+        var failures: [String: Error] = [:]
         for (uri, textEdits) in edit.changes {
             let path = LSPFileURI.filePath(from: uri)
             do {
@@ -54,12 +54,18 @@ enum ProjectFileEditor {
                 }
                 try change(path) { LSPWorkspaceEditApplier.apply(textEdits, to: $0) }
             } catch {
-                failures.append("\(URL(fileURLWithPath: path).lastPathComponent): \(error.localizedDescription)")
+                failures[path] = error
             }
         }
+        warn(about: failures)
+    }
+
+    /// Names the files that could not be changed, and why.
+    static func warn(about failures: [String: Error]) {
         guard !failures.isEmpty else { return }
+        let files = failures.map { "\(URL(fileURLWithPath: $0.key).lastPathComponent): \($0.value.localizedDescription)" }
         NotificationManager.shared.addNotification(
-            .warning(String(localized: "Some files were not changed. \(failures.sorted().joined(separator: " "))"))
+            .warning(String(localized: "Some files were not changed. \(files.sorted().joined(separator: " "))"))
         )
     }
 

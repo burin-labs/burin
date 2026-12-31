@@ -75,8 +75,7 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
 
             // The rest of the layout must not move those lines.
             let bottomLine = harness.visibleLines.upperBound
-            harness.waitForLayout()
-            XCTAssertNil(harness.unlaidCharacter, "the file was never fully laid out")
+            harness.finishLayout()
             XCTAssertEqual(harness.visibleLines.upperBound, bottomLine, accuracy: 1, "after layout at \(fraction)")
             XCTAssertEqual(harness.currentScrollOffsetY, target, accuracy: harness.maxScrollOffsetY * 0.01)
         }
@@ -94,8 +93,7 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         harness.insert("// a longer note than one line of code\n// and another\n// and a third\n", at: 0)
         XCTAssertNotNil(harness.unlaidCharacter)
         XCTAssertEqual(harness.firstVisibleText, topLine, "right after the edit")
-        harness.waitForLayout()
-        XCTAssertNil(harness.unlaidCharacter, "the file was never fully laid out")
+        harness.finishLayout()
         XCTAssertEqual(harness.firstVisibleText, topLine, "after layout")
     }
 
@@ -126,7 +124,7 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
                 let lines = harness.visibleLines
                 // The screen is about 56 lines tall.
                 XCTAssertEqual(lines.upperBound, Int(Double(count - 56) * fraction) + 56, accuracy: 30, jump)
-                harness.waitForLayout()
+                harness.finishLayout()
                 XCTAssertNil(harness.unlaidCharacter)
                 XCTAssertEqual(harness.visibleLines.upperBound, lines.upperBound, accuracy: 1, "after layout, \(jump)")
             }
@@ -190,7 +188,7 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
             XCTAssertNotNil(harness.unlaidCharacter)
             let target = act(harness)
             XCTAssertTrue(harness.isOnScreen(target), "\(name): right away")
-            harness.waitForLayout()
+            harness.finishLayout()
             XCTAssertNil(harness.unlaidCharacter)
             XCTAssertTrue(harness.isOnScreen(target), "\(name): after layout")
             window.contentView = nil
@@ -204,7 +202,7 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         harness.renderFirstScreen()
         harness.setScrollOffsetY(harness.maxScrollOffsetY / 2)
         XCTAssertNotNil(harness.unlaidCharacter)
-        harness.finishLayout()
+        harness.layOutWholeFile()
         XCTAssertNil(harness.unlaidCharacter)
 
         harness.setScrollOffsetY(1000)
@@ -230,8 +228,7 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
             XCTAssertLessThanOrEqual(harness.lastVisibleLineGap, 48, "step \(step)")
         }
         XCTAssertEqual(harness.visibleLines.upperBound, count, "the end of the drag shows the end of the file")
-        harness.waitForLayout()
-        XCTAssertNil(harness.unlaidCharacter, "the file was never fully laid out")
+        harness.finishLayout()
         XCTAssertEqual(harness.visibleLines.upperBound, count)
         XCTAssertLessThanOrEqual(harness.lastLineGapToVisibleBottom, 48)
     }
@@ -443,7 +440,7 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
 
         // Positions in text without layout are estimates; a jump there lands on
         // the row the estimate stands for, not on the exact point.
-        harness.finishLayout()
+        harness.layOutWholeFile()
         harness.setSystemScrollOffsetY(bottomOffset * 0.5)
 
         XCTAssertEqual(
