@@ -305,6 +305,17 @@ def clone(source, target):
     return target
 
 
+def inserted_once(before, after, typed):
+    """Whether `after` is `before` with `typed` put in at one place and no
+    other change, as a file must be after typing there and saving."""
+    at = after.find(typed)
+    while at >= 0:
+        if after[:at] + after[at + len(typed):] == before:
+            return True
+        at = after.find(typed, at + 1)
+    return False
+
+
 def prepare_burin_home(home, *projects):
     """First-run choices already made, so no card or wizard covers the window."""
     shutil.rmtree(home, ignore_errors=True)
@@ -631,7 +642,7 @@ class Trial:
         self.check_panels()
         at = self.line_at(17) if self.is_burin else self.keys["editor_at"]
         self.place_caret(at)
-        rng = random.Random(self.index)
+        rng, original = random.Random(self.index), path.read_text()
         letters = [rng.choice("bcdfghjkmnpqrstvwxz") for _ in range(count)]
         samples = self.driver("type", keys=letters, at=at)["samples_ms"]
         self.driver("act", key="escape", measure=False)  # A completion list left open would take later keys.
@@ -643,10 +654,17 @@ class Trial:
             time.sleep(0.1)
         if path.read_text().rstrip().endswith("".join(letters)):
             raise Invalid("the text went to the end of the file, not to the line that was clicked")
+        if self.is_burin and not inserted_once(original, path.read_text(), "".join(letters)):
+            raise Invalid("the saved file is not the old file with only the typed letters added")
         samples += self.driver("type", keys=["delete"] * len(letters), at=at)["samples_ms"]
         self.driver("act", key="escape", measure=False)
         # Saved again, so closing the tab later does not raise a question.
         self.driver("act", key=self.keys["save"], measure=False)
+        deadline = time.time() + 5
+        while self.is_burin and path.read_text() != original:
+            if time.time() > deadline:
+                raise Invalid("the saved file differs from the old one after deleting everything that was typed")
+            time.sleep(0.1)
         return {"key_to_screen_ms": samples}
 
     def evidence(self, tool, *command):

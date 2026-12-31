@@ -117,6 +117,14 @@ class FrontFileTests(unittest.TestCase):
             trial = types.SimpleNamespace(project=Path(folder), keys={"editor_at": [0.5, 0.5]}, driver=lambda do, **_: replies[do])
             return ide_perf.Trial.in_front(trial, "small.c", "large.c")
 
+    def test_only_the_typed_letters_may_change_the_file(self):
+        ok = ide_perf.inserted_once
+        self.assertTrue(ok("ab\ncd\n", "ab\ncxyd\n", "xy"))
+        self.assertTrue(ok("xy ab\n", "xy axyb\n", "xy"))
+        self.assertFalse(ok("ab\ncd\n", "ab\ncxyd", "xy"))
+        self.assertFalse(ok("ab\ncd\n", "ab\ncxd\n", "xy"))
+        self.assertFalse(ok("ab\ncd\n", "ab\ncd\n", "xy"))
+
     def test_the_text_decides_and_the_title_only_stands_in_for_it(self):
         self.assertEqual(self.front("two", title="small.c"), "large.c")
         self.assertEqual(self.front("", title="project - small.c"), "small.c")
