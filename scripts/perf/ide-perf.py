@@ -46,6 +46,7 @@ WINDOW = [1440, 900]
 REPLY_MARKER = "PERF-REPLY-COMPLETE"
 MODEL_PORT = 18434
 # The middle of the editor's text, as window fractions: left, top, right, bottom.
+LINE_HEIGHT, EDITOR_INSET = 16, 4  # Burin's, in points.
 EDITOR_TEXT = [0.24, 0.27, 0.6, 0.65]
 
 COMMON = {
@@ -588,11 +589,21 @@ class Trial:
         return {"until_calm_ms": (calm_since["ns"] - self.opened_ns) / 1e6, "background_cpu_s": calm_since["cpu_s"] - start["cpu_s"],
                 "busy_key_to_screen_ms": busy_keys, "calm_key_to_screen_ms": self.typing("small.c", 8)["key_to_screen_ms"]}
 
+    def line_at(self, number):
+        """Where a line of the open file is. Bars above the editor differ in
+        height between builds, and the same point would be another line."""
+        x, y = self.keys["editor_at"]
+        seen = self.driver("view", at=[x, y])
+        if seen["first"] != 0:
+            raise Invalid("the file is not at its top")
+        return [x, seen["top"] + (LINE_HEIGHT * (number - 0.5) + EDITOR_INSET) / WINDOW[1]]
+
     def typing(self, name, count=30):
-        path, at = self.project / name, self.keys["editor_at"]
+        path = self.project / name
         if self.front != name:
             self.open_file(name)
         self.in_front(name)
+        at = self.line_at(17) if self.is_burin else self.keys["editor_at"]
         self.place_caret(at)
         rng = random.Random(self.index)
         letters = [rng.choice("bcdfghjkmnpqrstvwxz") for _ in range(count)]
