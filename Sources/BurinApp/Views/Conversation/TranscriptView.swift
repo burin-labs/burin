@@ -132,6 +132,7 @@ struct TranscriptView<
     }
 
     var body: some View {
+        let _ = ConversationRenderDiagnostics.record(.transcript)
         let items = displayItems
         ScrollViewReader { proxy in
             ScrollView {

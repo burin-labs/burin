@@ -82,6 +82,7 @@ struct ChatEntryView: View {
     }
 
     var body: some View {
+        let _ = ConversationRenderDiagnostics.record(.messageRow)
         VStack(alignment: .leading, spacing: 0) {
             if entry.isInternalStep {
                 InternalStepView(entry: entry)

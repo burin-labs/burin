@@ -281,6 +281,7 @@ struct LLMPanelView: View {
     var panelBody: some View {
         VStack(spacing: 0) {
             panelHeader
+                .countingEvaluations(.panel)
 
             if showsConversationTabs {
                 // Keep conversation navigation adjacent to the assistant title,

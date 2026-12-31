@@ -164,6 +164,7 @@ private struct HighlightedCodeText: View {
     }
 
     private func highlightedString() -> AttributedString {
+        ConversationRenderDiagnostics.record(.highlight)
         let highlighter = MultiLanguageHighlighter()
         let tokens = highlighter.highlightCode(code, language: language)
 

@@ -63,6 +63,7 @@ struct MarkdownTextBlockView: View {
     }
 
     private func renderedMarkdown(for paragraph: String) -> AttributedString? {
+        ConversationRenderDiagnostics.record(.markdownParse)
         let markdown = paragraph.replacingOccurrences(of: "\n", with: "  \n")
         return (try? AttributedString(
             markdown: markdown,
