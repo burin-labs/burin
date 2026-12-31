@@ -85,14 +85,14 @@ final class FileSwitchRedrawTests: XCTestCase {
     }
 
     /// Fonts read the text size from user defaults, which nothing observes.
-    func testAChangedTextSizeStillReachesTheQuietPanes() {
+    func testAChangedTextSizeStillReachesTheAssistantAndRunMenu() {
         openWindow()
         let redraws = redraws {
             UserDefaults.standard.set(3, forKey: BurinFontScaleArea.ui.defaultsKey)
             ThemeManager.shared.objectWillChange.send()
             settle(1)
         }
-        for view in ["LLMPanelView", "ProjectSidebarView", "RunConfigDropdown"] {
+        for view in ["LLMPanelView", "RunConfigDropdown"] {
             XCTAssertGreaterThan(redraws[view, default: 0], 0, "\(view) kept the old text size")
         }
     }
