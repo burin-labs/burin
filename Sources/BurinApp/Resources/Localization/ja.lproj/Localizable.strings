@@ -1,3 +1,7 @@
+"local agent server" = "ローカルエージェントサーバー";
+"Using the token from %@. It is not saved." = "%1$@ のトークンを使用中です。保存はされません。";
+"Burin could not check for a saved token. Nothing was changed." = "保存済みのトークンを確認できませんでした。変更はありません。";
+"Remove saved token" = "保存済みのトークンを削除";
 "Replace your saved %@ key?" = "保存済みの %1$@ キーを置き換えますか?";
 "Burin could not check for a saved %@ key. Save this one anyway?" = "保存済みの %1$@ キーを確認できませんでした。このキーを保存しますか?";
 "A replaced key cannot be recovered from Burin." = "置き換えたキーは Burin から復元できません。";

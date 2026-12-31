@@ -1,3 +1,7 @@
+"local agent server" = "локального сервера агентов";
+"Using the token from %@. It is not saved." = "Используется токен из %1$@. Он не сохраняется.";
+"Burin could not check for a saved token. Nothing was changed." = "Burin не удалось проверить, сохранён ли токен. Ничего не изменено.";
+"Remove saved token" = "Удалить сохранённый токен";
 "Replace your saved %@ key?" = "Заменить сохранённый ключ %1$@?";
 "Burin could not check for a saved %@ key. Save this one anyway?" = "Burin не удалось проверить, сохранён ли ключ %1$@. Всё равно сохранить этот?";
 "A replaced key cannot be recovered from Burin." = "Заменённый ключ нельзя восстановить из Burin.";

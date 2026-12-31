@@ -1,3 +1,7 @@
+"local agent server" = "servidor de agente local";
+"Using the token from %@. It is not saved." = "Usando o token de %1$@. Ele não é salvo.";
+"Burin could not check for a saved token. Nothing was changed." = "O Burin não conseguiu verificar se há um token salvo. Nada foi alterado.";
+"Remove saved token" = "Remover token salvo";
 "Replace your saved %@ key?" = "Substituir sua chave salva de %1$@?";
 "Burin could not check for a saved %@ key. Save this one anyway?" = "O Burin não conseguiu verificar se há uma chave salva de %1$@. Salvar esta mesmo assim?";
 "A replaced key cannot be recovered from Burin." = "Uma chave substituída não pode ser recuperada pelo Burin.";

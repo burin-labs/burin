@@ -1,3 +1,7 @@
+"local agent server" = "本地智能体服务器";
+"Using the token from %@. It is not saved." = "正在使用 %1$@ 中的令牌。它不会被保存。";
+"Burin could not check for a saved token. Nothing was changed." = "Burin 无法检查是否已保存令牌。未做任何更改。";
+"Remove saved token" = "移除已保存的令牌";
 "Replace your saved %@ key?" = "要替换已保存的 %1$@ 密钥吗？";
 "Burin could not check for a saved %@ key. Save this one anyway?" = "Burin 无法检查是否已保存 %1$@ 密钥。仍要保存此密钥吗？";
 "A replaced key cannot be recovered from Burin." = "被替换的密钥无法从 Burin 恢复。";
