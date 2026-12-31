@@ -1,3 +1,8 @@
+"Replace your saved %@ key?" = "Replace your saved %1$@ key?";
+"Burin could not check for a saved %@ key. Save this one anyway?" = "Burin could not check for a saved %1$@ key. Save this one anyway?";
+"A replaced key cannot be recovered from Burin." = "A replaced key cannot be recovered from Burin.";
+"Replace key" = "Replace key";
+"Keep saved key" = "Keep saved key";
 "Resolve the open conflicts before you accept." = "Resolve the open conflicts before you accept.";
 "Fix the blocked checks before you accept." = "Fix the blocked checks before you accept.";
 "A required test failed. Fix it before you accept." = "A required test failed. Fix it before you accept.";

@@ -38,11 +38,9 @@ extension SettingsView {
                 healthStatus: healthStatuses["Anthropic"],
                 provider: .anthropic,
                 onSave: {
-                    Task { @MainActor in
-                        if let apiKey = await saveProviderCredential(.anthropic, value: anthropicKeyInput) {
-                            validateKey(provider: "Anthropic") {
-                                await ProviderHealthcheck.checkAnthropic(apiKey: apiKey)
-                            }
+                    if let apiKey = await saveProviderCredential(.anthropic, value: anthropicKeyInput) {
+                        validateKey(provider: "Anthropic") {
+                            await ProviderHealthcheck.checkAnthropic(apiKey: apiKey)
                         }
                     }
                 }
@@ -57,11 +55,9 @@ extension SettingsView {
                 healthStatus: healthStatuses["OpenAI"],
                 provider: .openai,
                 onSave: {
-                    Task { @MainActor in
-                        if let apiKey = await saveProviderCredential(.openai, value: openAIKeyInput) {
-                            validateKey(provider: "OpenAI") {
-                                await ProviderHealthcheck.checkOpenAI(apiKey: apiKey)
-                            }
+                    if let apiKey = await saveProviderCredential(.openai, value: openAIKeyInput) {
+                        validateKey(provider: "OpenAI") {
+                            await ProviderHealthcheck.checkOpenAI(apiKey: apiKey)
                         }
                     }
                 }
@@ -76,11 +72,9 @@ extension SettingsView {
                 healthStatus: healthStatuses["OpenRouter"],
                 provider: .openrouter,
                 onSave: {
-                    Task { @MainActor in
-                        if let apiKey = await saveProviderCredential(.openrouter, value: openRouterKeyInput) {
-                            validateKey(provider: "OpenRouter") {
-                                await ProviderHealthcheck.checkOpenRouter(apiKey: apiKey)
-                            }
+                    if let apiKey = await saveProviderCredential(.openrouter, value: openRouterKeyInput) {
+                        validateKey(provider: "OpenRouter") {
+                            await ProviderHealthcheck.checkOpenRouter(apiKey: apiKey)
                         }
                     }
                 }
@@ -95,14 +89,12 @@ extension SettingsView {
                 healthStatus: healthStatuses["Vercel AI Gateway"],
                 provider: .vercelAIGateway,
                 onSave: {
-                    Task { @MainActor in
-                        if let apiKey = await saveProviderCredential(
-                            .vercelAIGateway,
-                            value: vercelAIGatewayKeyInput
-                        ) {
-                            validateKey(provider: "Vercel AI Gateway") {
-                                await ProviderHealthcheck.checkVercelAIGateway(apiKey: apiKey)
-                            }
+                    if let apiKey = await saveProviderCredential(
+                        .vercelAIGateway,
+                        value: vercelAIGatewayKeyInput
+                    ) {
+                        validateKey(provider: "Vercel AI Gateway") {
+                            await ProviderHealthcheck.checkVercelAIGateway(apiKey: apiKey)
                         }
                     }
                 }
@@ -117,11 +109,9 @@ extension SettingsView {
                 healthStatus: healthStatuses["Hugging Face"],
                 provider: .huggingface,
                 onSave: {
-                    Task { @MainActor in
-                        if let apiKey = await saveProviderCredential(.huggingface, value: huggingFaceKeyInput) {
-                            validateKey(provider: "Hugging Face") {
-                                await ProviderHealthcheck.checkHuggingFace(apiKey: apiKey)
-                            }
+                    if let apiKey = await saveProviderCredential(.huggingface, value: huggingFaceKeyInput) {
+                        validateKey(provider: "Hugging Face") {
+                            await ProviderHealthcheck.checkHuggingFace(apiKey: apiKey)
                         }
                     }
                 }
@@ -136,11 +126,9 @@ extension SettingsView {
                 healthStatus: healthStatuses["Together AI"],
                 provider: .together,
                 onSave: {
-                    Task { @MainActor in
-                        if let apiKey = await saveProviderCredential(.together, value: togetherAIKeyInput) {
-                            validateKey(provider: "Together AI") {
-                                await ProviderHealthcheck.checkTogetherAI(apiKey: apiKey)
-                            }
+                    if let apiKey = await saveProviderCredential(.together, value: togetherAIKeyInput) {
+                        validateKey(provider: "Together AI") {
+                            await ProviderHealthcheck.checkTogetherAI(apiKey: apiKey)
                         }
                     }
                 }
@@ -154,12 +142,10 @@ extension SettingsView {
                 badge: secrets.hasGitHubToken ? .ready(SettingsL10n.APIKeys.keySaved) : APIKeyStatusBadge.none,
                 healthStatus: nil,
                 onSave: {
-                    Task { @MainActor in
-                        let trimmed = githubTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                        await BurinCredentialClient.shared.set("github", value: trimmed)
-                        secrets.githubToken = trimmed
-                        GitHubService.shared.configure(token: trimmed)
-                    }
+                    let trimmed = githubTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    await BurinCredentialClient.shared.set("github", value: trimmed)
+                    secrets.githubToken = trimmed
+                    GitHubService.shared.configure(token: trimmed)
                 }
             ))
 
@@ -189,7 +175,11 @@ extension SettingsView {
         let badge: APIKeyStatusBadge
         let healthStatus: HealthcheckResult?
         var provider: LLMProviderType?
-        let onSave: () -> Void
+        let onSave: @MainActor () async -> Void
+
+        /// Only the GitHub token has no model provider.
+        var account: String { provider?.credentialAccount ?? "github" }
+        var name: String { provider?.rawValue ?? "GitHub" }
     }
 
     private func apiKeyField(config: APIKeyFieldConfig) -> some View {
@@ -238,7 +228,12 @@ extension SettingsView {
                 ))
                 .accessibilityHint(APIKeyRevealState.accessibilityHint(input: input.wrappedValue))
 
-                Button(L10n.Common.save, action: onSave)
+                Button(L10n.Common.save) {
+                    let value = input.wrappedValue
+                    Task {
+                        await keyGuard.save(value, account: config.account, name: config.name, store: onSave)
+                    }
+                }
                     .disabled(input.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 

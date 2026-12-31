@@ -1,3 +1,8 @@
+"Replace your saved %@ key?" = "要替换已保存的 %1$@ 密钥吗？";
+"Burin could not check for a saved %@ key. Save this one anyway?" = "Burin 无法检查是否已保存 %1$@ 密钥。仍要保存此密钥吗？";
+"A replaced key cannot be recovered from Burin." = "被替换的密钥无法从 Burin 恢复。";
+"Replace key" = "替换密钥";
+"Keep saved key" = "保留已保存的密钥";
 "Resolve the open conflicts before you accept." = "接受前请先解决未解决的冲突。";
 "Fix the blocked checks before you accept." = "接受前请先修复被阻止的检查。";
 "A required test failed. Fix it before you accept." = "一项必需测试失败。接受前请先修复。";

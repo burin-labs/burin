@@ -1,3 +1,8 @@
+"Replace your saved %@ key?" = "Sostituire la chiave %1$@ salvata?";
+"Burin could not check for a saved %@ key. Save this one anyway?" = "Burin non ha potuto verificare se esiste una chiave %1$@ salvata. Salvare comunque questa?";
+"A replaced key cannot be recovered from Burin." = "Una chiave sostituita non può essere recuperata da Burin.";
+"Replace key" = "Sostituisci chiave";
+"Keep saved key" = "Mantieni quella salvata";
 "Resolve the open conflicts before you accept." = "Risolvi i conflitti aperti prima di accettare.";
 "Fix the blocked checks before you accept." = "Correggi i controlli bloccati prima di accettare.";
 "A required test failed. Fix it before you accept." = "Un test obbligatorio non è riuscito. Correggilo prima di accettare.";

@@ -1,3 +1,8 @@
+"Replace your saved %@ key?" = "저장된 %1$@ 키를 바꾸시겠습니까?";
+"Burin could not check for a saved %@ key. Save this one anyway?" = "저장된 %1$@ 키가 있는지 확인하지 못했습니다. 그래도 이 키를 저장하시겠습니까?";
+"A replaced key cannot be recovered from Burin." = "바꾼 키는 Burin에서 복구할 수 없습니다.";
+"Replace key" = "키 바꾸기";
+"Keep saved key" = "저장된 키 유지";
 "Resolve the open conflicts before you accept." = "수락하기 전에 열려 있는 충돌을 해결하세요.";
 "Fix the blocked checks before you accept." = "수락하기 전에 차단된 검사를 수정하세요.";
 "A required test failed. Fix it before you accept." = "필수 테스트가 실패했습니다. 수락하기 전에 수정하세요.";

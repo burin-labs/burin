@@ -1,3 +1,8 @@
+"Replace your saved %@ key?" = "Заменить сохранённый ключ %1$@?";
+"Burin could not check for a saved %@ key. Save this one anyway?" = "Burin не удалось проверить, сохранён ли ключ %1$@. Всё равно сохранить этот?";
+"A replaced key cannot be recovered from Burin." = "Заменённый ключ нельзя восстановить из Burin.";
+"Replace key" = "Заменить ключ";
+"Keep saved key" = "Оставить сохранённый";
 "Resolve the open conflicts before you accept." = "Разрешите открытые конфликты, прежде чем принять.";
 "Fix the blocked checks before you accept." = "Исправьте заблокированные проверки, прежде чем принять.";
 "A required test failed. Fix it before you accept." = "Обязательный тест не пройден. Исправьте его, прежде чем принять.";
