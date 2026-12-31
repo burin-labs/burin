@@ -1,10 +1,21 @@
+"Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "エージェントからの質問、承認、および完了、失敗、未実施のワークフローセッションがここに表示されます。";
+"Back to Workflows" = "ワークフローに戻る";
 "Burin could not save your key. Try again." = "キーを保存できませんでした。もう一度お試しください。";
 /* App interface translations. Keys retain compiler interpolation types. */
+"Failed work" = "失敗した作業";
 "Folder (project root if empty)" = "フォルダー（空欄ならプロジェクトのルート）";
 "" = "";
 " " = " ";
 "  • %@" = "  • %1$@";
 " vs " = " vs ";
+"Inbox, requests: %lld, notifications: %lld" = "受信トレイ、リクエスト: %1$lld、通知: %2$lld";
+"Learned from your sessions" = "セッションから学習した内容";
+"More tabs. Current view: %@" = "その他のタブ。現在の表示: %1$@";
+"Permission records" = "権限の記録";
+"Proposed workflow changes" = "ワークフローの変更案";
+"Recorded changes" = "記録された変更";
+"See what agents were allowed to do in this project." = "このプロジェクトでエージェントに許可された操作を確認します。";
+"Show in sidebar" = "サイドバーに表示";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "巻き戻しで復元されるファイルを表示して先に確認するか、すぐに巻き戻します。ファイルが残る場合や元に戻せない操作がある場合は、引き続き確認します。";
 "When you rewind to a message" = "メッセージまで巻き戻すとき";
 "\"Hello, \\(name)!\"" = "\"こんにちは、\\(name)！\"";
@@ -352,7 +363,6 @@
 "Agent activity: %@" = "エージェントのアクティビティ: %1$@";
 "Agent model picker" = "エージェントモデルピッカー";
 "Agent pane layout" = "エージェントペインのレイアウト";
-"Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "Agent の質問、承認、エスカレーションは、Harn セッションで入力が必要になったときにここに表示されます。";
 "Agent response complete." = "エージェントの応答が完了しました。";
 "Agent run mode" = "エージェント実行モード";
 "Agent sessions" = "エージェントセッション";
@@ -438,7 +448,6 @@
 "Approval needed" = "承認が必要";
 "Approval policy" = "承認ポリシー";
 "Approvals" = "承認";
-"Approvals, permissions, workflow history, and recovery tools. Current view: %@" = "承認、権限、ワークフロー履歴、復旧ツール。現在の表示: %1$@";
 "Approve" = "承認";
 "Approve & execute" = "承認して実行";
 "Approved" = "承認済み";
@@ -781,7 +790,6 @@
 "Compare conflict" = "競合を比較";
 "Compatibility: %@" = "互換性: %1$@";
 "Completed" = "完了";
-"Completed, failed, blocked, and missed workflow sessions will appear here." = "完了、失敗、ブロック、未実施のワークフローセッションがここに表示されます。";
 "Composing day plan..." = "日次プランを作成中...";
 "Composition" = "作成";
 "Composition %@ %@, %@, %lld child operations" = "Composition %1$@ %2$@, %3$@, %4$lld child operations";
@@ -3458,9 +3466,6 @@
 "Worker branch and base ref are required for review actions." = "レビュー操作には worker ブランチと base ref が必要です。";
 "Workflow" = "ワークフロー";
 "Workflow %@" = "ワークフロー %1$@";
-"Workflow Center" = "ワークフローセンター";
-"Workflow Proposals" = "ワークフロー提案";
-"Workflow crystallization" = "ワークフローの結晶化";
 "Workflow inbox" = "ワークフロー受信箱";
 "Workflow notifications: %lld" = "ワークフロー通知: %1$lld";
 "Workflows" = "ワークフロー";

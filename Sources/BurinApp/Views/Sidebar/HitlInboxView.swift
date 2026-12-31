@@ -11,61 +11,8 @@ struct HitlInboxView: View {
     let requests: [HitlRequestSummary]
     let respondingIDs: Set<String>
     let onSubmit: (HitlRequestSummary, HitlResponseAction) -> Void
-    let showsEmptyState: Bool
-    let wrapsListInScroll: Bool
-
-    init(
-        requests: [HitlRequestSummary],
-        respondingIDs: Set<String>,
-        showsEmptyState: Bool = true,
-        wrapsListInScroll: Bool = true,
-        onSubmit: @escaping (HitlRequestSummary, HitlResponseAction) -> Void
-    ) {
-        self.requests = requests
-        self.respondingIDs = respondingIDs
-        self.showsEmptyState = showsEmptyState
-        self.wrapsListInScroll = wrapsListInScroll
-        self.onSubmit = onSubmit
-    }
 
     var body: some View {
-        Group {
-            if requests.isEmpty {
-                if showsEmptyState {
-                    emptyState
-                }
-            } else if wrapsListInScroll {
-                ScrollView {
-                    requestList
-                    .padding(BurinSpacing.md)
-                }
-            } else {
-                requestList
-            }
-        }
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "person.badge.key")
-                .font(.system(size: 24))
-                .foregroundColor(.secondary.opacity(0.5))
-            Text("No pending requests")
-                .font(.burin(BurinFontSize.body, weight: .semibold))
-            Text("""
-            Agent questions, approvals, and escalations will appear here \
-            when a Harn session needs your input.
-            """)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 320)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(BurinSpacing.lg)
-    }
-
-    private var requestList: some View {
         LazyVStack(spacing: BurinSpacing.md) {
             ForEach(requests) { request in
                 HitlRequestRowView(

@@ -21,7 +21,7 @@ final class ProjectSidebarWidthTests: XCTestCase {
                                   styleMask: [.borderless], backing: .buffered, defer: true)
             window.isReleasedWhenClosed = false
             window.contentView = hosting
-            for _ in 0..<4 { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+            settle()
             hosting.layoutSubtreeIfNeeded()
             XCTAssertEqual(hosting.frame.width, narrowest, "\(tab.rawValue) needs a wider sidebar.")
             window.contentView = nil
@@ -67,6 +67,57 @@ final class ProjectSidebarWidthTests: XCTestCase {
             dlqEntries: [failure], selectedTriggerID: trigger.id, selectedRunID: run.id,
             selectedDlqEntryID: failure.id)
         return store
+    }
+
+    /// The system highlight ignores the theme, so the row draws its own.
+    func testSelectedRowsKeepTheThemesColourWhenTheSelectionMoves() throws {
+        let store = longWorkflowState()
+        var second = try XCTUnwrap(store.runs.first)
+        second = HarnDispatchRun(
+            id: "second", status: second.status, kind: second.kind, triggerId: "second", eventId: "second",
+            traceID: nil, runPath: nil, occurredAtMs: nil, attempt: nil, replayOfEventId: nil, error: nil,
+            resultSummary: nil, rawJSON: "{}")
+        store.applyTestState(
+            runtimeState: .running(bind: "127.0.0.1:7777"), runs: store.runs + [second], selectedRunID: "run")
+        let hosting = NSHostingView(rootView: HarnSidebarSectionView(
+            store: store, proposalStore: WorkflowProposalSidebarStore(), section: .runs))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 320, height: 760),
+                              styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        settle()
+        let table = try XCTUnwrap(firstTable(in: hosting))
+        XCTAssertEqual(table.selectedRow, 0)
+        XCTAssertEqual(table.selectionHighlightStyle, .none)
+
+        table.selectRowIndexes([1], byExtendingSelection: false)
+        settle()
+        XCTAssertEqual(store.selectedRunID, "second", "Rows must still be selectable.")
+        XCTAssertEqual(table.selectionHighlightStyle, .none)
+    }
+
+    private func settle() {
+        for _ in 0..<4 { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    }
+
+    private func firstTable(in view: NSView) -> NSTableView? {
+        (view as? NSTableView) ?? view.subviews.lazy.compactMap(firstTable).first
+    }
+
+    func testOnlyAResultWrittenForAPersonIsShownAsText() throws {
+        func notification(_ result: String) throws -> WorkflowNotificationPayload {
+            let runs = try HarnOrchestratorSidebarStore.parseJSONInspectOutput("""
+            {"bindings":[],"activations":[],"recent_dispatches":[{"kind":"dispatch_succeeded","status":"succeeded",\
+            "trigger_id":"t","event_id":"e","result":\(result)}]}
+            """).runs
+            return try XCTUnwrap(WorkflowNotificationPayload.run(XCTUnwrap(runs.first)))
+        }
+        let data = try notification(#"{"ok":true}"#)
+        XCTAssertNil(data.detail)
+        XCTAssertEqual(data.rawResult, "{\n  \"ok\" : true\n}")
+        let written = try notification(#"{"ok":true,"summary":"Closed 3 stale issues."}"#)
+        XCTAssertEqual(written.detail, "Closed 3 stale issues.")
+        XCTAssertNotNil(written.rawResult)
     }
 
     func testBadgeSaysWhenThereAreMoreThanItCanShow() {
