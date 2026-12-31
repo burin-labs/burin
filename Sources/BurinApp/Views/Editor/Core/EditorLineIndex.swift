@@ -21,6 +21,9 @@ final class EditorLineIndex {
     /// Counts the edits applied, so readers can tell whether text changed.
     private(set) var revision = 0
 
+    /// Whether the document last took its text from this editor. Another pane
+    /// showing the same file, or a reload, makes it false.
+    var isDocumentSource = false
     /// How often `text(of:)` had to convert the whole text.
     private(set) var fullReads = 0
 
@@ -78,9 +81,10 @@ final class EditorLineIndex {
     }
 
     /// Reads the whole text again and returns it if the copy kept edit by edit
-    /// had drifted from it. Too slow for a key; for use before a save.
-    func correctedText() -> String? {
-        guard let storage, let copy, copyRevision == revision else { return nil }
+    /// had drifted from it. Too slow for a key; for use before a save. Returns
+    /// nil when `documentText` did not come from this editor's copy.
+    func correction(of documentText: String) -> String? {
+        guard isDocumentSource, let storage, let copy, copyRevision == revision, copy.string == documentText else { return nil }
         let actual = EditorTextCopy(storage.mutableString)
         guard !copy.isIdentical(to: actual) else { return nil }
         lineIndexLogger.fault("The editor's text copy did not match the text on screen; corrected before saving")

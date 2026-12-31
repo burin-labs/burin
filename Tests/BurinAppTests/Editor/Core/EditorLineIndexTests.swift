@@ -138,7 +138,7 @@ final class EditorLineIndexTests: XCTestCase {
         XCTAssertEqual(counts.count, 9, "\(counts)")
         // Only a letter typed inside an emoji needs the text read again.
         XCTAssertLessThan(readsWhileTyping, (counts["type"] ?? 0) / 10)
-        XCTAssertNil(coordinator.lineIndex.correctedText())
+        XCTAssertNil(coordinator.lineIndex.correction(of: received))
     }
 
     func testTypingNeverReadsTheWholeTextAgain() {
@@ -157,16 +157,34 @@ final class EditorLineIndexTests: XCTestCase {
     /// If the copy ever drifts, the text on screen is what gets saved.
     func testSavingWritesTheTextOnScreenWhenTheCopyHasDrifted() {
         open("one\ntwo\n")
+        replace(NSRange(location: 0, length: 0), with: "x")
+        driftSilently(to: "ONE")
+        XCTAssertEqual(coordinator.currentText, "xone\ntwo\n")
+        XCTAssertEqual(coordinator.lineIndex.correction(of: received), "ONEe\ntwo\n")
+        XCTAssertNil(coordinator.lineIndex.correction(of: coordinator.currentText))
+        // A change of length shows up at the next read, without a save.
+        textView.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 3), with: "")
+        XCTAssertEqual(coordinator.currentText, "e\ntwo\n")
+    }
+
+    /// Two panes can show one file. A pane that has drifted must not save its
+    /// text over what was typed in the other.
+    func testOnlyThePaneTheTextCameFromMayCorrectIt() {
+        open("one\ntwo\n")
+        replace(NSRange(location: 0, length: 0), with: "x")
+        driftSilently(to: "ONE")
+        // The other pane has moved the document on; this one is behind.
+        XCTAssertNil(coordinator.lineIndex.correction(of: "xone\ntwo\nnewer"))
+        // Same text again, but it came from the other pane.
+        coordinator.lineIndex.isDocumentSource = false
+        XCTAssertNil(coordinator.lineIndex.correction(of: received))
+    }
+
+    /// An edit the index never hears about, of the same length.
+    private func driftSilently(to text: String) {
         textView.delegate = nil
         textView.textStorage?.delegate = nil
-        // An edit the index never hears about, of the same length.
-        textView.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 3), with: "ONE")
-        XCTAssertEqual(coordinator.currentText, "one\ntwo\n")
-        XCTAssertEqual(coordinator.lineIndex.correctedText(), "ONE\ntwo\n")
-        XCTAssertNil(coordinator.lineIndex.correctedText())
-        // One that changes the length shows up at the next read.
-        textView.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 3), with: "")
-        XCTAssertEqual(coordinator.currentText, "\ntwo\n")
+        textView.textStorage?.replaceCharacters(in: NSRange(location: 0, length: (text as NSString).length), with: text)
     }
 
     func testIndexFollowsTextSetFromTheDocument() {

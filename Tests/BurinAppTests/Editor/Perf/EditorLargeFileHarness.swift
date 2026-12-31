@@ -224,6 +224,15 @@ final class EditorLargeFileHarness {
         textView.layoutManager?.ensureLayout(for: container)
     }
 
+    /// Lets the queued slices finish, however busy the Mac is.
+    func waitForLayout() {
+        let deadline = Date().addingTimeInterval(30)
+        while unlaidCharacter != nil, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+
+    func isOnScreen(_ character: Int) -> Bool { visibleCharacters.contains(character) }
+
     /// The first line on screen, as it reads now.
     var firstVisibleText: String {
         let text = textView.string as NSString

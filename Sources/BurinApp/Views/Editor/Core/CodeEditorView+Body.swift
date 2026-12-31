@@ -94,7 +94,7 @@ extension CodeEditorView {
     var notificationHandlers: some View {
         EmptyView()
             .onReceive(document.willSave) { _ in
-                if let text = lineIndex.correctedText() { document.content = text }
+                if let text = lineIndex.correction(of: document.content) { document.content = text }
             }
             .onReceive(NotificationCenter.default.publisher(for: .findInFile)) { _ in
                 find.isVisible = true

@@ -43,6 +43,7 @@ extension NativeCodeEditorView.Coordinator {
         guard textView != nil else { return }
         let content = currentText
         isUpdatingFromTextView = true
+        lineIndex.isDocumentSource = true
         text = content
         isUpdatingFromTextView = false
         detectFileIndentation(content)
