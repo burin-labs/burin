@@ -85,6 +85,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         let frame = window.frame
         window.contentViewController = NSHostingController(rootView: content)
         if isNew {
+            // Taking the content shrank the window to its smallest size.
+            window.setContentSize(Self.openingSize)
             window.center()
             window.setFrameUsingName(Self.frameName)
             window.setFrameAutosaveName(Self.frameName)
@@ -93,11 +95,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private static let frameName = "burin.settings"
+    static let frameName = "burin.settings"
+    static let openingSize = CGSize(width: 900, height: 640)
 
     private func makeWindow() -> NSWindow {
         let window = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 900, height: 640),
+            contentRect: CGRect(origin: .zero, size: Self.openingSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: true

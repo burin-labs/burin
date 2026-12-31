@@ -27,14 +27,64 @@ struct OutlineSymbolIdentity: Hashable {
     }
 }
 
+/// One line of the outline. The symbol tree is flattened so the list can build
+/// only the rows on screen; a lazy stack of nested rows builds whole subtrees.
+struct OutlineRow: Identifiable {
+    struct Key: Hashable {
+        let symbol: OutlineSymbolIdentity
+        /// Tells apart symbols a language server reports twice.
+        let occurrence: Int
+    }
+
+    let id: Key
+    let symbol: LSPDocumentSymbol
+    let depth: Int
+    let isExpanded: Bool
+
+    func contains(line: Int) -> Bool {
+        symbol.range.start.line <= line - 1 && line - 1 <= symbol.range.end.line
+    }
+
+    /// The rows to list, in document order, without the children of `collapsed`.
+    static func rows(for symbols: [LSPDocumentSymbol], collapsed: Set<OutlineSymbolIdentity>) -> [OutlineRow] {
+        var rows: [OutlineRow] = []
+        var seen: [OutlineSymbolIdentity: Int] = [:]
+        func add(_ symbols: [LSPDocumentSymbol], depth: Int) {
+            for symbol in symbols {
+                let identity = OutlineSymbolIdentity(symbol: symbol)
+                let isExpanded = !collapsed.contains(identity)
+                rows.append(OutlineRow(
+                    id: Key(symbol: identity, occurrence: seen[identity, default: 0]),
+                    symbol: symbol,
+                    depth: depth,
+                    isExpanded: isExpanded
+                ))
+                seen[identity, default: 0] += 1
+                if isExpanded { add(symbol.children, depth: depth + 1) }
+            }
+        }
+        add(symbols, depth: 0)
+        return rows
+    }
+
+    /// The deepest listed row around a 1-based line.
+    static func current(in rows: [OutlineRow], line: Int) -> OutlineRow? {
+        var best: OutlineRow?
+        for row in rows where row.contains(line: line) && row.depth >= (best?.depth ?? 0) { best = row }
+        return best
+    }
+}
+
 struct DocumentOutlineView: View {
     let symbols: [LSPDocumentSymbol]
     let currentLine: Int
     let filePath: String?
 
     @State private var outlineExpanded = true
-    @State private var expandedSymbols: Set<OutlineSymbolIdentity> = []
-    @State private var lastScrolledIdentity: OutlineSymbolIdentity?
+    /// Symbols start expanded, so only the closed ones are remembered.
+    @State private var collapsedSymbols: Set<OutlineSymbolIdentity> = []
+    @State private var rows: [OutlineRow] = []
+    @State private var lastScrolledRow: OutlineRow.Key?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -65,191 +115,119 @@ struct DocumentOutlineView: View {
             if outlineExpanded {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 1) {
-                            ForEach(symbols) { symbol in
+                        LazyVStack(alignment: .leading, spacing: 1) {
+                            ForEach(rows) { row in
                                 OutlineSymbolRow(
-                                    symbol: symbol,
-                                    depth: 0,
-                                    currentLine: currentLine,
+                                    row: row,
+                                    isActive: row.contains(line: currentLine),
                                     filePath: filePath,
-                                    expandedSymbols: $expandedSymbols
+                                    onToggle: { toggle(row) }
                                 )
                             }
                         }
                         .padding(.vertical, 4)
                     }
                     .onChange(of: currentLine) {
-                        if let activeIdentity = findActiveSymbolIdentity(in: symbols, line: currentLine - 1),
-                           activeIdentity != lastScrolledIdentity {
-                            lastScrolledIdentity = activeIdentity
+                        if let row = OutlineRow.current(in: rows, line: currentLine), row.id != lastScrolledRow {
+                            lastScrolledRow = row.id
                             withAnimation(.easeInOut(duration: 0.1)) {
-                                proxy.scrollTo(activeIdentity, anchor: .center)
+                                proxy.scrollTo(row.id, anchor: .center)
                             }
                         }
                     }
                 }
             }
         }
-        .onAppear {
-            expandedSymbols = collectAllIdentities(symbols)
-            lastScrolledIdentity = nil
-        }
+        // Each answer from the language server carries new symbol IDs.
+        .onChange(of: symbols.map(\.id), initial: true) { updateRows() }
+        .onChange(of: collapsedSymbols) { updateRows() }
         .onChange(of: filePath) {
-            expandedSymbols = collectAllIdentities(symbols)
-            lastScrolledIdentity = nil
-        }
-        .onChange(of: symbolIdentitySignature) {
-            reconcileExpandedSymbols()
-            if let lastScrolledIdentity,
-               !collectAllIdentities(symbols).contains(lastScrolledIdentity) {
-                self.lastScrolledIdentity = nil
-            }
+            collapsedSymbols = []
+            lastScrolledRow = nil
         }
     }
 
-    private var symbolIdentitySignature: [OutlineSymbolIdentity] {
-        flattenIdentities(symbols)
+    private func updateRows() {
+        rows = OutlineRow.rows(for: symbols, collapsed: collapsedSymbols)
     }
 
-    private func flattenIdentities(_ syms: [LSPDocumentSymbol]) -> [OutlineSymbolIdentity] {
-        syms.flatMap { symbol in
-            [OutlineSymbolIdentity(symbol: symbol)] + flattenIdentities(symbol.children)
+    private func toggle(_ row: OutlineRow) {
+        if row.isExpanded {
+            collapsedSymbols.insert(row.id.symbol)
+        } else {
+            collapsedSymbols.remove(row.id.symbol)
         }
-    }
-
-    private func collectAllIdentities(_ syms: [LSPDocumentSymbol]) -> Set<OutlineSymbolIdentity> {
-        var ids = Set<OutlineSymbolIdentity>()
-        for sym in syms {
-            ids.insert(OutlineSymbolIdentity(symbol: sym))
-            if !sym.children.isEmpty {
-                ids.formUnion(collectAllIdentities(sym.children))
-            }
-        }
-        return ids
-    }
-
-    private func reconcileExpandedSymbols() {
-        let available = collectAllIdentities(symbols)
-        if expandedSymbols.isEmpty {
-            expandedSymbols = available
-            return
-        }
-        let preserved = expandedSymbols.intersection(available)
-        expandedSymbols = preserved.isEmpty ? available : preserved
-    }
-
-    /// Find the deepest symbol whose range contains the given 0-based line.
-    private func findActiveSymbolIdentity(in syms: [LSPDocumentSymbol], line: Int) -> OutlineSymbolIdentity? {
-        var best: OutlineSymbolIdentity?
-        for sym in syms {
-            if sym.range.start.line <= line && line <= sym.range.end.line {
-                best = OutlineSymbolIdentity(symbol: sym)
-                // Check children for a deeper match
-                if let childIdentity = findActiveSymbolIdentity(in: sym.children, line: line) {
-                    best = childIdentity
-                }
-            }
-        }
-        return best
     }
 }
 
 struct OutlineSymbolRow: View {
-    let symbol: LSPDocumentSymbol
-    let depth: Int
-    let currentLine: Int
+    let row: OutlineRow
+    let isActive: Bool
     let filePath: String?
-    @Binding var expandedSymbols: Set<OutlineSymbolIdentity>
+    let onToggle: () -> Void
     @State private var isHovered = false
 
-    private var isExpanded: Bool {
-        expandedSymbols.contains(identity)
-    }
+    private var symbol: LSPDocumentSymbol { row.symbol }
 
-    private var isActive: Bool {
-        let zeroBasedLine = currentLine - 1
-        return symbol.range.start.line <= zeroBasedLine && zeroBasedLine <= symbol.range.end.line
-    }
-
-    private var identity: OutlineSymbolIdentity {
-        OutlineSymbolIdentity(symbol: symbol)
-    }
+    #if DEBUG
+    /// Tests assert that a long outline builds only the rows on screen.
+    static var bodyEvaluations = 0
+    #endif
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
-                // Chevron for symbols with children
-                if !symbol.children.isEmpty {
-                    Button(action: toggleExpanded) {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.burin(BurinFontSize.caption))
-                            .foregroundColor(BurinColors.textMuted)
-                            .frame(width: 12)
-                    }
-                    .buttonStyle(.plain)
-                    .plainButtonHover()
-                    .accessibilityLabel(isExpanded ? L10n.OutlineExt.collapseSymbol : L10n.OutlineExt.expandSymbol)
-                    .accessibilityHint(L10n.OutlineExt.toggleSymbolHint)
-                } else {
-                    Spacer().frame(width: 12)
+        #if DEBUG
+        Self.bodyEvaluations += 1
+        #endif
+        return HStack(spacing: 4) {
+            // Chevron for symbols with children
+            if !symbol.children.isEmpty {
+                Button(action: onToggle) {
+                    Image(systemName: row.isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.burin(BurinFontSize.caption))
+                        .foregroundColor(BurinColors.textMuted)
+                        .frame(width: 12)
                 }
-
-                // Icon by symbol kind
-                Image(systemName: iconForKind(symbol.kind))
-                    .font(.burin(BurinFontSize.bodyLarge))
-                    .foregroundColor(colorForKind(symbol.kind))
-
-                Text(symbol.name)
-                    .font(.burin(BurinFontSize.bodyLarge, design: .monospaced))
-                    .lineLimit(1)
-
-                Spacer()
-            }
-            .padding(.leading, CGFloat(depth) * 16 + 8)
-            .padding(.vertical, 3)
-            .padding(.trailing, 8)
-            .background(isActive ? BurinColors.diffChanged : isHovered ? BurinColors.sectionBackground : Color.clear)
-            .contentShape(Rectangle())
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(L10n.OutlineExt.jumpToSymbol(symbol.name))
-            .accessibilityHint(L10n.BreadcrumbsExt.scopeHint)
-            .onHover { hovering in isHovered = hovering }
-            .id(identity)
-            .onTapGesture {
-                guard let path = filePath else { return }
-                let targetLine = symbol.selectionRange.start.line + 1
-                NotificationCenter.default.post(
-                    name: .editorScrollToLine,
-                    object: nil,
-                    userInfo: ["line": targetLine, "filePath": path]
-                )
-                NotificationCenter.default.post(
-                    name: .editorFlashLine,
-                    object: nil,
-                    userInfo: ["line": targetLine, "filePath": path]
-                )
+                .buttonStyle(.plain)
+                .plainButtonHover()
+                .accessibilityLabel(row.isExpanded ? L10n.OutlineExt.collapseSymbol : L10n.OutlineExt.expandSymbol)
+                .accessibilityHint(L10n.OutlineExt.toggleSymbolHint)
+            } else {
+                Spacer().frame(width: 12)
             }
 
-            // Children
-            if !symbol.children.isEmpty && isExpanded {
-                ForEach(symbol.children) { child in
-                    OutlineSymbolRow(
-                        symbol: child,
-                        depth: depth + 1,
-                        currentLine: currentLine,
-                        filePath: filePath,
-                        expandedSymbols: $expandedSymbols
-                    )
-                }
-            }
+            // Icon by symbol kind
+            Image(systemName: iconForKind(symbol.kind))
+                .font(.burin(BurinFontSize.bodyLarge))
+                .foregroundColor(colorForKind(symbol.kind))
+
+            Text(symbol.name)
+                .font(.burin(BurinFontSize.bodyLarge, design: .monospaced))
+                .lineLimit(1)
+
+            Spacer()
         }
-    }
-
-    private func toggleExpanded() {
-        if isExpanded {
-            expandedSymbols.remove(identity)
-        } else {
-            expandedSymbols.insert(identity)
+        .padding(.leading, CGFloat(row.depth) * 16 + 8)
+        .padding(.vertical, 3)
+        .padding(.trailing, 8)
+        .background(isActive ? BurinColors.diffChanged : isHovered ? BurinColors.sectionBackground : Color.clear)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L10n.OutlineExt.jumpToSymbol(symbol.name))
+        .accessibilityHint(L10n.BreadcrumbsExt.scopeHint)
+        .onHover { hovering in isHovered = hovering }
+        .onTapGesture {
+            guard let path = filePath else { return }
+            let targetLine = symbol.selectionRange.start.line + 1
+            NotificationCenter.default.post(
+                name: .editorScrollToLine,
+                object: nil,
+                userInfo: ["line": targetLine, "filePath": path]
+            )
+            NotificationCenter.default.post(
+                name: .editorFlashLine,
+                object: nil,
+                userInfo: ["line": targetLine, "filePath": path]
+            )
         }
     }
 
