@@ -900,6 +900,14 @@ final class Session {
         return reply
     }
 
+    /// Where typed keys go: the focused element's role, label and identifier.
+    func focus() -> [String: Any] {
+        guard let focused = read(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute) else { return ["role": "nothing"] }
+        let element = focused as! AXUIElement
+        return ["role": read(element, kAXRoleAttribute) as? String ?? "", "label": read(element, kAXDescriptionAttribute) as? String ?? "",
+                "id": read(element, kAXIdentifierAttribute) as? String ?? "", "text": String((read(element, kAXValueAttribute) as? String ?? "").prefix(80))]
+    }
+
     func hover(_ command: [String: Any]) throws -> [String: Any] {
         mouse(.mouseMoved, try point(command["at"], in: checkedWindow()))
         usleep(500_000)
@@ -973,6 +981,7 @@ final class Session {
         case "view": return try view(command)
         case "drag_bar": return try dragBar(command)
         case "hover": return try hover(command)
+        case "focus": return focus()
         case "labelled": return try labelled(command)
         case "record": try live().record(to: command["path"] as? String); return [:]
         case "sharp": try live().saveSharp(command["path"] as? String ?? ""); return [:]

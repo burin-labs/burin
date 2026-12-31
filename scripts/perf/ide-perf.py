@@ -53,7 +53,9 @@ COMMON = {
     "save": "cmd+s", "settings": "cmd+,", "editor_at": [0.45, 0.4],
 }
 KEYMAPS = {
-    "burin": {**COMMON, "sidebar": "cmd+b", "terminal": "cmd+`", "chat": "cmd+l", "chat_at": [0.86, 0.4],
+    # Command-B is Burin's assistant panel. Builds before the native window have
+    # no shortcut for the file sidebar, so that toggle is invalid on them.
+    "burin": {**COMMON, "sidebar": "cmd+ctrl+s", "assistant": "cmd+b", "terminal": "cmd+`", "chat": "cmd+l", "chat_at": [0.86, 0.4],
               "project_window": "first"},
     "vscode": {**COMMON, "sidebar": "cmd+b", "terminal": "ctrl+`"},
     "zed": {**COMMON, "sidebar": "cmd+option+b", "terminal": "ctrl+`", "trust": "ctrl+cmd+s"},
@@ -1023,6 +1025,8 @@ class Trial:
         self.measure("quick_open", lambda: self.repeat(5, "quick_open"))
         self.measure("project_search", lambda: self.repeat(3, "search"))
         self.measure("toggle_sidebar", lambda: self.repeat(6, "sidebar", close=None, min_area=0.05))
+        if self.is_burin:
+            self.measure("toggle_assistant", lambda: self.repeat(6, "assistant", close=None, min_area=0.05))
         self.measure("toggle_terminal", lambda: self.repeat(6, "terminal", close=None, min_area=0.05))
         self.measure("resize_window", lambda: self.driver("motion", resize=True, points_per_s=600, duration_ms=3_000))
         self.measure("settings", lambda: self.repeat(3, "settings", min_area=0.05))
@@ -1040,6 +1044,8 @@ class Trial:
         self.measure("switch_tabs_no_sidebar", self.switch_tabs_no_sidebar)
         self.front = None
         self.measure("toggle_sidebar_large", lambda: self.repeat(6, "sidebar", close=None, min_area=0.05))
+        if self.is_burin:
+            self.measure("toggle_assistant_large", lambda: self.repeat(6, "assistant", close=None, min_area=0.05))
         self.measure("idle_loaded", self.idle)
         if self.is_burin and not self.skips("idle_loaded"):
             self.evidence("idle-sample", "sample", str(self.pid), "10")
@@ -1190,7 +1196,7 @@ CONDITIONS = ("name", "display_points", "display_pixels", "refresh_hz")
 # are printed only with --all, to explain a primary metric that moved.
 PRIMARY = {
     **dict.fromkeys(("launch_cold", "launch_warm", "command_palette", "quick_open", "project_search", "settings"), ("first_p50",)),
-    **dict.fromkeys(("toggle_sidebar", "toggle_terminal", "toggle_sidebar_large"), ("first_p50",)),
+    **dict.fromkeys(("toggle_sidebar", "toggle_terminal", "toggle_sidebar_large", "toggle_assistant", "toggle_assistant_large"), ("first_p50",)),
     **dict.fromkeys(("switch_tabs", "switch_tabs_no_sidebar"), ("to_small_text_p50", "to_large_text_p50")),
     **dict.fromkeys(("open_project", "open_small", "open_large", "open_longlines"), ("settle_p50",)),
     **dict.fromkeys(("type_small", "type_large"), ("key_to_screen_p50", "key_to_screen_p95")),
