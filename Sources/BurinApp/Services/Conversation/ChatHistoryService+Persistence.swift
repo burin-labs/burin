@@ -91,6 +91,8 @@ extension ChatHistoryService {
     /// selection off a chat that still exists: the pane shows the selection.
     func loadConversations() async {
         guard let projectRoot else { return }
+        historyReloads &+= 1
+        let reload = historyReloads
         // Only a session listed before the query can be missing because it was
         // deleted. One adopted while the query ran is newer than the answer.
         let sessionsBefore = Set(conversations.compactMap(\.canonicalSessionID))
@@ -104,9 +106,13 @@ extension ChatHistoryService {
                 try canonicalSessionLoader(store)
             }.value
         } catch {
-            guard !Task.isCancelled, self.projectRoot == projectRoot else { return }
+            guard !Task.isCancelled, reload == historyReloads, self.projectRoot == projectRoot else { return }
             // Keep this project's chats; a failed read says nothing about them.
             replaceConversations(conversations.filter { $0.history.workspaceRoot == projectRoot })
+            NotificationManager.shared.addNotification(.warning(
+                String(localized: "Could not refresh your chats"),
+                detail: String(localized: "Some chats may be missing or out of date. The chat you have open is not affected.")
+            ))
             chatHistoryLogger.error(
                 "Failed to project Harn session history \(store.databaseURL.path, privacy: .private(mask: .hash)): \(error.localizedDescription)"
             )
@@ -114,10 +120,13 @@ extension ChatHistoryService {
         }
         // The user may have opened another project while the query ran; those
         // sessions belong to a workspace this service no longer represents.
-        guard !Task.isCancelled, self.projectRoot == projectRoot else { return }
+        // A newer reload may also have started, and it knows about deletions
+        // this answer predates.
+        guard !Task.isCancelled, reload == historyReloads, self.projectRoot == projectRoot else { return }
         let current = conversations.filter { $0.history.workspaceRoot == projectRoot }
         let known = current.reduce(into: [String: SavedConversation]()) { rows, row in
-            if let sessionID = row.canonicalSessionID { rows[sessionID] = row }
+            guard let sessionID = row.canonicalSessionID else { return }
+            if rows[sessionID] == nil || row.id == activeConversationId { rows[sessionID] = row }
         }
         let listed = sessions.map { session in
             // A chat started here keeps the id it was created with, so adopting

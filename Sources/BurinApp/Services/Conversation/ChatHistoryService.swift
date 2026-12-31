@@ -356,6 +356,8 @@ final class ChatHistoryService: ObservableObject {
         didSet { if oldValue != activeConversationId { activeConversationChanges &+= 1 } }
     }
     private(set) var activeConversationChanges = 0
+    /// Counts reloads, so an answer from before the latest one is dropped.
+    var historyReloads = 0
     let canonicalTimelineHydrations = PassthroughSubject<BindingContext, Never>()
     var canonicalTimelineHydrationIDs: [UUID: UUID] = [:]
     /// Set when a resumable recent conversation is detected on project open
@@ -384,6 +386,11 @@ final class ChatHistoryService: ObservableObject {
             return
         }
         configurationTask?.cancel()
+        if self.projectRoot != projectRoot {
+            // Another project's chats must not stay selectable while this loads.
+            conversations = []
+            activeConversationId = nil
+        }
         self.projectRoot = projectRoot
         let task = Task {
             // Repeated view configuration shares this load; a new draft must not
@@ -459,11 +466,7 @@ final class ChatHistoryService: ObservableObject {
             Task { @MainActor in
                 do {
                     try await client.softDeleteCanonicalSession(sessionID: canonicalSessionID)
-                    SpotlightIndexingService.shared.deleteConversation(
-                        id: id,
-                        projectRoot: projectRoot
-                    )
-                    await loadConversations()
+                    await removeDeletedConversation(id: id)
                 } catch {
                     chatHistoryLogger.error(
                         "Harn rejected session deletion for \(canonicalSessionID, privacy: .public): \(error.localizedDescription)"
@@ -472,6 +475,17 @@ final class ChatHistoryService: ObservableObject {
             }
             return
         }
+        removeRow(id: id)
+    }
+
+    /// Drop a chat the store has deleted at once, then reload. The reload also
+    /// retires any older read that still lists it.
+    func removeDeletedConversation(id: UUID) async {
+        removeRow(id: id)
+        await loadConversations()
+    }
+
+    private func removeRow(id: UUID) {
         conversations.removeAll { $0.id == id }
         SpotlightIndexingService.shared.deleteConversation(id: id, projectRoot: projectRoot)
         if activeConversationId == id {

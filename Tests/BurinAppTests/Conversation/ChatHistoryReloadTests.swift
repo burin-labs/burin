@@ -1,8 +1,8 @@
 import AcceptanceSupport
 import AppKit
-import BurinCore
 import SwiftUI
 import XCTest
+@testable import BurinCore
 @testable import BurinApp
 
 /// A history reload may finish at any point around a turn. Each case sends a
@@ -76,6 +76,113 @@ final class ChatHistoryReloadTests: XCTestCase {
         XCTAssertEqual(manager.entries.map(\.text), ["Side chat"])
     }
 
+    // MARK: - What a reload may drop
+
+    func testDeletedChatsGoAndALateReadCannotBringThemBack() async throws {
+        let store = HeldStore([Self.session("keep"), Self.session("gone")])
+        let service = store.service(root: "/tmp/reload-a")
+        await service.loadConversations()
+        XCTAssertEqual(service.conversations.count, 2)
+        let gone = try XCTUnwrap(service.conversations.first { $0.history.harnSessionId == "gone" }?.id)
+        service.activeConversationId = gone
+
+        // This read lists the chat, then waits while the person deletes it.
+        store.hold()
+        let late = Task { await service.loadConversations() }
+        try await store.waitForHeldRead()
+        store.sessions = [Self.session("keep")]
+        await service.removeDeletedConversation(id: gone)
+        XCTAssertEqual(service.conversations.map(\.history.harnSessionId), ["keep"])
+        store.release()
+        await late.value
+        XCTAssertEqual(service.conversations.map(\.history.harnSessionId), ["keep"], "a late read must not restore it")
+        XCTAssertEqual(service.activeCanonicalSessionID(), "keep")
+
+        // Deleted by another process: only the store knows.
+        store.sessions = []
+        let draft = service.createConversation(title: "Draft")
+        await service.loadConversations()
+        XCTAssertEqual(service.conversations.map(\.id), [draft])
+    }
+
+    func testAProjectChangeClearsTheListAndIgnoresTheOldLoad() async throws {
+        let store = HeldStore([Self.session("old")])
+        let service = store.service(root: "/tmp/reload-a")
+        await service.loadConversations()
+        service.createConversation(title: "Draft")
+        store.hold()
+        let late = Task { await service.loadConversations() }
+        try await store.waitForHeldRead()
+        store.sessions = []
+        await service.configure(projectRoot: "/tmp/reload-b")
+        XCTAssertTrue(service.conversations.isEmpty)
+        store.release()
+        await late.value
+        XCTAssertTrue(service.conversations.isEmpty)
+        XCTAssertNil(service.activeConversationId)
+    }
+
+    func testAFailedReloadKeepsTheListAndSaysSo() async throws {
+        let store = HeldStore([Self.session("keep")])
+        let service = store.service(root: "/tmp/reload-a")
+        await service.loadConversations()
+        let selected = service.activeConversationId
+        let notices = NotificationManager.shared.notifications.count
+        store.fails = true
+        await service.loadConversations()
+        XCTAssertEqual(service.conversations.map(\.history.harnSessionId), ["keep"])
+        XCTAssertEqual(service.activeConversationId, selected)
+        XCTAssertEqual(NotificationManager.shared.notifications.count, notices + 1)
+    }
+
+    private static func session(_ id: String) -> HarnCanonicalSession {
+        HarnCanonicalSession(
+            id: id, title: id, cwd: nil, model: nil, sessionType: nil, projectScope: nil, parentSessionID: nil,
+            createdAt: Date(timeIntervalSince1970: 1), updatedAt: Date(timeIntervalSince1970: 1), status: "closed",
+            eventCount: 1, lastEventID: nil, inputTokens: 0, outputTokens: 0, costUSDMicros: 0
+        )
+    }
+
+    /// A session store whose next read can be held after it has its answer.
+    private final class HeldStore: @unchecked Sendable {
+        private struct State { var sessions: [HarnCanonicalSession]; var fails = false; var holds = false; var held = false }
+        private let state: MutexBox<State>
+        private let gate = DispatchSemaphore(value: 0)
+        init(_ sessions: [HarnCanonicalSession]) { state = MutexBox(initialState: State(sessions: sessions)) }
+
+        var sessions: [HarnCanonicalSession] {
+            get { state.withLock { $0.sessions } }
+            set { state.withLock { $0.sessions = newValue } }
+        }
+        var fails: Bool {
+            get { state.withLock { $0.fails } }
+            set { state.withLock { $0.fails = newValue } }
+        }
+        func hold() { state.withLock { $0.holds = true } }
+        func release() { gate.signal() }
+
+        func waitForHeldRead() async throws {
+            for _ in 0..<500 where !state.withLock({ $0.held }) { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(state.withLock { $0.held })
+        }
+
+        @MainActor func service(root: String) -> ChatHistoryService {
+            let service = ChatHistoryService(canonicalSessionLoader: { [self] _ in
+                let (answer, holds) = state.withLock { state in
+                    let holds = state.holds
+                    state.holds = false
+                    state.held = state.held || holds
+                    return (state, holds)
+                }
+                if holds { _ = gate.wait(timeout: .now() + 10) }
+                if answer.fails { throw CocoaError(.fileReadCorruptFile) }
+                return answer.sessions
+            }, retentionSweeper: { _ in throw CocoaError(.featureUnsupported) })
+            service.projectRoot = root
+            return service
+        }
+    }
+
     // MARK: - One turn, one reload
 
     private static let reply = "Hello from the scripted model."
@@ -129,7 +236,15 @@ final class ChatHistoryReloadTests: XCTestCase {
         XCTAssertTrue(savedText(selected).contains(Self.reply), "\(label): saved: \(savedText(selected))", line: line)
         XCTAssertEqual(manager.savedConversationID, selected, label, line: line)
         // The next message must continue this session, not start another.
-        XCTAssertEqual(history.activeCanonicalSessionID(), manager.representedSessionID, label, line: line)
+        let session = try XCTUnwrap(manager.representedSessionID, label, line: line)
+        XCTAssertEqual(history.activeCanonicalSessionID(), session, label, line: line)
+
+        // One row per chat, now and in the list a relaunch reads.
+        XCTAssertEqual(history.conversations.map(\.history.harnSessionId), [session], label, line: line)
+        let relaunched = ChatHistoryService()
+        relaunched.projectRoot = project.path
+        await relaunched.loadConversations()
+        XCTAssertEqual(relaunched.conversations.map(\.history.harnSessionId), [session], "\(label): relaunch", line: line)
     }
 
     private var shown: String { manager.entries.map(\.text).joined(separator: "\n") }
@@ -145,7 +260,11 @@ final class ChatHistoryReloadTests: XCTestCase {
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         let fixture = root.appendingPathComponent("reply.jsonl")
         try """
-        {"id":"reply","scope":"agent.main","consume":"once","match":"*","text":"\(Self.reply)\\n\\n##DONE##"}
+        {"schemaVersion":1,"strictScopes":false}
+        {"id":"other","scope":"default","consume":"sticky","match":"*","text":"ok"}
+        {"id":"judge","scope":"completion.judge","consume":"sticky","match":"*",\
+        "text":"{\\"verdict\\":\\"done\\",\\"detail\\":\\"Checked.\\"}"}
+        {"id":"reply","scope":"agent.main","consume":"sticky","match":"*","text":"\(Self.reply)\\n\\n##DONE##"}
 
         """.write(to: fixture, atomically: true, encoding: .utf8)
         _ = WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: project.path)
