@@ -25,9 +25,9 @@ extension SettingsView {
                     .foregroundColor(BurinColors.warning)
             }
             let categories = Dictionary(grouping: KeybindingAction.allCases, by: \.category)
-            ForEach(["Editor", "Navigation", "Files", "System", "AI"], id: \.self) { category in
+            ForEach(KeybindingAction.Category.allCases, id: \.self) { category in
                 if let actions = categories[category], !actions.isEmpty {
-                    Text(category)
+                    Text(category.rawValue)
                         .font(.burin(BurinFontSize.body, weight: .semibold))
                         .foregroundColor(BurinColors.textMuted)
                     ForEach(actions, id: \.self) { keybindingRow($0) }
