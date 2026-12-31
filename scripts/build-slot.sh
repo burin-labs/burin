@@ -5,7 +5,7 @@
 #	scripts/build-slot.sh cargo build
 #
 # BURIN_BUILD_SLOTS sets how many builds may run at once (default 2, 0 for no
-# limit). CI and machines without a file-lock tool have no limit.
+# limit). CI and machines that cannot lock an open file have no limit.
 #
 # A slot is a kernel lock on a file held by this script, so it is free as soon
 # as the script ends, however it ends. The command does not inherit the lock: a
@@ -17,13 +17,18 @@ case "$slots" in
   *[!0-9]*) echo "BURIN_BUILD_SLOTS must be a number, not '$slots'" >&2; exit 2 ;;
 esac
 
-if command -v flock >/dev/null; then try_lock() { flock -n 9; }
-elif command -v lockf >/dev/null; then try_lock() { lockf -s -t 0 9; }
+# `busy` is the exit status that means another build holds the lock.
+if command -v flock >/dev/null; then busy=1; try_lock() { flock -n 9; }
+elif command -v lockf >/dev/null; then busy=75; try_lock() { lockf -s -t 0 9 2>/dev/null; }
 else slots=0
 fi
 
+# Tells the command, and any build it starts, that the wait is over.
+held="${BURIN_BUILD_SLOT_HELD:-}"
+export BURIN_BUILD_SLOT_HELD=1
+
 folder="${HOME:-}/.burin/build-slots"
-if [ "$slots" -eq 0 ] || [ -n "${CI:-}" ] || [ -n "${BURIN_BUILD_SLOT_HELD:-}" ] || ! mkdir -p "$folder" 2>/dev/null; then
+if [ "$slots" -eq 0 ] || [ -n "${CI:-}" ] || [ -n "$held" ] || ! mkdir -p "$folder" 2>/dev/null; then
   exec "$@"
 fi
 
@@ -34,11 +39,16 @@ while :; do
     # A folder that cannot be written, as in a sandbox, must not stop a build.
     if ! : 2>/dev/null >>"$file"; then exec "$@"; fi
     exec 9>>"$file"
-    if try_lock; then
+    try_lock
+    locked=$?
+    if [ "$locked" -eq 0 ]; then
       command_line="$*"
       echo "process $$, since $(date +%H:%M), in $PWD: ${command_line:0:80}" >"$file"
-      BURIN_BUILD_SLOT_HELD=1 "$@" 9>&-
+      "$@" 9>&-
       exit
+    elif [ "$locked" -ne "$busy" ]; then
+      # An older lockf cannot lock an open file: build without a limit.
+      exec "$@" 9>&-
     fi
   done
   if [ $((waited % 60)) -eq 0 ]; then
