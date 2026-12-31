@@ -29,16 +29,17 @@ class SecretsManager: ObservableObject {
     @Published private(set) var credentialStoreReadUnavailable = false
 
     private var envPath: String?
-    private let envCandidates: [String]
-    private let hasCandidateOverrides: Bool
+    private let candidateOverrides: [String]?
+    private var hasCandidateOverrides: Bool { candidateOverrides != nil }
+    /// Read each time: a folder's file counts from the moment it is trusted.
+    private var envCandidates: [String] { candidateOverrides ?? Self.defaultEnvCandidates() }
     private let credentialClient: BurinCredentialProviding
 
     init(
         envCandidates: [String]? = nil,
         credentialClient: BurinCredentialProviding? = nil
     ) {
-        self.envCandidates = envCandidates ?? Self.defaultEnvCandidates()
-        self.hasCandidateOverrides = envCandidates != nil
+        candidateOverrides = envCandidates
         self.credentialClient = credentialClient ?? BurinCredentialClient.shared
         loadFromEnv()
     }
@@ -213,10 +214,12 @@ class SecretsManager: ObservableObject {
     static func defaultEnvCandidates(environment: [String: String], projectRoot: String? = nil) -> [String] {
         // The IDE-only extra is the `.build/debug` relative `.env`. Pointer
         // vs user-fallback ranking lives in BurinCore so headless hosts
-        // execute the same search.
+        // execute the same search. A folder that is not trusted could name its
+        // own key or server and receive the person's prompts, so its file is out.
         CredentialPrecedence.defaultDotEnvCandidates(
             environment: environment,
-            projectRoots: CredentialPrecedence.projectRoots(explicit: projectRoot, environment: environment),
+            projectRoots: CredentialPrecedence.projectRoots(explicit: projectRoot, environment: environment)
+                .filter(WorkspaceTrustStore.shared.allowsProjectPrograms(in:)),
             extraCandidates: [Bundle.main.bundlePath + "/../../.env"]
         )
     }
