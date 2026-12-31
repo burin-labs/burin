@@ -262,9 +262,28 @@ class FileSystemModel: ObservableObject {
         guard isNewExpansion || didExpandNode else { return }
         scanGeneration += 1
         if didExpandNode { rootNodes = nodes }
+        if let loading = Self.loadingDirectory(along: directories[...], in: nodes) { loadDirectory(loading) }
     }
 
-    /// `directories` lists one path per level. Returns whether a node changed.
+    private static func loadingDirectory(along directories: ArraySlice<String>, in nodes: [FileNode]) -> String? {
+        guard let path = directories.first, let node = nodes.first(where: { $0.path == path }) else { return nil }
+        return node.isLoadingChildren ? path : loadingDirectory(along: directories.dropFirst(), in: node.children ?? [])
+    }
+
+    /// Read a folder and the expanded folders below it off the main actor. A
+    /// large folder takes several frames to read.
+    private func loadDirectory(_ path: String) {
+        guard let root = fileTreeRootPath else { return }
+        if pendingVisibleTreeRoot != root {
+            pendingVisibleTreeRoot = root
+            pendingVisibleTreeRequests = [:]
+        }
+        pendingVisibleTreeRequests[path] = true
+        refreshVisibleTree(changedPaths: [])
+    }
+
+    /// `directories` lists one path per level. A folder that was never read
+    /// shows as loading. Returns whether a node changed.
     private func expandNodes(at directories: ArraySlice<String>, in nodes: inout [FileNode]) -> Bool {
         guard let path = directories.first,
               let index = nodes.firstIndex(where: { $0.path == path && $0.isDirectory }) else { return false }
@@ -272,7 +291,8 @@ class FileSystemModel: ObservableObject {
         if !nodes[index].isExpanded {
             nodes[index].isExpanded = true
             if nodes[index].children == nil {
-                nodes[index].children = scanDirectory(path, depth: 0)
+                nodes[index].children = []
+                nodes[index].isLoadingChildren = true
             }
             didExpand = true
         }
@@ -287,29 +307,7 @@ class FileSystemModel: ObservableObject {
         let needsScan = findAndToggle(node: node, in: &nodes)
         rootNodes = nodes
 
-        // If we just expanded a folder that hasn't been scanned yet, scan async
-        if let path = needsScan {
-            let hiddenNames = self.hiddenNames
-            let expandedDirectoryPaths = self.expandedDirectoryPaths
-            Task { [weak self] in
-                let children = await Task.detached {
-                    // Reference the shared FileManager inside the detached task
-                    // rather than capturing the main-actor instance across the
-                    // boundary; `self.fm` is `FileManager.default`.
-                    FileSystemModel.scanDirectorySync(
-                        path,
-                        depth: 0,
-                        fm: .default,
-                        hiddenNames: hiddenNames,
-                        expandedDirectoryPaths: expandedDirectoryPaths
-                    )
-                }.value
-                guard let self else { return }
-                var updated = self.rootNodes
-                self.insertChildren(children, at: path, in: &updated)
-                self.rootNodes = updated
-            }
-        }
+        if let needsScan { loadDirectory(needsScan) }
     }
 
     /// Returns the path needing async scan, or nil if no scan needed.
@@ -338,23 +336,6 @@ class FileSystemModel: ObservableObject {
             }
         }
         return nil
-    }
-
-    @discardableResult
-    private func insertChildren(_ children: [FileNode], at path: String, in nodes: inout [FileNode]) -> Bool {
-        for i in nodes.indices {
-            if nodes[i].id == path {
-                nodes[i].children = children
-                nodes[i].isLoadingChildren = false
-                return true
-            }
-            if nodes[i].children != nil {
-                if insertChildren(children, at: path, in: &nodes[i].children!) {
-                    return true
-                }
-            }
-        }
-        return false
     }
 
     func scanDirectory(_ path: String, depth: Int) -> [FileNode] {
@@ -611,8 +592,8 @@ extension FileSystemModel {
         pendingVisibleTreeScanGeneration = generation
         let hiddenNames = self.hiddenNames
         let expandedDirectoryPaths = self.expandedDirectoryPaths
-        // A full root walk is what an opening or switched sidebar waits on.
-        let priority: TaskPriority = scans[root] == true ? .userInitiated : .utility
+        // Someone is waiting on an opening sidebar or a folder just expanded.
+        let priority: TaskPriority = scans.values.contains(true) ? .userInitiated : .utility
         let walk = Task.detached(priority: priority) {
             scans.map { path, recursive in
                 (

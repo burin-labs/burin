@@ -19,6 +19,9 @@ private struct BurinTextFieldChrome: ViewModifier {
     @Environment(\.isEnabled) private var isEnabled
     @FocusState private var isFocused: Bool
 
+    /// A text field style builds this outside the main actor.
+    nonisolated init() {}
+
     func body(content: Content) -> some View {
         let isCompact = controlSize == .small || controlSize == .mini
         let shape = RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous)
