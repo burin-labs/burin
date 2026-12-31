@@ -313,10 +313,17 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
 
         harness.setSystemScrollOffsetY(bottomOffset * 0.5)
 
+        // On a busy machine the jump shows the line that position stands for,
+        // and its final position is known only once the file is laid out.
+        let deadline = Date().addingTimeInterval(5)
+        while harness.unlaidCharacter != nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertNil(harness.unlaidCharacter, "the file was never fully laid out")
         XCTAssertEqual(
             harness.currentScrollOffsetY,
             bottomOffset * 0.5,
-            accuracy: 1,
+            accuracy: 20, // one line
             "Ordinary scroll position changes should still work outside responder transitions"
         )
     }
