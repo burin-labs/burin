@@ -26,7 +26,7 @@ def result_file(folder, name, values, host=HOST):
         for index, value in enumerate(values)]
     path = Path(folder) / name
     path.write_text(json.dumps({
-        "host": host, "keymap": "burin", "project": "p", "input": True, "highlighted": True, "summary": ide_perf.summarize(trials), "trials": trials}))
+        "host": host, "app": {}, "keymap": "burin", "project": "p", "input": True, "highlighted": True, "summary": ide_perf.summarize(trials), "trials": trials}))
     return path
 
 
@@ -69,6 +69,14 @@ class FrameTests(unittest.TestCase):
         stalled = ide_perf.frame_metrics([frame] * 54 + [frame * 6], 1_000)
         self.assertEqual(stalled["dropped_frames"], 5)
         self.assertAlmostEqual(stalled["hitch_ms_per_s"], 5 * frame)
+
+
+class LibraryTests(unittest.TestCase):
+    def test_a_changed_or_unrecorded_library_is_reported(self):
+        old, new = ({"app": {"libraries": {"swift-tree-sitter": sha}}} for sha in ("08ef81e", "abc1234"))
+        self.assertEqual(ide_perf.library_warnings(old, old), [])
+        self.assertIn("swift-tree-sitter", ide_perf.library_warnings(old, new)[0])
+        self.assertIn("not recorded", ide_perf.library_warnings({"app": {}}, {"app": {}})[0])
 
 
 class HostTests(unittest.TestCase):

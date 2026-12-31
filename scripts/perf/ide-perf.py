@@ -369,7 +369,7 @@ class Trial:
                 continue
             if key.endswith("_ms"):
                 metrics.update(spread(key[:-3], value if isinstance(value, list) else [value]))
-            elif key in ("idle_cpu_percent", "idle_wakeups_per_s", "stuck_git_calls", "agent_replied"):
+            elif key in ("idle_cpu_percent", "idle_wakeups_per_s", "stuck_git_calls", "agent_replied") or key.endswith(("_line", "_lines")):
                 metrics[key] = value
         if "gaps_ms" in result:
             metrics.update(frame_metrics(result["gaps_ms"], result["duration_ms"]))
@@ -429,7 +429,7 @@ class Trial:
                 self.driver("act", key=close, min_area=options.get("min_area", 0.01))
         return {"first_ms": first, "settle_ms": settle}
 
-    def open_file(self, name, **options):
+    def open_file(self, name, search=None, **options):
         """Through quick open, as a person would. Asking macOS to open the file
         instead makes Burin open another window."""
         if not (self.project / name).exists():
@@ -438,7 +438,7 @@ class Trial:
         if self.keys.get("no_project") or self.keys.get("open_by_path"):
             return self.driver("act", open=str(self.project / name), min_area=0.05, timeout_ms=30_000, **options)
         self.driver("act", key=self.keys["quick_open"], min_area=0.02)
-        self.driver("act", text=name, measure=False)
+        self.driver("act", text=search or name, measure=False)
         return self.driver("act", key="return", min_area=0.05, timeout_ms=30_000, **options)
 
     def open_project(self):
@@ -492,9 +492,33 @@ class Trial:
             caret = self.driver("caret").get("caret_y")
             if caret is None and clicks >= 2:
                 return  # This app does not say. The saved file is checked instead.
-            if caret is not None and abs(caret - target) <= 24:
+            # Always at least two, so builds with and without that bug get the same steps.
+            if clicks >= 2 and caret is not None and abs(caret - target) <= 24:
                 return
         raise Invalid(f"4 clicks did not put the caret on the clicked line (it is at y {caret:.0f}, not {target:.0f})")
+
+    def first_click(self):
+        """Where text goes in a newly opened file: untouched, and after one click."""
+        def save_and_find(name, letters):
+            self.driver("act", key="escape", measure=False)
+            self.driver("act", key=self.keys["save"], measure=False)
+            time.sleep(1)
+            lines = (self.project / name).read_text().rstrip("\n").split("\n")
+            found = [number for number, line in enumerate(lines, 1) if letters in line]
+            return found[0] if found else 0, len(lines)
+
+        self.open_file("small.c")
+        self.driver("act", click=self.keys["editor_at"], measure=False)
+        self.driver("act", text="qzxjk", measure=False)
+        clicked, length = save_and_find("small.c", "qzxjk")
+        self.picture("first_click_typed")
+        other = "Sources/Module000/File00003.swift"
+        self.open_file(other, search="file00003.swift")
+        self.driver("act", text="qzxjk", measure=False)
+        untouched, other_length = save_and_find(other, "qzxjk")
+        # Line numbers from 1. Zero means the text never reached the file.
+        return {"clicked_text_line": clicked, "clicked_file_lines": length,
+                "untouched_text_line": untouched, "untouched_file_lines": other_length}
 
     def large_edit(self):
         """Edits a large file that is in Git, then asks the agent something. Git
@@ -626,6 +650,8 @@ class Trial:
         if self.options.scenarios and "large_tracked_edit" in self.options.scenarios:
             # Only by name: it can leave the app broken, and it wants a fresh launch.
             self.measure("large_tracked_edit", self.large_edit)
+        if self.options.scenarios and "first_click" in self.options.scenarios:
+            self.measure("first_click", self.first_click)
 
     def skips(self, name):
         if name == "launch_cold" and self.options.in_place:
@@ -639,7 +665,23 @@ def app_identity(app):
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     binary = app / "Contents/MacOS" / info["CFBundleExecutable"]
     return {"path": str(app), "version": info.get("CFBundleShortVersionString"),
-            "executable_sha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
+            "executable_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), **build_record(app)}
+
+
+def build_record(app):
+    """The commit and library versions `build` wrote beside the bundle."""
+    path = app.parent / "build.json"
+    return json.loads(path.read_text()) if path.exists() else {"commit": None, "libraries": None}
+
+
+def library_warnings(base, head):
+    base, head = base["app"].get("libraries"), head["app"].get("libraries")
+    if base == head and base:
+        return []
+    if not base or not head:
+        return ["library versions are not recorded for both builds, so a library may explain a difference"]
+    return [f"{name} differs: {base.get(name, 'absent')[:12]} and {head.get(name, 'absent')[:12]}"
+            for name in sorted(set(base) | set(head)) if base.get(name) != head.get(name)]
 
 
 def summarize(trials):
@@ -708,7 +750,8 @@ def command_run(options):
 HEADLINES = ("first_p50", "first_p95", "settle_p50", "key_to_screen_p50", "key_to_screen_p95", "key_to_screen_worst",
              "window_p50", "interactive", "until_calm_p50", "reply_p50", "hitch_ms_per_s", "dropped_frames", "main_stalls_16ms",
              "main_stalls_100ms", "main_busy_worst", "cpu_s", "footprint_mb", "idle_cpu_percent", "idle_wakeups_per_s",
-             "stuck_git_calls", "agent_replied")
+             "stuck_git_calls", "agent_replied", "clicked_text_line", "clicked_file_lines",
+             "untouched_text_line", "untouched_file_lines")
 
 
 def print_summary(label, result):
@@ -741,6 +784,9 @@ def compare(base_path, head_path):
     if differing:
         print("REFUSED: the runs were taken under different conditions.\n  " + "\n  ".join(differing))
         return {"rows": [], "unmeasured": differing}
+    warnings = library_warnings(base, head)
+    for warning in warnings:
+        print(f"WARNING: {warning}")
     by_trial = [{trial["trial"]: trial["scenarios"] for trial in result["trials"]} for result in (base, head)]
     rows, unmeasured = [], []
     for name in dict.fromkeys([*base["summary"], *head["summary"]]):
@@ -769,7 +815,7 @@ def compare(base_path, head_path):
     print(f"{len(rows)} metrics compared, {sum(r['verdict'] != 'no clear change' for r in rows)} flagged")
     if unmeasured:
         print("NOT MEASURED:\n  " + "\n  ".join(unmeasured))
-    return {"rows": rows, "unmeasured": unmeasured}
+    return {"rows": rows, "unmeasured": unmeasured, "warnings": warnings}
 
 
 def command_compare(options):
@@ -856,6 +902,9 @@ def command_build(options):
                 print(f"build failed; see {ROOT / 'build.log'}", file=sys.stderr)
                 return 1
         clone(source / "Burin Code.app", app)
+        resolved = json.loads((source / ".build/workspace-state.json").read_text())["object"]["dependencies"]
+        (app.parent / "build.json").write_text(json.dumps({"commit": options.ref, "libraries": {
+            one["packageRef"]["identity"]: one["state"].get("checkoutState", {}).get("revision", "local") for one in resolved}}, indent=1))
     print(app)
     return 0
 
@@ -897,7 +946,7 @@ def main():
     run.add_argument("--out", required=True, help="absolute path, used on both machines")
     run.add_argument("--keymap", choices=sorted(KEYMAPS), default="burin")
     run.add_argument("--key", action="append", default=[], metavar="NAME=CHORD")
-    run.add_argument("--project", help="folder holding small.swift, large.swift and longlines.json")
+    run.add_argument("--project", help="folder holding small.c, large.c and longlines.json")
     run.add_argument("--files", type=int, default=5_000, help="size of the generated project")
     run.add_argument("--scenarios", type=lambda text: text.split(","))
     run.add_argument("--arg", action="append", default=[], help="extra argument for the app; write --arg=-flag for a dash")
