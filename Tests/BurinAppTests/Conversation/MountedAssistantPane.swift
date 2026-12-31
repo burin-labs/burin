@@ -7,8 +7,8 @@
 
 import AppKit
 import SwiftUI
-import Vision
 import AcceptanceSupport
+import Vision
 import XCTest
 @testable import BurinApp
 
@@ -176,8 +176,13 @@ final class MountedAssistantPane {
         settle()
     }
 
-    /// The words drawn in the visible part of the transcript.
-    func visibleWords() throws -> String { try Self.words(in: scrollView()) }
+    /// What the rows in the visible part of the transcript say, from what an
+    /// assistive client is told, so the screen's scale does not matter.
+    func visibleWords() throws -> String {
+        let scrollView = try scrollView()
+        let screen = window.convertToScreen(scrollView.convert(scrollView.bounds, to: nil))
+        return AccessibilityProbe.texts(in: scrollView, inside: screen).joined(separator: "\n")
+    }
 
     static func words(in view: NSView) throws -> String {
         let request = VNRecognizeTextRequest()

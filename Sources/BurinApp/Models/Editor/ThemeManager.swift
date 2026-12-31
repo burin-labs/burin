@@ -80,6 +80,7 @@ class ThemeManager: ObservableObject {
         didSet {
             userDefaults.set(colorScheme.rawValue, forKey: ThemePreferenceKeys.colorScheme)
             updateActiveTheme()
+            logAppearance("setting changed")
         }
     }
 
@@ -190,6 +191,17 @@ class ThemeManager: ObservableObject {
         case .dark: .dark
         case .system: systemScheme
         }
+    }
+
+    /// `systemScheme` is right only while nothing sets the app's own appearance,
+    /// so "own" must always read "none".
+    private func logAppearance(_ event: String) {
+        let own = NSApplication.shared.appearance?.name.rawValue ?? "none"
+        themeManagerLogger.notice("""
+        Theme: \(event, privacy: .public); setting=\(self.colorScheme.rawValue, privacy: .public) \
+        system=\(self.systemScheme.rawValue, privacy: .public) active=\(self.activeScheme.rawValue, privacy: .public) \
+        own=\(own, privacy: .public)
+        """)
     }
 
     private func updateActiveTheme() {
@@ -625,6 +637,7 @@ class ThemeManager: ObservableObject {
         systemAppearance = NSApplication.shared.observe(\.effectiveAppearance) { [weak self] app, _ in
             MainActor.assumeIsolated {
                 self?.systemScheme = BurinResolvedColorScheme(app.effectiveAppearance)
+                self?.logAppearance("app appearance changed")
             }
         }
     }

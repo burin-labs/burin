@@ -9,9 +9,11 @@ import XCTest
 final class EditorViewportTests: XCTestCase {
     private var window: NSWindow!
     private var textView: NativeEditorTextView!
+    private var source: Source!
 
     override func setUp() async throws {
-        let hosting = NSHostingView(rootView: Host())
+        source = Source()
+        let hosting = NSHostingView(rootView: Host(source: source))
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
                           styleMask: [.borderless], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
@@ -25,6 +27,7 @@ final class EditorViewportTests: XCTestCase {
         window.close()
         window = nil
         textView = nil
+        source = nil
     }
 
     func testResizingKeepsTheReadersPlaceWhenTheCaretIsElsewhere() throws {
@@ -43,6 +46,22 @@ final class EditorViewportTests: XCTestCase {
             XCTAssertEqual(try firstVisibleCharacter(), topLine, "at width \(width)")
         }
         XCTAssertGreaterThan(scrollView.contentView.bounds.origin.y, 2000, "the lines never wrapped")
+    }
+
+    /// An agent or another program rewrites the open file. The new text has no
+    /// layout yet, and the line held during the first layout is long out of date.
+    func testReloadingTheFileKeepsTheReadersPlace() throws {
+        let scrollView = try XCTUnwrap(textView.enclosingScrollView)
+        let topLine = { try self.lineNumber(at: self.firstVisibleCharacter()) }
+        for (position, addition) in [(9000.0, "one"), (3000.0, "two")] {
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: position))
+            settle()
+            let before = try topLine()
+            source.text += "\n" + addition
+            settle()
+            XCTAssertTrue(textView.string.hasSuffix(addition), "the editor never took the new text")
+            XCTAssertEqual(try topLine(), before, "at \(position)")
+        }
     }
 
     /// TextKit guesses the height of text it has not laid out, far too low.
@@ -72,12 +91,16 @@ final class EditorViewportTests: XCTestCase {
         XCTAssertTrue(textView.visibleRect.contains(NSPoint(x: textView.visibleRect.midX, y: caretLine.midY)))
     }
 
+    private final class Source: ObservableObject {
+        @Published var text = (1...4000).map { "line \($0) with enough words after it to wrap once" }.joined(separator: "\n")
+    }
+
     private struct Host: View {
-        @State private var text = (1...400).map { "line \($0) with enough words after it to wrap once" }.joined(separator: "\n")
+        @ObservedObject var source: Source
 
         var body: some View {
             NativeCodeEditorView(
-                text: $text,
+                text: $source.text,
                 font: .monospacedSystemFont(ofSize: 13, weight: .regular),
                 textColor: .labelColor,
                 backgroundColor: .textBackgroundColor,
@@ -88,6 +111,10 @@ final class EditorViewportTests: XCTestCase {
                 gutterData: GutterData()
             )
         }
+    }
+
+    private func lineNumber(at character: Int) -> Int {
+        (textView.string as NSString).substring(to: character).filter { $0 == "\n" }.count + 1
     }
 
     private func firstVisibleCharacter() throws -> Int {

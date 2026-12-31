@@ -1,3 +1,4 @@
+#if DEBUG // uses applyTestState, which release builds leave out
 import Foundation
 import SwiftUI
 import ViewInspector
@@ -456,3 +457,4 @@ final class ProjectSidebarViewTests: XCTestCase {
 }
 
 typealias SidebarMockHarnCLI = SidebarHarnCLIMock
+#endif

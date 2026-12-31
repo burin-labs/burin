@@ -22,7 +22,7 @@ struct WorkflowNotificationInboxView: View {
                         .foregroundColor(.secondary.opacity(0.5))
                     Text("No workflow notifications")
                         .font(.burin(BurinFontSize.body, weight: .semibold))
-                    Text("Completed, failed, blocked, and missed workflow sessions will appear here.")
+                    Text("Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here.")
                         .font(.burin(BurinFontSize.label))
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
@@ -86,6 +86,16 @@ private struct WorkflowNotificationRow: View {
             }
 
             metadata
+            if let rawResult = notification.rawResult {
+                DisclosureGroup("Details") {
+                    Text(rawResult)
+                        .font(.burin(BurinFontSize.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.burin(BurinFontSize.caption))
+                .foregroundColor(.secondary)
+            }
             actions
         }
         .padding(BurinSpacing.md)

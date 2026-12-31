@@ -428,9 +428,11 @@ private struct DlqEntryList: View {
                     }
                 )
                 .tag(entry.id)
+                .sidebarRow(isSelected: selectedID == entry.id)
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
     }
 }
 

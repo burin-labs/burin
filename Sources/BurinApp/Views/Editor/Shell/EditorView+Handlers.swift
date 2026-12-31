@@ -101,6 +101,12 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .openHomeDashboard)) { _ in
             openHomeDashboard()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .openWorkflowNotification)) { _ in
+            openSidebar(.inbox)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openTrustRecords)) { _ in
+            openSidebar(.trust)
+        }
     }
 
     func handleCursorMoved(_ notification: Notification) {
@@ -324,6 +330,10 @@ extension EditorView {
         }
         .onReceive(NotificationCenter.default.publisher(for: .openWorkflowNotification)) { _ in
             openWorkflowInboxFromAgentMode()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openTrustRecords)) { _ in
+            disableAgentMode()
+            openSidebar(.trust)
         }
         .onReceive(NotificationCenter.default.publisher(for: .openFileInEditor), perform: handleAgentModeOpenFile)
     }

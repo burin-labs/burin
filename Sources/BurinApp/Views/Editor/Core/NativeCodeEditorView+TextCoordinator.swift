@@ -270,6 +270,7 @@ extension NativeCodeEditorView {
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.documentView?.clampScrollOffsetToDocumentBounds()
+                    self?.documentView?.showTextAtScrollPosition()
                     self?.scheduleViewportHighlighting()
                     self?.gutterView?.needsDisplay = true
                 }

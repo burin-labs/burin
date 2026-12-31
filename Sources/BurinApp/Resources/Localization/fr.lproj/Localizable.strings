@@ -1,10 +1,21 @@
+"Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Les questions des agents, les approbations et les sessions de workflow terminées, échouées ou manquées apparaîtront ici.";
+"Back to Workflows" = "Retour aux workflows";
 "Burin could not save your key. Try again." = "Burin n’a pas pu enregistrer votre clé. Réessayez.";
 /* App interface translations. Keys retain compiler interpolation types. */
+"Failed work" = "Travail échoué";
 "Folder (project root if empty)" = "Dossier (racine du projet si vide)";
 "" = "";
 " " = " ";
 "  • %@" = "  • %1$@";
 " vs " = " vs ";
+"Inbox, requests: %lld, notifications: %lld" = "Boîte de réception, demandes : %1$lld, notifications : %2$lld";
+"Learned from your sessions" = "Appris de vos sessions";
+"More tabs. Current view: %@" = "Plus d’onglets. Vue actuelle : %1$@";
+"Permission records" = "Historique des autorisations";
+"Proposed workflow changes" = "Modifications de workflow proposées";
+"Recorded changes" = "Modifications enregistrées";
+"See what agents were allowed to do in this project." = "Consultez ce que les agents ont été autorisés à faire dans ce projet.";
+"Show in sidebar" = "Afficher dans la barre latérale";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Affiche les fichiers que le rembobinage restaure et demande d’abord, ou rembobine directement. Un rembobinage qui conserverait un fichier ou ne peut pas annuler une action demande toujours.";
 "When you rewind to a message" = "Lorsque vous rembobinez jusqu’à un message";
 "\"Hello, \\(name)!\"" = "\"Bonjour, \\(name)!\"";
@@ -352,7 +363,6 @@
 "Agent activity: %@" = "Activité de l’agent : %1$@";
 "Agent model picker" = "Sélecteur de modèle de l’agent";
 "Agent pane layout" = "Disposition du panneau de l’agent";
-"Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "Les questions de l'agent, les approbations et les escalades apparaîtront ici lorsqu'une session Harn nécessitera votre intervention.";
 "Agent response complete." = "Réponse de l’agent terminée.";
 "Agent run mode" = "Mode d’exécution de l’agent";
 "Agent sessions" = "Sessions de l’agent";
@@ -438,7 +448,6 @@
 "Approval needed" = "Approbation requise";
 "Approval policy" = "Politique d'approbation";
 "Approvals" = "Approbations";
-"Approvals, permissions, workflow history, and recovery tools. Current view: %@" = "Approbations, autorisations, historique du flux de travail et outils de récupération. Vue actuelle : %1$@";
 "Approve" = "Approuver";
 "Approve & execute" = "Approuver et exécuter";
 "Approved" = "Approuvé";
@@ -781,7 +790,6 @@
 "Compare conflict" = "Conflit de comparaison";
 "Compatibility: %@" = "Compatibilité : %1$@";
 "Completed" = "Terminé";
-"Completed, failed, blocked, and missed workflow sessions will appear here." = "Les sessions de workflow terminées, échouées, bloquées et manquées apparaîtront ici.";
 "Composing day plan..." = "Composition du plan de la journée...";
 "Composition" = "Composition";
 "Composition %@ %@, %@, %lld child operations" = "Composition %1$@ %2$@, %3$@, %4$lld opérations enfants";
@@ -2922,7 +2930,6 @@
 "Show more or less of the transcript" = "Afficher plus ou moins de la transcription";
 "Show omitted lines" = "Afficher les lignes omises";
 "Show or hide agent sessions" = "Afficher ou masquer les sessions de l’agent";
-"Show or hide nested symbols" = "Afficher ou masquer les symboles imbriqués";
 "Show or hide replace controls" = "Afficher ou masquer les contrôles de remplacement";
 "Show or hide replace options" = "Afficher ou masquer les options de remplacement";
 "Show or hide the assistant" = "Afficher ou masquer l’assistant";
@@ -3459,9 +3466,6 @@
 "Worker branch and base ref are required for review actions." = "La branche de travail et la référence de base sont requises pour les actions de révision.";
 "Workflow" = "Flux de travail";
 "Workflow %@" = "Flux de travail %1$@";
-"Workflow Center" = "Centre de workflow";
-"Workflow Proposals" = "Propositions de flux de travail";
-"Workflow crystallization" = "Cristallisation du flux de travail";
 "Workflow inbox" = "Boîte de réception du flux de travail";
 "Workflow notifications: %lld" = "Notifications de workflow : %1$lld";
 "Workflows" = "Flux de travail";

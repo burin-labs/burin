@@ -31,9 +31,8 @@ There are no prebuilt downloads. Build either surface from a clone.
 
 ### Terminal UI and headless (macOS, Linux, Windows)
 
-Prerequisites: the Rust toolchain pinned in
-`crates/burin-tui/rust-toolchain.toml` (rustup installs it on first build) and
-Node.js at the version in `.node-version`.
+Prerequisite: the Rust toolchain pinned in
+`crates/burin-tui/rust-toolchain.toml` (rustup installs it on first build).
 
 ```bash
 git clone https://github.com/burin-labs/burin.git
@@ -60,6 +59,11 @@ make swift-build                 # build the Rust host core and the IDE
 .build/debug/burin               # launch the IDE
 make swift-test                  # run the Swift tests
 ```
+
+Use `make swift-build` for the first build. One grammar package fetches a
+submodule from an SSH address, and `make` maps it to HTTPS. A plain
+`swift build` or opening the package in Xcode fails at that point unless you
+have a GitHub SSH key.
 
 ## Set up a model (bring your own key)
 

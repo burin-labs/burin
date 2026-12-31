@@ -104,13 +104,12 @@ struct DocumentOutlineView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .contentShape(Rectangle())
+            .onTapGesture(perform: toggleOutline)
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
             .accessibilityLabel(outlineExpanded ? L10n.OutlineExt.collapse : L10n.OutlineExt.expand)
             .accessibilityHint(L10n.OutlineExt.toggleHint)
-            .onTapGesture {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    outlineExpanded.toggle()
-                }
-            }
+            .accessibilityAction(.default, toggleOutline)
 
             if outlineExpanded {
                 ScrollViewReader { proxy in
@@ -144,6 +143,12 @@ struct DocumentOutlineView: View {
         .onChange(of: filePath) {
             collapsedSymbols = []
             lastScrolledRow = nil
+        }
+    }
+
+    private func toggleOutline() {
+        withAnimation(.easeInOut(duration: 0.15)) {
+            outlineExpanded.toggle()
         }
     }
 
@@ -189,8 +194,6 @@ struct OutlineSymbolRow: View {
                 }
                 .buttonStyle(.plain)
                 .plainButtonHover()
-                .accessibilityLabel(row.isExpanded ? L10n.OutlineExt.collapseSymbol : L10n.OutlineExt.expandSymbol)
-                .accessibilityHint(L10n.OutlineExt.toggleSymbolHint)
             } else {
                 Spacer().frame(width: 12)
             }
@@ -211,24 +214,34 @@ struct OutlineSymbolRow: View {
         .padding(.trailing, 8)
         .background(isActive ? BurinColors.diffChanged : isHovered ? BurinColors.sectionBackground : Color.clear)
         .contentShape(Rectangle())
+        .onHover { hovering in isHovered = hovering }
+        .onTapGesture(perform: jump)
+        // One stop for VoiceOver: activating it jumps, and the arrow is an action on it.
         .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel(L10n.OutlineExt.jumpToSymbol(symbol.name))
         .accessibilityHint(L10n.BreadcrumbsExt.scopeHint)
-        .onHover { hovering in isHovered = hovering }
-        .onTapGesture {
-            guard let path = filePath else { return }
-            let targetLine = symbol.selectionRange.start.line + 1
-            NotificationCenter.default.post(
-                name: .editorScrollToLine,
-                object: nil,
-                userInfo: ["line": targetLine, "filePath": path]
-            )
-            NotificationCenter.default.post(
-                name: .editorFlashLine,
-                object: nil,
-                userInfo: ["line": targetLine, "filePath": path]
-            )
+        .accessibilityValue(state)
+        .accessibilityAction(.default, jump)
+        .accessibilityActions {
+            if !symbol.children.isEmpty {
+                Button(
+                    row.isExpanded ? L10n.OutlineExt.collapseSymbol : L10n.OutlineExt.expandSymbol, action: onToggle
+                )
+            }
         }
+    }
+
+    private var state: String {
+        guard !symbol.children.isEmpty else { return "" }
+        return row.isExpanded ? L10n.OutlineExt.expandedState : L10n.OutlineExt.collapsedState
+    }
+
+    private func jump() {
+        guard let filePath else { return }
+        let target: [String: Any] = ["line": symbol.selectionRange.start.line + 1, "filePath": filePath]
+        NotificationCenter.default.post(name: .editorScrollToLine, object: nil, userInfo: target)
+        NotificationCenter.default.post(name: .editorFlashLine, object: nil, userInfo: target)
     }
 
     private static let kindIcons: [Int: String] = [

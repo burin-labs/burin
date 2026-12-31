@@ -45,21 +45,26 @@ pub fn package_examples(
     json_parse(harness.fs.read_text(path_join(root, "package.json"))),
     schema_of(Package),
   )
+  let entrypoints = 0
   let delimited: list<string> = []
   for (name, script) in iter(package.scripts) {
     const source = script.trim()
     for row in search(harness.ast, source, "bash", ENTRY_QUERY) {
       const node = row.captures["call"]
-      if word(row.captures["name"]?.text ?? "") == "./scripts/harnw"
-        && word(row.captures["first"]?.text ?? "") == "run"
-        && word(row.captures["last"]?.text ?? "") == "--"
+      if word(row.captures["name"]?.text ?? "") != "./scripts/harnw"
+        || word(row.captures["first"]?.text ?? "") != "run" {
+        continue
+      }
+      entrypoints += 1
+      if word(row.captures["last"]?.text ?? "") == "--"
         && node != nil
         && node.range.end_byte == len(bytes_from_string(source)) {
         delimited.push(name)
       }
     }
   }
-  require len(delimited) > 0, "package example check measured zero Harn script entrypoints"
+  // No entrypoint has to end in `--`; finding none at all means the query broke.
+  require entrypoints > 0, "package example check measured zero Harn script entrypoints"
   let checked = 0
   let errors: list<string> = []
   for file in files {

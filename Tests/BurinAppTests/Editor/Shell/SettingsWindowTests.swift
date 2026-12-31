@@ -11,6 +11,8 @@ final class SettingsWindowTests: XCTestCase {
     private let second = ConversationManager()
 
     override func setUp() async throws {
+        // Parallel test processes share saved sizes, so each needs its own name.
+        SettingsWindow.frameName = "burin.settings.test.\(ProcessInfo.processInfo.processIdentifier)"
         project.isReleasedWhenClosed = false
         settings.window?.close()
         settings.follow(first, in: project)
@@ -18,6 +20,7 @@ final class SettingsWindowTests: XCTestCase {
 
     override func tearDown() async throws {
         settings.window?.close()
+        NSWindow.removeFrame(usingName: SettingsWindow.frameName)
     }
 
     func testOneResizableWindowOpensAtTheRequestedPage() throws {
@@ -37,14 +40,12 @@ final class SettingsWindowTests: XCTestCase {
     }
 
     func testItOpensAtItsFullSizeAndThenRemembersTheSizeYouChose() throws {
-        NSWindow.removeFrame(usingName: SettingsWindow.frameName)
         let window = try XCTUnwrap(settings.prepare(nil))
         XCTAssertEqual(window.contentView?.frame.size, SettingsWindow.openingSize)
 
         window.setContentSize(CGSize(width: 1000, height: 700))
         window.close()
         XCTAssertEqual(settings.prepare(nil)?.contentView?.frame.size, CGSize(width: 1000, height: 700))
-        NSWindow.removeFrame(usingName: SettingsWindow.frameName)
     }
 
     func testItFollowsTheProjectWindowInFront() throws {
