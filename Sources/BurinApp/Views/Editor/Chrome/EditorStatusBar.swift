@@ -67,7 +67,7 @@ extension EditorView {
             Spacer()
 
             if let path = selectedFilePath, let document = openDocuments[path] {
-                CursorStatusButton(line: cursorLine, column: cursorColumn, content: document.content)
+                CursorStatusButton(caret: caret, document: document)
             }
 
             if let path = selectedFilePath {
@@ -78,7 +78,7 @@ extension EditorView {
                 manager: notificationManager,
                 requestStore: harnSidebarStore,
                 isPresented: $showNotifications,
-                onOpenRequests: { projectSidebarTab = .hitl }
+                onOpenRequests: { openSidebar(.hitl) }
             )
         }
         .padding(.horizontal, 12)
@@ -130,15 +130,14 @@ struct ProblemsStatusButton: View {
 
 /// Caret position; opens Go to Line. Line count and indentation are in the tooltip.
 struct CursorStatusButton: View {
-    let line: Int
-    let column: Int
-    let content: String
+    @ObservedObject var caret: EditorCaret
+    @ObservedObject var document: DocumentModel
 
     var body: some View {
         Button {
             NotificationCenter.default.post(name: .goToLine, object: nil)
         } label: {
-            Text(L10n.StatusBar.cursorPosition(line: line, col: column))
+            Text(L10n.StatusBar.cursorPosition(line: caret.line, col: caret.column))
                 .font(.burin(BurinFontSize.label))
                 .monospacedDigit()
         }
@@ -147,6 +146,7 @@ struct CursorStatusButton: View {
     }
 
     private var fileSummary: String {
+        let content = document.content
         let lines = NativeEditorSelectionEngine.lineStarts(in: content as NSString).count
         let formatter = FormatterService.shared
         let (usesSpaces, size) = formatter.autoDetectIndentation

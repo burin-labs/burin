@@ -2932,6 +2932,7 @@
 "Show or hide the diff" = "Показывать или скрывать различия";
 "Show or hide the document symbol outline" = "Показывать или скрывать оглавление символов документа";
 "Show or hide the performance overlay" = "Показывать или скрывать оверлей производительности";
+"Show or hide the file sidebar" = "Показать или скрыть боковую панель файлов";
 "Show or hide the terminal" = "Показывать или скрывать терминал";
 "Show or hide this file patch" = "Показывать или скрывать этот патч файла";
 "Show or hide who changed each line" = "Показывать или скрывать, кто изменил каждую строку";
@@ -3287,6 +3288,7 @@
 "Toggle Diff View" = "Переключить просмотр diff";
 "Toggle Git Blame" = "Переключить Git Blame";
 "Toggle Markdown Preview" = "Переключить предпросмотр Markdown";
+"Toggle File Sidebar" = "Переключить боковую панель файлов";
 "Toggle Terminal" = "Переключить терминал";
 "Toggle between file search and command palette" = "Переключаться между поиском файлов и палитрой команд";
 "Toggle include and exclude search filters" = "Переключать фильтры поиска: включать и исключать";

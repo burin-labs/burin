@@ -12,7 +12,7 @@ import CanvasCore
 
 extension EditorView {
     /// Shared split editor with navigation and AI fix handlers (DRY).
-    private var splitEditorWithNavigation: some View {
+    var splitEditorWithNavigation: some View {
         SplitEditorView(
             splitState: splitState,
             themeManager: themeManager,
@@ -21,7 +21,7 @@ extension EditorView {
             onNavigate: { navPath, navLine in
                 DispatchQueue.main.async {
                     if let current = selectedFilePath {
-                        navigationHistory.push(NavigationLocation(filePath: current, line: cursorLine))
+                        navigationHistory.push(NavigationLocation(filePath: current, line: caret.line))
                     }
                     selectedFilePath = navPath
                     navigationHistory.push(NavigationLocation(filePath: navPath, line: navLine))
@@ -52,19 +52,23 @@ extension EditorView {
         layoutPreference.llmPanelPosition == .right
     }
 
-    /// The width each open side pane asks for; `WorkbenchColumnLayout`
-    /// decides what it actually gets.
-    private var requestedColumnWidths: [WorkbenchColumnLayout.Pane: CGFloat] {
-        var requested: [WorkbenchColumnLayout.Pane: CGFloat] = [:]
-        if fileSystem.rootPath != nil { requested[.fileTree] = fileTreeWidth }
-        if showLLMPanel { requested[.agent] = llmPanelWidth }
-        if showDebugSidebar { requested[.debugSidebar] = 280 }
-        if showSessionPane { requested[.sessions] = sessionPaneWidth }
-        return requested
+    /// The panes that are open; `WorkbenchColumnLayout` decides which fit.
+    private var openPanes: Set<WorkbenchColumnLayout.Pane> {
+        var panes: Set<WorkbenchColumnLayout.Pane> = []
+        if fileSystem.rootPath != nil, showFileSidebar { panes.insert(.fileTree) }
+        if showLLMPanel { panes.insert(.agent) }
+        if showDebugSidebar { panes.insert(.debugSidebar) }
+        if showSessionPane { panes.insert(.sessions) }
+        return panes
     }
 
-    @ViewBuilder
-    private func fileTreePanel(width: CGFloat) -> some View {
+    /// Shows one of the sidebar's tabs, opening the sidebar if it is hidden.
+    func openSidebar(_ tab: ProjectSidebarTab) {
+        showFileSidebar = true
+        projectSidebarTab = tab
+    }
+
+    private var fileTreePanel: some View {
         ProjectSidebarView(
             fileSystem: fileSystem,
             selectedFilePath: $selectedFilePath,
@@ -76,31 +80,10 @@ extension EditorView {
             sliceService: sliceService,
             selectedTab: $projectSidebarTab
         )
-            .frame(width: width)
-            .background(colors.panelBackground)
+        .background(colors.panelBackground)
     }
 
-    @ViewBuilder
-    private var fileTreeDivider: some View {
-        DraggableDivider(
-            size: $fileTreeWidth,
-            direction: .vertical,
-            minSize: WorkbenchColumnLayout.Pane.fileTree.minimumWidth,
-            maxSize: 720,
-            inverted: !fileTreeOnLeft
-        )
-    }
-
-    @ViewBuilder
-    private func llmPanel(width: CGFloat) -> some View {
-        DraggableDivider(
-            size: $llmPanelWidth,
-            direction: .vertical,
-            minSize: WorkbenchColumnLayout.Pane.agent.minimumWidth,
-            maxSize: 800,
-            inverted: llmPanelOnRight
-        )
-
+    private var llmPanel: some View {
         VStack(spacing: 0) {
             // Panel mode toggle
             if gitHubService.isAuthenticated {
@@ -142,8 +125,8 @@ extension EditorView {
                 DispatcherView(
                     conversation: conversation,
                     harnSidebarStore: harnSidebarStore,
-                    openHitlInbox: { projectSidebarTab = .hitl },
-                    openWorkflowInbox: { projectSidebarTab = .inbox },
+                    openHitlInbox: { openSidebar(.hitl) },
+                    openWorkflowInbox: { openSidebar(.inbox) },
                     onCreateTaskFromChat: { request in
                         createHomeTaskFromChat(request)
                     }
@@ -152,15 +135,14 @@ extension EditorView {
                 LLMPanelView(
                     conversation: conversation,
                     harnSidebarStore: harnSidebarStore,
-                    openHitlInbox: { projectSidebarTab = .hitl },
-                    openWorkflowInbox: { projectSidebarTab = .inbox },
+                    openHitlInbox: { openSidebar(.hitl) },
+                    openWorkflowInbox: { openSidebar(.inbox) },
                     onCreateTaskFromChat: { request in
                         createHomeTaskFromChat(request)
                     }
                 )
             }
         }
-        .frame(width: width)
         .background(colors.panelBackground)
         .accessibilityIdentifier("burin.llmPanel")
     }
@@ -168,317 +150,19 @@ extension EditorView {
     var mainContent: some View {
         ZStack {
             VStack(spacing: 0) {
-                GeometryReader { geometry in
-                    let columns = WorkbenchColumnLayout.resolve(
-                        containerWidth: geometry.size.width,
-                        requested: requestedColumnWidths
-                    )
-                    HStack(alignment: .top, spacing: 0) {
-                        // Left side panels
-                        if fileTreeOnLeft, let width = columns.width(of: .fileTree) {
-                            fileTreePanel(width: width)
-                            fileTreeDivider
-                        }
-                        if !llmPanelOnRight, let width = columns.width(of: .agent) {
-                            llmPanel(width: width)
-                        }
-
-                        // Center: Tabs + Editor + Terminal
-                        HStack(spacing: 0) {
-                        VStack(spacing: 0) {
-                            tabBar
-                            PanelBoundaryDivider()
-
-                            if showProjectSearch, let root = fileSystem.rootPath {
-                                ProjectSearchView(
-                                    isPresented: $showProjectSearch,
-                                    selectedFilePath: $selectedFilePath,
-                                    projectRoot: root,
-                                    onEditAll: { results, query in
-                                        if let doc = MultibufferService.shared.createFromSearchResults(results, query: query) {
-                                            openMultibuffers.append(doc)
-                                            activeMultibufferId = doc.id
-                                            selectedFilePath = nil
-                                            isHomeTabActive = false
-                                            showProjectSearch = false
-                                        }
-                                    }
-                                )
-                                Divider()
-                            }
-
-                            // Breadcrumbs
-                            if let path = selectedFilePath {
-                                HStack(spacing: 0) {
-                                    NavigationHistoryControls(
-                                        history: navigationHistory,
-                                        onNavigateBack: navigateBack,
-                                        onNavigateForward: navigateForward
-                                    )
-                                    .padding(.leading, 6)
-
-                                    BreadcrumbsView(
-                                        projectName: fileSystem.projectName,
-                                        filePath: path,
-                                        projectRoot: fileSystem.rootPath ?? "",
-                                        currentScope: currentScope,
-                                        onSegmentTap: { segment in
-                                            handleBreadcrumbTap(segment, currentFilePath: path)
-                                        },
-                                        onSiblingSelected: { siblingPath in
-                                            handleBreadcrumbSiblingSelected(siblingPath)
-                                        }
-                                    )
-                                    Spacer()
-
-                                    // Split controls
-                                    HStack(spacing: 4) {
-                                        BurinIconButton(title: L10n.Accessibility.splitEditorRight,
-                                                        systemImage: "rectangle.split.2x1",
-                                                        help: L10n.SplitEditor.splitRightHint) {
-                                            splitState.split(direction: .horizontal)
-                                        }
-
-                                        BurinIconButton(title: L10n.Accessibility.splitEditorDown,
-                                                        systemImage: "rectangle.split.1x2",
-                                                        help: L10n.SplitEditor.splitDownHint) {
-                                            splitState.split(direction: .vertical)
-                                        }
-                                    }
-                                    .padding(.trailing, 4)
-
-                                    // Preview toggle: built-in markdown, or any
-                                    // extension `editor.preview` matching this file.
-                                    if isMarkdownFile(path) || extensionRegistry.previewer(forFile: path) != nil {
-                                        BurinIconButton(title: L10n.Accessibility.toggleMarkdownPreview,
-                                                        systemImage: showMarkdownPreview ? "eye.fill" : "eye",
-                                                        help: "Switch between source and the rendered preview",
-                                                        tint: showMarkdownPreview ? BurinColors.accent : .secondary) {
-                                            showMarkdownPreview.toggle()
-                                        }
-                                        .padding(.trailing, 8)
-                                    }
-                                }
-                                .background(BurinColors.surfaceChrome)
-                                Divider()
-                            }
-
-                            if let path = selectedFilePath, let doc = openDocuments[path] {
-                                // Pending AI edits banner
-                                PendingEditsBanner(
-                                    filePath: path,
-                                    editsManager: pendingEditsManager
-                                )
-
-                                // Conflict resolution banner
-                                if doc.conflict != nil {
-                                    FileConflictBanner(document: doc, themeManager: themeManager)
-                                }
-
-                                // Deleted on disk warning
-                                if doc.isDeletedOnDisk {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "exclamationmark.triangle.fill")
-                                            .foregroundColor(BurinColors.warning)
-                                        Text(L10n.Editor.deletedOnDisk)
-                                            .font(.burin(BurinFontSize.body))
-                                        Spacer()
-                                        Button(L10n.Common.save) { Task { await saveDocument(at: path) } }
-                                            .font(.burin(BurinFontSize.body, weight: .medium))
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(BurinColors.warningSubtle)
-                                }
-
-                                if doc.hasMergeConflictMarkers {
-                                    // Merge conflict editor replaces normal editor
-                                    MergeConflictEditorView(
-                                        session: mergeConflictSession(for: path, content: doc.content),
-                                        themeManager: themeManager
-                                    )
-                                    .onReceive(NotificationCenter.default.publisher(for: .mergeConflictResolved)) { notification in
-                                        guard let info = notification.userInfo,
-                                              let resolvedPath = info["filePath"] else { return }
-                                        if let resolvedPath = resolvedPath as? String,
-                                           let resolvedContent = info["content"] as? String,
-                                           resolvedPath == path {
-                                            doc.content = resolvedContent
-                                            mergeConflictSessions.removeValue(forKey: path)
-                                            Task { await saveDocument(at: path) }
-                                        }
-                                    }
-                                } else if isMarkdownFile(path) && showMarkdownPreview {
-                                    // Split view: editor + built-in markdown preview
-                                    HSplitView {
-                                        splitEditorWithNavigation
-                                            .background(colors.editorBackground)
-
-                                        MarkdownPreviewView(
-                                            content: doc.content,
-                                            themeColors: colors
-                                        )
-                                        .frame(minWidth: 200)
-                                    }
-                                } else if showMarkdownPreview,
-                                          let preview = extensionRegistry.previewer(forFile: path) {
-                                    // Split view: editor + extension-contributed preview
-                                    HSplitView {
-                                        splitEditorWithNavigation
-                                            .background(colors.editorBackground)
-
-                                        ContributionPreviewPane(
-                                            installed: preview.installed,
-                                            contribution: preview.contribution,
-                                            filePath: path,
-                                            content: doc.content
-                                        )
-                                        .frame(minWidth: 200)
-                                    }
-                                } else {
-                                    splitEditorWithNavigation
-                                        .background(colors.editorBackground)
-                                }
-                            } else if let mbId = activeMultibufferId,
-                                      let mbDoc = openMultibuffers.first(where: { $0.id == mbId }) {
-                                MultibufferView(
-                                    document: mbDoc,
-                                    colors: colors,
-                                    onOpenFile: { path, _ in
-                                        activeMultibufferId = nil
-                                        isHomeTabActive = false
-                                        openFile(at: path)
-                                        selectedFilePath = path
-                                    }
-                                )
-                            } else if let cid = activeCanvasId,
-                                      let canvas = openCanvases.first(where: { $0.canvasId == cid }) {
-                                CanvasContainerView(
-                                    viewModel: canvas,
-                                    themeManager: themeManager,
-                                    onClose: {
-                                        activeCanvasId = nil
-                                    },
-                                    onOpenFile: { path in
-                                        activeCanvasId = nil
-                                        isHomeTabActive = false
-                                        openFile(at: path)
-                                        selectedFilePath = path
-                                    },
-                                    onAskAgent: { comment in
-                                        askAgent(from: comment, on: canvas)
-                                    }
-                                )
-                            } else if isHomeTabOpen && isHomeTabActive {
-                                DashboardHomeView(
-                                    viewModel: dashboardHomeViewModel,
-                                    projectRoot: fileSystem.rootPath,
-                                    onOpenTaskCanvas: { sectionID, card in
-                                        openTaskCanvas(sectionID: sectionID, cardID: card.id)
-                                    }
-                                )
-                            } else {
-                                emptyState
-                            }
-
-                            if debugBar.isVisible(isDebugging: debugManager.isDebugging) {
-                                DebugBarView(
-                                    debugManager: debugManager,
-                                    showSessionPane: $showSessionPane,
-                                    isSessionPaneVisible: columns.width(of: .sessions) != nil,
-                                    onPlay: { triggerDebugForActiveFile() },
-                                    onRerun: { rerunLastDebug() },
-                                    canPlay: isActiveFileDebuggable
-                                )
-                            }
-
-                            if showTerminal {
-                                DraggableDivider(
-                                    size: $terminalHeight,
-                                    direction: .horizontal,
-                                    minSize: 60,
-                                    maxSize: 500,
-                                    inverted: true
-                                )
-
-                                VStack(spacing: 0) {
-                                    // Bottom panel tab bar
-                                    HStack(spacing: 0) {
-                                        bottomPanelTabButton(L10n.BottomPanel.terminal, tab: .terminal, icon: "terminal")
-                                        bottomPanelTabButton(
-                                            L10n.BottomPanel.problems,
-                                            tab: .problems,
-                                            icon: "exclamationmark.triangle",
-                                            badge: diagnosticsManager.errorCount + diagnosticsManager.warningCount
-                                        )
-                                        bottomPanelTabButton(
-                                            L10n.BottomPanel.output,
-                                            tab: .output,
-                                            icon: "text.alignleft"
-                                        )
-                                        Spacer()
-                                    }
-                                    .frame(height: 24)
-                                    .background(BurinColors.surfaceChrome)
-
-                                    Divider()
-
-                                    // Panel content
-                                    Group {
-                                        switch bottomPanelTab {
-                                        case .terminal:
-                                            TerminalPaneView(
-                                                projectRoot: fileSystem.rootPath,
-                                                tabManager: terminalTabManager
-                                            )
-                                        case .problems:
-                                            ProblemPanelView(diagnosticsManager: diagnosticsManager, selectedFilePath: $selectedFilePath)
-                                        case .output:
-                                            HarnLogsView()
-                                        }
-                                    }
-                                }
-                                // A short window keeps room for the editor above.
-                                .frame(height: min(terminalHeight, geometry.size.height / 2))
-                                .background(colors.panelBackground)
-                            }
-                        }
-                        } // HStack for pair programming sidebar + editor
-                        .frame(width: columns.centerWidth)
-                        .background(colors.editorBackground)
-
-                        // Right side panels
-                        if !fileTreeOnLeft, let width = columns.width(of: .fileTree) {
-                            fileTreeDivider
-                            fileTreePanel(width: width)
-                        }
-                        if llmPanelOnRight, let width = columns.width(of: .agent) {
-                            llmPanel(width: width)
-                        }
-
-                        if let width = columns.width(of: .debugSidebar) {
-                            PanelBoundaryDivider()
-                            DebugSidebarView(
-                                debugManager: debugManager,
-                                selectedFilePath: $selectedFilePath
-                            )
-                            .frame(width: width)
-                            .background(colors.panelBackground)
-                        }
-
-                        if let width = columns.width(of: .sessions) {
-                            PanelBoundaryDivider()
-                            AgentSessionsPane()
-                                .frame(width: width)
-                                .background(colors.panelBackground)
-                        }
-                    }
-                    // Top-anchored: if a column is ever taller than the window,
-                    // the overflow is cut at the bottom and every pane header
-                    // stays on screen instead of sliding under the title bar.
-                    .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
-                    .clipped()
-                }
+                WorkbenchColumns(
+                    sizes: paneSizes,
+                    openPanes: openPanes,
+                    sessionsWidth: sessionPaneWidth,
+                    fileTreeOnLeft: fileTreeOnLeft,
+                    assistantOnRight: llmPanelOnRight,
+                    fileTree: fileTreePanel,
+                    assistant: llmPanel,
+                    center: centerColumn.background(colors.editorBackground),
+                    debugSidebar: DebugSidebarView(debugManager: debugManager, selectedFilePath: $selectedFilePath)
+                        .background(colors.panelBackground),
+                    sessions: AgentSessionsPane().background(colors.panelBackground)
+                )
 
                 statusBar
             }
@@ -488,17 +172,19 @@ extension EditorView {
             )
             .overlay(alignment: .top) {
                 if codeReviewService.showReviewBanner {
-                    CodeReviewBannerView(
-                        branchName: gitService.currentBranch,
-                        onReview: {
-                            codeReviewService.startReview(gitService: gitService)
-                        },
-                        onDismiss: {
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                codeReviewService.dismissBanner()
+                    Observing(gitService) { gitService in
+                        CodeReviewBannerView(
+                            branchName: gitService.currentBranch,
+                            onReview: {
+                                codeReviewService.startReview(gitService: gitService)
+                            },
+                            onDismiss: {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    codeReviewService.dismissBanner()
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                     .padding(.horizontal, 40)
                     .padding(.top, 8)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -518,31 +204,33 @@ extension EditorView {
             .animation(.easeInOut(duration: 0.3), value: pairReviewService.isReviewing)
 
             if showCommandPalette {
-                CommandPaletteView(
-                    isPresented: $showCommandPalette,
-                    mode: $commandPaletteMode,
-                    fileSystem: fileSystem,
-                    selectedFilePath: $selectedFilePath,
-                    extensionCommands: extensionRegistry.commands,
-                    agentManifests: conversation.availablePersonas,
-                    onExtensionCommand: { cmd in
-                        Task {
-                            let output = await extensionRegistry.runCommand(cmd, projectRoot: fileSystem.rootPath)
-                            if !output.isEmpty {
-                                NotificationManager.shared.addNotification(.info(output.prefix(200).description))
+                Observing(conversation) { conversation in
+                    CommandPaletteView(
+                        isPresented: $showCommandPalette,
+                        mode: $commandPaletteMode,
+                        fileSystem: fileSystem,
+                        selectedFilePath: $selectedFilePath,
+                        extensionCommands: extensionRegistry.commands,
+                        agentManifests: conversation.availablePersonas,
+                        onExtensionCommand: { cmd in
+                            Task {
+                                let output = await extensionRegistry.runCommand(cmd, projectRoot: fileSystem.rootPath)
+                                if !output.isEmpty {
+                                    NotificationManager.shared.addNotification(.info(output.prefix(200).description))
+                                }
                             }
+                        },
+                        onAgentManifest: { manifest in
+                            if !conversation.entries.isEmpty {
+                                ChatHistoryService.shared.createConversation()
+                                conversation.clearConversation()
+                                conversation.currentRunRecordPath = nil
+                                conversation.taskState.clear()
+                            }
+                            conversation.invokePersona(manifest)
                         }
-                    },
-                    onAgentManifest: { manifest in
-                        if !conversation.entries.isEmpty {
-                            ChatHistoryService.shared.createConversation()
-                            conversation.clearConversation()
-                            conversation.currentRunRecordPath = nil
-                            conversation.taskState.clear()
-                        }
-                        conversation.invokePersona(manifest)
-                    }
-                )
+                    )
+                }
             }
 
             if showSymbolSearch {
@@ -592,16 +280,16 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .agentTurnCompleted)) { _ in
             refreshAmbientAdvisor()
         }
-        .onChange(of: diagnosticsManager.errorCount) {
+        .onChange(in: diagnosticsManager, of: \.errorCount) { _ in
             refreshAmbientAdvisor()
         }
-        .onChange(of: diagnosticsManager.warningCount) {
+        .onChange(in: diagnosticsManager, of: \.warningCount) { _ in
             refreshAmbientAdvisor()
         }
         .onChange(of: enrichmentReadinessStatus) {
             refreshAmbientAdvisor()
         }
-        .onChange(of: conversation.runtimeState.isProcessing) {
+        .onChange(in: conversation.runtimeState, of: \.isProcessing) { _ in
             refreshAmbientAdvisor()
         }
         .onChange(of: selectedFilePath) {

@@ -25,6 +25,7 @@ struct LayoutPreference: Codable {
     /// Off until a command, a run, or the person opens it.
     var showTerminal: Bool = false
     var showLLMPanel: Bool = true
+    var showFileSidebar: Bool = true
     var lastFileTreeWidth: CGFloat = 240
     var lastLLMPanelWidth: CGFloat = 320
     var lastTerminalHeight: CGFloat = 180
@@ -52,6 +53,7 @@ struct LayoutPreference: Codable {
         terminalHeight = try container.decodeIfPresent(CGFloat.self, forKey: .terminalHeight) ?? terminalHeight
         showTerminal = try container.decodeIfPresent(Bool.self, forKey: .showTerminal) ?? showTerminal
         showLLMPanel = try container.decodeIfPresent(Bool.self, forKey: .showLLMPanel) ?? showLLMPanel
+        showFileSidebar = try container.decodeIfPresent(Bool.self, forKey: .showFileSidebar) ?? showFileSidebar
         lastFileTreeWidth = try container.decodeIfPresent(CGFloat.self, forKey: .lastFileTreeWidth) ?? lastFileTreeWidth
         lastLLMPanelWidth = try container.decodeIfPresent(CGFloat.self, forKey: .lastLLMPanelWidth) ?? lastLLMPanelWidth
         lastTerminalHeight = try container.decodeIfPresent(CGFloat.self, forKey: .lastTerminalHeight) ?? lastTerminalHeight

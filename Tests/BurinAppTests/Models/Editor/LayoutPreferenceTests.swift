@@ -23,6 +23,7 @@ final class LayoutPreferenceTests: XCTestCase {
         pref.fileTreePosition = .right
         pref.llmPanelPosition = .left
         pref.fileTreeWidth = 300
+        pref.showFileSidebar = false
         pref.llmPanelWidth = 400
         pref.terminalHeight = 200
         pref.showTerminal = true
@@ -40,6 +41,7 @@ final class LayoutPreferenceTests: XCTestCase {
         XCTAssertEqual(decoded.terminalHeight, 200)
         XCTAssertTrue(decoded.showTerminal)
         XCTAssertTrue(decoded.keepDebugBarVisible)
+        XCTAssertFalse(decoded.showFileSidebar)
         XCTAssertFalse(decoded.showLLMPanel)
         XCTAssertEqual(decoded.debugSidebarPosition, .left)
     }

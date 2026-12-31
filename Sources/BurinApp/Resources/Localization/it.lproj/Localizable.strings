@@ -2932,6 +2932,7 @@
 "Show or hide the diff" = "Mostra o nascondi il diff";
 "Show or hide the document symbol outline" = "Mostra o nascondi il riquadro dei simboli del documento";
 "Show or hide the performance overlay" = "Mostra o nascondi la sovrapposizione prestazioni";
+"Show or hide the file sidebar" = "Mostra o nascondi la barra laterale dei file";
 "Show or hide the terminal" = "Mostra o nascondi il terminale";
 "Show or hide this file patch" = "Mostra o nascondi questa patch del file";
 "Show or hide who changed each line" = "Mostra o nascondi chi ha modificato ogni riga";
@@ -3287,6 +3288,7 @@
 "Toggle Diff View" = "Attiva/disattiva vista diff";
 "Toggle Git Blame" = "Attiva/disattiva Git Blame";
 "Toggle Markdown Preview" = "Attiva/disattiva anteprima Markdown";
+"Toggle File Sidebar" = "Mostra/nascondi barra laterale dei file";
 "Toggle Terminal" = "Attiva/disattiva Terminale";
 "Toggle between file search and command palette" = "Attiva/disattiva tra ricerca file e palette comandi";
 "Toggle include and exclude search filters" = "Attiva/disattiva i filtri di ricerca includi ed escludi";

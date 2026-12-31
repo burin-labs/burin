@@ -72,6 +72,7 @@
     {"id": "burin.focusAgentPane3", "label": "Focus assistant pane 3", "menuLabel": "Focus Agent Pane 3", "section": "app-assistant", "menu": "focusAgentPane3"},
     {"id": "burin.focusAgentPane4", "label": "Focus assistant pane 4", "menuLabel": "Focus Agent Pane 4", "section": "app-assistant", "menu": "focusAgentPane4"},
 
+    {"id": "burin.toggleFileSidebar", "label": "Show or hide the file sidebar", "menuLabel": "Toggle File Sidebar", "section": "app-layout", "menu": "toggleFileSidebar"},
     {"id": "burin.toggleTerminal", "label": "Show or hide the terminal", "menuLabel": "Toggle Terminal", "section": "app-layout", "menu": "toggleTerminal", "action": "toggleTerminal"},
     {"id": "burin.newTerminalTab", "label": "New terminal tab", "menuLabel": "New Terminal Tab", "section": "app-layout", "menu": "newTerminalTab"},
     {"id": "burin.splitEditorRight", "label": "Split to the right", "menuLabel": "Split Editor Right", "section": "app-layout", "menu": "splitEditorRight"},

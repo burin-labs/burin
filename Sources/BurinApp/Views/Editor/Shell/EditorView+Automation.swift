@@ -145,7 +145,7 @@ extension EditorView {
             return
         }
         if let tab = EditorAutomationSettings.sidebarTab, projectSidebarTab != tab {
-            projectSidebarTab = tab
+            openSidebar(tab)
         }
 
         guard let targetFilePath = EditorAutomationSettings.filePath,

@@ -1,0 +1,132 @@
+import SwiftUI
+import XCTest
+@testable import BurinApp
+
+/// The window's root body rebuilds every pane, so frequent events must not run
+/// it. Each case also checks that the view showing the value still changed;
+/// a count of zero alone would pass on a window that ignored the event.
+@MainActor
+final class EditorWindowRedrawTests: XCTestCase {
+    private var services: EditorServices!
+    private var hosting: NSHostingView<EditorView>!
+    private var window: NSWindow!
+    private var directory: URL!
+
+    override func setUp() async throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("EditorWindowRedraw-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("notes.txt")
+        try "one\ntwo\nthree\n".write(to: file, atomically: true, encoding: .utf8)
+
+        services = EditorServices()
+        hosting = NSHostingView(rootView: EditorView(
+            initialProjectPath: nil,
+            launchOptions: FirstRunLaunchOptions(arguments: []),
+            services: self.services
+        ))
+        let size = CGSize(width: 1280, height: 800)
+        window = NSWindow(
+            contentRect: CGRect(origin: .zero, size: size),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: true
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        hosting.frame = CGRect(origin: .zero, size: size)
+        settle(1)
+        NotificationCenter.default.post(
+            name: .openFileInEditor, object: nil, userInfo: ["filePath": file.path]
+        )
+        settle(1.5)
+    }
+
+    override func tearDown() async throws {
+        window.contentView = nil
+        window = nil
+        hosting = nil
+        services = nil
+        try FileManager.default.removeItem(at: directory)
+    }
+
+    func testCaretMovesReachTheStatusBarWithoutTheWindowBody() throws {
+        try expect(bodies: 0, changing: statusBar) { step in
+            NotificationCenter.default.post(
+                name: .editorCursorMoved, object: nil, userInfo: ["line": 2, "column": 2 + step]
+            )
+        }
+        XCTAssertEqual(services.caret.position, EditorCaret.Position(line: 2, column: 6))
+    }
+
+    func testStreamedReplyReachesTheAssistantWithoutTheWindowBody() throws {
+        let entry = ChatEntry(kind: .assistantText, text: "Starting")
+        _ = services.conversation.tree.append(entry: entry, parentId: nil)
+        settle(0.5)
+        try expect(bodies: 0, changing: assistant) { step in
+            services.conversation.tree.updateEntry(id: entry.id) { $0.text += " token \(step)" }
+        }
+    }
+
+    func testDividerDragMovesThePaneWithoutTheWindowBody() throws {
+        let start = services.paneSizes.assistant
+        try expect(bodies: 0, changing: assistant) { step in
+            services.paneSizes.assistant = max(start, 360) + CGFloat(20 * (step + 1))
+        }
+    }
+
+    func testUnsavedEditMarksItsTabWithoutTheWindowBody() throws {
+        let document = try XCTUnwrap(UnsavedChangesManager.shared.openDocuments.first {
+            $0.key.hasSuffix("notes.txt")
+        }?.value)
+        NotificationCenter.default.post(name: .previewTabPromote, object: nil, userInfo: ["filePath": document.filePath])
+        settle(0.5)
+        try expect(bodies: 0, changing: tabBar) { step in document.content += "edit \(step)" }
+        try expect(bodies: 0, changing: belowBreadcrumbs) { _ in document.isDeletedOnDisk = true }
+    }
+
+    // MARK: - Regions, from the top left of the window
+
+    private var tabBar: CGRect { CGRect(x: 0, y: 0, width: 600, height: 38) }
+    private var belowBreadcrumbs: CGRect { CGRect(x: 0, y: 66, width: 600, height: 30) }
+    private var statusBar: CGRect { CGRect(x: 640, y: 772, width: 640, height: 28) }
+    private var assistant: CGRect { CGRect(x: 600, y: 40, width: 680, height: 700) }
+
+    private func expect(
+        bodies expected: Int, changing region: CGRect,
+        file: StaticString = #filePath, line: UInt = #line, event: (Int) -> Void
+    ) throws {
+        // Something still loading would change the pixels by itself.
+        var image = try pixels(in: region)
+        var isStill = false
+        for _ in 0..<20 where !isStill {
+            settle(0.3)
+            let next = try pixels(in: region)
+            isStill = next == image
+            image = next
+        }
+        XCTAssertTrue(isStill, "the window never settled", file: file, line: line)
+        let start = EditorView.bodyEvaluations
+        for step in 0..<5 {
+            event(step)
+            settle(0.05)
+        }
+        let bodies = EditorView.bodyEvaluations - start
+        XCTAssertEqual(bodies, expected, "root body evaluations", file: file, line: line)
+        XCTAssertNotEqual(try pixels(in: region), image, "the view showing the value did not change", file: file, line: line)
+    }
+
+    private func settle(_ seconds: TimeInterval) {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            hosting.layoutSubtreeIfNeeded()
+        }
+    }
+
+    private func pixels(in region: CGRect) throws -> Data {
+        let rep = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / hosting.bounds.width
+        let crop = region.applying(CGAffineTransform(scaleX: scale, y: scale))
+        let image = try XCTUnwrap(rep.cgImage?.cropping(to: crop))
+        return try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+    }
+}

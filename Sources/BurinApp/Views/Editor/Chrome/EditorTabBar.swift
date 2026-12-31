@@ -11,26 +11,28 @@ import CanvasCore
 extension EditorView {
     var tabBar: some View {
         HStack(spacing: 0) {
-            if let workspace = fileSystem.workspace,
-               WorktreePickerModel.shouldShowPicker(for: gitService.worktrees) {
-                WorktreeTitleBarPicker(
-                    workspaceName: workspace.primary.displayName,
-                    currentWorktreeTitle: WorktreePickerModel.currentOption(from: gitService.worktrees)?.title
-                        ?? gitService.currentBranch,
-                    worktreeOptions: WorktreePickerModel.options(from: gitService.worktrees),
-                    onRevealProjectRoot: revealProjectRootInFinder,
-                    onAddRoot: handleAddRootCommandSelection,
-                    onReanchor: handleReanchorCommandSelection,
-                    onSwitchWorktree: switchToWorktree,
-                    onCreateWorktree: presentCreateWorktreeFlow,
-                    onManageWorktrees: presentManageWorktrees
-                )
-                .padding(.leading, BurinSpacing.sm)
+            Observing(gitService) { gitService in
+                if let workspace = fileSystem.workspace,
+                   WorktreePickerModel.shouldShowPicker(for: gitService.worktrees) {
+                    WorktreeTitleBarPicker(
+                        workspaceName: workspace.primary.displayName,
+                        currentWorktreeTitle: WorktreePickerModel.currentOption(from: gitService.worktrees)?.title
+                            ?? gitService.currentBranch,
+                        worktreeOptions: WorktreePickerModel.options(from: gitService.worktrees),
+                        onRevealProjectRoot: revealProjectRootInFinder,
+                        onAddRoot: handleAddRootCommandSelection,
+                        onReanchor: handleReanchorCommandSelection,
+                        onSwitchWorktree: switchToWorktree,
+                        onCreateWorktree: presentCreateWorktreeFlow,
+                        onManageWorktrees: presentManageWorktrees
+                    )
+                    .padding(.leading, BurinSpacing.sm)
 
-                Rectangle()
-                    .fill(colors.editorLineNumber.opacity(0.3))
-                    .frame(width: 1, height: 22)
-                    .padding(.horizontal, BurinSpacing.xs)
+                    Rectangle()
+                        .fill(colors.editorLineNumber.opacity(0.3))
+                        .frame(width: 1, height: 22)
+                        .padding(.horizontal, BurinSpacing.xs)
+                }
             }
 
             GeometryReader { geo in
@@ -140,13 +142,15 @@ extension EditorView {
 
             HStack(spacing: BurinSpacing.sm) {
                 if fileSystem.rootPath != nil && EditorProfileManager.shared.isEnabled(.showRunConfigurations) {
-                    RunConfigDropdown(
-                        configManager: RunConfigurationManager.shared,
-                        activeFilePath: selectedFilePath,
-                        syncStatus: worktreeSyncStatusStore.status(for: fileSystem.rootPath),
-                        onRun: launchRunConfiguration,
-                        onEditConfigurations: { showRunConfigurationEditor = true }
-                    )
+                    Observing(worktreeSyncStatusStore) { store in
+                        RunConfigDropdown(
+                            configManager: RunConfigurationManager.shared,
+                            activeFilePath: selectedFilePath,
+                            syncStatus: store.status(for: fileSystem.rootPath),
+                            onRun: launchRunConfiguration,
+                            onEditConfigurations: { showRunConfigurationEditor = true }
+                        )
+                    }
                 }
 
                 Button(action: {
@@ -190,13 +194,22 @@ extension EditorView {
         openTabPaths.filter { !pinnedTabPaths.contains($0) }
     }
 
+    @ViewBuilder
     func tabItem(for path: String) -> some View {
+        if let document = openDocuments[path] {
+            Observing(document) { tabItem(for: path, hasUnsavedChanges: $0.hasUnsavedChanges) }
+        } else {
+            tabItem(for: path, hasUnsavedChanges: false)
+        }
+    }
+
+    private func tabItem(for path: String, hasUnsavedChanges: Bool) -> some View {
         TabItemView(
             path: path,
             isActive: selectedFilePath == path,
             isPinned: pinnedTabPaths.contains(path),
             isPreview: previewTabPath == path,
-            hasUnsavedChanges: openDocuments[path]?.hasUnsavedChanges == true,
+            hasUnsavedChanges: hasUnsavedChanges,
             onSelect: {
                 deactivateHomeDashboard()
                 selectedFilePath = path
@@ -567,6 +580,10 @@ extension EditorView {
     }
 
     func canvasTabItem(for canvas: CanvasViewModel) -> some View {
+        Observing(canvas) { canvasTab(for: $0) }
+    }
+
+    private func canvasTab(for canvas: CanvasViewModel) -> some View {
         let isActive = activeCanvasId == canvas.canvasId
 
         return EditorTabLabel(

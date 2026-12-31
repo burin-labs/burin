@@ -63,6 +63,7 @@ enum CommandLabel {
         case "burin.focusAgentPane2": return String(localized: "Focus assistant pane 2")
         case "burin.focusAgentPane3": return String(localized: "Focus assistant pane 3")
         case "burin.focusAgentPane4": return String(localized: "Focus assistant pane 4")
+        case "burin.toggleFileSidebar": return String(localized: "Show or hide the file sidebar")
         case "burin.toggleTerminal": return String(localized: "Show or hide the terminal")
         case "burin.newTerminalTab": return String(localized: "New terminal tab")
         case "burin.splitEditorRight": return String(localized: "Split to the right")
@@ -123,6 +124,7 @@ enum CommandLabel {
         case "burin.focusAgentPane2": return String(localized: "Focus Agent Pane 2")
         case "burin.focusAgentPane3": return String(localized: "Focus Agent Pane 3")
         case "burin.focusAgentPane4": return String(localized: "Focus Agent Pane 4")
+        case "burin.toggleFileSidebar": return String(localized: "Toggle File Sidebar")
         case "burin.toggleTerminal": return String(localized: "Toggle Terminal")
         case "burin.newTerminalTab": return String(localized: "New Terminal Tab")
         case "burin.splitEditorRight": return String(localized: "Split Editor Right")
@@ -203,6 +205,7 @@ enum CommandLabel {
         "burin.focusAgentPane2",
         "burin.focusAgentPane3",
         "burin.focusAgentPane4",
+        "burin.toggleFileSidebar",
         "burin.toggleTerminal",
         "burin.newTerminalTab",
         "burin.splitEditorRight",
@@ -254,6 +257,7 @@ enum CommandLabel {
         "burin.focusAgentPane2": "burin.focusAgentPane2",
         "burin.focusAgentPane3": "burin.focusAgentPane3",
         "burin.focusAgentPane4": "burin.focusAgentPane4",
+        "burin.toggleFileSidebar": "burin.toggleFileSidebar",
         "burin.toggleTerminal": "burin.toggleTerminal",
         "burin.newTerminalTab": "burin.newTerminalTab",
         "burin.splitEditorRight": "burin.splitEditorRight",

@@ -2932,6 +2932,7 @@
 "Show or hide the diff" = "diff 표시 또는 숨기기";
 "Show or hide the document symbol outline" = "문서 심볼 개요 표시 또는 숨기기";
 "Show or hide the performance overlay" = "성능 오버레이 표시 또는 숨기기";
+"Show or hide the file sidebar" = "파일 사이드바 표시 또는 숨기기";
 "Show or hide the terminal" = "터미널 표시 또는 숨기기";
 "Show or hide this file patch" = "이 파일 패치 표시 또는 숨기기";
 "Show or hide who changed each line" = "각 줄을 누가 변경했는지 표시 또는 숨기기";
@@ -3287,6 +3288,7 @@
 "Toggle Diff View" = "Diff 보기 전환";
 "Toggle Git Blame" = "Git Blame 전환";
 "Toggle Markdown Preview" = "Markdown 미리보기 전환";
+"Toggle File Sidebar" = "파일 사이드바 전환";
 "Toggle Terminal" = "터미널 전환";
 "Toggle between file search and command palette" = "파일 검색과 명령 팔레트 간 전환";
 "Toggle include and exclude search filters" = "포함 및 제외 검색 필터 전환";

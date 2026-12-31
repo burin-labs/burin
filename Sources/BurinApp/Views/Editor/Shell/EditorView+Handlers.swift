@@ -21,13 +21,15 @@ extension EditorView {
         } else {
             if navigationHistory.currentLocation?.filePath != newPath {
                 if let oldPath, navigationHistory.currentLocation?.filePath != oldPath {
-                    navigationHistory.push(NavigationLocation(filePath: oldPath, line: cursorLine))
+                    navigationHistory.push(NavigationLocation(filePath: oldPath, line: caret.line))
                 }
                 if let newPath {
                     navigationHistory.push(NavigationLocation(filePath: newPath, line: nil))
                 }
             }
         }
+
+        caret.show(scope: nil)
 
         if let newPath {
             deactivateHomeDashboard()
@@ -69,6 +71,11 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .editorCursorMoved)) { notification in
             handleCursorMoved(notification)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .editorContentDidChange)) { notification in
+            if let path = notification.userInfo?["filePath"] as? String {
+                caret.symbols.documentChanged(path)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .modelChanged)) { _ in
             Task { await configureConversation() }
         }
@@ -94,23 +101,21 @@ extension EditorView {
     func handleCursorMoved(_ notification: Notification) {
         if let line = notification.userInfo?["line"] as? Int,
            let col = notification.userInfo?["column"] as? Int {
-            cursorLine = line
-            cursorColumn = col
-            if let path = selectedFilePath {
-                tabCursorPositions[path] = line
-            }
+            caret.move(toLine: line, column: col, in: selectedFilePath)
             EditorStateProvider.shared.cursorLine = line
             EditorStateProvider.shared.cursorColumn = col
 
             // Update breadcrumb scope from LSP document symbols + pragma markers
             if let path = selectedFilePath {
                 Task {
-                    let symbols = await lspManager.documentSymbols(path: path)
+                    let symbols = await caret.symbols.symbols(for: path) { path in
+                        await lspManager.documentSymbols(path: path)
+                    }
                     let lspScope = findContainingScope(symbols: symbols, line: line - 1)
 
                     // Look up cached pragmas (or parse on first access)
                     let pragmas: [(line: Int, name: String)]
-                    if let cached = pragmaCache[path] {
+                    if let cached = caret.marksByPath[path] {
                         pragmas = cached
                     } else {
                         let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
@@ -126,7 +131,7 @@ extension EditorView {
                         let parsed = PragmaExtractor.extractAll(from: content, language: ext)
                             .filter { $0.kind == .mark }
                             .map { (line: $0.line, name: $0.name) }
-                        await MainActor.run { pragmaCache[path] = parsed }
+                        caret.marksByPath[path] = parsed
                         pragmas = parsed
                     }
 
@@ -138,7 +143,9 @@ extension EditorView {
                     } else {
                         combined = lspScope ?? markScope
                     }
-                    await MainActor.run { currentScope = combined }
+                    // The caret or the file may have moved while this waited.
+                    guard selectedFilePath == path, caret.line == line else { return }
+                    caret.show(scope: combined)
                 }
             }
         }
@@ -352,8 +359,8 @@ extension EditorView {
         .onChange(of: fileSystem.workspaceTrustLevel) { _, _ in
             Task { await handleWorkspaceChange(fileSystem.workspace) }
         }
-        .onChange(of: secrets.anthropicAPIKey) { Task { await configureConversation() } }
-        .onChange(of: modelRegistry.selectedModelId) { Task { await configureConversation() } }
+        .onChange(in: secrets, of: \.anthropicAPIKey) { _ in Task { await configureConversation() } }
+        .onChange(in: modelRegistry, of: \.selectedModelId) { _ in Task { await configureConversation() } }
         .task { await handleAgentModeAppear() }
     }
 
@@ -368,7 +375,7 @@ extension EditorView {
 
     private func openWorkflowInboxFromAgentMode() {
         disableAgentMode()
-        projectSidebarTab = .inbox
+        openSidebar(.inbox)
     }
 
     private func handleAgentModeOpenFile(_ notification: Notification) {

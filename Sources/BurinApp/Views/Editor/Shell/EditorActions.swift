@@ -381,12 +381,7 @@ extension EditorView {
         if selectedFilePath == oldPath {
             selectedFilePath = newPath
         }
-        if let cursor = tabCursorPositions.removeValue(forKey: oldPath) {
-            tabCursorPositions[newPath] = cursor
-        }
-        if let pragmas = pragmaCache.removeValue(forKey: oldPath) {
-            pragmaCache[newPath] = pragmas
-        }
+        caret.rename(oldPath, to: newPath)
         if let session = mergeConflictSessions.removeValue(forKey: oldPath) {
             mergeConflictSessions[newPath] = session
         }
@@ -605,7 +600,7 @@ extension EditorView {
         let tabStates = openTabPaths.map { path in
             WorkspaceState.TabState(
                 filePath: path,
-                cursorPosition: tabCursorPositions[path],
+                cursorPosition: caret.linesByPath[path],
                 scrollOffset: nil
             )
         }
@@ -613,9 +608,9 @@ extension EditorView {
             openTabPaths: openTabPaths,
             selectedFilePath: selectedFilePath,
             expandedDirectoryPaths: Array(fileSystem.expandedDirectoryPaths).sorted(),
-            fileTreeWidth: Double(fileTreeWidth),
-            llmPanelWidth: Double(llmPanelWidth),
-            terminalHeight: Double(terminalHeight),
+            fileTreeWidth: Double(paneSizes.fileTree),
+            llmPanelWidth: Double(paneSizes.assistant),
+            terminalHeight: Double(paneSizes.terminal),
             showTerminal: showTerminal,
             showLLMPanel: showLLMPanel,
             showMinimap: true,
@@ -642,9 +637,9 @@ extension EditorView {
               let state = workspaceManager.load(for: workspace) else { return false }
         let root = workspace.primary.path
 
-        fileTreeWidth = CGFloat(state.fileTreeWidth)
-        llmPanelWidth = CGFloat(state.llmPanelWidth)
-        terminalHeight = CGFloat(state.terminalHeight)
+        paneSizes.fileTree = CGFloat(state.fileTreeWidth)
+        paneSizes.assistant = CGFloat(state.llmPanelWidth)
+        paneSizes.terminal = CGFloat(state.terminalHeight)
         showTerminal = state.showTerminal
         showLLMPanel = state.showLLMPanel
         fileSystem.restoreExpandedDirectories(state.expandedDirectoryPaths)
@@ -666,7 +661,7 @@ extension EditorView {
         if let tabStates = state.tabStates {
             for tab in tabStates {
                 if let line = tab.cursorPosition {
-                    tabCursorPositions[tab.filePath] = line
+                    caret.linesByPath[tab.filePath] = line
                 }
             }
             // Scroll the selected file to its saved cursor position

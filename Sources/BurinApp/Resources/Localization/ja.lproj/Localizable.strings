@@ -2932,6 +2932,7 @@
 "Show or hide the diff" = "差分を表示または非表示";
 "Show or hide the document symbol outline" = "ドキュメントのシンボルアウトラインを表示または非表示";
 "Show or hide the performance overlay" = "パフォーマンスオーバーレイを表示または非表示";
+"Show or hide the file sidebar" = "ファイルサイドバーを表示または非表示";
 "Show or hide the terminal" = "ターミナルを表示または非表示";
 "Show or hide this file patch" = "このファイルパッチを表示または非表示";
 "Show or hide who changed each line" = "各行を誰が変更したかを表示または非表示";
@@ -3287,6 +3288,7 @@
 "Toggle Diff View" = "差分ビューを切り替え";
 "Toggle Git Blame" = "Git Blame を切り替え";
 "Toggle Markdown Preview" = "Markdown プレビューを切り替え";
+"Toggle File Sidebar" = "ファイルサイドバーを切り替え";
 "Toggle Terminal" = "ターミナルを切り替え";
 "Toggle between file search and command palette" = "ファイル検索とコマンドパレットを切り替える";
 "Toggle include and exclude search filters" = "検索の含める・除外フィルターを切り替える";

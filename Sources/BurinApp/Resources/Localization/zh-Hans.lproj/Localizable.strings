@@ -2932,6 +2932,7 @@
 "Show or hide the diff" = "显示或隐藏差异";
 "Show or hide the document symbol outline" = "显示或隐藏文档符号大纲";
 "Show or hide the performance overlay" = "显示或隐藏性能叠加层";
+"Show or hide the file sidebar" = "显示或隐藏文件边栏";
 "Show or hide the terminal" = "显示或隐藏终端";
 "Show or hide this file patch" = "显示或隐藏此文件补丁";
 "Show or hide who changed each line" = "显示或隐藏每行的修改者";
@@ -3287,6 +3288,7 @@
 "Toggle Diff View" = "切换差异视图";
 "Toggle Git Blame" = "切换 Git Blame";
 "Toggle Markdown Preview" = "切换 Markdown 预览";
+"Toggle File Sidebar" = "切换文件边栏";
 "Toggle Terminal" = "切换终端";
 "Toggle between file search and command palette" = "在文件搜索和命令面板之间切换";
 "Toggle include and exclude search filters" = "切换包含和排除搜索筛选器";

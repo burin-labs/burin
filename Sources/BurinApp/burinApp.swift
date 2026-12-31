@@ -159,6 +159,7 @@ struct BurinCodeApp: App {
 
             // View menu
             CommandGroup(after: .toolbar) {
+                menuItem(notification: .toggleFileSidebar, shortcut: "s", modifiers: [.command, .control])
                 menuItem(notification: .toggleTerminal, shortcut: "`")
                 menuItem(notification: .newTerminalTab, shortcut: "t", modifiers: [.command, .shift])
                 menuItem(notification: .toggleSidebar, shortcut: "b")
@@ -524,7 +525,9 @@ extension Notification.Name {
     // MARK: - View & Layout
     static let toggleTerminal = Notification.Name("burin.toggleTerminal")
     static let newTerminalTab = Notification.Name("burin.newTerminalTab")
+    /// The assistant panel. `toggleFileSidebar` is the sidebar with the files.
     static let toggleSidebar = Notification.Name("burin.toggleSidebar")
+    static let toggleFileSidebar = Notification.Name("burin.toggleFileSidebar")
     static let toggleBlame = Notification.Name("burin.toggleBlame")
     static let toggleDiffView = Notification.Name("burin.toggleDiffView")
     static let cycleTranscriptDensity = Notification.Name("burin.cycleTranscriptDensity")
