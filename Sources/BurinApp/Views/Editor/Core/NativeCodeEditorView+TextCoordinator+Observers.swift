@@ -13,14 +13,39 @@ import AppKit
 import SwiftUI
 
 extension NativeCodeEditorView.Coordinator {
+    func textStorage(
+        _ textStorage: NSTextStorage,
+        didProcessEditing editedMask: NSTextStorageEditActions,
+        range editedRange: NSRange,
+        changeInLength delta: Int
+    ) {
+        guard editedMask.contains(.editedCharacters) else { return }
+        lineIndex.applyEdit(editedRange: editedRange, changeInLength: delta, in: textStorage.mutableString)
+    }
+
+    /// The editor's text as a native string, converted at most once per edit.
+    var currentText: String {
+        guard let storage = textView?.textStorage else { return "" }
+        return lineIndex.text(of: storage)
+    }
+
+    var currentLineStarts: [Int] {
+        guard let storage = textView?.textStorage else { return [0] }
+        // While a batch of storage edits is open its changes are not reported yet.
+        guard lineIndex.length == storage.length else {
+            return NativeEditorSelectionEngine.lineStarts(in: storage.mutableString)
+        }
+        return lineIndex.starts
+    }
+
     func textDidChange(_ notification: Notification) {
-        guard let textView else { return }
-        let content = textView.nativeString
+        guard textView != nil else { return }
+        let content = currentText
         isUpdatingFromTextView = true
         text = content
         isUpdatingFromTextView = false
         detectFileIndentation(content)
-        invalidateHighlighting(resetTokens: true)
+        invalidateHighlighting()
         lastAppliedFoldedLines = []
         documentView?.syncLayoutToViewport()
         if !foldedLines.isEmpty {
