@@ -52,7 +52,11 @@ KEYMAPS = {
     "zed": {**COMMON, "sidebar": "cmd+b", "terminal": "ctrl+`"},
     "sublime": COMMON,
     "codeedit": {**COMMON, "terminal": "cmd+shift+y"},
+    # A plain system text view, as the floor. Needs --in-place, and only the
+    # launch, open, typing and scrolling scenarios mean anything for it.
+    "textedit": {"save": "cmd+s", "editor_at": [0.45, 0.4], "no_project": True},
 }
+TEXT_SCENARIOS = ["launch_warm", "idle_empty", "open_small", "open_large", "type_small", "type_large", "scroll_editor", "idle_loaded"]
 
 
 # ---------------------------------------------------------------- statistics
@@ -470,7 +474,9 @@ class Trial:
             self.launch()
         self.driver("frame", size=WINDOW)
         self.measure("idle_empty", self.idle)
-        if self.skips("open_project"):
+        if self.keys.get("no_project"):
+            self.options.scenarios = [name for name in self.options.scenarios or TEXT_SCENARIOS if name in TEXT_SCENARIOS]
+        elif self.skips("open_project"):
             self.driver("act", open=str(self.project), measure=False)
         self.measure("open_project", lambda: self.driver("act", open=str(self.project), min_area=0.02, timeout_ms=60_000))
         self.driver("still", quiet_ms=1_500, timeout_ms=60_000)
@@ -684,10 +690,11 @@ def command_selftest(options):
     quiet, slow = results[0], results[options.stall_ms]
     typing = slow["key_to_screen_p50"] - quiet["key_to_screen_p50"]
     hitch = slow["hitch_ms_per_s"] - quiet["hitch_ms_per_s"]
-    # The calibration app stalls on two scroll events a second.
+    # The calibration app stalls twice a second while it scrolls. A stall shows
+    # as whole late frames, so up to one frame of each is lost to rounding.
     checks = {
         f"typing delay of {options.stall_ms} ms is reported as {typing:.1f} ms": abs(typing - options.stall_ms) <= REFRESH_MS,
-        f"scroll stalls of {2 * options.stall_ms} ms/s are reported as {hitch:.1f} ms/s": abs(hitch - 2 * options.stall_ms) <= 0.35 * 2 * options.stall_ms,
+        f"scroll stalls of {2 * options.stall_ms} ms/s are reported as {hitch:.1f} ms/s": abs(hitch - 2 * options.stall_ms) <= 0.25 * 2 * options.stall_ms,
         f"an undelayed window scrolls with {quiet['hitch_ms_per_s']:.1f} ms/s of hitches": quiet["hitch_ms_per_s"] < 10,
         "a key that does nothing is refused": refused,
     }

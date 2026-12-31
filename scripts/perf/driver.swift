@@ -374,9 +374,10 @@ final class Session {
         if capture { try assertHostCanMeasure() }
         guard let path = command["app"] as? String, let bundle = Bundle(path: path),
               let executable = bundle.executableURL?.resolvingSymlinksInPath() else { throw Failure("not an app bundle") }
+        // The workspace list lags an exit, so ask the kernel about each entry.
         if NSWorkspace.shared.runningApplications.contains(where: {
-            $0.executableURL?.resolvingSymlinksInPath() == executable
-                || (bundle.bundleIdentifier != nil && $0.bundleIdentifier == bundle.bundleIdentifier)
+            kill($0.processIdentifier, 0) == 0 && ($0.executableURL?.resolvingSymlinksInPath() == executable
+                || (bundle.bundleIdentifier != nil && $0.bundleIdentifier == bundle.bundleIdentifier))
         }) { throw Failure("a copy of the app is already running") }
         let watcher = ScreenWatcher()
         if capture {
@@ -603,7 +604,7 @@ final class Session {
 
 final class TargetView: NSView {
     private let stallMs = Double(ProcessInfo.processInfo.environment["PERF_TARGET_STALL_MS"] ?? "") ?? 0
-    private var typed = "", offset = 0.0, scrolls = 0
+    private var typed = "", offset = 0.0, lastHalfSecond: UInt64 = 0
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
     override func keyDown(with event: NSEvent) {
@@ -611,10 +612,12 @@ final class TargetView: NSView {
         if event.keyCode == 51 { typed = String(typed.dropLast()) } else { typed += event.characters ?? "" }
         needsDisplay = true
     }
-    /// One stall in every 60 scroll events, which is two a second.
+    /// Two stalls a second by the clock. AppKit merges scroll events, so
+    /// counting them would not give a known rate.
     override func scrollWheel(with event: NSEvent) {
-        scrolls += 1
-        if scrolls % 60 == 0 { Thread.sleep(forTimeInterval: stallMs / 1_000) }
+        let halfSecond = nowNs() / 500_000_000
+        if halfSecond != lastHalfSecond { Thread.sleep(forTimeInterval: stallMs / 1_000) }
+        lastHalfSecond = halfSecond
         offset += event.scrollingDeltaY
         needsDisplay = true
     }
