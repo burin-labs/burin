@@ -101,8 +101,10 @@ extension LLMPanelView {
 
     /// An import fills the open chat. While that chat's own messages are not
     /// loaded the result could not be saved, so say so instead of losing it.
-    func refusesImportWhileUnread() -> Bool {
-        guard unreadState != nil else { return false }
+    var canTakeImport: Bool { unreadState == nil }
+
+    private func refusesImportWhileUnread() -> Bool {
+        guard !canTakeImport else { return false }
         showSessionPortabilityMessage(
             title: "This chat is not loaded yet",
             message: "Wait until this chat’s messages appear, or start a new chat, then import the bundle again."

@@ -3989,3 +3989,4 @@
 "Could not refresh your chats" = "Impossible d’actualiser vos discussions";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Certaines discussions peuvent manquer ou ne pas être à jour. La discussion ouverte n’est pas affectée.";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "Impossible de charger les messages de cette discussion. Ils sont toujours enregistrés sur ce Mac.";
+"Loading messages…" = "Chargement des messages…";

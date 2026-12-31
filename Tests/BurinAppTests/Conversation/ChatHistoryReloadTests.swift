@@ -205,6 +205,7 @@ final class ChatHistoryReloadTests: XCTestCase {
         XCTAssertTrue(manager.entries.isEmpty)
         XCTAssertTrue(try words().localizedCaseInsensitiveContains("could not be loaded"))
         XCTAssertTrue(try words().contains("Retry"))
+        XCTAssertFalse(panel(for: manager).canTakeImport, "the import could not be saved")
 
         // Every way the pane saves, then a new turn, all while nothing is loaded.
         panel(for: manager).saveCurrentConversation()
@@ -220,6 +221,7 @@ final class ChatHistoryReloadTests: XCTestCase {
         }
         await settle()
         XCTAssertNil(history.unreadChats[chat])
+        XCTAssertTrue(panel(for: manager).canTakeImport)
         XCTAssertFalse(try words().localizedCaseInsensitiveContains("could not be loaded"))
         panel(for: manager).saveCurrentConversationImmediately()
         XCTAssertTrue(savedText(chat).contains("Say hello") && savedText(chat).contains("Second question"))
@@ -550,6 +552,25 @@ final class ChatHistoryReloadTests: XCTestCase {
 }
 
 extension ChatHistoryReloadTests {
+    func testAChatThatIsSlowToLoadSaysSo() async throws {
+        try await open()
+        history.createConversation(title: "New chat")
+        await settle()
+        try await send("Say hello", in: manager)
+        let isHeld = MutexBox(initialState: true)
+        try await relaunch { root in
+            while isHeld.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(20)) }
+            return try await CompanionWorkspaces.canonicalClient(projectRoot: root)
+        }
+        await settle(1)
+        XCTAssertTrue(try words().contains("Loading messages"))
+        XCTAssertFalse(panel(for: manager).canTakeImport)
+        isHeld.withLock { $0 = false }
+        try await waitUntil("the messages") { self.shown.contains("Say hello") }
+        await settle()
+        XCTAssertFalse(try words().contains("Loading messages"))
+    }
+
     /// Chats without a title are listed under their first message. Finding it
     /// must not read every one of those chats at launch.
     func testManyUntitledChatsAreNamedWithoutReadingThem() async throws {

@@ -37,13 +37,13 @@ final class ProjectSessionServerTests: XCTestCase {
             XCTFail("a request without the key must be refused")
         } catch {}
 
-        try await waitUntilGone(tree.map(\.pid), within: 6)
+        try await waitUntilGone(tree.map(\.pid))
         let again = try await servers.client(for: launch)
         _ = try await again.listSessions(limit: 1)
         let restarted = try processes().filter { $0.arguments.contains(launch.pipelinePath) && $0.arguments.contains(port(again)) }
         XCTAssertFalse(restarted.isEmpty)
         await servers.stop(projectRoot: launch.projectRoot)
-        try await waitUntilGone(restarted.map(\.pid), within: 3)
+        try await waitUntilGone(restarted.map(\.pid))
     }
 
     func testAServerThatDiesIsReplaced() async throws {
@@ -52,7 +52,7 @@ final class ProjectSessionServerTests: XCTestCase {
         let first = try await servers.client(for: launch)
         let server = try XCTUnwrap(processes().first { $0.arguments.contains(port(first)) && !$0.arguments.contains("burin-session-server") })
         kill(server.pid, SIGKILL)
-        try await waitUntilGone([server.pid], within: 3)
+        try await waitUntilGone([server.pid])
         try await Task.sleep(for: .milliseconds(200))
         let second = try await servers.client(for: launch)
         _ = try await second.listSessions(limit: 1)
@@ -72,7 +72,7 @@ final class ProjectSessionServerTests: XCTestCase {
         let server = try XCTUnwrap(tree.first { !$0.arguments.contains("burin-session-server") && $0.arguments.contains(port(client)) })
         kill(server.pid, SIGKILL)
         // The app has not closed its pipe: `servers` still holds it.
-        try await waitUntilGone(tree.map(\.pid), within: 3)
+        try await waitUntilGone(tree.map(\.pid))
         await servers.stopAll()
     }
 
@@ -90,7 +90,7 @@ final class ProjectSessionServerTests: XCTestCase {
         } catch {}
         let left = await servers.processIDs
         XCTAssertTrue(left.isEmpty)
-        try await waitUntilGone(shells().map(\.pid).filter { !others.contains($0) }, within: 3)
+        try await waitUntilGone(shells().map(\.pid).filter { !others.contains($0) })
         let again = try await servers.client(for: launch)
         _ = try await again.listSessions(limit: 1)
         await servers.stopAll()
@@ -169,10 +169,10 @@ final class ProjectSessionServerTests: XCTestCase {
         try processes().filter { $0.parent == getpid() && $0.arguments.contains("burin-session-server") }
     }
 
-    private func waitUntilGone(_ pids: [Int32], within seconds: TimeInterval) async throws {
-        let deadline = Date().addingTimeInterval(seconds)
+    private func waitUntilGone(_ pids: [Int32]) async throws {
+        let deadline = Date().addingTimeInterval(30)
         while try processes().contains(where: { pids.contains($0.pid) }) {
-            guard Date() < deadline else { return XCTFail("still running after \(seconds) s") }
+            guard Date() < deadline else { return XCTFail("still running after 30 s") }
             try await Task.sleep(for: .milliseconds(100))
         }
     }

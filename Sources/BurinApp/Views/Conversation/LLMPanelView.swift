@@ -377,6 +377,10 @@ struct LLMPanelView: View {
                 }
             )
 
+            .overlay(alignment: .top) {
+                if unreadState == .reading, conversation.entries.isEmpty { LoadingMessagesLine() }
+            }
+
             dispatcherChoiceBar
 
             ComposerScope(composer) { composerArea }

@@ -34,11 +34,13 @@ public actor ProjectSessionServer {
     }
 
     private let idleLimit: TimeInterval
+    /// Long, because the first run of a newly installed Harn is slow on a busy
+    /// Mac. A server that exits ends the wait at once.
     private let readyLimit: TimeInterval
     private var running: [String: Server] = [:]
     private var starting: [String: (id: UUID, task: Task<LocalAgentServerClient, Error>)] = [:]
 
-    public init(idleLimit: TimeInterval = 120, readyLimit: TimeInterval = 10) {
+    public init(idleLimit: TimeInterval = 120, readyLimit: TimeInterval = 30) {
         self.idleLimit = idleLimit
         self.readyLimit = readyLimit
     }
