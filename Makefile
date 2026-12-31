@@ -78,8 +78,10 @@ swift-test: host-core tui-binary
 
 # Every test a Mac can run without prompting. Run it before a merge: it includes
 # the tests that start a real agent, which CI's hosted Macs cannot run. The two
-# tests left out by name use the login keychain.
+# tests left out by name use the login keychain, and BURIN_HOME keeps the rest
+# away from your own settings.
 swift-test-all:
-	BURIN_SKIP_KEYCHAIN=1 BURIN_RUN_HARN_SUBPROCESS_TESTS=1 $(MAKE) swift-test ARGS="--parallel --num-workers 8 --verbose \
+	rm -rf "$(CURDIR)/.build/test-home" && mkdir -p "$(CURDIR)/.build/test-home"
+	BURIN_HOME="$(CURDIR)/.build/test-home" BURIN_SKIP_KEYCHAIN=1 BURIN_RUN_HARN_SUBPROCESS_TESTS=1 $(MAKE) swift-test ARGS="--parallel --num-workers 8 --verbose \
 	--skip testBundledHarnAcceptsCredentialBrokerHelperPrograms \
 	--skip testFailingHelperReportsItsReasonWithoutEchoingTheCredential $(ARGS)"
