@@ -47,7 +47,8 @@ COMMON = {
     "save": "cmd+s", "settings": "cmd+,", "editor_at": [0.45, 0.4],
 }
 KEYMAPS = {
-    "burin": {**COMMON, "sidebar": "cmd+b", "terminal": "cmd+`", "chat": "cmd+l", "chat_at": [0.86, 0.4]},
+    "burin": {**COMMON, "sidebar": "cmd+b", "terminal": "cmd+`", "chat": "cmd+l", "chat_at": [0.86, 0.4],
+              "project_window": "first"},
     "vscode": {**COMMON, "sidebar": "cmd+b", "terminal": "ctrl+`"},
     "zed": {**COMMON, "sidebar": "cmd+b", "terminal": "ctrl+`"},
     "sublime": COMMON,
@@ -56,6 +57,7 @@ KEYMAPS = {
     # launch, open, typing and scrolling scenarios mean anything for it.
     "textedit": {"save": "cmd+s", "editor_at": [0.45, 0.4], "no_project": True},
 }
+NO_REPLY = "the agent's reply never reached the conversation log"
 TEXT_SCENARIOS = ["launch_warm", "idle_empty", "open_small", "open_large", "type_small", "type_large", "scroll_editor", "idle_loaded"]
 
 
@@ -208,9 +210,9 @@ def make_fixture(root, file_count):
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"File{index:05d}.swift").write_text(swift_source(40 + index % 160, index))
     (root / "small.swift").write_text(swift_source(200, 900_001))
-    (root / "large.swift").write_text(swift_source(50_000, 900_002))
-    row = ",".join(f'{{"id":{n},"name":"item {n}","tags":["alpha","beta"]}}' for n in range(400))
-    (root / "longlines.json").write_text("[\n" + ",\n".join(f"[{row}]" for _ in range(40)) + "\n]\n")
+    (root / "tracked.swift").write_text(swift_source(50_000, 900_002))
+    row = ",".join(f'{{"id":{n},"name":"item {n}","tags":["alpha","beta"]}}' for n in range(100))
+    longlines = "[\n" + ",\n".join(f"[{row}]" for _ in range(200)) + "\n]\n"
 
     # Burin's deterministic model: the UI smoke's fixture with a long reply.
     text = f"<user_response>{reply_text()}</user_response><done>##DONE##</done>"
@@ -226,6 +228,10 @@ def make_fixture(root, file_count):
     git = ["git", "-c", "user.name=Perf Fixture", "-c", "user.email=perf@example.invalid", "-c", "commit.gpgsign=false"]
     for step in (["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]):
         subprocess.run(git + step, cwd=root, check=True)
+    # These stay out of Git, so a slow or stuck Git call on a large file cannot
+    # spill into the other scenarios. `large_tracked_edit` covers that case.
+    (root / "large.swift").write_text(swift_source(50_000, 900_002))
+    (root / "longlines.json").write_text(longlines)
     (root / ".complete").write_text("")
     return root
 
@@ -249,7 +255,8 @@ def prepare_burin_home(home, project):
         "trustLevel": "trusted", "createdAt": stamp, "updatedAt": stamp}]}))
     (home / "config.json").write_text(json.dumps(
         {"privacy": {"inferenceReach": "anyHosted", "allowTrainingDiscounts": False}}))
-    (home / "wizard-completed").write_text(f"completed_at={stamp}\n")
+    (home / "config" / "burin").mkdir(parents=True)
+    (home / "config" / "burin" / "wizard-completed").write_text(f"completed_at={stamp}\n")
     (project / ".burin" / "testbench-settings.json").write_text(json.dumps(
         {"mode": "mock", "mockFixturePath": str(project / ".burin" / "mock.jsonl"), "replayTapePath": ""}))
 
@@ -257,24 +264,29 @@ def prepare_burin_home(home, project):
 # -------------------------------------------------------------------- trial
 
 class Trial:
-    def __init__(self, driver, options, app, index):
-        self.driver, self.options, self.index = driver, options, index
+    def __init__(self, driver, options, app, index, label):
+        self.driver, self.options, self.index, self.label = driver, options, index, label
         self.is_burin = options.keymap == "burin"
         self.keys = options.keys
-        self.work = ROOT / "work"
+        self.work = ROOT / "work.noindex"  # Spotlight skips this suffix.
         self.app = Path(app).expanduser()
         if not options.in_place:
             self.app = clone(self.app, self.work / "app" / self.app.name)
         self.project = clone(options.project, self.work / "project")
         self.record = self.work / "main-thread.jsonl"
         self.scenarios = {}
+        self.front = None  # The file the editor shows, when that is known.
         self.env = dict(options.env)
         if self.is_burin:
             home = self.work / "home"
             prepare_burin_home(home, self.project)
-            self.env.update({"BURIN_HOME": str(home), "BURIN_SKIP_KEYCHAIN": "1", "BURIN_CACHE_DISABLE": "1"})
+            # The last two keep the wizard marker and saved window state in there too.
+            self.env.update({"BURIN_HOME": str(home), "XDG_CONFIG_HOME": str(home / "config"),
+                             "CFFIXED_USER_HOME": str(home), "BURIN_SKIP_KEYCHAIN": "1", "BURIN_CACHE_DISABLE": "1"})
             # Placeholders: the turn is mocked, and a real key must never be read.
-            self.env.update({name: "perf-placeholder" for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY")})
+            self.env.update({name: "perf-placeholder" for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "AI_GATEWAY_API_KEY", "HARN_CLOUD_API_KEY")})
+            # Nothing listens here, so the app cannot start a local model during a run.
+            self.env["OLLAMA_HOST"] = "http://127.0.0.1:9"
             self.env["BURIN_UI_TEST_MAIN_QUEUE_PROBE_PATH"] = str(self.record)
             self.env["BURIN_UI_TEST_MAIN_QUEUE_PROBE_CONTROL_MS"] = str(options.stall_ms)
 
@@ -299,13 +311,15 @@ class Trial:
             after = self.driver("usage")
             entry["samples"] = {key: value for key, value in result.items() if key.endswith("_ms") and isinstance(value, list)}
             entry["metrics"] = self.reduce(result, before, after)
-            entry["metrics"].update(self.main_thread(start, after["ns"], result.get("window_ms") or result.get("first_ms")))
+            visible = result.get("window_ms") or result.get("first_ms")
+            entry["metrics"].update(self.main_thread(start, after["ns"], visible if isinstance(visible, float) else None))
             if before:
                 seconds = (after["ns"] - before["ns"]) / 1e9
                 other = (after["other_cpu_s"] - before["other_cpu_s"]) / seconds
                 entry["other_cpu_cores"] = other
                 if other > self.options.max_other_cpu:
                     entry["reasons"].append(f"other processes used {other:.1f} CPU cores")
+                    entry["busiest"] = subprocess.run(["ps", "-Aro", "pcpu=,comm="], capture_output=True, text=True).stdout.splitlines()[:6]
         except Invalid as problem:
             entry["reasons"].append(str(problem))
         except KeyError as missing:
@@ -314,7 +328,16 @@ class Trial:
         if self.options.no_input:
             entry["reasons"] += [p for p in host_problems(self.driver("host"), needs_input=False) if p not in entry["reasons"]]
         entry["status"] = "invalid" if entry["reasons"] else "valid"
+        if self.index == 1 and not self.options.no_input:
+            self.picture(name)
         print(f"  trial {self.index} {name}: {entry['status']} {'; '.join(entry['reasons'])}", file=sys.stderr, flush=True)
+
+    def picture(self, name):
+        """What the capture saw last, for a person to check the scenario against."""
+        try:
+            self.driver("png", path=str(self.options.out / f"{self.label}-{name}.png"))
+        except Invalid as problem:
+            print(f"  no picture of {name}: {problem}", file=sys.stderr)
 
     @staticmethod
     def reduce(result, before, after):
@@ -324,7 +347,7 @@ class Trial:
                 continue
             if key.endswith("_ms"):
                 metrics.update(spread(key[:-3], value if isinstance(value, list) else [value]))
-            elif key in ("idle_cpu_percent", "idle_wakeups_per_s"):
+            elif key in ("idle_cpu_percent", "idle_wakeups_per_s", "stuck_git_calls", "agent_replied"):
                 metrics[key] = value
         if "gaps_ms" in result:
             metrics.update(frame_metrics(result["gaps_ms"], result["duration_ms"]))
@@ -356,7 +379,7 @@ class Trial:
             metrics["input_wait_p95"] = percentile(waits, 0.95)
         for name in {record["name"] for record in records if record["kind"] == "span"}:
             metrics[f"span_{name}_p95"] = percentile([r["ms"] for r in records if r["name"] == name], 0.95)
-        if visible_ms is not None and "main_busy_worst" in metrics and lengths:
+        if visible_ms is not None:
             # Interactive: visible, then 500 ms with no main-thread task over 50 ms.
             ready = start + visible_ms * 1e6
             for record in busy:
@@ -380,46 +403,110 @@ class Trial:
                 self.driver("act", key=close, measure=False)
         return {"first_ms": first, "settle_ms": settle}
 
-    def open_paths(self, *names):
-        for name in names:
-            if not (self.project / name).exists():
-                raise Invalid(f"the project has no {name}")
-        shown = [self.driver("act", open=str(self.project / name), min_area=0.05, timeout_ms=30_000) for name in names]
-        return {"first_ms": [s["first_ms"] for s in shown], "settle_ms": [s["settle_ms"] for s in shown]}
+    def open_file(self, name, **options):
+        """Through quick open, as a person would. Asking macOS to open the file
+        instead makes Burin open another window."""
+        if not (self.project / name).exists():
+            raise Invalid(f"the project has no {name}")
+        self.front = name
+        if self.keys.get("no_project"):
+            return self.driver("act", open=str(self.project / name), min_area=0.05, timeout_ms=30_000, **options)
+        self.driver("act", key=self.keys["quick_open"], min_area=0.02)
+        self.driver("act", text=name, measure=False)
+        return self.driver("act", key="return", min_area=0.05, timeout_ms=30_000, **options)
+
+    def open_project(self):
+        shown = self.driver("act", open=str(self.project), min_area=0.02, timeout_ms=60_000)
+        self.extra_windows = self.driver("single", keep=self.keys.get("project_window", "front"))["closed"]
+        return shown
+
+    def background(self):
+        """Work the app does on its own after a project opens."""
+        start = before = self.driver("usage")
+        calm = 0
+        while calm < 3:
+            time.sleep(1)
+            now = self.driver("usage")
+            busy = (now["cpu_s"] - before["cpu_s"]) / ((now["ns"] - before["ns"]) / 1e9)
+            calm, before = calm + 1 if busy < 0.2 else 0, now
+            if now["ns"] - start["ns"] > 400e9:
+                raise Invalid(f"the app was still using {busy:.1f} CPU cores 400 seconds after the project opened")
+        return {"until_calm_ms": (before["ns"] - start["ns"]) / 1e6 - 3_000}
 
     def typing(self, name):
         path, at = self.project / name, self.keys["editor_at"]
-        self.driver("act", open=str(path), measure=False)
-        self.driver("act", click=at, measure=False)
+        if self.front != name:
+            self.open_file(name)
+        self.place_caret(at)
         rng = random.Random(self.index)
         letters = [rng.choice("bcdfghjkmnpqrstvwxz") for _ in range(30)]
         samples = self.driver("type", keys=letters, at=at)["samples_ms"]
+        self.driver("act", key="escape", measure=False)  # A completion list left open would take later keys.
         self.driver("act", key=self.keys["save"], measure=False)
         deadline = time.time() + 5
         while "".join(letters) not in path.read_text():
             if time.time() > deadline:
                 raise Invalid("the typed text never reached the file on disk")
             time.sleep(0.1)
+        if path.read_text().rstrip().endswith("".join(letters)):
+            raise Invalid("the text went to the end of the file, not to the line that was clicked")
         samples += self.driver("type", keys=["delete"] * len(letters), at=at)["samples_ms"]
+        self.driver("act", key="escape", measure=False)
         return {"key_to_screen_ms": samples}
 
-    def scrolling(self, name):
-        self.driver("act", open=str(self.project / name), measure=False)
-        return self.driver("motion", at=self.keys["editor_at"], duration_ms=4_000)
+    def place_caret(self, at):
+        """Clicks until the caret is on the clicked line. In Burin the first click
+        in a newly opened file only takes focus and leaves the caret at the end."""
+        target = 60 + at[1] * WINDOW[1]
+        for clicks in range(1, 5):
+            self.driver("act", click=at, measure=False)
+            time.sleep(0.7)  # Too far apart to be a double click.
+            caret = self.driver("caret").get("caret_y")
+            if caret is None and clicks >= 2:
+                return  # This app does not say. The saved file is checked instead.
+            if caret is not None and abs(caret - target) <= 14:
+                return
+        raise Invalid(f"4 clicks did not put the caret on the clicked line (it is at y {caret:.0f}, not {target:.0f})")
+
+    def large_edit(self):
+        """Edits a large file that is in Git, then asks the agent something. Git
+        calls that hang take background threads until the agent cannot start."""
+        typed = self.typing("tracked.swift")
+        time.sleep(5)
+        listing = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout
+        result = {**typed, "stuck_git_calls": sum("show HEAD:tracked.swift" in line for line in listing.splitlines())}
+        try:
+            return {**result, "reply_ms": self.stream()["reply_ms"], "agent_replied": 1}
+        except Invalid as problem:
+            if str(problem) != NO_REPLY:
+                raise
+            return {**result, "agent_replied": 0}
+
+    def scrolling(self, name, **options):
+        if self.front != name:
+            self.open_file(name)
+        return self.driver("motion", at=self.keys["editor_at"], duration_ms=4_000, **options)
 
     def stream(self):
         self.driver("act", key=self.keys["chat"], measure=False)
-        for letter in "summarize the loader":
-            self.driver("act", key=letter, measure=False)
-        shown = self.driver("act", key="return", quiet_ms=4_000, timeout_ms=120_000, min_area=0.002)
-        self.check_reply()
-        return shown
+        self.driver("act", text="summarize the loader", measure=False)
+        start = self.driver("usage")["ns"]
+        shown = self.driver("act", key="return", min_area=0.002)
+        self.check_reply(timeout=120)
+        reply_ms = (self.driver("usage")["ns"] - start) / 1e6
+        self.driver("still", quiet_ms=1_500, timeout_ms=60_000)
+        return {"first_ms": shown["first_ms"], "reply_ms": reply_ms}
+
+    def scroll_conversation(self):
+        if self.scenarios.get("stream_reply", {}).get("status") != "valid":
+            raise Invalid("there is no conversation to scroll, because stream_reply did not finish")
+        return self.driver("motion", at=self.keys["chat_at"], points_per_s=-1_800, swing=600, duration_ms=3_000)
 
     def check_reply(self, timeout=5):
         deadline = time.time() + timeout
         while not any(REPLY_MARKER in log.read_text(errors="replace") for log in (self.project / ".burin/logs").glob("*.md")):
             if time.time() > deadline:
-                raise Invalid("the agent's reply never reached the conversation log")
+                raise Invalid(NO_REPLY)
             time.sleep(0.05)
 
     def idle(self):
@@ -477,17 +564,14 @@ class Trial:
         if self.keys.get("no_project"):
             self.options.scenarios = [name for name in self.options.scenarios or TEXT_SCENARIOS if name in TEXT_SCENARIOS]
         elif self.skips("open_project"):
-            self.driver("act", open=str(self.project), measure=False)
-        self.measure("open_project", lambda: self.driver("act", open=str(self.project), min_area=0.02, timeout_ms=60_000))
-        self.driver("still", quiet_ms=1_500, timeout_ms=60_000)
-        self.measure("open_small", lambda: self.open_paths("small.swift"))
-        self.measure("open_large", lambda: self.open_paths("large.swift"))
-        self.measure("open_longlines", lambda: self.open_paths("longlines.json"))
-        self.measure("switch_tabs", lambda: self.repeat(9, "next_tab", close=None, min_area=0.02))
+            self.open_project()
+        self.measure("open_project", self.open_project)
+        self.driver("frame", size=WINDOW)
+        self.measure("project_background", self.background)
+        # Small file first, then everything the large files could slow down,
+        # so a large-file problem shows in the scenarios named for it.
+        self.measure("open_small", lambda: self.open_file("small.swift"))
         self.measure("type_small", lambda: self.typing("small.swift"))
-        self.measure("type_large", lambda: self.typing("large.swift"))
-        self.measure("scroll_editor", lambda: self.scrolling("large.swift"))
-        self.measure("scroll_longlines", lambda: self.scrolling("longlines.json"))
         self.measure("command_palette", lambda: self.repeat(5, "palette"))
         self.measure("quick_open", lambda: self.repeat(5, "quick_open"))
         self.measure("project_search", lambda: self.repeat(3, "search"))
@@ -497,10 +581,19 @@ class Trial:
         self.measure("settings", lambda: self.repeat(3, "settings", min_area=0.05))
         if self.is_burin:
             self.measure("stream_reply", self.stream)
-            self.measure("scroll_conversation", lambda: self.driver(
-                "motion", at=self.keys["chat_at"], points_per_s=-1_800, duration_ms=3_000))
+            self.measure("scroll_conversation", self.scroll_conversation)
+        self.measure("open_large", lambda: self.open_file("large.swift"))
+        self.measure("type_large", lambda: self.typing("large.swift"))
+        self.measure("scroll_editor", lambda: self.scrolling("large.swift"))
+        self.measure("switch_tabs", lambda: self.repeat(8, "next_tab", close=None, min_area=0.02))
+        self.front = None
+        self.measure("toggle_sidebar_large", lambda: self.repeat(6, "sidebar", close=None, min_area=0.05))
         self.measure("idle_loaded", self.idle)
-        self.driver("png", path=str(self.options.out / f"trial-{self.index}.png"))
+        self.measure("open_longlines", lambda: self.open_file("longlines.json"))
+        self.measure("scroll_longlines", lambda: self.scrolling("longlines.json", swing=1_500))
+        if self.options.scenarios and "large_tracked_edit" in self.options.scenarios:
+            # Only by name: it can leave the app broken, and it wants a fresh launch.
+            self.measure("large_tracked_edit", self.large_edit)
 
     def skips(self, name):
         if name == "launch_cold" and self.options.in_place:
@@ -536,7 +629,7 @@ def command_run(options):
     options.out = Path(options.out).expanduser().resolve()
     options.out.mkdir(parents=True, exist_ok=True)
     options.project = Path(options.project).expanduser() if options.project else make_fixture(
-        ROOT / "fixtures" / f"project-{options.files}", options.files)
+        ROOT / "fixtures.noindex" / f"project-2-{options.files}", options.files)
     options.env = dict(pair.split("=", 1) for pair in options.env)
     options.keys = {**KEYMAPS[options.keymap], **dict(pair.split("=", 1) for pair in options.key)}
     driver = Driver()
@@ -556,7 +649,7 @@ def command_run(options):
         # Alternate which build goes first, so drift does not favor either.
         for label in sorted(apps, reverse=index % 2 == 0):
             print(f"trial {index}/{options.trials} {label}", file=sys.stderr, flush=True)
-            trial = Trial(driver, options, apps[label], index)
+            trial = Trial(driver, options, apps[label], index, label)
             try:
                 trials[label].append(trial.run())
             except Invalid as problem:
@@ -580,8 +673,9 @@ def command_run(options):
 
 
 HEADLINES = ("first_p50", "first_p95", "settle_p50", "key_to_screen_p50", "key_to_screen_p95", "key_to_screen_worst",
-             "window_p50", "interactive", "reply_p50", "hitch_ms_per_s", "dropped_frames", "main_stalls_16ms",
-             "main_stalls_100ms", "main_busy_worst", "cpu_s", "footprint_mb", "idle_cpu_percent", "idle_wakeups_per_s")
+             "window_p50", "interactive", "until_calm_p50", "reply_p50", "hitch_ms_per_s", "dropped_frames", "main_stalls_16ms",
+             "main_stalls_100ms", "main_busy_worst", "cpu_s", "footprint_mb", "idle_cpu_percent", "idle_wakeups_per_s",
+             "stuck_git_calls", "agent_replied")
 
 
 def print_summary(label, result):
@@ -663,7 +757,7 @@ def command_selftest(options):
         driver.close()
         print("REFUSED: " + "; ".join(problems))
         return 3
-    app = ROOT / "work" / "PerfTarget.app"
+    app = ROOT / "work.noindex" / "PerfTarget.app"
     shutil.rmtree(app, ignore_errors=True)
     (app / "Contents/MacOS").mkdir(parents=True)
     shutil.copy(driver.binary, app / "Contents/MacOS/target")

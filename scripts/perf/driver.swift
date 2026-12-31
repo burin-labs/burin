@@ -36,8 +36,12 @@ func sleepUntil(_ deadlineNs: UInt64) {
 struct Change {
     let ns: UInt64
     let box: CGRect
-    /// A blinking caret is a bar a few points wide. Anything wider is content.
+    let pixels: Int
+    /// A blinking bar caret is a few points wide. Anything wider is content.
     var isContent: Bool { box.width > 4 }
+    /// Too big for a block caret, such as an idle terminal's. Only changes
+    /// this size keep the screen from counting as still.
+    var isLarge: Bool { pixels > 300 }
 }
 
 /// Captures every window that belongs to an app started after `start()`.
@@ -108,14 +112,14 @@ final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
               let pixels = buffer.imageBuffer else { return }
         frames += 1
         defer { previous = pixels }
-        guard let previous, let box = Self.difference(previous, pixels) else { return }
+        guard let previous, let found = Self.difference(previous, pixels) else { return }
         lock.lock()
-        changes.append(Change(ns: ticksToNs(shown), box: box))
+        changes.append(Change(ns: ticksToNs(shown), box: found.box, pixels: found.pixels))
         lock.broadcast()
         lock.unlock()
     }
 
-    private static func difference(_ old: CVPixelBuffer, _ new: CVPixelBuffer) -> CGRect? {
+    private static func difference(_ old: CVPixelBuffer, _ new: CVPixelBuffer) -> (box: CGRect, pixels: Int)? {
         CVPixelBufferLockBaseAddress(old, .readOnly)
         CVPixelBufferLockBaseAddress(new, .readOnly)
         defer {
@@ -125,7 +129,7 @@ final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
         guard let oldBase = CVPixelBufferGetBaseAddress(old), let newBase = CVPixelBufferGetBaseAddress(new) else { return nil }
         let width = CVPixelBufferGetWidth(new), height = CVPixelBufferGetHeight(new)
         let oldStride = CVPixelBufferGetBytesPerRow(old), newStride = CVPixelBufferGetBytesPerRow(new)
-        var left = width, right = -1, top = -1, bottom = -1
+        var left = width, right = -1, top = -1, bottom = -1, pixels = 0
         for row in 0..<height {
             let a = oldBase + row * oldStride, b = newBase + row * newStride
             if memcmp(a, b, width * 4) == 0 { continue }
@@ -138,9 +142,11 @@ final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
             column = width - 1
             while column > right, x[column] == y[column] { column -= 1 }
             right = max(right, column)
+            // Counting stops mattering once the change is clearly not a caret.
+            if pixels <= 300 { for at in 0..<width where x[at] != y[at] { pixels += 1 } }
         }
         guard top >= 0 else { return nil }
-        return CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1)
+        return (CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1), pixels)
     }
 
     /// Content changes shown after `since` that touch `region`.
@@ -167,7 +173,7 @@ final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
     func settle(after since: UInt64, quietMs: Double, timeoutMs: Double) throws -> UInt64 {
         let deadline = nowNs() + UInt64(timeoutMs * 1_000_000)
         while true {
-            let last = contentChanges(since: since).last?.ns ?? since
+            let last = contentChanges(since: since).last(where: \.isLarge)?.ns ?? since
             if ms(last, nowNs()) >= quietMs { return last }
             if nowNs() > deadline { throw Failure("the window was still changing after \(Int(timeoutMs)) ms") }
             usleep(10_000)
@@ -213,6 +219,13 @@ func assertHostCanMeasure() throws {
     if state["accessibility"] as? Bool != true { throw Failure("Accessibility is not granted") }
 }
 
+/// The process macOS holds responsible for another. It finds what a parent
+/// chain loses: detached helpers and XPC services started for the app.
+let responsiblePid: (@convention(c) (pid_t) -> pid_t)? = {
+    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else { return nil }
+    return unsafeBitCast(symbol, to: (@convention(c) (pid_t) -> pid_t).self)
+}()
+
 func processTree(_ root: pid_t) -> [pid_t] {
     var pids = [pid_t](repeating: 0, count: 8_192)
     let count = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
@@ -222,9 +235,9 @@ func processTree(_ root: pid_t) -> [pid_t] {
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         if proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size { parents[pid] = pid_t(info.pbi_ppid) }
     }
-    var tree = [root], index = 0
+    var tree = [root] + parents.keys.filter { $0 != root && responsiblePid?($0) == root }, index = 0
     while index < tree.count {
-        tree += parents.filter { $0.value == tree[index] }.keys
+        tree += parents.filter { $0.value == tree[index] && !tree.contains($0.key) }.keys
         index += 1
     }
     return tree
@@ -244,9 +257,11 @@ func usage(_ root: pid_t) throws -> [String: Any] {
     var cpu = 0.0, footprint = 0.0, wakeups = 0.0, processes = 0
     for pid in processTree(root) {
         guard let one = pid == root ? main : resourceUsage(pid) else { continue }
-        cpu += Double(ticksToNs(one.ri_user_time + one.ri_system_time)) / 1e9
+        // Include exited children, or a short-lived helper's work would vanish
+        // from the app and reappear as somebody else's load.
+        cpu += Double(ticksToNs(one.ri_user_time + one.ri_system_time + one.ri_child_user_time + one.ri_child_system_time)) / 1e9
         footprint += Double(one.ri_phys_footprint)
-        wakeups += Double(one.ri_pkg_idle_wkups + one.ri_interrupt_wkups)
+        wakeups += Double(one.ri_pkg_idle_wkups + one.ri_interrupt_wkups + one.ri_child_pkg_idle_wkups + one.ri_child_interrupt_wkups)
         processes += 1
     }
     let own = resourceUsage(getpid()).map { Double(ticksToNs($0.ri_user_time + $0.ri_system_time)) / 1e9 } ?? 0
@@ -311,8 +326,10 @@ var pointer: CGPoint?
 
 func mouse(_ type: CGEventType, _ point: CGPoint) {
     pointer = point
-    CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
-        .post(tap: .cghidEventTap)
+    let event = CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+    // A click count of zero, the default, does not move a text caret.
+    if type != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState, value: 1) }
+    event?.post(tap: .cghidEventTap)
 }
 
 // MARK: - Session
@@ -440,6 +457,23 @@ final class Session {
         return nil
     }
 
+    /// Waits until the screen is still and the app answers a request, which
+    /// its main thread must do. A frozen app also has a still screen, so
+    /// stillness alone would call a freeze "finished".
+    private func settle(_ watcher: ScreenWatcher, after since: UInt64, quietMs: Double, timeoutMs: Double) throws -> UInt64 {
+        let app = AXUIElementCreateApplication(pid), deadline = nowNs() + UInt64(timeoutMs * 1_000_000)
+        AXUIElementSetMessagingTimeout(app, Float(timeoutMs / 1_000))
+        while true {
+            let last = try watcher.settle(after: since, quietMs: quietMs, timeoutMs: max(0, ms(nowNs(), deadline)))
+            let asked = nowNs()
+            var value: CFTypeRef?
+            if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .cannotComplete || nowNs() > deadline {
+                throw Failure("the app did not respond for \(Int(ms(asked, nowNs()))) ms")
+            }
+            if ms(asked, nowNs()) < 50 { return last }
+        }
+    }
+
     func frame(_ command: [String: Any]) throws -> [String: Any] {
         guard let size = command["size"] as? [Double], size.count == 2 else { throw Failure("expected a size") }
         let app = AXUIElementCreateApplication(pid)
@@ -460,35 +494,64 @@ final class Session {
         return [:]
     }
 
+    /// Closes every window but one: the app's first, or its frontmost.
+    func single(_ command: [String: Any]) throws -> [String: Any] {
+        let app = AXUIElementCreateApplication(pid)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+              let all = value as? [AXUIElement], !all.isEmpty else { throw Failure("the app exposes no windows") }
+        let kept = command["keep"] as? String == "first" ? all.last! : all.first!
+        for window in all where !CFEqual(window, kept) {
+            var button: CFTypeRef?
+            if AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &button) == .success, let button {
+                AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
+            }
+        }
+        AXUIElementPerformAction(kept, kAXRaiseAction as CFString)
+        usleep(700_000)
+        let left = windows().filter { $0.owner == pid && $0.layer == 0 && $0.frame.width > 300 }.count
+        guard left == 1 else { throw Failure("\(left) windows are open and one was expected") }
+        return ["closed": all.count - 1]
+    }
+
     /// One discrete action: a chord, a click or opening a path.
     func act(_ command: [String: Any]) throws -> [String: Any] {
         let watcher = try live(), frame = try checkedWindow()
         // A change can only be credited to this input if the screen was still.
-        _ = try watcher.settle(after: nowNs() - 1, quietMs: 250, timeoutMs: 10_000)
+        _ = try settle(watcher, after: nowNs() - 1, quietMs: 250, timeoutMs: 30_000)
         let minArea = (command["min_area"] as? Double ?? 0.01) * frame.width * frame.height
         let timeout = command["timeout_ms"] as? Double ?? 10_000
         let start: UInt64
         if let chord = command["key"] as? String {
             start = try press(chord)
+        } else if let text = command["text"] as? String {
+            start = nowNs()
+            for letter in text {
+                try press(String(letter))
+                usleep(15_000)
+            }
         } else if let path = command["open"] as? String {
             start = nowNs()
             guard let app = NSRunningApplication(processIdentifier: pid)?.bundleURL else { throw Failure("the app exited") }
             NSWorkspace.shared.open([URL(fileURLWithPath: path)], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
         } else {
             let at = try point(command["click"], in: frame)
+            mouse(.mouseMoved, at)
+            usleep(50_000)
             start = nowNs()
             mouse(.leftMouseDown, at)
+            usleep(40_000)
             mouse(.leftMouseUp, at)
         }
         if command["measure"] as? Bool == false {
             usleep(200_000)
-            _ = try watcher.settle(after: start, quietMs: 250, timeoutMs: timeout)
+            _ = try settle(watcher, after: start, quietMs: 250, timeoutMs: max(timeout, 30_000))
             return [:]
         }
         guard let first = try firstLargeChange(watcher, since: start, minArea: minArea, timeoutMs: timeout) else {
             throw Failure("the input changed nothing on screen in \(Int(timeout)) ms")
         }
-        let settled = try watcher.settle(after: start, quietMs: command["quiet_ms"] as? Double ?? 400, timeoutMs: timeout)
+        let settled = try settle(watcher, after: start, quietMs: command["quiet_ms"] as? Double ?? 400, timeoutMs: max(timeout, 30_000))
         _ = try checkedWindow()
         return ["first_ms": ms(start, first.ns), "settle_ms": ms(start, settled)]
     }
@@ -502,7 +565,7 @@ final class Session {
         var samples: [Double] = []
         for (index, key) in keys.enumerated() {
             let start = try press(key)
-            guard let change = try watcher.firstChange(after: start, in: row, timeoutMs: 3_000) else {
+            guard let change = try watcher.firstChange(after: start, in: row, timeoutMs: 15_000) else {
                 throw Failure("key \(index + 1) of \(keys.count) never appeared on screen")
             }
             samples.append(ms(start, change.ns))
@@ -523,12 +586,14 @@ final class Session {
         let at = resizing ? CGPoint(x: frame.maxX - 2, y: frame.maxY - 2) : try point(command["at"], in: frame)
         mouse(.mouseMoved, at)
         usleep(150_000)
-        _ = try watcher.settle(after: nowNs() - 1, quietMs: 250, timeoutMs: 10_000)
+        _ = try settle(watcher, after: nowNs() - 1, quietMs: 250, timeoutMs: 30_000)
         if resizing { mouse(.leftMouseDown, at) }
         // Twice the refresh rate, so every refresh has new input to show.
         let step: UInt64 = 1_000_000_000 / 120
         let start = nowNs(), end = start + UInt64(durationMs * 1_000_000)
-        var tick: UInt64 = 0, smallest = frame.width
+        // Scrolling can turn back every `swing` points, for a view with less content.
+        let swing = command["swing"] as? Double ?? .infinity
+        var tick: UInt64 = 0, sizes: [(ns: UInt64, width: CGFloat)] = [(start, frame.width)]
         while start + tick * step < end {
             sleepUntil(start + tick * step)
             let elapsed = Double(tick * step) / 1e9
@@ -537,10 +602,14 @@ final class Session {
                 let phase = (elapsed * speed / 300).truncatingRemainder(dividingBy: 2)
                 let inset = 300 * (phase < 1 ? phase : 2 - phase)
                 mouse(.leftMouseDragged, CGPoint(x: at.x - inset, y: at.y - inset / 2))
-                if tick % 12 == 0 { smallest = min(smallest, windows().first { $0.owner == pid && $0.layer == 0 }?.frame.width ?? smallest) }
+                // Pixels are no proof here: macOS repaints around a window its
+                // app is too busy to resize. The size itself is.
+                let width = windows().first { $0.owner == pid && $0.layer == 0 }?.frame.width ?? 0
+                if width != sizes.last!.width { sizes.append((nowNs(), width)) }
             } else {
+                let forward = Int(elapsed * abs(speed) / swing) % 2 == 0
                 let event = CGEvent(scrollWheelEvent2Source: eventSource, units: .pixel, wheelCount: 1,
-                                    wheel1: Int32(-speed / 120), wheel2: 0, wheel3: 0)
+                                    wheel1: Int32((forward ? -speed : speed) / 120), wheel2: 0, wheel3: 0)
                 event?.location = at
                 event?.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
                 event?.post(tap: .cghidEventTap)
@@ -550,15 +619,34 @@ final class Session {
         if resizing {
             mouse(.leftMouseDragged, at)
             mouse(.leftMouseUp, at)
-            guard smallest < frame.width - 100 else { throw Failure("dragging the corner did not resize the window") }
+            guard sizes.map(\.width).min()! < frame.width - 100 else { throw Failure("dragging the corner did not resize the window") }
         }
-        let shown = watcher.contentChanges(since: start).map(\.ns).filter { $0 <= end }
+        let shown = resizing ? sizes.dropFirst().map(\.ns) : watcher.contentChanges(since: start).map(\.ns).filter { $0 <= end }
         guard shown.count >= 5 else { throw Failure("only \(shown.count) frames changed during \(Int(durationMs)) ms of input") }
-        _ = try watcher.settle(after: end, quietMs: 400, timeoutMs: 15_000)
+        let asked = nowNs()
+        _ = try settle(watcher, after: end, quietMs: 400, timeoutMs: 30_000)
+        if !resizing, ms(shown.last!, end) > 500, ms(asked, nowNs()) < 600 {
+            throw Failure("the view stopped while the app was responsive, so it ran out of content to scroll")
+        }
         _ = try checkedWindow()
         // Ending at `end` keeps a freeze that never recovers in the record.
         let gaps = zip(shown, shown.dropFirst() + [max(end, shown.last!)]).map { ms($0, $1) }
         return ["first_ms": ms(start, shown[0]), "gaps_ms": gaps, "duration_ms": ms(shown[0], end)]
+    }
+
+    /// Where the focused text view says its caret is, or nothing if it does not say.
+    func caret() -> [String: Any] {
+        func read(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+        }
+        guard let focused = read(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute),
+              let range = read(focused as! AXUIElement, kAXSelectedTextRangeAttribute) else { return [:] }
+        var bounds: CFTypeRef?, box = CGRect.zero
+        guard AXUIElementCopyParameterizedAttributeValue(
+                focused as! AXUIElement, kAXBoundsForRangeParameterizedAttribute as CFString, range, &bounds) == .success,
+              let bounds, AXValueGetValue(bounds as! AXValue, .cgRect, &box), box.height > 0 else { return [:] }
+        return ["caret_y": box.midY]
     }
 
     func still(_ command: [String: Any]) throws -> [String: Any] {
@@ -588,9 +676,11 @@ final class Session {
         case "host": return hostState()
         case "launch": return try launch(command)
         case "frame": return try frame(command)
+        case "single": return try single(command)
         case "act": return try act(command)
         case "type": return try type(command)
         case "motion": return try motion(command)
+        case "caret": return caret()
         case "still": return try still(command)
         case "usage": return try usage(pid)
         case "png": try live().savePNG(command["path"] as? String ?? ""); return [:]
