@@ -149,13 +149,7 @@ public final class HarnVMBridge: @unchecked Sendable {
     private var retired: Bool { turnAdmission.isRetired }
     private var launchedSessionPolicy: HarnSessionEnvironmentPolicy?
     let keepsRuntimeAlive: Bool
-    /// The folder this process was launched in with full access, if any.
-    private let trustedWorkspaceRoot = MutexBox<String?>(initialState: nil)
-    /// Whether the process still has access its folder has since lost.
-    public var outlivesFolderTrust: Bool {
-        trustedWorkspaceRoot.withLock { $0 }
-            .map { !WorkspaceTrustStore.shared.allowsProjectPrograms(in: $0) } == true
-    }
+    let trustedWorkspaceRoot = MutexBox<String?>(initialState: nil)
     public var isReusable: Bool {
         serialQueue.sync { process.isRunning && !stdinClosed && !retired }
     }
@@ -386,9 +380,7 @@ public final class HarnVMBridge: @unchecked Sendable {
             sessionPolicy: sessionPolicy
         )
         let (readyEnvironment, admittedPolicy) = launchEnvironment.readingOnlyUntilTrusted(workspaceRoot)
-        if readyEnvironment[ProjectGit.pipelineLimitsVariable] == nil {
-            trustedWorkspaceRoot.withLock { $0 = workspaceRoot }
-        }
+        trustedWorkspaceRoot.withLock { $0 = readyEnvironment[ProjectGit.pipelineLimitsVariable] == nil ? workspaceRoot : nil }
         var childEnvironment = readyEnvironment
         if let workspaceRoot {
             // Match Burin's bootstrap root to the ACP session's declared workspace.

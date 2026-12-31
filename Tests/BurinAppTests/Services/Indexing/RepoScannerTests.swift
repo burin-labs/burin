@@ -258,7 +258,9 @@ final class RepoScannerTests: XCTestCase {
             encoding: .utf8
         )
 
-        let scanner = RepoScanner(startupScanDelayNanoseconds: 0, mayScan: { _ in true })
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root)
+        defer { WorkspaceTrustStore.shared.forget(projectRoot: root) }
+        let scanner = RepoScanner(startupScanDelayNanoseconds: 0)
         scanner.configure(projectRoot: root)
 
         // Subscribe before triggering scan() so the change event cannot land
