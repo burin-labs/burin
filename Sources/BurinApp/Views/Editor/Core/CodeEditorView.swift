@@ -33,7 +33,7 @@ struct CodeEditorView: View {
     @State var hoveredDiagnosticLine: Int?
     @State var find = FindState()
     @State var goToLine = GoToLineState()
-    @State var showMinimap = EditorProfileManager.shared.isEnabled(.showMinimap)
+    @State var showMinimap = EditorFeatureSettings.shared.isEnabled(.minimap)
     @State var showReferencesPanel = false
     @State var referencesResults: [LSPLocation] = []
     @StateObject var foldingState = CodeFoldingState()
