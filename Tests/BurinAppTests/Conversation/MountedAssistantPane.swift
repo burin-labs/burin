@@ -181,7 +181,8 @@ final class MountedAssistantPane {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
-        try VNImageRequestHandler(data: transcriptImage()).perform([request])
+        // At one pixel per point, as on a CI runner, small text is misread.
+        try VNImageRequestHandler(data: Self.image(of: scrollView(), pixelsPerPoint: 2)).perform([request])
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
     }
 
@@ -189,8 +190,24 @@ final class MountedAssistantPane {
 
     func transcriptImage() throws -> Data { try Self.image(of: scrollView()) }
 
-    static func image(of view: NSView) throws -> Data {
-        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+    /// Uses the screen's own scale unless `pixelsPerPoint` is given.
+    static func image(of view: NSView, pixelsPerPoint: CGFloat? = nil) throws -> Data {
+        let size = view.bounds.size
+        let bitmap = try XCTUnwrap(pixelsPerPoint.map { scale in
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: Int(size.width * scale),
+                pixelsHigh: Int(size.height * scale),
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+        } ?? view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        bitmap.size = size
         view.cacheDisplay(in: view.bounds, to: bitmap)
         return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
     }
