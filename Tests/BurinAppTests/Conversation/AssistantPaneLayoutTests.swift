@@ -82,6 +82,80 @@ final class AssistantPaneLayoutTests: XCTestCase {
         }
     }
 
+    func testStatusBannerTextIsReadable() throws {
+        for dark in [false, true] {
+            let appearance = try XCTUnwrap(NSAppearance(named: dark ? .darkAqua : .aqua))
+            let pane = NSColor(ThemeManager.shared.builtInColors(for: dark ? .dark : .light).panelBackground)
+            var ratio = 0.0
+            appearance.performAsCurrentDrawingAppearance {
+                let ground = Self.blend(NSColor.orange.withAlphaComponent(0.08), over: pane)
+                ratio = Self.contrast(Self.blend(.labelColor, over: ground), ground)
+            }
+            XCTAssertGreaterThanOrEqual(ratio, 4.5, dark ? "dark" : "light")
+        }
+    }
+
+    /// The menu as AppKit shows it, in its emptiest state and with a chat to act on.
+    func testMoreMenuHasNoStraySeparators() throws {
+        guard #available(macOS 14.4, *) else { throw XCTSkip("NSHostingMenu needs macOS 14.4") }
+        _ = ChatHistoryService.shared.createConversation(title: "Fix the parser")
+        for side in [false, true] {
+            for tabs in [false, true] {
+                for mode in [ChatMode.agent, .ask] {
+                    for project in ["", projectRoot.path] {
+                        for messages in [0, 2] {
+                            let suite = "MoreMenu-\(UUID().uuidString)"
+                            let defaults = try XCTUnwrap(TestUserDefaults.suite(suite))
+                            defer { defaults.removePersistentDomain(forName: suite) }
+                            let manager = ConversationManager(defaults: defaults, workspaceSideEffectsEnabled: false)
+                            manager.projectRoot = project
+                            manager.chatMode = mode
+                            manager.entries = AssistantPaneFixture.history(messages)
+                            let panel = LLMPanelView(
+                                conversation: manager,
+                                harnSidebarStore: HarnOrchestratorSidebarStore(),
+                                showsSideChatWorkspace: side,
+                                showsConversationTabs: tabs
+                            )
+                            let menu = NSHostingMenu(rootView: panel.moreMenuItems)
+                            menu.update()
+                            let items = menu.items.filter { !$0.isHidden }
+                            let separators = items.map(\.isSeparatorItem)
+                            let state = "side=\(side) tabs=\(tabs) \(mode) project=\(!project.isEmpty) messages=\(messages): "
+                                + items.map { $0.isSeparatorItem ? "|" : $0.title }.joined(separator: ", ")
+                            XCTAssertEqual(items.first?.title, L10n.TranscriptDensity.title, state)
+                            XCTAssertNotEqual(separators.last, true, state)
+                            XCTAssertFalse(zip(separators, separators.dropFirst()).contains { $0 && $1 }, state)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static func blend(_ top: NSColor, over bottom: NSColor) -> [Double] {
+        let above = top.usingColorSpace(.sRGB)!, below = bottom.usingColorSpace(.sRGB)!
+        return blend(above, over: [below.redComponent, below.greenComponent, below.blueComponent])
+    }
+
+    private static func blend(_ top: NSColor, over bottom: [Double]) -> [Double] {
+        let above = top.usingColorSpace(.sRGB)!
+        return zip([above.redComponent, above.greenComponent, above.blueComponent], bottom).map {
+            $0 * above.alphaComponent + $1 * (1 - above.alphaComponent)
+        }
+    }
+
+    /// WCAG contrast ratio.
+    private static func contrast(_ first: [Double], _ second: [Double]) -> Double {
+        func luminance(_ color: [Double]) -> Double {
+            zip(color, [0.2126, 0.7152, 0.0722]).reduce(0) { total, part in
+                total + part.1 * (part.0 <= 0.04045 ? part.0 / 12.92 : pow((part.0 + 0.055) / 1.055, 2.4))
+            }
+        }
+        let pair = [luminance(first), luminance(second)].sorted()
+        return (pair[1] + 0.05) / (pair[0] + 0.05)
+    }
+
     /// Every control the old rows held is still in the pane, by the name
     /// VoiceOver reads or the identifier automation uses.
     private func assertReachable(tabs: Int) throws {

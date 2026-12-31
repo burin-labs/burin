@@ -13,20 +13,23 @@ import XCTest
 
 enum AssistantPaneFixture {
     /// Forty paragraphs with lists, links, a table, and eight code blocks.
-    static let longReply: String = (0..<40).map { index -> String in
-        switch index % 5 {
-        case 1:
-            return "- Read `parser\(index).swift` first\n- Then check **every** caller\n- See [the guide](https://example.com/\(index))"
-        case 3:
-            return "```swift\nfunc parse\(index)(_ text: String) throws -> [Token] {\n    // Split once, then classify.\n    guard !text.isEmpty else { return [] }\n    return text.split(separator: \" \").map { Token(value: String($0), line: \(index)) }\n}\n```"
-        case 4 where index == 24:
-            return "| File | Change |\n| --- | --- |\n| parser.swift | guard empty input |\n| lexer.swift | none |"
-        default:
-            return "Paragraph \(index) explains why the parser returns early when the input is empty, what the caller sees, "
-                + "and how the *existing* tests cover it. It also names `Token` and the two call sites that changed, so the "
-                + "reader can check the claim without opening every file in the project."
-        }
-    }.joined(separator: "\n\n")
+    /// `tag` goes into every block, so a reply shares no cached work with another.
+    static func longReply(tag: String = "one") -> String {
+        (0..<40).map { index -> String in
+            switch index % 5 {
+            case 1:
+                return "- Read `\(tag)\(index).swift` first\n- Then check **every** caller\n- See [the guide](https://example.com/\(index))"
+            case 3:
+                return "```swift\nfunc \(tag)\(index)(_ text: String) throws -> [Token] {\n    // Split once, then classify.\n    guard !text.isEmpty else { return [] }\n    return text.split(separator: \" \").map { Token(value: String($0), line: \(index)) }\n}\n```"
+            case 4 where index == 24:
+                return "| File | \(tag) |\n| --- | --- |\n| parser.swift | guard empty input |\n| lexer.swift | none |"
+            default:
+                return "Paragraph \(tag) \(index) explains why the parser returns early when the input is empty, what the caller sees, "
+                    + "and how the *existing* tests cover it. It also names `Token` and the two call sites that changed, so the "
+                    + "reader can check the claim without opening every file in the project."
+            }
+        }.joined(separator: "\n\n")
+    }
 
     static func chunks(of text: String, count: Int) -> [String] {
         let characters = Array(text)

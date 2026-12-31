@@ -16,8 +16,8 @@ struct SectionBlockView: View {
     var body: some View {
         DisclosureGroup(isExpanded: $isExpanded) {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(section.children.enumerated()), id: \.offset) { _, child in
-                    ContentBlockRendererView(block: child, isStreaming: isStreaming)
+                ForEach(Array(section.children.enumerated()), id: \.offset) { index, child in
+                    ContentBlockRendererView(block: child, isStreaming: isStreaming && index == section.children.count - 1)
                 }
             }
             .padding(.leading, 4)

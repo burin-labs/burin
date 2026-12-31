@@ -30,7 +30,8 @@ final class ConversationStreamingPerfTests: XCTestCase {
         let observation = pane.manager.objectWillChange.sink { publications += 1 }
         defer { observation.cancel() }
 
-        let chunks = AssistantPaneFixture.chunks(of: AssistantPaneFixture.longReply, count: 200)
+        let reply = AssistantPaneFixture.longReply(tag: "cold\(messageCount)x")
+        let chunks = AssistantPaneFixture.chunks(of: reply, count: 200)
         pane.beginReply()
         pane.settle()
         ConversationRenderDiagnostics.reset()
@@ -40,12 +41,30 @@ final class ConversationStreamingPerfTests: XCTestCase {
             flushes.append(pane.mainThreadMilliseconds { pane.stream(chunk) })
         }
         report("flush messages=\(messageCount)", flushes, publications: publications)
-        XCTAssertEqual(pane.replyText, AssistantPaneFixture.longReply)
+        XCTAssertGreaterThan(
+            Double(ConversationRenderDiagnostics.count(.markdownParse)) / Double(chunks.count), 0.5,
+            "an earlier run's cached text made this one look faster"
+        )
+        XCTAssertGreaterThan(ConversationRenderDiagnostics.count(.highlight), 0)
+        // The same run-loop steps with nothing to do: the harness's own cost.
+        let idle = (0..<40).map { _ in pane.mainThreadMilliseconds {} }
+        report("idle messages=\(messageCount)", idle, publications: 0)
+        XCTAssertEqual(pane.replyText, reply)
 
+        pane.finishReply()
+        pane.settle()
         ConversationRenderDiagnostics.reset()
         publications = 0
-        let finish = pane.mainThreadMilliseconds { pane.finishReply() }
-        report("finish messages=\(messageCount)", [finish], publications: publications)
+        var finishes: [Double] = []
+        for sample in 0..<20 {
+            pane.beginReply()
+            pane.stream(AssistantPaneFixture.longReply(tag: "end\(messageCount)x\(sample)x"))
+            pane.settle()
+            let before = ConversationRenderDiagnostics.count(.transcript)
+            finishes.append(pane.mainThreadMilliseconds { pane.finishReply() })
+            XCTAssertGreaterThan(ConversationRenderDiagnostics.count(.transcript), before)
+        }
+        report("finish messages=\(messageCount)", finishes, publications: publications)
 
         ConversationRenderDiagnostics.reset()
         publications = 0
