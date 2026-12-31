@@ -33,7 +33,8 @@ fmt:
 
 # The Swift package links the Rust host core as a shared library, and its native
 # tests drive the `burin` binary. Both build from crates/burin-tui on macOS.
-HOST_CORE := $(CURDIR)/.build/host-core/debug
+PROFILE ?= debug
+HOST_CORE := $(CURDIR)/.build/host-core/$(PROFILE)
 SWIFT_LINK := -Xlinker -L$(HOST_CORE) -Xlinker -rpath -Xlinker $(HOST_CORE)
 
 host-core:
@@ -42,9 +43,9 @@ host-core:
 	MACOSX_DEPLOYMENT_TARGET="$$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' $(CURDIR)/Sources/BurinApp/Info.plist)" \
 	LIBSQLITE3_SYS_USE_PKG_CONFIG=1 SQLITE3_NO_PKG_CONFIG=1 SQLITE3_STATIC=0 \
 	SQLITE3_LIB_DIR="$$SDK/usr/lib" SQLITE3_INCLUDE_DIR="$$SDK/usr/include" \
-	cargo build --locked -p burin-host-core-ffi
+	cargo build --locked -p burin-host-core-ffi $(if $(filter release,$(PROFILE)),--release)
 	mkdir -p $(HOST_CORE)
-	bash ./scripts/host-core/publish-library.sh $(TUI)/target/debug/libburin_host_core_ffi.dylib $(HOST_CORE)/libburin_host_core_ffi.dylib
+	bash ./scripts/host-core/publish-library.sh $(TUI)/target/$(PROFILE)/libburin_host_core_ffi.dylib $(HOST_CORE)/libburin_host_core_ffi.dylib
 
 swift-build: host-core
 	swift build $(SWIFT_LINK) $(ARGS)
