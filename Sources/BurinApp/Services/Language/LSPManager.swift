@@ -693,7 +693,9 @@ extension LSPManager {
         }
         return allSymbols
     }
+}
 
+extension LSPManager {
     /// Re-open and update a document to trigger LSP diagnostics refresh.
     /// Useful after external edits (e.g., agent tool edits) to get fresh diagnostics.
     func requestDiagnostics(path: String) async {
