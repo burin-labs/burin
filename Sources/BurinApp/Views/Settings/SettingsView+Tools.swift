@@ -366,13 +366,17 @@ extension SettingsView {
                     SecureField("\(row.name) key", text: credentialInput, prompt: Text("\(row.name) key").foregroundStyle(.secondary))
                         .textFieldStyle(.burin)
                     Button("Save securely") {
-                        let credential = connectorCredentialInputs.removeValue(forKey: row.id) ?? ""
+                        let credential = credentialInput.wrappedValue
+                        let account = mcpConnections.pendingConnectorCredentialAccount(for: row.id)?.rawValue ?? ""
                         Task {
-                            _ = await mcpConnections.submitConnectorCredential(
-                                connector: row.id,
-                                value: credential,
-                                projectRoot: ProjectStateManager.shared.projectRoot
-                            )
+                            await keyGuard.save(credential, account: account, name: row.name) {
+                                connectorCredentialInputs.removeValue(forKey: row.id)
+                                _ = await mcpConnections.submitConnectorCredential(
+                                    connector: row.id,
+                                    value: credential,
+                                    projectRoot: ProjectStateManager.shared.projectRoot
+                                )
+                            }
                         }
                     }
                     .disabled(credentialInput.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

@@ -32,14 +32,27 @@ final class SavedKeyGuard: ObservableObject {
         guard !isChecking else { return }
         isChecking = true
         defer { isChecking = false }
-        let saved = await credentials.get(account)
-        if credentials.didLastReadTimeOut(for: account) {
+        switch await Self.loss(of: account, whenSaving: value, in: credentials) {
+        case .unknown:
             question = Question(title: SettingsL10n.APIKeys.replaceUnreadKeyQuestion(name), replace: store)
-        } else if let saved, !saved.isEmpty, saved != value.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case .savedKey:
             question = Question(title: SettingsL10n.APIKeys.replaceSavedKeyQuestion(name), replace: store)
-        } else {
+        case .none:
             await store()
         }
+    }
+
+    enum Loss { case none, savedKey, unknown }
+
+    /// What saving `value` would lose. Reads the key store only: a key that comes
+    /// from the environment or a `.env` file was never saved here.
+    static func loss(
+        of account: String, whenSaving value: String, in credentials: BurinCredentialProviding
+    ) async -> Loss {
+        let saved = await credentials.get(account)
+        if credentials.didLastReadTimeOut(for: account) { return .unknown }
+        guard let saved, !saved.isEmpty else { return .none }
+        return saved == value.trimmingCharacters(in: .whitespacesAndNewlines) ? .none : .savedKey
     }
 }
 

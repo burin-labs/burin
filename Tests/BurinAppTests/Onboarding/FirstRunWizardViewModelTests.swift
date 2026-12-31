@@ -124,6 +124,29 @@ final class FirstRunWizardViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.state.step, .privacyChoices)
     }
 
+    func testTheKeysCommandLeavesASavedKeyInPlace() async {
+        let backend = WizardCredentialBacking(acceptsWrites: true)
+        backend.set("openai", value: "fixture-old-key")
+        let credentials = BurinCredentialClient(backend: backend)
+        let manager = ConversationManager()
+
+        _ = await manager.renderKeysCommand("/keys set openai fixture-new-key", credentials: credentials)
+        XCTAssertEqual(backend.get("openai"), "fixture-old-key")
+        _ = await manager.renderKeysCommand("/keys set anthropic fixture-new-key", credentials: credentials)
+        XCTAssertEqual(backend.get("anthropic"), "fixture-new-key")
+    }
+
+    func testAKeyFromTheEnvironmentIsNotASavedKey() async {
+        let account = LLMProviderType.openai.credentialAccount
+        let credentials = BurinCredentialClient(backend: WizardCredentialBacking(acceptsWrites: true))
+        setenv("BURIN_FIXTURE_KEY", "fixture-environment-key", 1)
+        defer { unsetenv("BURIN_FIXTURE_KEY") }
+        let inUse = await credentials.effectiveValue(envKey: "BURIN_FIXTURE_KEY", account: account)
+        XCTAssertEqual(inUse, "fixture-environment-key")
+        let loss = await SavedKeyGuard.loss(of: account, whenSaving: "fixture-new-key", in: credentials)
+        XCTAssertEqual(loss, .none)
+    }
+
     func testAKeyStoreThatDoesNotAnswerIsNotTreatedAsEmpty() async {
         let keyGuard = SavedKeyGuard(credentials: UnansweredCredentialClient())
         var stored = false
