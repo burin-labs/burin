@@ -85,7 +85,7 @@ extension NativeCodeEditorView.Coordinator {
 
     private func characterRange(forLine line: Int, in textView: NSTextView) -> NSRange? {
         let text = textView.string as NSString
-        let starts = NativeEditorSelectionEngine.lineStarts(in: text)
+        let starts = textView.burinLineStarts
         guard line >= 1, line <= starts.count else { return nil }
         return text.lineRange(for: NSRange(location: starts[line - 1], length: 0))
     }

@@ -160,7 +160,7 @@ extension CodeEditorView {
     func handleContentChange(newValue: String) {
         let signpostState = EditorPerfSignposts.begin("HandleContentChange")
         defer { EditorPerfSignposts.end("HandleContentChange", signpostState) }
-        lineCount = newValue.split(separator: "\n", omittingEmptySubsequences: false).count
+        lineCount = lineIndex.starts(for: newValue).count
 
         if document.hasUnsavedChanges {
             NotificationCenter.default.post(

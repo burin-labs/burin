@@ -96,7 +96,8 @@ enum SettingsSearchCorpus {
                 synonyms: [
                     SettingsL10n.Model.provider,
                     SettingsL10n.Model.modelProvider,
-                    String(localized: "model")
+                    String(localized: "model"),
+                    "LLM"
                 ]
             )
         default:

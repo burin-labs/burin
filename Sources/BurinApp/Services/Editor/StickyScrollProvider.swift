@@ -36,32 +36,41 @@ struct StickyScrollProvider {
     /// - Parameters:
     ///   - firstVisibleLine: 1-based first visible line in the editor
     ///   - content: The full source code
+    ///   - lineStarts: UTF-16 offset of each line start in `content`
     ///   - cachedScopes: Pre-computed tree-sitter scopes (cached on content change)
     ///   - foldRanges: Fallback fold ranges for unsupported languages
     /// - Returns: An array of sticky headers, ordered outer to inner
     static func computeStickyHeaders(
         for firstVisibleLine: Int,
         content: String,
+        lineStarts: [Int],
         cachedScopes: [ScopeRange]?,
         foldRanges: [FoldRange] = []
     ) -> [StickyScrollHeader] {
         // Use cached tree-sitter scopes if available
         if let scopes = cachedScopes {
-            return headersFromScopes(scopes, firstVisibleLine: firstVisibleLine, content: content)
+            return headersFromScopes(scopes, firstVisibleLine: firstVisibleLine, content: content, lineStarts: lineStarts)
         }
 
         // Fallback: use fold ranges (brace/indentation based)
-        return headersFromFoldRanges(foldRanges, firstVisibleLine: firstVisibleLine, content: content)
+        return headersFromFoldRanges(foldRanges, firstVisibleLine: firstVisibleLine, content: content, lineStarts: lineStarts)
+    }
+
+    /// Text of one 0-based line without its line break; empty when out of range.
+    private static func lineText(_ line: Int, content: String, lineStarts: [Int]) -> String {
+        guard lineStarts.indices.contains(line) else { return "" }
+        let text = content as NSString
+        let end = NativeEditorSelectionEngine.contentEndOfLine(line, lineStarts: lineStarts, text: text)
+        return text.substring(with: NSRange(location: lineStarts[line], length: end - lineStarts[line]))
     }
 
     /// Build sticky headers from tree-sitter scope ranges.
     private static func headersFromScopes(
         _ scopes: [ScopeRange],
         firstVisibleLine: Int,
-        content: String
+        content: String,
+        lineStarts: [Int]
     ) -> [StickyScrollHeader] {
-        let lines = content.components(separatedBy: "\n")
-
         // Find all scopes that contain the first visible line
         // (scope started before/at firstVisibleLine and ends after it)
         let containingScopes = scopes.filter { scope in
@@ -78,13 +87,10 @@ struct StickyScrollProvider {
         let limited = Array(sorted.prefix(maxStickyLines))
 
         return limited.map { scope in
-            let lineText = scope.startLine <= lines.count
-                ? lines[scope.startLine - 1]
-                : ""
-            return StickyScrollHeader(
+            StickyScrollHeader(
                 id: scope.startLine,
                 line: scope.startLine,
-                text: lineText,
+                text: lineText(scope.startLine - 1, content: content, lineStarts: lineStarts),
                 depth: scope.depth,
                 kind: scope.kind
             )
@@ -95,9 +101,9 @@ struct StickyScrollProvider {
     private static func headersFromFoldRanges(
         _ foldRanges: [FoldRange],
         firstVisibleLine: Int,
-        content: String
+        content: String,
+        lineStarts: [Int]
     ) -> [StickyScrollHeader] {
-        let lines = content.components(separatedBy: "\n")
         let visibleLine0 = firstVisibleLine - 1 // Convert to 0-based for FoldRange
 
         // Find fold ranges that contain the first visible line
@@ -112,13 +118,10 @@ struct StickyScrollProvider {
         let limited = Array(sorted.prefix(maxStickyLines))
 
         return limited.enumerated().map { idx, range in
-            let lineText = range.startLine < lines.count
-                ? lines[range.startLine]
-                : ""
-            return StickyScrollHeader(
+            StickyScrollHeader(
                 id: range.startLine + 1,
                 line: range.startLine + 1, // Convert back to 1-based
-                text: lineText,
+                text: lineText(range.startLine, content: content, lineStarts: lineStarts),
                 depth: idx,
                 kind: "block"
             )

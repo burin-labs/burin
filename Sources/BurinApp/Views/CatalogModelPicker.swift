@@ -233,15 +233,32 @@ struct CatalogModelPickerContent: View {
             Text("Recommended")
                 .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
 
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 118), spacing: 8)],
-                alignment: .leading,
-                spacing: 8
-            ) {
-                automaticButton
-                ForEach(presets.indices, id: \.self) { index in
-                    presetButton(presets[index])
+            ViewThatFits(in: .horizontal) {
+                presetRows(presets, columns: presets.count + 1)
+                presetRows(presets, columns: (presets.count + 2) / 2)
+                presetRows(presets, columns: 1)
+            }
+        }
+    }
+
+    /// Cards in one row share the tallest card's height, so tops and bottoms line up.
+    private func presetRows(
+        _ presets: [ProviderRegistry.ResolvedModelFamilyPreset], columns: Int
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(stride(from: 0, through: presets.count, by: columns)), id: \.self) { start in
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach(start..<(start + columns), id: \.self) { card in
+                        if card == 0 {
+                            automaticButton
+                        } else if card <= presets.count {
+                            presetButton(presets[card - 1])
+                        } else {
+                            Color.clear.frame(minWidth: 118, maxWidth: .infinity, maxHeight: 0)
+                        }
+                    }
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -270,8 +287,11 @@ struct CatalogModelPickerContent: View {
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(minWidth: 100, maxWidth: .infinity, minHeight: 76, alignment: .topLeading)
             .padding(9)
+            .frame(
+                minWidth: 118, idealWidth: 118, maxWidth: .infinity,
+                minHeight: 94, maxHeight: .infinity, alignment: .topLeading
+            )
             .background(selected ? BurinColors.accentWash : BurinColors.surfaceSubtle)
             .continuousCornerRadius(BurinCornerRadius.sm)
         })
@@ -317,8 +337,11 @@ struct CatalogModelPickerContent: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .frame(minWidth: 100, maxWidth: .infinity, minHeight: 76, alignment: .topLeading)
             .padding(9)
+            .frame(
+                minWidth: 118, idealWidth: 118, maxWidth: .infinity,
+                minHeight: 94, maxHeight: .infinity, alignment: .topLeading
+            )
             .background(selected ? BurinColors.accentWash : BurinColors.surfaceSubtle)
             .continuousCornerRadius(BurinCornerRadius.sm)
         })

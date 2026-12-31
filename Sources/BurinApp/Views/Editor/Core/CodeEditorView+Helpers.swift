@@ -68,7 +68,8 @@ extension CodeEditorView {
             },
             onEditorAction: handleEditorAction,
             gutterData: gutterData,
-            highlighter: highlighter
+            highlighter: highlighter,
+            lineIndex: lineIndex
         )
     }
 
@@ -337,6 +338,7 @@ extension CodeEditorView {
             StickyScrollProvider.computeStickyHeaders(
             for: firstVisibleLine,
             content: document.content,
+            lineStarts: lineIndex.starts(for: document.content),
             cachedScopes: cachedScopes,
             foldRanges: foldingState.foldRanges
             )
