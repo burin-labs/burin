@@ -78,9 +78,9 @@ struct FlowSliceView: View {
     // MARK: - Content
 
     private var content: some View {
-        HSplitView {
+        SidebarListDetail {
             FlowSliceListView(service: service)
-                .frame(minWidth: 220, idealWidth: 260, maxWidth: 360)
+        } detail: {
             if let proposal = service.selectedProposal {
                 FlowSliceDetailView(proposal: proposal, service: service)
             } else {

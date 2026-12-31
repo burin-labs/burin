@@ -15,7 +15,7 @@ extension BackgroundTaskSidebarView {
     func controlsSection(for task: BackgroundTaskSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             sectionTitleText(String(localized: "Controls"))
-            HStack(spacing: 8) {
+            FlowLayout(spacing: 8) {
                 workerControlButton(
                     label: String(localized: "Cancel"),
                     icon: "stop.circle.fill",
@@ -42,8 +42,6 @@ extension BackgroundTaskSidebarView {
                 ) {
                     pendingDirectiveSheet = WorkerDirectiveSheetContext(task: task, kind: .retask)
                 }
-
-                Spacer()
             }
 
             Text(controlsHint(for: task))

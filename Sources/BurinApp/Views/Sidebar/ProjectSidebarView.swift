@@ -161,6 +161,8 @@ struct ProjectSidebarView: View {
 
     private enum TabBarDensity {
         case labels, icons
+        /// Icons only, with Home in the menu.
+        case iconsWithoutHome
         /// The current tab, with everything else in the menu.
         case currentOnly
     }
@@ -171,6 +173,7 @@ struct ProjectSidebarView: View {
         ViewThatFits(in: .horizontal) {
             tabBarRow(.labels)
             tabBarRow(.icons)
+            tabBarRow(.iconsWithoutHome)
             tabBarRow(.currentOnly)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -184,8 +187,9 @@ struct ProjectSidebarView: View {
     private func tabBarRow(_ density: TabBarDensity) -> some View {
         let primary = ProjectSidebarTab.allCases.filter(\.isPrimary)
         let shown = density == .currentOnly ? [selectedTab.isPrimary ? selectedTab : .files] : primary
+        let showsHome = density == .labels || density == .icons
         return HStack(spacing: 4) {
-            if density != .currentOnly {
+            if showsHome {
                 BurinIconButton(title: "Open Burin Home", systemImage: "house.fill",
                                 help: "Open your workbench dashboard", action: openHome)
                     .disabled(fileSystem.rootPath == nil)
@@ -198,7 +202,7 @@ struct ProjectSidebarView: View {
                 tabButton(for: tab, showsLabel: density == .labels)
             }
             Menu {
-                if density == .currentOnly {
+                if !showsHome {
                     Button(action: openHome) { Label("Open Burin Home", systemImage: "house.fill") }
                     Divider()
                 }
@@ -254,7 +258,7 @@ struct ProjectSidebarView: View {
         case .inbox:
             if !orchestratorStore.workflowNotifications.isEmpty {
                 badgePill(
-                    text: "\(min(orchestratorStore.workflowNotifications.count, 99))",
+                    text: sidebarBadgeText(orchestratorStore.workflowNotifications.count),
                     tint: workflowInboxBadgeColor
                 )
             }
@@ -262,7 +266,7 @@ struct ProjectSidebarView: View {
             let count = orchestratorStore.hitlRequests.count + orchestratorStore.pendingHandoffCount
             if count > 0 {
                 badgePill(
-                    text: "\(min(count, 99))",
+                    text: sidebarBadgeText(count),
                     tint: BurinColors.accent
                 )
             }
@@ -272,19 +276,19 @@ struct ProjectSidebarView: View {
                 + orchestratorStore.hitlRequests.count
                 + orchestratorStore.pendingHandoffCount
             if count > 0 {
-                badgePill(text: "\(min(count, 99))", tint: .orange)
+                badgePill(text: sidebarBadgeText(count), tint: .orange)
             }
         case .slices:
             if !sliceService.pendingProposals.isEmpty {
                 badgePill(
-                    text: "\(min(sliceService.pendingProposals.count, 99))",
+                    text: sidebarBadgeText(sliceService.pendingProposals.count),
                     tint: BurinColors.accent
                 )
             }
         case .replay:
             if !testbenchReplayStore.tapes.isEmpty {
                 badgePill(
-                    text: "\(min(testbenchReplayStore.tapes.count, 99))",
+                    text: sidebarBadgeText(testbenchReplayStore.tapes.count),
                     tint: BurinColors.accent
                 )
             }
@@ -305,7 +309,7 @@ struct ProjectSidebarView: View {
 
     private var tasksBadgeText: String? {
         if taskStore.activeTaskCount > 0 {
-            return "\(min(taskStore.activeTaskCount, 99))"
+            return sidebarBadgeText(taskStore.activeTaskCount)
         }
         if taskStore.terminalFailureCount > 0 {
             return "!"
@@ -353,7 +357,6 @@ struct HarnSidebarSectionView: View {
     @ObservedObject var store: HarnOrchestratorSidebarStore
     @ObservedObject var proposalStore: WorkflowProposalSidebarStore
     let section: HarnSidebarSection
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     init(
         store: HarnOrchestratorSidebarStore,
@@ -385,12 +388,11 @@ struct HarnSidebarSectionView: View {
                 } else if section == .dlq {
                     DlqBrowserView(store: store)
                 } else {
-                    NavigationSplitView(columnVisibility: $columnVisibility) {
+                    SidebarListDetail {
                         listColumn
                     } detail: {
                         detailColumn
                     }
-                    .navigationSplitViewStyle(.balanced)
                 }
             }
         }
@@ -722,6 +724,8 @@ private struct TriggerRow: View {
                 Text(trigger.id)
                     .font(.burin(BurinFontSize.body, weight: .medium))
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(trigger.id)
                 Spacer()
                 Text(trigger.provider)
                     .font(.burin(BurinFontSize.micro))
@@ -756,9 +760,12 @@ private struct RunRow: View {
                 Text(run.triggerId)
                     .font(.burin(BurinFontSize.body, weight: .medium))
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(run.triggerId)
                 Spacer()
                 Text(run.status)
                     .font(.burin(BurinFontSize.micro, weight: .semibold))
+                    .fixedSize()
                     .foregroundColor(run.status == "failed" ? .red : .green)
             }
             Text(run.eventId)
