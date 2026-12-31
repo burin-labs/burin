@@ -20,11 +20,11 @@ final class EditorWindowTitleTests: XCTestCase {
 
     private var project: URL!
     private var windows: [TitleWindow] = []
-    private var agentMode: Any?
+    private var savedArguments: [String: Any] = [:]
 
     override func setUp() async throws {
-        agentMode = UserDefaults.standard.object(forKey: SettingsRegistry.agentModeEnabled.key)
-        UserDefaults.standard.set(false, forKey: SettingsRegistry.agentModeEnabled.key)
+        savedArguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        saveAgentMode(false)
         project = FileManager.default.temporaryDirectory
             .appendingPathComponent("Title-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
@@ -40,8 +40,9 @@ final class EditorWindowTitleTests: XCTestCase {
         windows = []
         unsetenv("BURIN_UI_AUTOMATION")
         unsetenv("BURIN_UI_TEST_PROJECT_PATH")
-        UserDefaults.standard.set(agentMode, forKey: SettingsRegistry.agentModeEnabled.key)
-        try FileManager.default.removeItem(at: project)
+        UserDefaults.standard.setVolatileDomain(savedArguments, forName: UserDefaults.argumentDomain)
+        // The project scan may still be writing here, which makes this fail.
+        try? FileManager.default.removeItem(at: project)
     }
 
     func testTheTitleIsNeverDrawnOverTheHeaders() throws {
@@ -99,15 +100,28 @@ final class EditorWindowTitleTests: XCTestCase {
         return window
     }
 
+    /// Opens a file in every window. A window that is still restoring its last
+    /// tabs selects one of those afterwards, so this asks again until it stays.
     private func open(_ name: String) {
-        NotificationCenter.default.post(
-            name: .openFileInEditor, object: nil, userInfo: ["filePath": project.appendingPathComponent(name).path]
-        )
+        let file = project.appendingPathComponent(name).path
+        for _ in 0..<10 where !windows.allSatisfy({ $0.title.hasSuffix(name) }) {
+            NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": file])
+            _ = wait(1) { windows.allSatisfy { $0.title.hasSuffix(name) } }
+            _ = wait(0.3) { false }
+        }
     }
 
     private func setAgentMode(_ isOn: Bool) {
-        UserDefaults.standard.set(isOn, forKey: SettingsRegistry.agentModeEnabled.key)
+        saveAgentMode(isOn)
         NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
+    }
+
+    /// Saved settings are shared by every test process running now. The argument
+    /// domain is this process's own and is read ahead of them.
+    private func saveAgentMode(_ isOn: Bool) {
+        var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        arguments[SettingsRegistry.agentModeEnabled.key] = isOn
+        UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
     }
 
     private func expectTitle(_ title: String, in window: TitleWindow, _ step: String, line: UInt = #line) {
