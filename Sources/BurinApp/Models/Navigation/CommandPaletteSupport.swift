@@ -76,9 +76,9 @@ struct PaletteAction: Identifiable {
         PaletteAction.catalogued(id: "saveAll", icon: "square.and.arrow.down.on.square", shortcut: "\u{21E7}\u{2318}S", notification: .saveAllFiles),
         PaletteAction.catalogued(id: "openSettings", icon: "gear", shortcut: defaultShortcut(.settings), notification: .openSettings),
         PaletteAction.catalogued(id: "openFolder", icon: "folder.badge.plus", shortcut: defaultShortcut(.openFolder), notification: .openFolder),
-        PaletteAction(id: "addRoot", title: "Add Root to Workspace", icon: "folder.badge.plus", shortcut: nil, notification: .addRootToWorkspace),
+        PaletteAction(id: "addRoot", title: L10n.Worktrees.addWorkspaceRoot, icon: "folder.badge.plus", shortcut: nil, notification: .addRootToWorkspace),
         PaletteAction(id: "composeDayPlan", title: "Compose Day Plan", icon: "calendar.badge.clock", shortcut: nil, notification: .composeDayPlan),
-        PaletteAction(id: "reanchorWorkspace", title: "Re-anchor Session To...", icon: "scope", shortcut: nil, notification: .reanchorWorkspace),
+        PaletteAction(id: "reanchorWorkspace", title: L10n.Worktrees.reanchorWorkspace, icon: "scope", shortcut: nil, notification: .reanchorWorkspace),
         PaletteAction(id: "openRepoWithHandoff", title: "Hand off Task to New Window...", icon: "macwindow.badge.plus", shortcut: nil, notification: .openRepoWithHandoff),
         PaletteAction.catalogued(id: "focusAIChat", icon: "bubble.left.and.bubble.right", shortcut: defaultShortcut(.focusAIChat), notification: .focusAIChat),
         PaletteAction(id: "quickSteer", title: "Quick Steer...", icon: "bolt.horizontal.circle", shortcut: "\u{2325}\u{2318}K", notification: .quickSteerCommand),
@@ -98,7 +98,7 @@ struct PaletteAction: Identifiable {
         PaletteAction(id: "cycleOutputStyle", title: "AI: Cycle Output Style", icon: "text.quote", shortcut: "⌥⌘Y", notification: .cycleOutputStyle),
         PaletteAction(id: "addHook", title: "Add Hook…", icon: "bolt.badge.clock", shortcut: nil, notification: .addHook),
         PaletteAction.catalogued(id: "findInFile", icon: "magnifyingglass", shortcut: "\u{2318}F", notification: .findInFile),
-        PaletteAction.catalogued(id: "goToLine", icon: "arrow.right.to.line", shortcut: "\u{2318}G", notification: .goToLine),
+        PaletteAction.catalogued(id: "goToLine", icon: "arrow.right.to.line", shortcut: "\u{2303}G", notification: .goToLine),
         PaletteAction.catalogued(id: "symbolSearch", icon: "number", shortcut: "\u{2318}T", notification: .symbolSearch),
         PaletteAction.catalogued(id: "gitCommit", icon: "arrow.triangle.branch", shortcut: "\u{21E7}\u{2318}C", notification: .gitCommit, group: "Git"),
         PaletteAction.catalogued(id: "gitPush", icon: "arrow.up.circle", shortcut: "\u{21E7}\u{2318}U", notification: .gitPush, group: "Git"),
@@ -114,6 +114,12 @@ struct PaletteAction: Identifiable {
         PaletteAction.catalogued(id: "runSelectedConfiguration", icon: "play.fill", shortcut: "\u{2318}R", notification: .runSelectedConfiguration),
         PaletteAction(id: "editRunConfigurations", title: "Run: Edit Configurations", icon: "slider.horizontal.3", shortcut: nil, notification: .editRunConfigurations),
         PaletteAction.catalogued(id: "runBuild", icon: "hammer", shortcut: defaultShortcut(.runLastBuild), notification: .runLastBuildCommand),
+        PaletteAction.catalogued(id: "debugContinue", icon: "play.fill", shortcut: defaultShortcut(.debugContinue), notification: .debugContinue),
+        PaletteAction.catalogued(id: "debugPause", icon: "pause.fill", shortcut: defaultShortcut(.debugPause), notification: .debugPause),
+        PaletteAction.catalogued(id: "debugStepOver", icon: "arrow.right", shortcut: defaultShortcut(.debugStepOver), notification: .debugStepOver),
+        PaletteAction.catalogued(id: "debugStepIn", icon: "arrow.down.right", shortcut: defaultShortcut(.debugStepIn), notification: .debugStepIn),
+        PaletteAction.catalogued(id: "debugStepOut", icon: "arrow.up.right", shortcut: defaultShortcut(.debugStepOut), notification: .debugStepOut),
+        PaletteAction.catalogued(id: "debugStop", icon: "stop.fill", shortcut: defaultShortcut(.debugStop), notification: .debugStop),
         PaletteAction.catalogued(id: "closeTab", icon: "xmark.square", shortcut: defaultShortcut(.closeTab), notification: .closeTab),
         PaletteAction(id: "restartCurrentLSP", title: "LSP: Restart Current Language Server", icon: "arrow.clockwise.circle", shortcut: defaultShortcut(.restartLSP), notification: .restartCurrentLSP),
         PaletteAction(id: "restartAllLSP", title: "LSP: Restart All Language Servers", icon: "arrow.clockwise.circle.fill", shortcut: nil, notification: .restartAllLSP),
@@ -123,14 +129,36 @@ struct PaletteAction: Identifiable {
         PaletteAction(id: "reviewBranch", title: "Git: Review Branch", icon: "eye.circle", shortcut: nil, notification: .reviewBranch),
         PaletteAction(id: "pairReview", title: "AI: Pair Review Working Changes", icon: "person.2.circle", shortcut: nil, notification: .pairReview)
     ]
+
+    /// The key to show: the person's own when Settings can remap the command.
+    @MainActor
+    func currentShortcut(in keybindings: KeybindingsManager = .shared) -> String? {
+        // An agent's entry borrows the chat's notification, not its key.
+        guard persona == nil, let command = KeybindingAction.behindMenuItem(notification) else { return shortcut }
+        return keybindings.binding(for: command)?.displayString
+    }
+
+    var debugCommand: DebugCommand? {
+        guard case .debugger(let command) = KeybindingAction.behindMenuItem(notification)?.route else { return nil }
+        return command
+    }
+
+    @MainActor
+    static func availableDebugCommands(in debugger: DebugManager = .shared) -> Set<DebugCommand> {
+        Set(allActions.compactMap(\.debugCommand).filter { $0.isAvailable(in: debugger) })
+    }
 }
 
 func buildCommandPaletteActions(
     extensionCommands: [ContributionCommand] = [],
     agentManifests: [PersonaManifest] = [],
+    debugCommands: Set<DebugCommand> = [],
     flags: FeatureFlags = .shared
 ) -> [PaletteAction] {
-    var actions = PaletteAction.allActions.filter { flags.isNotificationVisible($0.notification) }
+    var actions = PaletteAction.allActions.filter { action in
+        flags.isNotificationVisible(action.notification)
+            && action.debugCommand.map(debugCommands.contains) ?? true
+    }
     for cmd in extensionCommands {
         actions.append(PaletteAction(
             id: "ext.\(cmd.id)",
