@@ -7,7 +7,6 @@
 
 import SwiftUI
 import AppKit
-import LSPClient
 import os
 import BurinCore
 
@@ -258,7 +257,7 @@ struct FileTreeView: View {
                 }
             }
 
-            SelectedFileOutline(selection: selection)
+            SelectedFileOutline(outline: selection.outline)
         }
         .accessibilityIdentifier("burin.fileTree")
         .onReceive(fileSystem.$rootNodes) { rootNodes in
@@ -447,42 +446,14 @@ struct FileTreeView: View {
     }
 }
 
-/// The outline under the tree. It follows the selected file and the caret by
-/// itself, so neither redraws the tree.
+/// The outline under the tree, once the file has symbols.
 private struct SelectedFileOutline: View {
-    let selection: SelectedFile
-    @State private var symbols: [LSPDocumentSymbol] = []
-    @State private var currentLine = 1
+    let outline: DocumentOutline
 
     var body: some View {
-        VStack(spacing: 0) {
-            if !symbols.isEmpty {
-                Divider()
-                DocumentOutlineView(symbols: symbols, currentLine: currentLine, filePath: selection.path)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .editorCursorMoved)) { notification in
-            if let line = notification.userInfo?["line"] as? Int {
-                currentLine = line
-            }
-        }
-        .task(id: selection.path) {
-            guard let path = selection.path else {
-                symbols = []
-                return
-            }
-            do {
-                try await Task.sleep(nanoseconds: 300_000_000)
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            let answer = await LSPManager.shared.documentSymbolsHierarchical(path: path)
-            guard !Task.isCancelled else {
-                fileTreeLogger.debug("Skipped outline symbol update for cancelled selection")
-                return
-            }
-            symbols = answer
+        if !outline.rows.isEmpty {
+            Divider()
+            DocumentOutlineView(outline: outline)
         }
     }
 }

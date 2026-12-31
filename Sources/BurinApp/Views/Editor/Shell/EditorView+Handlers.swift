@@ -44,10 +44,16 @@ extension EditorView {
             handleCursorMoved(notification)
         }
         .onReceive(NotificationCenter.default.publisher(for: .editorContentDidChange)) { notification in
-            if let path = notification.userInfo?["filePath"] as? String {
-                caret.symbols.documentChanged(path)
-            }
+            guard let edit = notification.userInfo, let path = edit["filePath"] as? String else { return }
+            services.selection.outline.textChanged(
+                in: path, editedLine: edit["line"] as? Int, lineDelta: edit["lineDelta"] as? Int
+            )
         }
+        .onReceive(NotificationCenter.default.publisher(for: .editorTextSettled)) { notification in
+            guard let path = notification.userInfo?["filePath"] as? String else { return }
+            services.selection.outline.textSettled(in: path)
+        }
+        .onReceive(services.selection.outline.scopeChanged) { showCaretScope() }
         .onReceive(NotificationCenter.default.publisher(for: .modelChanged)) { _ in
             Task { await configureConversation() }
         }
@@ -110,56 +116,46 @@ extension EditorView {
     }
 
     func handleCursorMoved(_ notification: Notification) {
-        if let line = notification.userInfo?["line"] as? Int,
-           let col = notification.userInfo?["column"] as? Int {
-            caret.move(toLine: line, column: col, in: selectedFilePath)
-            EditorStateProvider.shared.cursorLine = line
-            EditorStateProvider.shared.cursorColumn = col
+        guard let line = notification.userInfo?["line"] as? Int,
+              let column = notification.userInfo?["column"] as? Int else { return }
+        let isOnNewLine = caret.line != line
+        caret.move(toLine: line, column: column, in: selectedFilePath)
+        EditorStateProvider.shared.cursorLine = line
+        EditorStateProvider.shared.cursorColumn = column
+        services.selection.outline.moveCaret(toLine: line)
+        if isOnNewLine { showCaretScope() }
+    }
 
-            // Update breadcrumb scope from LSP document symbols + pragma markers
-            if let path = selectedFilePath {
-                Task {
-                    let symbols = await caret.symbols.symbols(for: path) { path in
-                        await lspManager.documentSymbols(path: path)
-                    }
-                    let lspScope = findContainingScope(symbols: symbols, line: line - 1)
-
-                    // Look up cached pragmas (or parse on first access)
-                    let pragmas: [(line: Int, name: String)]
-                    if let cached = caret.marksByPath[path] {
-                        pragmas = cached
-                    } else {
-                        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
-                        let content: String
-                        do {
-                            content = try String(contentsOfFile: path, encoding: .utf8)
-                        } catch CocoaError.fileReadNoSuchFile {
-                            content = ""
-                        } catch {
-                            contentViewHandlerLogger.error("Failed to read file for pragma extraction \(path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-                            content = ""
-                        }
-                        let parsed = PragmaExtractor.extractAll(from: content, language: ext)
-                            .filter { $0.kind == .mark }
-                            .map { (line: $0.line, name: $0.name) }
-                        caret.marksByPath[path] = parsed
-                        pragmas = parsed
-                    }
-
-                    let markScope = findContainingPragma(pragmas: pragmas, cursorLine: line)
-
-                    let combined: String?
-                    if let mark = markScope, let lsp = lspScope {
-                        combined = "\(mark) > \(lsp)"
-                    } else {
-                        combined = lspScope ?? markScope
-                    }
-                    // The caret or the file may have moved while this waited.
-                    guard selectedFilePath == path, caret.line == line else { return }
-                    caret.show(scope: combined)
-                }
+    /// Names the symbol and the MARK section around the caret in the breadcrumbs.
+    func showCaretScope() {
+        guard let path = selectedFilePath else { return caret.show(scope: nil) }
+        guard let marks = caret.marksByPath[path] else {
+            Task {
+                caret.marksByPath[path] = await Self.readMarks(in: path)
+                if selectedFilePath == path { showCaretScope() }
             }
+            return
         }
+        let mark = findContainingPragma(pragmas: marks, cursorLine: caret.line)
+        let symbol = services.selection.outline.scope.map(scopeLabel)
+        let names = [mark, symbol].compactMap { $0 }
+        caret.show(scope: names.isEmpty ? nil : names.joined(separator: " > "))
+    }
+
+    @concurrent
+    private nonisolated static func readMarks(in path: String) async -> [(line: Int, name: String)] {
+        let content: String
+        do {
+            content = try String(contentsOfFile: path, encoding: .utf8)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        } catch {
+            contentViewHandlerLogger.error("Failed to read file for pragma extraction \(path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
+            return []
+        }
+        return PragmaExtractor.extractAll(from: content, language: URL(fileURLWithPath: path).pathExtension.lowercased())
+            .filter { $0.kind == .mark }
+            .map { (line: $0.line, name: $0.name) }
     }
 
     func handleRestartCurrentLSP() {
