@@ -16,15 +16,16 @@ import SwiftUI
 /// Renders a single ChatContentBlock using the appropriate view.
 struct ContentBlockRendererView: View {
     let block: any ChatContentBlock
+    /// True only for the block still being written.
     let isStreaming: Bool
 
     var body: some View {
         switch block.blockType {
         case .text:
-            MarkdownTextBlockView(text: block.rawContent)
+            MarkdownTextBlockView(text: block.rawContent, isStreaming: isStreaming)
 
         case .codeBlock(let language):
-            CodeBlockView(language: language ?? "", code: block.rawContent)
+            CodeBlockView(language: language ?? "", code: block.rawContent, isStreaming: isStreaming)
 
         case .mermaidDiagram:
             MermaidRendererView(diagram: block.rawContent)
@@ -69,6 +70,7 @@ enum ChatMarkdown {
 
 struct MarkdownTextBlockView: View {
     let text: String
+    var isStreaming = false
 
     private var paragraphs: [String] {
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
@@ -141,9 +143,23 @@ struct MarkdownTextBlockView: View {
         Text(joinedText)
         .font(AgentTypography.font(11, minimum: 10))
         .lineSpacing(2)
-        .textSelection(.enabled)
+        .textSelectionOnceWritten(isStreaming: isStreaming)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+extension View {
+    /// Selectable text is laid out a second time for the selection. That is
+    /// wasted on a block that changes many times a second, so the block still
+    /// being written becomes selectable as soon as the next one starts.
+    @ViewBuilder
+    func textSelectionOnceWritten(isStreaming: Bool) -> some View {
+        if isStreaming {
+            textSelection(.disabled)
+        } else {
+            textSelection(.enabled)
+        }
     }
 }
 

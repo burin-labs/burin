@@ -30,7 +30,9 @@ final class ConversationStreamingPerfTests: XCTestCase {
         let observation = pane.manager.objectWillChange.sink { publications += 1 }
         defer { observation.cancel() }
 
-        let chunks = AssistantPaneFixture.chunks(of: AssistantPaneFixture.longReply, count: 200)
+        // Different words each time, so no run is helped by what an earlier one cached.
+        let reply = AssistantPaneFixture.longReply.replacingOccurrences(of: "e", with: messageCount == 20 ? "a" : messageCount == 300 ? "o" : "u")
+        let chunks = AssistantPaneFixture.chunks(of: reply, count: 200)
         pane.beginReply()
         pane.settle()
         ConversationRenderDiagnostics.reset()
@@ -40,7 +42,10 @@ final class ConversationStreamingPerfTests: XCTestCase {
             flushes.append(pane.mainThreadMilliseconds { pane.stream(chunk) })
         }
         report("flush messages=\(messageCount)", flushes, publications: publications)
-        XCTAssertEqual(pane.replyText, AssistantPaneFixture.longReply)
+        // The same run-loop steps with nothing to do: the harness's own cost.
+        let idle = (0..<40).map { _ in pane.mainThreadMilliseconds {} }
+        report("idle messages=\(messageCount)", idle, publications: 0)
+        XCTAssertEqual(pane.replyText, reply)
 
         ConversationRenderDiagnostics.reset()
         publications = 0
