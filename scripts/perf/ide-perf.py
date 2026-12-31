@@ -330,7 +330,10 @@ class Trial:
 
     def launch(self, **extra):
         self.record.unlink(missing_ok=True)
-        args = ["-ApplePersistenceIgnoreState", "YES"] + self.options.arg
+        args = list(self.options.arg)
+        if self.options.keymap not in ("vscode", "zed", "sublime"):
+            # Those three read their own arguments: Sublime opens a file named YES.
+            args = ["-ApplePersistenceIgnoreState", "YES"] + args
         if self.is_burin:
             args += ["-burin_hasCompletedOnboarding", "YES"]
         env = {**self.env, **extra.pop("env", {})}
