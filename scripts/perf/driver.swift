@@ -1065,13 +1065,17 @@ final class Session {
         }
         for (index, byte) in now.bytes.enumerated() { image.bitmapData![index] = byte }
         try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: save))
-        guard let path = command["approved"] as? String, let data = FileManager.default.contents(atPath: path) else { return ["approved": false] }
-        guard let old = NSBitmapImageRep(data: data), old.pixelsWide == now.width, old.pixelsHigh == now.height, old.bitsPerPixel == 8, let bytes = old.bitmapData else {
-            throw Failure("the approved picture has another size or format")
+        // One count for each approved picture.
+        let counts = try (command["approved"] as? [String] ?? []).map { path in
+            guard let data = FileManager.default.contents(atPath: path), let old = NSBitmapImageRep(data: data),
+                  old.pixelsWide == now.width, old.pixelsHigh == now.height, old.bitsPerPixel == 8, let bytes = old.bitmapData else {
+                throw Failure("the approved picture \(path) is missing or has another size or format")
+            }
+            var differing = 0
+            for y in 0..<now.height { for x in 0..<now.width where abs(Int(bytes[y * old.bytesPerRow + x]) - Int(now.bytes[y * now.width + x])) > 40 { differing += 1 } }
+            return differing
         }
-        var differing = 0
-        for y in 0..<now.height { for x in 0..<now.width where abs(Int(bytes[y * old.bytesPerRow + x]) - Int(now.bytes[y * now.width + x])) > 40 { differing += 1 } }
-        return ["approved": true, "differing": differing]
+        return ["differing": counts]
     }
 
     func still(_ command: [String: Any]) throws -> [String: Any] {

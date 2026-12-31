@@ -829,16 +829,18 @@ class Trial:
 
     def title_bar(self, scheme):
         """The icons over the file sidebar, compared with an approved picture
-        after each thing that can redraw the title bar."""
-        approved, differing, park = HERE / f"title-bar-{scheme}.png", {}, self.keys["chat_at"]
+        after each thing that can redraw the title bar. There is one picture
+        for each set of icons Burin has had; the nearest one counts."""
+        approved = sorted(str(path) for path in HERE.glob(f"title-bar-{scheme}*.png"))
+        differing, park = {}, self.keys["chat_at"]
 
         def check(step):
             self.driver("hover", at=park)
             time.sleep(1.5)
             stem = f"{self.label}-title-{scheme}-{len(differing) + 1}-{step.replace(' ', '-')}"
-            seen = self.driver("matches", area=TITLE_ICONS, save=str(self.options.out / f"{stem}-icons.png"), approved=str(approved))
+            seen = self.driver("matches", area=TITLE_ICONS, save=str(self.options.out / f"{stem}-icons.png"), approved=approved)
             self.driver("png", path=str(self.options.out / f"{stem}.png"))
-            differing[step] = seen["differing"] if seen["approved"] else None
+            differing[step] = min(seen["differing"], default=None)
             print(f"    {scheme}, {step}: {differing[step]} points differ", file=sys.stderr, flush=True)
         check("launch")
         self.open_file("small.c")
@@ -862,17 +864,25 @@ class Trial:
             self.driver("act", key="cmd+ctrl+f", measure=False)
             time.sleep(2)
         check("full screen in and out")
+        if None in differing.values():
+            raise Invalid(f"no approved picture: look at the saved ones, then copy a good one to title-bar-{scheme}.png")
+        wrong = [f"{step} ({count} points)" for step, count in differing.items() if count > TITLE_TOLERANCE]
+        if wrong:
+            raise Invalid(f"the title bar differs from every approved picture after: {', '.join(wrong)}")
+        return {}
+
+    def second_window(self):
+        """Another folder opened while a project is open must show in its own
+        window. By name only: Burin 0.2.16 leaves that window on its welcome
+        screen."""
         other = self.work / "other-project"
         other.mkdir(exist_ok=True)
         (other / "notes.txt").write_text("A second window.\n")
         self.driver("act", open=str(other), min_area=0.02, timeout_ms=60_000)
-        time.sleep(3)
-        check("second window")
-        if None in differing.values():
-            raise Invalid(f"no approved picture: look at the saved ones, then copy a good one to {approved.name}")
-        wrong = [f"{step} ({count} points)" for step, count in differing.items() if count > TITLE_TOLERANCE]
-        if wrong:
-            raise Invalid(f"the title bar differs from the approved picture after: {', '.join(wrong)}")
+        time.sleep(10)
+        self.driver("png", path=str(self.options.out / f"{self.label}-second-window.png"))
+        if not self.driver("labelled", prefix="notes.txt")["found"]:
+            raise Invalid("the second window does not show the folder it was asked to open")
         return {}
 
     def outline(self):
@@ -1177,7 +1187,7 @@ class Trial:
             self.measure("first_click", self.first_click)
         # Closer looks, by name only, each in an app of its own.
         (self.project / "nested.swift").write_text(nested_source()[0])
-        looks = {"outline": ([], self.outline), "open_ready": ([], self.open_ready), "large_scroll": ([], self.large_scroll), "resize_anchor": ([], self.resize_anchor),
+        looks = {"outline": ([], self.outline), "second_window": ([], self.second_window), "open_ready": ([], self.open_ready), "large_scroll": ([], self.large_scroll), "resize_anchor": ([], self.resize_anchor),
                  **{f"gutter_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.gutter_looks(scheme)) for scheme in ("light", "dark")},
                  **{f"title_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.title_bar(scheme)) for scheme in ("light", "dark")}}
         for name, (args, body) in looks.items():
