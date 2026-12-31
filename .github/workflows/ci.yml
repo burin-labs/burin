@@ -180,6 +180,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/rust/tui-binary.tar.gz"
       - name: Build the package
         run: make -o host-core swift-build ARGS=--build-tests
+      - name: Check that the build used the committed package versions
+        run: git diff --exit-code Package.resolved
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name != 'pull_request' && steps.packages.outputs.cache-hit != 'true'
         with:
