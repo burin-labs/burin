@@ -40,7 +40,7 @@ struct DebugBarView: View {
                 Task { await debugManager.pause() }
             }
             controlButton(systemName: "arrow.right.to.line.compact",
-                          help: String(localized: "Step over (F6)"),
+                          help: L10n.withShortcut(L10n.Debug.stepOver, for: .debugStepOver),
                           enabled: debugManager.canInspectSelectedThread) {
                 Task { await debugManager.stepOver() }
             }
@@ -48,7 +48,7 @@ struct DebugBarView: View {
                           help: HarnDebugThreadPresenter.controlHelp(
                               for: .stepIn,
                               selectedThread: debugManager.selectedThread,
-                              fallback: String(localized: "Step in (F7)")
+                              fallback: L10n.withShortcut(L10n.Debug.stepInto, for: .debugStepIn)
                           ),
                           enabled: debugManager.canInspectSelectedThread) {
                 Task { await debugManager.stepIn() }
@@ -57,7 +57,7 @@ struct DebugBarView: View {
                           help: HarnDebugThreadPresenter.controlHelp(
                               for: .stepOut,
                               selectedThread: debugManager.selectedThread,
-                              fallback: String(localized: "Step out (F8)")
+                              fallback: L10n.withShortcut(L10n.Debug.stepOut, for: .debugStepOut)
                           ),
                           enabled: debugManager.canInspectSelectedThread) {
                 Task { await debugManager.stepOut() }
@@ -68,7 +68,7 @@ struct DebugBarView: View {
                 Task { await debugManager.restart() }
             }
             controlButton(systemName: "stop.fill",
-                          help: String(localized: "Stop the current debugging session"),
+                          help: L10n.withShortcut(L10n.Debug.stop, for: .debugStop),
                           enabled: debugManager.isDebugging,
                           tint: BurinColors.danger) {
                 Task { await debugManager.stopSession() }
@@ -124,7 +124,7 @@ struct DebugBarView: View {
             return HarnDebugThreadPresenter.controlHelp(
                 for: .continueExecution,
                 selectedThread: debugManager.selectedThread,
-                fallback: String(localized: "Continue (F5)")
+                fallback: L10n.withShortcut(L10n.Debug.continueExecution, for: .debugContinue)
             )
         }
         if debugManager.isDebugging { return String(localized: "Running…") }
@@ -132,7 +132,7 @@ struct DebugBarView: View {
     }
 
     private var pauseHelp: String {
-        let fallback = debugManager.isPaused ? String(localized: "Already paused") : String(localized: "Pause (⌘⌃Y)")
+        let fallback = debugManager.isPaused ? String(localized: "Already paused") : L10n.withShortcut(L10n.Debug.pause, for: .debugPause)
         return HarnDebugThreadPresenter.controlHelp(
             for: .pause,
             selectedThread: debugManager.selectedThread,

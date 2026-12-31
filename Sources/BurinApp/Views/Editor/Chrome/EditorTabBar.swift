@@ -90,6 +90,9 @@ extension EditorView {
                                 }
                             }
                         )
+                        // The strip covers the header, so its empty end needs its own.
+                        .frame(minWidth: geo.size.width, alignment: .leading)
+                        .background(WindowDragArea())
                     }
                     .horizontalStripScroll()
                     .onChange(of: selectedFilePath) { _, newPath in
@@ -170,7 +173,7 @@ extension EditorView {
 
                 BurinIconButton(title: L10n.Tooltip.settings, systemImage: "gear",
                                 help: L10n.withShortcut(L10n.TabBarExt.settingsHint, for: .settings)) {
-                    showSettings = true
+                    NotificationCenter.default.post(name: .openSettings, object: nil)
                 }
             }
             .padding(.horizontal, BurinSpacing.md)

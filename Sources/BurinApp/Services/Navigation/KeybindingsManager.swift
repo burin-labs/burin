@@ -66,6 +66,13 @@ enum KeybindingAction: String, CaseIterable, Codable, Sendable {
     case addCursorBelow = "burin.editor.addCursorBelow"
     case columnSelectAbove = "burin.editor.columnSelectAbove"
     case columnSelectBelow = "burin.editor.columnSelectBelow"
+    // Debugger
+    case debugContinue = "burin.debugContinue"
+    case debugPause = "burin.debugPause"
+    case debugStepOver = "burin.debugStepOver"
+    case debugStepIn = "burin.debugStepIn"
+    case debugStepOut = "burin.debugStepOut"
+    case debugStop = "burin.debugStop"
 
     /// What the user reads for this command, from the shortcut catalog.
     var displayName: String {
@@ -77,7 +84,7 @@ enum KeybindingAction: String, CaseIterable, Codable, Sendable {
         case .gotoDefinition, .peekDefinition, .findReferences, .renameSymbol, .quickInfo:
             return "Editor"
         case .toggleLineComment, .deleteLine, .duplicateLine, .moveLineUp, .moveLineDown,
-             .selectLine, .selectNextOccurrence, .selectAllOccurrences, .toggleBreakpoint,
+             .selectLine, .selectNextOccurrence, .selectAllOccurrences,
              .foldAtCursor, .unfoldAtCursor, .indentLines, .outdentLines,
              .deleteToBeginningOfLine, .deleteToEndOfLine, .joinLines,
              .insertLineAbove, .insertLineBelow,
@@ -86,6 +93,8 @@ enum KeybindingAction: String, CaseIterable, Codable, Sendable {
             return "Editor"
         case .commandPalette, .projectSearch, .openFolder, .settings:
             return "Navigation"
+        case .toggleBreakpoint, .debugContinue, .debugPause, .debugStepOver, .debugStepIn, .debugStepOut, .debugStop:
+            return "Debugging"
         case .save, .closeTab, .nextTab, .previousTab:
             return "Files"
         case .toggleTerminal, .restartLSP:
@@ -157,6 +166,14 @@ class KeybindingsManager: ObservableObject {
         // sidebar toggle and Cmd+\ is Split Editor Right, both menu items that
         // win the chord outright (#6246).
         Keybinding(key: "f9", modifiers: 0, action: .toggleBreakpoint),
+        // Xcode's step keys. VS Code's F11 is Show Desktop on a Mac, so it
+        // would never arrive here.
+        Keybinding(key: "f5", modifiers: 0, action: .debugContinue),
+        Keybinding(key: "y", modifiers: NSEvent.ModifierFlags([.command, .control]).rawValue, action: .debugPause),
+        Keybinding(key: "f6", modifiers: 0, action: .debugStepOver),
+        Keybinding(key: "f7", modifiers: 0, action: .debugStepIn),
+        Keybinding(key: "f8", modifiers: 0, action: .debugStepOut),
+        Keybinding(key: "f5", modifiers: NSEvent.ModifierFlags.shift.rawValue, action: .debugStop),
         Keybinding(key: "]", modifiers: NSEvent.ModifierFlags([.command, .option]).rawValue, action: .foldAtCursor),
         Keybinding(key: "[", modifiers: NSEvent.ModifierFlags([.command, .option]).rawValue, action: .unfoldAtCursor),
         Keybinding(key: "]", modifiers: NSEvent.ModifierFlags.command.rawValue, action: .indentLines),

@@ -308,7 +308,6 @@
 "Add Hook" = "Aggiungi hook";
 "Add Kubernetes manifests" = "Aggiungi manifesti Kubernetes";
 "Add Root" = "Aggiungi root";
-"Add Root..." = "Aggiungi root...";
 "Add Workspace Root" = "Aggiungi root dell'area di lavoro";
 "Add a comment before requesting changes." = "Aggiungi un commento prima di richiedere modifiche.";
 "Add a cursor above" = "Aggiungi un cursore sopra";
@@ -829,7 +828,6 @@
 "Context window:" = "Finestra contesto:";
 "Continue" = "Continua";
 "Continue %@" = "Continua %1$@";
-"Continue (F5)" = "Continua (F5)";
 "Continue child transcript" = "Continua la trascrizione figlia";
 "Continue to privacy choices" = "Continua alle scelte sulla privacy";
 "Continue to the demo step" = "Continua al passaggio demo";
@@ -1805,7 +1803,6 @@
 "Name" = "Nome";
 "Name is required" = "Il nome è obbligatorio";
 "Name:" = "Nome:";
-"Navigate" = "Naviga";
 "Navigate to this code scope" = "Vai a questo ambito di codice";
 "Needs attention" = "Richiede attenzione";
 "Needs review" = "Da rivedere";
@@ -2240,8 +2237,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "La patch non corrisponde più alla riga %1$lld: previsto %2$@, trovato %3$@";
 "Path:" = "Percorso:";
 "Pause" = "Pausa";
-"Pause (F6)" = "Pausa (F6)";
-"Pause (⌘⌃Y)" = "Pausa (⌘⌃Y)";
 "Pause all panes" = "Metti in pausa tutti i pannelli";
 "Pause teaching replay" = "Metti in pausa la riproduzione didattica";
 "Pause to evaluate" = "Metti in pausa per valutare";
@@ -2402,7 +2397,6 @@
 "Raw record" = "Record grezzo";
 "Re-anchor" = "Riancora";
 "Re-anchor Workspace" = "Rian c ora area di lavoro";
-"Re-anchor Workspace..." = "Rian c ora area di lavoro...";
 "Re-check" = "Ricontrolla";
 "Reachable" = "Raggiungibile";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "Leggi /.well-known/mcp.json e compila l'endpoint MCP.";
@@ -3064,12 +3058,6 @@
 "Steer the agent" = "Guida l'agente";
 "Step %lld" = "Passo %1$lld";
 "Step %lld of %lld" = "Passo %1$lld di %2$lld";
-"Step Into (F11)" = "Entra nel codice (F11)";
-"Step Out (Shift+F11)" = "Esci dal codice (Shift+F11)";
-"Step Over (F10)" = "Passa oltre (F10)";
-"Step in (F7)" = "Entra (F7)";
-"Step out (F8)" = "Esci (F8)";
-"Step over (F6)" = "Esegui passo oltre (F6)";
 "Stepping in..." = "Ingresso nella funzione...";
 "Stepping out..." = "Uscita dalla funzione...";
 "Stepping..." = "Esecuzione passo passo...";
@@ -3077,14 +3065,12 @@
 "Steps: %lld" = "Passaggi: %1$lld";
 "Stop" = "Interrompi";
 "Stop %@. Active sessions will be terminated." = "Interrompi %1$@. Le sessioni attive verranno terminate.";
-"Stop (Shift+F5)" = "Interrompi (Shift+F5)";
 "Stop Generation" = "Interrompi generazione";
 "Stop highlighting this failure" = "Interrompi l'evidenziazione di questo errore";
 "Stop local server" = "Interrompi server locale";
 "Stop on entry" = "Interrompi all'ingresso";
 "Stop on-device dictation" = "Interrompi la dettatura sul dispositivo";
 "Stop the current agent operation" = "Interrompi l'operazione corrente dell'agente";
-"Stop the current debugging session" = "Interrompi la sessione di debug corrente";
 "Stopped" = "Interrotto";
 "Stops what the agent is doing so it reads this first." = "Interrompe ciò che sta facendo l'agente, così legge prima questo.";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "Le completions memorizzate sono disattivate a meno che store sia true; il negozio separato di monitoraggio degli abusi è un'applicazione a livello di account, non un campo della richiesta.";
@@ -3946,6 +3932,7 @@
 "(commands not recorded)" = "(comandi non registrati)";
 "(command not recorded)" = "(comando non registrato)";
 "(not recorded)" = "(non registrato)";
+"Add Folder to Project..." = "Aggiungi cartella al progetto...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "Preselezionato quando aggiungi un'altra cartella a questo spazio di lavoro. Puoi cambiarlo per ogni cartella. La modalità di approvazione stabilisce quali azioni richiedono il tuo consenso.";
 "Show end-of-turn summary" = "Mostra il riepilogo a fine turno";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "Dopo ogni turno dell'agente, mostra una breve scheda con lo stato attuale, cosa è stato fatto e cosa viene dopo.";
@@ -3974,3 +3961,18 @@
 "Review Agent Changes" = "Rivedi le modifiche dell'agente";
 "Debug Current File" = "Esegui il debug del file corrente";
 "Analyze Project Conventions..." = "Analizza le convenzioni del progetto...";
+"Change Project Folder..." = "Cambia cartella del progetto...";
+"Continue debugging" = "Continua il debug";
+"Find Next" = "Trova successivo";
+"Find Previous" = "Trova precedente";
+"Pause debugging" = "Metti in pausa il debug";
+"Rename Symbol..." = "Rinomina simbolo...";
+"Step Into" = "Entra nel codice";
+"Step Out" = "Esci dal codice";
+"Step Over" = "Passa oltre";
+"Step into" = "Entra nel codice";
+"Step out" = "Esci dal codice";
+"Step over" = "Passa oltre";
+"Stop debugging" = "Interrompi il debug";
+"Toggle Breakpoint" = "Attiva/disattiva punto di interruzione";
+"Toggle Comment" = "Attiva/disattiva commento";

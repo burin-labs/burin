@@ -255,7 +255,21 @@ private struct BreadcrumbSegmentView: View {
     @State private var isHovering = false
     @State private var siblings: [SiblingEntry] = []
 
+    /// Finder's icon for a file on disk. A draft keeps its symbol.
+    private var documentPath: String? {
+        guard segment.kind == .file, let path = segment.fullPath,
+              FileManager.default.fileExists(atPath: path) else { return nil }
+        return path
+    }
+
     var body: some View {
+        HStack(spacing: 0) {
+            if let documentPath { DocumentIcon(path: documentPath) }
+            segmentButton
+        }
+    }
+
+    private var segmentButton: some View {
         Button(action: {
             onTap?()
             if segment.kind != .scope {
@@ -264,10 +278,10 @@ private struct BreadcrumbSegmentView: View {
             }
         }, label: {
             HStack(spacing: 3) {
-                if segment.kind == .file || segment.kind == .project {
-                Image(systemName: segment.icon)
-                    .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(segment.iconColor)
+                if (segment.kind == .file && documentPath == nil) || segment.kind == .project {
+                    Image(systemName: segment.icon)
+                        .font(.burin(BurinFontSize.caption))
+                        .foregroundColor(segment.iconColor)
                 }
 
                 Text(segment.label)
@@ -319,6 +333,28 @@ private struct BreadcrumbSegmentView: View {
         case .project, .folder:
             return BurinColors.textMuted
         }
+    }
+}
+
+// MARK: - Document icon
+
+/// The open file's icon, which drags the file to Finder, Terminal or a message
+/// like the icon beside a document window's title.
+struct DocumentIcon: View {
+    let path: String
+
+    private var url: URL { URL(fileURLWithPath: path) }
+
+    var body: some View {
+        Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+            .resizable()
+            .frame(width: 16, height: 16)
+            .onDrag { NSItemProvider(object: url as NSURL) }
+            .contextMenu {
+                Button(L10n.FileTree.revealInFinder) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            }
+            .help(path)
+            .accessibilityHidden(true)
     }
 }
 

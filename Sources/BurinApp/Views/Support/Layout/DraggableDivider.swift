@@ -96,6 +96,8 @@ struct DraggableDivider: View {
                 height: direction == .horizontal ? Self.hitArea : nil
             )
             .contentShape(Rectangle())
+            // The top of a vertical divider is in the title bar.
+            .background { if direction == .vertical { WindowDragArea() } }
             .onHover { hovering in
                 isHovering = hovering
                 updateCursor(hovering: hovering)

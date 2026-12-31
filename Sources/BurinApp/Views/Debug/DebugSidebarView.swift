@@ -76,7 +76,7 @@ struct DebugSidebarView: View {
                         help: HarnDebugThreadPresenter.controlHelp(
                             for: .continueExecution,
                             selectedThread: debugManager.selectedThread,
-                            fallback: L10n.Debug.continueExecution
+                            fallback: L10n.withShortcut(L10n.Debug.continueExecution, for: .debugContinue)
                         )
                     ) {
                         Task { await debugManager.continueExecution() }
@@ -88,14 +88,14 @@ struct DebugSidebarView: View {
                         help: HarnDebugThreadPresenter.controlHelp(
                             for: .pause,
                             selectedThread: debugManager.selectedThread,
-                            fallback: L10n.Debug.pause
+                            fallback: L10n.withShortcut(L10n.Debug.pause, for: .debugPause)
                         )
                     ) {
                         Task { await debugManager.pause() }
                     }
                 }
 
-                toolbarButton("arrow.right", help: L10n.Debug.stepOver) {
+                toolbarButton("arrow.right", help: L10n.withShortcut(L10n.Debug.stepOver, for: .debugStepOver)) {
                     Task { await debugManager.stepOver() }
                 }
                 .disabled(!debugManager.canInspectSelectedThread)
@@ -105,7 +105,7 @@ struct DebugSidebarView: View {
                     help: HarnDebugThreadPresenter.controlHelp(
                         for: .stepIn,
                         selectedThread: debugManager.selectedThread,
-                        fallback: L10n.Debug.stepInto
+                        fallback: L10n.withShortcut(L10n.Debug.stepInto, for: .debugStepIn)
                     )
                 ) {
                     Task { await debugManager.stepIn() }
@@ -117,7 +117,7 @@ struct DebugSidebarView: View {
                     help: HarnDebugThreadPresenter.controlHelp(
                         for: .stepOut,
                         selectedThread: debugManager.selectedThread,
-                        fallback: L10n.Debug.stepOut
+                        fallback: L10n.withShortcut(L10n.Debug.stepOut, for: .debugStepOut)
                     )
                 ) {
                     Task { await debugManager.stepOut() }
@@ -130,7 +130,7 @@ struct DebugSidebarView: View {
                     Task { await debugManager.restart() }
                 }
 
-                toolbarButton("stop.fill", color: .red, help: L10n.Debug.stop) {
+                toolbarButton("stop.fill", color: .red, help: L10n.withShortcut(L10n.Debug.stop, for: .debugStop)) {
                     Task { await debugManager.stopSession() }
                 }
             }

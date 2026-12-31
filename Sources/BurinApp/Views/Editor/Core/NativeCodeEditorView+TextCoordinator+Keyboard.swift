@@ -126,15 +126,19 @@ extension NativeCodeEditorView.Coordinator {
         return false
     }
 
-    // swiftlint:disable:next cyclomatic_complexity function_body_length
     private func handleKeybindingAction(_ event: NSEvent, in textView: NSTextView) -> Bool {
         guard let action = MainActor.assumeIsolated({ (keybindingsManager ?? .shared).matchAction(for: event) }) else {
             return false
         }
+        return perform(action, in: textView)
+    }
 
+    /// Runs a command here, whether a key or a menu item asked for it. Returns
+    /// false when it needs a saved file and there is none.
+    // swiftlint:disable:next cyclomatic_complexity function_body_length
+    func perform(_ action: KeybindingAction, in textView: NSTextView) -> Bool {
         let pos = textView.lspPosition(at: textView.selectedRange.location)
         let cursorLine = max(0, currentLine(in: textView) - 1)
-        let notification: Notification.Name
 
         switch action {
         case .gotoDefinition:
@@ -231,22 +235,13 @@ extension NativeCodeEditorView.Coordinator {
         case .toggleBreakpoint:
             breakpointCommandHandler?(cursorLine + 1)
             return true
-        case .commandPalette: notification = .commandPalette
-        case .projectSearch: notification = .openProjectSearch
-        case .save: notification = .saveFile
-        case .openFolder: notification = .openFolder
-        case .settings: notification = .openSettings
-        case .toggleTerminal: notification = .toggleTerminal
-        case .closeTab: notification = .closeTab
-        case .nextTab: notification = .nextTab
-        case .previousTab: notification = .previousTab
-        case .restartLSP: notification = .restartCurrentLSP
-        case .focusAIChat: notification = .focusAIChat
-        case .sendSelectionToAI: notification = .sendSelectionToAI
-        case .inlineAIEdit: notification = .inlineAIEdit
-        case .runLastBuild: notification = .runLastBuildCommand
+        default:
+            switch action.route {
+            case .notification(let name): NotificationCenter.default.post(name: name, object: nil)
+            case .debugger(let command): MainActor.assumeIsolated { command.perform() }
+            case .editor: return false
+            }
+            return true
         }
-        NotificationCenter.default.post(name: notification, object: nil)
-        return true
     }
 }

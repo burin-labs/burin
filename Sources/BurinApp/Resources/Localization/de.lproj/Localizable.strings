@@ -308,7 +308,6 @@
 "Add Hook" = "Hook hinzufügen";
 "Add Kubernetes manifests" = "Kubernetes-Manifeste hinzufügen";
 "Add Root" = "Root hinzufügen";
-"Add Root..." = "Stammverzeichnis hinzufügen...";
 "Add Workspace Root" = "Arbeitsbereich-Stammverzeichnis hinzufügen";
 "Add a comment before requesting changes." = "Fügen Sie vor dem Anfordern von Änderungen einen Kommentar hinzu.";
 "Add a cursor above" = "Einen Cursor darüber hinzufügen";
@@ -829,7 +828,6 @@
 "Context window:" = "Kontextfenster:";
 "Continue" = "Fortfahren";
 "Continue %@" = "Fortfahren %1$@";
-"Continue (F5)" = "Fortfahren (F5)";
 "Continue child transcript" = "Untergeordnetes Transkript fortsetzen";
 "Continue to privacy choices" = "Weiter zu den Datenschutzoptionen";
 "Continue to the demo step" = "Weiter zum Demo-Schritt";
@@ -1805,7 +1803,6 @@
 "Name" = "Name";
 "Name is required" = "Name ist erforderlich";
 "Name:" = "Name:";
-"Navigate" = "Navigieren";
 "Navigate to this code scope" = "Zu diesem Code-Bereich navigieren";
 "Needs attention" = "Benötigt Aufmerksamkeit";
 "Needs review" = "Benötigt Prüfung";
@@ -2240,8 +2237,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "Patch stimmt nicht mehr mit Zeile %1$lld überein: erwartet %2$@, gefunden %3$@";
 "Path:" = "Pfad:";
 "Pause" = "Pause";
-"Pause (F6)" = "Pause (F6)";
-"Pause (⌘⌃Y)" = "Anhalten (⌘⌃Y)";
 "Pause all panes" = "Alle Bereiche pausieren";
 "Pause teaching replay" = "Pädagogische Wiedergabe pausieren";
 "Pause to evaluate" = "Anhalten zur Bewertung";
@@ -2402,7 +2397,6 @@
 "Raw record" = "Rohdatensatz";
 "Re-anchor" = "Neu verankern";
 "Re-anchor Workspace" = "Arbeitsbereich neu verankern";
-"Re-anchor Workspace..." = "Arbeitsbereich neu verankern...";
 "Re-check" = "Erneut prüfen";
 "Reachable" = "Erreichbar";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "Lese /.well-known/mcp.json und trage den MCP-Endpunkt ein.";
@@ -3064,12 +3058,6 @@
 "Steer the agent" = "Den Agenten steuern";
 "Step %lld" = "Schritt %1$lld";
 "Step %lld of %lld" = "Schritt %1$lld von %2$lld";
-"Step Into (F11)" = "In Funktion hinein (F11)";
-"Step Out (Shift+F11)" = "Aus Funktion heraus (Shift+F11)";
-"Step Over (F10)" = "Überspringen (F10)";
-"Step in (F7)" = "Einen Schritt hineingehen (F7)";
-"Step out (F8)" = "Einen Schritt herausgehen (F8)";
-"Step over (F6)" = "Einzelschritt ausführen (F6)";
 "Stepping in..." = "Einzelschritt hinein...";
 "Stepping out..." = "Einzelschritt heraus...";
 "Stepping..." = "Einzelschritt wird ausgeführt...";
@@ -3077,14 +3065,12 @@
 "Steps: %lld" = "Schritte: %1$lld";
 "Stop" = "Stopp";
 "Stop %@. Active sessions will be terminated." = "%1$@ beenden. Aktive Sitzungen werden beendet.";
-"Stop (Shift+F5)" = "Stopp (Umschalt+F5)";
 "Stop Generation" = "Generierung stoppen";
 "Stop highlighting this failure" = "Die Hervorhebung dieses Fehlers stoppen";
 "Stop local server" = "Lokalen Server stoppen";
 "Stop on entry" = "Bei Eintritt stoppen";
 "Stop on-device dictation" = "Diktieren auf dem Gerät stoppen";
 "Stop the current agent operation" = "Die aktuelle Agentenoperation stoppen";
-"Stop the current debugging session" = "Die aktuelle Debugging-Sitzung stoppen";
 "Stopped" = "Gestoppt";
 "Stops what the agent is doing so it reads this first." = "Stoppt, was der Agent gerade tut, damit er dies zuerst liest.";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "Gespeicherte Vervollständigungen sind deaktiviert, sofern store nicht true ist; der separate Missbrauchsüberwachungs-Speicher ist eine anwendungsbezogene Einstellung auf Kontoebene und kein Anfragefeld.";
@@ -3946,6 +3932,7 @@
 "(commands not recorded)" = "(Befehle nicht aufgezeichnet)";
 "(command not recorded)" = "(Befehl nicht aufgezeichnet)";
 "(not recorded)" = "(nicht aufgezeichnet)";
+"Add Folder to Project..." = "Ordner zum Projekt hinzufügen...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "Vorausgewählt, wenn Sie diesem Arbeitsbereich einen weiteren Ordner hinzufügen. Sie können es für jeden Ordner ändern. Der Genehmigungsmodus legt fest, welche Aktionen Ihre Zustimmung brauchen.";
 "Show end-of-turn summary" = "Zusammenfassung am Ende des Durchgangs anzeigen";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "Nach jedem Durchgang des Agenten eine kurze Karte anzeigen: wo die Arbeit steht, was erledigt wurde und was als Nächstes kommt.";
@@ -3974,3 +3961,18 @@
 "Review Agent Changes" = "Agentenänderungen prüfen";
 "Debug Current File" = "Aktuelle Datei debuggen";
 "Analyze Project Conventions..." = "Projektkonventionen analysieren...";
+"Change Project Folder..." = "Projektordner ändern...";
+"Continue debugging" = "Debugging fortsetzen";
+"Find Next" = "Weitersuchen";
+"Find Previous" = "Vorheriges suchen";
+"Pause debugging" = "Debugging anhalten";
+"Rename Symbol..." = "Symbol umbenennen...";
+"Step Into" = "In Funktion hinein";
+"Step Out" = "Aus Funktion heraus";
+"Step Over" = "Überspringen";
+"Step into" = "In Funktion hinein";
+"Step out" = "Aus Funktion heraus";
+"Step over" = "Überspringen";
+"Stop debugging" = "Debugging beenden";
+"Toggle Breakpoint" = "Haltepunkt ein/aus";
+"Toggle Comment" = "Kommentar ein/aus";

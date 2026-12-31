@@ -308,7 +308,6 @@
 "Add Hook" = "Adicionar Hook";
 "Add Kubernetes manifests" = "Adicionar manifestos do Kubernetes";
 "Add Root" = "Adicionar raiz";
-"Add Root..." = "Adicionar raiz...";
 "Add Workspace Root" = "Adicionar raiz do workspace";
 "Add a comment before requesting changes." = "Adicione um comentário antes de solicitar alterações.";
 "Add a cursor above" = "Adicionar um cursor acima";
@@ -829,7 +828,6 @@
 "Context window:" = "Janela de contexto:";
 "Continue" = "Continuar";
 "Continue %@" = "Continuar %1$@";
-"Continue (F5)" = "Continuar (F5)";
 "Continue child transcript" = "Continuar transcrição filha";
 "Continue to privacy choices" = "Continuar para as opções de privacidade";
 "Continue to the demo step" = "Continuar para a etapa de demonstração";
@@ -1805,7 +1803,6 @@
 "Name" = "Nome";
 "Name is required" = "O nome é obrigatório";
 "Name:" = "Nome:";
-"Navigate" = "Navegar";
 "Navigate to this code scope" = "Navegar para este escopo de código";
 "Needs attention" = "Precisa de atenção";
 "Needs review" = "Precisa de revisão";
@@ -2240,8 +2237,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "O patch não corresponde mais à linha %1$lld: esperado %2$@, encontrado %3$@";
 "Path:" = "Caminho:";
 "Pause" = "Pausar";
-"Pause (F6)" = "Pausar (F6)";
-"Pause (⌘⌃Y)" = "Pausar (⌘⌃Y)";
 "Pause all panes" = "Pausar todos os painéis";
 "Pause teaching replay" = "Pausar reprodução do ensino";
 "Pause to evaluate" = "Pausar para avaliar";
@@ -2402,7 +2397,6 @@
 "Raw record" = "Registro bruto";
 "Re-anchor" = "Reancorar";
 "Re-anchor Workspace" = "Reancorar Espaço de Trabalho";
-"Re-anchor Workspace..." = "Reancorar Espaço de Trabalho...";
 "Re-check" = "Verificar novamente";
 "Reachable" = "Acessível";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "Leia /.well-known/mcp.json e preencha o endpoint MCP.";
@@ -3064,12 +3058,6 @@
 "Steer the agent" = "Conduzir o agente";
 "Step %lld" = "Etapa %1$lld";
 "Step %lld of %lld" = "Etapa %1$lld de %2$lld";
-"Step Into (F11)" = "Entrar na função (F11)";
-"Step Out (Shift+F11)" = "Sair da função (Shift+F11)";
-"Step Over (F10)" = "Passar por cima (F10)";
-"Step in (F7)" = "Avançar um passo (F7)";
-"Step out (F8)" = "Recuar um passo (F8)";
-"Step over (F6)" = "Avançar por cima (F6)";
 "Stepping in..." = "Entrando na função...";
 "Stepping out..." = "Saindo da função...";
 "Stepping..." = "Executando passo...";
@@ -3077,14 +3065,12 @@
 "Steps: %lld" = "Etapas: %1$lld";
 "Stop" = "Parar";
 "Stop %@. Active sessions will be terminated." = "Parar %1$@. As sessões ativas serão encerradas.";
-"Stop (Shift+F5)" = "Parar (Shift+F5)";
 "Stop Generation" = "Parar geração";
 "Stop highlighting this failure" = "Parar de destacar esta falha";
 "Stop local server" = "Parar servidor local";
 "Stop on entry" = "Parar na entrada";
 "Stop on-device dictation" = "Parar ditado no dispositivo";
 "Stop the current agent operation" = "Parar a operação atual do agente";
-"Stop the current debugging session" = "Parar a sessão de depuração atual";
 "Stopped" = "Parado";
 "Stops what the agent is doing so it reads this first." = "Interrompe o que o agente está fazendo para que leia isto primeiro.";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "As conclusões armazenadas ficam desativadas, a menos que store seja true; o armazenamento separado de monitoramento de abuso é uma aplicação no nível da conta, não um campo da solicitação.";
@@ -3946,6 +3932,7 @@
 "(commands not recorded)" = "(comandos não gravados)";
 "(command not recorded)" = "(comando não gravado)";
 "(not recorded)" = "(não gravado)";
+"Add Folder to Project..." = "Adicionar Pasta ao Projeto...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "Pré-selecionado quando você adiciona outra pasta a este espaço de trabalho. Você pode alterá-lo para cada pasta. O modo de aprovação define quais ações precisam do seu aval.";
 "Show end-of-turn summary" = "Mostrar resumo ao fim do turno";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "Após cada turno do agente, mostra um cartão curto com a situação atual, o que foi feito e o que vem a seguir.";
@@ -3974,3 +3961,18 @@
 "Review Agent Changes" = "Revisar alterações do agente";
 "Debug Current File" = "Depurar arquivo atual";
 "Analyze Project Conventions..." = "Analisar convenções do projeto...";
+"Change Project Folder..." = "Mudar a Pasta do Projeto...";
+"Continue debugging" = "Continuar a depuração";
+"Find Next" = "Buscar Seguinte";
+"Find Previous" = "Buscar Anterior";
+"Pause debugging" = "Pausar a depuração";
+"Rename Symbol..." = "Renomear símbolo...";
+"Step Into" = "Entrar na função";
+"Step Out" = "Sair da função";
+"Step Over" = "Passar por cima";
+"Step into" = "Entrar na função";
+"Step out" = "Sair da função";
+"Step over" = "Passar por cima";
+"Stop debugging" = "Parar a depuração";
+"Toggle Breakpoint" = "Alternar Ponto de Interrupção";
+"Toggle Comment" = "Alternar Comentário";
