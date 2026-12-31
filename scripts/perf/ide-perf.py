@@ -441,7 +441,12 @@ class Trial:
             if close:
                 # Measured too: a close that did nothing would leave the next
                 # press closing what it was meant to open.
-                self.driver("act", key=close, min_area=options.get("min_area", 0.01))
+                try:
+                    self.driver("act", key=close, min_area=options.get("min_area", 0.01), timeout_ms=3_000)
+                except Invalid:
+                    if open_key != "settings":
+                        raise
+                    self.driver("act", key="cmd+w", min_area=0.01)  # Settings in a window of its own.
         return {"first_ms": first, "settle_ms": settle}
 
     def open_file(self, name, search=None, **options):
