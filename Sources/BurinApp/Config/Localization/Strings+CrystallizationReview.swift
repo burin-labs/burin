@@ -10,7 +10,7 @@ import Foundation
 extension L10n {
     enum CrystallizationReview {
         static let sidebarTab = String(localized: "Workflows")
-        static let header = String(localized: "Workflow crystallization")
+        static let header = String(localized: "Learned from your sessions")
         static let inboxEmptyTitle = String(localized: "No crystallization bundles")
         static let inboxEmptyMessage = String(localized: "Drop bundles produced by `harn crystallize ... --bundle <DIR>` into .burin/crystallization/, or import a bundle directory below.")
         static let importButton = String(localized: "Import bundle…")

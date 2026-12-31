@@ -260,7 +260,8 @@ extension HarnOrchestratorSidebarStore {
                 replayOfEventId: run.replayOfEventId,
                 error: run.error,
                 resultSummary: shortSummary(for: run.result),
-                rawJSON: prettyJSON(run)
+                rawJSON: prettyJSON(run),
+                readableResult: readableResult(for: run.result)
             )
         }
         .sorted(by: { ($0.occurredAtMs ?? Int64.min) > ($1.occurredAtMs ?? Int64.min) })
@@ -333,7 +334,8 @@ extension HarnOrchestratorSidebarStore {
             dlqEntryId: payload.dlqEntryId,
             error: payload.error.nilIfDash,
             resultSummary: shortSummary(for: payload.result),
-            rawJSON: prettyJSON(payload)
+            rawJSON: prettyJSON(payload),
+            readableResult: readableResult(for: payload.result)
         )
     }
 
@@ -559,7 +561,8 @@ extension HarnOrchestratorSidebarStore {
             dlqEntryId: fields["dlq_entry_id"].nilIfDash,
             error: fields["error"].nilIfDash,
             resultSummary: fields["result"].nilIfDash,
-            rawJSON: prettyJSON(fields)
+            rawJSON: prettyJSON(fields),
+            readableResult: fields["result"].nilIfDash.flatMap { $0.hasPrefix("{") || $0.hasPrefix("[") ? nil : $0 }
         )
     }
 
@@ -614,6 +617,23 @@ extension HarnOrchestratorSidebarStore {
             return String(describing: value)
         }
         return text
+    }
+
+    /// Text the workflow wrote for a person, or nil when the result is only data.
+    static func readableResult(for value: JSONValue?) -> String? {
+        let text: String?
+        switch value {
+        case .string(let string):
+            text = string
+        case .object(let fields):
+            text = ["summary", "message", "text", "title"].lazy.compactMap { key -> String? in
+                guard case .string(let string)? = fields[key] else { return nil }
+                return Optional(string).nilIfDash
+            }.first
+        default:
+            text = nil
+        }
+        return text.nilIfDash
     }
 
     static func shortSummary(for value: JSONValue?) -> String? {

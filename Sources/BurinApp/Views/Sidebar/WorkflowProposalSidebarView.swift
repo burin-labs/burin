@@ -19,7 +19,7 @@ struct WorkflowProposalSidebarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Workflow Proposals")
+                Text("Proposed workflow changes")
                     .font(.burin(BurinFontSize.body, weight: .semibold))
                 Spacer()
                 Button("Refresh") { store.refresh() }

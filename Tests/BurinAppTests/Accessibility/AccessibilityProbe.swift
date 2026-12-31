@@ -1,0 +1,23 @@
+import AppKit
+
+/// Reads what an offscreen SwiftUI view tells assistive clients.
+@MainActor
+enum AccessibilityProbe {
+    /// SwiftUI builds its accessibility tree only once an assistive client asks for it.
+    static func enable() {
+        _ = NSApplication.shared.perform(
+            NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: true, with: "AXEnhancedUserInterface")
+    }
+
+    static func elements(_ label: String, in root: NSView) -> [NSAccessibilityProtocol] {
+        func search(_ node: Any) -> [NSAccessibilityProtocol] {
+            guard let node = node as? NSObject, node.responds(to: #selector(NSView.accessibilityChildren)) else { return [] }
+            let children = node.perform(#selector(NSView.accessibilityChildren))?.takeUnretainedValue() as? [Any] ?? []
+            let name = node.responds(to: #selector(NSView.accessibilityLabel))
+                ? node.perform(#selector(NSView.accessibilityLabel))?.takeUnretainedValue() as? String : nil
+            let own = name == label ? [unsafeBitCast(node, to: NSAccessibilityProtocol.self)] : []
+            return own + children.flatMap(search)
+        }
+        return search(root)
+    }
+}

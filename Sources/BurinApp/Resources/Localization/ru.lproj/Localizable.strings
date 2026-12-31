@@ -1,5 +1,8 @@
+"Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Здесь появятся вопросы агентов, запросы на одобрение, а также завершенные, неудачные и пропущенные сеансы рабочих процессов.";
+"Back to Workflows" = "Назад к рабочим процессам";
 "Burin could not save your key. Try again." = "Burin не удалось сохранить ваш ключ. Попробуйте ещё раз.";
 "2" = "2";
+"Failed work" = "Неудавшаяся работа";
 "Folder (project root if empty)" = "Папка (корень проекта, если пусто)";
 "4" = "4";
 "8" = "8";
@@ -11,6 +14,14 @@
 " " = " ";
 "  • %@" = "  • %1$@";
 " vs " = " против ";
+"Inbox, requests: %lld, notifications: %lld" = "Входящие, запросы: %1$lld, уведомления: %2$lld";
+"Learned from your sessions" = "Изучено по вашим сеансам";
+"More tabs. Current view: %@" = "Другие вкладки. Текущий вид: %1$@";
+"Permission records" = "Записи о разрешениях";
+"Proposed workflow changes" = "Предлагаемые изменения рабочих процессов";
+"Recorded changes" = "Записанные изменения";
+"See what agents were allowed to do in this project." = "Посмотрите, что агентам было разрешено делать в этом проекте.";
+"Show in sidebar" = "Показать на боковой панели";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Показывать, какие файлы восстановит откат, и сначала спрашивать, или откатывать сразу. Если откат оставит файл как есть или не сможет что-то отменить, вопрос всё равно задаётся.";
 "When you rewind to a message" = "Когда вы отматываете назад к сообщению";
 "\"Hello, \\(name)!\"" = "\"Привет, \\(name)!\"";
@@ -351,7 +362,6 @@
 "Agent activity: %@" = "Активность агента: %1$@";
 "Agent model picker" = "Выбор модели агента";
 "Agent pane layout" = "Макет панели агента";
-"Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "Вопросы, подтверждения и эскалации агента появятся здесь, когда сеансу Harn потребуется ваше участие.";
 "Agent response complete." = "Ответ агента завершён.";
 "Agent run mode" = "Режим запуска агента";
 "Agent sessions" = "Сеансы агента";
@@ -437,7 +447,6 @@
 "Approval needed" = "Требуется одобрение";
 "Approval policy" = "Политика одобрения";
 "Approvals" = "Одобрения";
-"Approvals, permissions, workflow history, and recovery tools. Current view: %@" = "Одобрения, разрешения, история рабочего процесса и инструменты восстановления. Текущий вид: %1$@";
 "Approve" = "Утвердить";
 "Approve & execute" = "Утвердить и выполнить";
 "Approved" = "Утверждено";
@@ -780,7 +789,6 @@
 "Compare conflict" = "Конфликт при сравнении";
 "Compatibility: %@" = "Совместимость: %1$@";
 "Completed" = "Завершено";
-"Completed, failed, blocked, and missed workflow sessions will appear here." = "Завершенные, неудачные, заблокированные и пропущенные сеансы рабочего процесса будут отображаться здесь.";
 "Composing day plan..." = "Формирование плана дня...";
 "Composition" = "Состав";
 "Composition %@ %@, %@, %lld child operations" = "Состав %1$@ %2$@, %3$@, %4$lld дочерних операций";
@@ -2922,7 +2930,6 @@
 "Show more or less of the transcript" = "Показывать больше или меньше расшифровки";
 "Show omitted lines" = "Показывать опущенные строки";
 "Show or hide agent sessions" = "Показывать или скрывать сеансы агента";
-"Show or hide nested symbols" = "Показывать или скрывать вложенные символы";
 "Show or hide replace controls" = "Показывать или скрывать элементы замены";
 "Show or hide replace options" = "Показывать или скрывать параметры замены";
 "Show or hide the assistant" = "Показывать или скрывать помощника";
@@ -3458,9 +3465,6 @@
 "Worker branch and base ref are required for review actions." = "Для действий проверки требуются рабочая ветка и базовый ref.";
 "Workflow" = "Рабочий процесс";
 "Workflow %@" = "Рабочий процесс %1$@";
-"Workflow Center" = "Центр рабочих процессов";
-"Workflow Proposals" = "Предложения рабочих процессов";
-"Workflow crystallization" = "Кристаллизация рабочего процесса";
 "Workflow inbox" = "Входящие рабочих процессов";
 "Workflow notifications: %lld" = "Уведомления рабочего процесса: %1$lld";
 "Workflows" = "Рабочие процессы";

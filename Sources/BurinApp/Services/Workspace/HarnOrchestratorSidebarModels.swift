@@ -163,6 +163,8 @@ struct HarnDispatchRun: Identifiable, Equatable {
     let error: String?
     let resultSummary: String?
     let rawJSON: String
+    /// The part of the result written for a person; nil when it is only data.
+    var readableResult: String?
 
     var timestampText: String {
         guard let occurredAtMs else { return "Unknown" }
@@ -324,6 +326,8 @@ struct HarnSidebarReplayResult {
     let error: String?
     let resultSummary: String?
     let rawJSON: String
+    /// The part of the result written for a person; nil when it is only data.
+    var readableResult: String?
 
     var asRun: HarnDispatchRun {
         HarnDispatchRun(
@@ -339,7 +343,8 @@ struct HarnSidebarReplayResult {
             replayOfEventId: replayOfEventId,
             error: error,
             resultSummary: resultSummary,
-            rawJSON: rawJSON
+            rawJSON: rawJSON,
+            readableResult: readableResult
         )
     }
 }
