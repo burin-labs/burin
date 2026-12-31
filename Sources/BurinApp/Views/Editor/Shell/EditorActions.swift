@@ -98,17 +98,14 @@ extension EditorView {
     /// Ensure a document is loaded and tracked for the given path.
     @discardableResult
     private func ensureDocumentLoaded(for path: String) -> Bool {
-        if openDocuments[path] == nil {
-            let doc = DocumentModel(filePath: path)
-            if let error = doc.lastError {
-                NotificationManager.shared.addNotification(.error("Could not open \(doc.fileName)", detail: error))
-                if selectedFilePath == path { selectedFilePath = openTabPaths.last }
-                return false
-            }
-            openDocuments[path] = doc
+        do {
+            try openDocuments.open(path)
+        } catch {
+            NotificationManager.shared.addNotification(.error("Could not open \(error.fileName)", detail: error.reason))
+            if selectedFilePath == path { selectedFilePath = openTabPaths.last }
+            return false
         }
         if !openTabPaths.contains(path) { openTabPaths.append(path) }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
         return true
     }
 
@@ -123,7 +120,6 @@ extension EditorView {
         if let first = files.first {
             selectedFilePath = first.originalPath
         }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
     }
 
     func discardRecoveredFiles(_ files: [RecoverableFile]) {
@@ -131,7 +127,6 @@ extension EditorView {
             guard let doc = openDocuments[file.originalPath] else { continue }
             doc.reloadFromDiskSync()
         }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
     }
 
     func openFile(at path: String) {
@@ -185,9 +180,7 @@ extension EditorView {
         openTabPaths.removeAll { $0 == path }
         pinnedTabPaths.remove(path)
         if previewTabPath == path { previewTabPath = nil }
-        openDocuments[path]?.stopWatching()
-        openDocuments.removeValue(forKey: path)
-        UnsavedChangesManager.shared.openDocuments = openDocuments
+        openDocuments.close(path)
         if selectedFilePath == path { selectedFilePath = openTabPaths.last }
         tabCloseRequest?.paths.removeAll { $0 == path }
     }
@@ -252,7 +245,7 @@ extension EditorView {
         let path = UntitledFilePlanner.nextUntitledPath(
             selectedFilePath: resolvedSelectedPath,
             projectRoot: fileSystem.rootPath,
-            openDocumentPaths: Set(openDocuments.keys)
+            openDocumentPaths: Set(openDocuments.all.keys)
         )
         openFile(at: path)
         openDocuments[path]?.markAsUnsavedDraft()
@@ -267,7 +260,7 @@ extension EditorView {
         let path = UntitledFilePlanner.nextUntitledPath(
             selectedFilePath: resolvedSelectedPath,
             projectRoot: fileSystem.rootPath,
-            openDocumentPaths: Set(openDocuments.keys),
+            openDocumentPaths: Set(openDocuments.all.keys),
             preferredExtension: ext
         )
         openFile(at: path)
@@ -297,7 +290,7 @@ extension EditorView {
     // MARK: - Save All
 
     func saveAllOpenFiles() {
-        let draftPaths = openDocuments.compactMap { path, doc in
+        let draftPaths = openDocuments.all.compactMap { path, doc in
             doc.hasUnsavedChanges && doc.isUntitledDraft ? path : nil
         }
         if let firstDraftPath = draftPaths.first {
@@ -308,7 +301,7 @@ extension EditorView {
                 )
             }
         }
-        for (path, doc) in openDocuments where doc.hasUnsavedChanges && !doc.isUntitledDraft {
+        for (path, doc) in openDocuments.all where doc.hasUnsavedChanges && !doc.isUntitledDraft {
             Task { await saveWithFormatting(doc: doc, path: path) }
         }
     }
@@ -360,9 +353,9 @@ extension EditorView {
     }
 
     private func remapDraftDocument(from oldPath: String, to newPath: String) {
-        guard let doc = openDocuments.removeValue(forKey: oldPath) else { return }
+        guard let doc = openDocuments[oldPath] else { return }
         doc.prepareForFirstSave(at: newPath)
-        openDocuments[newPath] = doc
+        openDocuments.rename(oldPath, to: newPath)
         openTabPaths = openTabPaths.map { $0 == oldPath ? newPath : $0 }
         tabCloseRequest?.paths = tabCloseRequest?.paths.map { $0 == oldPath ? newPath : $0 } ?? []
 
@@ -380,7 +373,6 @@ extension EditorView {
         if let session = mergeConflictSessions.removeValue(forKey: oldPath) {
             mergeConflictSessions[newPath] = session
         }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
         editorActionsLogger.info(
             "Promoted untitled draft from \(oldPath, privacy: .private(mask: .hash)) to \(newPath, privacy: .private(mask: .hash))"
         )

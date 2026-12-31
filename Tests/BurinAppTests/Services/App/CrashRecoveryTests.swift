@@ -297,11 +297,10 @@ final class UnsavedChangesManagerCacheTests: XCTestCase {
         let manager = UnsavedChangesManager.shared
         manager.clearCache()
         manager.projectRoot = projectRoot.path
-        manager.openDocuments.removeAll()
 
-        let doc = DocumentModel(filePath: fileURL.path)
+        let documents = OpenDocuments()
+        let doc = try documents.open(fileURL.path)
         doc.change(to: "print(\"unsaved\")\n", basedOn: doc.content)
-        manager.openDocuments[fileURL.path] = doc
 
         manager.cacheUnsavedContent()
 
@@ -310,7 +309,7 @@ final class UnsavedChangesManagerCacheTests: XCTestCase {
         XCTAssertEqual(manager.restoreCachedContent(for: fileURL.path), "print(\"unsaved\")\n")
 
         manager.clearCache()
-        manager.openDocuments.removeAll()
+        documents.closeAll()
         manager.projectRoot = nil
     }
 }
