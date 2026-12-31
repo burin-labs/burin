@@ -139,7 +139,8 @@ struct CatalogModelPickerContent: View {
                 pickerBody
             }
         }
-        .padding(16)
+        // Inside a settings card the card already sets the edge.
+        .padding(scrollsContent ? 16 : 0)
     }
 
     private var pickerBody: some View {
