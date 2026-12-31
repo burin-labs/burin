@@ -24,7 +24,9 @@ final class TranscriptScrollFollower: ObservableObject {
     private var isReaderScrolling = false
     private var isPinning = false
     private var lastOffset: CGFloat = 0
-    private var lastContentHeight: CGFloat = 0
+    /// True from a resize until the end of its run-loop turn. SwiftUI also
+    /// moves the offset in that turn, once it has measured the new rows.
+    private var isResizing = false
 
     func attach(to scrollView: NSScrollView) {
         guard self.scrollView !== scrollView else { return }
@@ -39,8 +41,8 @@ final class TranscriptScrollFollower: ObservableObject {
             $0.pinIfFollowing()
         }
         observe(NSView.boundsDidChangeNotification, scrollView.contentView) { $0.offsetChanged() }
-        observe(NSView.frameDidChangeNotification, scrollView.contentView) { $0.pinIfFollowing() }
-        observe(NSView.frameDidChangeNotification, scrollView.documentView) { $0.pinIfFollowing() }
+        observe(NSView.frameDidChangeNotification, scrollView.contentView) { $0.resized() }
+        observe(NSView.frameDidChangeNotification, scrollView.documentView) { $0.resized() }
         pinIfFollowing()
     }
 
@@ -77,7 +79,6 @@ final class TranscriptScrollFollower: ObservableObject {
         let offset: CGFloat
         /// The offset that shows the last line.
         let end: CGFloat
-        let contentHeight: CGFloat
     }
 
     private var geometry: Geometry? {
@@ -85,30 +86,32 @@ final class TranscriptScrollFollower: ObservableObject {
         let clip = scrollView.contentView
         let insets = scrollView.contentInsets
         let end = content.frame.height + insets.bottom - clip.bounds.height
-        return Geometry(offset: clip.bounds.minY, end: max(end, -insets.top), contentHeight: content.frame.height)
+        return Geometry(offset: clip.bounds.minY, end: max(end, -insets.top))
+    }
+
+    private func resized() {
+        pinIfFollowing()
+        guard !isResizing else { return }
+        isResizing = true
+        DispatchQueue.main.async { [weak self] in
+            self?.isResizing = false
+            self?.pinIfFollowing()
+        }
     }
 
     private func offsetChanged() {
         guard !isPinning, let now = geometry else { return }
         let movedUp = now.offset < lastOffset - 0.5
-        let contentResized = abs(now.contentHeight - lastContentHeight) > 0.5
         lastOffset = now.offset
-        lastContentHeight = now.contentHeight
         if now.end - now.offset <= Self.tolerance {
             if !isFollowing { isFollowing = true }
-        } else if movedUp, isFollowing {
-            // Rows above get measured as they appear, which also moves the
-            // offset. Only a move the reader made ends following.
-            let event = NSApplication.shared.currentEvent?.type
-            if isReaderScrolling || !contentResized || event == .scrollWheel || event == .keyDown {
-                isFollowing = false
-            }
+        } else if movedUp, isFollowing, isReaderScrolling || !isResizing {
+            isFollowing = false
         }
     }
 
     private func pinIfFollowing() {
         guard isFollowing, !isReaderScrolling, !isPinning, let scrollView, let now = geometry else { return }
-        lastContentHeight = now.contentHeight
         lastOffset = now.end
         guard abs(now.end - now.offset) > 0.5 else { return }
         isPinning = true

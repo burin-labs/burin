@@ -186,6 +186,12 @@ final class MountedAssistantPane {
         for _ in 0..<passes { step() }
     }
 
+    /// Rows fade in; wait that out before comparing pixels.
+    func waitForAnimations() {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        settle()
+    }
+
     private func step() {
         RunLoop.main.run(mode: .default, before: Date())
         host.layoutSubtreeIfNeeded()
