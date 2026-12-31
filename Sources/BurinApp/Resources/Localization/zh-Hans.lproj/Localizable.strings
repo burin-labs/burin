@@ -847,6 +847,7 @@
 "Copied %@." = "已复制 %1$@。";
 "Copied profile bulletin JSON." = "已复制资料简报 JSON。";
 "Copy" = "复制";
+"Copy command" = "复制命令";
 "Copy Block" = "复制块";
 "Copy File Name" = "复制文件名";
 "Copy Filtered as JSON" = "复制筛选结果为 JSON";
@@ -1573,6 +1574,8 @@
 "Job" = "任务";
 "Join" = "加入";
 "Join the lines" = "合并这些行";
+"Jump to latest" = "跳到最新";
+"Scroll to the newest message and keep following" = "滚动到最新消息并持续跟随";
 "Jump to symbol %@" = "跳转到符号 %1$@";
 "Jump to the next cursor or file location" = "跳转到下一个光标或文件位置";
 "Jump to the next search result (Enter)" = "跳转到下一个搜索结果（Enter）";
@@ -2502,6 +2505,8 @@
 "Remove worktree at %@?\nBranch: %@" = "要删除 %1$@ 处的 worktree 吗？\n分支：%2$@";
 "Removed" = "已移除";
 "Rename" = "重命名";
+"Rename chat" = "重命名聊天";
+"Rename chat..." = "重命名聊天...";
 "Rename %@" = "重命名 %1$@";
 "Rename Symbol" = "重命名符号";
 "Rename everywhere" = "在所有位置重命名";

@@ -847,6 +847,7 @@
 "Copied %@." = "Copied %1$@.";
 "Copied profile bulletin JSON." = "Copied profile bulletin JSON.";
 "Copy" = "Copy";
+"Copy command" = "Copy command";
 "Copy Block" = "Copy Block";
 "Copy File Name" = "Copy File Name";
 "Copy Filtered as JSON" = "Copy Filtered as JSON";
@@ -1573,6 +1574,8 @@
 "Job" = "Job";
 "Join" = "Join";
 "Join the lines" = "Join the lines";
+"Jump to latest" = "Jump to latest";
+"Scroll to the newest message and keep following" = "Scroll to the newest message and keep following";
 "Jump to symbol %@" = "Jump to symbol %1$@";
 "Jump to the next cursor or file location" = "Jump to the next cursor or file location";
 "Jump to the next search result (Enter)" = "Jump to the next search result (Enter)";
@@ -2502,6 +2505,8 @@
 "Remove worktree at %@?\nBranch: %@" = "Remove worktree at %1$@?\nBranch: %2$@";
 "Removed" = "Removed";
 "Rename" = "Rename";
+"Rename chat" = "Rename chat";
+"Rename chat..." = "Rename chat...";
 "Rename %@" = "Rename %1$@";
 "Rename Symbol" = "Rename Symbol";
 "Rename everywhere" = "Rename everywhere";

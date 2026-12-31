@@ -846,6 +846,7 @@
 "Copied %@." = "Скопировано %1$@.";
 "Copied profile bulletin JSON." = "JSON бюллетеня профиля скопирован.";
 "Copy" = "Копировать";
+"Copy command" = "Копировать команду";
 "Copy Block" = "Копировать блок";
 "Copy File Name" = "Копировать имя файла";
 "Copy Filtered as JSON" = "Копировать отфильтрованное как JSON";
@@ -1572,6 +1573,8 @@
 "Job" = "Задача";
 "Join" = "Присоединиться";
 "Join the lines" = "Объединить строки";
+"Jump to latest" = "К последнему";
+"Scroll to the newest message and keep following" = "Прокрутить к последнему сообщению и следить за ответом";
 "Jump to symbol %@" = "Перейти к символу %1$@";
 "Jump to the next cursor or file location" = "Перейти к следующему курсору или расположению файла";
 "Jump to the next search result (Enter)" = "Перейти к следующему результату поиска (Enter)";
@@ -2502,6 +2505,8 @@
 "Remove worktree at %@?\nBranch: %@" = "Удалить worktree в %1$@?\nВетка: %2$@";
 "Removed" = "Удалено";
 "Rename" = "Переименовать";
+"Rename chat" = "Переименовать чат";
+"Rename chat..." = "Переименовать чат...";
 "Rename %@" = "Переименовать %1$@";
 "Rename Symbol" = "Переименовать символ";
 "Rename everywhere" = "Переименовать везде";

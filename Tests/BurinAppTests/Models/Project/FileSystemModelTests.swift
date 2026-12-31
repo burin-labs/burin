@@ -106,6 +106,59 @@ final class FileSystemModelTests: XCTestCase {
     }
 
     @MainActor
+    func testSelectingFileInExpandedFolderDoesNotReassignTree() async throws {
+        let nested = "\(tempDir!)/Sources/Editor"
+        try FileManager.default.createDirectory(atPath: nested, withIntermediateDirectories: true)
+        for name in ["A.swift", "B.swift"] {
+            XCTAssertTrue(FileManager.default.createFile(atPath: "\(nested)/\(name)", contents: nil))
+        }
+        let model = FileSystemModel()
+        model.rootPath = tempDir
+        model.restoreExpandedDirectories([])
+        await model.awaitPendingScan()
+
+        var publishes = 0
+        let observation = model.objectWillChange.sink { publishes += 1 }
+        defer { observation.cancel() }
+        model.revealFile(path: "\(nested)/A.swift")
+        XCTAssertGreaterThan(publishes, 0, "Revealing a file in a collapsed folder expands it")
+        XCTAssertEqual(model.rootNodes.first?.isLoadingChildren, true, "An unread folder is read off the main actor")
+        await model.awaitPendingScan()
+        XCTAssertEqual(model.rootNodes.first?.isLoadingChildren, false)
+        XCTAssertEqual(model.rootNodes.first?.children?.first?.children?.count, 2)
+
+        publishes = 0
+        model.revealFile(path: "\(nested)/B.swift")
+        model.revealDirectory(path: nested)
+        XCTAssertEqual(publishes, 0, "Nothing was collapsed, so nothing changes")
+
+        // A folder the user collapsed opens again, along with what was open in it.
+        model.toggleExpanded(node: try XCTUnwrap(model.rootNodes.first))
+        model.revealFile(path: "\(nested)/B.swift")
+        XCTAssertEqual(model.rootNodes.first?.isExpanded, true)
+    }
+
+    /// Expanding by hand and revealing a file below share one load, so neither
+    /// result replaces the other.
+    @MainActor
+    func testRevealWhileAFolderIsLoadingExpandsTheWholePath() async throws {
+        let nested = "\(tempDir!)/Sources/Editor"
+        try FileManager.default.createDirectory(atPath: nested, withIntermediateDirectories: true)
+        XCTAssertTrue(FileManager.default.createFile(atPath: "\(nested)/A.swift", contents: nil))
+        let model = FileSystemModel()
+        model.rootPath = tempDir
+        model.restoreExpandedDirectories([])
+        await model.awaitPendingScan()
+
+        model.toggleExpanded(node: try XCTUnwrap(model.rootNodes.first))
+        model.revealFile(path: "\(nested)/A.swift")
+        await model.awaitPendingScan()
+        let editor = try XCTUnwrap(model.rootNodes.first?.children?.first)
+        XCTAssertTrue(editor.isExpanded)
+        XCTAssertEqual(editor.children?.map(\.name), ["A.swift"])
+    }
+
+    @MainActor
     func testFiveThousandFileRestoreAndSupersedingChangeStayAsynchronous() async throws {
         let paths = (0..<5_000).map { "\(tempDir!)/file-\($0).swift" }
         for path in paths {

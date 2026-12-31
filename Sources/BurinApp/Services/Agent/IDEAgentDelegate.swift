@@ -885,10 +885,7 @@ extension IDEAgentDelegate {
         guard batch.chunkCount > 0 else { return }
         for nodeId in batch.nodeOrder {
             guard let chunks = batch.deltas[nodeId] else { continue }
-            let text = chunks.joined()
-            tree.updateEntry(id: nodeId) { entry in
-                entry.text += text
-            }
+            tree.appendText(chunks.joined(), to: nodeId)
         }
         StreamingPresentationDiagnostics.recordFlush(chunkCount: batch.chunkCount)
         logger.debug("Published streaming batch containing \(batch.chunkCount, privacy: .public) provider chunks across \(batch.nodeOrder.count, privacy: .public) transcript nodes")

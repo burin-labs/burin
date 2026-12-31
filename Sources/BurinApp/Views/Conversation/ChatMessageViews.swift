@@ -227,6 +227,7 @@ struct ChatEntryView: View {
                 .padding(.top, BurinSpacing.xxs)
             }
         }
+        .countingEvaluations(.messageRow)
     }
 }
 

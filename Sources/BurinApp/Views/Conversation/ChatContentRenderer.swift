@@ -51,6 +51,22 @@ struct ContentBlockRendererView: View {
     }
 }
 
+enum ChatMarkdown {
+    /// One paragraph or table cell, keeping single line breaks. Nil when it
+    /// cannot be parsed.
+    @MainActor
+    static func parse(_ text: String) -> AttributedString? {
+        ConversationRenderDiagnostics.record(.markdownParse)
+        return try? AttributedString(
+            markdown: text.replacingOccurrences(of: "\n", with: "  \n"),
+            options: .init(
+                interpretedSyntax: .full,
+                failurePolicy: .returnPartiallyParsedIfPossible
+            )
+        )
+    }
+}
+
 struct MarkdownTextBlockView: View {
     let text: String
 
@@ -62,15 +78,14 @@ struct MarkdownTextBlockView: View {
             .filter { !$0.isEmpty }
     }
 
-    private func renderedMarkdown(for paragraph: String) -> AttributedString? {
-        let markdown = paragraph.replacingOccurrences(of: "\n", with: "  \n")
-        return (try? AttributedString(
-            markdown: markdown,
-            options: .init(
-                interpretedSyntax: .full,
-                failurePolicy: .returnPartiallyParsedIfPossible
-            )
-        )).map(Self.flattenedBlocks)
+    /// Each paragraph is parsed on its own, so while a reply grows only its
+    /// last paragraph is new and the rest come from here.
+    private static let memo = RenderMemo<String, AttributedString>()
+
+    private static func rendered(_ paragraph: String) -> AttributedString {
+        memo.value(for: paragraph, cost: paragraph.utf8.count) {
+            ChatMarkdown.parse(paragraph).map(flattenedBlocks) ?? AttributedString(paragraph)
+        }
     }
 
     /// `Text` draws inline styles but ignores block structure, so list items and
@@ -117,7 +132,7 @@ struct MarkdownTextBlockView: View {
         var joined = AttributedString()
         for (index, paragraph) in paragraphs.enumerated() {
             if index > 0 { joined.append(AttributedString("\n\n")) }
-            joined.append(renderedMarkdown(for: paragraph) ?? AttributedString(paragraph))
+            joined.append(Self.rendered(paragraph))
         }
         return joined
     }
@@ -138,15 +153,10 @@ struct TableBlockView: View {
     let headers: [String]
     let rows: [[String]]
 
+    private static let memo = RenderMemo<String, AttributedString?>()
+
     private func inlineMarkdown(_ text: String, weight: Font.Weight = .regular) -> some View {
-        let markdown = text.replacingOccurrences(of: "\n", with: "  \n")
-        let rendered = try? AttributedString(
-            markdown: markdown,
-            options: .init(
-                interpretedSyntax: .full,
-                failurePolicy: .returnPartiallyParsedIfPossible
-            )
-        )
+        let rendered = Self.memo.value(for: text, cost: text.utf8.count) { ChatMarkdown.parse(text) }
 
         return Group {
             if let rendered {
@@ -173,7 +183,7 @@ struct TableBlockView: View {
                     }
                 }
             }
-            .background(Color(nsColor: .controlBackgroundColor))
+            .background(BurinColors.surfaceSubtle)
 
             Divider()
 
@@ -195,7 +205,7 @@ struct TableBlockView: View {
                 }
             }
         }
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
+        .background(BurinColors.sectionBackground)
         .continuousCornerRadius(BurinCornerRadius.md)
         .overlay(
             RoundedRectangle(cornerRadius: 6)

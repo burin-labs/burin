@@ -55,7 +55,7 @@ struct TruncatedContentView: View {
                 ContentBlockRendererView(block: block, isStreaming: false)
             }
 
-            Button(action: { withAnimation(.easeInOut(duration: 0.2)) { isExpanded = true } }, label: {
+            Button(action: { withAnimation(BurinMotion.standard) { isExpanded = true } }, label: {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.down")
                         .font(.burin(BurinFontSize.micro))

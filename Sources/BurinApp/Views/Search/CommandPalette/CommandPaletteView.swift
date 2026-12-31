@@ -7,60 +7,6 @@ import SwiftUI
 import AppKit
 import BurinCore
 
-// MARK: - View Model
-
-/// State holder for the command palette. Using an `ObservableObject` (rather
-/// than bare `@State` on the View struct) ensures every read in the body —
-/// including those reached through helper computed properties — goes through
-/// the same published storage, so SwiftUI's dependency tracking picks them
-/// up and re-renders on change. A previous iteration used View-struct proxy
-/// computed properties, which SwiftUI's tracker does not follow through into
-/// the underlying `@Published`, causing subviews to render stale data.
-@MainActor
-final class CommandPaletteState: ObservableObject {
-    @Published var searchText: String = ""
-    @Published var allFiles: [String] = []
-    @Published var fileResults: [FuzzyMatch] = []
-    @Published var recentFilePaths: Set<String> = []
-    @Published var selectedIndex: Int = 0
-
-    let maxResults = 25
-
-    func updateQuery(_ newValue: String, rootPath: String?) {
-        searchText = newValue
-        selectedIndex = 0
-        recompute(rootPath: rootPath)
-    }
-
-    func updateAllFiles(_ files: [String], rootPath: String?) {
-        allFiles = files
-        recompute(rootPath: rootPath)
-    }
-
-    func clearForModeChange(rootPath: String?) {
-        searchText = ""
-        selectedIndex = 0
-        recompute(rootPath: rootPath)
-    }
-
-    func recompute(rootPath: String?) {
-        guard let root = rootPath else {
-            fileResults = []
-            recentFilePaths = []
-            return
-        }
-        let (results, recents) = computeCommandPaletteFileResults(
-            query: searchText,
-            rootPath: root,
-            allFiles: allFiles,
-            recentlyOpenedFiles: EditorStateProvider.shared.recentlyOpenedFiles,
-            maxResults: maxResults
-        )
-        fileResults = results
-        recentFilePaths = recents
-    }
-}
-
 // MARK: - Command Palette View
 
 struct CommandPaletteView: View {
@@ -79,8 +25,7 @@ struct CommandPaletteView: View {
 
     @StateObject var state = CommandPaletteState()
 
-    private let maxResults = 25
-    private let hiddenNames = defaultHiddenNames
+    private var maxResults: Int { state.maxResults }
 
     // MARK: - Action Results
 
@@ -97,7 +42,8 @@ struct CommandPaletteView: View {
 
     var currentResultCount: Int {
         switch mode {
-        case .files: return state.fileResults.count
+        // The rows for the text just typed are not known yet.
+        case .files: return state.isFileResultsPending ? maxResults : state.fileResults.count
         case .actions: return filteredActionResults.count
         }
     }
@@ -130,9 +76,7 @@ struct CommandPaletteView: View {
                     CommandPaletteTextField(
                         text: state.searchText,
                         placeholder: mode == .files ? L10n.CommandPalette.searchFilesPlaceholder : L10n.CommandPalette.searchCommandsPlaceholder,
-                        onTextChange: { [state, fileSystem] newValue in
-                            state.updateQuery(newValue, rootPath: fileSystem.rootPath)
-                        },
+                        onTextChange: { [state] newValue in state.updateQuery(newValue) },
                         onSubmit: { executeSelected() },
                         onMoveUp: { moveSelection(by: -1) },
                         onMoveDown: { moveSelection(by: 1) },
@@ -170,33 +114,24 @@ struct CommandPaletteView: View {
                 }
             }
             .background(
-                RoundedRectangle(cornerRadius: 10)
+                RoundedRectangle(cornerRadius: BurinCornerRadius.xl)
                     .fill(.ultraThickMaterial)
                     .shadow(color: .black.opacity(0.5), radius: 20, y: 8)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .clipShape(RoundedRectangle(cornerRadius: BurinCornerRadius.xl))
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color(nsColor: .separatorColor).opacity(0.3), lineWidth: 1)
+                RoundedRectangle(cornerRadius: BurinCornerRadius.xl)
+                    .stroke(BurinColors.border, lineWidth: BurinControlTokens.borderWidth)
             )
             .frame(width: 560)
             .frame(maxHeight: .infinity, alignment: .top)
             .padding(.top, 80)
             .onAppear {
-                state.updateQuery("", rootPath: fileSystem.rootPath)
-                if let root = fileSystem.rootPath {
-                    let hidden = hiddenNames
-                    Task.detached(priority: .userInitiated) { [state] in
-                        let files = collectProjectFiles(from: root, hiddenNames: hidden)
-                        await MainActor.run {
-                            state.updateAllFiles(files, rootPath: root)
-                        }
-                    }
-                }
+                state.open(rootPath: fileSystem.rootPath, files: fileSystem.commandPaletteFiles)
             }
-            .onDisappear {}
+            .onDisappear { state.close() }
             .onChange(of: mode) {
-                state.clearForModeChange(rootPath: fileSystem.rootPath)
+                state.updateQuery("")
             }
         }
     }
@@ -208,7 +143,7 @@ struct CommandPaletteView: View {
         let results = state.fileResults
         if !results.isEmpty {
             Divider()
-                .background(Color(nsColor: .separatorColor).opacity(0.3))
+                .background(BurinColors.border)
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -232,9 +167,9 @@ struct CommandPaletteView: View {
                     }
                 }
             }
-        } else if !state.searchText.isEmpty {
+        } else if !state.searchText.isEmpty && !state.isFileResultsPending {
             Divider()
-                .background(Color(nsColor: .separatorColor).opacity(0.3))
+                .background(BurinColors.border)
 
             Text(L10n.CommandPalette.noMatchingFiles)
                 .foregroundColor(.secondary)
@@ -251,7 +186,7 @@ struct CommandPaletteView: View {
         let results = filteredActionResults
         if !results.isEmpty {
             Divider()
-                .background(Color(nsColor: .separatorColor).opacity(0.3))
+                .background(BurinColors.border)
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -277,7 +212,7 @@ struct CommandPaletteView: View {
             }
         } else if !state.searchText.isEmpty {
             Divider()
-                .background(Color(nsColor: .separatorColor).opacity(0.3))
+                .background(BurinColors.border)
 
             Text(L10n.CommandPalette.noMatchingCommands)
                 .foregroundColor(.secondary)
@@ -347,7 +282,7 @@ struct CommandPaletteView: View {
         .accessibilityHint(directory.isEmpty ? L10n.CommandPaletteExt.openFileHint : L10n.CommandPaletteExt.openFileFrom(directory))
     }
 
-    /// Builds a Text view with matched characters highlighted in orange+bold.
+    /// Builds a Text view with matched characters in bold and the accent color.
     /// `offset` is the starting index of this substring within the full relative path.
     private func highlightedText(
         _ text: String,
@@ -356,21 +291,21 @@ struct CommandPaletteView: View {
         font: Font,
         baseColor: Color
     ) -> Text {
-        let chars = Array(text)
         let matchSet = Set(matchedIndices.map { $0 - offset })
-        return chars.enumerated().reduce(Text("")) { acc, pair in
-            let (i, ch) = pair
-            if matchSet.contains(i) {
-                return acc + Text(String(ch))
-                    .font(font)
-                    .foregroundColor(.orange)
-                    .bold()
-            } else {
-                return acc + Text(String(ch))
-                    .font(font)
-                    .foregroundColor(baseColor)
-            }
+        var highlighted = AttributedString()
+        // One run per stretch of matched or unmatched characters.
+        let characters = Array(text)
+        var start = 0
+        while start < characters.count {
+            let isMatch = matchSet.contains(start)
+            let end = characters.indices[start...].first { matchSet.contains($0) != isMatch } ?? characters.count
+            var run = AttributedString(String(characters[start..<end]))
+            run.font = isMatch ? font.bold() : font
+            run.foregroundColor = isMatch ? BurinColors.accent : baseColor
+            highlighted += run
+            start = end
         }
+        return Text(highlighted)
     }
 
     @ViewBuilder
