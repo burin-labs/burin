@@ -33,7 +33,7 @@ extension SettingsView {
                 Text(SettingsL10n.Model.modelScopeHint)
             }
             .font(.burin(BurinFontSize.label))
-            .foregroundColor(.gray)
+            .foregroundColor(BurinColors.textMuted)
 
             if let error = modelRegistry.selectionPersistenceError {
                 Label(
@@ -53,10 +53,10 @@ extension SettingsView {
         HStack(spacing: 8) {
             Image(systemName: modelRegistry.selectedProvider.iconName)
                 .font(.burin(BurinFontSize.body))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
             Text(SettingsL10n.Model.provider)
                 .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             Spacer()
 
@@ -96,7 +96,7 @@ extension SettingsView {
         VStack(alignment: .leading, spacing: 6) {
             Text(SettingsL10n.Model.dataHandlingTitle)
                 .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             Text(SettingsL10n.Model.dataHandlingBurinPromise)
             Text(dataPostureLine(preview))

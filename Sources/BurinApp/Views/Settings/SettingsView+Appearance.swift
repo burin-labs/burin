@@ -20,38 +20,37 @@ extension SettingsView {
                 .font(.system(.headline))
                 .foregroundColor(BurinColors.accent)
 
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsL10n.AppearanceSettings.appearanceMode)
-                    .frame(width: 120, alignment: .leading)
+                    .settingsRowLabel()
                 Picker("Appearance mode", selection: $themeManager.colorScheme) {
                     ForEach(BurinColorScheme.allCases, id: \.self) { mode in
                         Text(mode.displayName).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
-                .labelsHidden()
+                .settingsPicker()
                 Spacer()
             }
             .settingsSearchAnchor(SettingsRegistry.colorScheme)
 
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsL10n.AppearanceSettings.colorTheme)
-                    .frame(width: 120, alignment: .leading)
+                    .settingsRowLabel()
                 Picker("Color theme", selection: $themeManager.themePack) {
                     ForEach(BurinThemePack.allCases, id: \.self) { pack in
                         Text(pack.displayName).tag(pack)
                     }
                 }
                 .pickerStyle(.menu)
-                .labelsHidden()
-                .frame(maxWidth: 240)
+                .settingsPicker()
                 Spacer()
             }
             .settingsSearchAnchor(SettingsRegistry.themePack)
 
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsL10n.AppearanceSettings.terminalTheme)
-                    .frame(width: 120, alignment: .leading)
+                    .settingsRowLabel()
                 Picker("Terminal theme", selection: Binding(
                     get: { UserDefaults.standard.string(forKey: "burin_terminalTheme") ?? "followEditor" },
                     set: { UserDefaults.standard.set($0, forKey: "burin_terminalTheme") }
@@ -61,30 +60,31 @@ extension SettingsView {
                     Text(SettingsL10n.AppearanceSettings.alwaysLight).tag("alwaysLight")
                 }
                 .pickerStyle(.segmented)
-                .labelsHidden()
+                .settingsPicker()
                 Spacer()
             }
             .settingsSearchAnchor(SettingsRegistry.terminalTheme)
 
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsL10n.AppearanceSettings.sessionTranscriptFormat)
-                    .frame(width: 120, alignment: .leading)
+                    .settingsRowLabel()
                 Picker(L10n.AgentSessions.renderModeLabel, selection: $sessionTranscriptFormat) {
                     ForEach(AgentSessionsPane.RenderMode.allCases, id: \.self) { format in
                         Text(format.title).tag(format)
                     }
                 }
                 .pickerStyle(.segmented)
-                .labelsHidden()
+                .settingsPicker()
                 .help(L10n.AgentSessions.renderModeHelp)
                 Spacer()
             }
             .settingsSearchAnchor(SettingsRegistry.sessionTranscriptFormat)
 
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsRow.statusLineDetail.title)
-                    .frame(width: 120, alignment: .leading)
+                    .settingsRowLabel()
                 StatusLineDetailPicker(store: StatusLineDetailStore.shared)
+                    .settingsPicker()
                 Spacer()
             }
             .settingsSearchAnchor(SettingsRow.statusLineDetail)
@@ -94,15 +94,15 @@ extension SettingsView {
             Text(SettingsRow.fileTreePosition.section)
                 .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
 
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsRow.fileTreePosition.title)
-                    .frame(width: 120, alignment: .leading)
-                Picker("", selection: $layoutPreference.fileTreePosition) {
+                    .settingsRowLabel()
+                Picker(SettingsRow.fileTreePosition.title, selection: $layoutPreference.fileTreePosition) {
                     Text(SettingsL10n.AppearanceSettings.left).tag(PanelPosition.left)
                     Text(SettingsL10n.AppearanceSettings.right).tag(PanelPosition.right)
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 200)
+                .settingsPicker()
                 Spacer()
             }
             .settingsSearchAnchor(SettingsRow.fileTreePosition)
@@ -110,15 +110,15 @@ extension SettingsView {
                 layoutPreference.save()
             }
 
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsRow.aiPanelPosition.title)
-                    .frame(width: 120, alignment: .leading)
-                Picker("", selection: $layoutPreference.llmPanelPosition) {
+                    .settingsRowLabel()
+                Picker(SettingsRow.aiPanelPosition.title, selection: $layoutPreference.llmPanelPosition) {
                     Text(SettingsL10n.AppearanceSettings.left).tag(PanelPosition.left)
                     Text(SettingsL10n.AppearanceSettings.right).tag(PanelPosition.right)
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 200)
+                .settingsPicker()
                 Spacer()
             }
             .settingsSearchAnchor(SettingsRow.aiPanelPosition)
@@ -151,19 +151,19 @@ extension SettingsView {
 
             Text(SettingsRow.customThemes.help)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             if let error = themeIOErrorMessage {
                 Text(error)
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.red)
+                    .foregroundColor(BurinColors.danger)
             }
 
             let records = themeManager.loadedThemeRecords
             if records.isEmpty {
                 Text(SettingsL10n.AppearanceSettings.noCustomThemes)
                     .font(.burin(BurinFontSize.body))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                     .padding(.vertical, 6)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
@@ -175,7 +175,7 @@ extension SettingsView {
                     }
                 }
                 .padding(8)
-                .background(Color(nsColor: .controlBackgroundColor).opacity(0.4))
+                .background(BurinColors.surfaceSubtle)
                 .continuousCornerRadius(BurinCornerRadius.sm)
             }
         }
@@ -191,7 +191,7 @@ extension SettingsView {
         }()
         HStack(spacing: 8) {
             Circle()
-                .fill(record.isDark ? Color.gray : Color.yellow)
+                .fill(record.isDark ? BurinColors.textMuted : BurinColors.warning)
                 .frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 2) {
                 Text(record.displayName)
@@ -199,13 +199,13 @@ extension SettingsView {
                 HStack(spacing: 4) {
                     Text(record.id)
                         .font(.burin(BurinFontSize.caption))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                     Text(isUserImported ? "imported" : "bundled")
                         .font(.burin(BurinFontSize.micro, weight: .bold))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
-                        .background(Color.gray.opacity(0.15))
+                        .background(BurinColors.textMuted.opacity(0.15))
                         .continuousCornerRadius(BurinCornerRadius.xs)
                 }
             }
@@ -213,7 +213,7 @@ extension SettingsView {
             if isActive {
                 Text(SettingsL10n.AppearanceSettings.activeBadge)
                     .font(.burin(BurinFontSize.caption, weight: .medium))
-                    .foregroundColor(.green)
+                    .foregroundColor(BurinColors.success)
             }
             Button(isActive
                 ? SettingsL10n.AppearanceSettings.deactivate
@@ -301,12 +301,11 @@ extension SettingsView {
                 .foregroundColor(BurinColors.accent)
 
             // Editor font family
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsL10n.AppearanceSettings.editorFont)
-                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    .frame(width: 120, alignment: .leading)
+                    .settingsRowLabel()
 
-                Picker("", selection: $themeManager.editorFontFamily) {
+                Picker(SettingsL10n.AppearanceSettings.editorFont, selection: $themeManager.editorFontFamily) {
                     Text(SettingsL10n.AppearanceSettings.systemMonospaced).tag("System Monospaced")
                     if FontManager.shared.isNerdFontAvailable {
                         Text(SettingsL10n.AppearanceSettings.jetBrainsNerd).tag(FontManager.nerdFontDisplayName)
@@ -317,19 +316,18 @@ extension SettingsView {
                     }
                 }
                 .pickerStyle(.menu)
-                .frame(maxWidth: 250)
+                .settingsPicker()
 
                 Spacer()
             }
             .settingsSearchAnchor(SettingsRegistry.font)
 
             // UI font family
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsL10n.AppearanceSettings.uiFont)
-                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    .frame(width: 120, alignment: .leading)
+                    .settingsRowLabel()
 
-                Picker("", selection: $themeManager.uiFontFamily) {
+                Picker(SettingsL10n.AppearanceSettings.uiFont, selection: $themeManager.uiFontFamily) {
                     Text(SettingsL10n.AppearanceSettings.systemMonospaced).tag("System Monospaced")
                     if FontManager.shared.isNerdFontAvailable {
                         Text(SettingsL10n.AppearanceSettings.jetBrainsNerd).tag(FontManager.nerdFontDisplayName)
@@ -340,17 +338,16 @@ extension SettingsView {
                     }
                 }
                 .pickerStyle(.menu)
-                .frame(maxWidth: 250)
+                .settingsPicker()
 
                 Spacer()
             }
 
             // Editor font size
-            HStack(spacing: 16) {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsRow.editorFontSize.title)
-                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    .frame(width: 120, alignment: .leading)
-                                Button(action: { themeManager.editorFontSizeAdjustment -= 1 }, label: {
+                    .settingsRowLabel()
+                Button(action: { themeManager.editorFontSizeAdjustment -= 1 }, label: {
                     Image(systemName: "minus.circle.fill").font(.burin(BurinFontSize.title))
                 })
                 .buttonStyle(PlainButtonStyle())
@@ -359,7 +356,7 @@ extension SettingsView {
                     .frame(width: 50, alignment: .center)
                     .font(.burin(BurinFontSize.body))
 
-                                Button(action: { themeManager.editorFontSizeAdjustment += 1 }, label: {
+                Button(action: { themeManager.editorFontSizeAdjustment += 1 }, label: {
                     Image(systemName: "plus.circle.fill").font(.burin(BurinFontSize.title))
                 })
                 .buttonStyle(PlainButtonStyle())
@@ -370,9 +367,9 @@ extension SettingsView {
             // Preview
             Text(SettingsL10n.AppearanceSettings.fontPreview)
                 .font(Font(themeManager.editorNSFont))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
                 .padding(8)
-                .background(Color(nsColor: .controlBackgroundColor))
+                .background(BurinColors.surfaceSubtle)
                 .continuousCornerRadius(BurinCornerRadius.sm)
         }
         .settingsSectionCard()

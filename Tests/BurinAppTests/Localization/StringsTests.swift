@@ -70,11 +70,9 @@ final class StringsTests: XCTestCase {
         XCTAssertFalse(L10n.Onboarding.skipSetup.isEmpty)
         XCTAssertFalse(L10n.Onboarding.welcomeTitle.isEmpty)
         XCTAssertFalse(L10n.Onboarding.importTitle.isEmpty)
-        XCTAssertFalse(L10n.Onboarding.profileTitle.isEmpty)
         XCTAssertFalse(L10n.Onboarding.appearanceTitle.isEmpty)
         XCTAssertFalse(L10n.Onboarding.readyTitle.isEmpty)
         XCTAssertTrue(L10n.Onboarding.size(14).contains("14"))
-        XCTAssertFalse(L10n.Onboarding.featureTooltip(.showMinimap).isEmpty)
     }
 
     func testFindReplaceChromeStringsNotEmpty() {

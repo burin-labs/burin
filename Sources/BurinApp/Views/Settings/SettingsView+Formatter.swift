@@ -50,7 +50,7 @@ extension SettingsView {
         VStack(alignment: .leading, spacing: 12) {
             Text(SettingsRow.indentation.title)
                 .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             Toggle(isOn: $formatterService.autoDetectIndentation) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -58,7 +58,7 @@ extension SettingsView {
                         .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
                     Text(SettingsL10n.Formatter.autoDetectIndentationHelp)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                 }
             }
             .toggleStyle(.burinSwitch)
@@ -73,13 +73,13 @@ extension SettingsView {
                 HStack(spacing: 6) {
                     Text(SettingsL10n.Formatter.tabSize)
                         .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    Picker("", selection: $formatterService.tabSize) {
+                    Picker(SettingsL10n.Formatter.tabSize, selection: $formatterService.tabSize) {
                         Text("2").tag(2)
                         Text("4").tag(4)
                         Text("8").tag(8)
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 130)
+                    .settingsPicker()
                 }
 
                 Spacer()
@@ -87,7 +87,7 @@ extension SettingsView {
 
             Text(SettingsRow.indentation.help)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
         }
         .settingsSearchAnchor(SettingsRow.indentation)
     }
@@ -96,11 +96,11 @@ extension SettingsView {
         VStack(alignment: .leading, spacing: 12) {
             Text(SettingsRow.languageFormatters.title)
                 .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             Text(SettingsRow.languageFormatters.help)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.orange)
+                .foregroundColor(BurinColors.warning)
 
             let formatters = formatterService.availableFormatters()
             let sortedLangs = formatters.keys.sorted()
@@ -111,13 +111,14 @@ extension SettingsView {
 
             HStack {
                 Spacer()
-                                Button(action: { addCustomFormatter() }, label: {
+                Button(action: { addCustomFormatter() }, label: {
                     HStack(spacing: 4) {
                         Image(systemName: "plus")
                         Text(SettingsL10n.Formatter.addLanguage)
                     }
-                    .font(.burin(BurinFontSize.body, weight: .medium))
                 })
+                .buttonStyle(.burinStandard)
+                .controlSize(.small)
             }
         }
         .settingsSearchAnchor(SettingsRow.languageFormatters)
@@ -185,7 +186,7 @@ extension SettingsView {
                                 }, label: {
                     Image(systemName: "arrow.counterclockwise")
                         .font(.burin(BurinFontSize.caption))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                 })
                 .buttonStyle(.plain)
                 .plainButtonHover()
@@ -200,17 +201,17 @@ extension SettingsView {
         if !config.isEnabled {
             Text(SettingsL10n.Formatter.off)
                 .font(.burin(BurinFontSize.caption))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
         } else if let path = resolvedPath {
             Image(systemName: "checkmark.circle.fill")
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.green)
+                .foregroundColor(BurinColors.success)
                 .help(SettingsL10n.Formatter.found(path))
                 .accessibilityLabel(SettingsL10n.Formatter.found(path))
         } else if !config.command.isEmpty {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.orange)
+                .foregroundColor(BurinColors.warning)
                 .help(SettingsL10n.Formatter.notFoundOnPath(config.command))
                 .accessibilityLabel(SettingsL10n.Formatter.notFoundOnPath(config.command))
         }
@@ -222,13 +223,13 @@ extension SettingsView {
             if let path = resolvedPath {
                 Text(path)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                     .textSelection(.enabled)
                     .padding(.leading, 56)
             } else {
                 Text(SettingsL10n.Formatter.notFound(config.command))
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.orange)
+                    .foregroundColor(BurinColors.warning)
                     .padding(.leading, 56)
             }
         }

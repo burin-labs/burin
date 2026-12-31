@@ -64,7 +64,7 @@ struct ExtensionBrowserView: View {
             .padding(.vertical, 8)
             .background(colors.panelBackground)
 
-            Picker("", selection: $tab) {
+            Picker("Extensions", selection: $tab) {
                 ForEach(BrowserTab.allCases, id: \.self) { tab in
                     Text(tab.localizedTitle).tag(tab)
                 }
@@ -123,7 +123,7 @@ struct ExtensionBrowserView: View {
         return HStack(spacing: 8) {
             Image(systemName: "puzzlepiece.extension")
                 .font(.burin(BurinFontSize.headline))
-                .foregroundColor(ext.isEnabled ? colors.panelAccent : .gray)
+                .foregroundColor(ext.isEnabled ? colors.panelAccent : BurinColors.textMuted)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
@@ -134,7 +134,7 @@ struct ExtensionBrowserView: View {
                         // Third-party packs carry the warning-triangle treatment.
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.burin(BurinFontSize.caption))
-                            .foregroundColor(.orange)
+                            .foregroundColor(BurinColors.warning)
                             .help(L10n.Extensions.thirdPartyRowHelp)
                     }
                 }
@@ -247,7 +247,7 @@ struct ExtensionBrowserView: View {
                 if ext.isFirstParty {
                     Label(L10n.Extensions.firstPartyBadge, systemImage: "checkmark.seal.fill")
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.green)
+                        .foregroundColor(BurinColors.success)
                 }
             }
         }
@@ -257,7 +257,7 @@ struct ExtensionBrowserView: View {
         VStack(alignment: .leading, spacing: 4) {
             Label(L10n.Extensions.requestedPermissions, systemImage: "lock.shield")
                 .font(.burin(BurinFontSize.body, weight: .medium))
-                .foregroundColor(.orange)
+                .foregroundColor(BurinColors.warning)
             ForEach(identity.permissions, id: \.self) { scope in
                 Text(L10n.Extensions.scopeBullet(scope))
                     .font(.burin(BurinFontSize.label))
@@ -265,7 +265,7 @@ struct ExtensionBrowserView: View {
             }
         }
         .padding(8)
-        .background(Color.orange.opacity(0.06))
+        .background(BurinColors.warning.opacity(0.06))
         .continuousCornerRadius(BurinCornerRadius.xs)
     }
 
@@ -280,7 +280,7 @@ struct ExtensionBrowserView: View {
                     let isDark = theme.config["isDark"]?.boolValue ?? true
                     HStack(spacing: 4) {
                         Circle()
-                            .fill(isDark ? Color.gray : Color.yellow)
+                            .fill(isDark ? BurinColors.textMuted : BurinColors.warning)
                             .frame(width: 8, height: 8)
                         Text(theme.title ?? theme.id)
                             .font(.burin(BurinFontSize.body))
@@ -288,7 +288,7 @@ struct ExtensionBrowserView: View {
                         if isActive {
                             Text(L10n.Extensions.active)
                                 .font(.burin(BurinFontSize.caption, weight: .medium))
-                                .foregroundColor(.green)
+                                .foregroundColor(BurinColors.success)
                         }
                         Button(isActive ? L10n.Extensions.deactivate : L10n.Extensions.apply) {
                             themeManager.selectExtensionTheme(isActive ? nil : themeId)
@@ -370,7 +370,7 @@ struct ExtensionBrowserView: View {
     private var emptyState: some View {
         VStack(spacing: 8) {
             Image(systemName: "puzzlepiece.extension")
-                .font(.system(size: 36))
+                .font(.burin(BurinFontSize.iconHero))
                 .foregroundColor(colors.editorLineNumber)
             Text(L10n.Extensions.emptyTitle)
                 .font(.burin(BurinFontSize.subheadline))
@@ -386,15 +386,15 @@ struct ExtensionBrowserView: View {
         HStack {
             Image(systemName: "exclamationmark.triangle")
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.orange)
+                .foregroundColor(BurinColors.warning)
             Text(L10n.Extensions.errorCount(extensionRegistry.loadErrors.count))
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.orange)
+                .foregroundColor(BurinColors.warning)
             Spacer()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
-        .background(Color.orange.opacity(0.05))
+        .background(BurinColors.warning.opacity(0.05))
     }
 }
 

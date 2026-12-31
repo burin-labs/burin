@@ -18,7 +18,7 @@ struct PRFileView: View {
         VStack(alignment: .leading, spacing: 0) {
             // File header
             HStack(spacing: 4) {
-                                Button(action: { withAnimation(.easeInOut(duration: 0.15)) { isExpanded.toggle() } }, label: {
+                                Button(action: { withAnimation(BurinMotion.quick) { isExpanded.toggle() } }, label: {
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                         .font(.burin(BurinFontSize.micro))
                         .foregroundColor(.secondary)
@@ -61,7 +61,7 @@ struct PRFileView: View {
                 if !draftComments.isEmpty {
                     HStack(spacing: 2) {
                         Image(systemName: "bubble.left.fill")
-                            .font(.system(size: 7))
+                            .font(.burin(BurinFontSize.micro))
                         Text("\(draftComments.count)")
                             .font(.burin(BurinFontSize.micro, weight: .bold))
                     }
@@ -73,7 +73,7 @@ struct PRFileView: View {
             .background(BurinColors.surfaceChrome)
             .contentShape(Rectangle())
             .onTapGesture {
-                withAnimation(.easeInOut(duration: 0.15)) { isExpanded.toggle() }
+                withAnimation(BurinMotion.quick) { isExpanded.toggle() }
             }
 
             // Patch content
@@ -114,11 +114,11 @@ struct PRFileView: View {
 
     private var fileStatusColor: Color {
         switch file.status {
-        case "added": return .green
-        case "removed": return .red
-        case "modified": return .orange
+        case "added": return BurinColors.success
+        case "removed": return BurinColors.danger
+        case "modified": return BurinColors.warning
         case "renamed": return BurinColors.info
-        default: return .gray
+        default: return BurinColors.textMuted
         }
     }
 
@@ -323,8 +323,8 @@ struct ReviewEntryView: View {
 
     private var stateColor: Color {
         switch review.state {
-        case "APPROVED": return .green
-        case "CHANGES_REQUESTED": return .red
+        case "APPROVED": return BurinColors.success
+        case "CHANGES_REQUESTED": return BurinColors.danger
         case "COMMENTED": return BurinColors.info
         default: return .secondary
         }

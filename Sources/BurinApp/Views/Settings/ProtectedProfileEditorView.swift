@@ -24,7 +24,7 @@ struct ProtectedProfileEditorView: View {
             if let message = model.message {
                 Text(message)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundStyle(model.hasError ? Color.red : Color.secondary)
+                    .foregroundStyle(model.hasError ? BurinColors.danger : Color.secondary)
                     .accessibilityLabel(message)
             }
         }
@@ -50,7 +50,7 @@ struct ProtectedProfileEditorView: View {
                 .foregroundColor(BurinColors.accent)
             Text("Burin keeps these details encrypted on this Mac. They are not assistant memory. A service receives only the exact field classes approved for one action.")
                 .font(.burin(BurinFontSize.caption))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
         }
     }
 

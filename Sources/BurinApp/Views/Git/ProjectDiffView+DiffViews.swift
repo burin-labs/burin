@@ -120,8 +120,8 @@ extension ProjectDiffView {
 
     func lineColor(for type: DiffLineType) -> Color {
         switch type {
-        case .addition: return .green
-        case .deletion: return .red
+        case .addition: return BurinColors.success
+        case .deletion: return BurinColors.danger
         case .context: return colors.editorLineNumber
         }
     }
@@ -138,32 +138,8 @@ extension ProjectDiffView {
         switch type {
         case .added: return BurinColors.diffAdded
         case .deleted: return BurinColors.diffRemoved
-        case .modified: return Color.orange.opacity(0.08)
+        case .modified: return BurinColors.diffModified
         case .unchanged, .empty: return Color.clear
         }
-    }
-}
-
-private struct HoverElevatedControlModifier: ViewModifier {
-    @State private var isHovered = false
-    let cornerRadius: CGFloat
-
-    func body(content: Content) -> some View {
-        content
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .fill(Color.primary.opacity(isHovered ? 0.08 : 0.0001))
-            )
-            .shadow(color: .black.opacity(isHovered ? 0.18 : 0), radius: isHovered ? 8 : 0, y: isHovered ? 3 : 0)
-            .animation(.easeOut(duration: 0.16), value: isHovered)
-            .onHover { isHovered = $0 }
-    }
-}
-
-extension View {
-    func hoverElevatedControl(cornerRadius: CGFloat = 8) -> some View {
-        modifier(HoverElevatedControlModifier(cornerRadius: cornerRadius))
     }
 }

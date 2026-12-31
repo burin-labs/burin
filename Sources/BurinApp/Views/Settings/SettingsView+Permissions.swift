@@ -38,7 +38,7 @@ struct PermissionsAllowlistView: View {
             if let errorMessage {
                 Text(errorMessage)
                     .font(.caption)
-                    .foregroundColor(.red)
+                    .foregroundColor(BurinColors.danger)
             }
         }
         .settingsSearchAnchor(SettingsRow.permissionRules)
@@ -91,7 +91,7 @@ struct PermissionsAllowlistView: View {
                         Divider()
                     }
                 }
-                .background(Color(NSColor.controlBackgroundColor).opacity(0.4))
+                .background(BurinColors.surfaceSubtle)
                 .clipShape(RoundedRectangle(cornerRadius: BurinCornerRadius.md))
             }
         }
@@ -126,9 +126,9 @@ struct PermissionsAllowlistView: View {
     private func actionBadge(_ action: PermissionPolicyAction) -> some View {
         let (label, color): (String, Color) = {
             switch action {
-            case .allow: return (L10n.Permissions.allow, .green)
-            case .deny: return (L10n.Permissions.deny, .red)
-            case .ask: return (L10n.Permissions.ask, .orange)
+            case .allow: return (L10n.Permissions.allow, BurinColors.success)
+            case .deny: return (L10n.Permissions.deny, BurinColors.danger)
+            case .ask: return (L10n.Permissions.ask, BurinColors.warning)
             }
         }()
         return Text(label)

@@ -21,7 +21,7 @@ extension SettingsView {
 
             Text(SettingsL10n.Telemetry.help)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             SettingsToggle(
                 SettingsRegistry.otelEnabled,
@@ -36,10 +36,9 @@ extension SettingsView {
                 )
             )
 
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: BurinSpacing.sm) {
                 Text(SettingsL10n.Telemetry.endpointLabel)
-                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    .frame(width: 130, alignment: .trailing)
+                    .settingsRowLabel()
 
                 TextField(
                     SettingsL10n.Telemetry.endpointPlaceholder,
@@ -56,10 +55,9 @@ extension SettingsView {
             }
             .settingsSearchAnchor(SettingsRegistry.otelEndpoint)
 
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: BurinSpacing.sm) {
                 Text(SettingsL10n.Telemetry.serviceNameLabel)
-                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    .frame(width: 130, alignment: .trailing)
+                    .settingsRowLabel()
 
                 TextField(
                     BurinOTelSettings.defaultServiceName,
@@ -82,7 +80,7 @@ extension SettingsView {
             // place for a tutorial.
             Text(SettingsL10n.Telemetry.docsHint)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             Divider()
 

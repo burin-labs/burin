@@ -63,23 +63,21 @@ struct ProjectDiffView: View {
             Spacer()
 
             // Filter picker
-            Picker("", selection: $model.filterMode) {
+            Picker("Filter files", selection: $model.filterMode) {
                 ForEach(DiffFilterMode.allCases, id: \.self) { mode in
                     Text(mode.rawValue).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
-            .frame(width: 200)
-            .hoverElevatedControl()
+            .labelsHidden()
+            .fixedSize()
 
             // Display mode toggle
                         Button(action: { model.toggleDisplayMode() }, label: {
                 Image(systemName: model.displayMode.icon)
                     .font(.burin(BurinFontSize.body))
             })
-            .buttonStyle(.plain)
-            .plainButtonHover()
-            .hoverElevatedControl(cornerRadius: 7)
+            .buttonStyle(BurinCompactButtonStyle())
             .help(model.displayMode == .unified ? "Switch to side-by-side" : "Switch to unified")
             .accessibilityLabel(model.displayMode == .unified ? "Switch to side-by-side" : "Switch to unified")
 
@@ -88,17 +86,13 @@ struct ProjectDiffView: View {
                 Image(systemName: "arrow.clockwise")
                     .font(.burin(BurinFontSize.body))
             })
-            .buttonStyle(.plain)
-            .plainButtonHover()
-            .hoverElevatedControl(cornerRadius: 7)
+            .buttonStyle(BurinCompactButtonStyle())
             .help("Refresh")
             .accessibilityLabel("Refresh")
 
             Button("Done") { dismiss() }
-                .buttonStyle(.plain)
-                .plainButtonHover()
-                .foregroundColor(BurinColors.accent)
-                .hoverElevatedControl(cornerRadius: 7)
+                .buttonStyle(.burinStandard)
+                .controlSize(.small)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -113,7 +107,7 @@ struct ProjectDiffView: View {
             HStack(spacing: 4) {
                 Image(systemName: "magnifyingglass")
                     .font(.burin(BurinFontSize.body))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                 TextField("Filter files...", text: $model.searchQuery)
                     .textFieldStyle(.plain)
                     .font(.burin(BurinFontSize.bodyLarge))
@@ -136,7 +130,7 @@ struct ProjectDiffView: View {
     }
 
     private func fileRow(_ file: GitFileChange) -> some View {
-        let isSelected = model.selectedFile?.path == file.path
+        let isSelected = model.selectedFile.map(GitCommitSelection.init) == GitCommitSelection(file)
         let fileName = URL(fileURLWithPath: file.path).lastPathComponent
 
         return HStack(spacing: 6) {
@@ -145,8 +139,8 @@ struct ProjectDiffView: View {
 
             Image(systemName: fileSymbol(for: file))
                 .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                .background(file.status.iconColor)
-                .foregroundColor(file.status == .deleted ? .red : colors.editorLineNumber)
+                .foregroundColor(file.status.iconColor)
+                .frame(width: 18)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(fileName)
@@ -165,7 +159,7 @@ struct ProjectDiffView: View {
             if file.isStaged {
                 Text("staged")
                     .font(.burin(BurinFontSize.caption, weight: .medium))
-                    .foregroundColor(.green)
+                    .foregroundColor(BurinColors.success)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
                     .background(BurinColors.diffAdded)
@@ -209,29 +203,19 @@ struct ProjectDiffView: View {
 
                         if file.isStaged {
                             Button("Unstage") { Task { await model.unstageFile(file) } }
-                                .buttonStyle(.plain)
-                                .plainButtonHover()
-                                .font(.burin(BurinFontSize.body))
-                                .foregroundColor(.orange)
-                                .hoverElevatedControl(cornerRadius: 7)
+                                .buttonStyle(.burinStandard)
                         } else {
                             Button("Stage") { Task { await model.stageFile(file) } }
-                                .buttonStyle(.plain)
-                                .plainButtonHover()
-                                .font(.burin(BurinFontSize.body))
-                                .foregroundColor(.green)
-                                .hoverElevatedControl(cornerRadius: 7)
+                                .buttonStyle(.burinStandard)
                         }
 
                         Button("Open") {
                             let fullPath = (projectRoot as NSString).appendingPathComponent(file.path)
                             onOpenFile(fullPath, 1)
                         }
-                        .buttonStyle(.plain)
-                        .plainButtonHover()
-                        .font(.burin(BurinFontSize.body))
-                        .hoverElevatedControl(cornerRadius: 7)
+                        .buttonStyle(.burinStandard)
                     }
+                    .controlSize(.small)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(colors.panelBackground)
@@ -264,10 +248,9 @@ struct ProjectDiffView: View {
 
     private func statusBadge(for file: GitFileChange) -> some View {
         Text(file.status.shortBadge)
-            .font(.system(size: file.status == .untracked ? 8 : 9, weight: .bold))
+            .font(.burin(BurinFontSize.micro, weight: .bold))
             .foregroundColor(.white)
-            .padding(.horizontal, file.status == .untracked ? 5 : 0)
-            .frame(minWidth: 18, minHeight: 18)
+            .frame(minWidth: 32, minHeight: 18)
             .background(file.status.iconColor)
             .continuousCornerRadius(BurinCornerRadius.sm)
     }
@@ -319,7 +302,7 @@ struct ProjectDiffView: View {
 
         return VStack(spacing: 10) {
             Image(systemName: details.symbol)
-                .font(.system(size: 26, weight: .medium))
+                .font(.burin(BurinFontSize.iconPrimary, weight: .medium))
                 .foregroundColor(colors.editorLineNumber.opacity(0.8))
             Text(details.title)
                 .font(.burin(BurinFontSize.headline, weight: .medium))
@@ -349,8 +332,8 @@ struct ProjectDiffView: View {
     private var emptyView: some View {
         VStack(spacing: 8) {
             Image(systemName: "checkmark.circle")
-                .font(.system(size: 36))
-                .foregroundColor(.green)
+                .font(.burin(BurinFontSize.iconHero))
+                .foregroundColor(BurinColors.success)
             Text("Working tree clean")
                 .font(.burin(BurinFontSize.subheadline))
                 .foregroundColor(colors.editorLineNumber)
