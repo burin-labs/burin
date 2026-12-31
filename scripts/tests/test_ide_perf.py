@@ -7,8 +7,11 @@ import io
 import json
 import random
 import tempfile
+import types
 import unittest
+import urllib.request
 from pathlib import Path
+from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location("ide_perf", Path(__file__).parent.parent / "perf/ide-perf.py")
 ide_perf = importlib.util.module_from_spec(SPEC)
@@ -79,6 +82,49 @@ class FrameTests(unittest.TestCase):
         stalled = ide_perf.frame_metrics([frame] * 54 + [frame * 6], 1_000)
         self.assertEqual(stalled["dropped_frames"], 5)
         self.assertAlmostEqual(stalled["hitch_ms_per_s"], 5 * frame)
+
+
+class PacedModelTests(unittest.TestCase):
+    def ask(self, model, **request):
+        address = f"http://127.0.0.1:{model.server.server_address[1]}/v1/chat/completions"
+        with urllib.request.urlopen(urllib.request.Request(address, json.dumps(request).encode()), timeout=10) as reply:
+            return reply.read().decode()
+
+    def test_the_reply_arrives_whole_at_the_asked_pace(self):
+        text = "x" * 600
+        with ide_perf.PacedModel(0, text, ide_perf.helper_answer, chunks_per_s=100) as model:
+            lines = [line[6:] for line in self.ask(model, stream=True).splitlines() if line.startswith("data: ")]
+        self.assertEqual(lines[-1], "[DONE]")
+        self.assertEqual("".join(json.loads(line)["choices"][0]["delta"].get("content", "") for line in lines[:-1]), text)
+        # 50 pieces at 100 a second: 49 gaps. A burst would take no time.
+        self.assertAlmostEqual((model.sent_ns[-1] - model.sent_ns[0]) / 1e9, 0.49, delta=0.1)
+        self.assertTrue(model.finished)
+
+    def test_a_helper_call_is_not_sent_the_reply(self):
+        with ide_perf.PacedModel(0, "reply", ide_perf.helper_answer) as model:
+            answer = json.loads(self.ask(model, messages=[]))["choices"][0]["message"]["content"]
+        self.assertEqual(json.loads(answer)["verdict"], "done")
+        self.assertEqual((model.requests, model.sent_ns), (["helper"], []))
+
+
+class FrontFileTests(unittest.TestCase):
+    def front(self, text, title=""):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(ide_perf.time, "sleep"), \
+                mock.patch.object(ide_perf.time, "time", side_effect=[0, 9]):
+            for name, start in (("small.c", "one"), ("large.c", "two")):
+                (Path(folder) / name).write_text(start + "\n" * 300)
+            replies = {"text_at": {"text": text and text + "\n" * 197}, "title": {"title": title}}
+            trial = types.SimpleNamespace(project=Path(folder), keys={"editor_at": [0.5, 0.5]}, driver=lambda do, **_: replies[do])
+            return ide_perf.Trial.in_front(trial, "small.c", "large.c")
+
+    def test_the_text_decides_and_the_title_only_stands_in_for_it(self):
+        self.assertEqual(self.front("two", title="small.c"), "large.c")
+        self.assertEqual(self.front("", title="project - small.c"), "small.c")
+
+    def test_an_unknown_or_unreadable_file_is_invalid(self):
+        for text, title in (("three", "small.c"), ("", "Burin Code")):
+            with self.assertRaises(ide_perf.Invalid):
+                self.front(text, title)
 
 
 class LibraryTests(unittest.TestCase):

@@ -37,10 +37,16 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from paced_model import MODEL, PacedModel  # noqa: E402
+
 ROOT = Path.home() / "burin-perf"
 REFRESH_MS = 1000 / 60
 WINDOW = [1440, 900]
 REPLY_MARKER = "PERF-REPLY-COMPLETE"
+MODEL_PORT = 18434
+# The middle of the editor's text, as window fractions: left, top, right, bottom.
+EDITOR_TEXT = [0.24, 0.27, 0.6, 0.65]
 
 COMMON = {
     "palette": "cmd+shift+p", "quick_open": "cmd+p", "search": "cmd+shift+f", "next_tab": "cmd+shift+]",
@@ -215,22 +221,29 @@ def c_source(lines, seed):
     return "\n".join(out[:lines]) + "\n"
 
 
-def smoke_fixture():
-    name = "ui-smoke-prompt-reply.jsonl"
-    beside = HERE / name  # Where `--host` puts it.
-    return beside if beside.exists() else HERE.parent / "fixtures" / name
+def helper_answer(request):
+    """Answers the short questions Burin asks a model around a turn."""
+    if '"deliverable"' in json.dumps(request.get("response_format")):
+        return json.dumps({
+            "deliverable": "answer", "requires_workspace_write": False, "forbids_workspace_write": False,
+            "should_use_read_only_agent": True, "confidence": 0.99, "language": "en", "reasons": ["direct_reply"],
+            "required_tool_directives": [], "execution_requirements": {"delegation": "unspecified", "parallelism": "unspecified"},
+            "authors_tests": False, "needs_shell_or_network": False, "requests_command_execution": False,
+            "requires_production_change": False, "skill_ids": []})
+    return json.dumps({"verdict": "done", "detail": "The requested reply is present."})
 
 
 def reply_text():
+    """About 16 seconds of paragraphs, lists and code at the model's pace."""
     parts = []
-    for section in range(60):
+    for section in range(45):
         parts.append(
             f"## Finding {section + 1}\n\nThe loader reads **every** file before it filters, so `open()` runs for "
             f"paths nobody asked for. Moving the filter ahead of the read removes {section * 3 + 5} calls.\n\n"
             f"- Affected module: `Module{section}`\n- Risk: low\n\n"
             f"```swift\nlet kept = paths.filter {{ $0.hasSuffix(\".swift\") }}\nfor path in kept {{ load(path, step: {section}) }}\n```\n"
         )
-    return "\n".join(parts) + f"\n{REPLY_MARKER}\n"
+    return f"<user_response>{''.join(part + chr(10) for part in parts)}{REPLY_MARKER}\n</user_response><done>##DONE##</done>"
 
 
 def make_fixture(root, file_count):
@@ -247,17 +260,6 @@ def make_fixture(root, file_count):
     (root / "tracked.swift").write_text(swift_source(50_000, 900_002))
     row = ",".join(f'{{"id":{n},"name":"item {n}","tags":["alpha","beta"]}}' for n in range(100))
     longlines = "[\n" + ",\n".join(f"[{row}]" for _ in range(200)) + "\n]\n"
-
-    # Burin's deterministic model: the UI smoke's fixture with a long reply.
-    text = f"<user_response>{reply_text()}</user_response><done>##DONE##</done>"
-    records = [json.loads(line) for line in smoke_fixture().read_text().splitlines() if line]
-    for record in records:
-        if record.get("id") == "reply":
-            record["text"] = text
-            record["stream_chunks"] = [text[at:at + 12] for at in range(0, len(text), 12)]
-    burin = root / ".burin"
-    burin.mkdir()
-    (burin / "mock.jsonl").write_text("".join(json.dumps(record) + "\n" for record in records))
 
     git = ["git", "-c", "user.name=Perf Fixture", "-c", "user.email=perf@example.invalid", "-c", "commit.gpgsign=false"]
     for step in (["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]):
@@ -288,11 +290,10 @@ def prepare_burin_home(home, project):
         "id": "sha256:" + hashlib.sha256(path.encode()).hexdigest(), "path": path,
         "trustLevel": "trusted", "createdAt": stamp, "updatedAt": stamp}]}))
     (home / "config.json").write_text(json.dumps(
-        {"privacy": {"inferenceReach": "anyHosted", "allowTrainingDiscounts": False}}))
+        {"privacy": {"inferenceReach": "anyHosted", "allowTrainingDiscounts": False},
+         "modelSelection": {"provider": "ollama", "modelId": MODEL, "preference": "user"}}))
     (home / "config" / "burin").mkdir(parents=True)
     (home / "config" / "burin" / "wizard-completed").write_text(f"completed_at={stamp}\n")
-    (project / ".burin" / "testbench-settings.json").write_text(json.dumps(
-        {"mode": "mock", "mockFixturePath": str(project / ".burin" / "mock.jsonl"), "replayTapePath": ""}))
 
 
 # -------------------------------------------------------------------- trial
@@ -311,6 +312,7 @@ class Trial:
         self.scenarios = {}
         self.hues = self.title = None
         self.front = None  # The file the editor shows, when that is known.
+        self.model = self.servers = self.opened_ns = None
         self.env = dict(options.env)
         if self.is_burin:
             home = self.work / "home"
@@ -318,10 +320,11 @@ class Trial:
             # The last two keep the wizard marker and saved window state in there too.
             self.env.update({"BURIN_HOME": str(home), "XDG_CONFIG_HOME": str(home / "config"),
                              "CFFIXED_USER_HOME": str(home), "BURIN_SKIP_KEYCHAIN": "1", "BURIN_CACHE_DISABLE": "1"})
-            # Placeholders: the turn is mocked, and a real key must never be read.
+            # Placeholders: a real key must never be read.
             self.env.update({name: "perf-placeholder" for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "AI_GATEWAY_API_KEY", "HARN_CLOUD_API_KEY")})
-            # Nothing listens here, so the app cannot start a local model during a run.
-            self.env["OLLAMA_HOST"] = "http://127.0.0.1:9"
+            # Only the streaming scenario's stand-in model ever listens here, so
+            # no real local model can start during a run.
+            self.env["OLLAMA_HOST"] = f"http://127.0.0.1:{MODEL_PORT}"
             self.env["BURIN_UI_TEST_MAIN_QUEUE_PROBE_PATH"] = str(self.record)
             self.env["BURIN_UI_TEST_MAIN_QUEUE_PROBE_CONTROL_MS"] = str(options.stall_ms)
 
@@ -384,7 +387,7 @@ class Trial:
                 continue
             if key.endswith("_ms"):
                 metrics.update(spread(key[:-3], value if isinstance(value, list) else [value]))
-            elif key in ("idle_cpu_percent", "idle_wakeups_per_s", "stuck_git_calls", "agent_replied", "footprint_closed_mb", "footprint_after_60s_mb") or key.endswith(("_line", "_lines")):
+            elif key in ("idle_cpu_percent", "idle_wakeups_per_s", "stuck_git_calls", "agent_replied", "background_cpu_s", "footprint_closed_mb", "footprint_after_60s_mb") or key.endswith(("_line", "_lines")):
                 metrics[key] = value
         if "gaps_ms" in result:
             metrics.update(frame_metrics(result["gaps_ms"], result["duration_ms"]))
@@ -456,12 +459,61 @@ class Trial:
             raise Invalid(f"the project has no {name}")
         self.front = name
         if self.keys.get("no_project") or self.keys.get("open_by_path"):
-            return self.driver("act", open=str(self.project / name), min_area=0.05, timeout_ms=30_000, **options)
-        self.driver("act", key=self.keys["quick_open"], min_area=0.02)
-        self.driver("act", text=search or name, measure=False)
-        return self.driver("act", key="return", min_area=0.05, timeout_ms=30_000, **options)
+            shown = self.driver("act", open=str(self.project / name), min_area=0.05, timeout_ms=30_000, **options)
+        else:
+            self.driver("act", key=self.keys["quick_open"], min_area=0.02)
+            self.driver("act", text=search or name, measure=False)
+            shown = self.driver("act", key="return", min_area=0.05, timeout_ms=30_000, **options)
+        self.in_front(name)
+        return shown
+
+    def in_front(self, *names):
+        """Which of these files the editor shows, read from its text. A tab or
+        title can change before the text does, so they count only for an app
+        that keeps its text to itself."""
+        deadline = time.time() + 5
+        while True:
+            text = self.driver("text_at", at=self.keys["editor_at"]).get("text")
+            title = Path(self.driver("title").get("title") or "").name if not text else ""
+            for name in names:
+                with open(self.project / name) as file:
+                    start = file.read(200)
+                if text == start or (not text and Path(name).name in title):
+                    return name
+            if time.time() > deadline:
+                shows = f"the editor's text starts {text[:60]!r}" if text else f"the app gives no editor text, and its title is {title!r}"
+                raise Invalid(f"could not confirm that {' or '.join(names)} is in front: {shows}")
+            time.sleep(0.1)
+
+    def switch_tabs(self):
+        """Each direction on its own: to a large file and to a small one cost
+        very different amounts, and a median over both describes neither."""
+        if not self.keys.get("next_tab"):
+            raise Invalid(f"unsupported: the {self.options.keymap} keymap has no next_tab key")
+        listing = subprocess.run(["ps", "-axo", "comm="], capture_output=True, text=True).stdout
+        self.servers = sorted({Path(line).name for line in listing.splitlines()} & {"clangd", "sourcekit-lsp"})
+        files, times = ("small.c", "large.c"), {}
+        front = self.in_front(*files)
+        for _ in range(8):
+            shown = self.driver("act", key=self.keys["next_tab"], min_area=0.02, text_area=EDITOR_TEXT)
+            before, front = front, self.in_front(*files)
+            if front == before:
+                raise Invalid(f"{front} was still in front after the next-tab key")
+            for key, value in shown.items():
+                if key.endswith("_ms"):
+                    times.setdefault(f"to_{front[:-2]}_{key}", []).append(value)
+        return times
+
+    def switch_tabs_no_sidebar(self):
+        """Without the file tree and the symbol outline below it."""
+        self.driver("act", key=self.keys["sidebar"], min_area=0.05)
+        try:
+            return self.switch_tabs()
+        finally:
+            self.driver("act", key=self.keys["sidebar"], min_area=0.05)
 
     def open_project(self):
+        self.opened_ns = self.driver("usage")["ns"]
         shown = self.driver("act", open=str(self.project), min_area=0.02, timeout_ms=60_000)
         self.extra_windows = self.driver("single", keep=self.keys.get("project_window", "front"))["closed"]
         if self.keys.get("trust"):
@@ -481,10 +533,41 @@ class Trial:
                 raise Invalid(f"the app was still using {busy:.1f} CPU cores 400 seconds after the project opened")
         return {"until_calm_ms": (before["ns"] - start["ns"]) / 1e6 - 3_000}
 
+    def background_typing(self):
+        """How long a big project keeps the app busy, and how typing feels
+        meanwhile. Typing happens in every third look, so it adds little work."""
+        start = self.driver("usage")
+        looks, calm_since, busy_keys = 0, None, []
+        while True:
+            looks += 1
+            before = self.driver("usage")
+            time.sleep(3)
+            now = self.driver("usage")
+            cores = (now["cpu_s"] - before["cpu_s"]) / ((now["ns"] - before["ns"]) / 1e9)
+            print(f"    {(before['ns'] - self.opened_ns) / 1e9:.0f} s after opening: {cores:.2f} cores", file=sys.stderr, flush=True)
+            if cores < 0.2:
+                if calm_since:
+                    break
+                calm_since = before
+                continue
+            calm_since = None
+            if now["ns"] - self.opened_ns > 600e9:
+                raise Invalid(f"the app was still using {cores:.1f} CPU cores 600 seconds after the project opened")
+            if looks % 3 == 1:
+                self.evidence(f"busy-processes-{looks}", "ps", "-Aro", "pcpu,time,pid,ppid,comm")
+                self.evidence(f"busy-sample-{looks}", "sample", str(self.pid), "4")
+                busy_keys += self.typing("small.c", 8)["key_to_screen_ms"]
+                time.sleep(2)  # The save's own work is not the project's.
+        if not busy_keys:
+            raise Invalid("the app was calm before anything could be typed")
+        return {"until_calm_ms": (calm_since["ns"] - self.opened_ns) / 1e6, "background_cpu_s": calm_since["cpu_s"] - start["cpu_s"],
+                "busy_key_to_screen_ms": busy_keys, "calm_key_to_screen_ms": self.typing("small.c", 8)["key_to_screen_ms"]}
+
     def typing(self, name, count=30):
         path, at = self.project / name, self.keys["editor_at"]
         if self.front != name:
             self.open_file(name)
+        self.in_front(name)
         self.place_caret(at)
         rng = random.Random(self.index)
         letters = [rng.choice("bcdfghjkmnpqrstvwxz") for _ in range(count)]
@@ -563,30 +646,80 @@ class Trial:
         listing = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout
         result = {**typed, "stuck_git_calls": sum("show HEAD:tracked.swift" in line for line in listing.splitlines())}
         try:
-            return {**result, "reply_ms": self.stream()["reply_ms"], "agent_replied": 1}
+            self.start_reply()
+            return {**result, "reply_ms": self.finish_reply()["reply_ms"], "agent_replied": 1}
         except Invalid as problem:
             if str(problem) != NO_REPLY:
                 raise
             return {**result, "agent_replied": 0}
+        finally:
+            self.stop_model()
 
     def scrolling(self, name, **options):
         if self.front != name:
             self.open_file(name)
+        self.in_front(name)
         return self.driver("motion", at=self.keys["editor_at"], duration_ms=4_000, **options)
 
-    def stream(self):
+    def start_model(self):
+        self.model = PacedModel(MODEL_PORT, reply_text(), helper_answer).__enter__()
+
+    def stop_model(self):
+        if self.model:
+            self.model.__exit__()
+
+    def start_reply(self):
+        """Sends a message and returns once the reply has begun to arrive."""
+        self.start_model()
         self.driver("act", key=self.keys["chat"], measure=False)
         self.driver("act", text="summarize the loader", measure=False)
-        start = self.driver("usage")["ns"]
-        shown = self.driver("act", key="return", min_area=0.002)
+        self.sent = self.driver("usage")["ns"]
+        shown = self.driver("act", key="return", min_area=0.002, settle=False)
+        deadline = time.time() + 120
+        while not self.model.sent_ns:
+            if time.time() > deadline:
+                raise Invalid(NO_REPLY)
+            time.sleep(0.02)
+        return {"first_ms": shown["first_ms"], "wait_for_model_ms": (self.model.sent_ns[0] - self.sent) / 1e6}
+
+    def arriving(self):
+        if not self.model or not self.model.sent_ns:
+            raise Invalid("no reply was arriving")
+        if self.model.finished or self.model.failure:
+            raise Invalid(self.model.failure or "the reply had already finished arriving")
+
+    def stream_reply(self):
+        started = self.start_reply()
+        seen = self.driver("watch", duration_ms=7_000)
+        self.arriving()  # Or the end of the watch saw a finished reply.
+        return {**started, **{key: value for key, value in seen.items() if key != "ok"}}
+
+    def scroll_while_streaming(self):
+        self.arriving()
+        moved = self.driver("motion", at=self.keys["chat_at"], points_per_s=-1_200, swing=300, duration_ms=3_000, moving=True)
+        self.arriving()
+        return moved
+
+    def finish_reply(self):
+        """From the last piece sent to a finished, still conversation."""
+        if not self.model:
+            raise Invalid("no reply was arriving")
         self.check_reply(timeout=120)
-        reply_ms = (self.driver("usage")["ns"] - start) / 1e6
+        done = self.driver("usage")["ns"]
+        if self.model.failure or not self.model.finished:
+            raise Invalid(self.model.failure or "the app logged a finished reply before the model had sent it all")
         self.driver("still", quiet_ms=1_500, timeout_ms=60_000)
-        return {"first_ms": shown["first_ms"], "reply_ms": reply_ms}
+        pieces = self.model.sent_ns
+        late = max(second - first for first, second in zip(pieces, pieces[1:])) / 1e6
+        if late > 250:
+            raise Invalid(f"the stand-in model itself paused for {late:.0f} ms, so the pace was not steady")
+        print(f"    {len(pieces)} pieces in {(pieces[-1] - pieces[0]) / 1e9:.1f} s, longest pause {late:.0f} ms; "
+              f"requests {self.model.requests}", file=sys.stderr)
+        return {"reply_ms": (done - self.sent) / 1e6, "catch_up_ms": (done - pieces[-1]) / 1e6}
 
     def scroll_conversation(self):
-        if self.scenarios.get("stream_reply", {}).get("status") != "valid":
-            raise Invalid("there is no conversation to scroll, because stream_reply did not finish")
+        if self.scenarios.get("finish_reply", {}).get("status") != "valid":
+            raise Invalid("there is no conversation to scroll, because the reply did not finish")
         return self.driver("motion", at=self.keys["chat_at"], points_per_s=-1_800, swing=600, duration_ms=3_000)
 
     def check_reply(self, timeout=5):
@@ -613,11 +746,12 @@ class Trial:
             else:
                 self.run_with_input()
         finally:
+            self.stop_model()
             try:
                 self.driver("quit")
             except Invalid:
                 pass
-        return {"trial": self.index, "scenarios": self.scenarios, "hues": self.hues, "title": self.title}
+        return {"trial": self.index, "scenarios": self.scenarios, "hues": self.hues, "title": self.title, "language_servers": self.servers}
 
     def run_without_input(self):
         self.measure("launch_cold", lambda: self.launch(capture=False))
@@ -631,10 +765,10 @@ class Trial:
             "BURIN_UI_AUTOMATION": "1", "BURIN_UI_TEST_PROJECT_PATH": str(self.project),
             "BURIN_UI_TEST_FILE_PATH": str(self.project / "large.c"),
             "BURIN_UI_TEST_PROMPT": "summarize the loader",
-            "BURIN_UI_TEST_MOCK_FIXTURE": str(self.project / ".burin" / "mock.jsonl"),
         }
 
         def turn():
+            self.start_model()
             launched = self.launch(capture=False, env=automation)
             self.check_reply(timeout=120)
             return {"start_ns": launched["start_ns"], "reply_ms": self.driver("usage")["ns"] / 1e6 - launched["start_ns"] / 1e6}
@@ -654,6 +788,9 @@ class Trial:
             self.open_project()
         self.measure("open_project", self.open_project)
         self.driver("frame", size=WINDOW)
+        if self.options.scenarios and "background_typing" in self.options.scenarios:
+            # Only by name: with --files 5000 it can take minutes.
+            self.measure("background_typing", self.background_typing)
         self.measure("project_background", self.background)
         # Small file first, then everything the large files could slow down,
         # so a large-file problem shows in the scenarios named for it.
@@ -671,12 +808,17 @@ class Trial:
         self.measure("resize_window", lambda: self.driver("motion", resize=True, points_per_s=600, duration_ms=3_000))
         self.measure("settings", lambda: self.repeat(3, "settings", min_area=0.05))
         if self.is_burin:
-            self.measure("stream_reply", self.stream)
+            # One reply, watched in three parts while it arrives.
+            self.measure("stream_reply", self.stream_reply)
+            self.measure("scroll_while_streaming", self.scroll_while_streaming)
+            self.measure("finish_reply", self.finish_reply)
+            self.stop_model()
             self.measure("scroll_conversation", self.scroll_conversation)
         self.measure("open_large", lambda: self.open_file("large.c", quiet_ms=OPEN_QUIET_MS))
         self.measure("type_large", lambda: self.typing("large.c", 12))
         self.measure("scroll_editor", lambda: self.scrolling("large.c"))
-        self.measure("switch_tabs", lambda: self.repeat(8, "next_tab", close=None, min_area=0.02))
+        self.measure("switch_tabs", self.switch_tabs)
+        self.measure("switch_tabs_no_sidebar", self.switch_tabs_no_sidebar)
         self.front = None
         self.measure("toggle_sidebar_large", lambda: self.repeat(6, "sidebar", close=None, min_area=0.05))
         self.measure("idle_loaded", self.idle)
@@ -744,7 +886,7 @@ def command_run(options):
     options.out = Path(options.out).expanduser().resolve()
     options.out.mkdir(parents=True, exist_ok=True)
     options.project = Path(options.project).expanduser() if options.project else make_fixture(
-        ROOT / "fixtures.noindex" / f"project-3-{options.files}", options.files)
+        ROOT / "fixtures.noindex" / f"project-4-{options.files}", options.files)
     options.env = dict(pair.split("=", 1) for pair in options.env)
     options.keys = {**KEYMAPS[options.keymap], **dict(pair.split("=", 1) for pair in options.key)}
     driver = Driver()
@@ -791,7 +933,9 @@ def command_run(options):
 HEADLINES = ("first_p50", "first_p95", "settle_p50", "key_to_screen_p50", "key_to_screen_p95", "key_to_screen_worst",
              "window_p50", "interactive", "until_calm_p50", "reply_p50", "hitch_ms_per_s", "dropped_frames", "main_stalls_16ms",
              "main_stalls_100ms", "main_busy_worst", "cpu_s", "footprint_mb", "idle_cpu_percent", "idle_wakeups_per_s",
-             "stuck_git_calls", "agent_replied")
+             "stuck_git_calls", "agent_replied", "frame_gap_worst", "wait_for_model_p50", "answer_p95", "answer_worst", "catch_up_p50",
+             *(f"to_{size}_{what}_p50" for size in ("small", "large") for what in ("first", "text", "settle")),
+             "background_cpu_s", "busy_key_to_screen_p50", "busy_key_to_screen_p95", "calm_key_to_screen_p50", "calm_key_to_screen_p95")
 
 
 def print_summary(label, result):
@@ -819,11 +963,15 @@ CONDITIONS = ("name", "display_points", "display_pixels", "refresh_hz")
 # are printed only with --all, to explain a primary metric that moved.
 PRIMARY = {
     **dict.fromkeys(("launch_cold", "launch_warm", "command_palette", "quick_open", "project_search", "settings"), ("first_p50",)),
-    **dict.fromkeys(("toggle_sidebar", "toggle_terminal", "toggle_sidebar_large", "switch_tabs"), ("first_p50",)),
+    **dict.fromkeys(("toggle_sidebar", "toggle_terminal", "toggle_sidebar_large"), ("first_p50",)),
+    **dict.fromkeys(("switch_tabs", "switch_tabs_no_sidebar"), ("to_small_text_p50", "to_large_text_p50")),
     **dict.fromkeys(("open_project", "open_small", "open_large", "open_longlines"), ("settle_p50",)),
     **dict.fromkeys(("type_small", "type_large"), ("key_to_screen_p50", "key_to_screen_p95")),
-    **dict.fromkeys(("scroll_editor", "scroll_longlines", "scroll_conversation", "resize_window"), ("hitch_ms_per_s",)),
-    "project_background": ("until_calm_p50",), "stream_reply": ("reply_p50",),
+    **dict.fromkeys(("scroll_editor", "scroll_longlines", "scroll_conversation", "scroll_while_streaming", "resize_window"), ("hitch_ms_per_s",)),
+    "project_background": ("until_calm_p50",), "background_typing": ("until_calm_p50", "busy_key_to_screen_p95"),
+    # The main thread's slowest answers say whether arriving text blocks the
+    # app. Paint gaps alone cannot: an app may choose to draw text less often.
+    "stream_reply": ("answer_p95", "hitch_ms_per_s"), "finish_reply": ("catch_up_p50",),
     "idle_empty": ("idle_cpu_percent", "footprint_mb"), "idle_loaded": ("idle_cpu_percent", "footprint_mb"),
     "close_all_tabs": ("footprint_after_60s_mb",),
 }
@@ -942,17 +1090,27 @@ def command_selftest(options):
                 except Invalid:
                     refused = True
             driver("quit")
+            driver("launch", app=str(app), env={"PERF_TARGET": "1", "PERF_TARGET_STALL_MS": str(stall), "PERF_TARGET_STREAM": "1"})
+            seen = driver("watch", duration_ms=4_000)
+            results[stall].update({f"stream_{key}": value for key, value in {
+                **frame_metrics(seen["gaps_ms"], seen["duration_ms"]), "answer_worst": max(seen["answer_ms"])}.items()})
+            driver("quit")
     finally:
         driver.close()
     quiet, slow = results[0], results[options.stall_ms]
     typing = slow["key_to_screen_p50"] - quiet["key_to_screen_p50"]
     hitch = slow["hitch_ms_per_s"] - quiet["hitch_ms_per_s"]
+    playing = slow["stream_hitch_ms_per_s"] - quiet["stream_hitch_ms_per_s"]
+    answer = slow["stream_answer_worst"]
     # The calibration app stalls twice a second while it scrolls. A stall shows
     # as whole late frames, so up to one frame of each is lost to rounding.
     checks = {
         f"typing delay of {options.stall_ms} ms is reported as {typing:.1f} ms": abs(typing - options.stall_ms) <= REFRESH_MS,
         f"scroll stalls of {2 * options.stall_ms} ms/s are reported as {hitch:.1f} ms/s": abs(hitch - 2 * options.stall_ms) <= 0.25 * 2 * options.stall_ms,
         f"an undelayed window scrolls with {quiet['hitch_ms_per_s']:.1f} ms/s of hitches": quiet["hitch_ms_per_s"] < 10,
+        f"stalls while it moves by itself are reported as {playing:.1f} ms/s": abs(playing - 2 * options.stall_ms) <= 0.25 * 2 * options.stall_ms,
+        f"its slowest answer meanwhile is {answer:.1f} ms": 0.5 * options.stall_ms <= answer <= options.stall_ms + 2 * REFRESH_MS,
+        f"by itself and undelayed it shows {quiet['stream_hitch_ms_per_s']:.1f} ms/s of hitches": quiet["stream_hitch_ms_per_s"] < 10,
         "a key that does nothing is refused": refused,
     }
     for text, passed in checks.items():
@@ -997,7 +1155,7 @@ def forward(host, argv, options):
         subprocess.run(["git", "push", "-q", "-f", f"ssh://{host}/~/burin-perf/src", *{f"{one}:refs/perf/{one[:12]}" for one in (sha, tooling)}], cwd=repo, check=True)
         argv = ["build", sha, "--tooling", tooling]
     subprocess.run(["ssh", host, "mkdir -p burin-perf/rig"], check=True)
-    files = [str(HERE / "ide-perf.py"), str(HERE / "driver.swift"), str(smoke_fixture())]
+    files = [str(HERE / name) for name in ("ide-perf.py", "driver.swift", "paced_model.py")]
     subprocess.run(["scp", "-q", *files, f"{host}:burin-perf/rig/"], check=True)
     status = subprocess.run(["ssh", host, "python3 -u burin-perf/rig/ide-perf.py " + shlex.join(argv)]).returncode
     if options.command == "run":

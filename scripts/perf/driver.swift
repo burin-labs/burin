@@ -37,6 +37,9 @@ struct Change {
     let ns: UInt64
     let box: CGRect
     let pixels: Int
+    /// How much text the watched area held in this frame, or nil when the
+    /// change did not cover a good part of that area.
+    let text: Int?
     /// A blinking bar caret is a few points wide. Anything wider is content.
     var isContent: Bool { box.width > 4 }
     /// Too big for a block caret, such as an idle terminal's. Only changes
@@ -55,6 +58,10 @@ final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
     private var stopped: String?
     private var previous: CVPixelBuffer?
     private(set) var frames = 0
+    private var textArea: CGRect?
+
+    /// From now on, note whether each change filled `area` with text.
+    func watchText(in area: CGRect?) { queue.sync { textArea = area } }
 
     func start() throws {
         let done = DispatchSemaphore(value: 0)
@@ -113,10 +120,30 @@ final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
         frames += 1
         defer { previous = pixels }
         guard let previous, let found = Self.difference(previous, pixels) else { return }
+        var text: Int?
+        if let textArea, found.box.intersection(textArea).height * found.box.intersection(textArea).width >= textArea.width * textArea.height / 4 {
+            text = Self.edges(pixels, in: textArea)
+        }
         lock.lock()
-        changes.append(Change(ns: ticksToNs(shown), box: found.box, pixels: found.pixels))
+        changes.append(Change(ns: ticksToNs(shown), box: found.box, pixels: found.pixels, text: text))
         lock.broadcast()
         lock.unlock()
+    }
+
+    /// Sharp steps between neighbouring pixels: thousands in text, none in a
+    /// cleared or plain view.
+    private static func edges(_ frame: CVPixelBuffer, in area: CGRect) -> Int {
+        CVPixelBufferLockBaseAddress(frame, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(frame) else { return 0 }
+        let bounds = area.intersection(CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(frame), height: CVPixelBufferGetHeight(frame)))
+        var count = 0
+        for y in Int(bounds.minY)..<Int(bounds.maxY) {
+            let row = (base + y * CVPixelBufferGetBytesPerRow(frame)).assumingMemoryBound(to: UInt8.self)
+            for x in Int(bounds.minX)..<Int(bounds.maxX) - 1
+            where abs(Int(row[x * 4 + 1]) - Int(row[x * 4 + 5])) > 60 { count += 1 }
+        }
+        return count
     }
 
     private static func difference(_ old: CVPixelBuffer, _ new: CVPixelBuffer) -> (box: CGRect, pixels: Int)? {
@@ -543,6 +570,13 @@ final class Session {
         _ = try settle(watcher, after: nowNs() - 1, quietMs: 250, timeoutMs: 30_000)
         let minArea = (command["min_area"] as? Double ?? 0.01) * frame.width * frame.height
         let timeout = command["timeout_ms"] as? Double ?? 10_000
+        var textArea: CGRect?
+        if let part = command["text_area"] as? [Double], part.count == 4 {
+            textArea = CGRect(x: frame.minX + part[0] * frame.width, y: frame.minY + part[1] * frame.height,
+                              width: (part[2] - part[0]) * frame.width, height: (part[3] - part[1]) * frame.height)
+        }
+        watcher.watchText(in: textArea)
+        defer { watcher.watchText(in: nil) }
         let start: UInt64
         if let chord = command["key"] as? String {
             start = try press(chord)
@@ -573,9 +607,18 @@ final class Session {
         guard let first = try firstLargeChange(watcher, since: start, minArea: minArea, timeoutMs: timeout) else {
             throw Failure("the input changed nothing on screen in \(Int(timeout)) ms")
         }
+        // A reply that is still arriving never settles.
+        if command["settle"] as? Bool == false { return ["first_ms": ms(start, first.ns)] }
         let settled = try settle(watcher, after: start, quietMs: command["quiet_ms"] as? Double ?? 400, timeoutMs: max(timeout, 30_000))
         _ = try checkedWindow()
-        return ["first_ms": ms(start, first.ns), "settle_ms": ms(start, settled)]
+        var shown = ["first_ms": ms(start, first.ns), "settle_ms": ms(start, settled)]
+        if textArea != nil {
+            guard let filled = watcher.contentChanges(since: start).first(where: { ($0.text ?? 0) > 300 }) else {
+                throw Failure("no new text appeared in the editor area")
+            }
+            shown["text_ms"] = ms(start, filled.ns)
+        }
+        return shown
     }
 
     /// Presses keys one at a time and waits for each to show on the caret's row.
@@ -608,7 +651,9 @@ final class Session {
         let at = resizing ? CGPoint(x: frame.maxX - 2, y: frame.maxY - 2) : try point(command["at"], in: frame)
         mouse(.mouseMoved, at)
         usleep(150_000)
-        _ = try settle(watcher, after: nowNs() - 1, quietMs: 250, timeoutMs: 30_000)
+        // While a reply is still arriving the screen never holds still.
+        let moving = command["moving"] as? Bool ?? false
+        if !moving { _ = try settle(watcher, after: nowNs() - 1, quietMs: 250, timeoutMs: 30_000) }
         if resizing { mouse(.leftMouseDown, at) }
         // Twice the refresh rate, so every refresh has new input to show.
         let step: UInt64 = 1_000_000_000 / 120
@@ -646,14 +691,62 @@ final class Session {
         let shown = resizing ? sizes.dropFirst().map(\.ns) : watcher.contentChanges(since: start).map(\.ns).filter { $0 <= end }
         guard shown.count >= 5 else { throw Failure("only \(shown.count) frames changed during \(Int(durationMs)) ms of input") }
         let asked = nowNs()
-        _ = try settle(watcher, after: end, quietMs: 400, timeoutMs: 30_000)
-        if !resizing, ms(shown.last!, end) > 500, ms(asked, nowNs()) < 600 {
+        if !moving { _ = try settle(watcher, after: end, quietMs: 400, timeoutMs: 30_000) }
+        if !resizing, !moving, ms(shown.last!, end) > 500, ms(asked, nowNs()) < 600 {
             throw Failure("the view stopped while the app was responsive, so it ran out of content to scroll")
         }
         _ = try checkedWindow()
         // Ending at `end` keeps a freeze that never recovers in the record.
         let gaps = zip(shown, shown.dropFirst() + [max(end, shown.last!)]).map { ms($0, $1) }
         return ["first_ms": ms(start, shown[0]), "gaps_ms": gaps, "duration_ms": ms(shown[0], end)]
+    }
+
+    /// Paint gaps while the app works on its own, and how long its main thread
+    /// takes to answer a trivial request meanwhile. The second needs nothing
+    /// built into the app, so it also covers builds without a recorder.
+    func watch(_ command: [String: Any]) throws -> [String: Any] {
+        let watcher = try live()
+        _ = try checkedWindow()
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 30)
+        let start = nowNs(), end = start + UInt64((command["duration_ms"] as? Double ?? 5_000) * 1_000_000)
+        var answers: [Double] = []
+        while nowNs() < end {
+            let asked = nowNs()
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) != .cannotComplete else {
+                throw Failure("the app did not respond for \(Int(ms(asked, nowNs()))) ms")
+            }
+            answers.append(ms(asked, nowNs()))
+            sleepUntil(min(asked + 50_000_000, end))
+        }
+        _ = try checkedWindow()
+        let shown = watcher.contentChanges(since: start).map(\.ns).filter { $0 <= end }
+        guard shown.count >= 5 else { throw Failure("only \(shown.count) frames changed while the app was watched") }
+        // Both ends count, so a freeze at either one stays in the record.
+        let times = [start] + shown + [end]
+        return ["gaps_ms": zip(times, times.dropFirst()).map { ms($0, $1) }, "duration_ms": ms(start, end), "answer_ms": answers]
+    }
+
+    /// The start of the text a click at `at` would land in, and that view's
+    /// label. Empty when the app does not say.
+    func textAt(_ command: [String: Any]) throws -> [String: Any] {
+        let at = try point(command["at"], in: checkedWindow())
+        var element: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(pid), Float(at.x), Float(at.y), &element) == .success else { return [:] }
+        while let one = element {
+            var value: CFTypeRef?
+            if AXUIElementCopyAttributeValue(one, kAXNumberOfCharactersAttribute as CFString, &value) == .success, let length = value as? Int {
+                var range = CFRange(location: 0, length: min(length, 200)), text: CFTypeRef?, label: CFTypeRef?
+                AXUIElementCopyParameterizedAttributeValue(one, kAXStringForRangeParameterizedAttribute as CFString, AXValueCreate(.cfRange, &range)!, &text)
+                AXUIElementCopyAttributeValue(one, kAXDescriptionAttribute as CFString, &label)
+                return ["text": text as? String ?? "", "label": label as? String ?? ""]
+            }
+            var parent: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(one, kAXParentAttribute as CFString, &parent) == .success, let parent else { return [:] }
+            element = (parent as! AXUIElement)
+        }
+        return [:]
     }
 
     /// The main window's title and document, to show which file is in front.
@@ -717,6 +810,8 @@ final class Session {
         case "motion": return try motion(command)
         case "caret": return caret()
         case "title": return title()
+        case "watch": return try watch(command)
+        case "text_at": return try textAt(command)
         case "hues":
             let frame = try checkedWindow()
             return ["hues": try live().hues(in: CGRect(x: frame.minX + frame.width * 0.3, y: frame.minY + frame.height * 0.2,
@@ -735,6 +830,18 @@ final class Session {
 final class TargetView: NSView {
     private let stallMs = Double(ProcessInfo.processInfo.environment["PERF_TARGET_STALL_MS"] ?? "") ?? 0
     private var typed = "", offset = 0.0, lastHalfSecond: UInt64 = 0
+    /// Moves the lines 60 times a second, with the same known stalls, the way
+    /// an arriving reply does. No input is involved.
+    func playStream() {
+        Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in self?.advance(by: 3) }
+    }
+    private func advance(by points: Double) {
+        let halfSecond = nowNs() / 500_000_000
+        if halfSecond != lastHalfSecond { Thread.sleep(forTimeInterval: stallMs / 1_000) }
+        lastHalfSecond = halfSecond
+        offset += points
+        needsDisplay = true
+    }
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
     override func keyDown(with event: NSEvent) {
@@ -745,11 +852,7 @@ final class TargetView: NSView {
     /// Two stalls a second by the clock. AppKit merges scroll events, so
     /// counting them would not give a known rate.
     override func scrollWheel(with event: NSEvent) {
-        let halfSecond = nowNs() / 500_000_000
-        if halfSecond != lastHalfSecond { Thread.sleep(forTimeInterval: stallMs / 1_000) }
-        lastHalfSecond = halfSecond
-        offset += event.scrollingDeltaY
-        needsDisplay = true
+        advance(by: event.scrollingDeltaY)
     }
     override func draw(_ dirtyRect: NSRect) {
         NSColor.white.setFill()
@@ -773,6 +876,7 @@ func runTarget() {
     window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(view)
     app.activate(ignoringOtherApps: true)
+    if ProcessInfo.processInfo.environment["PERF_TARGET_STREAM"] == "1" { view.playStream() }
     app.run()
 }
 
