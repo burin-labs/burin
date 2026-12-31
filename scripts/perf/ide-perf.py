@@ -46,6 +46,10 @@ WINDOW = [1440, 900]
 REPLY_MARKER = "PERF-REPLY-COMPLETE"
 MODEL_PORT = 18434
 # The middle of the editor's text, as window fractions: left, top, right, bottom.
+OUTLINE_ROWS = [0.01, 0.58, 0.16, 0.95]
+PANELS = {"showFileSidebar": True, "showLLMPanel": True, "showTerminal": True, "showDebugBar": True, "showSessionPane": False,
+          "fileTreePosition": "left", "llmPanelPosition": "right", "terminalPosition": "bottom", "bottomPanelSelectedTab": "terminal",
+          "fileTreeWidth": 240, "llmPanelWidth": 320, "terminalHeight": 180}
 LINE_HEIGHT, EDITOR_INSET = 16, 4  # Burin's, in points.
 EDITOR_TEXT = [0.24, 0.27, 0.6, 0.65]
 
@@ -355,6 +359,10 @@ class Trial:
             args = ["-ApplePersistenceIgnoreState", "YES"] + args
         if self.is_burin:
             args += ["-burin_hasCompletedOnboarding", "YES"]
+            # Burin remembers which panels the last run left open.
+            with open(self.app / "Contents/Info.plist", "rb") as info:
+                domain = plistlib.load(info)["CFBundleIdentifier"]
+            subprocess.run(["defaults", "write", domain, "burin_layoutPreference", "-data", json.dumps(PANELS).encode().hex()], check=True)
         env = {**self.env, **extra.pop("env", {})}
         launched = self.driver("launch", app=str(self.app), args=args, env=env, **extra)
         self.pid = launched["pid"]
@@ -365,7 +373,7 @@ class Trial:
         if self.skips(name):
             return
         entry = {"status": "invalid", "reasons": [], "samples": {}, "metrics": {}}
-        self.scenarios[name] = entry
+        self.scenarios[name], self.now = entry, name
         try:
             before = None if name.startswith("launch") else self.driver("usage")
             result = body()
@@ -520,6 +528,8 @@ class Trial:
         self.servers = sorted({Path(line).name for line in listing.splitlines()} & {"clangd", "sourcekit-lsp"})
         files, times = ("small.c", "large.c"), {}
         front = self.in_front(*files)
+        if "no_sidebar" not in self.now:
+            self.check_panels()
         for _ in range(8):
             shown = self.driver("act", key=self.keys["next_tab"], min_area=0.02, text_area=EDITOR_TEXT)
             before, front = front, self.in_front(*files)
@@ -589,6 +599,19 @@ class Trial:
         return {"until_calm_ms": (calm_since["ns"] - self.opened_ns) / 1e6, "background_cpu_s": calm_since["cpu_s"] - start["cpu_s"],
                 "busy_key_to_screen_ms": busy_keys, "calm_key_to_screen_ms": self.typing("small.c", 8)["key_to_screen_ms"]}
 
+    def check_panels(self):
+        """The file sidebar, outline, assistant and terminal each change what a
+        key or a repaint costs, so all four have to be showing."""
+        if not self.is_burin or self.options.any_panels:
+            return
+        text = self.driver("view", at=self.keys["editor_at"])
+        outline = self.driver("edges", area=OUTLINE_ROWS)["edges"]
+        shown = {"file sidebar": text["left"] > 0.1, "assistant": text["right"] < 0.9, "terminal": text["bottom"] < 0.85, "outline": outline > 1_000}
+        hidden = [name for name, seen in shown.items() if not seen]
+        if hidden:
+            raise Invalid(f"not showing: {', '.join(hidden)} (text spans {text['left']:.2f} to {text['right']:.2f} across and ends at "
+                          f"{text['bottom']:.2f}; {outline} edges in the outline)")
+
     def line_at(self, number):
         """Where a line of the open file is. Bars above the editor differ in
         height between builds, and the same point would be another line."""
@@ -603,6 +626,7 @@ class Trial:
         if self.front != name:
             self.open_file(name)
         self.in_front(name)
+        self.check_panels()
         at = self.line_at(17) if self.is_burin else self.keys["editor_at"]
         self.place_caret(at)
         rng = random.Random(self.index)
@@ -919,6 +943,7 @@ class Trial:
         if self.front != name:
             self.open_file(name)
         self.in_front(name)
+        self.check_panels()
         return self.driver("motion", at=self.keys["editor_at"], duration_ms=4_000, **options)
 
     def start_model(self):
@@ -1468,6 +1493,7 @@ def main():
     run.add_argument("--in-place", action="store_true",
                      help="run the app where it is, for one that keeps data beside its bundle; drops launch_cold")
     run.add_argument("--env", action="append", default=[], metavar="K=V")
+    run.add_argument("--any-panels", action="store_true", help="Burin only: do not insist that every panel is showing")
     run.add_argument("--stall-ms", type=int, default=0, help="Burin only: known delay injected on each key press")
     run.add_argument("--idle-seconds", type=float, default=15)
     run.add_argument("--max-other-cpu", type=float, default=2.5, help="CPU cores other processes may use")

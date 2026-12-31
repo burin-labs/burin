@@ -273,6 +273,12 @@ final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordi
     }
 
     /// How many clearly different hues the text in `area` uses.
+    /// How much text an area shows now.
+    func edges(in area: CGRect) throws -> Int {
+        guard let frame = queue.sync(execute: { previous }) else { throw Failure("no frame to read") }
+        return Self.edges(frame, in: area)
+    }
+
     func hues(in area: CGRect) throws -> Int {
         guard let frame = queue.sync(execute: { previous }) else { throw Failure("no frame to read") }
         CVPixelBufferLockBaseAddress(frame, .readOnly)
@@ -441,6 +447,8 @@ var pointer: CGPoint?
 func mouse(_ type: CGEventType, _ point: CGPoint) {
     pointer = point
     let event = CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+    // Without this a click can inherit Command from the chord before it.
+    event?.flags = []
     // A click count of zero, the default, does not move a text caret.
     if type != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState, value: 1) }
     event?.post(tap: .cghidEventTap)
@@ -896,7 +904,8 @@ final class Session {
         return ["first": shown.location, "last": shown.location + shown.length, "length": length,
                 "caret": readRange(view, kAXSelectedTextRangeAttribute)?.location ?? -1,
                 "bar": read(scroller.bar, kAXValueAttribute) as? Double ?? -1,
-                "left": (area.minX - window.minX) / window.width, "top": (area.minY - window.minY) / window.height]
+                "left": (area.minX - window.minX) / window.width, "top": (area.minY - window.minY) / window.height,
+                "right": (area.maxX - window.minX) / window.width, "bottom": (area.maxY - window.minY) / window.height]
     }
 
     /// Drags the scroll bar's knob to `to`, from 0 at the top to 1 at the end,
@@ -1071,6 +1080,11 @@ final class Session {
             let frame = try checkedWindow()
             return ["hues": try live().hues(in: CGRect(x: frame.minX + frame.width * 0.3, y: frame.minY + frame.height * 0.2,
                                                        width: frame.width * 0.35, height: frame.height * 0.4))]
+        case "edges":
+            let frame = try checkedWindow()
+            guard let part = command["area"] as? [Double], part.count == 4 else { throw Failure("needs an area") }
+            return ["edges": try live().edges(in: CGRect(x: frame.minX + part[0] * frame.width, y: frame.minY + part[1] * frame.height,
+                                                         width: (part[2] - part[0]) * frame.width, height: (part[3] - part[1]) * frame.height))]
         case "still": return try still(command)
         case "usage": return try usage(pid)
         case "png": try live().savePNG(command["path"] as? String ?? ""); return [:]
