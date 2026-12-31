@@ -632,8 +632,9 @@ class ConversationManager: ObservableObject {
             }
         }
 
-        // Forward tree changes to trigger SwiftUI updates on this ObservableObject
-        treeCancellable = tree.objectWillChange.sink { [weak self] _ in
+        // The window and the assistant pane observe this object, so forward only
+        // changes to which rows exist. Streamed text reaches its row directly.
+        treeCancellable = tree.structureWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
         canonicalHydrationCancellable = ChatHistoryService.shared.canonicalTimelineHydrations.sink { [weak self] context in

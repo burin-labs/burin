@@ -9,7 +9,6 @@ extension LLMPanelView {
     var composerSendActions: some View {
         HStack(spacing: 2) {
             SessionInputsButton(controller: conversation.sessionInputs)
-            AssistantAccessPicker(conversation: conversation)
             ComposerSendControls(
                 isProcessing: runtime.isProcessing,
                 canSend: canSend,

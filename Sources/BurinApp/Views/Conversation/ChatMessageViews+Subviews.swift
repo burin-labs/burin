@@ -538,7 +538,7 @@ struct InternalStepView: View {
             // Header — clickable to expand only if there's content
             Button(action: {
                 if hasExpandableContent {
-                    withAnimation(.easeInOut(duration: 0.15)) { isExpanded.toggle() }
+                    withAnimation(BurinMotion.standard) { isExpanded.toggle() }
                 }
             }, label: {
                 HStack(spacing: 6) {
