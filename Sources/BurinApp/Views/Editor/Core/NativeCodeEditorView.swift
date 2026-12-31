@@ -640,8 +640,9 @@ final class NativeEditorDocumentView: NSView {
         var character: Int
         /// How far the line is scrolled past the top edge.
         var offset: CGFloat
-        /// Where the line was in the text when it was last put in place.
-        var position: CGFloat
+        /// Where the line was in the text when it was last put in place, or nil
+        /// when an edit above has moved it since.
+        var position: CGFloat?
     }
 
     init(scrollView: NSScrollView, textView: NativeEditorTextView, gutterView: GutterView) {
@@ -739,6 +740,12 @@ final class NativeEditorDocumentView: NSView {
     }
 
     private func layOutSlice() {
+        guard hasTextWithoutLayout else {
+            // Something else finished the layout; the reader may have moved on.
+            isFillingLayout = false
+            heldLine = nil
+            return applyContentHeight(measuredTextContentHeight())
+        }
         var isAdvancing = false
         placeText {
             isAdvancing = layOutText(within: 0.003)
@@ -751,6 +758,14 @@ final class NativeEditorDocumentView: NSView {
             applyContentHeight(measuredTextContentHeight())
             heldLine = nil
         }
+    }
+
+    /// Keeps the held line on the same text when an edit moves that text.
+    func textDidChange(in editedRange: NSRange, changeInLength delta: Int) {
+        guard let character = heldLine?.character, editedRange.location <= character else { return }
+        let isBelowEdit = character >= NSMaxRange(editedRange) - delta
+        heldLine?.character = isBelowEdit ? character + delta : editedRange.location
+        heldLine?.position = nil
     }
 
     /// Runs a change that leaves the document without layout, such as new text
@@ -767,7 +782,7 @@ final class NativeEditorDocumentView: NSView {
             let start = starts[min(line, starts.count - 1)]
             let end = line + 1 < starts.count ? starts[line + 1] : textLength
             let character = min(start + column, max(start, end - 1), textLength - 1)
-            heldLine = HeldLine(character: character, offset: top.offset, position: 0)
+            heldLine = HeldLine(character: character, offset: top.offset, position: nil)
             putHeldLineAtTop()
         }
     }
@@ -802,6 +817,9 @@ final class NativeEditorDocumentView: NSView {
     /// Runs a scroll aimed at a character rather than a position: TextKit
     /// brings the right text on screen wherever it thinks that text is.
     func scrollToText(_ scroll: () -> Void) {
+        // Mid-edit this is TextKit following its guess of where the text went,
+        // not a request; the held line goes back once the edit is done.
+        if let heldLine, heldLine.position == nil { return }
         let wasPlacingText = isPlacingText
         isPlacingText = true
         scroll()
@@ -820,10 +838,12 @@ final class NativeEditorDocumentView: NSView {
     /// How long a jump may lay out text to reach its final place. One jump gets
     /// about a frame and a half, enough for roughly 4,000 lines; the steps of a
     /// scroll bar drag follow each other and get a fraction of a frame.
+    var longestJump: TimeInterval = 0.025
+
     private func jumpBudget() -> TimeInterval {
         let now = ProcessInfo.processInfo.systemUptime
         defer { lastJump = now }
-        return now - lastJump < 0.25 ? 0.002 : 0.025
+        return now - lastJump < 0.25 ? 0.002 : longestJump
     }
 
     /// Puts real text on screen after the view was scrolled to a position whose
@@ -839,11 +859,13 @@ final class NativeEditorDocumentView: NSView {
             let origin = scrollView.contentView.bounds.origin.y
             let position = heldLinePosition
             isNear = isHeldLineNearScreen
-            if isNear, let heldLine {
-                // Either nothing scrolled, or TextKit found out where the text
-                // on screen really is and scrolled after it, to the nearest row.
-                let expected = heldLine.position + heldLine.offset + textView.textContainerInset.height
-                isInPlace = position != heldLine.position || abs(origin - expected) < 0.5
+            if let heldLine {
+                // Either an edit moved the line, or nothing scrolled, or TextKit
+                // found out where the text on screen really is and scrolled
+                // after it, to the nearest row.
+                let expected = (heldLine.position ?? 0) + heldLine.offset + textView.textContainerInset.height
+                isInPlace = heldLine.position == nil
+                    || isNear && (position != heldLine.position || abs(origin - expected) < 0.5)
             }
             if isInPlace { putHeldLineAtTop() }
         }

@@ -99,6 +99,18 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         XCTAssertEqual(harness.firstVisibleText, topLine, "after layout")
     }
 
+    func testTypingOffScreenBringsTheCaretIntoViewWhileLayoutIsUnfinished() {
+        let content = (1...50_000).map { "    let value\($0) = compute(\($0))" }.joined(separator: "\n")
+        let harness = EditorLargeFileHarness(content: content)
+        harness.renderFirstScreen()
+        harness.setScrollOffsetY(harness.maxScrollOffsetY / 2)
+        harness.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertNotNil(harness.unlaidCharacter)
+        harness.textView.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(harness.visibleLines.lowerBound, 1)
+    }
+
     /// Layout finished outside the queued slices, and the reader moved on.
     func testAQueuedLayoutSliceDoesNotPullTheReaderBack() {
         let content = (1...20_000).map { "    let value\($0) = compute(\($0))" }.joined(separator: "\n")
@@ -343,6 +355,9 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
             "Responder transition guard should reject non-user scroll jumps while focus is transitioning"
         )
 
+        // Positions in text without layout are estimates; a jump there lands on
+        // the row the estimate stands for, not on the exact point.
+        harness.finishLayout()
         harness.setSystemScrollOffsetY(bottomOffset * 0.5)
 
         XCTAssertEqual(

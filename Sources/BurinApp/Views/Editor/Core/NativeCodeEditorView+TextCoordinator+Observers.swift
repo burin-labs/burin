@@ -21,6 +21,7 @@ extension NativeCodeEditorView.Coordinator {
     ) {
         guard editedMask.contains(.editedCharacters) else { return }
         lineIndex.applyEdit(editedRange: editedRange, changeInLength: delta, in: textStorage.mutableString)
+        documentView?.textDidChange(in: editedRange, changeInLength: delta)
     }
 
     /// The editor's text as a native string, converted at most once per edit.
