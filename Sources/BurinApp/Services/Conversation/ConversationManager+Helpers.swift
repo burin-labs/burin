@@ -8,7 +8,6 @@
 
 import Foundation
 import BurinCore
-import LSPClient
 
 extension ConversationManager {
 
@@ -278,24 +277,5 @@ extension ConversationManager {
                 )
             }
         }
-    }
-
-    // MARK: - Helpers
-
-    func gitBranch() -> String? {
-        guard let executable = WorkspaceGit.executable() else { return nil }
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = executable
-        process.arguments = ["-C", projectRoot, "rev-parse", "--abbrev-ref", "HEAD"]
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try ChildProcessLaunch.launch(process)
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { return nil }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        } catch { return nil }
     }
 }

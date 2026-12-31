@@ -1,7 +1,6 @@
 import Foundation
 import os
 import BurinCore
-import LSPClient
 
 private let agentLog = BurinLogger(subsystem: "com.burin.code", category: "AgentLoop")
 
@@ -806,40 +805,6 @@ extension ConversationManager {
 
         let nodeId = delegate.agentDidCreateTextNode()
         delegate.agentDidReceiveTextDelta(visibleText, nodeId: nodeId)
-    }
-
-    func runGitCommand(_ arguments: [String], root: String) -> String {
-        guard let executable = WorkspaceGit.executable() else { return "" }
-        let process = Process()
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        process.executableURL = executable
-        process.arguments = ["-C", root] + arguments
-        process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
-        do {
-            try ChildProcessLaunch.launch(process)
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { return "" }
-            let stdout = String(data: stdoutPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            return stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        } catch {
-            return ""
-        }
-    }
-
-    func detectBaseBranch(for root: String) async -> String {
-        let remoteHead = runGitCommand(["symbolic-ref", "refs/remotes/origin/HEAD"], root: root)
-        if !remoteHead.isEmpty, let last = remoteHead.split(separator: "/").last {
-            return String(last)
-        }
-        if !runGitCommand(["rev-parse", "--verify", "main"], root: root).isEmpty {
-            return "main"
-        }
-        if !runGitCommand(["rev-parse", "--verify", "master"], root: root).isEmpty {
-            return "master"
-        }
-        return "main"
     }
 
     /// What the reader is told when the agent runtime ends a turn without one.

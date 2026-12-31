@@ -638,16 +638,15 @@ enum WorktreeDispatcher {
     }
 
     private static func runProcess(_ executable: String, arguments: [String]) -> (exitCode: Int32, stderr: String) {
-        let process = Process()
-        let stderrPipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.standardError = stderrPipe
         do {
-            try ChildProcessLaunch.launch(process)
-            process.waitUntilExit()
-            let data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-            return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+            let result = try SubprocessDrain.run(
+                executable: executable,
+                arguments: arguments,
+                currentDirectory: nil,
+                environment: nil,
+                timeout: nil
+            )
+            return (result.exitCode, result.stderr)
         } catch {
             return (127, error.localizedDescription)
         }
