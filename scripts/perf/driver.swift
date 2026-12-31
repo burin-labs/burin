@@ -881,7 +881,7 @@ final class Session {
                 var names: CFArray?
                 AXUIElementCopyActionNames(element, &names)
                 found.append((element, ["label": label, "role": role, "box": box(readFrame(element)), "area": box(area),
-                                        "actions": names as? [String] ?? [],
+                                        "actions": names as? [String] ?? [], "value": read(element, kAXValueAttribute) as? String ?? "",
                                         "children": (read(element, kAXChildrenAttribute) as? [AXUIElement])?.count ?? 0]))
             }
             for child in read(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] { walk(child, area) }
@@ -894,7 +894,11 @@ final class Session {
             guard let target = found.first(where: { $0.entry["label"] as? String == command["label"] as? String }) else {
                 throw Failure("nothing is labelled \(command["label"] ?? "")")
             }
-            reply["result"] = Int(AXUIElementPerformAction(target.element, action as CFString).rawValue)
+            // A custom action's system name holds more than its spoken name.
+            guard let name = (target.entry["actions"] as? [String])?.first(where: { $0 == action || $0.contains("Name:\(action)\n") }) else {
+                throw Failure("\(command["label"] ?? "") offers no \(action) action")
+            }
+            reply["result"] = Int(AXUIElementPerformAction(target.element, name as CFString).rawValue)
             usleep(700_000)
         }
         return reply

@@ -819,8 +819,9 @@ class Trial:
         names = [row["name"] for row in listed]
         note("at first", symbols=len(order), in_tree=len(listed), on_screen=len(visible), in_document_order=in_order(names),
              first_label=listed[0]["label"], roles=sorted({row["role"] for row in listed}), actions=sorted({one for row in listed for one in row["actions"]}),
-             # A row that hides its children also hides its arrow from VoiceOver.
-             arrows_exposed=sum(row["children"] > 0 for row in listed))
+             values=sorted({row["value"] for row in listed}), parents_without_a_value=[row["name"] for row in listed if row["name"].startswith("Part") and not row["value"]][:3],
+             leaves_with_a_value=[row["name"] for row in listed if row["name"].startswith("step") and row["value"]][:3],
+             header=[row["label"] for word in ("Collapse outline", "Expand outline") for row in self.driver("labelled", prefix=word)["found"]])
         self.driver("record", path=str(self.options.out / f"{self.label}-{self.index}-outline.mp4"))
         try:
             # A real click, on a symbol far enough down to be off the editor's screen.
@@ -843,11 +844,26 @@ class Trial:
                          editor_moved_lines=abs(self.lines("nested.swift")["first"] - before))
                     self.picture(f"outline-{step.replace(' ', '-')}")
 
+                for step in ("Collapse symbol", "Expand symbol"):
+                    before = self.lines("nested.swift")["first"]
+                    try:
+                        self.driver("labelled", prefix=prefix, label=parent["label"], action=step)
+                    except Invalid as problem:
+                        note(f"accessibility {step}", failed=str(problem))
+                        break
+                    listed_now = rows()
+                    note(f"accessibility {step}", children_listed=sum(row["name"] in kids for row in listed_now), of=len(kids),
+                         value=next((row["value"] for row in listed_now if row["name"] == parent["name"]), None),
+                         editor_moved_lines=abs(self.lines("nested.swift")["first"] - before))
+
             # The last row offered: can accessibility bring it into view, and do more follow?
             last = rows()[-1]
-            reply = self.driver("labelled", prefix=prefix, label=last["label"], action="AXScrollToVisible")
+            try:
+                revealed = self.driver("labelled", prefix=prefix, label=last["label"], action="AXScrollToVisible")["result"]
+            except Invalid as problem:
+                revealed = str(problem)
             after = rows()
-            note("reveal last row", name=last["name"], error_code=reply["result"], now_on_screen=last["name"] in [row["name"] for row in on_screen(after)],
+            note("reveal last row", name=last["name"], result=revealed, now_on_screen=last["name"] in [row["name"] for row in on_screen(after)],
                  last_row_now=after[-1]["name"], in_tree=len(after))
 
             # Then scroll the list as a person would, reading the tree at each stop.
@@ -868,8 +884,11 @@ class Trial:
 
             target = on_screen(rows())[0]
             before = self.lines("nested.swift")["first"]
-            reply = self.driver("labelled", prefix=prefix, label=target["label"], action="AXPress")
-            note("accessibility press", name=target["name"], error_code=reply["result"], first_line_before=before, **shows(target["name"]))
+            try:
+                pressed = self.driver("labelled", prefix=prefix, label=target["label"], action="AXPress")["result"]
+            except Invalid as problem:
+                pressed = str(problem)
+            note("accessibility press", name=target["name"], result=pressed, first_line_before=before, **shows(target["name"]))
         finally:
             self.driver("record")
             (self.options.out / f"{self.label}-{self.index}-outline.json").write_text(json.dumps(findings, indent=1))
