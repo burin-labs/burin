@@ -64,7 +64,7 @@ extension SettingsView {
 
             Text(assistiveCommandHelp)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
@@ -93,10 +93,9 @@ extension SettingsView {
     }
 
     private func fontScaleControl(title: String, value: Binding<Int>) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: BurinSpacing.sm) {
             Text(title)
-                .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                .frame(width: 140, alignment: .leading)
+                .settingsRowLabel()
 
             Stepper(
                 value: value,

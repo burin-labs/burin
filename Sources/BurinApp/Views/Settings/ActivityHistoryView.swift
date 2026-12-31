@@ -20,7 +20,7 @@ struct ActivityHistoryView: View {
             if let errorMessage {
                 Text(errorMessage)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.red)
+                    .foregroundColor(BurinColors.danger)
             } else if entries.isEmpty {
                 Text("No governed actions or permission decisions yet.")
                     .font(.burin(BurinFontSize.body))
@@ -46,7 +46,7 @@ struct ActivityHistoryView: View {
                     .foregroundColor(BurinColors.accent)
                 Text(SettingsRow.activityHistory.help)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
             }
             Spacer()
             Button("Refresh", action: refresh)
@@ -107,7 +107,7 @@ private struct ActivityHistoryRow: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.48))
+        .background(BurinColors.surfaceSubtle)
         .continuousCornerRadius(BurinCornerRadius.sm)
         .accessibilityElement(children: .combine)
     }
@@ -137,13 +137,13 @@ private struct ActivityHistoryRow: View {
         switch entry {
         case .externalAction(let action):
             switch action.status {
-            case .confirmed: return .green
-            case .denied, .cancelled, .timedOut, .failedBeforeDispatch, .rejected: return .orange
-            case .reconciliationRequired: return .red
+            case .confirmed: return BurinColors.success
+            case .denied, .cancelled, .timedOut, .failedBeforeDispatch, .rejected: return BurinColors.warning
+            case .reconciliationRequired: return BurinColors.danger
             default: return BurinColors.accent
             }
         case .toolPermission(let permission):
-            return permission.outcome == .approved ? .green : .orange
+            return permission.outcome == .approved ? BurinColors.success : BurinColors.warning
         }
     }
 

@@ -381,7 +381,7 @@ struct FirstRunWizardView: View {
             if let error = viewModel.errorMessage {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.burin(BurinFontSize.label, weight: .medium))
-                    .foregroundColor(.orange)
+                    .foregroundColor(BurinColors.warning)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, BurinSpacing.xl)
                     .padding(.bottom, BurinSpacing.md)
@@ -390,7 +390,7 @@ struct FirstRunWizardView: View {
             footer
         }
         .frame(width: 720, height: 560)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(BurinColors.appBackground)
         .task {
             if viewModel.state.step == .providerDetection {
                 await viewModel.scanProviders()
@@ -513,7 +513,7 @@ struct FirstRunWizardView: View {
                 Spacer()
                 Text(detection.isLocal ? "Local" : "Remote")
                     .font(.burin(BurinFontSize.label, weight: .medium))
-                    .foregroundColor(detection.isLocal ? .green : .orange)
+                    .foregroundColor(detection.isLocal ? BurinColors.success : BurinColors.warning)
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -541,9 +541,8 @@ struct FirstRunWizardView: View {
                 Text("OpenRouter").tag(LLMProviderType.openrouter)
                 Text("Vercel AI Gateway").tag(LLMProviderType.vercelAIGateway)
             }
-            .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 360)
+            .settingsPicker()
             .accessibilityLabel("API key provider")
 
             HStack(spacing: 8) {

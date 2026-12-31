@@ -1,0 +1,87 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import BurinApp
+
+/// The caret of a file that was just opened, before and after its first click.
+/// The window is never shown; it only gives the text view a responder chain.
+@MainActor
+final class EditorFirstClickTests: XCTestCase {
+    private var window: NSWindow!
+    private var textView: NativeEditorTextView!
+
+    override func setUp() async throws {
+        let content = (1...20).map { "line \($0)" }.joined(separator: "\n")
+        let hosting = NSHostingView(rootView: NativeCodeEditorView(
+            text: .constant(content),
+            font: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            textColor: .labelColor,
+            backgroundColor: .textBackgroundColor,
+            language: "txt",
+            diagnostics: [],
+            foldRanges: [],
+            foldedLines: [],
+            gutterData: GutterData()
+        ))
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                          styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        textView = try XCTUnwrap(Self.findTextView(in: hosting))
+        settle()
+    }
+
+    override func tearDown() async throws {
+        window.close()
+        window = nil
+        textView = nil
+    }
+
+    func testNewlyOpenedFileStartsWithTheCaretAtTheTop() {
+        XCTAssertEqual(textView.selectedRange(), NSRange(location: 0, length: 0))
+    }
+
+    func testFirstClickFocusesAndPlacesTheCaret() throws {
+        let target = (textView.string as NSString).range(of: "line 5").location + 3
+        window.makeFirstResponder(nil)
+
+        // What NSWindow does with a click on an unfocused text view.
+        XCTAssertTrue(window.makeFirstResponder(textView))
+        let point = try locationInWindow(ofCharacter: target)
+        NSApplication.shared.postEvent(try mouseEvent(.leftMouseUp, at: point), atStart: false)
+        textView.mouseDown(with: try mouseEvent(.leftMouseDown, at: point))
+        settle()
+
+        XCTAssertTrue(window.firstResponder === textView)
+        XCTAssertEqual(textView.selectedRange(), NSRange(location: target, length: 0))
+    }
+
+    private func locationInWindow(ofCharacter index: Int) throws -> NSPoint {
+        let layoutManager = try XCTUnwrap(textView.layoutManager)
+        let container = try XCTUnwrap(textView.textContainer)
+        // Layout is lazy; positions are estimates until everything above is laid out.
+        layoutManager.ensureLayout(for: container)
+        let glyphs = layoutManager.glyphRange(forCharacterRange: NSRange(location: index, length: 1), actualCharacterRange: nil)
+        let rect = layoutManager.boundingRect(forGlyphRange: glyphs, in: container)
+        let origin = textView.textContainerOrigin
+        return textView.convert(NSPoint(x: rect.minX + origin.x + 1, y: rect.midY + origin.y), to: nil)
+    }
+
+    private func mouseEvent(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(
+            with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+    }
+
+    /// Lets the work the editor deferred to later run-loop turns finish.
+    private func settle() {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    }
+
+    private static func findTextView(in view: NSView) -> NativeEditorTextView? {
+        if let match = view as? NativeEditorTextView { return match }
+        return view.subviews.lazy.compactMap { findTextView(in: $0) }.first
+    }
+}

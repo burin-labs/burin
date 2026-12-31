@@ -50,13 +50,13 @@ struct RotatingTipView: View {
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 8_000_000_000)
             guard !Task.isCancelled else { break }
-            withAnimation(.easeOut(duration: 0.3)) {
+            withAnimation(BurinMotion.standard) {
                 opacity = 0
             }
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(for: .seconds(BurinMotion.Speed.standard.duration))
             guard !Task.isCancelled else { break }
             currentTipIndex = (currentTipIndex + 1) % Self.tips.count
-            withAnimation(.easeIn(duration: 0.3)) {
+            withAnimation(BurinMotion.standard) {
                 opacity = 1
             }
         }
