@@ -56,10 +56,13 @@ final class MainWindowChromeTests: XCTestCase {
         XCTAssertEqual(fromTop(), WorkbenchHeader.height / 2, accuracy: 1)
         XCTAssertLessThan(zoom.convert(zoom.bounds, to: nil).maxX, space.leading)
 
+        // AppKit drops every event in the process between "will" and "did", so post both.
         NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: window)
+        NotificationCenter.default.post(name: NSWindow.didEnterFullScreenNotification, object: window)
         XCTAssertEqual(space.leading, 0)
         XCTAssertEqual(window.toolbar?.isVisible, false)
         NotificationCenter.default.post(name: NSWindow.willExitFullScreenNotification, object: window)
+        NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
         XCTAssertEqual(space.leading, WindowButtonSpace.width)
         XCTAssertEqual(window.toolbar?.isVisible, true)
     }
