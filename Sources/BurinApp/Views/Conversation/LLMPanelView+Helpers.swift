@@ -271,7 +271,7 @@ extension LLMPanelView {
 
     /// Save current conversation with debounce (called after agent turns)
     func saveCurrentConversation() {
-        guard let id = chatHistory.activeConversationId else { return }
+        guard let id = conversation.savedConversationID ?? chatHistory.activeConversationId else { return }
         let lastRunRecordPath = runtime.pipelineTrace?.runRecord?.absolutePath
             ?? conversation.currentRunRecordPath
         conversation.currentRunRecordPath = lastRunRecordPath
@@ -294,7 +294,7 @@ extension LLMPanelView {
 
     /// Save current conversation immediately without debounce (for app quit, conversation switch)
     func saveCurrentConversationImmediately() {
-        guard let id = chatHistory.activeConversationId else { return }
+        guard let id = conversation.savedConversationID ?? chatHistory.activeConversationId else { return }
         let lastRunRecordPath = runtime.pipelineTrace?.runRecord?.absolutePath
             ?? conversation.currentRunRecordPath
         conversation.currentRunRecordPath = lastRunRecordPath
@@ -315,16 +315,22 @@ extension LLMPanelView {
         }
     }
 
+    /// Show the selected chat. `force` means the selection itself moved; other
+    /// callers may only fill an empty pane.
     func restoreActiveConversationIfNeeded(force: Bool = false) {
-        guard !conversation.admittingTurn, !runtime.isProcessing else { return }
+        // Side chats keep their own transcript whatever chat is selected, and
+        // the history may still list the previous or another window's project.
+        guard conversation.usesChatHistorySessionGoal,
+              conversation.projectRoot == chatHistory.projectRoot ?? "",
+              !conversation.admittingTurn, !runtime.isProcessing else { return }
+        let hasTranscript = !conversation.entries.isEmpty
+        if !force && hasTranscript { return }
         guard let activeId = chatHistory.activeConversationId else {
-            // All conversations deleted — reset to empty state
+            // The last chat was deleted, or nothing is loaded yet.
             conversation.clearConversation()
             return
         }
-        if !force && (!conversation.entries.isEmpty || runtime.isProcessing) {
-            return
-        }
+        if hasTranscript && conversation.savedConversationID == activeId { return }
         conversation.currentRunRecordPath = chatHistory.restoreRunRecordPath(for: activeId)
         conversation.taskState.restore(
             trace: runtime.pipelineTrace,
@@ -332,6 +338,15 @@ extension LLMPanelView {
             projectRoot: conversation.projectRoot
         )
         restoreConversation(activeId)
+    }
+
+    /// A selection that moved during a turn was held back. Apply it once the
+    /// turn ends, after its reply is saved to its own chat.
+    func applySelectionHeldDuringTurn() {
+        guard !dispatcherMode, let shown = conversation.savedConversationID,
+              let selected = chatHistory.activeConversationId, shown != selected else { return }
+        saveCurrentConversationImmediately()
+        restoreActiveConversationIfNeeded(force: true)
     }
 
     private func restoreConversation(_ id: UUID) {

@@ -3986,3 +3986,5 @@
 "Stop debugging" = "停止调试";
 "Toggle Breakpoint" = "切换断点";
 "Toggle Comment" = "切换注释";
+"Could not refresh your chats" = "无法刷新聊天";
+"Some chats may be missing or out of date. The chat you have open is not affected." = "部分聊天可能缺失或不是最新的。当前打开的聊天不受影响。";

@@ -49,6 +49,7 @@ extension ConversationManager {
     ) async {
         guard ownsExecution(staged) else { return }
         resumeMonitorDelivery()
+        ensureSavedConversation()
         var userEntry = ChatEntry(id: staged.userMessageID ?? UUID(), kind: .userMessage, text: text)
         activeExecutionRequestIDs.insert(userEntry.id)
         // An approval's message is the host's, not the user's words: the plan

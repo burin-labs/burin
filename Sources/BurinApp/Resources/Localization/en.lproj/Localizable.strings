@@ -3986,3 +3986,5 @@
 "Stop debugging" = "Stop debugging";
 "Toggle Breakpoint" = "Toggle Breakpoint";
 "Toggle Comment" = "Toggle Comment";
+"Could not refresh your chats" = "Could not refresh your chats";
+"Some chats may be missing or out of date. The chat you have open is not affected." = "Some chats may be missing or out of date. The chat you have open is not affected.";
