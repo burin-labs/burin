@@ -1,7 +1,6 @@
 import BurinCore
 import Foundation
 import os
-import LSPClient
 
 /// One-shot runner for the `agent/sitrep` Harn pipeline. Spawns the
 /// vendored `harn` binary, pipes the current transcript in as the host
@@ -98,43 +97,29 @@ final class SitrepPipelineRunner {
         }
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async { [logger] in
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: binary)
-                process.arguments = [
-                    "run", pipelinePath, "--",
-                    "--stdin-input", "true"
-                ]
-                let stdin = Pipe()
-                let stdout = Pipe()
-                let stderr = Pipe()
-                process.standardInput = stdin
-                process.standardOutput = stdout
-                process.standardError = stderr
+                let result: SubprocessDrainResult
                 do {
-                    process.environment = try HarnVMBridge.harnModelProcessEnvironment(
-                        extra: HarnVMBridge.runtimeEnvironment(projectRoot: FileManager.default.currentDirectoryPath)
+                    result = try SubprocessDrain.run(
+                        executable: binary,
+                        arguments: ["run", pipelinePath, "--", "--stdin-input", "true"],
+                        currentDirectory: nil,
+                        environment: HarnVMBridge.harnModelProcessEnvironment(
+                            extra: HarnVMBridge.runtimeEnvironment(projectRoot: FileManager.default.currentDirectoryPath)
+                        ),
+                        timeout: nil,
+                        standardInput: .data(jsonInput)
                     )
-                    try ChildProcessLaunch.launch(process)
                 } catch {
-                    logger.notice("sitrep child failed to launch: \(error.localizedDescription)")
+                    logger.notice("sitrep child failed: \(error.localizedDescription)")
                     continuation.resume(returning: nil)
                     return
                 }
-                stdin.fileHandleForWriting.write(jsonInput)
-                try? stdin.fileHandleForWriting.close()
-                process.waitUntilExit()
-                let outputData = stdout.fileHandleForReading.readDataToEndOfFile()
-                guard process.terminationStatus == 0 else {
-                    let errText = String(
-                        data: stderr.fileHandleForReading.readDataToEndOfFile(),
-                        encoding: .utf8
-                    ) ?? ""
-                    logger.notice("sitrep child exited \(process.terminationStatus): \(errText.prefix(400))")
+                guard result.exitCode == 0 else {
+                    logger.notice("sitrep child exited \(result.exitCode): \(result.stderr.prefix(400))")
                     continuation.resume(returning: nil)
                     return
                 }
-                let trimmed = String(data: outputData, encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let trimmed = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let lastLine = trimmed.split(separator: "\n").last,
                       let lineData = String(lastLine).data(using: .utf8) else {
                     continuation.resume(returning: nil)

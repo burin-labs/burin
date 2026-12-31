@@ -8,7 +8,7 @@
 //
 
 import Foundation
-import LSPClient
+import BurinCore
 
 enum CommandResolver {
     /// Resolve a command to its full path by checking common locations and falling
@@ -37,33 +37,16 @@ enum CommandResolver {
         }
 
         // 3. Fall back to `which`
-        let process = Process()
-        let pipe = Pipe()
-
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/which")
-        process.arguments = [command]
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-
-        do {
-            try ChildProcessLaunch.launch(process)
-            process.waitUntilExit()
-        } catch {
+        guard let result = try? SubprocessDrain.run(
+            executable: "/usr/bin/which",
+            arguments: [command],
+            currentDirectory: nil,
+            environment: nil,
+            timeout: nil,
+            outputMode: .discardStderr
+        ), result.exitCode == 0 else {
             return nil
         }
-
-        guard process.terminationStatus == 0 else {
-            return nil
-        }
-
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let path = String(data: data, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard let resolvedPath = path, !resolvedPath.isEmpty else {
-            return nil
-        }
-
-        return resolvedPath
+        return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
     }
 }

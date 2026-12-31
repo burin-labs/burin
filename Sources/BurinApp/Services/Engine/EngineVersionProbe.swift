@@ -9,7 +9,6 @@
 
 import Foundation
 import BurinCore
-import LSPClient
 
 struct EngineVersionResult {
     let binaryPath: String
@@ -77,16 +76,12 @@ enum EngineVersionProbe {
 }
 
 private func defaultRunProcess(executable: URL, arguments: [String]) throws -> EngineProcessOutput {
-    let process = Process()
-    let stdout = Pipe()
-    let stderr = Pipe()
-    process.executableURL = executable
-    process.arguments = arguments
-    process.standardOutput = stdout
-    process.standardError = stderr
-    try ChildProcessLaunch.launch(process)
-    let outData = stdout.fileHandleForReading.readDataToEndOfFile()
-    let errData = stderr.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    return EngineProcessOutput(stdout: outData, stderr: errData, exitCode: process.terminationStatus)
+    let result = try SubprocessDrain.run(
+        executable: executable.path,
+        arguments: arguments,
+        currentDirectory: nil,
+        environment: nil,
+        timeout: nil
+    )
+    return EngineProcessOutput(stdout: result.stdoutData, stderr: result.stderrData, exitCode: result.exitCode)
 }
