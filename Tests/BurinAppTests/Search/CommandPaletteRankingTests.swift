@@ -9,11 +9,10 @@ final class CommandPaletteRankingTests: XCTestCase {
         XCTAssertEqual(normalizedCommandPalettePrefixQuery("base system"), "basesystem")
     }
 
-    func testPrefixRankPrefersFileStemPrefix() {
-        let rank = commandPalettePrefixRank(
-            for: "Sources/BurinCore/Harn/HarnHostServer+Terminal.swift",
-            normalizedQuery: "harnhostserver"
-        )
+    func testPrefixRankPrefersFileStemPrefix() throws {
+        let index = PathFuzzyIndex(paths: ["Sources/BurinCore/Harn/HarnHostServer+Terminal.swift"])
+        let query = try XCTUnwrap(index.prepare("harnhostserver"))
+        let rank = commandPalettePrefixRank(for: index.entries[0], in: index, normalizedQuery: query)
         XCTAssertGreaterThanOrEqual(rank, 5200)
     }
 
@@ -30,8 +29,7 @@ final class CommandPaletteRankingTests: XCTestCase {
         for query in ["extensionmanager", "extensionmana", "extensionman", "ext"] {
             let ranked = rankCommandPaletteFileMatches(
                 query: query,
-                rootPath: root,
-                allFiles: files,
+                index: CommandPaletteFileIndex(rootPath: root, files: files),
                 maxResults: 10
             )
             XCTAssertEqual(
@@ -74,8 +72,7 @@ final class CommandPaletteRankingTests: XCTestCase {
         // Empty query: recents first, then padding.
         let empty = computeCommandPaletteFileResults(
             query: "",
-            rootPath: root,
-            allFiles: allFiles,
+            index: CommandPaletteFileIndex(rootPath: root, files: allFiles),
             recentlyOpenedFiles: recents,
             maxResults: 25
         )
@@ -92,8 +89,7 @@ final class CommandPaletteRankingTests: XCTestCase {
         for query in ["ex", "ext", "extens", "extensionman", "extensionmanager", "  ExtensionManager  "] {
             let (results, recentPaths) = computeCommandPaletteFileResults(
                 query: query,
-                rootPath: root,
-                allFiles: allFiles,
+                index: CommandPaletteFileIndex(rootPath: root, files: allFiles),
                 recentlyOpenedFiles: recents,
                 maxResults: 25
             )
@@ -124,8 +120,7 @@ final class CommandPaletteRankingTests: XCTestCase {
 
         let (results, _) = computeCommandPaletteFileResults(
             query: "contenthash",
-            rootPath: root,
-            allFiles: allFiles,
+            index: CommandPaletteFileIndex(rootPath: root, files: allFiles),
             recentlyOpenedFiles: [],
             maxResults: 25
         )
@@ -151,8 +146,7 @@ final class CommandPaletteRankingTests: XCTestCase {
         ]
         let (results, _) = computeCommandPaletteFileResults(
             query: "ap",
-            rootPath: root,
-            allFiles: allFiles,
+            index: CommandPaletteFileIndex(rootPath: root, files: allFiles),
             recentlyOpenedFiles: recents,
             maxResults: 10
         )
@@ -173,8 +167,7 @@ final class CommandPaletteRankingTests: XCTestCase {
 
         let ranked = rankCommandPaletteFileMatches(
             query: "HarnHostServer.",
-            rootPath: root,
-            allFiles: files,
+            index: CommandPaletteFileIndex(rootPath: root, files: files),
             maxResults: 10
         )
 
@@ -196,8 +189,7 @@ final class CommandPaletteRankingTests: XCTestCase {
 
         let ranked = rankCommandPaletteFileMatches(
             query: "base system",
-            rootPath: root,
-            allFiles: files,
+            index: CommandPaletteFileIndex(rootPath: root, files: files),
             maxResults: 10
         )
 
@@ -206,4 +198,100 @@ final class CommandPaletteRankingTests: XCTestCase {
             "Sources/BurinCore/Resources/pipelines/partials/agent-base-system.harn.prompt"
         )
     }
+
+    // MARK: - Ranking contract
+
+    private struct Golden {
+        let query: String
+        let files: [Int]
+        let scores: [Int]
+        let firstMatch: [Int]
+
+        init(_ query: String, _ files: [Int], _ scores: [Int], _ firstMatch: [Int]) {
+            self.query = query
+            self.files = files
+            self.scores = scores
+            self.firstMatch = firstMatch
+        }
+    }
+
+    /// Order, scores, and highlighted characters recorded from the scorer that
+    /// compared `Character` arrays, before paths were indexed. A deliberate
+    /// ranking change updates these; a speedup must not.
+    func testRankingMatchesRecordedResults() {
+        let paths = Self.goldenPaths.split(separator: "\n").map { "/repo/" + $0 }
+        let index = CommandPaletteFileIndex(rootPath: "/repo", files: paths)
+        for golden in Self.goldens {
+            let ranked = rankCommandPaletteFileMatches(query: golden.query, index: index, maxResults: 6)
+            XCTAssertEqual(ranked.map(\.path), golden.files.map { paths[$0] }, "query=\(golden.query)")
+            XCTAssertEqual(ranked.map(\.score), golden.scores, "query=\(golden.query)")
+            XCTAssertEqual(ranked.first?.matchedIndices ?? [], golden.firstMatch, "query=\(golden.query)")
+        }
+    }
+
+    private static let goldenPaths = """
+        README.md
+        Package.swift
+        AGENTS.md
+        Sources/AGENTS.md
+        Sources/BurinApp/Views/Editor/Shell/EditorView.swift
+        Sources/BurinApp/Views/Editor/Shell/EditorView+Handlers.swift
+        Sources/BurinApp/Views/Editor/Shell/EditorActions.swift
+        Sources/BurinApp/Views/Editor/Core/SplitEditorView.swift
+        Sources/BurinApp/Views/Editor/Core/CodeEditorView+Body.swift
+        Sources/BurinApp/Views/Editor/Gutter/MinimapView.swift
+        Sources/BurinApp/Views/Search/CommandPalette/CommandPaletteView.swift
+        Sources/BurinApp/Services/Indexing/PathFuzzyScorer.swift
+        Sources/BurinApp/Services/Quality/CommandSafetyRunner.swift
+        Sources/BurinCore/Harn/HarnHostServer.swift
+        Sources/BurinCore/Harn/HarnHostServer+Terminal.swift
+        Sources/BurinCore/Resources/pipelines/partials/agent-base-system.harn.prompt
+        Sources/BurinCore/Resources/pipelines/lib/tools/annotations.harn
+        Tests/BurinAppTests/Search/CommandPaletteRankingTests.swift
+        crates/burin-tui/Cargo.toml
+        crates/burin-tui/src/main.rs
+        crates/burin-tui/src/editor/mod.rs
+        editor-extension/package.json
+        editor-extension/src/index.ts
+        docs/reference/editor-shortcuts.md
+        docs/Résumé/naïve-notes.md
+        docs/日本語/ガイド.md
+        web/src/components/Foo.tsx
+        web/src/components/foo.tsx
+        web/x.tar.gz
+        web/noext
+        """
+
+    private static let goldens = [
+        Golden("", [2, 0, 29, 28, 1, 25], [1, 1, 1, 1, 1, 1], []),
+        Golden(".", [2, 0, 29, 28, 1, 25], [1, 1, 1, 1, 1, 1], []),
+        Golden("e", [23, 4, 6, 5, 22, 21], [5466, 5448, 5445, 5439, 3368, 3365], [15]),
+        Golden("ed", [23, 4, 6, 5, 21, 22], [5466, 5448, 5445, 5439, 1871, 1871], [15, 16]),
+        Golden("edit", [23, 4, 6, 5, 21, 22], [5466, 5448, 5445, 5439, 1871, 1871], [15, 16, 17, 18]),
+        Golden("editorview", [4, 5, 7, 8, 9], [5448, 5439, 3339, 3336, 177], [36, 37, 38, 39, 40, 41, 42, 43, 44, 45]),
+        Golden("EditorView", [4, 5, 7, 8, 9], [5448, 5439, 3339, 3336, 177], [36, 37, 38, 39, 40, 41, 42, 43, 44, 45]),
+        Golden("edvw", [4, 5, 7, 8, 9, 10], [165, 162, 132, 131, 77, 47], [36, 37, 42, 45]),
+        Golden("srccompfoo", [26, 27], [233, 233], [4, 5, 6, 8, 9, 10, 11, 19, 20, 21]),
+        Golden("CSR", [12, 19, 20, 7, 24, 23], [583, 534, 529, 92, 84, 81], [34, 41, 47]),
+        Golden("base system", [15], [214], [8, 47, 55, 56, 58, 59, 60, 61, 62, 63]),
+        Golden("HarnHostServer.", [13, 14], [5457, 5448], [23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]),
+        Golden("readme", [0, 9, 10], [5491, 95, 37], [0, 1, 2, 3, 4, 5]),
+        Golden("main.rs", [19], [226], [21, 22, 23, 24, 26, 27]),
+        Golden("mod", [20, 24, 10], [5466, 51, 25], [28, 29, 30]),
+        Golden("ts", [2, 3, 23, 13, 14, 17], [3387, 3379, 3352, 3350, 3341, 3317], [4, 5]),
+        Golden("json", [21], [3363], [25, 26, 27, 28]),
+        Golden("agntsys", [15], [206], [47, 48, 50, 51, 58, 59, 60]),
+        Golden("cmdpal", [17, 10], [196, 196], [27, 30, 33, 34, 35, 36]),
+        Golden("é", [24], [1868], [6]),
+        Golden("naive", [4, 9, 5, 7, 8, 10], [81, 80, 79, 78, 78, 66], [12, 13, 38, 42, 44]),
+        Golden("naïve", [24], [5474], [12, 13, 14, 15, 16]),
+        Golden("日本", [25], [1880], [5, 6]),
+        Golden("toml", [18, 17, 10], [3367, 62, 46], [23, 24, 25, 26]),
+        Golden("noext", [29, 22], [10491, 91], [4, 5, 6, 7, 8]),
+        Golden("x", [28, 29, 22, 26, 27, 21], [5488, 3388, 3367, 3368, 3368, 1863], [4]),
+        Golden("tar", [28, 17, 16, 19, 18, 15], [3386, 513, 96, 79, 77, 73], [6, 7, 8]),
+        Golden("qqq", [], [], []),
+        Golden("stgvw", [9], [96], [0, 26, 30, 44, 47]),
+        Golden("edshcts", [23, 6], [208, 127], [15, 16, 22, 23, 27, 29, 30])
+    ]
 }

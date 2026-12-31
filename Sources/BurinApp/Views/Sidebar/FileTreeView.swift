@@ -77,6 +77,8 @@ struct FileTreeView: View {
     @State private var viewportRequests: [FileTreeBlurbRequest] = []
     @State private var viewportDebouncer = ViewportRequestDebouncer()
     @State private var flattenedRows: [VisibleFileRow] = []
+    /// A selected file whose folder is still loading.
+    @State private var awaitedRowPath: String?
     @StateObject private var blurbCache = FileTreeBlurbCache()
 
     private var blurbRefreshKey: BlurbRefreshKey {
@@ -95,6 +97,16 @@ struct FileTreeView: View {
             for: request.path,
             kind: request.kind
         )
+    }
+
+    private func hasRow(for path: String) -> Bool {
+        flattenedRows.contains { $0.id == path }
+    }
+
+    private func scroll(to path: String, with proxy: ScrollViewProxy) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            proxy.scrollTo(path, anchor: .center)
+        }
     }
 
     private func flattenedVisibleRows(_ rootNodes: [FileNode]) -> [VisibleFileRow] {
@@ -253,11 +265,13 @@ struct FileTreeView: View {
                             }
                         }
                         .onChange(of: selectedFilePath) { _, newPath in
-                            if let path = newPath {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    proxy.scrollTo(path, anchor: .center)
-                                }
-                            }
+                            awaitedRowPath = newPath.flatMap { hasRow(for: $0) ? nil : $0 }
+                            if let newPath, awaitedRowPath == nil { scroll(to: newPath, with: proxy) }
+                        }
+                        .onChange(of: awaitedRowPath.map(hasRow) ?? false) { _, hasArrived in
+                            guard hasArrived, let path = awaitedRowPath else { return }
+                            awaitedRowPath = nil
+                            scroll(to: path, with: proxy)
                         }
                     }
                 }
@@ -484,7 +498,8 @@ struct FileTreeView: View {
 
 struct FileNodeView: View {
     let node: FileNode
-    @ObservedObject var fileSystem: FileSystemModel
+    /// For actions only. The tree passes each row the values it draws.
+    let fileSystem: FileSystemModel
     @Binding var selectedFilePath: String?
     @Binding var highlightedDirectoryPath: String?
     let blurb: FileTreeBlurbRecord?
