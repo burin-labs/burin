@@ -246,6 +246,7 @@ final class GitServiceWorktreeParsingTests: XCTestCase {
             ]
         ).save(projectRoot: worktreeDir)
 
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: mainRepo)
         let service = GitService()
         try await service.removeWorktree(at: mainRepo, worktreePath: worktreeDir)
 

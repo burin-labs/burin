@@ -8,6 +8,7 @@
 //
 
 import XCTest
+import BurinCore
 @testable import BurinApp
 
 @MainActor
@@ -249,6 +250,7 @@ final class GitServiceReviewTests: XCTestCase {
     private func makeRepo(_ name: String) async throws -> String {
         let path = tmpDir + "/\(name)"
         try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: path)
 
         try await runGit(["init", "-b", "main"], in: path)
         try await runGit(["config", "user.email", "burin-tests@example.com"], in: path)

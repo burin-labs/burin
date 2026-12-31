@@ -124,6 +124,21 @@ public final class WorkspaceTrustStore: @unchecked Sendable {
         trustLevel(forProjectRoot: projectRoot) == .trusted
     }
 
+    /// Whether programs the project names may run in `directory`: a trusted
+    /// folder, or a worktree whose repository belongs to one.
+    public func allowsProjectPrograms(in directory: String) -> Bool {
+        if let recorded = trustLevel(forProjectRoot: directory) { return recorded == .trusted }
+        let pointer = (directory as NSString).appendingPathComponent(".git")
+        guard let text = try? String(contentsOfFile: pointer, encoding: .utf8), text.hasPrefix("gitdir: ") else {
+            return false
+        }
+        let named = String(text.dropFirst("gitdir: ".count)).trimmingCharacters(in: .newlines)
+        let url = URL(fileURLWithPath: named, relativeTo: URL(fileURLWithPath: directory, isDirectory: true))
+        let parts = url.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+        guard parts.count > 3, parts.suffix(3).dropLast().elementsEqual([".git", "worktrees"]) else { return false }
+        return isTrusted(projectRoot: NSString.path(withComponents: Array(parts.dropLast(3))))
+    }
+
     /// Whether the folder a trust hold names is trusted and is still the one
     /// the session works in. An answer for another folder, or for a folder the
     /// session has since left, is "not trusted", so that hold is asked again.
@@ -205,16 +220,17 @@ public final class WorkspaceTrustStore: @unchecked Sendable {
     }
 
     private static func git(_ arguments: [String], at root: String) -> String? {
-        guard let gitPath = GitExecutableResolver.resolve() else { return nil }
         var environment = ProcessInfo.processInfo.environment
         for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"] {
             environment.removeValue(forKey: key)
         }
-        guard let result = try? SubprocessDrain.run(
-            executable: gitPath,
-            arguments: ["-C", root] + arguments,
+        guard let launch = ProjectGit.launch(
+            ["-C", root] + arguments, at: root, trusted: false, environment: environment
+        ), let result = try? SubprocessDrain.run(
+            executable: launch.executable,
+            arguments: launch.arguments,
             currentDirectory: nil,
-            environment: environment,
+            environment: launch.environment,
             timeout: nil,
             standardInput: .inherit,
             outputMode: .discardStderr

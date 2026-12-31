@@ -46,6 +46,7 @@ final class HarnHostlibScannerTests: XCTestCase {
             encoding: .utf8
         )
 
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: tempDir)
         let scanner = HarnHostlibScanner(projectRoot: tempDir)
         let maybeResult = await scanner.scan()
         let result = try XCTUnwrap(maybeResult)

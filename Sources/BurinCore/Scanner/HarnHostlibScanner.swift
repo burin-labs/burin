@@ -17,7 +17,10 @@ public final class HarnHostlibScanner {
         self.projectRoot = projectRoot
     }
 
+    /// Nil until the folder is trusted: the scan reads Git history inside Harn,
+    /// which `ProjectGit` does not reach.
     public func scan() async -> ScanResult? {
+        guard WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot) else { return nil }
         emit(.fileDiscovery)
         let timeout: TimeInterval = 120
         let vmConfig = HarnVMConfig(
