@@ -9,6 +9,13 @@ import Foundation
 import os
 import BurinCore
 
+private extension SavedConversation {
+    /// The Harn session that holds this chat, once the runtime has one.
+    var canonicalSessionID: String? {
+        history.source == .harnProjection ? history.harnSessionId : nil
+    }
+}
+
 extension ChatHistoryService {
 
     // MARK: - Persistence
@@ -78,9 +85,17 @@ extension ChatHistoryService {
     /// The query is synchronous SQLite over up to 500 sessions against a file
     /// another process may be writing, so it runs off the main actor rather
     /// than freezing the window for the length of a project open (bc#6610).
+    ///
+    /// A reload adds and refreshes chats. It never drops a chat the store has
+    /// not heard of, renames the row of one already listed, or moves the
+    /// selection off a chat that still exists: the pane shows the selection.
     func loadConversations() async {
         guard let projectRoot else { return }
-        let selectedSessionID = activeCanonicalSessionID()
+        historyReloads &+= 1
+        let reload = historyReloads
+        // Only a session listed before the query can be missing because it was
+        // deleted. One adopted while the query ran is newer than the answer.
+        let sessionsBefore = Set(conversations.compactMap(\.canonicalSessionID))
         let store = HarnCanonicalSessionStore(
             projectRoot: URL(fileURLWithPath: projectRoot, isDirectory: true)
         )
@@ -91,9 +106,13 @@ extension ChatHistoryService {
                 try canonicalSessionLoader(store)
             }.value
         } catch {
-            guard !Task.isCancelled, self.projectRoot == projectRoot else { return }
-            conversations = []
-            activeConversationId = nil
+            guard !Task.isCancelled, reload == historyReloads, self.projectRoot == projectRoot else { return }
+            // Keep this project's chats; a failed read says nothing about them.
+            replaceConversations(conversations.filter { $0.history.workspaceRoot == projectRoot })
+            NotificationManager.shared.addNotification(.warning(
+                String(localized: "Could not refresh your chats"),
+                detail: String(localized: "Some chats may be missing or out of date. The chat you have open is not affected.")
+            ))
             chatHistoryLogger.error(
                 "Failed to project Harn session history \(store.databaseURL.path, privacy: .private(mask: .hash)): \(error.localizedDescription)"
             )
@@ -101,29 +120,45 @@ extension ChatHistoryService {
         }
         // The user may have opened another project while the query ran; those
         // sessions belong to a workspace this service no longer represents.
-        guard !Task.isCancelled, self.projectRoot == projectRoot else { return }
-        let previous = conversations.reduce(into: [UUID: SavedConversation]()) { $0[$1.id] = $1 }
-        conversations = sessions.map { session in
-            var conversation = canonicalConversation(session, projectRoot: projectRoot)
-            if let saved = previous[conversation.id], saved.history.source == .harnProjection,
-               saved.history.harnSessionId == session.id, saved.history.workspaceRoot == projectRoot {
-                conversation.messages = saved.messages
-            }
+        // A newer reload may also have started, and it knows about deletions
+        // this answer predates.
+        guard !Task.isCancelled, reload == historyReloads, self.projectRoot == projectRoot else { return }
+        let current = conversations.filter { $0.history.workspaceRoot == projectRoot }
+        let known = current.reduce(into: [String: SavedConversation]()) { rows, row in
+            guard let sessionID = row.canonicalSessionID else { return }
+            if rows[sessionID] == nil || row.id == activeConversationId { rows[sessionID] = row }
+        }
+        let listed = sessions.map { session in
+            // A chat started here keeps the id it was created with, so adopting
+            // its session does not read as a switch to another chat.
+            let saved = known[session.id]
+            var conversation = canonicalConversation(session, projectRoot: projectRoot, id: saved?.id)
+            conversation.messages = saved?.messages ?? []
             return conversation
         }
-        if !conversations.contains(where: { $0.id == activeConversationId }) {
-            activeConversationId = conversations.first(where: {
-                $0.history.harnSessionId == selectedSessionID
-            })?.id ?? conversations.first?.id
+        let listedSessions = Set(sessions.map(\.id))
+        let unlisted = current.filter { row in
+            guard let sessionID = row.canonicalSessionID else { return true }
+            return !listedSessions.contains(sessionID) && !sessionsBefore.contains(sessionID)
         }
+        replaceConversations(unlisted + listed)
         hydrateCanonicalSessionTimelines()
+    }
+
+    private func replaceConversations(_ rows: [SavedConversation]) {
+        conversations = rows
+        if !rows.contains(where: { $0.id == activeConversationId }) {
+            activeConversationId = rows.first?.id
+        }
     }
 
     /// Reload and fork project the same canonical facts. Diagnostic run views
     /// and cached worker state from a discarded turn cannot define a child.
-    func canonicalConversation(_ session: HarnCanonicalSession, projectRoot: String) -> SavedConversation {
+    func canonicalConversation(
+        _ session: HarnCanonicalSession, projectRoot: String, id: UUID? = nil
+    ) -> SavedConversation {
         SavedConversation(
-            id: session.stableUUID,
+            id: id ?? session.stableUUID,
             title: session.title?.trimmedNonEmpty ?? SessionTitleNaming.placeholder,
             messages: [],
             createdAt: session.createdAt,

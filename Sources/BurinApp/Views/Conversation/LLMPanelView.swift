@@ -390,6 +390,9 @@ struct LLMPanelView: View {
             }
             conversation.refreshSessionGoalBanner()
         }
+        .onChange(of: runtime.isProcessing) { _, isProcessing in
+            if !isProcessing { applySelectionHeldDuringTurn() }
+        }
         .onChange(of: conversation.projectRoot) {
             hostedProviderNotice = PrivacyProfileStore.shared.noteConfiguredProviders(projectRoot: conversation.projectRoot)
             testbenchRunSettings.configure(projectRoot: conversation.projectRoot)

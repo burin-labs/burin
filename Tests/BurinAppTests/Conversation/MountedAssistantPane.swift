@@ -7,6 +7,7 @@
 
 import AppKit
 import SwiftUI
+import Vision
 import AcceptanceSupport
 import XCTest
 @testable import BurinApp
@@ -64,21 +65,26 @@ final class MountedAssistantPane {
     let host: NSHostingView<AnyView>
     private let suite = "AssistantPane-\(UUID().uuidString)"
     private(set) var replyID = UUID()
+    private var jump: ((String) -> Void)?
 
     init(messageCount: Int, size: CGSize = CGSize(width: 420, height: 760), dark: Bool = false) throws {
         let defaults = try XCTUnwrap(TestUserDefaults.suite(suite))
         manager = ConversationManager(defaults: defaults, workspaceSideEffectsEnabled: false)
         delegate = IDEAgentDelegate(manager: manager)
-        host = NSHostingView(rootView: AnyView(
-            LLMPanelView(conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore())
-                .frame(width: size.width, height: size.height)
-                // The editor window puts the pane on this surface.
-                .background(ThemeManager.shared.builtInColors(for: dark ? .dark : .light).panelBackground)
-        ))
+        host = NSHostingView(rootView: AnyView(EmptyView()))
         host.frame = CGRect(origin: .zero, size: size)
         window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        host.rootView = AnyView(
+            ScrollViewReader { [weak self, manager] proxy in
+                LLMPanelView(conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore())
+                    .onAppear { self?.jump = { proxy.scrollTo($0) } }
+            }
+                .frame(width: size.width, height: size.height)
+                // The editor window puts the pane on this surface.
+                .background(ThemeManager.shared.builtInColors(for: dark ? .dark : .light).panelBackground)
+        )
         // A running turn keeps the pane from loading a chat saved by another test.
         manager.isProcessing = true
         window.contentView = host
@@ -162,6 +168,21 @@ final class MountedAssistantPane {
         scrollView.reflectScrolledClipView(scrollView.contentView)
         settle()
         NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+    }
+
+    /// The jump the VoiceOver timeline makes.
+    func jump(to entry: ChatEntry) throws {
+        try XCTUnwrap(jump)("entry-\(entry.id.uuidString)")
+        settle()
+    }
+
+    /// The words drawn in the visible part of the transcript.
+    func visibleWords() throws -> String {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(data: transcriptImage()).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
     }
 
     // MARK: Images

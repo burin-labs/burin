@@ -3986,3 +3986,5 @@
 "Stop debugging" = "Detener la depuración";
 "Toggle Breakpoint" = "Alternar punto de interrupción";
 "Toggle Comment" = "Alternar comentario";
+"Could not refresh your chats" = "No se pudieron actualizar tus chats";
+"Some chats may be missing or out of date. The chat you have open is not affected." = "Es posible que falten chats o que estén desactualizados. El chat abierto no se ve afectado.";

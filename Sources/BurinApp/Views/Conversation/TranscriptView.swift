@@ -147,11 +147,13 @@ struct TranscriptView<
                     }
 
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        itemView(item)
-                            .padding(.top, index == 0 ? 0 : gap(after: items[index - 1], before: item))
-                            .id(item.id)
-                            .accessibilityRotorEntry(id: item.id, in: accessibilityRotorNamespace)
-                            .transition(reduceMotionEnabled ? .identity : .opacity.animation(BurinMotion.standard))
+                        TranscriptRow(
+                            id: item.id,
+                            topPadding: index == 0 ? 0 : gap(after: items[index - 1], before: item),
+                            rotorNamespace: accessibilityRotorNamespace,
+                            reduceMotion: reduceMotionEnabled,
+                            content: { itemView(item) }
+                        )
                     }
                 }
                 .padding(contentPadding)
@@ -528,6 +530,27 @@ struct TranscriptView<
     /// audit density or with Debug mode on, never in the default transcript.
     private func showsReminders(at density: TranscriptDensity) -> Bool {
         debugMode || TranscriptNoticeClass.diagnostic.isVisible(at: density)
+    }
+}
+
+/// One block of the timeline. The list makes a row for every message each time it
+/// redraws. The stack makes a row always exactly one view, so the list can count
+/// rows without building them and builds only those on screen. A block that
+/// draws nothing leaves the stack empty, without a gap.
+private struct TranscriptRow<Content: View>: View {
+    let id: String
+    let topPadding: CGFloat
+    let rotorNamespace: Namespace.ID
+    let reduceMotion: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content()
+                .padding(.top, topPadding)
+        }
+        .accessibilityRotorEntry(id: id, in: rotorNamespace)
+        .transition(reduceMotion ? .identity : .opacity.animation(BurinMotion.standard))
     }
 }
 

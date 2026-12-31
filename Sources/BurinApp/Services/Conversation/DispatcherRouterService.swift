@@ -190,7 +190,7 @@ struct DispatcherRouterService {
 @MainActor
 enum DispatcherConversationController {
     static func saveCurrent(conversation: ConversationManager, chatHistory: ChatHistoryService) {
-        guard let id = chatHistory.activeConversationId else { return }
+        guard let id = conversation.savedConversationID ?? chatHistory.activeConversationId else { return }
         let lastRunRecordPath = conversation.runtimeState.pipelineTrace?.runRecord?.absolutePath
             ?? conversation.currentRunRecordPath
         conversation.currentRunRecordPath = lastRunRecordPath

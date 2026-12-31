@@ -167,6 +167,22 @@ final class ConversationStreamingTests: XCTestCase {
         XCTAssertTrue(try pane.follower().isFollowing)
     }
 
+    func testJumpsReachMessagesFarOffScreen() throws {
+        let pane = try MountedAssistantPane(messageCount: 300)
+        defer { pane.close() }
+        let entries = pane.manager.entries
+        for index in [0, 151, 299, 40] {
+            try pane.jump(to: entries[index])
+            pane.waitForAnimations()
+            let words = try pane.visibleWords()
+            XCTAssertTrue(words.contains("\(index.isMultiple(of: 2) ? "Question" : "Answer") \(index)"), "\(index): \(words)")
+        }
+        try pane.follower().follow()
+        pane.waitForAnimations()
+        XCTAssertTrue(try pane.visibleWords().contains("Answer 299"))
+        XCTAssertLessThan(abs(try pane.distanceFromEnd()), 2)
+    }
+
     func testScrollingBackToTheEndOrSendingAMessageFollowsAgain() throws {
         let pane = try MountedAssistantPane(messageCount: 60)
         defer { pane.close() }

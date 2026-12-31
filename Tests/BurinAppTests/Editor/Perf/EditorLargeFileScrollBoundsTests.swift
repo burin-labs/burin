@@ -60,6 +60,58 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         )
     }
 
+    /// Dragging the scroll bar right after opening, before the main loop has
+    /// run again: most of the file has no layout yet.
+    func testJumpInAHugeFileShowsTheLinesThatPositionStandsFor() {
+        let count = 50_000
+        let content = (1...count).map { "    let value\($0) = compute(\($0))" }.joined(separator: "\n")
+        for fraction in [1.0, 0.5, 0.9] {
+            let harness = EditorLargeFileHarness(content: content)
+            harness.renderFirstScreen()
+            let target = harness.maxScrollOffsetY * fraction
+
+            harness.setScrollOffsetY(target)
+            assertScreenIsFull(of: harness, bottomLine: Int(Double(count) * fraction), "first frame at \(fraction)")
+
+            // The rest of the layout must not move those lines.
+            let bottomLine = harness.visibleLines.upperBound
+            RunLoop.main.run(until: Date().addingTimeInterval(3))
+            XCTAssertNil(harness.unlaidCharacter, "the file was never fully laid out")
+            XCTAssertEqual(harness.visibleLines.upperBound, bottomLine, accuracy: 1, "after layout at \(fraction)")
+            XCTAssertEqual(harness.currentScrollOffsetY, target, accuracy: harness.maxScrollOffsetY * 0.01)
+        }
+    }
+
+    /// Wrapped lines and folds make position and line number drift apart.
+    func testDraggingThroughWrappedAndFoldedTextNeverShowsABlankScreen() {
+        let count = 50_000
+        let filler = String(repeating: "wrapped words ", count: 20)
+        let content = (1...count).map { $0 % 40 == 0 ? "// \($0) \(filler)" : "let value\($0) = \($0)" }.joined(separator: "\n")
+        let harness = EditorLargeFileHarness(content: content)
+        harness.renderFirstScreen()
+        harness.fold([(100, 2_000), (20_000, 30_000)])
+        // A new width drops the layout that folding just finished.
+        harness.setWidth(1_000)
+        XCTAssertNotNil(harness.unlaidCharacter)
+
+        for step in 1...60 {
+            harness.setScrollOffsetY(harness.maxScrollOffsetY * CGFloat(step) / 60)
+            XCTAssertGreaterThan(harness.visibleLines.count, 10, "step \(step)")
+            XCTAssertLessThanOrEqual(harness.lastVisibleLineGap, 48, "step \(step)")
+        }
+        XCTAssertEqual(harness.visibleLines.upperBound, count, "the end of the drag shows the end of the file")
+        RunLoop.main.run(until: Date().addingTimeInterval(3))
+        XCTAssertNil(harness.unlaidCharacter, "the file was never fully laid out")
+        XCTAssertEqual(harness.visibleLines.upperBound, count)
+        XCTAssertLessThanOrEqual(harness.lastLineGapToVisibleBottom, 48)
+    }
+
+    private func assertScreenIsFull(of harness: EditorLargeFileHarness, bottomLine: Int, _ message: String) {
+        XCTAssertEqual(harness.visibleLines.upperBound, bottomLine, accuracy: 60, message)
+        XCTAssertGreaterThan(harness.visibleLines.count, 50, message)
+        XCTAssertLessThanOrEqual(harness.lastVisibleLineGap, 48, message)
+    }
+
     func testLargeHarnWindowActivationResyncClampsViewport() throws {
         let content = try loadFixture(minimumLineCount: 3_500)
         let harness = EditorLargeFileHarness(content: content)
