@@ -387,7 +387,7 @@ struct FileTreeView: View {
                     .font(.burin(BurinFontSize.body))
                     .foregroundColor(BurinColors.textMuted)
             }
-            .padding(.leading, CGFloat(depth) * 16 + 20)
+            .padding(.leading, CGFloat(depth) * 10 + 20)
             .padding(.vertical, BurinSpacing.xxs)
             .accessibilityElement(children: .combine)
         } else {
@@ -399,7 +399,7 @@ struct FileTreeView: View {
                     .font(.burin(BurinFontSize.body))
                     .foregroundColor(BurinColors.textMuted)
             }
-            .padding(.leading, CGFloat(depth) * 16 + 20)
+            .padding(.leading, CGFloat(depth) * 10 + 20)
             .padding(.vertical, BurinSpacing.xxs)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(L10n.FileTree.emptyFolder)
@@ -572,11 +572,13 @@ struct FileNodeView: View {
                         .foregroundColor(colorForFile(node.name))
                 }
 
+                // The end of a long name tells files apart; the tooltip has all of it.
                 Text(node.name)
                     .font(.burin(BurinFontSize.bodyLarge))
                     .lineLimit(1)
+                    .truncationMode(.middle)
 
-                Spacer()
+                Spacer(minLength: 0)
 
                 if node.isDirectory && node.isExpanded && node.isLoadingChildren {
                     ProgressView()
@@ -586,7 +588,7 @@ struct FileNodeView: View {
                         .accessibilityLabel(L10n.FileTree.loadingFolderContents)
                 }
             }
-            .padding(.leading, CGFloat(depth) * 16 + 8)
+            .padding(.leading, CGFloat(depth) * 10 + 8)
             .padding(.vertical, 4)
             .padding(.trailing, 8)
             .background(
