@@ -144,11 +144,35 @@ extension ChatHistoryService {
             .history.harnSessionId
     }
 
-    /// Read messages for the chat on screen, then for chats whose name is their
-    /// first message. Every other chat is read when it is opened.
+    /// Read messages for the chat on screen. Every other chat is read when it
+    /// is opened; one without a title is listed under its first message.
     func hydrateCanonicalSessionTimelines() {
-        let unnamed = conversations.filter { unreadChats[$0.id] != nil && SessionTitleNaming.isPlaceholder($0.title) }
-        hydrateChats([activeConversationId].compactMap { $0 } + unnamed.map(\.id))
+        hydrateChats([activeConversationId].compactMap { $0 })
+        nameUntitledChats()
+    }
+
+    private func nameUntitledChats() {
+        guard let projectRoot, conversations.contains(where: {
+            $0.canonicalSessionID != nil && SessionTitleNaming.isPlaceholder($0.title)
+        }) else { return }
+        let store = HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: projectRoot, isDirectory: true))
+        Task { [weak self] in
+            let prompts = await Task.detached(priority: .utility) {
+                (try? store.openingPromptsOfUntitledSessions()) ?? [:]
+            }.value
+            guard let self, self.projectRoot == projectRoot, !prompts.isEmpty else { return }
+            var rows = self.conversations
+            for index in rows.indices where SessionTitleNaming.isPlaceholder(rows[index].title) {
+                guard let session = rows[index].canonicalSessionID,
+                      let title = Self.title(fromPrompt: prompts[session]) else { continue }
+                rows[index].title = title
+            }
+            self.conversations = rows
+        }
+    }
+
+    private static func title(fromPrompt prompt: String?) -> String? {
+        prompt?.trimmedNonEmpty.map { String($0.prefix(80)) }
     }
 
     /// Read the open chat's messages if they are not here yet.
@@ -434,7 +458,7 @@ extension ChatHistoryService {
         nodes.first {
             $0.category == "message"
                 && $0.attributes.objectValue?["role"]?.stringValue == "user"
-        }?.name.trimmedNonEmpty.map { String($0.prefix(80)) }
+        }.flatMap { Self.title(fromPrompt: $0.name) }
     }
 
     static func compactHarnACPValue(_ value: HarnACPValue?) -> String? {

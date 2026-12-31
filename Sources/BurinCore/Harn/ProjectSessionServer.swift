@@ -36,7 +36,7 @@ public actor ProjectSessionServer {
     private let idleLimit: TimeInterval
     private let readyLimit: TimeInterval
     private var running: [String: Server] = [:]
-    private var starting: [String: Task<LocalAgentServerClient, Error>] = [:]
+    private var starting: [String: (id: UUID, task: Task<LocalAgentServerClient, Error>)] = [:]
 
     public init(idleLimit: TimeInterval = 120, readyLimit: TimeInterval = 10) {
         self.idleLimit = idleLimit
@@ -55,26 +55,31 @@ public actor ProjectSessionServer {
             }
             stop(projectRoot: root)
         }
-        if let pending = starting[root] { return try await pending.value }
+        if let pending = starting[root] { return try await pending.task.value }
+        let id = UUID()
         let task = Task { try await self.attachOrStart(launch) }
-        starting[root] = task
-        defer { starting[root] = nil }
+        starting[root] = (id, task)
+        defer { if starting[root]?.id == id { starting[root] = nil } }
         return try await task.value
     }
 
-    /// Stop the server started here for a project. The next request starts one.
+    /// Stop the server started here for a project, also one still starting.
+    /// The next request starts another.
     public func stop(projectRoot: String) {
+        starting.removeValue(forKey: projectRoot)?.task.cancel()
         running.removeValue(forKey: projectRoot).map { Self.close($0.lifeline) }
     }
 
     public func stopAll() {
-        for root in running.keys { stop(projectRoot: root) }
+        for root in Set(running.keys).union(starting.keys) { stop(projectRoot: root) }
     }
 
     /// The shell each running server lives under, by project.
     var processIDs: [String: Int32] {
         running.filter(\.value.process.isRunning).mapValues(\.process.processIdentifier)
     }
+
+    var startingProjects: Set<String> { Set(starting.keys) }
 
     private func attachOrStart(_ launch: Launch) async throws -> LocalAgentServerClient {
         if let existing = await Self.existingServer(for: launch) { return existing }
@@ -109,7 +114,9 @@ public actor ProjectSessionServer {
             "-c", Self.supervisor, "burin-session-server",
             launch.harnBinaryPath, "serve", "api", "--bind", "\(host):\(port)", launch.pipelinePath
         ]
-        process.currentDirectoryURL = URL(fileURLWithPath: launch.projectRoot)
+        // The project is named in the environment. Harn looks for configuration
+        // from the folder it runs in, and a project's own must not load here.
+        process.currentDirectoryURL = URL(fileURLWithPath: launch.pipelinePath).deletingLastPathComponent()
         // The key travels here and nowhere else: arguments are public.
         process.environment = ProcessInfo.processInfo.environment.merging(
             ExternalHarnRuntime.harnLaunchEnvironment(for: plan), uniquingKeysWith: { _, prepared in prepared }
@@ -130,6 +137,11 @@ public actor ProjectSessionServer {
                 throw ExternalHarnRuntimeError.healthProbeFailed("the session server did not start")
             }
             try? await Task.sleep(for: .milliseconds(15))
+        }
+        // Stopped while it was starting: nobody is left to use it.
+        guard !Task.isCancelled else {
+            Self.close(lifeline)
+            throw CancellationError()
         }
         let use = ServerUse()
         let client = LocalAgentServerClient(baseURL: baseURL, apiKey: key, httpClient: CountingHTTPClient(use: use))
@@ -153,15 +165,18 @@ public actor ProjectSessionServer {
     private static func close(_ lifeline: Pipe) { try? lifeline.fileHandleForWriting.close() }
 
     /// Runs the server beside a reader of the app's pipe. Whichever ends first
-    /// ends the other: the reader stops the server, and `wait` returns when the
-    /// server is gone.
+    /// ends the other: the reader stops the server, and once the server is gone
+    /// the reader goes too, so it can never signal a process ID that has been
+    /// given to something else since.
     private static let supervisor = """
     exec 3<&0
     "$@" 3<&- </dev/null &
     server=$!
-    (cat <&3 >/dev/null; kill "$server") 2>/dev/null &
+    (read -r _ <&3; kill "$server") 2>/dev/null &
+    reader=$!
     exec 3<&-
     wait "$server"
+    kill "$reader" 2>/dev/null
     """
 }
 

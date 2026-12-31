@@ -550,6 +550,66 @@ final class ChatHistoryReloadTests: XCTestCase {
 }
 
 extension ChatHistoryReloadTests {
+    /// Chats without a title are listed under their first message. Finding it
+    /// must not read every one of those chats at launch.
+    func testManyUntitledChatsAreNamedWithoutReadingThem() async throws {
+        try await open()
+        history.createConversation(title: "New chat")
+        await settle()
+        try await send("Say hello", in: manager)
+        let main = try XCTUnwrap(manager.representedSessionID)
+        try copySession(main, times: 200)
+
+        var longestStall: TimeInterval = 0
+        let ticker = Task { @MainActor in
+            var last = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(5))
+                longestStall = max(longestStall, Date().timeIntervalSince(last))
+                last = Date()
+            }
+        }
+        defer { ticker.cancel() }
+        for start in ["with no server", "with a server"] {
+            if start == "with no server" { await ProjectSessionServer.shared.stopAll() }
+            history.conversations = []
+            history.activeConversationId = nil
+            history.unreadChats = [:]
+            manager.clearConversation()
+            await settle()
+            longestStall = 0
+            let began = Date()
+            await history.loadConversations()
+            try await waitUntil("the open chat") { self.shown.contains("Say hello") && self.shown.contains(Self.reply) }
+            let opened = Date().timeIntervalSince(began)
+            try await waitUntil("the names") { self.history.conversations.allSatisfy { $0.title == "Say hello" } }
+            FileHandle.standardError.write(Data("""
+            UNTITLED \(start): open \(Int(opened * 1000)) ms, named \(Int(Date().timeIntervalSince(began) * 1000)) ms, \
+            longest stall \(Int(longestStall * 1000)) ms\n
+            """.utf8))
+        }
+        XCTAssertEqual(history.conversations.count, 201)
+        XCTAssertEqual(manager.representedSessionID, main)
+        await settle(1)
+        XCTAssertEqual(history.unreadChats.count, 200, "only the open chat is read")
+    }
+
+    private func copySession(_ id: String, times: Int) throws {
+        var database: OpaquePointer?
+        let path = HarnCanonicalSessionStore(projectRoot: project).databaseURL.path
+        XCTAssertEqual(sqlite3_open(path, &database), SQLITE_OK)
+        defer { sqlite3_close(database) }
+        var sql = "BEGIN; UPDATE sessions SET title = NULL WHERE id = '\(id)';"
+        sql += "CREATE TEMP TABLE one AS SELECT * FROM sessions WHERE id = '\(id)';"
+        sql += "CREATE TEMP TABLE its AS SELECT * FROM session_events WHERE session_id = '\(id)';"
+        for _ in 0..<times {
+            let copy = UUID().uuidString.lowercased()
+            sql += "UPDATE one SET id = '\(copy)'; INSERT INTO sessions SELECT * FROM one;"
+            sql += "UPDATE its SET session_id = '\(copy)'; INSERT INTO session_events SELECT * FROM its;"
+        }
+        XCTAssertEqual(sqlite3_exec(database, sql + "COMMIT;", nil, nil, nil), SQLITE_OK, String(cString: sqlite3_errmsg(database)))
+    }
+
     /// Two processes, run by hand: the first holds real turns
     /// and then dies without cleaning up, the second is the relaunch.
     /// Set BURIN_RELAUNCH_PROOF to a new folder and run it twice.

@@ -175,7 +175,7 @@ struct LLMPanelView: View {
     }
 
     /// Set while this pane's chat has stored messages it is not showing.
-    private var unreadState: ChatHistoryService.UnreadState? {
+    var unreadState: ChatHistoryService.UnreadState? {
         conversation.savedChatID.flatMap { chatHistory.unreadChats[$0] }
     }
 

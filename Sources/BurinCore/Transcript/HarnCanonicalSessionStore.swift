@@ -143,6 +143,43 @@ public struct HarnCanonicalSessionStore: Sendable {
         }
     }
 
+    /// The first message of every chat that has no title, which is what such a
+    /// chat is listed under.
+    public func openingPromptsOfUntitledSessions() throws -> [String: String] {
+        guard exists else { return [:] }
+        return try withReadOnlyDatabase { database in
+            let sql = """
+                SELECT s.id, (
+                    SELECT e.payload_json FROM session_events e
+                     WHERE e.session_id = s.id AND e.kind = 'message'
+                       AND json_extract(e.payload_json, '$.raw_message.role') = 'user'
+                     ORDER BY e.event_id LIMIT 1)
+                  FROM sessions s
+                 WHERE s.status NOT IN ('soft_deleted', 'hard_deleted')
+                   AND (s.project_scope = ?1 OR (s.project_scope IS NULL AND s.cwd = ?1))
+                   AND s.event_count > 0 AND trim(ifnull(s.title, '')) = ''
+                """
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+                throw HarnCanonicalSessionStoreError.prepare(Self.databaseMessage(database))
+            }
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_text(statement, 1, projectRoot.path, -1, sqliteTransient)
+            var prompts: [String: String] = [:]
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_ROW:
+                    guard sqlite3_column_type(statement, 1) != SQLITE_NULL,
+                          let payload = try? JSONDecoder().decode(ACPValue.self, from: Data(Self.requiredText(statement, 1).utf8)),
+                          let content = payload["raw_message"]?["content"] else { continue }
+                    prompts[Self.requiredText(statement, 0)] = UserTurnContent(canonicalContent: content)?.prompt
+                case SQLITE_DONE: return prompts
+                default: throw HarnCanonicalSessionStoreError.query(Self.databaseMessage(database))
+                }
+            }
+        }
+    }
+
     /// Caller IDs correlate authored turns. Multiple matches stay visible:
     /// an ID alone is never unique admission authority.
     public func userMessages(callerID: String, resourceURI: String? = nil) throws -> [UserMessage] {

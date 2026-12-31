@@ -94,11 +94,15 @@ final class CompanionWorkspaces {
         return manager
     }
 
-    /// The project's session server, started when it is not running.
+    /// The project's session server, started when it is not running. It only
+    /// reads and edits stored sessions, so it always runs the bundled pipeline:
+    /// opening a chat must not run code the project ships, trusted or not.
     static func canonicalClient(projectRoot: String) async throws -> LocalAgentServerClient {
         let profile = try PrivacyProfile.loadValidated()
         guard let binary = HarnVMBridge.findHarnBinary(config: HarnVMConfig()),
-              let pipeline = HarnVMBridge.resolvePipelineWithFallback(named: "mode/auto", projectRoot: projectRoot) else {
+              let pipeline = HarnVMBridge.resolvePipeline(
+                  named: "mode/auto", projectRoot: projectRoot, workspaceTrust: .untrusted
+              ) else {
             throw LocalAgentServerError.transport("The saved-session runtime is unavailable.")
         }
         return try await ProjectSessionServer.shared.client(for: .init(

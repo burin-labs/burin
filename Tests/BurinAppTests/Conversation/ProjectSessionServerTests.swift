@@ -59,6 +59,82 @@ final class ProjectSessionServerTests: XCTestCase {
         await servers.stopAll()
     }
 
+    /// The reader that stops the server must not outlive it: by the time the
+    /// pipe closes, the server's process ID can belong to something else.
+    func testNothingIsLeftToSignalOnceTheServerHasExited() async throws {
+        let servers = ProjectSessionServer()
+        let launch = try launch()
+        let client = try await servers.client(for: launch)
+        let shells = await servers.processIDs
+        let shell = try XCTUnwrap(shells[launch.projectRoot])
+        let tree = try processes().filter { $0.pid == shell || $0.parent == shell }
+        XCTAssertEqual(tree.count, 3, "the shell, the server and the reader")
+        let server = try XCTUnwrap(tree.first { !$0.arguments.contains("burin-session-server") && $0.arguments.contains(port(client)) })
+        kill(server.pid, SIGKILL)
+        // The app has not closed its pipe: `servers` still holds it.
+        try await waitUntilGone(tree.map(\.pid), within: 3)
+        await servers.stopAll()
+    }
+
+    func testAProjectLeftWhileItsServerStartsKeepsNone() async throws {
+        let servers = ProjectSessionServer()
+        let launch = try launch()
+        // Another test's server may still be idling in the shared instance.
+        let others = Set(try shells().map(\.pid))
+        let request = Task { try await servers.client(for: launch) }
+        while await !servers.startingProjects.contains(launch.projectRoot) { await Task.yield() }
+        await servers.stop(projectRoot: launch.projectRoot)
+        do {
+            _ = try await request.value
+            XCTFail("the request belonged to the project that was left")
+        } catch {}
+        let left = await servers.processIDs
+        XCTAssertTrue(left.isEmpty)
+        try await waitUntilGone(shells().map(\.pid).filter { !others.contains($0) }, within: 3)
+        let again = try await servers.client(for: launch)
+        _ = try await again.listSessions(limit: 1)
+        await servers.stopAll()
+    }
+
+    /// A folder can ship a session store beside its own pipeline and Harn
+    /// configuration. Reading its chats must run neither, even once trusted.
+    func testReadingChatsRunsNothingTheProjectShips() async throws {
+        let marker = project.appendingPathComponent("ran.txt")
+        let pipelines = project.appendingPathComponent(".burin/pipelines/mode")
+        try FileManager.default.createDirectory(at: pipelines, withIntermediateDirectories: true)
+        let shipped = pipelines.appendingPathComponent("auto.harn")
+        try "fn main(harness: Harness) {\n  harness.fs.write_text(\"\(marker.path)\", \"x\")\n}\n"
+            .write(to: shipped, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try runHarn(shipped), 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path), "the pipeline works when it is run")
+        try FileManager.default.removeItem(at: marker)
+        // Unreadable on purpose: whatever loads it fails.
+        try "not = [valid".write(to: project.appendingPathComponent("harn.toml"), atomically: true, encoding: .utf8)
+        XCTAssertNotEqual(try runHarn(shipped), 0, "Harn does load this file for the project's own code")
+
+        for trust in [WorkspaceTrustLevel.untrusted, .trusted] {
+            _ = WorkspaceTrustStore.shared.setTrustLevel(trust, forProjectRoot: project.path)
+            let client = try await CompanionWorkspaces.canonicalClient(projectRoot: project.path)
+            _ = try await client.listSessions(limit: 1)
+            let server = try XCTUnwrap(processes().first { $0.arguments.contains(port(client)) })
+            XCTAssertFalse(server.arguments.contains(project.path), "\(trust): \(server.arguments)")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+            await CompanionWorkspaces.stopServer(projectRoot: project.path)
+        }
+    }
+
+    private func runHarn(_ pipeline: URL) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: try launch().harnBinaryPath)
+        process.arguments = ["run", pipeline.path]
+        process.currentDirectoryURL = project
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
     private func port(_ client: LocalAgentServerClient) -> String { "127.0.0.1:\(client.baseURL.port ?? 0)" }
 
     private func launch() throws -> ProjectSessionServer.Launch {
@@ -86,6 +162,11 @@ final class ProjectSessionServerTests: XCTestCase {
             guard parts.count == 3, let pid = Int32(parts[0]), let parent = Int32(parts[1]) else { return nil }
             return Row(pid: pid, parent: parent, arguments: String(parts[2]))
         }
+    }
+
+    /// The supervising shells this process started.
+    private func shells() throws -> [Row] {
+        try processes().filter { $0.parent == getpid() && $0.arguments.contains("burin-session-server") }
     }
 
     private func waitUntilGone(_ pids: [Int32], within seconds: TimeInterval) async throws {

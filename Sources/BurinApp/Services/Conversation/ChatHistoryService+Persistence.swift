@@ -128,13 +128,16 @@ extension ChatHistoryService {
             guard let sessionID = row.canonicalSessionID else { return }
             if rows[sessionID] == nil || row.id == activeConversationId { rows[sessionID] = row }
         }
+        var unread = unreadChats
         let listed = sessions.map { session in
             // A chat started here keeps the id it was created with, so adopting
             // its session does not read as a switch to another chat.
             let saved = known[session.id]
             var conversation = canonicalConversation(session, projectRoot: projectRoot, id: saved?.id)
             conversation.messages = saved?.messages ?? []
-            if saved == nil { unreadChats[conversation.id] = .reading }
+            // The store has no title yet, but this row already shows a name.
+            if let shown = saved?.title, SessionTitleNaming.isPlaceholder(conversation.title) { conversation.title = shown }
+            if saved == nil { unread[conversation.id] = .reading }
             return conversation
         }
         let listedSessions = Set(sessions.map(\.id))
@@ -142,6 +145,7 @@ extension ChatHistoryService {
             guard let sessionID = row.canonicalSessionID else { return true }
             return !listedSessions.contains(sessionID) && !sessionsBefore.contains(sessionID)
         }
+        unreadChats = unread
         replaceConversations(unlisted + listed)
         hydrateCanonicalSessionTimelines()
     }

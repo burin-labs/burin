@@ -14,10 +14,7 @@ final class NativeRewindAcceptanceTests: XCTestCase {
         let project = try makeGitProject()
         let manager = try await makeManager(project)
         defer { manager.cancelCurrentOperation() }
-        // Workspace launch starts the local session server the fork goes through.
         var phases = PhaseClock()
-        _ = try await CompanionWorkspaces.canonicalClient(projectRoot: project.path)
-        phases.mark("canonicalClient")
         let notes = project.appendingPathComponent("notes.txt")
         let extra = project.appendingPathComponent("extra.txt")
 
@@ -43,6 +40,8 @@ final class NativeRewindAcceptanceTests: XCTestCase {
         let original = try XCTUnwrap(store.userMessages(callerID: try XCTUnwrap(turnB.callerMessageId)).first).sessionID
         let originalConversation = try XCTUnwrap(ChatHistoryService.shared.activeConversationId)
 
+        // The session server the fork goes through starts when it is needed.
+        await ProjectSessionServer.shared.stopAll()
         phases.reset()
         await manager.prepareTurnRewind(entryId: turnB.id)
         phases.mark("prepare")
