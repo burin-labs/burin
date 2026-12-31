@@ -214,6 +214,22 @@ final class EditorLargeFileHarness {
         documentView.syncLayoutToViewport()
     }
 
+    func insert(_ text: String, at location: Int) {
+        textView.replaceCharacters(in: NSRange(location: location, length: 0), with: text)
+        textView.didChangeText()
+    }
+
+    func finishLayout() {
+        guard let container = textView.textContainer else { return }
+        textView.layoutManager?.ensureLayout(for: container)
+    }
+
+    /// The first line on screen, as it reads now.
+    var firstVisibleText: String {
+        let text = textView.string as NSString
+        return text.substring(with: text.lineRange(for: NSRange(location: visibleCharacters.lowerBound, length: 0)))
+    }
+
     func insertAtEnd(_ text: String) {
         let location = nsContent.length
         let range = NSRange(location: location, length: 0)

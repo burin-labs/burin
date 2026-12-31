@@ -82,6 +82,38 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         }
     }
 
+    /// An agent edits above the screen while the rest of the file is laid out.
+    func testAnEditAboveTheScreenDoesNotMoveTheTextOnScreen() {
+        let content = (1...50_000).map { "    let value\($0) = compute(\($0))" }.joined(separator: "\n")
+        let harness = EditorLargeFileHarness(content: content)
+        harness.renderFirstScreen()
+        harness.setScrollOffsetY(harness.maxScrollOffsetY / 2)
+        let topLine = harness.firstVisibleText
+        XCTAssertNotNil(harness.unlaidCharacter)
+
+        harness.insert("// a longer note than one line of code\n// and another\n// and a third\n", at: 0)
+        XCTAssertNotNil(harness.unlaidCharacter)
+        XCTAssertEqual(harness.firstVisibleText, topLine, "right after the edit")
+        RunLoop.main.run(until: Date().addingTimeInterval(3))
+        XCTAssertNil(harness.unlaidCharacter, "the file was never fully laid out")
+        XCTAssertEqual(harness.firstVisibleText, topLine, "after layout")
+    }
+
+    /// Layout finished outside the queued slices, and the reader moved on.
+    func testAQueuedLayoutSliceDoesNotPullTheReaderBack() {
+        let content = (1...20_000).map { "    let value\($0) = compute(\($0))" }.joined(separator: "\n")
+        let harness = EditorLargeFileHarness(content: content)
+        harness.renderFirstScreen()
+        harness.setScrollOffsetY(harness.maxScrollOffsetY / 2)
+        XCTAssertNotNil(harness.unlaidCharacter)
+        harness.finishLayout()
+        XCTAssertNil(harness.unlaidCharacter)
+
+        harness.setScrollOffsetY(1000)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(harness.currentScrollOffsetY, 1000, accuracy: 1)
+    }
+
     /// Wrapped lines and folds make position and line number drift apart.
     func testDraggingThroughWrappedAndFoldedTextNeverShowsABlankScreen() {
         let count = 50_000
