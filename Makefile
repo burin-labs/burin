@@ -1,4 +1,4 @@
-.PHONY: setup build run check test lint fmt host-core tui-binary swift-packages swift-build swift-test
+.PHONY: setup build run check test lint fmt host-core tui-binary swift-packages swift-build swift-test swift-test-all
 
 # Plain commands for the Rust TUI and headless app, and for the Swift package.
 # Pass focused arguments with ARGS, for example:
@@ -72,3 +72,11 @@ tui-binary:
 # library and the binary that an earlier run built.
 swift-test: host-core tui-binary
 	BURIN_CLI_BINARY=$(CURDIR)/$(TUI)/target/debug/burin swift test $(SWIFT_LINK) $(ARGS)
+
+# Every test a Mac can run without prompting. Run it before a merge: it includes
+# the tests that start a real agent, which CI's hosted Macs cannot run. The two
+# tests left out by name use the login keychain.
+swift-test-all:
+	BURIN_SKIP_KEYCHAIN=1 BURIN_RUN_HARN_SUBPROCESS_TESTS=1 $(MAKE) swift-test ARGS="--parallel --num-workers 8 --verbose \
+	--skip testBundledHarnAcceptsCredentialBrokerHelperPrograms \
+	--skip testFailingHelperReportsItsReasonWithoutEchoingTheCredential $(ARGS)"

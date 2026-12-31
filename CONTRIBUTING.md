@@ -27,6 +27,7 @@ installed, the Node tools that lint the documentation. Then:
 | Run the Rust tests | `make test` |
 | Lint and format the Rust workspace | `make lint`, `make fmt` |
 | Build and test the Swift package (macOS) | `make swift-build`, `make swift-test` |
+| Run every Swift test before a merge, including those CI cannot run | `make swift-test-all` |
 | Run the Harn pipeline regressions | `pnpm run test:harn` |
 
 Pass focused arguments with `ARGS`, for example `make test ARGS='-p burin-tui-util'`.
