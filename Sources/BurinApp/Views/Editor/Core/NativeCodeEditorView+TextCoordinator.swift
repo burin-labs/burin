@@ -107,6 +107,10 @@ extension NativeCodeEditorView {
         }
         var filePath: String?
         var isUpdatingFromTextView = false
+        /// The text this editor and the document last agreed on. The text view
+        /// can be ahead: characters an input method is still composing are not
+        /// the document's yet.
+        var documentText = ""
         /// While the text view takes a change made outside it.
         var isTakingOutsideChange = false
         var language: String = ""

@@ -213,12 +213,14 @@ class DocumentModel: ObservableObject {
             hasMergeConflictMarkers = GitConflictResolver.hasConflictMarkers(content)
             differsFromDisk = !content.isSameText(as: savedContent)
             textSource = editorBeingRead
+            contentChangedAt = Date()
         }
     }
     /// The editor `content` last came from; nil after a reload, a format or an
     /// agent's edit. Two panes can show one file.
     private(set) weak var textSource: AnyObject?
     private var editorBeingRead: AnyObject?
+    private(set) var contentChangedAt = Date.distantPast
 
     func take(_ text: String, from editor: AnyObject) {
         editorBeingRead = editor

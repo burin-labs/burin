@@ -12,7 +12,7 @@ extension String {
             other.withUTF8 { other in
                 guard one.count == other.count, let start = one.baseAddress, let otherStart = other.baseAddress
                 else { return one.count == other.count }
-                return memcmp(start, otherStart, one.count) == 0
+                return start == otherStart || memcmp(start, otherStart, one.count) == 0
             }
         }
     }

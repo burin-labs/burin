@@ -45,25 +45,60 @@ extension NativeCodeEditorView.Coordinator {
     /// undo step. Replacing everything unseen by the undo manager would leave
     /// earlier steps pointing at the wrong text.
     func takeOutsideChange(_ newText: String) {
-        guard let textView, let change = TextDifference.replacement(from: currentText, to: newText) else { return }
-        isTakingOutsideChange = true
-        defer { isTakingOutsideChange = false }
-        textView.breakUndoCoalescing()
-        guard textView.shouldChangeText(in: change.range, replacementString: change.text) else {
-            textView.string = newText
-            return
+        guard let textView else { return }
+        var target = newText
+        let isComposing = textView.hasMarkedText()
+        if isComposing {
+            target = keepingComposition(in: newText)
+            textView.inputContext?.discardMarkedText()
+            textView.unmarkText()
         }
-        textView.replaceCharacters(in: change.range, with: change.text)
-        textView.didChangeText()
-        textView.breakUndoCoalescing()
+        documentText = newText
+        if let change = TextDifference.replacement(from: currentText, to: target) {
+            let selections = textView.burinSelectedRanges.map { $0.moved(by: change) }
+            isTakingOutsideChange = true
+            textView.breakUndoCoalescing()
+            if textView.shouldChangeText(in: change.range, replacementString: change.text) {
+                textView.replaceCharacters(in: change.range, with: change.text)
+                textView.didChangeText()
+            } else {
+                textView.string = target
+            }
+            textView.breakUndoCoalescing()
+            textView.setBurinSelectedRanges(selections)
+            isTakingOutsideChange = false
+        }
+        guard isComposing else { return }
+        // The document lacks the composed characters. Not now: this can run
+        // while SwiftUI is updating its views.
+        DispatchQueue.main.async { [weak self] in self?.sendTextToDocument() }
+    }
+
+    /// `newText` with the characters being composed put where they now belong.
+    private func keepingComposition(in newText: String) -> String {
+        guard let composed = TextDifference.replacement(from: documentText, to: currentText) else { return newText }
+        guard let change = TextDifference.replacement(from: documentText, to: newText) else { return currentText }
+        let isApart = NSMaxRange(composed.range) <= change.range.location
+            || composed.range.location >= NSMaxRange(change.range)
+        let place = NSRange(location: composed.range.location, length: 0).moved(by: change).location
+        let merged = NSMutableString(string: newText)
+        merged.replaceCharacters(in: NSRange(location: place, length: isApart ? composed.range.length : 0), with: composed.text)
+        return String(merged)
+    }
+
+    private func sendTextToDocument() {
+        guard textView != nil else { return }
+        let content = currentText
+        documentText = content
+        isUpdatingFromTextView = true
+        text = content
+        isUpdatingFromTextView = false
     }
 
     func textDidChange(_ notification: Notification) {
         guard textView != nil, !isTakingOutsideChange else { return }
-        let content = currentText
-        isUpdatingFromTextView = true
-        text = content
-        isUpdatingFromTextView = false
+        sendTextToDocument()
+        let content = documentText
         detectFileIndentation(content)
         invalidateHighlighting()
         lastAppliedFoldedLines = []
@@ -442,5 +477,19 @@ extension NativeCodeEditorView.Coordinator {
         )
 
         installAgentCursorObservers()
+    }
+}
+
+private extension NSRange {
+    /// Where the same text is once `change` has been made.
+    func moved(by change: (range: NSRange, text: String)) -> NSRange {
+        let added = change.text.utf16.count
+        func moved(_ position: Int) -> Int {
+            if position <= change.range.location { return position }
+            if position >= NSMaxRange(change.range) { return position + added - change.range.length }
+            return min(position, change.range.location + added)
+        }
+        let start = moved(location)
+        return NSRange(location: start, length: max(0, moved(NSMaxRange(self)) - start))
     }
 }

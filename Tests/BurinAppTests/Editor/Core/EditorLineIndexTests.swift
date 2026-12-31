@@ -88,6 +88,45 @@ final class EditorLineIndexTests: XCTestCase {
         XCTAssertEqual(textView.string, changed)
     }
 
+    /// Characters still being composed belong to the person, not to the input
+    /// method, when a rename or an agent changes the text around them.
+    func testAnOutsideChangeKeepsTextBeingComposed() {
+        let start = "old\nname = \nend\n"
+        for (changed, expected) in [
+            ("a longer line\n" + start, "a longer line\nold\nname = にほん\nend\n"),
+            (start + "last\n", "old\nname = にほん\nend\nlast\n"),
+            ("old\nother\nend\n", "old\notherにほん\nend\n")
+        ] {
+            open(start)
+            textView.setSelectedRange(NSRange(location: 11, length: 0))
+            textView.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0),
+                                   replacementRange: NSRange(location: NSNotFound, length: 0))
+            XCTAssertTrue(textView.hasMarkedText())
+            received = changed
+            coordinator.takeOutsideChange(changed)
+            XCTAssertFalse(textView.hasMarkedText())
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            XCTAssertEqual(received, expected.replacingOccurrences(of: "ん", with: ""), "the document gets what was composed")
+            textView.insertText("ん", replacementRange: NSRange(location: NSNotFound, length: 0))
+            XCTAssertEqual(textView.string, expected)
+            XCTAssertEqual(received, expected)
+        }
+    }
+
+    /// Also in the middle of a drag, when the selection grows with every event.
+    func testAnOutsideChangeKeepsTheSameTextSelected() {
+        open("one\ntwo\nthree\n")
+        for (changed, expected) in [
+            ("a new line\none\ntwo\nthree\n", "two\nth"),
+            ("a new line\none\ntwo\nthree\nmore\n", "two\nth"),
+            ("a new line\none\ntwo more\nthree\nmore\n", "two more\nth")
+        ] {
+            if textView.selectedRange().length == 0 { textView.setSelectedRange(NSRange(location: 4, length: 6)) }
+            coordinator.takeOutsideChange(changed)
+            XCTAssertEqual((textView.string as NSString).substring(with: textView.selectedRange()), expected)
+        }
+    }
+
     func testIndexFollowsSeveralEditsInOneTransaction() {
         open("one\ntwo\nthree\nfour\n")
         textView.textStorage?.beginEditing()
@@ -310,6 +349,7 @@ final class EditorLineIndexTests: XCTestCase {
         textView.delegate = coordinator
         undoHost.addSubview(textView)
         coordinator.textView = textView
+        coordinator.documentText = content
         // Read once, so the next edit is applied to the copy already held.
         XCTAssertEqual(coordinator.currentText, content)
     }

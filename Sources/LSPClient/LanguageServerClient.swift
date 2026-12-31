@@ -128,10 +128,15 @@ public actor LanguageServerClient {
         } progressHandler: { token, completed in
             events.continuation.yield((token, completed))
         }
+        #if canImport(ObjectiveC)
+        let replies = PooledFileHandle(stdoutPipe.fileHandleForReading)
+        #else
+        let replies = stdoutPipe.fileHandleForReading
+        #endif
         let rpc = JSONRPCConnection(
             name: "burin-\(config.languageId)-lsp",
             protocol: .lspProtocol,
-            receiveFD: stdoutPipe.fileHandleForReading,
+            receiveFD: replies,
             sendFD: stdinPipe.fileHandleForWriting
         )
         rpc.start(receiveHandler: inbound)

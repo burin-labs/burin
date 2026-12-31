@@ -98,6 +98,34 @@ final class ProjectFileEditorTests: XCTestCase {
         search.replaceAll()
         XCTAssertEqual(document.content, "typed new\n\nnew\n")
         XCTAssertEqual(try disk(path), "old\n")
+        let notice = NotificationManager.shared.notifications.map { "\($0)" }.joined()
+        XCTAssertTrue(notice.contains("on 2 lines. The results listed 1"), notice)
+    }
+
+    /// The server's positions are for the text it had when it was asked.
+    func testSkipsAndNamesFilesChangedAfterTheServerWasAsked() throws {
+        let closed = try file("old\n")
+        let tab = try file("old\n")
+        let untouched = try file("old\n")
+        let document = open(tab)
+        Thread.sleep(forTimeInterval: 0.02)
+        let requestedAt = Date()
+        Thread.sleep(forTimeInterval: 0.02)
+        try "a line\nold\n".write(toFile: closed, atomically: true, encoding: .utf8)
+        document.content = "typed\nold\n"
+        let range = LSPRange(start: LSPPosition(line: 0, character: 0), end: LSPPosition(line: 0, character: 3))
+        ProjectFileEditor.apply(LSPWorkspaceEdit(
+            changes: Dictionary(uniqueKeysWithValues: [closed, tab, untouched].map {
+                (LSPFileURI.uri(forPath: $0), [LSPTextEdit(range: range, newText: "new")])
+            }),
+            requestedAt: requestedAt
+        ))
+        XCTAssertEqual(try disk(closed), "a line\nold\n")
+        XCTAssertEqual(document.content, "typed\nold\n")
+        XCTAssertEqual(try disk(untouched), "new\n")
+        let notice = NotificationManager.shared.notifications.map { "\($0)" }.joined()
+        for path in [closed, tab] { XCTAssertTrue(notice.contains(URL(fileURLWithPath: path).lastPathComponent), notice) }
+        XCTAssertFalse(notice.contains(URL(fileURLWithPath: untouched).lastPathComponent), notice)
     }
 
     private func rename(_ path: String, line: Int, from character: Int) {

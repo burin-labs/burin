@@ -74,6 +74,33 @@ final class EditorTabLifetimeTests: XCTestCase {
         XCTAssertNil(closedDocument, "the document outlives its tab")
     }
 
+    /// Each window has its own open files. A rename must find a tab in any of
+    /// them, or it writes to disk behind unsaved edits.
+    func testARenameFindsUnsavedEditsInAnotherWindow() throws {
+        try open("first.swift")
+        let document = try XCTUnwrap(UnsavedChangesManager.shared.openDocuments.first { $0.key.hasSuffix("first.swift") }?.value)
+        document.content = "let unsaved = 1\n"
+        let otherServices = EditorServices()
+        let other = NSHostingView(rootView: EditorView(
+            initialProjectPath: nil, launchOptions: FirstRunLaunchOptions(arguments: []), services: otherServices
+        ))
+        let otherWindow = NSWindow(contentRect: hosting.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        otherWindow.isReleasedWhenClosed = false
+        otherWindow.contentView = other
+        defer { otherWindow.contentView = nil }
+        other.layoutSubtreeIfNeeded()
+        settle(1)
+        try open("second.swift")
+        other.layoutSubtreeIfNeeded()
+        settle(1)
+
+        try ProjectFileEditor.change(path("first.swift")) { $0.replacingOccurrences(of: "unsaved", with: "renamed") }
+        XCTExpectFailure("Each window still replaces the shared list of open files with its own.") {
+            XCTAssertEqual(document.content, "let renamed = 1\n")
+        }
+        document.reloadFromDiskSync()
+    }
+
     private func path(_ name: String) -> String { directory.appendingPathComponent(name).path }
 
     private func open(_ name: String) throws {

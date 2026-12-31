@@ -17,8 +17,14 @@ enum ProjectFileEditor {
 
     enum Failure: LocalizedError {
         case changedMeanwhile
+        case changedSinceRequest
 
-        var errorDescription: String? { String(localized: "The file changed while saving.") }
+        var errorDescription: String? {
+            switch self {
+            case .changedMeanwhile: String(localized: "The file changed while saving.")
+            case .changedSinceRequest: String(localized: "The file changed after the language server read it.")
+            }
+        }
     }
 
     /// What a person would see: the open tab's text, or the file's.
@@ -43,6 +49,9 @@ enum ProjectFileEditor {
         for (uri, textEdits) in edit.changes {
             let path = LSPFileURI.filePath(from: uri)
             do {
+                if let requestedAt = edit.requestedAt, try changeDate(of: path) > requestedAt {
+                    throw Failure.changedSinceRequest
+                }
                 try change(path) { LSPWorkspaceEditApplier.apply(textEdits, to: $0) }
             } catch {
                 failures.append("\(URL(fileURLWithPath: path).lastPathComponent): \(error.localizedDescription)")
@@ -52,6 +61,12 @@ enum ProjectFileEditor {
         NotificationManager.shared.addNotification(
             .warning(String(localized: "Some files were not changed. \(failures.sorted().joined(separator: " "))"))
         )
+    }
+
+    private static func changeDate(of path: String) throws -> Date {
+        if let document = openDocument(path) { return document.contentChangedAt }
+        let file = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        return try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast
     }
 
     private static func openDocument(_ path: String) -> DocumentModel? {

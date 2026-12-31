@@ -270,9 +270,12 @@ public enum LSPCommand {
 
 public struct LSPWorkspaceEdit: Sendable {
     public let changes: [String: [LSPTextEdit]]
+    /// When the server was asked. Its positions are for the texts of that moment.
+    public let requestedAt: Date?
 
-    public init(changes: [String: [LSPTextEdit]]) {
+    public init(changes: [String: [LSPTextEdit]], requestedAt: Date? = nil) {
         self.changes = changes
+        self.requestedAt = requestedAt
     }
 }
 

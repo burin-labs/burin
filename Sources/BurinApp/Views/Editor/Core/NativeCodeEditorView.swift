@@ -146,6 +146,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         scrollView.documentView = documentView
 
         context.coordinator.textView = textView
+        context.coordinator.documentText = text
         context.coordinator.scrollView = scrollView
         context.coordinator.documentView = documentView
         context.coordinator.gutterView = gutterView
@@ -261,17 +262,9 @@ struct NativeCodeEditorView: NSViewRepresentable {
             context.coordinator.lastAppliedFoldedLines = foldedLines
         }
 
-        let didModelTextChange = !context.coordinator.isUpdatingFromTextView && !context.coordinator.currentText.isSameText(as: text)
+        let didModelTextChange = !context.coordinator.isUpdatingFromTextView && !context.coordinator.documentText.isSameText(as: text)
         if didModelTextChange {
-            let selectedRanges = textView.burinSelectedRanges
             documentView.keepingPlace { context.coordinator.takeOutsideChange(text) }
-            let textLength = (textView.string as NSString).length
-            let clampedSelections = selectedRanges.map { range -> NSRange in
-                let safeLocation = min(range.location, textLength)
-                let safeLength = min(range.length, max(0, textLength - safeLocation))
-                return NSRange(location: safeLocation, length: safeLength)
-            }
-            textView.setBurinSelectedRanges(clampedSelections)
             context.coordinator.invalidateHighlighting()
 
             if !foldedLines.isEmpty {
