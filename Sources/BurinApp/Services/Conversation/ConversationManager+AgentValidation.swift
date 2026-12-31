@@ -81,7 +81,7 @@ extension ConversationManager {
     /// collide: five sessions opened with "Complete task .../5001..5005" all
     /// took that branch and all came out near-identical (bc#6905).
     private func generateConversationTitle() {
-        guard let convId = ChatHistoryService.shared.activeConversationId,
+        guard let convId = savedChatID,
               let firstUserMsg = entries.first(where: { $0.kind == .userMessage })?.text else { return }
         let settings = SessionTitleSettings.load()
         guard settings.mode != .off else { return }
