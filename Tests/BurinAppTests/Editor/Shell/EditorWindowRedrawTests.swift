@@ -2,9 +2,11 @@ import SwiftUI
 import XCTest
 @testable import BurinApp
 
+#if DEBUG
 /// The window's root body rebuilds every pane, so frequent events must not run
 /// it. Each case also checks that the view showing the value still changed;
 /// a count of zero alone would pass on a window that ignored the event.
+/// `EditorView` counts its body evaluations in debug builds only.
 @MainActor
 final class EditorWindowRedrawTests: XCTestCase {
     private var services: EditorServices!
@@ -130,3 +132,4 @@ final class EditorWindowRedrawTests: XCTestCase {
         return try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
     }
 }
+#endif
