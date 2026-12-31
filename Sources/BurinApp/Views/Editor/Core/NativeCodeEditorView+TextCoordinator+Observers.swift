@@ -15,10 +15,11 @@ import SwiftUI
 extension NativeCodeEditorView.Coordinator {
     func textDidChange(_ notification: Notification) {
         guard let textView else { return }
+        let content = textView.nativeString
         isUpdatingFromTextView = true
-        text = textView.string
+        text = content
         isUpdatingFromTextView = false
-        detectFileIndentation(textView.string)
+        detectFileIndentation(content)
         invalidateHighlighting(resetTokens: true)
         lastAppliedFoldedLines = []
         documentView?.syncLayoutToViewport()
@@ -29,7 +30,7 @@ extension NativeCodeEditorView.Coordinator {
         }
         scheduleHighlighting()
         scheduleCompletion()
-        activateNextEditPredictionIfNeeded(afterContent: textView.string)
+        activateNextEditPredictionIfNeeded(afterContent: content)
         gutterView?.needsDisplay = true
     }
 

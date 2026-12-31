@@ -33,7 +33,7 @@ struct CodeEditorView: View {
     @State var hoveredDiagnosticLine: Int?
     @State var find = FindState()
     @State var goToLine = GoToLineState()
-    @State var showMinimap = EditorProfileManager.shared.isEnabled(.showMinimap)
+    @State var showMinimap = EditorFeatureSettings.shared.isEnabled(.minimap)
     @State var showReferencesPanel = false
     @State var referencesResults: [LSPLocation] = []
     @StateObject var foldingState = CodeFoldingState()
@@ -260,7 +260,7 @@ struct CodeEditorView: View {
 
                     // Only show minimap when editor is wide enough and file isn't too large
                     if showMinimap && lineCount > 10 && geo.size.width > 400
-                        && document.content.count < 500_000 {
+                        && document.content.utf8.count < 500_000 {
                         Divider()
                         EditorMinimapSidebar(
                             viewportState: viewportState,
