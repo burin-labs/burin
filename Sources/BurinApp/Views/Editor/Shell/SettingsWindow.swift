@@ -33,8 +33,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 projectWindow?.makeKeyAndOrderFront(nil)
             }
             .store(in: &events)
-        ThemeManager.shared.$colorScheme
-            .sink { [weak self] in self?.window?.appearance = Self.appearance(for: $0) }
+        ThemeManager.shared.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.applyTheme() }
             .store(in: &events)
     }
 
@@ -58,6 +59,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         guard conversation != nil else { return nil }
         if window == nil || destination != nil {
             window = window ?? makeWindow()
+            applyTheme()
             self.destination = destination ?? .defaultSettings
             showContent()
         }
@@ -105,13 +107,15 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         window.isRestorable = false
         window.isExcludedFromWindowsMenu = true
         window.collectionBehavior = [.fullScreenNone, .moveToActiveSpace]
-        window.appearance = Self.appearance(for: ThemeManager.shared.colorScheme)
+        window.titlebarAppearsTransparent = true
         window.delegate = self
         return window
     }
 
-    private static func appearance(for scheme: BurinColorScheme) -> NSAppearance? {
-        switch scheme {
+    private func applyTheme() {
+        let theme = ThemeManager.shared
+        window?.backgroundColor = NSColor(theme.colors.panelBackground)
+        window?.appearance = switch theme.colorScheme {
         case .light: NSAppearance(named: .aqua)
         case .dark: NSAppearance(named: .darkAqua)
         case .system: nil

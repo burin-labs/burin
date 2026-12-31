@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import SwiftUI
 import XCTest
@@ -107,10 +108,36 @@ final class MainWindowChromeTests: XCTestCase {
         XCTAssertEqual(window.calls, ["drag"] + action)
     }
 
+    func testTheLineUnderAHeaderDoesNotCoverIt() throws {
+        let window = NSWindow(
+            contentRect: CGRect(x: -9000, y: -9000, width: 300, height: 200),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: VStack(spacing: 0) {
+            Color(nsColor: .red).frame(height: WorkbenchHeader.height)
+            PanelBoundaryDivider()
+            Color(nsColor: .red)
+        }
+        .background(chrome(nil, .red))
+        .ignoresSafeArea())
+        window.contentView = hosting
+        window.layoutIfNeeded()
+        settle(0.3)
+        let image = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: image)
+        let scale = CGFloat(image.pixelsHigh) / hosting.bounds.height
+        func color(_ y: CGFloat) -> NSColor? { image.colorAt(x: image.pixelsWide / 2, y: Int(y * scale)) }
+        let below = try XCTUnwrap(color(150))
+        XCTAssertGreaterThan(below.redComponent, 0.8)
+        XCTAssertEqual(color(20), below)
+        XCTAssertNotEqual(color(WorkbenchHeader.height), below)
+    }
+
     func testTitleBarDoubleClickFollowsSystemSettings() throws {
         let name = "TitleBarDoubleClick-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = try XCTUnwrap(TestUserDefaults.suite(name))
+        defer { TestUserDefaults.deleteSuite(named: name) }
         for (setting, expected) in [("Maximize", TitleBarDoubleClick.zoom), ("Minimize", .minimize), ("None", .nothing)] {
             defaults.set(setting, forKey: "AppleActionOnDoubleClick")
             XCTAssertEqual(TitleBarDoubleClick.current(defaults), expected)

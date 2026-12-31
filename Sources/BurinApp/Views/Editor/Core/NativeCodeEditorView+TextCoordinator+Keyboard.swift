@@ -133,8 +133,8 @@ extension NativeCodeEditorView.Coordinator {
         return perform(action, in: textView)
     }
 
-    /// Runs a command here, whether a key or a menu item asked for it. Returns
-    /// false when it needs a saved file and there is none.
+    // Runs a command here, whether a key or a menu item asked for it. Returns
+    // false when it needs a saved file and there is none.
     // swiftlint:disable:next cyclomatic_complexity function_body_length
     func perform(_ action: KeybindingAction, in textView: NSTextView) -> Bool {
         let pos = textView.lspPosition(at: textView.selectedRange.location)
