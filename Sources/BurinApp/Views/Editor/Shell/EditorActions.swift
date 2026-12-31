@@ -48,6 +48,7 @@ extension EditorView {
 
     func saveWithFormatting(doc: DocumentModel, path: String) async {
         let formatter = FormatterService.shared
+        doc.willSave.send()
 
         // Trim trailing whitespace before saving
         if formatter.trimTrailingWhitespace {

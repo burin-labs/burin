@@ -224,6 +224,10 @@ class DocumentModel: ObservableObject {
     /// Active conflict when disk content diverges from local while user has unsaved changes
     @Published var conflict: FileConflict?
 
+    /// Sent before `content` is written out, so an open editor can check it
+    /// against the text on screen.
+    let willSave = PassthroughSubject<Void, Never>()
+
     /// Whether the file was deleted externally
     @Published var isDeletedOnDisk: Bool = false
 
@@ -290,6 +294,7 @@ class DocumentModel: ObservableObject {
             lastError = "The file could not be read. Reopen it before saving; your editor changes are kept."
             return false
         }
+        willSave.send()
         isSaving = true
         defer { isSaving = false }
 

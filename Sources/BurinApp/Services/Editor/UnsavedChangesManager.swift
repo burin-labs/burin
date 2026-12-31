@@ -62,6 +62,7 @@ final class UnsavedChangesManager: ObservableObject {
             // Save all synchronously (we're on the main thread during quit)
             for (_, doc) in unsaved {
                 // Save synchronously using the file content we already have
+                doc.willSave.send()
                 if let content = doc.content.data(using: .utf8) {
                     let url = URL(fileURLWithPath: doc.filePath)
                     do {

@@ -8,6 +8,9 @@
 //
 
 import AppKit
+import os
+
+private let lineIndexLogger = Logger(subsystem: "com.burin.code", category: "EditorLineIndex")
 
 @MainActor
 final class EditorLineIndex {
@@ -18,8 +21,13 @@ final class EditorLineIndex {
     /// Counts the edits applied, so readers can tell whether text changed.
     private(set) var revision = 0
 
-    private var snapshot = ""
-    private var snapshotRevision = 0
+    /// How often `text(of:)` had to convert the whole text.
+    private(set) var fullReads = 0
+
+    private var copy: EditorTextCopy?
+    /// The `revision` that `copy` holds.
+    private var copyRevision = -1
+    private weak var storage: NSTextStorage?
 
     func rebuild(from text: NSString) {
         starts = NativeEditorSelectionEngine.lineStarts(in: text)
@@ -37,6 +45,9 @@ final class EditorLineIndex {
         let lower = firstLine(startingAfter: editStart)
         let upper = firstLine(startingAfter: oldEnd)
         let inserted = NativeEditorSelectionEngine.offsetsAfterNewlines(in: text, range: editedRange)
+        let isCopyCurrent = copyRevision == revision && copy?.replace(
+            editStart..<oldEnd, lineStart: starts[lower - 1], lines: lower..<upper, with: editedRange, in: text
+        ) == true
         starts.replaceSubrange(lower..<upper, with: inserted)
         if delta != 0 {
             for index in (lower + inserted.count)..<starts.count {
@@ -45,32 +56,45 @@ final class EditorLineIndex {
         }
         length = text.length
         revision += 1
+        if isCopyCurrent { copyRevision = revision }
     }
 
-    /// The storage's text as a native Swift string, converted once per edit.
-    /// `NSTextStorage.string` is a bridged UTF-16 object, on which Swift's
-    /// string operations are many times slower. Copying the units out in one
-    /// block is about ten times faster than `makeContiguousUTF8()`.
+    /// The storage's text as a native Swift string, converted in full once and
+    /// then kept current by `applyEdit`.
     func text(of storage: NSTextStorage) -> String {
-        if snapshotRevision != revision {
-            let count = storage.length
-            let units = [unichar](unsafeUninitializedCapacity: count) { buffer, initialized in
-                if let base = buffer.baseAddress, count > 0 {
-                    storage.mutableString.getCharacters(base, range: NSRange(location: 0, length: count))
-                }
-                initialized = count
+        self.storage = storage
+        if let copy, copyRevision == revision {
+            if copy.length == storage.length { return copy.string }
+            // Expected inside an open batch of edits, which is reported later.
+            if storage.editedMask.isEmpty {
+                lineIndexLogger.error("The editor's text copy missed an edit; reading the text again")
             }
-            snapshot = String(decoding: units, as: UTF16.self)
-            snapshotRevision = revision
         }
-        return snapshot
+        let copy = EditorTextCopy(storage.mutableString)
+        fullReads += 1
+        self.copy = copy
+        copyRevision = copy.length == length ? revision : -1
+        return copy.string
+    }
+
+    /// Reads the whole text again and returns it if the copy kept edit by edit
+    /// had drifted from it. Too slow for a key; for use before a save.
+    func correctedText() -> String? {
+        guard let storage, let copy, copyRevision == revision else { return nil }
+        let actual = EditorTextCopy(storage.mutableString)
+        guard !copy.isIdentical(to: actual) else { return nil }
+        lineIndexLogger.fault("The editor's text copy did not match the text on screen; corrected before saving")
+        rebuild(from: storage.mutableString)
+        self.copy = actual
+        copyRevision = revision
+        return actual.string
     }
 
     /// Line starts of `text`: the maintained index when `text` is what the
     /// editor holds, otherwise a scan (the model changed and the editor has
     /// not caught up).
     func starts(for text: String) -> [Int] {
-        if snapshotRevision == revision, text == snapshot { return starts }
+        if copyRevision == revision, text == copy?.string { return starts }
         return NativeEditorSelectionEngine.lineStarts(in: text as NSString)
     }
 
