@@ -1,3 +1,4 @@
+#if DEBUG // uses hooks that release builds leave out
 import SwiftUI
 import XCTest
 @testable import BurinApp
@@ -123,3 +124,4 @@ final class DocumentOutlineViewTests: XCTestCase {
         XCTAssertLessThan(OutlineSymbolRow.bodyEvaluations, 100)
     }
 }
+#endif
