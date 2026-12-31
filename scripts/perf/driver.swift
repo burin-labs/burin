@@ -196,7 +196,11 @@ func hostState() -> [String: Any] {
         "screen_recording": CGPreflightScreenCaptureAccess(),
         "accessibility": AXIsProcessTrusted() && CGPreflightPostEventAccess(),
         "refresh_hz": mode?.refreshRate ?? 0,
-        "display": [mode?.width ?? 0, mode?.height ?? 0]
+        "display_points": [mode?.width ?? 0, mode?.height ?? 0],
+        "display_pixels": [mode?.pixelWidth ?? 0, mode?.pixelHeight ?? 0],
+        // Input by a person. Read before the driver posts any of its own.
+        "seconds_since_input": CGEventSource.secondsSinceLastEventType(
+            .hidSystemState, eventType: CGEventType(rawValue: ~0)!)
     ]
 }
 
@@ -302,7 +306,11 @@ func press(_ chord: String) throws -> UInt64 {
     return at
 }
 
+/// Where the driver last put the pointer.
+var pointer: CGPoint?
+
 func mouse(_ type: CGEventType, _ point: CGPoint) {
+    pointer = point
     CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
         .post(tap: .cghidEventTap)
 }
@@ -338,6 +346,10 @@ final class Session {
         for window in all where window.layer >= 0 && window.layer < 20 && area(window.frame) > 100 {
             if window.owner == pid { break }
             if window.frame.intersects(main.frame) { throw Failure("another app's window covers the app") }
+        }
+        if let pointer, let actual = CGEvent(source: nil)?.location,
+           abs(actual.x - pointer.x) > 3 || abs(actual.y - pointer.y) > 3 {
+            throw Failure("someone moved the pointer during the run")
         }
         guard NSRunningApplication(processIdentifier: pid)?.isActive == true else { throw Failure("the app is not frontmost") }
         return main.frame

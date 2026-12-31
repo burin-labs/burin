@@ -21,6 +21,7 @@ Burin, one agent turn started through the app's own automation hook.
 """
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -129,7 +130,25 @@ def host_problems(state, needs_input=True):
         problems.append("Screen Recording is not granted")
     if needs_input and not state["accessibility"]:
         problems.append("Accessibility is not granted")
+    if not 59 <= state["refresh_hz"] <= 61:
+        problems.append(f"the display refreshes at {state['refresh_hz']} Hz and frame timing here assumes 60")
     return problems + busy_problems()
+
+
+def claim_screen(driver):
+    """One run at a time, and never over a person. Returns why not, or None."""
+    lock = open(ROOT / "screen.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return "another rig run is driving this screen"
+    driver.lock = lock  # Held until the process exits.
+    deadline = time.time() + 180
+    while driver("host")["seconds_since_input"] < 60:
+        if time.time() > deadline:
+            return "someone is using this Mac"
+        time.sleep(5)
+    return None
 
 
 def busy_problems():
@@ -318,7 +337,7 @@ class Trial:
         lines = self.record.read_text().splitlines() if self.record.exists() else []
         records = [json.loads(line) for line in lines]
         if not any(record["kind"] == "start" for record in records):
-            raise Invalid("the app wrote no main-thread record; build it from a commit that has MainThreadPerfRecorder")
+            return {}  # Built before MainThreadPerfRecorder. `compare` lists these metrics as not measured.
         records = [record for record in records if start <= record["ns"] <= end]
         busy = [record for record in records if record["kind"] == "busy"]
         lengths = [record["ms"] for record in busy]
@@ -517,6 +536,8 @@ def command_run(options):
     driver = Driver()
     state = driver("host")
     problems = host_problems(state, needs_input=not options.no_input)
+    if not problems and not options.no_input:
+        problems = [problem for problem in [claim_screen(driver)] if problem]
     if problems and not options.no_input:
         driver.close()
         print("REFUSED: " + "; ".join(problems), file=sys.stderr)
@@ -542,7 +563,7 @@ def command_run(options):
         paths[label] = options.out / f"{label}.json"
         paths[label].write_text(json.dumps({
             "schema": 1, "app": app_identity(Path(app).expanduser()), "host": {"name": platform.node(), **state},
-            "keymap": options.keymap, "files": options.files, "stall_ms": options.stall_ms, "input": not options.no_input,
+            "keymap": options.keymap, "project": str(options.project), "stall_ms": options.stall_ms, "input": not options.no_input,
             "summary": summarize(trials[label]), "trials": trials[label]}, indent=1))
         print_summary(label, json.loads(paths[label].read_text()))
         print(f"wrote {paths[label]}")
@@ -569,8 +590,18 @@ def print_summary(label, result):
                 print(f"    {key:<20} {value['median']:>10.2f}  [{value['min']:.2f}, {value['max']:.2f}]{noise}")
 
 
+CONDITIONS = ("name", "display_points", "display_pixels", "refresh_hz")
+
+
 def compare(base_path, head_path):
     base, head = (json.loads(Path(path).read_text()) for path in (base_path, head_path))
+    conditions = [{**{key: result["host"][key] for key in CONDITIONS},
+                   **{key: result[key] for key in ("keymap", "project", "input")}} for result in (base, head)]
+    differing = [f"{key}: {conditions[0][key]} and {conditions[1][key]}" for key in conditions[0]
+                 if conditions[0][key] != conditions[1][key]]
+    if differing:
+        print("REFUSED: the runs were taken under different conditions.\n  " + "\n  ".join(differing))
+        return {"rows": [], "unmeasured": differing}
     by_trial = [{trial["trial"]: trial["scenarios"] for trial in result["trials"]} for result in (base, head)]
     rows, unmeasured = [], []
     for name in dict.fromkeys([*base["summary"], *head["summary"]]):
@@ -621,7 +652,7 @@ def command_doctor(_options):
 def command_selftest(options):
     """The rig must report a delay it was not told about, and refuse a no-op."""
     driver = Driver()
-    problems = host_problems(driver("host"))
+    problems = host_problems(driver("host")) or [problem for problem in [claim_screen(driver)] if problem]
     if problems:
         driver.close()
         print("REFUSED: " + "; ".join(problems))
@@ -666,11 +697,18 @@ def command_selftest(options):
     return 0 if all(checks.values()) else 1
 
 
+BUILD_TOOLING = ("build-app-bundle.sh", "scripts/burin-cli-helper-layout.sh", "Makefile")
+
+
 def command_build(options):
     """Runs on the build host. `--host` has already delivered the commit."""
     source, app = ROOT / "src", ROOT / "builds" / options.ref[:12] / "Burin Code.app"
     if not app.exists():
-        subprocess.run(["git", "checkout", "-q", "--detach", options.ref], cwd=source, check=True)
+        subprocess.run(["git", "checkout", "-q", "-f", "--detach", options.ref], cwd=source, check=True)
+        if "BURIN_BUNDLE_CONFIGURATION" not in (source / "build-app-bundle.sh").read_text():
+            # An older commit cannot build a release bundle. Borrow only the
+            # build tooling, so the product source is exactly that commit's.
+            subprocess.run(["git", "checkout", options.tooling, "--", *BUILD_TOOLING], cwd=source, check=True)
         env = {**os.environ, "BURIN_BUNDLE_CONFIGURATION": "release", "BURIN_DEV_SIGN_IDENTITY": "-",
                "PATH": f"/opt/homebrew/bin:{Path.home()}/.cargo/bin:{os.environ['PATH']}"}
         with open(ROOT / "build.log", "w") as log:
@@ -686,10 +724,11 @@ def forward(host, argv, options):
     """Copy the rig to `host` and run the same command there."""
     if options.command == "build":
         repo = HERE.parent.parent
-        sha = subprocess.run(["git", "rev-parse", f"{options.ref}^{{commit}}"], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+        sha, tooling = (subprocess.run(["git", "rev-parse", f"{ref}^{{commit}}"], cwd=repo, capture_output=True, text=True,
+                                       check=True).stdout.strip() for ref in (options.ref, "HEAD"))
         subprocess.run(["ssh", host, "git init -q burin-perf/src"], check=True)
-        subprocess.run(["git", "push", "-q", "-f", f"ssh://{host}/~/burin-perf/src", f"{sha}:refs/perf/{sha[:12]}"], cwd=repo, check=True)
-        argv = ["build", sha]
+        subprocess.run(["git", "push", "-q", "-f", f"ssh://{host}/~/burin-perf/src", *{f"{one}:refs/perf/{one[:12]}" for one in (sha, tooling)}], cwd=repo, check=True)
+        argv = ["build", sha, "--tooling", tooling]
     subprocess.run(["ssh", host, "mkdir -p burin-perf/rig"], check=True)
     files = [str(HERE / "ide-perf.py"), str(HERE / "driver.swift"), str(smoke_fixture())]
     subprocess.run(["scp", "-q", *files, f"{host}:burin-perf/rig/"], check=True)
@@ -710,6 +749,7 @@ def main():
     selftest.add_argument("--stall-ms", type=int, default=80)
     build = commands.add_parser("build")
     build.add_argument("ref", nargs="?", default="HEAD")
+    build.add_argument("--tooling", default="HEAD", help=argparse.SUPPRESS)
     run = commands.add_parser("run")
     run.add_argument("--app", required=True)
     run.add_argument("--baseline", help="second build, measured in alternation with --app")

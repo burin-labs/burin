@@ -15,20 +15,24 @@ ide_perf = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ide_perf)
 
 
-def result_file(folder, name, values):
+HOST = {"name": "mini", "display_points": [1920, 1080], "display_pixels": [3840, 2160], "refresh_hz": 60}
+
+
+def result_file(folder, name, values, host=HOST):
     """`None` in `values` is an invalid trial."""
     trials = [{"trial": index, "scenarios": {"type": {
         "status": "invalid" if value is None else "valid", "reasons": ["the screen is locked"] if value is None else [],
         "samples": {}, "metrics": {} if value is None else {"key_to_screen_p50": value}}}}
         for index, value in enumerate(values)]
     path = Path(folder) / name
-    path.write_text(json.dumps({"summary": ide_perf.summarize(trials), "trials": trials}))
+    path.write_text(json.dumps({
+        "host": host, "keymap": "burin", "project": "p", "input": True, "summary": ide_perf.summarize(trials), "trials": trials}))
     return path
 
 
-def compared(base, head):
+def compared(base, head, head_host=HOST):
     with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
-        return ide_perf.compare(result_file(folder, "a.json", base), result_file(folder, "b.json", head))
+        return ide_perf.compare(result_file(folder, "a.json", base), result_file(folder, "b.json", head, head_host))
 
 
 class CompareTests(unittest.TestCase):
@@ -36,6 +40,11 @@ class CompareTests(unittest.TestCase):
         result = compared([10.0] * 10, [None] * 6 + [10.0] * 4)
         self.assertEqual(result["rows"], [])
         self.assertIn("4 valid pairs", result["unmeasured"][0])
+
+    def test_runs_on_different_displays_are_refused(self):
+        result = compared([10.0] * 10, [30.0] * 10, {**HOST, "display_pixels": [1920, 1080]})
+        self.assertEqual(result["rows"], [])
+        self.assertIn("display_pixels", result["unmeasured"][0])
 
     def test_a_slowdown_is_flagged_with_its_size(self):
         rng = random.Random(3)
@@ -64,7 +73,7 @@ class FrameTests(unittest.TestCase):
 
 class HostTests(unittest.TestCase):
     def test_a_locked_or_ungranted_host_has_problems(self):
-        state = {"has_session": True, "locked": True, "display_asleep": False, "screen_recording": False, "accessibility": False}
+        state = {"has_session": True, "locked": True, "display_asleep": False, "refresh_hz": 60, "screen_recording": False, "accessibility": False}
         self.assertIn("the screen is locked", ide_perf.host_problems(state))
         self.assertIn("Screen Recording is not granted", ide_perf.host_problems(state))
 
