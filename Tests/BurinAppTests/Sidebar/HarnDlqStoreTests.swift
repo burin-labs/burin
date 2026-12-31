@@ -7,6 +7,7 @@
 //  and purge, replay-accepting-drift, and the conformance-fixture export.
 //
 
+#if DEBUG // uses applyTestState, which release builds leave out
 import XCTest
 import BurinCore
 @testable import BurinApp
@@ -444,3 +445,4 @@ final class TestNotificationManager {
         func deliver(_ notification: LocalNotification) { }
     }
 }
+#endif

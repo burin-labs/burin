@@ -230,6 +230,14 @@ extension NativeCodeEditorView.Coordinator {
         }
     }
 
+    /// The lines collapsed folds hide in the current layout.
+    var foldedLineRanges: FoldedLineRanges {
+        guard !cachedHiddenRanges.isEmpty else { return FoldedLineRanges([]) }
+        return FoldedLineRanges(cachedHiddenRanges.map {
+            lineIndex.lineCount(startingBefore: $0.location)..<lineIndex.lineCount(startingBefore: NSMaxRange($0))
+        })
+    }
+
     func hiddenFoldBodyLines() -> Set<Int> {
         var hiddenLines: Set<Int> = []
         for startLine in foldedLines {
