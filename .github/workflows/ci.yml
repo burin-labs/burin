@@ -79,19 +79,24 @@ jobs:
           rg --version | head -1
           python3 -m pytest --version
       - name: Install the pinned Harn runtime
+        id: harn
         run: ./scripts/fetch-harn.sh
-      - name: Run the pipeline regression tests
-        env:
-          HARN_STATE_DIR: Sources/BurinCore/Resources/pipeline-tests/tests/.harn-state
-        run: |
-          mkdir -p "$RUNNER_TEMP/harn-test"
-          TMPDIR="$RUNNER_TEMP/harn-test" ./scripts/harnw test Sources/BurinCore/Resources/pipeline-tests/tests/ --parallel
+      # The quick checks come first, and each step below runs even if an earlier
+      # one failed, so one run reports every failure.
       - name: Check that the IDE takes its colors and metrics from the design system
         run: |
           ./scripts/harnw test scripts/tests/test_check_chrome_colors_harn.harn
           ./scripts/harnw run scripts/check-chrome-colors.harn -- --check
       - name: Check the documentation links and the menu and shortcut catalog
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: ./scripts/harnw run scripts/check-documentation-contracts.harn
+      - name: Run the pipeline regression tests
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        env:
+          HARN_STATE_DIR: Sources/BurinCore/Resources/pipeline-tests/tests/.harn-state
+        run: |
+          mkdir -p "$RUNNER_TEMP/harn-test"
+          TMPDIR="$RUNNER_TEMP/harn-test" ./scripts/harnw test Sources/BurinCore/Resources/pipeline-tests/tests/ --parallel
 
   # The Swift package links one Rust library and its tests drive one Rust binary.
   # Each has its own job, because together they took 31 minutes on one runner.
