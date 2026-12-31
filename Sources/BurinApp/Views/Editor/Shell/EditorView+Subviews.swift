@@ -239,8 +239,8 @@ struct EditorView: View {
             editorModeContent
         }
         .approvalSheet(observer: conversation.approvalObserver)
-        .navigationTitle(windowTitle)
         .background(MainWindowChrome(
+            title: windowTitle,
             representedPath: selectedFilePath ?? fileSystem.rootPath,
             backgroundColor: colors.panelBackground,
             headersFillTitleBar: !isAgentMode,
