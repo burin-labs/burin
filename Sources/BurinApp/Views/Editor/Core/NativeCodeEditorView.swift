@@ -123,6 +123,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
         textView.layoutManager?.allowsNonContiguousLayout = true
         textView.layoutManager?.delegate = context.coordinator
         textView.string = text
+        // Setting the text leaves the caret after its last character.
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
         textView.setAccessibilityLabel(editorAccessibilityLabel)
         textView.setAccessibilityHelp(String(localized: "Edit source code. Multi-cursor selections are announced as they change."))
 
@@ -353,6 +355,13 @@ final class NativeEditorTextView: NSTextView {
             didChangeResponder = super.resignFirstResponder()
         }
         return didChangeResponder
+    }
+
+    /// The click that focuses the editor also places the caret, so the
+    /// selection saved when focus arrived must not come back over it.
+    override func mouseDown(with event: NSEvent) {
+        advanceResponderTransition(restoring: false)
+        super.mouseDown(with: event)
     }
 
     override func keyDown(with event: NSEvent) {
