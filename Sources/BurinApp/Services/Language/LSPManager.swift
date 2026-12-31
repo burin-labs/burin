@@ -604,7 +604,12 @@ class LSPManager: ObservableObject {
         }
         return actions
     }
+}
 
+// Repairs, symbol queries and refresh share the manager's single server lifecycle.
+// Keeping them in an extension keeps the main lifecycle type within the
+// repository's class-size guard without adding another owner.
+extension LSPManager {
     /// Resolve a repair-backed code action that has no inline `edit` into the
     /// `WorkspaceEdit` that applies it, via harn-lsp's `harn.applyRepair`
     /// command. Returns `nil` when the server is unavailable, doesn't know the
@@ -629,13 +634,6 @@ class LSPManager: ObservableObject {
         }
         return nil
     }
-
-}
-
-// Symbol queries and refresh share the manager's single server lifecycle.
-// Keeping them in an extension keeps the main lifecycle type within the
-// repository's class-size guard without adding another owner.
-extension LSPManager {
     /// React documents need IDs distinct from plain TypeScript and JavaScript.
     static func languageIdForExtension(_ ext: String) -> String? {
         switch ext {
@@ -693,9 +691,7 @@ extension LSPManager {
         }
         return allSymbols
     }
-}
 
-extension LSPManager {
     /// Re-open and update a document to trigger LSP diagnostics refresh.
     /// Useful after external edits (e.g., agent tool edits) to get fresh diagnostics.
     func requestDiagnostics(path: String) async {
