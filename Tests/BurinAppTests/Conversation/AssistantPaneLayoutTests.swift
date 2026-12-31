@@ -28,7 +28,7 @@ final class AssistantPaneLayoutTests: XCTestCase {
 
     override func tearDown() async throws {
         try? FileManager.default.removeItem(at: projectRoot)
-        UserDefaults.standard.removeObject(forKey: ThemePreferenceKeys.colorScheme)
+        ThemeManager.shared.colorScheme = .defaultScheme
         try await super.tearDown()
     }
 
@@ -185,7 +185,7 @@ final class AssistantPaneLayoutTests: XCTestCase {
     }
 
     private func useScheme(dark: Bool) {
-        UserDefaults.standard.set((dark ? BurinColorScheme.dark : .light).rawValue, forKey: ThemePreferenceKeys.colorScheme)
+        ThemeManager.shared.colorScheme = dark ? .dark : .light
     }
 
     private func render(_ pane: MountedAssistantPane, _ name: String, dark: Bool) throws {

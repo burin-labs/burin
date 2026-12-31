@@ -155,7 +155,7 @@ extension EditorView {
                 )
             }
         }
-        .preferredColorScheme(themeManager.colorScheme.swiftUIColorScheme)
+        .preferredColorScheme(themeManager.activeScheme.swiftUIColorScheme)
     }
 
     var bodyWithObservers: some View {

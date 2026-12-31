@@ -58,13 +58,14 @@ final class ThemeAndProfilePersistenceTests: XCTestCase {
         XCTAssertEqual(ThemeManager.colorToHex(manager.colors.panelAccent), "#B794F6")
     }
 
-    func testAppChromeColorsFollowPersistedThemeSelection() {
+    func testSavedThemeIsActiveAtLaunch() {
         defaults.set(BurinThemePack.heritageViolet.rawValue, forKey: ThemePreferenceKeys.pack)
         defaults.set(BurinColorScheme.dark.rawValue, forKey: ThemePreferenceKeys.colorScheme)
+        let store = ActiveThemeStore()
 
-        let roles = BurinColors.semanticRoles(defaults: defaults)
+        _ = ThemeManager(defaults: defaults, store: store, importedThemesDirectory: importedThemesDir)
 
-        XCTAssertEqual(roles.accent, BurinThemePack.heritageViolet.colors(for: .dark).roles.accent)
+        XCTAssertEqual(store.theme, ActiveTheme(pack: .heritageViolet, scheme: .dark))
     }
 
     func testThemeManagerLoadsValidExtensionThemeFile() throws {

@@ -330,7 +330,7 @@ extension EditorView {
 
     private var agentModePresentationContent: some View {
         agentModeNavigationContent
-        .preferredColorScheme(themeManager.colorScheme.swiftUIColorScheme)
+        .preferredColorScheme(themeManager.activeScheme.swiftUIColorScheme)
         .onReceive(NotificationCenter.default.publisher(for: .openFolder)) { _ in
             fileSystem.openFolderDialog()
         }

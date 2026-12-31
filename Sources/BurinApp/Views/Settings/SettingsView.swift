@@ -255,7 +255,7 @@ struct SettingsView: View {
             .opacity(0.001)
             .accessibilityHidden(true)
         }
-        .preferredColorScheme(themeManager.colorScheme.swiftUIColorScheme)
+        .preferredColorScheme(themeManager.activeScheme.swiftUIColorScheme)
     }
 
     private func syncSettingsInputsFromStores() {

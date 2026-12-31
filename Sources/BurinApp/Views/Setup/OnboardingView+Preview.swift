@@ -12,7 +12,7 @@ extension OnboardingView {
     var codePreview: some View {
         let colors = ThemeColors.builtIn(
             pack: previewThemePack,
-            scheme: previewColorScheme.resolved()
+            scheme: themeManager.resolve(previewColorScheme)
         )
         let font = previewFontFamily == "System Monospaced"
             ? NSFont.monospacedSystemFont(ofSize: CGFloat(previewFontSize), weight: .regular)
