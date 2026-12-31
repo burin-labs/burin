@@ -27,6 +27,9 @@ class LSPManager: ObservableObject {
     private let projectDiscoveryEnabled: Bool
     private var diagnosticsByOwner: [String: [String: [DiagnosticEntry]]] = [:]
     private var openDocuments: [String: OpenDocumentSnapshot] = [:]
+    /// How many editors show each file. Split panes can share one, and the
+    /// file stays open in its language servers until the last pane goes.
+    private var editorCounts: [String: Int] = [:]
     /// F19 mitigation: per-instance LSP-process registry. The previous
     /// implementation shelled out to `pkill -f <execName>` to clear
     /// orphans, which would kill ANY process on the system whose
@@ -396,16 +399,23 @@ class LSPManager: ObservableObject {
 
     // MARK: - Document Sync
 
+    /// An editor started showing `path`. Balance with `closeDocument(path:)`.
     func openDocument(path: String, content: String) async {
+        editorCounts[path, default: 0] += 1
         let ext = fileExtension(path)
         await ensureServer(forExtension: ext, sourcePath: path)
         if ext != "harn" {
             await ensureRuleEngineServer()
         }
+        // The editor can close while its server is still starting.
+        guard let editors = editorCounts[path] else { return }
         let uri = "file://\(path)"
         // TSX/JSX need distinct languageId for proper JSX parsing
         let langId = Self.documentLanguageId(forExtension: ext)
-        openDocuments[path] = OpenDocumentSnapshot(content: content, version: 1, languageId: langId)
+        // A second pane must not turn back the version the first has reached.
+        if editors == 1 || openDocuments[path] == nil {
+            openDocuments[path] = OpenDocumentSnapshot(content: content, version: 1, languageId: langId)
+        }
         for entry in documentClientEntries(forExtension: ext, sourcePath: path) {
             do {
                 try await entry.client.openDocument(uri: uri, content: content, languageId: langId)
@@ -436,6 +446,11 @@ class LSPManager: ObservableObject {
     }
 
     func closeDocument(path: String) async {
+        if let editors = editorCounts[path], editors > 1 {
+            editorCounts[path] = editors - 1
+            return
+        }
+        editorCounts.removeValue(forKey: path)
         let ext = fileExtension(path)
         let uri = "file://\(path)"
         openDocuments.removeValue(forKey: path)

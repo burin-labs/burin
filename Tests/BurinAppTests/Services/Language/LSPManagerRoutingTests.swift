@@ -65,6 +65,35 @@ final class LSPManagerRoutingTests: XCTestCase {
         XCTAssertTrue(serverPaths.allSatisfy { FileManager.default.fileExists(atPath: $0 + ".stopped") })
     }
 
+    func testFileStaysOpenInItsServerUntilTheLastPaneShowingItCloses() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-lsp-panes-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try installFixtureServer(in: root)
+        var config = LSPLanguageConfig(languageId: "vendor", serverName: "panes",
+            candidates: [.init(server.path)], arguments: [], fileExtensions: ["vendor"])
+        config.scopeRoot = root.path
+        let manager = LSPManager(registry: LSPServerRegistry(configs: [config]))
+        manager.configure(projectRoot: root.path)
+        defer { manager.stopAll() }
+        let source = root.appendingPathComponent("source.vendor")
+        try "text".write(to: source, atomically: true, encoding: .utf8)
+        // A reply proves the server has read everything sent before it.
+        func isClosed() async -> Bool {
+            _ = await manager.findReferences(path: source.path, line: 0, character: 0)
+            return FileManager.default.fileExists(atPath: server.path + ".closed")
+        }
+
+        await manager.openDocument(path: source.path, content: "text")
+        await manager.openDocument(path: source.path, content: "text")
+        await manager.closeDocument(path: source.path)
+        let closedWithOnePaneLeft = await isClosed()
+        XCTAssertFalse(closedWithOnePaneLeft, fixtureEvidence(server.path))
+
+        await manager.closeDocument(path: source.path)
+        let closedAtTheEnd = await isClosed()
+        XCTAssertTrue(closedAtTheEnd, fixtureEvidence(server.path))
+    }
+
     func testStartupFailureEvidenceRetainsFixtureError() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-lsp-failure-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

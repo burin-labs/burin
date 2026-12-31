@@ -52,6 +52,8 @@ while True:
         publish_marker(".root", message["params"].get("rootUri", ""))
     if method == "textDocument/didOpen":
         publish_marker(".opened", message["params"]["textDocument"]["text"])
+    if method == "textDocument/didClose":
+        publish_marker(".closed", message["params"]["textDocument"]["uri"])
     if method == "exit":
         break
     if "id" in message:
