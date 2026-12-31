@@ -9,7 +9,7 @@ import Foundation
 import os
 import BurinCore
 
-private extension SavedConversation {
+extension SavedConversation {
     /// The Harn session that holds this chat, once the runtime has one.
     var canonicalSessionID: String? {
         history.source == .harnProjection ? history.harnSessionId : nil
@@ -134,6 +134,7 @@ extension ChatHistoryService {
             let saved = known[session.id]
             var conversation = canonicalConversation(session, projectRoot: projectRoot, id: saved?.id)
             conversation.messages = saved?.messages ?? []
+            if saved == nil { unreadChats[conversation.id] = .reading }
             return conversation
         }
         let listedSessions = Set(sessions.map(\.id))
@@ -148,8 +149,24 @@ extension ChatHistoryService {
     private func replaceConversations(_ rows: [SavedConversation]) {
         conversations = rows
         if !rows.contains(where: { $0.id == activeConversationId }) {
-            activeConversationId = rows.first?.id
+            let lastOpen = lastOpenSession()
+            activeConversationId = (rows.first { $0.canonicalSessionID != nil && $0.canonicalSessionID == lastOpen } ?? rows.first)?.id
         }
+    }
+
+    private static let lastOpenSessionsKey = "burin_lastOpenChatSessions"
+
+    /// The chat a relaunch opens: the one last on screen in this project.
+    private func lastOpenSession() -> String? {
+        projectRoot.flatMap { (defaults.dictionary(forKey: Self.lastOpenSessionsKey) as? [String: String])?[$0] }
+    }
+
+    func rememberOpenChat() {
+        guard let projectRoot, let session = conversations.first(where: { $0.id == activeConversationId })?.canonicalSessionID,
+              session != lastOpenSession() else { return }
+        var sessions = defaults.dictionary(forKey: Self.lastOpenSessionsKey) as? [String: String] ?? [:]
+        sessions[projectRoot] = session
+        defaults.set(sessions, forKey: Self.lastOpenSessionsKey)
     }
 
     /// Reload and fork project the same canonical facts. Diagnostic run views

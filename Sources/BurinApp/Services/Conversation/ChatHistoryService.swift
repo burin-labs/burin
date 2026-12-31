@@ -353,13 +353,29 @@ final class ChatHistoryService: ObservableObject {
     /// Every switch, from any entry point, bumps `activeConversationChanges`;
     /// long-running work bound to one conversation checks it at each await.
     @Published var activeConversationId: UUID? {
-        didSet { if oldValue != activeConversationId { activeConversationChanges &+= 1 } }
+        didSet {
+            guard oldValue != activeConversationId else { return }
+            activeConversationChanges &+= 1
+            rememberOpenChat()
+            hydrateOpenedChat()
+        }
     }
     private(set) var activeConversationChanges = 0
     /// Counts reloads, so an answer from before the latest one is dropped.
     var historyReloads = 0
     let canonicalTimelineHydrations = PassthroughSubject<BindingContext, Never>()
     var canonicalTimelineHydrationIDs: [UUID: UUID] = [:]
+    enum UnreadState { case reading, failed }
+
+    /// Chats with stored messages that are not in `conversations` yet. They
+    /// must never look empty, and nothing may be saved over them.
+    @Published var unreadChats: [UUID: UnreadState] = [:]
+    var chatsToReadAgain: Set<UUID> = []
+    /// Chats with a read under way.
+    var hydratingChats: Set<UUID> = []
+    var defaults: UserDefaults = .standard
+    /// Replaceable so a test can make the session server fail to start.
+    var sessionServer: @MainActor (String) async throws -> LocalAgentServerClient = CompanionWorkspaces.canonicalClient
     /// Set when a resumable recent conversation is detected on project open
     @Published var resumableConversationId: UUID?
 
@@ -390,6 +406,10 @@ final class ChatHistoryService: ObservableObject {
             // Another project's chats must not stay selectable while this loads.
             conversations = []
             activeConversationId = nil
+            unreadChats = [:]
+            chatsToReadAgain = []
+            hydratingChats = []
+            if let left = self.projectRoot { Task { await CompanionWorkspaces.stopServer(projectRoot: left) } }
         }
         self.projectRoot = projectRoot
         let task = Task {
@@ -457,14 +477,9 @@ final class ChatHistoryService: ObservableObject {
         let isCanonical = history?.source == .harnProjection
         let harnSessionID = history?.harnSessionId
         if isCanonical, let canonicalSessionID = harnSessionID {
-            guard let client = canonicalSessionClient() else {
-                chatHistoryLogger.error(
-                    "Cannot delete canonical session \(canonicalSessionID, privacy: .public) while the local Harn server is unavailable"
-                )
-                return
-            }
             Task { @MainActor in
                 do {
+                    let client = try await canonicalSessionClient()
                     try await client.softDeleteCanonicalSession(sessionID: canonicalSessionID)
                     await removeDeletedConversation(id: id)
                 } catch {
@@ -544,10 +559,10 @@ final class ChatHistoryService: ObservableObject {
             conversations[idx].title = title
             indexConversation(conversations[idx])
             if conversations[idx].history.source == .harnProjection,
-               let sessionID = conversations[idx].history.harnSessionId,
-               let client = canonicalSessionClient() {
+               let sessionID = conversations[idx].history.harnSessionId {
                 Task {
                     do {
+                        let client = try await canonicalSessionClient()
                         try await client.updateCanonicalSession(
                             sessionID: sessionID,
                             title: title,
@@ -623,7 +638,8 @@ final class ChatHistoryService: ObservableObject {
         lastRunRecordPath: String? = nil,
         children: [SubagentHandle]? = nil
     ) {
-        guard let idx = conversations.firstIndex(where: { $0.id == conversationId }) else { return }
+        guard unreadChats[conversationId] == nil,
+              let idx = conversations.firstIndex(where: { $0.id == conversationId }) else { return }
         let resolvedRunRecordPath = resolvedRunRecordPath(
             override: lastRunRecordPath,
             existing: conversations[idx].lastRunRecordPath
@@ -672,45 +688,9 @@ final class ChatHistoryService: ObservableObject {
         lastRunRecordPath: String? = nil,
         children: [SubagentHandle]? = nil
     ) {
-        guard let idx = conversations.firstIndex(where: { $0.id == conversationId }) else { return }
-        let resolvedRunRecordPath = resolvedRunRecordPath(
-            override: lastRunRecordPath,
-            existing: conversations[idx].lastRunRecordPath
+        saveEntries(
+            entries, for: conversationId, tokenCount: tokenCount, lastRunRecordPath: lastRunRecordPath, children: children
         )
-
-        conversations[idx].messages = entries.map { entry in
-            SavedMessage(
-                id: entry.id,
-                kind: chatEntryKindString(entry.kind),
-                text: entry.text,
-                origin: entry.origin.rawValue,
-                stream: entry.stream.rawValue,
-                toolName: entry.toolName,
-                toolInput: entry.toolInput,
-                toolInputJson: entry.toolInputJson,
-                toolResult: entry.toolResult,
-                isToolError: entry.isToolError,
-                timestamp: entry.timestamp,
-                historyAnchor: entry.historyAnchor,
-                callerMessageId: entry.callerMessageId,
-                noticeLevel: entry.notice?.level.rawValue,
-                noticeCode: entry.notice?.code,
-                userTurnContent: entry.userTurnContent,
-                displayText: entry.displayText
-            )
-        }
-        conversations[idx].updatedAt = Date()
-
-        if let tokenCount = tokenCount {
-            conversations[idx].tokenCount = tokenCount
-        }
-        if let lastRunRecordPath {
-            conversations[idx].lastRunRecordPath = lastRunRecordPath.trimmedNonEmpty
-        }
-        updateHistoryAfterRunRecordChange(at: idx, runRecordPath: resolvedRunRecordPath)
-        conversations[idx].children = children
-
-        indexConversation(conversations[idx])
     }
 
     /// Restore entries from a saved conversation

@@ -83,6 +83,9 @@ public struct HarnCanonicalSessionStore: Sendable {
         FileManager.default.fileExists(atPath: databaseURL.path)
     }
 
+    /// The sessions a person would call a chat. Opening a window or naming a
+    /// chat also opens a session, with the same type as a chat and no parent;
+    /// only its lack of events tells it apart. A fork is a chat from the start.
     public func listSessions(limit: Int = 500) throws -> [HarnCanonicalSession] {
         guard exists else { return [] }
         return try withReadOnlyDatabase { database in
@@ -94,6 +97,7 @@ public struct HarnCanonicalSessionStore: Sendable {
                   FROM sessions
                  WHERE status NOT IN ('soft_deleted', 'hard_deleted')
                    AND (project_scope = ?1 OR (project_scope IS NULL AND cwd = ?1))
+                   AND (event_count > 0 OR parent_session_id IS NOT NULL)
                  ORDER BY updated_at_ms DESC, id ASC
                  LIMIT ?2
                 """

@@ -174,6 +174,20 @@ struct LLMPanelView: View {
         }
     }
 
+    /// Set while this pane's chat has stored messages it is not showing.
+    private var unreadState: ChatHistoryService.UnreadState? {
+        conversation.savedChatID.flatMap { chatHistory.unreadChats[$0] }
+    }
+
+    private var messagesNotLoaded: BannerInfo {
+        BannerInfo(
+            icon: "exclamationmark.triangle",
+            message: String(localized: "This chat’s messages could not be loaded. They are still saved on this Mac."),
+            color: BurinColors.warning,
+            action: .init(title: String(localized: "Retry")) { chatHistory.hydrateOpenedChat() }
+        )
+    }
+
     var sessionUsageBadgeText: String? {
         let tokenCount = resolvedTokenCount
         let cost = resolvedDisplayedCost
@@ -286,6 +300,10 @@ struct LLMPanelView: View {
                 AssistantStatusBanner(banner: banner)
             }
 
+            if unreadState == .failed {
+                AssistantStatusBanner(banner: messagesNotLoaded)
+            }
+
             if let goal = conversation.activeSessionGoal {
                 SessionGoalBannerView(goal: goal)
             }
@@ -296,7 +314,7 @@ struct LLMPanelView: View {
                 isProcessing: runtime.isProcessing,
                 pipelineTrace: runtime.pipelineTrace,
                 showsActivityWhileProcessing: false,
-                showsWelcome: conversation.entries.isEmpty,
+                showsWelcome: conversation.entries.isEmpty && unreadState == nil,
                 toolCallExpansion: conversation.runtimeState.toolCallExpansion,
                 includeEntry: includePanelTranscriptEntry,
                 onTurnCompleted: {

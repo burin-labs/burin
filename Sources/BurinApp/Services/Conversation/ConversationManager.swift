@@ -138,6 +138,8 @@ class ConversationManager: ObservableObject {
     /// Canonical session represented by this pane, independent of the global
     /// history picker and of whether its VM is currently running.
     var representedSessionID: String?
+    /// A chat whose next read replaces the partial transcript shown here.
+    var chatToShowWhole: UUID?
     var draftConversationID = UUID()
     /// The saved chat last restored here or created for a message. Read
     /// `savedChatID` instead, which also covers side chats.

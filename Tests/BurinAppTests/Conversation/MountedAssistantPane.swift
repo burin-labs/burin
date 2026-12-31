@@ -177,11 +177,13 @@ final class MountedAssistantPane {
     }
 
     /// The words drawn in the visible part of the transcript.
-    func visibleWords() throws -> String {
+    func visibleWords() throws -> String { try Self.words(in: scrollView()) }
+
+    static func words(in view: NSView) throws -> String {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
-        try VNImageRequestHandler(data: transcriptImage()).perform([request])
+        try VNImageRequestHandler(data: image(of: view)).perform([request])
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
     }
 

@@ -12,8 +12,13 @@ extension ConversationManager {
               history.projectRoot == context.projectRoot else { return }
         let restored = history.restoreEntries(for: context.conversationID)
         guard !restored.isEmpty else { return }
-        if !isProcessing, !isApplyingTurnRewind, entries.isEmpty || (entries.map(\.id) == restored.map(\.id)
+        if history.chatsToReadAgain.contains(context.conversationID) {
+            if chatToShowWhole == context.conversationID { readWholeChatAfterTurn(context.conversationID) }
+            return
+        }
+        if !isProcessing, !isApplyingTurnRewind, entries.isEmpty || chatToShowWhole == context.conversationID || (entries.map(\.id) == restored.map(\.id)
             && entries.map(\.text) == restored.map(\.text)) {
+            chatToShowWhole = nil
             entries = restored
             restoreCanonicalTranscript(restored, sessionID: history.conversation(id: context.conversationID)?.history.harnSessionId, conversationID: context.conversationID)
             rebuildMessageHistory()
@@ -34,6 +39,19 @@ extension ConversationManager {
         }
     }
 
+    /// The pane shows a turn that began before the chat's earlier messages
+    /// arrived. When it ends, read the chat again and show all of it.
+    private func readWholeChatAfterTurn(_ id: UUID) {
+        Task { [weak self] in
+            let history = ChatHistoryService.shared
+            while let self, self.isProcessing || self.admittingTurn || history.hydratingChats.contains(id) {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard self != nil, history.chatsToReadAgain.remove(id) != nil else { return }
+            history.hydrateChats([id])
+        }
+    }
+
     /// The saved chat this transcript belongs to, for everything that reads or
     /// writes one. A side chat belongs to none, whatever chat is selected.
     var savedChatID: UUID? {
@@ -48,6 +66,9 @@ extension ConversationManager {
         guard usesChatHistorySessionGoal, history.projectRoot == projectRoot else { return }
         if let selected = history.activeConversationId {
             savedConversationID = savedConversationID ?? selected
+            if history.noteTurnBeganBeforeMessagesArrived(in: savedConversationID ?? selected) {
+                chatToShowWhole = savedConversationID
+            }
         } else {
             savedConversationID = history.createConversation()
         }

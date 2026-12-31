@@ -3988,3 +3988,4 @@
 "Toggle Comment" = "コメントの切り替え";
 "Could not refresh your chats" = "チャットを更新できませんでした";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "一部のチャットが表示されないか、古い可能性があります。開いているチャットには影響しません。";
+"This chat’s messages could not be loaded. They are still saved on this Mac." = "このチャットのメッセージを読み込めませんでした。メッセージはこのMacに保存されています。";

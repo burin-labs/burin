@@ -25,10 +25,13 @@ final class InferenceSpeedDisplayTests: XCTestCase {
 
     private func assertForcedRestoreClearsSpeed(_ manager: ConversationManager) {
         let history = ChatHistoryService.shared
+        let previousRoot = history.projectRoot
         let previousID = history.activeConversationId
+        history.projectRoot = nil
         let savedID = history.createConversation(title: "Inference speed restore test")
         defer {
             history.deleteConversation(id: savedID)
+            history.projectRoot = previousRoot
             history.activeConversationId = previousID
         }
         let panel = LLMPanelView(conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore())

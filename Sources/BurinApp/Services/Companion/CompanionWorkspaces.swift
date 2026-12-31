@@ -94,15 +94,25 @@ final class CompanionWorkspaces {
         return manager
     }
 
+    /// The project's session server, started when it is not running.
     static func canonicalClient(projectRoot: String) async throws -> LocalAgentServerClient {
         let profile = try PrivacyProfile.loadValidated()
-        let runtime = ExternalHarnRuntime()
         guard let binary = HarnVMBridge.findHarnBinary(config: HarnVMConfig()),
               let pipeline = HarnVMBridge.resolvePipelineWithFallback(named: "mode/auto", projectRoot: projectRoot) else {
             throw LocalAgentServerError.transport("The saved-session runtime is unavailable.")
         }
-        let handle = try await runtime.ensureRunning(plan: .init(workspaceRoot: projectRoot, pipelinePath: pipeline, harnBinaryPath: binary, privacyProfile: profile))
-        return handle.client
+        return try await ProjectSessionServer.shared.client(for: .init(
+            projectRoot: serverRoot(projectRoot), pipelinePath: pipeline, harnBinaryPath: binary, privacyProfile: profile
+        ))
+    }
+
+    static func stopServer(projectRoot: String) async {
+        await ProjectSessionServer.shared.stop(projectRoot: serverRoot(projectRoot))
+    }
+
+    /// One spelling per folder, however it was opened.
+    private static func serverRoot(_ projectRoot: String) -> String {
+        HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: projectRoot)).projectRoot.path
     }
 
     /// Answers an atlas request: the cached atlas at once when there is one and

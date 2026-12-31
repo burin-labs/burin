@@ -43,6 +43,7 @@ extension ChatHistoryService {
         conversations[index].history = SavedConversationHistory(
             source: .harnProjection, harnSessionId: sessionID, workspaceRoot: context.projectRoot
         )
+        rememberOpenChat()
     }
 
     /// Open a session Harn already forked from `sourceId`'s parent as a new
@@ -50,11 +51,9 @@ extension ChatHistoryService {
     func adoptForkedSession(
         sourceId: UUID, parentID: String, childSessionID: String, title: String? = nil
     ) async -> UUID? {
-        guard let projectRoot, let client = canonicalSessionClient() else {
-            chatHistoryLogger.error("Cannot open a forked session without the local Harn server")
-            return nil
-        }
+        guard let projectRoot else { return nil }
         do {
+            let client = try await canonicalSessionClient()
             if let title {
                 try await client.updateCanonicalSession(sessionID: childSessionID, title: title, titlePinned: false)
             }
@@ -82,33 +81,27 @@ extension ChatHistoryService {
         }
     }
 
-    func canonicalSessionClient() -> LocalAgentServerClient? {
+    /// The project's session server, started if needed. A project without a
+    /// session store has nothing to read or change, so it starts none.
+    func canonicalSessionClient() async throws -> LocalAgentServerClient {
         guard let projectRoot,
-              case .success(let profile) = Result(catching: { try PrivacyProfile.loadValidated() }),
-              let state = try? ExternalHarnRuntime().loadState(for: projectRoot, requiring: profile),
-              let baseURL = state.baseURL
-        else {
-            return nil
+              HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: projectRoot)).exists else {
+            throw LocalAgentServerError.transport("This project has no saved sessions.")
         }
-        return LocalAgentServerClient(baseURL: baseURL, apiKey: state.apiKey)
+        return try await sessionServer(projectRoot)
     }
 
+    /// `sessionID` is the session of the chat being rated, which need not be
+    /// the selected one.
     func appendCanonicalFeedback(
+        sessionID: String,
         rating: String,
         comment: String,
         modelID: String,
-        messageCount: Int,
-        tokenEstimate: Int
+        size: (messages: Int, tokens: Int)
     ) async throws -> Int {
-        guard let activeConversationId,
-              let conversation = conversations.first(where: { $0.id == activeConversationId }),
-              let sessionID = conversation.history.harnSessionId
-        else {
-            throw LocalAgentServerError.missingField("active canonical session id")
-        }
-        guard let client = canonicalSessionClient() else {
-            throw LocalAgentServerError.transport("canonical Harn session service is unavailable")
-        }
+        let client = try await canonicalSessionClient()
+        let conversation = conversations.first { $0.canonicalSessionID == sessionID }
         let comment = CredentialSecretValueRedactor.redactValues(in: comment)
         var payload: [String: ACPValue] = [
             "ts": .string(ISO8601DateFormatter().string(from: Date())),
@@ -117,10 +110,10 @@ extension ChatHistoryService {
             "kind": .string(rating),
             "text": .string(comment),
             "model_id": .string(modelID),
-            "message_count": .int(messageCount),
-            "token_estimate": .int(tokenEstimate)
+            "message_count": .int(size.messages),
+            "token_estimate": .int(size.tokens)
         ]
-        if let nodeID = conversation.messages.last(where: {
+        if let nodeID = conversation?.messages.last(where: {
             $0.canonicalNodeId != nil
         })?.canonicalNodeId {
             payload["node_id"] = .string(nodeID)
@@ -151,17 +144,65 @@ extension ChatHistoryService {
             .history.harnSessionId
     }
 
+    /// Read messages for the chat on screen, then for chats whose name is their
+    /// first message. Every other chat is read when it is opened.
     func hydrateCanonicalSessionTimelines() {
-        guard let client = canonicalSessionClient(), let projectRoot else { return }
+        let unnamed = conversations.filter { unreadChats[$0.id] != nil && SessionTitleNaming.isPlaceholder($0.title) }
+        hydrateChats([activeConversationId].compactMap { $0 } + unnamed.map(\.id))
+    }
+
+    /// Read the open chat's messages if they are not here yet.
+    func hydrateOpenedChat() {
+        guard let id = activeConversationId, unreadChats[id] != nil else { return }
+        hydrateChats([id])
+    }
+
+    /// A message was sent before the chat's earlier ones arrived. The pane then
+    /// holds only the new turn, so it is not saved over the chat, and the whole
+    /// chat is read back once the turn ends.
+    func noteTurnBeganBeforeMessagesArrived(in id: UUID) -> Bool {
+        guard unreadChats[id] != nil else { return false }
+        chatsToReadAgain.insert(id)
+        return true
+    }
+
+    func hydrateChats(_ ids: [UUID]) {
+        guard let projectRoot, HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: projectRoot)).exists else { return }
+        var ordered: [UUID] = []
+        for id in ids where !hydratingChats.contains(id)
+            && conversations.contains(where: { $0.id == id && $0.canonicalSessionID != nil }) {
+            hydratingChats.insert(id)
+            if unreadChats[id] != nil { unreadChats[id] = .reading }
+            ordered.append(id)
+        }
+        guard !ordered.isEmpty else { return }
         Task { @MainActor [weak self] in
-            await self?.hydrateCanonicalSessionTimelines(client: client, projectRoot: projectRoot)
+            defer { self?.hydratingChats.subtract(ordered) }
+            do {
+                guard let client = try await self?.canonicalSessionClient() else { return }
+                for id in ordered {
+                    await self?.hydrateCanonicalSessionTimelines(client: client, projectRoot: projectRoot, only: id)
+                    self?.hydratingChats.remove(id)
+                }
+            } catch {
+                guard let self, self.projectRoot == projectRoot else { return }
+                for id in ordered { self.noteReadFailed(id) }
+                chatHistoryLogger.error("Could not read saved chats: \(error.localizedDescription)")
+            }
         }
     }
 
-    func hydrateCanonicalSessionTimelines(client: LocalAgentServerClient, projectRoot: String) async {
+    private func noteReadFailed(_ id: UUID) {
+        if unreadChats[id] != nil { unreadChats[id] = .failed }
+    }
+
+    func hydrateCanonicalSessionTimelines(
+        client: LocalAgentServerClient, projectRoot: String, only id: UUID? = nil
+    ) async {
         guard self.projectRoot == projectRoot else { return }
         let targets = conversations.compactMap { conversation -> (UUID, String)? in
-            guard conversation.history.source == .harnProjection,
+            guard id == nil || conversation.id == id,
+                  conversation.history.source == .harnProjection,
                   let sessionID = conversation.history.harnSessionId
             else {
                 return nil
@@ -195,6 +236,7 @@ extension ChatHistoryService {
                     )
                 }
             } catch {
+                noteReadFailed(conversationID)
                 chatHistoryLogger.error(
                     "Failed to load Harn timeline for \(sessionID, privacy: .public): \(error.localizedDescription)"
                 )
@@ -226,6 +268,9 @@ extension ChatHistoryService {
         if SessionTitleNaming.isPlaceholder(conversations[index].title),
            let title = titleFromTimeline(snapshot.nodes) {
             conversations[index].title = title
+        }
+        if !chatsToReadAgain.contains(context.conversationID) {
+            unreadChats.removeValue(forKey: context.conversationID)
         }
         indexConversation(conversations[index])
         canonicalTimelineHydrations.send(context)

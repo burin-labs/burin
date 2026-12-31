@@ -231,11 +231,12 @@ extension ConversationManager {
 
     // MARK: - Feedback
 
-    func recordFeedback(rating: FeedbackRating, comment: String) {
+    func recordFeedback(rating: FeedbackRating, comment: String, service: FeedbackService = .shared) {
         let history = ChatHistoryService.shared
-        let conversationId = history.activeCanonicalSessionID()
-            ?? history.activeConversationId?.uuidString
-            ?? UUID().uuidString
+        // The session behind this transcript. A chat with none yet is rated
+        // without being attached to any chat.
+        let sessionID = representedSessionID
+            ?? savedChatID.flatMap { history.conversation(id: $0)?.canonicalSessionID }
         let modelID = ModelRegistry.shared.selectedModelId
         let messageCount = messageHistory.count
         let tokenEstimate = estimatedTokensUsed
@@ -244,17 +245,20 @@ extension ConversationManager {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let canonicalEventID = try await history.appendCanonicalFeedback(
-                    rating: rating.rawValue,
-                    comment: redactedComment,
-                    modelID: modelID,
-                    messageCount: messageCount,
-                    tokenEstimate: tokenEstimate
-                )
-                FeedbackService.shared.record(FeedbackService.FeedbackInput(
+                var canonicalEventID: Int?
+                if let sessionID {
+                    canonicalEventID = try await history.appendCanonicalFeedback(
+                        sessionID: sessionID,
+                        rating: rating.rawValue,
+                        comment: redactedComment,
+                        modelID: modelID,
+                        size: (messageCount, tokenEstimate)
+                    )
+                }
+                service.record(FeedbackService.FeedbackInput(
                     rating: rating,
                     comment: redactedComment,
-                    conversationId: conversationId,
+                    conversationId: sessionID ?? "",
                     modelId: modelID,
                     messageCount: messageCount,
                     tokenEstimate: tokenEstimate,
