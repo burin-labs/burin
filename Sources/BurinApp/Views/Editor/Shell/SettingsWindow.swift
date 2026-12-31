@@ -118,10 +118,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private func applyTheme() {
         let theme = ThemeManager.shared
         window?.backgroundColor = NSColor(theme.colors.panelBackground)
-        window?.appearance = switch theme.colorScheme {
-        case .light: NSAppearance(named: .aqua)
-        case .dark: NSAppearance(named: .darkAqua)
-        case .system: nil
-        }
+        window?.appearance = theme.activeScheme.appearance
     }
 }

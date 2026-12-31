@@ -391,6 +391,6 @@ private struct RunTimelineWindowContent: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .preferredColorScheme(theme.colorScheme.swiftUIColorScheme)
+        .preferredColorScheme(theme.activeScheme.swiftUIColorScheme)
     }
 }
