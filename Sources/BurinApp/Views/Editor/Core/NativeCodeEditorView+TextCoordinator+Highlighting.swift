@@ -115,15 +115,6 @@ extension NativeCodeEditorView.Coordinator {
         // to zero line fragment heights and suppress glyph drawing.
         cachedHiddenRanges = hiddenCharacterRanges(in: nsString)
 
-        // Reset text attributes to visible defaults (highlighting will re-apply colors).
-        isUpdatingFromTextView = true
-        textStorage.beginEditing()
-        textStorage.removeAttribute(.paragraphStyle, range: fullRange)
-        textStorage.addAttribute(.font, value: currentFont, range: fullRange)
-        textStorage.addAttribute(.foregroundColor, value: defaultTextColor, range: fullRange)
-        textStorage.endEditing()
-        isUpdatingFromTextView = false
-
         // Invalidate layout — the delegate will:
         //   1. Zero line fragment heights during layout (shouldSetLineFragmentRect)
         //   2. Mark hidden glyphs as notShown after layout (didCompleteLayoutFor)

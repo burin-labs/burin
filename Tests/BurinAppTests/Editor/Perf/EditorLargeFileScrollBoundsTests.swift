@@ -210,6 +210,34 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         XCTAssertEqual(harness.currentScrollOffsetY, 1000, accuracy: 1)
     }
 
+    /// Folds belong to one pane; another can show the same text.
+    func testFoldingHidesLinesWithoutTouchingTheText() throws {
+        let content = (1...200).map { "    let value\($0) = compute(\($0))" }.joined(separator: "\n")
+        let harness = EditorLargeFileHarness(content: content)
+        harness.renderFirstScreen()
+        let storage = try XCTUnwrap(harness.textView.textStorage)
+        let otherPane = NSLayoutManager()
+        let otherContainer = NSTextContainer(size: NSSize(width: 1200, height: 1e7))
+        otherPane.addTextContainer(otherContainer)
+        storage.addLayoutManager(otherPane)
+        otherPane.ensureLayout(for: otherContainer)
+        let height = otherPane.usedRect(for: otherContainer).height
+
+        var edits = 0
+        let token = NotificationCenter.default.addObserver(
+            forName: NSTextStorage.didProcessEditingNotification, object: storage, queue: nil
+        ) { _ in edits += 1 }
+        defer { NotificationCenter.default.removeObserver(token) }
+        harness.fold([(10, 110)])
+
+        let container = try XCTUnwrap(harness.textView.textContainer)
+        let folded = try XCTUnwrap(harness.textView.layoutManager).usedRect(for: container).height
+        XCTAssertLessThan(folded, height * 0.6)
+        XCTAssertEqual(edits, 0)
+        XCTAssertTrue(otherPane.firstUnlaidCharacterIndex() >= storage.length, "the other pane must not be laid out again")
+        XCTAssertEqual(otherPane.usedRect(for: otherContainer).height, height)
+    }
+
     /// Wrapped lines and folds make position and line number drift apart.
     func testDraggingThroughWrappedAndFoldedTextNeverShowsABlankScreen() {
         let count = 50_000
