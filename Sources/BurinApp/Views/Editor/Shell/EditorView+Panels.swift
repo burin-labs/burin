@@ -62,6 +62,11 @@ extension EditorView {
         return panes
     }
 
+    /// An empty window has no branch, caret or language to report.
+    private var hasStatusToShow: Bool {
+        fileSystem.rootPath != nil || selectedFilePath != nil
+    }
+
     /// Shows one of the sidebar's tabs, opening the sidebar if it is hidden.
     func openSidebar(_ tab: ProjectSidebarTab) {
         showFileSidebar = true
@@ -119,29 +124,33 @@ extension EditorView {
                 Divider()
             }
 
-            if showPRPanel {
-                prPanelContent
-            } else if dispatcherModeEnabled {
-                DispatcherView(
-                    conversation: conversation,
-                    harnSidebarStore: harnSidebarStore,
-                    openHitlInbox: { openSidebar(.hitl) },
-                    openWorkflowInbox: { openSidebar(.inbox) },
-                    onCreateTaskFromChat: { request in
-                        createHomeTaskFromChat(request)
-                    }
-                )
-            } else {
-                LLMPanelView(
-                    conversation: conversation,
-                    harnSidebarStore: harnSidebarStore,
-                    openHitlInbox: { openSidebar(.hitl) },
-                    openWorkflowInbox: { openSidebar(.inbox) },
-                    onCreateTaskFromChat: { request in
-                        createHomeTaskFromChat(request)
-                    }
-                )
+            Group {
+                if showPRPanel {
+                    prPanelContent
+                } else if dispatcherModeEnabled {
+                    DispatcherView(
+                        conversation: conversation,
+                        harnSidebarStore: harnSidebarStore,
+                        openHitlInbox: { openSidebar(.hitl) },
+                        openWorkflowInbox: { openSidebar(.inbox) },
+                        onCreateTaskFromChat: { request in
+                            createHomeTaskFromChat(request)
+                        }
+                    )
+                } else {
+                    LLMPanelView(
+                        conversation: conversation,
+                        harnSidebarStore: harnSidebarStore,
+                        openHitlInbox: { openSidebar(.hitl) },
+                        openWorkflowInbox: { openSidebar(.inbox) },
+                        onCreateTaskFromChat: { request in
+                            createHomeTaskFromChat(request)
+                        }
+                    )
+                }
             }
+            // Under the mode row, the panel's own header is not at the top.
+            .transformEnvironment(\.windowButtonSpace) { if gitHubService.isAuthenticated { $0 = 0 } }
         }
         .background(colors.panelBackground)
         .accessibilityIdentifier("burin.llmPanel")
@@ -152,6 +161,7 @@ extension EditorView {
             VStack(spacing: 0) {
                 WorkbenchColumns(
                     sizes: paneSizes,
+                    buttonSpace: services.windowButtonSpace,
                     openPanes: openPanes,
                     sessionsWidth: sessionPaneWidth,
                     fileTreeOnLeft: fileTreeOnLeft,
@@ -164,7 +174,9 @@ extension EditorView {
                     sessions: AgentSessionsPane().background(colors.panelBackground)
                 )
 
-                statusBar
+                Observing(notificationManager) { notifications in
+                    if hasStatusToShow || notifications.hasErrors { statusBar }
+                }
             }
             .frame(
                 minWidth: MainWindowFramePolicy.minimumContentSize.width,
@@ -185,7 +197,7 @@ extension EditorView {
                             }
                         )
                     }
-                    .padding(.horizontal, 40)
+                    .padding(.horizontal, WindowButtonSpace.width + BurinSpacing.md)
                     .padding(.top, 8)
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }

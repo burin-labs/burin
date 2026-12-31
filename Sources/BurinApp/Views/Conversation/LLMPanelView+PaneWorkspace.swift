@@ -18,6 +18,8 @@ extension LLMPanelView {
             paneWorkspaceToolbar
             Divider()
             tiledPaneLayout
+                // Only the toolbar is beside the window buttons.
+                .environment(\.windowButtonSpace, 0)
         }
     }
 

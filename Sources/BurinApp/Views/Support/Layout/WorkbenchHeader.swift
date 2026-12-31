@@ -3,7 +3,20 @@ import SwiftUI
 /// One baseline for each column's primary chrome. Secondary navigation and
 /// filters sit below this row instead of changing its height.
 enum WorkbenchHeader {
-    static let height: CGFloat = 38
+    /// The height of the title bar the headers sit in.
+    static let height: CGFloat = if #available(macOS 26, *) { 40 } else { 38 }
+}
+
+private struct WorkbenchHeaderModifier: ViewModifier {
+    @Environment(\.windowButtonSpace) private var windowButtonSpace
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, windowButtonSpace)
+            .frame(height: WorkbenchHeader.height)
+            .background(WindowDragArea())
+            .reportsWorkbenchChrome(.paneHeader)
+    }
 }
 
 /// One piece of window chrome and where it was laid out, in window
@@ -46,8 +59,7 @@ extension View {
     }
 
     func workbenchHeader() -> some View {
-        frame(height: WorkbenchHeader.height)
-            .reportsWorkbenchChrome(.paneHeader)
+        modifier(WorkbenchHeaderModifier())
     }
 
     func reportsWorkbenchChrome(_ role: WorkbenchChromeFrame.Role) -> some View {

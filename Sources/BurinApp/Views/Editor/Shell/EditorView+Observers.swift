@@ -162,32 +162,8 @@ extension EditorView {
         bodyWithReviewAndUtilityPresentation
     }
 
-    /// One sheet at a time: a workbench Settings asked for opens only now.
-    func settingsDismissed() {
-        settingsDestination = .defaultSettings
-        if openWorkbenchAfterSettings {
-            openWorkbenchAfterSettings = false
-            showAgentContextWorkbench = true
-        }
-    }
-
-    private var bodyWithSettingsPresentation: some View {
+    private var bodyWithSetupPresentation: some View {
         bodyWithEventObservers
-        .sheet(isPresented: $showSettings, onDismiss: settingsDismissed, content: {
-            SettingsView(
-                themeManager: themeManager,
-                secrets: secrets,
-                modelRegistry: modelRegistry,
-                conversation: conversation,
-                destination: settingsDestination
-            )
-        })
-        .onChange(of: showSettings) { _, isShowing in
-            if !isShowing {
-                layoutPreference = LayoutPreference.load()
-                checkEnrichmentNeeded()
-            }
-        }
         .sheet(isPresented: $showAbout) { AboutView() }
         .sheet(isPresented: onboardingSheetBinding) {
             onboardingSheet
@@ -207,7 +183,7 @@ extension EditorView {
     }
 
     private var bodyWithSavePresentation: some View {
-        bodyWithSettingsPresentation
+        bodyWithSetupPresentation
         .sheet(isPresented: $showFirstSavePrompt) {
             FirstSavePromptView(
                 fileName: $firstSaveFileName,

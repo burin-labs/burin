@@ -14,6 +14,10 @@ enum PanelPosition: String, CaseIterable, Codable {
     case left, right, bottom
 }
 
+extension Notification.Name {
+    static let layoutPreferenceDidSave = Notification.Name("burin.layoutPreferenceDidSave")
+}
+
 struct LayoutPreference: Codable {
     var fileTreePosition: PanelPosition = .left
     var llmPanelPosition: PanelPosition = .right
@@ -36,6 +40,13 @@ struct LayoutPreference: Codable {
     var bottomPanelSelectedTab: String = "terminal"
 
     static let defaultLayout = LayoutPreference()
+
+    func hasSamePanePositions(as other: LayoutPreference) -> Bool {
+        fileTreePosition == other.fileTreePosition
+            && llmPanelPosition == other.llmPanelPosition
+            && terminalPosition == other.terminalPosition
+            && debugSidebarPosition == other.debugSidebarPosition
+    }
 
     private static let storageKey = "burin_layoutPreference"
 
@@ -80,6 +91,7 @@ struct LayoutPreference: Codable {
         do {
             let data = try JSONEncoder().encode(self)
             defaults.set(data, forKey: Self.storageKey)
+            NotificationCenter.default.post(name: .layoutPreferenceDidSave, object: nil)
         } catch {
             layoutPreferenceLogger.error("Failed to encode layout preference: \(error.localizedDescription)")
         }

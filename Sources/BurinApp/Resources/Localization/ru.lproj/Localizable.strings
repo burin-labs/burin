@@ -307,7 +307,6 @@
 "Add Hook" = "Добавить хук";
 "Add Kubernetes manifests" = "Добавить манифесты Kubernetes";
 "Add Root" = "Добавить корень";
-"Add Root..." = "Добавить корень...";
 "Add Workspace Root" = "Добавить корень рабочей области";
 "Add a comment before requesting changes." = "Добавьте комментарий, прежде чем запрашивать изменения.";
 "Add a cursor above" = "Добавить курсор выше";
@@ -828,7 +827,6 @@
 "Context window:" = "Окно контекста:";
 "Continue" = "Продолжить";
 "Continue %@" = "Продолжить %1$@";
-"Continue (F5)" = "Продолжить (F5)";
 "Continue child transcript" = "Продолжить дочерний транскрипт";
 "Continue to privacy choices" = "Продолжить к настройкам приватности";
 "Continue to the demo step" = "Продолжить к шагу демо";
@@ -1808,7 +1806,6 @@
 "Name" = "Имя";
 "Name is required" = "Имя обязательно";
 "Name:" = "Имя:";
-"Navigate" = "Перейти";
 "Navigate to this code scope" = "Перейти к этой области кода";
 "Needs attention" = "Требует внимания";
 "Needs review" = "Требует проверки";
@@ -2243,8 +2240,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "Патч больше не соответствует строке %1$lld: ожидалось %2$@, найдено %3$@";
 "Path:" = "Путь:";
 "Pause" = "Пауза";
-"Pause (F6)" = "Пауза (F6)";
-"Pause (⌘⌃Y)" = "Пауза (⌘⌃Y)";
 "Pause all panes" = "Поставить на паузу все панели";
 "Pause teaching replay" = "Поставить на паузу воспроизведение обучения";
 "Pause to evaluate" = "Пауза для оценки";
@@ -2405,7 +2400,6 @@
 "Raw record" = "Сырая запись";
 "Re-anchor" = "Переякорить";
 "Re-anchor Workspace" = "Переякорить рабочее пространство";
-"Re-anchor Workspace..." = "Переякорить рабочее пространство...";
 "Re-check" = "Перепроверить";
 "Reachable" = "Доступно";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "Прочитайте /.well-known/mcp.json и заполните конечную точку MCP.";
@@ -3069,12 +3063,6 @@
 "Steer the agent" = "Управляйте агентом";
 "Step %lld" = "Шаг %1$lld";
 "Step %lld of %lld" = "Шаг %1$lld из %2$lld";
-"Step Into (F11)" = "Шаг внутрь (F11)";
-"Step Out (Shift+F11)" = "Шаг наружу (Shift+F11)";
-"Step Over (F10)" = "Шаг с обходом (F10)";
-"Step in (F7)" = "Шаг внутрь (F7)";
-"Step out (F8)" = "Шаг наружу (F8)";
-"Step over (F6)" = "Шаг с обходом (F6)";
 "Stepping in..." = "Выполнение шага внутрь...";
 "Stepping out..." = "Выполнение шага наружу...";
 "Stepping..." = "Выполнение шага...";
@@ -3082,14 +3070,12 @@
 "Steps: %lld" = "Шаги: %1$lld";
 "Stop" = "Остановить";
 "Stop %@. Active sessions will be terminated." = "Остановить %1$@. Активные сеансы будут завершены.";
-"Stop (Shift+F5)" = "Остановить (Shift+F5)";
 "Stop Generation" = "Остановить генерацию";
 "Stop highlighting this failure" = "Перестать подсвечивать эту ошибку";
 "Stop local server" = "Остановить локальный сервер";
 "Stop on entry" = "Останавливать при входе";
 "Stop on-device dictation" = "Остановить диктовку на устройстве";
 "Stop the current agent operation" = "Остановить текущее действие агента";
-"Stop the current debugging session" = "Остановить текущий сеанс отладки";
 "Stopped" = "Остановлено";
 "Stops what the agent is doing so it reads this first." = "Останавливает текущие действия агента, чтобы сначала прочитать это.";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "Сохранённые завершения отключены, если store не true; отдельное хранилище для мониторинга злоупотреблений — это настройка уровня аккаунта, а не поле запроса.";
@@ -3950,6 +3936,7 @@
 "(commands not recorded)" = "(команды не записаны)";
 "(command not recorded)" = "(команда не записана)";
 "(not recorded)" = "(не записано)";
+"Add Folder to Project..." = "Добавить папку в проект...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "Выбирается заранее, когда вы добавляете в это рабочее пространство ещё одну папку. Для каждой папки можно изменить. Какие действия требуют вашего согласия, задаёт режим одобрения.";
 "Show end-of-turn summary" = "Показывать сводку в конце хода";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "После каждого хода агента показывать короткую карточку: где сейчас работа, что сделано и что дальше.";
@@ -3978,3 +3965,18 @@
 "Review Agent Changes" = "Просмотреть изменения агента";
 "Debug Current File" = "Отладить текущий файл";
 "Analyze Project Conventions..." = "Проанализировать соглашения проекта...";
+"Change Project Folder..." = "Изменить папку проекта...";
+"Continue debugging" = "Продолжить отладку";
+"Find Next" = "Найти далее";
+"Find Previous" = "Найти ранее";
+"Pause debugging" = "Приостановить отладку";
+"Rename Symbol..." = "Переименовать символ...";
+"Step Into" = "Шаг внутрь";
+"Step Out" = "Шаг наружу";
+"Step Over" = "Шаг с обходом";
+"Step into" = "Шаг внутрь";
+"Step out" = "Шаг наружу";
+"Step over" = "Шаг с обходом";
+"Stop debugging" = "Остановить отладку";
+"Toggle Breakpoint" = "Переключить точку останова";
+"Toggle Comment" = "Переключить комментарий";

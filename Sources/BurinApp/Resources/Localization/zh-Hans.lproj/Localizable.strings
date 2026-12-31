@@ -308,7 +308,6 @@
 "Add Hook" = "添加 Hook";
 "Add Kubernetes manifests" = "添加 Kubernetes 清单";
 "Add Root" = "添加根目录";
-"Add Root..." = "添加根目录...";
 "Add Workspace Root" = "添加工作区根目录";
 "Add a comment before requesting changes." = "在请求更改之前添加评论。";
 "Add a cursor above" = "在上方添加光标";
@@ -829,7 +828,6 @@
 "Context window:" = "上下文窗口：";
 "Continue" = "继续";
 "Continue %@" = "继续 %1$@";
-"Continue (F5)" = "继续（F5）";
 "Continue child transcript" = "继续子转录";
 "Continue to privacy choices" = "继续进行隐私选择";
 "Continue to the demo step" = "继续到演示步骤";
@@ -1808,7 +1806,6 @@
 "Name" = "名称";
 "Name is required" = "名称为必填项";
 "Name:" = "名称：";
-"Navigate" = "导航";
 "Navigate to this code scope" = "导航到此代码作用域";
 "Needs attention" = "需要注意";
 "Needs review" = "需要审核";
@@ -2243,8 +2240,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "补丁不再与第 %1$lld 行匹配：应为 %2$@，实际为 %3$@";
 "Path:" = "路径：";
 "Pause" = "暂停";
-"Pause (F6)" = "暂停 (F6)";
-"Pause (⌘⌃Y)" = "暂停 (⌘⌃Y)";
 "Pause all panes" = "暂停所有窗格";
 "Pause teaching replay" = "暂停教学回放";
 "Pause to evaluate" = "暂停以进行评估";
@@ -2405,7 +2400,6 @@
 "Raw record" = "原始记录";
 "Re-anchor" = "重新锚定";
 "Re-anchor Workspace" = "重新锚定工作区";
-"Re-anchor Workspace..." = "重新锚定工作区...";
 "Re-check" = "重新检查";
 "Reachable" = "可达";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "读取 /.well-known/mcp.json 并填写 MCP 端点。";
@@ -3069,12 +3063,6 @@
 "Steer the agent" = "引导代理";
 "Step %lld" = "步骤 %1$lld";
 "Step %lld of %lld" = "步骤 %1$lld/%2$lld";
-"Step Into (F11)" = "单步进入 (F11)";
-"Step Out (Shift+F11)" = "单步跳出 (Shift+F11)";
-"Step Over (F10)" = "单步跳过 (F10)";
-"Step in (F7)" = "单步进入 (F7)";
-"Step out (F8)" = "单步跳出 (F8)";
-"Step over (F6)" = "单步跳过 (F6)";
 "Stepping in..." = "正在单步进入...";
 "Stepping out..." = "正在单步跳出...";
 "Stepping..." = "正在单步执行...";
@@ -3082,14 +3070,12 @@
 "Steps: %lld" = "步骤：%1$lld";
 "Stop" = "停止";
 "Stop %@. Active sessions will be terminated." = "停止 %1$@。活动会话将被终止。";
-"Stop (Shift+F5)" = "停止 (Shift+F5)";
 "Stop Generation" = "停止生成";
 "Stop highlighting this failure" = "停止高亮显示此失败";
 "Stop local server" = "停止本地服务器";
 "Stop on entry" = "进入时停止";
 "Stop on-device dictation" = "停止设备端听写";
 "Stop the current agent operation" = "停止当前代理操作";
-"Stop the current debugging session" = "停止当前调试会话";
 "Stopped" = "已停止";
 "Stops what the agent is doing so it reads this first." = "停止代理正在执行的操作，以便先读取此内容。";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "除非 store 为 true，否则会关闭已存储的补全；单独的滥用监控存储是账户级应用，而不是请求字段。";
@@ -3951,6 +3937,7 @@
 "(commands not recorded)" = "（未记录命令）";
 "(command not recorded)" = "（未记录命令）";
 "(not recorded)" = "（未记录）";
+"Add Folder to Project..." = "将文件夹添加到项目...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "向此工作区添加其他文件夹时预先选中。每个文件夹都可以更改。哪些操作需要你同意由审批模式决定。";
 "Show end-of-turn summary" = "显示回合结束摘要";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "每个代理回合结束后，显示一张简短卡片，说明当前进展、已完成的工作和下一步。";
@@ -3979,3 +3966,18 @@
 "Review Agent Changes" = "审查智能体更改";
 "Debug Current File" = "调试当前文件";
 "Analyze Project Conventions..." = "分析项目约定...";
+"Change Project Folder..." = "更改项目文件夹...";
+"Continue debugging" = "继续调试";
+"Find Next" = "查找下一个";
+"Find Previous" = "查找上一个";
+"Pause debugging" = "暂停调试";
+"Rename Symbol..." = "重命名符号...";
+"Step Into" = "单步进入";
+"Step Out" = "单步跳出";
+"Step Over" = "单步跳过";
+"Step into" = "单步进入";
+"Step out" = "单步跳出";
+"Step over" = "单步跳过";
+"Stop debugging" = "停止调试";
+"Toggle Breakpoint" = "切换断点";
+"Toggle Comment" = "切换注释";

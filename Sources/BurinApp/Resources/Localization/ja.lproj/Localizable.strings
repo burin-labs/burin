@@ -308,7 +308,6 @@
 "Add Hook" = "フックを追加";
 "Add Kubernetes manifests" = "Kubernetes マニフェストを追加";
 "Add Root" = "ルートを追加";
-"Add Root..." = "ルートを追加...";
 "Add Workspace Root" = "ワークスペースのルートを追加";
 "Add a comment before requesting changes." = "変更をリクエストする前にコメントを追加してください。";
 "Add a cursor above" = "上にカーソルを追加";
@@ -829,7 +828,6 @@
 "Context window:" = "コンテキストウィンドウ:";
 "Continue" = "続行";
 "Continue %@" = "%1$@を続行";
-"Continue (F5)" = "続行 (F5)";
 "Continue child transcript" = "子トランスクリプトを続行";
 "Continue to privacy choices" = "プライバシーの選択に進む";
 "Continue to the demo step" = "デモ手順に進む";
@@ -1808,7 +1806,6 @@
 "Name" = "名前";
 "Name is required" = "名前は必須です";
 "Name:" = "名前:";
-"Navigate" = "ナビゲート";
 "Navigate to this code scope" = "このコードスコープへ移動";
 "Needs attention" = "対応が必要";
 "Needs review" = "要確認";
@@ -2243,8 +2240,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "パッチが行 %1$lld と一致しなくなりました: 期待値 %2$@、実際の値 %3$@";
 "Path:" = "パス:";
 "Pause" = "一時停止";
-"Pause (F6)" = "一時停止 (F6)";
-"Pause (⌘⌃Y)" = "一時停止 (⌘⌃Y)";
 "Pause all panes" = "すべてのペインを一時停止";
 "Pause teaching replay" = "ティーチング再生を一時停止";
 "Pause to evaluate" = "評価のために一時停止";
@@ -2405,7 +2400,6 @@
 "Raw record" = "生のレコード";
 "Re-anchor" = "再アンカー";
 "Re-anchor Workspace" = "Workspaceを再アンカー";
-"Re-anchor Workspace..." = "Workspaceを再アンカー...";
 "Re-check" = "再確認";
 "Reachable" = "到達可能";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "/.well-known/mcp.jsonを読み取り、MCPエンドポイントを入力してください。";
@@ -3069,12 +3063,6 @@
 "Steer the agent" = "エージェントを誘導する";
 "Step %lld" = "ステップ %1$lld";
 "Step %lld of %lld" = "ステップ %1$lld / %2$lld";
-"Step Into (F11)" = "ステップイン (F11)";
-"Step Out (Shift+F11)" = "ステップアウト (Shift+F11)";
-"Step Over (F10)" = "ステップオーバー (F10)";
-"Step in (F7)" = "ステップイン (F7)";
-"Step out (F8)" = "ステップアウト (F8)";
-"Step over (F6)" = "ステップオーバー (F6)";
 "Stepping in..." = "ステップイン中...";
 "Stepping out..." = "ステップアウト中...";
 "Stepping..." = "ステップ実行中...";
@@ -3082,14 +3070,12 @@
 "Steps: %lld" = "ステップ数: %1$lld";
 "Stop" = "停止";
 "Stop %@. Active sessions will be terminated." = "%1$@ を停止します。アクティブなセッションは終了されます。";
-"Stop (Shift+F5)" = "停止 (Shift+F5)";
 "Stop Generation" = "生成を停止";
 "Stop highlighting this failure" = "この失敗のハイライトを停止";
 "Stop local server" = "ローカルサーバーを停止";
 "Stop on entry" = "エントリで停止";
 "Stop on-device dictation" = "デバイス上の音声入力を停止";
 "Stop the current agent operation" = "現在のエージェント操作を停止";
-"Stop the current debugging session" = "現在のデバッグセッションを停止";
 "Stopped" = "停止済み";
 "Stops what the agent is doing so it reads this first." = "エージェントの処理を停止し、先にこれを読みます。";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "保存済みの完了結果は store が true の場合を除きオフです。別個の不正使用監視用ストアは、リクエスト項目ではなくアカウントレベルの申請です。";
@@ -3951,6 +3937,7 @@
 "(commands not recorded)" = "（コマンドは記録されていません）";
 "(command not recorded)" = "（コマンドは記録されていません）";
 "(not recorded)" = "（記録されていません）";
+"Add Folder to Project..." = "プロジェクトにフォルダを追加...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "このワークスペースに別のフォルダーを追加するときに最初に選択されます。フォルダーごとに変更できます。どの操作に承認が必要かは承認モードで設定します。";
 "Show end-of-turn summary" = "ターン終了時の概要を表示";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "エージェントのターンが終わるたびに、現在の状況、完了した作業、次にすることを短いカードで表示します。";
@@ -3979,3 +3966,18 @@
 "Review Agent Changes" = "エージェントの変更を確認";
 "Debug Current File" = "現在のファイルをデバッグ";
 "Analyze Project Conventions..." = "プロジェクトの規約を分析...";
+"Change Project Folder..." = "プロジェクトのフォルダを変更...";
+"Continue debugging" = "デバッグを続行";
+"Find Next" = "次を検索";
+"Find Previous" = "前を検索";
+"Pause debugging" = "デバッグを一時停止";
+"Rename Symbol..." = "シンボルの名前を変更...";
+"Step Into" = "ステップイン";
+"Step Out" = "ステップアウト";
+"Step Over" = "ステップオーバー";
+"Step into" = "ステップイン";
+"Step out" = "ステップアウト";
+"Step over" = "ステップオーバー";
+"Stop debugging" = "デバッグを停止";
+"Toggle Breakpoint" = "ブレークポイントの切り替え";
+"Toggle Comment" = "コメントの切り替え";

@@ -28,6 +28,11 @@ struct FindReplaceView: View {
     @State private var searchDebounceTask: Task<Void, Never>?
     @FocusState private var searchFieldFocused: Bool
 
+    /// Find Next opens a bar when no editor has one.
+    @MainActor static var isOpen: Bool { openBars > 0 }
+    @MainActor private static var openBars = 0
+    @MainActor private static var lastSearch = ""
+
     var body: some View {
         VStack(spacing: 0) {
             // Find row
@@ -131,8 +136,17 @@ struct FindReplaceView: View {
         }
         .background(Color(nsColor: .controlBackgroundColor))
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { updateMatches() }
+        .onAppear {
+            Self.openBars += 1
+            // Find Next with the bar closed repeats the last search.
+            if searchText.isEmpty { searchText = Self.lastSearch }
+            updateMatches()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .findNext)) { _ in findNext() }
+        .onReceive(NotificationCenter.default.publisher(for: .findPrevious)) { _ in findPrevious() }
         .onDisappear {
+            Self.openBars -= 1
+            Self.lastSearch = searchText
             searchDebounceTask?.cancel()
             onMatchChange?([], 0)
         }

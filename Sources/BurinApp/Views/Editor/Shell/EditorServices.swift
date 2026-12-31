@@ -27,6 +27,7 @@ final class EditorServices: ObservableObject {
 
     let caret = EditorCaret()
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
+    let windowButtonSpace = WindowButtonSpace()
 }
 
 extension EditorView {

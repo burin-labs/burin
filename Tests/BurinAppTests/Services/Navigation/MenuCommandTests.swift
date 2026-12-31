@@ -1,0 +1,156 @@
+import AppKit
+import BurinCore
+import SwiftUI
+import XCTest
+@testable import BurinApp
+
+/// Builds the menus and reads the AppKit items back, so a key a person sees is
+/// checked against the command it runs.
+@MainActor
+final class MenuCommandTests: XCTestCase {
+    private struct Item: Equatable {
+        let title: String
+        let key: String
+        let modifiers: NSEvent.ModifierFlags
+        let isEnabled: Bool
+    }
+
+    func testFindGoAndDebugMenusShowTheKeysThatWork() throws {
+        let edit = try items(EditMenuItems())
+        XCTAssertEqual(key("Find Next", in: edit), "g command")
+        XCTAssertEqual(key("Find Previous", in: edit), "g command shift")
+        XCTAssertEqual(key("Toggle Comment", in: edit), "/ command")
+        XCTAssertEqual(key("Rename Symbol...", in: edit), "F2")
+        XCTAssertEqual(key("Fold", in: edit), "] command option")
+
+        let go = try items(GoMenuItems())
+        XCTAssertEqual(key("Go to Line...", in: go), "g control")
+        XCTAssertEqual(key("Go to Definition", in: go), "F12")
+
+        let debug = try items(DebugMenuItems())
+        XCTAssertEqual(key("Continue", in: debug), "F5")
+        XCTAssertEqual(key("Step Over", in: debug), "F6")
+        XCTAssertEqual(key("Step Into", in: debug), "F7")
+        XCTAssertEqual(key("Step Out", in: debug), "F8")
+        XCTAssertEqual(key("Stop", in: debug), "F5 shift")
+        XCTAssertEqual(key("Toggle Breakpoint", in: debug), "F9")
+
+        let bound = (edit + go + debug).filter { !$0.key.isEmpty }.map { "\($0.key)\($0.modifiers.rawValue)" }
+        XCTAssertGreaterThan(bound.count, 20)
+        XCTAssertEqual(Set(bound).count, bound.count, "two items share a key")
+    }
+
+    func testStepItemsWaitForAPausedSession() throws {
+        let debugger = DebugManager.shared
+        let wasDebugging = debugger.isDebugging
+        defer { debugger.isDebugging = wasDebugging }
+        debugger.isDebugging = false
+        XCTAssertEqual(try enabled(["Step Over", "Pause", "Stop"]), [])
+        debugger.isDebugging = true
+        XCTAssertEqual(try enabled(["Step Over", "Pause", "Stop"]), ["Pause", "Stop"])
+    }
+
+    func testARemappedCommandShowsItsNewKeyInTheMenu() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let manager = KeybindingsManager(fileStore: KeybindingFileStore(filePath: directory.appendingPathComponent("keybindings.json").path))
+        let rename = CommandMenuItem(name: .renameSymbol, defaultKey: CommandKey(key: "f2"), keybindings: manager)
+        XCTAssertEqual(try items(rename).first.map(describe), "F2")
+        manager.updateBinding(action: .renameSymbol, key: "r", modifiers: [.command, .control])
+        XCTAssertEqual(try items(rename).first.map(describe), "r command control")
+
+        // The one-handed preset gives F6 away, so Step Over stops showing it.
+        manager.applySingleHandProfile()
+        let step = CommandMenuItem(name: .debugStepOver, defaultKey: CommandKey(key: "f6"), keybindings: manager)
+        XCTAssertEqual(try items(step).first?.key, "")
+    }
+
+    func testEveryCommandRunsSomewhere() {
+        let textView = NSTextView()
+        textView.string = "let a = 1\nlet b = 2\n"
+        let coordinator = NativeCodeEditorView.Coordinator(text: .constant(textView.string), gutterData: GutterData())
+        coordinator.filePath = "/tmp/a.swift"
+        for action in KeybindingAction.allCases {
+            XCTAssertTrue(coordinator.perform(action, in: textView), "\(action.rawValue) does nothing")
+        }
+    }
+
+    func testAnEditorItemEditsTheFocusedEditor() {
+        let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let textView = NSTextView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        textView.string = "let a = 1"
+        let coordinator = NativeCodeEditorView.Coordinator(text: .constant(textView.string), gutterData: GutterData())
+        coordinator.filePath = "/tmp/a.swift"
+        textView.delegate = coordinator
+        window.contentView = textView
+        window.makeFirstResponder(textView)
+        MenuCommand.perform(.toggleLineComment, keyWindow: window)
+        XCTAssertTrue(textView.string.hasPrefix("//"), textView.string)
+    }
+
+    func testCommandWClosesSettingsInsteadOfATab() {
+        let window = ClosingWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let untouched = expectation(forNotification: .closeTab, object: nil)
+        untouched.isInverted = true
+        MenuCommand.perform(.closeTab, keyWindow: window)
+        wait(for: [untouched], timeout: 0.1)
+        XCTAssertTrue(window.didClose)
+
+        // The project window keeps it for its tabs.
+        window.didClose = false
+        window.toolbar = NSToolbar(identifier: MainWindowChrome.toolbarIdentifier)
+        let closesTab = expectation(forNotification: .closeTab, object: nil)
+        MenuCommand.perform(.closeTab, keyWindow: window)
+        wait(for: [closesTab], timeout: 1)
+        XCTAssertFalse(window.didClose)
+    }
+
+    // MARK: - Reading menus
+
+    private func items(_ content: some View) throws -> [Item] {
+        guard #available(macOS 14.4, *) else { throw XCTSkip("NSHostingMenu needs macOS 14.4") }
+        return flatten(NSHostingMenu(rootView: content))
+    }
+
+    private func flatten(_ menu: NSMenu) -> [Item] {
+        menu.delegate?.menuNeedsUpdate?(menu)
+        menu.update()
+        return menu.items.flatMap { item -> [Item] in
+            if let submenu = item.submenu { return flatten(submenu) }
+            return item.isSeparatorItem ? [] : [Item(
+                title: item.title, key: item.keyEquivalent,
+                modifiers: item.keyEquivalentModifierMask, isEnabled: item.isEnabled
+            )]
+        }
+    }
+
+    private func enabled(_ titles: [String]) throws -> [String] {
+        let all = try items(DebugMenuItems())
+        return titles.filter { title in all.contains { $0.title == title && $0.isEnabled } }
+    }
+
+    private func key(_ title: String, in items: [Item]) -> String? {
+        items.first { $0.title == title }.map(describe)
+    }
+
+    private func describe(_ item: Item) -> String {
+        var parts: [String] = []
+        if let scalar = item.key.unicodeScalars.first,
+           (UInt32(NSF1FunctionKey)...UInt32(NSF12FunctionKey)).contains(scalar.value) {
+            parts.append("F\(scalar.value - UInt32(NSF1FunctionKey) + 1)")
+        } else {
+            parts.append(item.key)
+        }
+        let names: [(NSEvent.ModifierFlags, String)] = [
+            (.command, "command"), (.option, "option"), (.control, "control"), (.shift, "shift")
+        ]
+        return (parts + names.filter { item.modifiers.contains($0.0) }.map(\.1)).joined(separator: " ")
+    }
+}
+
+private final class ClosingWindow: NSWindow {
+    var didClose = false
+    override func performClose(_ sender: Any?) { didClose = true }
+}

@@ -331,19 +331,6 @@ extension EditorView {
     private var agentModePresentationContent: some View {
         agentModeNavigationContent
         .preferredColorScheme(themeManager.colorScheme.swiftUIColorScheme)
-        .sheet(isPresented: $showSettings, onDismiss: settingsDismissed, content: {
-            SettingsView(
-                themeManager: themeManager,
-                secrets: secrets,
-                modelRegistry: modelRegistry,
-                conversation: conversation,
-                destination: settingsDestination
-            )
-        })
-        .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { notification in
-            settingsDestination = notification.object as? SettingsDestination ?? .defaultSettings
-            showSettings = true
-        }
         .onReceive(NotificationCenter.default.publisher(for: .openFolder)) { _ in
             fileSystem.openFolderDialog()
         }
