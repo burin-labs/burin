@@ -6,6 +6,18 @@
 import SwiftUI
 import BurinCore
 
+/// The chats that get a tab. Drawing a tab for every chat ever kept made each
+/// redraw of the assistant slower with every chat; the menu lists them all.
+enum ChatTabPage {
+    static let size = 12
+
+    /// The page holding the active chat. Choosing another tab on it moves none of them.
+    static func range(count: Int, active: Int?) -> Range<Int> {
+        let start = min((active ?? 0) / size * size, max(0, count - size))
+        return start..<min(count, start + size)
+    }
+}
+
 struct ChatTabView: View {
     let conv: SavedConversation
     let sessionMetadata: HarnSessionMetadata?
@@ -26,6 +38,7 @@ struct ChatTabView: View {
     private static let maxLabelWidth: CGFloat = 160
 
     var body: some View {
+        let _ = BodyCounts.note(Self.self)
         HStack(spacing: 6) {
             if isEditing {
                 TextField("", text: $editText, onCommit: {
