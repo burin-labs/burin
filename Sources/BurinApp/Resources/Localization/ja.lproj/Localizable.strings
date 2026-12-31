@@ -2922,7 +2922,6 @@
 "Show more or less of the transcript" = "トランスクリプトをもっと表示／折りたたむ";
 "Show omitted lines" = "省略された行を表示";
 "Show or hide agent sessions" = "エージェントセッションを表示または非表示";
-"Show or hide nested symbols" = "ネストされたシンボルを表示または非表示";
 "Show or hide replace controls" = "置換コントロールを表示または非表示";
 "Show or hide replace options" = "置換オプションを表示または非表示";
 "Show or hide the assistant" = "アシスタントを表示または非表示";
