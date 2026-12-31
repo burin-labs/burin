@@ -22,11 +22,17 @@ class LSPManager: ObservableObject {
 
     private var servers: [String: LanguageServerClient] = [:]
     private var serverSelections: [String: ResolvedLSPServer] = [:]
+    /// Servers being started, by their first candidate. Requests wait for
+    /// these: one sent to a server that is not running yet comes back empty.
+    private var startingServers: [String: Task<Void, Never>] = [:]
     private var projectRoot: String = ""
     private var registry: LSPServerRegistry
     private let projectDiscoveryEnabled: Bool
     private var diagnosticsByOwner: [String: [String: [DiagnosticEntry]]] = [:]
     private var openDocuments: [String: OpenDocumentSnapshot] = [:]
+    /// How many editors show each file. Split panes can share one, and the
+    /// file stays open in its language servers until the last pane goes.
+    private var editorCounts: [String: Int] = [:]
     /// F19 mitigation: per-instance LSP-process registry. The previous
     /// implementation shelled out to `pkill -f <execName>` to clear
     /// orphans, which would kill ANY process on the system whose
@@ -77,16 +83,18 @@ class LSPManager: ObservableObject {
             removeDiagnostics(owner: id)
             await client?.stop()
         }
+        guard let preferred = candidates.first else { return }
+        if let start = startingServers[preferred.sessionKey] { return await start.value }
         if candidates.contains(where: {
             serverSelections[$0.sessionKey] == $0 && servers[$0.sessionKey] != nil
         }) { return }
-        for candidate in candidates {
-            guard await startServer(resolved: candidate) else { continue }
-            return
+        let start = Task {
+            for candidate in candidates where await startServer(resolved: candidate) { return }
+            NotificationManager.shared.addNotification(.error("Failed to start \(preferred.serverName) LSP server"))
         }
-        if let candidate = candidates.first {
-            NotificationManager.shared.addNotification(.error("Failed to start \(candidate.serverName) LSP server"))
-        }
+        startingServers[preferred.sessionKey] = start
+        await start.value
+        if startingServers[preferred.sessionKey] == start { startingServers.removeValue(forKey: preferred.sessionKey) }
     }
 
     private func startServer(resolved: ResolvedLSPServer) async -> Bool {
@@ -255,6 +263,7 @@ class LSPManager: ObservableObject {
             Task { await client.stop() }
         }
         servers.removeAll()
+        startingServers.removeAll()
         serverSelections.removeAll()
         serverStatus.removeAll()
         diagnosticsByOwner.removeAll()
@@ -396,16 +405,25 @@ class LSPManager: ObservableObject {
 
     // MARK: - Document Sync
 
+    /// An editor started showing `path`. Balance with `closeDocument(path:)`.
     func openDocument(path: String, content: String) async {
+        let editors = editorCounts[path, default: 0] + 1
+        editorCounts[path] = editors
         let ext = fileExtension(path)
+        // TSX/JSX need distinct languageId for proper JSX parsing
+        let langId = Self.documentLanguageId(forExtension: ext)
+        // Recorded first: a server that starts now is sent every open file. A
+        // second pane must not turn back the version the first has reached.
+        if editors == 1 || openDocuments[path] == nil {
+            openDocuments[path] = OpenDocumentSnapshot(content: content, version: 1, languageId: langId)
+        }
         await ensureServer(forExtension: ext, sourcePath: path)
         if ext != "harn" {
             await ensureRuleEngineServer()
         }
+        // The editor can close while its server is still starting.
+        guard editorCounts[path] != nil else { return }
         let uri = "file://\(path)"
-        // TSX/JSX need distinct languageId for proper JSX parsing
-        let langId = Self.documentLanguageId(forExtension: ext)
-        openDocuments[path] = OpenDocumentSnapshot(content: content, version: 1, languageId: langId)
         for entry in documentClientEntries(forExtension: ext, sourcePath: path) {
             do {
                 try await entry.client.openDocument(uri: uri, content: content, languageId: langId)
@@ -436,6 +454,11 @@ class LSPManager: ObservableObject {
     }
 
     func closeDocument(path: String) async {
+        if let editors = editorCounts[path], editors > 1 {
+            editorCounts[path] = editors - 1
+            return
+        }
+        editorCounts.removeValue(forKey: path)
         let ext = fileExtension(path)
         let uri = "file://\(path)"
         openDocuments.removeValue(forKey: path)
@@ -581,7 +604,12 @@ class LSPManager: ObservableObject {
         }
         return actions
     }
+}
 
+// Repairs, symbol queries and refresh share the manager's single server lifecycle.
+// Keeping them in an extension keeps the main lifecycle type within the
+// repository's class-size guard without adding another owner.
+extension LSPManager {
     /// Resolve a repair-backed code action that has no inline `edit` into the
     /// `WorkspaceEdit` that applies it, via harn-lsp's `harn.applyRepair`
     /// command. Returns `nil` when the server is unavailable, doesn't know the
@@ -606,13 +634,6 @@ class LSPManager: ObservableObject {
         }
         return nil
     }
-
-}
-
-// Symbol queries and refresh share the manager's single server lifecycle.
-// Keeping them in an extension keeps the main lifecycle type within the
-// repository's class-size guard without adding another owner.
-extension LSPManager {
     /// React documents need IDs distinct from plain TypeScript and JavaScript.
     static func languageIdForExtension(_ ext: String) -> String? {
         switch ext {

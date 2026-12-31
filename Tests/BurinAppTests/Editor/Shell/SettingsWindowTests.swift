@@ -36,6 +36,17 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertEqual(settings.destination, .apiKeys)
     }
 
+    func testItOpensAtItsFullSizeAndThenRemembersTheSizeYouChose() throws {
+        NSWindow.removeFrame(usingName: SettingsWindow.frameName)
+        let window = try XCTUnwrap(settings.prepare(nil))
+        XCTAssertEqual(window.contentView?.frame.size, SettingsWindow.openingSize)
+
+        window.setContentSize(CGSize(width: 1000, height: 700))
+        window.close()
+        XCTAssertEqual(settings.prepare(nil)?.contentView?.frame.size, CGSize(width: 1000, height: 700))
+        NSWindow.removeFrame(usingName: SettingsWindow.frameName)
+    }
+
     func testItFollowsTheProjectWindowInFront() throws {
         let window = try XCTUnwrap(settings.prepare(nil))
         let content = window.contentViewController
