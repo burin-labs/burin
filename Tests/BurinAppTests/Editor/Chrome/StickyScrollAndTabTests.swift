@@ -92,7 +92,8 @@ final class StickyScrollTests: XCTestCase {
 
         // First visible line is inside the method (line 3)
         let headers = StickyScrollProvider.computeStickyHeaders(
-            for: 4, content: source, cachedScopes: EditorASTHelper.extractScopes(from: source, extension: "ts")
+            for: 4, content: source, lineStarts: NativeEditorSelectionEngine.lineStarts(in: source as NSString),
+            cachedScopes: EditorASTHelper.extractScopes(from: source, extension: "ts")
         )
 
         // Should have headers for Outer class and inner method
@@ -123,7 +124,8 @@ final class StickyScrollTests: XCTestCase {
 
         // Set visible line deep inside the nesting
         let headers = StickyScrollProvider.computeStickyHeaders(
-            for: 9, content: source, cachedScopes: EditorASTHelper.extractScopes(from: source, extension: "ts")
+            for: 9, content: source, lineStarts: NativeEditorSelectionEngine.lineStarts(in: source as NSString),
+            cachedScopes: EditorASTHelper.extractScopes(from: source, extension: "ts")
         )
 
         XCTAssertLessThanOrEqual(headers.count, StickyScrollProvider.maxStickyLines,
@@ -138,7 +140,8 @@ final class StickyScrollTests: XCTestCase {
 
         // Fallback to fold ranges (empty = no headers)
         let headers = StickyScrollProvider.computeStickyHeaders(
-            for: 1, content: source, cachedScopes: nil
+            for: 1, content: source, lineStarts: NativeEditorSelectionEngine.lineStarts(in: source as NSString),
+            cachedScopes: nil
         )
         XCTAssertTrue(headers.isEmpty, "Should have no sticky headers for plain text")
     }
@@ -157,7 +160,8 @@ final class StickyScrollTests: XCTestCase {
         """
 
         let headers = StickyScrollProvider.computeStickyHeaders(
-            for: 5, content: source, cachedScopes: EditorASTHelper.extractScopes(from: source, extension: "ts")
+            for: 5, content: source, lineStarts: NativeEditorSelectionEngine.lineStarts(in: source as NSString),
+            cachedScopes: EditorASTHelper.extractScopes(from: source, extension: "ts")
         )
 
         // All headers should be in order of increasing depth

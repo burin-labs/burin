@@ -168,7 +168,9 @@ private class Trampoline: NSObject {
 extension NSTextView {
     /// Convert a UTF-16 offset to a 0-based LSP (line, character) position.
     func lspPosition(at charIndex: Int) -> (line: Int, character: Int) {
-        let position = NativeEditorSelectionEngine.lineColumn(at: charIndex, in: string as NSString)
+        let position = NativeEditorSelectionEngine.lineColumn(
+            at: charIndex, in: string as NSString, lineStarts: burinLineStarts
+        )
         return (position.line, position.column)
     }
 }

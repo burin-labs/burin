@@ -80,12 +80,22 @@ struct GutterStateParams {
 
 extension NativeCodeEditorView {
     @MainActor
-    final class Coordinator: NSObject, NSTextViewDelegate, @preconcurrency NSLayoutManagerDelegate {
+    final class Coordinator: NSObject, NSTextViewDelegate, @preconcurrency NSLayoutManagerDelegate,
+        @preconcurrency NSTextStorageDelegate {
         @Binding var text: String
         let gutterData: GutterData
         var keybindingsManager: KeybindingsManager?
 
-        weak var textView: NativeEditorTextView?
+        weak var textView: NativeEditorTextView? {
+            didSet {
+                guard textView !== oldValue, let storage = textView?.textStorage else { return }
+                storage.delegate = self
+                lineIndex.rebuild(from: storage.mutableString)
+            }
+        }
+        /// Line starts and native text of `textView`, updated by every edit to
+        /// its storage: typing, paste, undo, and text set from the document.
+        let lineIndex: EditorLineIndex
         weak var scrollView: NSScrollView?
         weak var documentView: NativeEditorDocumentView?
         weak var gutterView: GutterView?
@@ -110,9 +120,10 @@ extension NativeCodeEditorView {
         var editorActionHandler: ((EditorAction) -> Void)?
         var breakpointCommandHandler: ((Int) -> Void)?
         let highlighter: MultiLanguageHighlighter
-        var cachedLineStarts: [Int]?
         var isHighlighting = false
         var highlightScheduleToken = UUID()
+        var isViewportHighlightScheduled = false
+        var lastViewportHighlight: TimeInterval = 0
         var highlightGeneration: Int = 0
         var lastAppliedHighlightGeneration: Int = -1
         var lastHighlightedWorkRange: NSRange?
@@ -170,10 +181,16 @@ extension NativeCodeEditorView {
         nonisolated(unsafe) var notificationObservers: [NSObjectProtocol] = []
         var focusTransitionOrigin: NSPoint?
 
-        init(text: Binding<String>, gutterData: GutterData, highlighter: MultiLanguageHighlighter = MultiLanguageHighlighter()) {
+        init(
+            text: Binding<String>,
+            gutterData: GutterData,
+            highlighter: MultiLanguageHighlighter = MultiLanguageHighlighter(),
+            lineIndex: EditorLineIndex = EditorLineIndex()
+        ) {
             self._text = text
             self.gutterData = gutterData
             self.highlighter = highlighter
+            self.lineIndex = lineIndex
         }
 
         var effectiveIndent: String {
@@ -253,7 +270,7 @@ extension NativeCodeEditorView {
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.documentView?.clampScrollOffsetToDocumentBounds()
-                    self?.scheduleHighlighting(delay: 0.03)
+                    self?.scheduleViewportHighlighting()
                     self?.gutterView?.needsDisplay = true
                 }
             }
