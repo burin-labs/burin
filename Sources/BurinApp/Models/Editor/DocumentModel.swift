@@ -152,6 +152,8 @@ enum GitConflictResolver {
 
 @MainActor
 class MergeConflictSession: ObservableObject {
+    /// The text the hunks were found in.
+    let content: String
     @Published var hunks: [ConflictHunk]
     @Published var sections: [[String]]
     let oursBranch: String
@@ -164,6 +166,7 @@ class MergeConflictSession: ObservableObject {
 
     init(content: String, filePath: String) {
         self.filePath = filePath
+        self.content = content
         let parsed = GitConflictResolver.parse(content)
         self.sections = parsed.sections
         self.hunks = parsed.hunks
@@ -208,12 +211,15 @@ struct FileConflict: Identifiable {
 @MainActor
 class DocumentModel: ObservableObject {
     @Published var filePath: String
-    @Published var content: String = "" {
+    /// Changed only through `change(to:basedOn:by:)`, so nobody can write over
+    /// text they have not seen.
+    @Published private(set) var content: String = "" {
         didSet {
             hasMergeConflictMarkers = GitConflictResolver.hasConflictMarkers(content)
             differsFromDisk = !content.isSameText(as: savedContent)
             textSource = editorBeingRead
             contentChangedAt = Date()
+            didChange.send()
         }
     }
     /// The editor `content` last came from; nil after a reload, a format or an
@@ -222,11 +228,38 @@ class DocumentModel: ObservableObject {
     private var editorBeingRead: AnyObject?
     private(set) var contentChangedAt = Date.distantPast
 
-    func take(_ text: String, from editor: AnyObject) {
+    /// Sent as soon as `content` has changed. Editors listen to this and do not
+    /// wait to be redrawn: a covered window may not be for a long time.
+    let didChange = PassthroughSubject<Void, Never>()
+
+    /// `base` is the text the writer started from. If the document has moved on
+    /// since, both changes are kept.
+    func change(to text: String, basedOn base: String, by editor: AnyObject? = nil) {
         editorBeingRead = editor
-        content = text
+        content = base.isSameText(as: content) ? text : TextMerge.merge(base: base, mine: text, theirs: content)
         editorBeingRead = nil
     }
+
+    /// Formats the saved file. Where the person typed meanwhile, their text wins.
+    func format(_ run: () async throws -> String?) async rethrows {
+        let saved = savedContent
+        isBeingFormatted = true
+        defer {
+            isBeingFormatted = false
+            takeDiskChange()
+        }
+        guard let formatted = try await run(), !formatted.isSameText(as: saved) else { return }
+        let hasTyped = !content.isSameText(as: saved)
+        content = hasTyped ? TextMerge.merge(base: saved, mine: formatted, theirs: content, yielding: true) : formatted
+        // Most formatters write the file themselves.
+        if let onDisk = try? Self.read(filePath), onDisk.isSameText(as: formatted) {
+            savedContent = formatted
+        } else if !hasTyped {
+            _ = write()
+        }
+    }
+    private var isBeingFormatted = false
+
     private(set) var hasMergeConflictMarkers = false
     var hasUnsavedChanges: Bool { isUntitledDraft || differsFromDisk }
     /// Compared once per change to either side, not on every read.
@@ -251,7 +284,6 @@ class DocumentModel: ObservableObject {
     private var fileWatcher: DispatchSourceFileSystemObject?
     private var fileDescriptor: Int32 = -1
     private var debounceWorkItem: DispatchWorkItem?
-    private var lastSaveTime: Date = .distantPast
     private var diskReadFailed = false
 
     init(filePath: String) {
@@ -319,12 +351,30 @@ class DocumentModel: ObservableObject {
     @discardableResult
     func save() async -> Bool { write() }
 
+    /// For quitting, which cannot wait.
+    func saveNow() -> Bool { write() }
+
+    /// Never writes over a change to the file that nobody here has seen.
     private func write() -> Bool {
         guard !diskReadFailed else {
             lastError = "The file could not be read. Reopen it before saving; your editor changes are kept."
             return false
         }
         willSave.send()
+        // A draft's place was chosen, and any overwrite agreed to, in the save panel.
+        if !isUntitledDraft, FileManager.default.fileExists(atPath: filePath) {
+            takeDiskChange()
+            guard !diskReadFailed else {
+                lastError = "The file changed on disk and could not be read. It was not saved; your editor changes are kept."
+                return false
+            }
+        }
+        guard conflict == nil else {
+            NotificationManager.shared.addNotification(
+                .warning("\(fileName) was not saved: choose which version to keep first")
+            )
+            return false
+        }
         isSaving = true
         defer { isSaving = false }
 
@@ -336,12 +386,9 @@ class DocumentModel: ObservableObject {
             try content.write(toFile: filePath, atomically: true, encoding: .utf8)
             savedContent = content
             isUntitledDraft = false
-            lastSaveTime = Date()
-            conflict = nil
             isDeletedOnDisk = false
-            if fileWatcher == nil {
-                startWatching()
-            }
+            // Saving puts a new file in the old one's place.
+            startWatching()
             return true
         } catch {
             self.lastError = "Failed to save file: \(error.localizedDescription)"
@@ -361,13 +408,19 @@ class DocumentModel: ObservableObject {
         guard filePath != newPath else { return }
         stopWatching()
         filePath = newPath
-        isDeletedOnDisk = false
+        if isDeletedOnDisk { isDeletedOnDisk = false }
         lastError = nil
         diskReadFailed = false
     }
 
     private func readFile() throws -> String {
         diskReadFailed = true
+        let content = try Self.read(filePath)
+        diskReadFailed = false
+        return content
+    }
+
+    private static func read(_ filePath: String) throws -> String {
         let limit = 16 * 1024 * 1024
         let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: filePath))
         defer { try? handle.close() }
@@ -378,7 +431,6 @@ class DocumentModel: ObservableObject {
         guard let content = String(data: data, encoding: .utf8) else {
             throw CocoaError(.fileReadInapplicableStringEncoding)
         }
-        diskReadFailed = false
         return content
     }
 
@@ -414,6 +466,16 @@ class DocumentModel: ObservableObject {
         stopWatching()
 
         fileDescriptor = open(filePath, O_EVTONLY)
+        if fileDescriptor < 0, isDeletedOnDisk {
+            // It may come back, as when a branch is switched twice. Its folder
+            // can be gone too.
+            var folder = URL(fileURLWithPath: filePath).deletingLastPathComponent()
+            fileDescriptor = open(folder.path, O_EVTONLY)
+            while fileDescriptor < 0, folder.path != "/" {
+                folder.deleteLastPathComponent()
+                fileDescriptor = open(folder.path, O_EVTONLY)
+            }
+        }
         guard fileDescriptor >= 0 else { return }
 
         let source = DispatchSource.makeFileSystemObjectSource(
@@ -453,15 +515,28 @@ class DocumentModel: ObservableObject {
     }
 
     private func handleExternalChange() async {
-        // Don't reload if we just saved (avoid bounce from file watcher)
-        guard !isSaving else { return }
-        guard Date().timeIntervalSince(lastSaveTime) > 1.0 else { return }
+        guard fileWatcher != nil else { return }
+        // Whoever changed the file may have put a new one in its place.
+        startWatching()
+        // Our own saves need no exception: the text is the one last saved.
         readDiskChange()
+        guard isDeletedOnDisk else { return }
+        startWatching()
+        // It can have come back before the folder was being watched.
+        if FileManager.default.fileExists(atPath: filePath) {
+            startWatching()
+            readDiskChange()
+        }
     }
 
     /// Takes in a change made to the file by something else. Unsaved edits are
-    /// never replaced: they become a conflict for the person to settle.
+    /// never replaced: changes to other lines are merged, and changes to the
+    /// same ones become a conflict for the person to settle.
     func readDiskChange() {
+        if !isBeingFormatted { takeDiskChange() }
+    }
+
+    private func takeDiskChange() {
         // Check if file was deleted
         guard FileManager.default.fileExists(atPath: filePath) else {
             guard !isDeletedOnDisk else { return }
@@ -471,6 +546,8 @@ class DocumentModel: ObservableObject {
             )
             return
         }
+
+        if isDeletedOnDisk { isDeletedOnDisk = false }
 
         // Read the new content from disk
         let newData: String
@@ -487,6 +564,9 @@ class DocumentModel: ObservableObject {
         if content.isSameText(as: newData) {
             savedContent = newData
             conflict = nil
+        } else if conflict == nil, let merged = TextMerge.mergeIfApart(base: savedContent, mine: content, theirs: newData) {
+            content = merged
+            savedContent = newData
         } else if hasUnsavedChanges {
             // User has local edits AND file changed on disk — conflict!
             conflict = FileConflict(

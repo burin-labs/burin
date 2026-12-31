@@ -88,31 +88,6 @@ final class EditorLineIndexTests: XCTestCase {
         XCTAssertEqual(textView.string, changed)
     }
 
-    /// Characters still being composed belong to the person, not to the input
-    /// method, when a rename or an agent changes the text around them.
-    func testAnOutsideChangeKeepsTextBeingComposed() {
-        let start = "old\nname = \nend\n"
-        for (changed, expected) in [
-            ("a longer line\n" + start, "a longer line\nold\nname = にほん\nend\n"),
-            (start + "last\n", "old\nname = にほん\nend\nlast\n"),
-            ("old\nother\nend\n", "old\notherにほん\nend\n")
-        ] {
-            open(start)
-            textView.setSelectedRange(NSRange(location: 11, length: 0))
-            textView.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0),
-                                   replacementRange: NSRange(location: NSNotFound, length: 0))
-            XCTAssertTrue(textView.hasMarkedText())
-            received = changed
-            coordinator.takeOutsideChange(changed)
-            XCTAssertFalse(textView.hasMarkedText())
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            XCTAssertEqual(received, expected.replacingOccurrences(of: "ん", with: ""), "the document gets what was composed")
-            textView.insertText("ん", replacementRange: NSRange(location: NSNotFound, length: 0))
-            XCTAssertEqual(textView.string, expected)
-            XCTAssertEqual(received, expected)
-        }
-    }
-
     /// Also in the middle of a drag, when the selection grows with every event.
     func testAnOutsideChangeKeepsTheSameTextSelected() {
         open("one\ntwo\nthree\n")
@@ -246,11 +221,11 @@ final class EditorLineIndexTests: XCTestCase {
         // Same text again: the document knows which pane it came from.
         let document = DocumentModel(filePath: "/nonexistent/panes.txt")
         let otherPane = EditorLineIndex()
-        document.take("a", from: coordinator.lineIndex)
+        document.change(to: "a", basedOn: document.content, by: coordinator.lineIndex)
         XCTAssertTrue(document.textSource === coordinator.lineIndex)
-        document.take("a", from: otherPane)
+        document.change(to: "a", basedOn: document.content, by: otherPane)
         XCTAssertTrue(document.textSource === otherPane)
-        document.content = "from an agent"
+        document.change(to: "from an agent", basedOn: document.content)
         XCTAssertNil(document.textSource)
     }
 
@@ -320,15 +295,15 @@ final class EditorLineIndexTests: XCTestCase {
         defer { document.stopWatching() }
 
         XCTAssertFalse(document.hasUnsavedChanges)
-        document.content = "é\n<<<<<<< a\n=======\n"
+        document.change(to: "é\n<<<<<<< a\n=======\n", basedOn: document.content)
         XCTAssertTrue(document.hasUnsavedChanges)
         XCTAssertFalse(document.hasMergeConflictMarkers)
-        document.content += ">>>>>>> b\n"
+        document.change(to: document.content + ">>>>>>> b\n", basedOn: document.content)
         XCTAssertTrue(document.hasMergeConflictMarkers)
-        document.content = ""
+        document.change(to: "", basedOn: document.content)
         XCTAssertTrue(document.hasUnsavedChanges)
         XCTAssertFalse(document.hasMergeConflictMarkers)
-        document.content = "é\n"
+        document.change(to: "é\n", basedOn: document.content)
         XCTAssertFalse(document.hasUnsavedChanges)
     }
 

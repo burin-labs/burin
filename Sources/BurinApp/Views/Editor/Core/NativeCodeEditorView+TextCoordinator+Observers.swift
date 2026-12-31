@@ -40,59 +40,82 @@ extension NativeCodeEditorView.Coordinator {
         return lineIndex.starts
     }
 
+    /// Another window, an agent, a rename or a formatter changed the document.
+    func documentDidChange() {
+        guard !isUpdatingFromTextView, let document else { return }
+        // An undo in the other pane must not be recorded as part of itself.
+        if let undo = textView?.undoManager, undo.isUndoing || undo.isRedoing { return catchUpSoon() }
+        takeDocumentText(document.content)
+    }
+
+    /// Not now: this editor is in the middle of an edit of its own, and what
+    /// others changed must be an undo step apart from it.
+    func catchUpSoon() {
+        RunLoop.main.cancelPerform(#selector(catchUp), target: self, argument: nil)
+        RunLoop.main.perform(#selector(catchUp), target: self, argument: nil,
+                             order: NSUndoCloseGroupingRunLoopOrdering + 1, modes: [.common])
+    }
+
+    @objc private func catchUp() {
+        guard let textView, let document, !textView.hasMarkedText() else { return }
+        if !currentText.isSameText(as: documentText) { sendTextToDocument() }
+        takeDocumentText(document.content)
+    }
+
+    func takeDocumentText(_ newText: String) {
+        // Text being composed is left alone. When it is committed it is merged.
+        guard let textView, !isUpdatingFromTextView, !textView.hasMarkedText(),
+              !documentText.isSameText(as: newText) else { return }
+        guard currentText.isSameText(as: documentText) else { return catchUpSoon() }
+        if let documentView { documentView.keepingPlace { takeOutsideChange(newText) } } else { takeOutsideChange(newText) }
+        invalidateHighlighting()
+        if !foldedLines.isEmpty {
+            applyFoldVisuals()
+            lastAppliedFoldedLines = foldedLines
+        }
+        // Not now: this can run while SwiftUI is updating its views.
+        DispatchQueue.main.async { [weak self] in
+            self?.documentView?.syncLayoutToViewport()
+            self?.applyHighlighting()
+            self?.gutterView?.needsDisplay = true
+        }
+    }
+
     /// Makes the text view show `newText`, which came from outside: a reload, an
     /// agent, a rename, the other pane. Only what differs is replaced, as one
     /// undo step. Replacing everything unseen by the undo manager would leave
     /// earlier steps pointing at the wrong text.
     func takeOutsideChange(_ newText: String) {
         guard let textView else { return }
-        var target = newText
-        let isComposing = textView.hasMarkedText()
-        if isComposing {
-            target = keepingComposition(in: newText)
-            textView.inputContext?.discardMarkedText()
-            textView.unmarkText()
-        }
         documentText = newText
-        if let change = TextDifference.replacement(from: currentText, to: target) {
-            let selections = textView.burinSelectedRanges.map { $0.moved(by: change) }
-            isTakingOutsideChange = true
-            textView.breakUndoCoalescing()
-            if textView.shouldChangeText(in: change.range, replacementString: change.text) {
-                textView.replaceCharacters(in: change.range, with: change.text)
-                textView.didChangeText()
-            } else {
-                textView.string = target
-            }
-            textView.breakUndoCoalescing()
-            textView.setBurinSelectedRanges(selections)
-            isTakingOutsideChange = false
+        let changes = TextMerge.replacements(from: currentText, to: newText)
+        guard !changes.isEmpty else { return }
+        // Last first, so that each change's place still counts from the old text.
+        let selections = textView.burinSelectedRanges.map { changes.reversed().reduce($0) { $0.moved(by: $1) } }
+        isTakingOutsideChange = true
+        textView.breakUndoCoalescing()
+        if textView.shouldChangeText(inRanges: changes.map { NSValue(range: $0.range) }, replacementStrings: changes.map(\.text)) {
+            textView.textStorage?.beginEditing()
+            for change in changes.reversed() { textView.replaceCharacters(in: change.range, with: change.text) }
+            textView.textStorage?.endEditing()
+            textView.didChangeText()
+        } else {
+            textView.string = newText
         }
-        guard isComposing else { return }
-        // The document lacks the composed characters. Not now: this can run
-        // while SwiftUI is updating its views.
-        DispatchQueue.main.async { [weak self] in self?.sendTextToDocument() }
-    }
-
-    /// `newText` with the characters being composed put where they now belong.
-    private func keepingComposition(in newText: String) -> String {
-        guard let composed = TextDifference.replacement(from: documentText, to: currentText) else { return newText }
-        guard let change = TextDifference.replacement(from: documentText, to: newText) else { return currentText }
-        let isApart = NSMaxRange(composed.range) <= change.range.location
-            || composed.range.location >= NSMaxRange(change.range)
-        let place = NSRange(location: composed.range.location, length: 0).moved(by: change).location
-        let merged = NSMutableString(string: newText)
-        merged.replaceCharacters(in: NSRange(location: place, length: isApart ? composed.range.length : 0), with: composed.text)
-        return String(merged)
+        textView.breakUndoCoalescing()
+        textView.setBurinSelectedRanges(selections)
+        isTakingOutsideChange = false
     }
 
     private func sendTextToDocument() {
         guard textView != nil else { return }
         let content = currentText
+        let base = documentText
         documentText = content
         isUpdatingFromTextView = true
-        text = content
+        if let document { document.change(to: content, basedOn: base, by: lineIndex) } else { text = content }
         isUpdatingFromTextView = false
+        if let document, !document.content.isSameText(as: content) { catchUpSoon() }
     }
 
     func textDidChange(_ notification: Notification) {

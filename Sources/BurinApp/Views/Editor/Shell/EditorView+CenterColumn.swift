@@ -161,7 +161,7 @@ extension EditorView {
                 if let resolvedPath = resolvedPath as? String,
                    let resolvedContent = info["content"] as? String,
                    resolvedPath == path {
-                    doc.content = resolvedContent
+                    doc.change(to: resolvedContent, basedOn: mergeConflictSession(for: path, content: doc.content).content)
                     mergeConflictSessions.removeValue(forKey: path)
                     Task { await saveDocument(at: path) }
                 }

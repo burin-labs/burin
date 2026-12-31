@@ -33,6 +33,9 @@ private func diagnosticsSignature(_ diagnostics: [DiagnosticEntry]) -> Int {
 
 struct NativeCodeEditorView: NSViewRepresentable {
     @Binding var text: String
+    /// The open file, if this editor shows one. It then gets every edit, and
+    /// `text` is only read.
+    var document: DocumentModel?
     var font: NSFont
     var textColor: NSColor
     var backgroundColor: NSColor
@@ -147,6 +150,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
 
         context.coordinator.textView = textView
         context.coordinator.documentText = text
+        context.coordinator.document = document
         context.coordinator.scrollView = scrollView
         context.coordinator.documentView = documentView
         context.coordinator.gutterView = gutterView
@@ -262,24 +266,15 @@ struct NativeCodeEditorView: NSViewRepresentable {
             context.coordinator.lastAppliedFoldedLines = foldedLines
         }
 
-        let didModelTextChange = !context.coordinator.isUpdatingFromTextView && !context.coordinator.documentText.isSameText(as: text)
-        if didModelTextChange {
-            documentView.keepingPlace { context.coordinator.takeOutsideChange(text) }
-            context.coordinator.invalidateHighlighting()
-
-            if !foldedLines.isEmpty {
-                context.coordinator.applyFoldVisuals()
-                context.coordinator.lastAppliedFoldedLines = foldedLines
-            }
-        }
+        context.coordinator.document = document
+        context.coordinator.takeDocumentText(document?.content ?? text)
 
         if scrollView.identifier?.rawValue != filePath {
             scrollView.identifier = filePath.map { NSUserInterfaceItemIdentifier(rawValue: $0) }
         }
 
-        let needsViewportSync = didModelTextChange || didFontChange
-        let needsHighlightRefresh = didModelTextChange
-            || didLanguageChange
+        let needsViewportSync = didFontChange
+        let needsHighlightRefresh = didLanguageChange
             || didThemeChange
             || didFontChange
             || didDiagnosticsChange
@@ -412,6 +407,18 @@ final class NativeEditorTextView: NSTextView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         editorCoordinator?.contextMenu(for: self, event: event) ?? super.menu(for: event)
+    }
+
+    /// Also when an input method gives up what it was composing, which AppKit
+    /// does not report as a change of text.
+    override func unmarkText() {
+        super.unmarkText()
+        editorCoordinator?.catchUpSoon()
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        if !hasMarkedText() { editorCoordinator?.catchUpSoon() }
     }
 
     override func scrollRangeToVisible(_ range: NSRange) {

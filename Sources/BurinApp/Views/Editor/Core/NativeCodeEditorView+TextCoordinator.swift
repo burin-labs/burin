@@ -10,6 +10,7 @@
 //
 
 import AppKit
+import Combine
 import LSPClient
 import SwiftUI
 
@@ -107,10 +108,18 @@ extension NativeCodeEditorView {
         }
         var filePath: String?
         var isUpdatingFromTextView = false
-        /// The text this editor and the document last agreed on. The text view
-        /// can be ahead: characters an input method is still composing are not
-        /// the document's yet.
+        /// The last text of this editor that the document has, or of the document
+        /// that this editor has. Either can be ahead: characters an input method
+        /// is still composing are not the document's yet, and what an agent
+        /// changed meanwhile is not this editor's.
         var documentText = ""
+        weak var document: DocumentModel? {
+            didSet {
+                guard document !== oldValue else { return }
+                documentChanges = document?.didChange.sink { [weak self] in self?.documentDidChange() }
+            }
+        }
+        private var documentChanges: AnyCancellable?
         /// While the text view takes a change made outside it.
         var isTakingOutsideChange = false
         var language: String = ""

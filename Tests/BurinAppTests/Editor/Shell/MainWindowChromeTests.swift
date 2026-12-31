@@ -27,7 +27,7 @@ final class MainWindowChromeTests: XCTestCase {
         XCTAssertEqual(window.titleVisibility, .hidden)
         XCTAssertFalse(window.isDocumentEdited)
 
-        document.content = "changed"
+        document.change(to: "changed", basedOn: document.content)
         settle(0.3)
         XCTAssertTrue(window.isDocumentEdited)
 

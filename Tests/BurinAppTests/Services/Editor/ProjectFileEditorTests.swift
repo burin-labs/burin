@@ -40,7 +40,7 @@ final class ProjectFileEditorTests: XCTestCase {
     func testATabWithUnsavedEditsKeepsThemAndStaysUnsaved() throws {
         let path = try file("old\n")
         let document = open(path)
-        document.content = "typed\nold\n"
+        document.change(to: "typed\nold\n", basedOn: document.content)
         rename(path, line: 1, from: 0)
         XCTAssertEqual(document.content, "typed\nnew\n")
         XCTAssertTrue(document.hasUnsavedChanges)
@@ -71,7 +71,7 @@ final class ProjectFileEditorTests: XCTestCase {
     func testAFileAnAgentChangedNeverReplacesUnsavedEdits() throws {
         let path = try file("old\n")
         let document = open(path)
-        document.content = "typed\n"
+        document.change(to: "typed\n", basedOn: document.content)
         try "agent\n".write(toFile: path, atomically: true, encoding: .utf8)
         document.readDiskChange()
         XCTAssertEqual(document.content, "typed\n")
@@ -87,7 +87,7 @@ final class ProjectFileEditorTests: XCTestCase {
     func testReplaceInProjectChangesTheOpenTextWhereverItHasMoved() async throws {
         let path = try file("old\n")
         let document = open(path)
-        document.content = "typed old\n\nold\n"
+        document.change(to: "typed old\n\nold\n", basedOn: document.content)
         let search = try await searchForOld()
         XCTAssertEqual(search.resultCount, 1)
         search.replaceAll()
@@ -127,7 +127,7 @@ final class ProjectFileEditorTests: XCTestCase {
         let requestedAt = Date()
         Thread.sleep(forTimeInterval: 0.02)
         try "a line\nold\n".write(toFile: closed, atomically: true, encoding: .utf8)
-        document.content = "typed\nold\n"
+        document.change(to: "typed\nold\n", basedOn: document.content)
         let range = LSPRange(start: LSPPosition(line: 0, character: 0), end: LSPPosition(line: 0, character: 3))
         ProjectFileEditor.apply(LSPWorkspaceEdit(
             changes: Dictionary(uniqueKeysWithValues: [closed, tab, untouched].map {

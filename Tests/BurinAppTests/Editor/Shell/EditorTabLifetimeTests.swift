@@ -79,7 +79,7 @@ final class EditorTabLifetimeTests: XCTestCase {
     func testARenameFindsUnsavedEditsInAnotherWindow() throws {
         try open("first.swift")
         let document = try XCTUnwrap(UnsavedChangesManager.shared.openDocuments.first { $0.key.hasSuffix("first.swift") }?.value)
-        document.content = "let unsaved = 1\n"
+        document.change(to: "let unsaved = 1\n", basedOn: document.content)
         let otherServices = EditorServices()
         let other = NSHostingView(rootView: EditorView(
             initialProjectPath: nil, launchOptions: FirstRunLaunchOptions(arguments: []), services: otherServices

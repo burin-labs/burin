@@ -32,10 +32,8 @@ extension CodeEditorView {
             : nil
 
         NativeCodeEditorView(
-            text: Binding(
-                get: { [document] in document.content },
-                set: { [document, lineIndex] in document.take($0, from: lineIndex) }
-            ),
+            text: .constant(document.content),
+            document: document,
             font: themeManager.editorNSFont,
             textColor: swuiColorToNSColor(colors.editorForeground),
             backgroundColor: swuiColorToNSColor(colors.editorBackground),

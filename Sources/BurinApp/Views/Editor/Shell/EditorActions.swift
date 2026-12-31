@@ -54,7 +54,7 @@ extension EditorView {
         if formatter.trimTrailingWhitespace {
             let trimmed = formatter.trimTrailingWhitespaceFromLines(doc.content)
             if trimmed != doc.content {
-                doc.content = trimmed
+                doc.change(to: trimmed, basedOn: doc.content)
             }
         }
 
@@ -65,12 +65,7 @@ extension EditorView {
 
         let languageId = ProjectStateManager.shared.effectiveLanguageId(forPath: path)
         do {
-            if let formatted = try await formatter.format(filePath: path, languageId: languageId) {
-                if formatted != doc.content {
-                    doc.content = formatted
-                    await doc.save()
-                }
-            }
+            try await doc.format { try await formatter.format(filePath: path, languageId: languageId) }
         } catch {
             NotificationManager.shared.addNotification(
                 .warning("Format failed: \(error.localizedDescription)")
@@ -123,7 +118,7 @@ extension EditorView {
             openFile(at: file.originalPath)
             guard let doc = openDocuments[file.originalPath] else { continue }
             if doc.content != file.cachedContent {
-                doc.content = file.cachedContent
+                doc.change(to: file.cachedContent, basedOn: doc.content)
             }
         }
         if let first = files.first {
@@ -277,7 +272,7 @@ extension EditorView {
             preferredExtension: ext
         )
         openFile(at: path)
-        openDocuments[path]?.content = content
+        openDocuments[path]?.change(to: content, basedOn: "")
         openDocuments[path]?.markAsUnsavedDraft()
         selectedFilePath = path
     }

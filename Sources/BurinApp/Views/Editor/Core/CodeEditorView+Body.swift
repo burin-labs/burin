@@ -98,7 +98,7 @@ extension CodeEditorView {
                 // Only the pane the text came from may correct it; another one
                 // can be behind.
                 guard document.textSource === lineIndex else { return }
-                if let text = lineIndex.correction(of: document.content) { document.take(text, from: lineIndex) }
+                if let text = lineIndex.correction(of: document.content) { document.change(to: text, basedOn: document.content, by: lineIndex) }
             }
             .onReceive(NotificationCenter.default.publisher(for: .findInFile)) { _ in
                 find.isVisible = true
