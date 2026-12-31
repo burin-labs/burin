@@ -24,7 +24,7 @@ setup:
 	else echo "pnpm not found: skipped the Node tools. Building Burin does not need them."; fi
 
 build:
-	cd $(TUI) && cargo build $(ARGS)
+	cd $(TUI) && cargo build -p burin-tui-app $(ARGS)
 
 run:
 	cd $(TUI) && cargo run -p burin-tui-app $(ARGS)
