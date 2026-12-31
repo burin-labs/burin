@@ -133,7 +133,7 @@ extension LLMPanelView {
     var personasSection: some View {
         if showsPersonasSection {
             VStack(alignment: .leading, spacing: 8) {
-                Button(action: { withAnimation(.easeInOut(duration: 0.18)) { isPersonasExpanded.toggle() } }, label: {
+                Button(action: { withAnimation(BurinMotion.standard) { isPersonasExpanded.toggle() } }, label: {
                     HStack(spacing: 6) {
                         Image(systemName: isPersonasExpanded ? "chevron.down" : "chevron.right")
                             .font(AgentTypography.font(9, weight: .semibold, minimum: 8))
@@ -175,7 +175,7 @@ extension LLMPanelView {
             .padding(.horizontal, 12)
             .padding(.top, 8)
             .padding(.bottom, isPersonasExpanded ? 12 : 8)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.18))
+            .background(BurinColors.surfaceSubtle)
         }
     }
 
@@ -202,7 +202,7 @@ extension LLMPanelView {
                     }
                 }
                 .padding(2)
-                .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+                .background(BurinColors.surfaceSubtle)
                 .continuousCornerRadius(BurinCornerRadius.md)
                 .accessibilityIdentifier("testbench.run.modePicker")
                 .accessibilityElement(children: .contain)
@@ -243,7 +243,7 @@ extension LLMPanelView {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.16))
+        .background(BurinColors.surfaceSubtle)
         .borderBottom()
     }
 

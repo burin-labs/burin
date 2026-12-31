@@ -35,7 +35,7 @@ struct MentionPopupView: View {
                     .frame(maxHeight: 180)
                     .onChange(of: manager.selectedIndex) {
                         if let id = manager.results[safe: manager.selectedIndex]?.id {
-                            withAnimation(.easeOut(duration: 0.1)) {
+                            withAnimation(BurinMotion.quick) {
                                 proxy.scrollTo(id, anchor: .center)
                             }
                         }

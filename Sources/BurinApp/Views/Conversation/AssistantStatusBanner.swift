@@ -1,0 +1,72 @@
+//
+//  AssistantStatusBanner.swift
+//  burin
+//
+
+import AppKit
+import SwiftUI
+
+/// Why the chosen model cannot answer, and what to do about it. The message is
+/// never cut short, and a command it names can be copied.
+struct AssistantStatusBanner: View {
+    let banner: LLMPanelView.BannerInfo
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: BurinSpacing.sm) {
+            Image(systemName: banner.icon)
+                .font(.burin(BurinFontSize.body, weight: .medium))
+                .foregroundStyle(banner.color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: BurinSpacing.sm) {
+                Text(styledMessage)
+                    .font(.burin(BurinFontSize.body))
+                    .foregroundStyle(banner.color)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if banner.action != nil || command != nil {
+                    // Side by side when both names fit whole, otherwise stacked.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: BurinSpacing.sm) { actions.fixedSize() }
+                        VStack(alignment: .leading, spacing: BurinSpacing.xsm) { actions }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(banner.color.opacity(0.08))
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if let command {
+            BurinActionButton(title: L10n.LLMPanelExt.copyCommand, systemImage: "doc.on.doc", isCompact: true) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(command, forType: .string)
+            }
+            .help(command)
+            .accessibilityHint(command)
+        }
+        if let action = banner.action {
+            BurinActionButton(title: action.title, isCompact: true, action: action.perform)
+                .accessibilityHint(banner.message)
+        }
+    }
+
+    /// Status messages write a command between backticks.
+    private var styledMessage: AttributedString {
+        (try? AttributedString(
+            markdown: banner.message,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        )) ?? AttributedString(banner.message)
+    }
+
+    private var command: String? { Self.command(in: styledMessage) }
+
+    static func command(in message: AttributedString) -> String? {
+        message.runs
+            .first { $0.inlinePresentationIntent?.contains(.code) == true }
+            .map { String(message[$0.range].characters) }
+    }
+}
