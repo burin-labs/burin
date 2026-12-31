@@ -284,7 +284,7 @@ extension EditorView {
             showDebugLaunch = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .toggleDebugSidebar)) { _ in
-            showDebugSidebar.toggle()
+            paneSizes.toggle(.debugSidebar, &showDebugSidebar)
         }
         .onChange(of: debugManager.isDebugging) {
             if debugManager.isDebugging {

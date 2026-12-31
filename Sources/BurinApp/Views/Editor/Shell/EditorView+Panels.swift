@@ -70,6 +70,7 @@ extension EditorView {
     /// Shows one of the sidebar's tabs, opening the sidebar if it is hidden.
     func openSidebar(_ tab: ProjectSidebarTab) {
         showFileSidebar = true
+        paneSizes.askedFor = .fileTree
         projectSidebarTab = tab
     }
 

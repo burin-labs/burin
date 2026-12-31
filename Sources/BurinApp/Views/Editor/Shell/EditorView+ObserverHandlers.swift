@@ -379,15 +379,16 @@ extension EditorView {
             runSelectedConfiguration: launchPreferredRunConfiguration
         ))
         .onReceive(NotificationCenter.default.publisher(for: .toggleSidebar)) { _ in
-            showLLMPanel.toggle()
+            paneSizes.toggle(.agent, &showLLMPanel)
         }
         .onReceive(NotificationCenter.default.publisher(for: .toggleFileSidebar)) { _ in
-            showFileSidebar.toggle()
+            paneSizes.toggle(.fileTree, &showFileSidebar)
         }
         .modifier(DebugObserversModifier(
             debugBar: $debugBar,
             isDebugging: debugManager.isDebugging,
             showSessionPane: $showSessionPane,
+            paneSizes: paneSizes,
             showTerminal: $showTerminal,
             bottomPanelTab: $bottomPanelTab,
             layoutPreference: $layoutPreference,

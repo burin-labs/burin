@@ -55,6 +55,64 @@ final class WorkbenchColumnLayoutTests: XCTestCase {
         assertFits(layout, in: 2560)
     }
 
+    func testThePaneAskedForGivesWayLast() {
+        let both: [Pane: CGFloat] = [.fileTree: 420, .agent: 760]
+        let sidebar = Layout.resolve(containerWidth: 1280, requested: both, askedFor: .fileTree)
+        XCTAssertEqual(sidebar.width(of: .fileTree), 420)
+        XCTAssertEqual(sidebar.width(of: .agent), 418)
+        let assistant = Layout.resolve(containerWidth: 1280, requested: both, askedFor: .agent)
+        XCTAssertEqual(assistant.width(of: .agent), 678)
+
+        // Too narrow for both at their minimums.
+        XCTAssertEqual(Layout.resolve(containerWidth: 900, requested: both, askedFor: .fileTree).collapsedPanes, [.agent])
+        for pane in Pane.allCases {
+            let layout = Layout.resolve(containerWidth: Self.minimumWindowWidth, requested: Self.defaultRequests, askedFor: pane)
+            XCTAssertNotNil(layout.width(of: pane), "\(pane) was asked for and is not on screen")
+            assertFits(layout, in: Self.minimumWindowWidth)
+        }
+    }
+
+    /// The window has no room for the sessions pane, so its command must show
+    /// it, not close what nobody can see.
+    func testTogglingAPaneThatHasNoRoomBringsItUp() throws {
+        let sizes = WorkbenchPaneSizes(LayoutPreference())
+        let hosting = NSHostingView(rootView: columns(sizes, open: Set(Pane.allCases)))
+        hosting.frame = CGRect(x: 0, y: 0, width: Self.minimumWindowWidth, height: 400)
+        func settle() {
+            for _ in 0..<10 {
+                hosting.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+        }
+        settle()
+        XCTAssertTrue(sizes.collapsed.contains(.sessions))
+        var isOpen = true
+        sizes.toggle(.sessions, &isOpen)
+        settle()
+        XCTAssertTrue(isOpen)
+        XCTAssertFalse(sizes.collapsed.contains(.sessions))
+        sizes.toggle(.sessions, &isOpen)
+        XCTAssertFalse(isOpen)
+
+        // Opening a pane is asking for it.
+        hosting.rootView = columns(sizes, open: [.fileTree, .agent, .sessions])
+        settle()
+        hosting.rootView = columns(sizes, open: Set(Pane.allCases))
+        settle()
+        XCTAssertEqual(sizes.askedFor, .debugSidebar)
+        XCTAssertFalse(sizes.collapsed.contains(.debugSidebar))
+    }
+
+    private func columns(
+        _ sizes: WorkbenchPaneSizes, open: Set<Pane>
+    ) -> WorkbenchColumns<Color, Color, Color, Color, Color> {
+        WorkbenchColumns(
+            sizes: sizes, buttonSpace: WindowButtonSpace(), openPanes: open, sessionsWidth: 360,
+            fileTreeOnLeft: true, assistantOnRight: true,
+            fileTree: .red, assistant: .green, center: .white, debugSidebar: .blue, sessions: .gray
+        )
+    }
+
     /// Every combination of open panes at every width from the window
     /// minimum up keeps the center column and each visible pane at or above
     /// its minimum and sums exactly to the window.

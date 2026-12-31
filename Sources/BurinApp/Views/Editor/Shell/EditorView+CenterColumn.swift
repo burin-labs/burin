@@ -48,7 +48,12 @@ extension EditorView {
             if debugBar.isVisible(isDebugging: debugManager.isDebugging) {
                 WorkbenchDebugBar(
                     debugManager: debugManager,
-                    showSessionPane: $showSessionPane,
+                    showSessionPane: Binding {
+                        showSessionPane
+                    } set: { isShown in
+                        showSessionPane = isShown
+                        if isShown { paneSizes.askedFor = .sessions }
+                    },
                     onPlay: { triggerDebugForActiveFile() },
                     onRerun: { rerunLastDebug() },
                     canPlay: isActiveFileDebuggable
