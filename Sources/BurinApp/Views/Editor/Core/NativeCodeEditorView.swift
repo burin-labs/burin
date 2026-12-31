@@ -82,7 +82,9 @@ struct NativeCodeEditorView: NSViewRepresentable {
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
-        scrollView.drawsBackground = false
+        // Shows behind an always-visible scroll bar, whose track is nearly clear.
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = backgroundColor
         scrollView.borderType = .noBorder
         let clipView = NSClipView(frame: scrollView.bounds)
         clipView.postsBoundsChangedNotifications = true
@@ -226,6 +228,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         textView.setAccessibilityLabel(editorAccessibilityLabel)
         textView.setAccessibilityHelp(String(localized: "Edit source code. Multi-cursor selections are announced as they change."))
         documentView.backgroundColor = backgroundColor
+        scrollView.backgroundColor = backgroundColor
 
         if didLanguageChange || didThemeChange || didFontChange || didDiagnosticsChange || didDiffHighlightsChange {
             context.coordinator.invalidateHighlighting()
