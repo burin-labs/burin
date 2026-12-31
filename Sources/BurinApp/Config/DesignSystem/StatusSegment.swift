@@ -7,10 +7,10 @@ import SwiftUI
 struct StatusSegmentModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .padding(.horizontal, BurinSpacing.xsm)
+            .padding(.vertical, BurinSpacing.xxs)
             .background(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                RoundedRectangle(cornerRadius: BurinCornerRadius.sm, style: .continuous)
                     .fill(BurinColors.surfaceSubtle)
             )
     }

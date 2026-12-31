@@ -56,7 +56,7 @@ struct BurinToggleStyle: ToggleStyle {
                 .shadow(radius: BurinControlTokens.switchThumbShadowRadius, y: BurinControlTokens.switchThumbShadowOffset)
         }
         .frame(width: width, height: height)
-        .animation(.easeOut(duration: BurinControlTokens.toggleDuration), value: isOn)
+        .animation(BurinMotion.quick, value: isOn)
     }
 
     private func box(isOn: Bool) -> some View {

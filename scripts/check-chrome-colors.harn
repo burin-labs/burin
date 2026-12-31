@@ -1,6 +1,13 @@
 import { parse_args } from "std/cli"
 import { find_files } from "std/fs"
 import { rules_search } from "std/rules"
+import {
+  RatchetVocabulary,
+  Violation,
+  check_baseline,
+  read_baseline,
+  write_refreshed_baseline,
+} from "./lib/count-ratchet"
 import { require_evidence } from "./lib/gate-evidence"
 
 // Product chrome must read its color from the generated theme authority
@@ -21,9 +28,25 @@ import { require_evidence } from "./lib/gate-evidence"
 // and `Color(hex: "#RRGGBB")` pin a pixel value at the call site. The same
 // initializers reading variables (`Color(red: r, green: g, blue: b)`) are
 // adapters that project data into a color and are structurally allowed.
+//
+// Design literals. Radii, text sizes, animations, and AppKit background colors
+// have one owner, `Config/DesignSystem/`. Everywhere else they are ratcheted:
+// `scripts/config/design-literal-baseline.json` records how many of each kind a
+// file still carries, a file without an entry may carry none, and `--write` only
+// lowers a number. Converting a directory drops its entries and closes it.
 const SCAN_ROOTS = ["Sources/BurinApp"]
 
-const SETTINGS_TOKEN_ROOT = "Sources/BurinApp/Views/Settings/"
+const DESIGN_SYSTEM_ROOT = "Sources/BurinApp/Config/DesignSystem/"
+
+const LITERAL_BASELINE = "scripts/config/design-literal-baseline.json"
+
+const LITERAL_VOCABULARY: RatchetVocabulary = {
+  unit: "design literal(s)",
+  cap_label: "new-file cap",
+  entry_label: "recorded file",
+  refusal_label: "files with new design literals",
+  cap_flag_name: "cap",
+}
 
 const SKIP_SEGMENTS = ["/.build/", "/DerivedData/"]
 
@@ -95,6 +118,18 @@ const BLIND_SPOTS = [
   "Whether an allowlisted file's colors are still content. The gate checks that an "
     + "exemption is used, never that its written reason is still true.",
 ]
+
+// AppKit's window, control, text, and separator greys do not follow the theme
+// pack, so they cut neutral strips through a tinted window.
+const SYSTEM_BACKGROUND_PATTERN =
+  "\\.(windowBackgroundColor|controlBackgroundColor|textBackgroundColor|underPageBackgroundColor|separatorColor|windowBackground)([^A-Za-z0-9_]|$)"
+
+// A curve written at a call site ignores Reduce Motion. `BurinMotion` owns the
+// curves and answers with no animation when motion is reduced.
+const MOTION_CURVE_PATTERN =
+  "\\.(easeInOut|easeOut|easeIn|linear|spring|interactiveSpring|interpolatingSpring|snappy|smooth|bouncy|timingCurve)\\s*\\("
+
+const MOTION_DEFAULT_PATTERN = "withAnimation\\s*(\\{|\\(\\s*\\.)|\\.animation\\(\\s*\\."
 
 const HUE_PATTERN = "\\.(blue|purple|indigo)([^A-Za-z0-9_:]|$)"
 
@@ -295,6 +330,18 @@ pub fn chrome_color_finding(line: string) -> string {
   return ""
 }
 
+/** Classify one comment-stripped line for the literals the design system owns. */
+pub fn design_literal_finding(line: string) -> string {
+  if regex_match(SYSTEM_BACKGROUND_PATTERN, line) != nil {
+    return "system background color"
+  }
+  if regex_match(MOTION_CURVE_PATTERN, line) != nil
+    || regex_match(MOTION_DEFAULT_PATTERN, line) != nil {
+    return "animation literal"
+  }
+  return ""
+}
+
 pub fn content_rule_for(path: string) -> dict {
   for rule in CONTENT_ALLOWLIST {
     if rule.path == path {
@@ -304,27 +351,56 @@ pub fn content_rule_for(path: string) -> dict {
   return {allowed: false}
 }
 
-fn scan_file(
-  fs: HarnessFs,
-  rules: HarnessRules,
-  root: string,
-  rel: string,
-  token_rules: HarnessRules? = nil,
-) -> list {
-  let findings = []
+type FileScan = {colors: list, literals: list}
+
+fn scan_file(fs: HarnessFs, rules: HarnessRules, root: string, rel: string) -> FileScan {
+  let colors = []
+  let literals = []
+  const owned = rel.starts_with(DESIGN_SYSTEM_ROOT)
   const source = fs.read_text(path_join(root, rel))
   const lines = split(source, "\n")
   for index in range(0, len(lines)) {
-    const kind = chrome_color_finding(strip_comment(to_string(lines[index])))
-    if kind != "" && (token_rules == nil || !(content_rule_for(rel).allowed ?? false)) {
-      findings = findings
-        + [{path: rel, line: index + 1, kind: kind, source: trim(to_string(lines[index]))}]
+    const text = to_string(lines[index])
+    const code = strip_comment(text)
+    const color = chrome_color_finding(code)
+    if color != "" {
+      colors.push({path: rel, line: index + 1, kind: color, source: trim(text)})
+    }
+    const literal = if owned {
+      ""
+    } else {
+      design_literal_finding(code)
+    }
+    if literal != "" {
+      literals.push({path: rel, line: index + 1, kind: literal, source: trim(text)})
     }
   }
-  if token_rules != nil {
-    findings = findings + design_token_findings(token_rules, source, rel)
+  return {colors: colors, literals: literals + design_token_findings(rules, source, rel)}
+}
+
+/** Ratchet entries are per file and kind, so one kind cannot pay for another. */
+fn literal_key(finding: dict) -> string {
+  return to_string(finding.path) + "#" + to_string(finding.kind)
+}
+
+fn literal_counts(literals: list) -> dict {
+  let counts = {}
+  for finding in literals {
+    const key = literal_key(finding)
+    counts[key] = (to_int(counts[key]) ?? 0) + 1
   }
-  return findings
+  return counts
+}
+
+fn literal_verdicts(fs: HarnessFs, root: string, literals: list) -> list<Violation> {
+  const path = path_join(root, LITERAL_BASELINE)
+  // No baseline means nothing is grandfathered, never that nothing is checked.
+  const baseline = if fs.exists(path) {
+    read_baseline(fs, path)
+  } else {
+    {cap: 0, existing: {}}
+  }
+  return check_baseline(literal_counts(literals), baseline, LITERAL_VOCABULARY)
 }
 
 pub fn check_chrome_colors(
@@ -339,8 +415,9 @@ pub fn check_chrome_colors(
     path_normalize(root)
   }
   let scanned = 0
-  let settings_token_files = 0
+  let literal_files = 0
   let violations = []
+  let literals = []
   let allowed = []
   let allowlisted_paths = {}
   for scan_root in SCAN_ROOTS {
@@ -350,44 +427,47 @@ pub fn check_chrome_colors(
         continue
       }
       scanned = scanned + 1
-      const settings_tokens = rel.starts_with(SETTINGS_TOKEN_ROOT)
-      if settings_tokens {
-        settings_token_files = settings_token_files + 1
+      if !rel.starts_with(DESIGN_SYSTEM_ROOT) {
+        literal_files = literal_files + 1
       }
-      const findings = scan_file(
-        fs,
-        rules,
-        resolved_root,
-        rel,
-        if tokens || settings_tokens {
-          rules
-        } else {
-          nil
-        },
-      )
-      if len(findings) == 0 {
+      const scan = scan_file(fs, rules, resolved_root, rel)
+      // The design system may compute a size or radius; only the inventory lists it.
+      if tokens || !rel.starts_with(DESIGN_SYSTEM_ROOT) {
+        literals = literals + scan.literals
+      }
+      if len(scan.colors) == 0 {
         continue
       }
       const rule = content_rule_for(rel)
-      if !tokens && !settings_tokens && (rule.allowed ?? false) {
+      if rule.allowed ?? false {
         allowlisted_paths = allowlisted_paths + {[rel]: true}
         allowed = allowed
-          + [{path: rel, category: rule.category, reason: rule.reason, count: len(findings)}]
+          + [{path: rel, category: rule.category, reason: rule.reason, count: len(scan.colors)}]
       } else {
-        violations = violations + findings
+        violations = violations + scan.colors
       }
     }
   }
   require_evidence(scanned, "chrome color gate", "Swift files under " + join(SCAN_ROOTS, ", "))
-  if !tokens {
-    require_evidence(
-      settings_token_files,
-      "Settings design tokens",
-      "authored Swift files under ${SETTINGS_TOKEN_ROOT}",
-    )
-  }
   let unused = []
-  if !tokens {
+  let advisories = []
+  if tokens {
+    violations = violations + literals
+  } else {
+    require_evidence(
+      literal_files,
+      "design literals",
+      "authored Swift files outside ${DESIGN_SYSTEM_ROOT}",
+    )
+    for verdict in literal_verdicts(fs, resolved_root, literals) {
+      if !verdict.blocking {
+        advisories.push(verdict.key + ": " + verdict.message)
+        continue
+      }
+      for finding in literals.filter({ row -> literal_key(row) == verdict.key }) {
+        violations.push({...finding, detail: verdict.message})
+      }
+    }
     for rule in CONTENT_ALLOWLIST {
       if !(allowlisted_paths[rule.path] ?? false) {
         unused = unused + [to_string(rule.path)]
@@ -402,22 +482,23 @@ pub fn check_chrome_colors(
       "chrome-colors"
     },
     scanned_files: scanned,
-    settings_token_files: settings_token_files,
+    literal_files: literal_files,
+    literal_counts: literal_counts(literals),
+    literal_count: len(literals),
+    advisories: advisories,
     violations: violations,
     violation_count: len(violations),
     allowed: allowed,
     allowed_count: len(allowed),
     unused_allowlist_entries: unused,
     blind_spots: BLIND_SPOTS
-      + if tokens || settings_token_files > 0 {
-        [
-          "Font and radius calls are matched with the Swift syntax tree, including multi-line calls. "
-            + "The audit cannot resolve indirect constants, other custom font factories, spacing, or Rust terminal styles. "
-            + "Authored content exemptions apply only to colors, not to typography or radii. Color limitations above still apply.",
-        ]
-      } else {
-        []
-      },
+      + [
+        "Font and radius calls are matched with the Swift syntax tree, including multi-line calls. "
+          + "The audit cannot resolve indirect constants, other custom font factories, spacing, or Rust terminal styles. "
+          + "Authored content exemptions apply only to colors, not to typography or radii.",
+        "The ratchet counts literals per file and kind. Replacing one recorded literal with another of "
+          + "the same kind in the same file keeps the count and passes.",
+      ],
   }
 }
 
@@ -450,8 +531,13 @@ fn render_report(report: dict) -> string {
           + " Swift file(s) scanned; "
           + to_string(report.allowed_count)
           + " content-color file(s) exempted; no hard-coded chrome colors. "
-          + "Settings metrics: ${report.settings_token_files} authored files checked.",
+          + "Design literals: ${report.literal_files} files checked, ${report.literal_count} recorded, none new.",
       ]
+        + if len(report.advisories) > 0 {
+          ["${len(report.advisories)} baseline entries can be lowered; run with --write."]
+        } else {
+          []
+        }
         + render_blind_spots(report.blind_spots),
       "\n",
     )
@@ -464,7 +550,8 @@ fn render_report(report: dict) -> string {
           + " hard-coded chrome value(s)",
         "",
         "Route product chrome through BurinColors (generated from spec/theme-packs.json).",
-        "Settings font sizes and radii must use BurinFontSize and BurinCornerRadius.",
+        "Use BurinFontSize, BurinCornerRadius, and BurinMotion instead of literals, and a BurinColors",
+        "surface instead of an AppKit background color. A file's recorded literals may only decrease.",
         "If a color describes authored content rather than chrome, add a justified",
         "CONTENT_ALLOWLIST entry in scripts/check-chrome-colors.harn.",
         "",
@@ -475,7 +562,12 @@ fn render_report(report: dict) -> string {
           "- " + to_string(violation.path) + ":" + to_string(violation.line) + " ["
             + to_string(violation.kind)
             + "] "
-            + to_string(violation.source),
+            + to_string(violation.source)
+            + if (violation?.detail ?? "") == "" {
+              ""
+            } else {
+              " (" + to_string(violation.detail) + ")"
+            },
         ]
     }
   }
@@ -495,6 +587,7 @@ fn arg_spec() -> list {
     {kind: "flag", name: "json", flags: ["--json"], default: false},
     {kind: "flag", name: "check", flags: ["--check"], default: false},
     {kind: "flag", name: "tokens", flags: ["--tokens"], default: false},
+    {kind: "flag", name: "write", flags: ["--write"], default: false},
   ]
 }
 
@@ -502,7 +595,7 @@ fn main(harness: Harness) {
   const parsed = parse_args(argv, arg_spec())
   if parsed?._help ?? false {
     harness.stdio.println(
-      "usage: harn run scripts/check-chrome-colors.harn -- [--check] [--tokens] [--json] [--root PATH]",
+      "usage: harn run scripts/check-chrome-colors.harn -- [--check|--write] [--tokens] [--json] [--root PATH]",
     )
     return nil
   }
@@ -516,6 +609,20 @@ fn main(harness: Harness) {
     to_string(parsed?.root ?? ""),
     parsed?.tokens ?? false,
   )
+  if parsed?.write ?? false {
+    const written = write_refreshed_baseline(
+      harness.fs,
+      path_join(report.root, LITERAL_BASELINE),
+      report.literal_counts,
+      0,
+      0,
+      LITERAL_VOCABULARY,
+    )
+    harness.stdio.println(
+      "wrote ${LITERAL_BASELINE}: ${report.literal_count} literal(s) in ${len(keys(written.existing))} entries",
+    )
+    return nil
+  }
   if parsed?.json ?? false {
     harness.stdio.println(json_stringify_pretty(report))
   } else {

@@ -5,21 +5,31 @@ import SwiftUI
 /// `.roundedBorder` style is owned by this directory, and `lint:swift` rejects it elsewhere.
 /// Inline editors and search chrome that draw their own container keep `.plain`.
 struct BurinTextFieldStyle: TextFieldStyle {
-    @Environment(\.controlSize) private var controlSize
-    @Environment(\.isEnabled) private var isEnabled
-
     // SwiftUI's `TextFieldStyle` requirement is underscore-named.
     // swiftlint:disable:next identifier_name
     func _body(configuration: TextField<_Label>) -> some View {
-        let isCompact = controlSize == .small || controlSize == .mini
-        let shape = RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous)
         configuration
             .textFieldStyle(.plain)
+            .modifier(BurinTextFieldChrome())
+    }
+}
+
+private struct BurinTextFieldChrome: ViewModifier {
+    @Environment(\.controlSize) private var controlSize
+    @Environment(\.isEnabled) private var isEnabled
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        let isCompact = controlSize == .small || controlSize == .mini
+        let shape = RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous)
+        content
+            .focused($isFocused)
             .font(.burin(isCompact ? BurinFontSize.bodyLarge : BurinFontSize.subheadline))
             .padding(.horizontal, isCompact ? BurinControlTokens.fieldCompactHorizontalInset : BurinControlTokens.fieldHorizontalInset)
             .padding(.vertical, isCompact ? BurinControlTokens.entryCompactVerticalInset : BurinControlTokens.entryVerticalInset)
             .background(shape.fill(BurinColors.surfaceSubtle))
             .overlay(shape.stroke(BurinColors.border, lineWidth: BurinControlTokens.borderWidth))
+            .burinFocusRing(isFocused)
             .contentShape(shape)
             .opacity(isEnabled ? 1 : BurinControlTokens.disabledOpacity)
     }

@@ -6,6 +6,7 @@
 //  small SwiftUI surfaces without pulling in the full Settings view.
 //
 
+import AppKit
 import Foundation
 import SwiftUI
 
@@ -45,7 +46,11 @@ final class AccessibilityPreferences: ObservableObject {
         self.singleHandInputEnabled = defaults.bool(forKey: BurinAccessibilityDefaultsKey.singleHandInput)
     }
 
-    static func shouldReduceMotion(systemReducedMotion: Bool, defaults: UserDefaults = .standard) -> Bool {
+    /// Motion is reduced when either the system setting or Burin's own switch asks for it.
+    nonisolated static func shouldReduceMotion(
+        systemReducedMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
         systemReducedMotion || defaults.bool(forKey: BurinAccessibilityDefaultsKey.reduceMotion)
     }
 
