@@ -645,16 +645,54 @@ final class Session {
         }
         // A reply that is still arriving never settles.
         if command["settle"] as? Bool == false { return ["first_ms": ms(start, first.ns)] }
-        let settled = try settle(watcher, after: start, quietMs: command["quiet_ms"] as? Double ?? 400, timeoutMs: max(timeout, 30_000))
+        // The tab strip can change and go still well before the text arrives,
+        // so the text is waited for first.
+        var filled: Change?
+        let deadline = Date(timeIntervalSinceNow: timeout / 1_000)
+        while textArea != nil, filled == nil {
+            filled = watcher.contentChanges(since: start).first { ($0.text ?? 0) > 300 }
+            if filled == nil, Date() > deadline {
+                let most = watcher.contentChanges(since: start).compactMap(\.text).max() ?? 0
+                throw Failure("no new text appeared in the editor area in \(Int(timeout)) ms (most changed at once: \(most))")
+            }
+            usleep(5_000)
+        }
+        let settled = try settle(watcher, after: filled?.ns ?? start, quietMs: command["quiet_ms"] as? Double ?? 400, timeoutMs: max(timeout, 30_000))
         _ = try checkedWindow()
         var shown = ["first_ms": ms(start, first.ns), "settle_ms": ms(start, settled)]
-        if textArea != nil {
-            guard let filled = watcher.contentChanges(since: start).first(where: { ($0.text ?? 0) > 300 }) else {
-                throw Failure("no new text appeared in the editor area")
-            }
-            shown["text_ms"] = ms(start, filled.ns)
-        }
+        if let filled { shown["text_ms"] = ms(start, filled.ns) }
         return shown
+    }
+
+    /// Presses a key that opens a file, then clicks after its first line and
+    /// types a letter as soon as text shows, as an impatient person would.
+    func ready(_ command: [String: Any]) throws -> [String: Any] {
+        let watcher = try live(), frame = try checkedWindow()
+        guard let part = command["text_area"] as? [Double], part.count == 4, let first = command["first_line"] as? String else {
+            throw Failure("needs text_area and first_line")
+        }
+        let at = try point(command["at"], in: frame), timeout = command["timeout_ms"] as? Double ?? 30_000
+        watcher.watchText(in: CGRect(x: frame.minX + part[0] * frame.width, y: frame.minY + part[1] * frame.height,
+                                     width: (part[2] - part[0]) * frame.width, height: (part[3] - part[1]) * frame.height))
+        defer { watcher.watchText(in: nil) }
+        let start = try press(command["key"] as? String ?? "return")
+        let deadline = start + UInt64(timeout * 1_000_000)
+        var filled: Change?
+        while filled == nil {
+            guard nowNs() < deadline else { throw Failure("no text appeared in the editor area") }
+            usleep(5_000)
+            filled = watcher.contentChanges(since: start).first { ($0.text ?? 0) > 300 }
+        }
+        mouse(.mouseMoved, at)
+        mouse(.leftMouseDown, at)
+        usleep(40_000)
+        mouse(.leftMouseUp, at)
+        let pressed = try press("z")
+        while (try textAt(command)["text"] as? String)?.hasPrefix(first + "z") != true {
+            guard nowNs() < deadline else { throw Failure("the letter never reached the end of the first line") }
+            usleep(5_000)
+        }
+        return ["text_ms": ms(start, filled!.ns), "letter_ms": ms(start, nowNs()), "letter_wait_ms": ms(pressed, nowNs())]
     }
 
     /// Presses keys one at a time and waits for each to show on the caret's row.
@@ -981,6 +1019,7 @@ final class Session {
         case "caret": return caret()
         case "title": return title()
         case "watch": return try watch(command)
+        case "ready": return try ready(command)
         case "text_at": return try textAt(command)
         case "view": return try view(command)
         case "drag_bar": return try dragBar(command)

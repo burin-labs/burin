@@ -701,6 +701,16 @@ class Trial:
         line = {key: text.count("\n", 0, max(0, seen[key] - (key == "last"))) + 1 for key in ("first", "last", "caret")}
         return {**seen, **line, "count": text.count("\n")}
 
+    def open_ready(self):
+        """Opening the large file as a person feels it: when its text shows, and
+        when a letter typed right after that is in the file."""
+        with open(self.project / "large.c") as file:
+            first = file.readline().rstrip("\n")
+        self.driver("act", key=self.keys["quick_open"], min_area=0.02)
+        self.driver("act", text="large.c", measure=False)
+        # Right of the first line's end, so the click lands after its last letter.
+        return self.driver("ready", key="return", text_area=EDITOR_TEXT, at=[0.45, 0.117], first_line=first)
+
     def large_scroll(self):
         """Opens the 50,000-line file and drags to its end at once, then to the
         middle, then to the end again once the app is calm."""
@@ -1081,7 +1091,7 @@ class Trial:
             self.measure("first_click", self.first_click)
         # Closer looks, by name only, each in an app of its own.
         (self.project / "nested.swift").write_text(nested_source()[0])
-        looks = {"outline": ([], self.outline), "large_scroll": ([], self.large_scroll), "resize_anchor": ([], self.resize_anchor),
+        looks = {"outline": ([], self.outline), "open_ready": ([], self.open_ready), "large_scroll": ([], self.large_scroll), "resize_anchor": ([], self.resize_anchor),
                  **{f"gutter_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.gutter_looks(scheme)) for scheme in ("light", "dark")}}
         for name, (args, body) in looks.items():
             if name in (self.options.scenarios or []):
