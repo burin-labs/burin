@@ -167,16 +167,23 @@ extension GitService {
         strategy: ApplyStrategy,
         message: String?
     ) async throws {
+        // Asked once: a merge without its commit would leave the tree half changed.
+        guard await Self.mayChange(targetRepoPath, openedFolder: projectRoot) else {
+            throw GitError.commandFailed(Self.needsTrustMessage)
+        }
+        func git(_ arguments: [String]) async -> GitProcessResult {
+            await Self.runGit(arguments, at: targetRepoPath, trusted: true)
+        }
         try await ensureCleanWorkingTree(at: targetRepoPath)
 
         switch strategy {
         case .squashMerge:
-            let mergeResult = await runGitWithStatus(["merge", "--squash", sourceBranch], at: targetRepoPath)
+            let mergeResult = await git(["merge", "--squash", sourceBranch])
             if mergeResult.exitCode != 0 {
                 throw GitError.commandFailed("git merge --squash failed: \(mergeResult.stderr)")
             }
             let commitMessage = message?.trimmedNonEmpty ?? "Apply delegated work from \(sourceBranch)"
-            let commitResult = await runGitWithStatus(["commit", "-m", commitMessage], at: targetRepoPath)
+            let commitResult = await git(["commit", "-m", commitMessage])
             if commitResult.exitCode != 0 {
                 throw GitError.commandFailed("git commit failed: \(commitResult.stderr)")
             }
@@ -186,16 +193,13 @@ extension GitService {
             if let commitMessage = message?.trimmedNonEmpty {
                 args += ["-m", commitMessage]
             }
-            let result = await runGitWithStatus(args, at: targetRepoPath)
+            let result = await git(args)
             if result.exitCode != 0 {
                 throw GitError.commandFailed("git merge --no-ff failed: \(result.stderr)")
             }
 
         case .cherryPick:
-            let result = await runGitWithStatus(
-                ["cherry-pick", "\(baseRef)..\(sourceBranch)"],
-                at: targetRepoPath
-            )
+            let result = await git(["cherry-pick", "\(baseRef)..\(sourceBranch)"])
             if result.exitCode != 0 {
                 throw GitError.commandFailed("git cherry-pick failed: \(result.stderr)")
             }
@@ -364,15 +368,18 @@ extension GitService {
     }
 
     /// Git in a project folder. Until the folder is trusted this only reads.
+    private nonisolated static func mayChange(_ directory: String, openedFolder: String?) async -> Bool {
+        await Task.detached(priority: .userInitiated) {
+            [directory, openedFolder].compactMap { $0 }.contains(where: WorkspaceTrustStore.shared.allowsProjectPrograms(in:))
+        }.value
+    }
+
     nonisolated static func runGit(
-        _ arguments: [String], at directory: String, openedFolder: String? = nil
+        _ arguments: [String], at directory: String, openedFolder: String? = nil, trusted: Bool? = nil
     ) async -> GitProcessResult {
+        let trusted = if let trusted { trusted } else { await mayChange(directory, openedFolder: openedFolder) }
         let launch = await Task.detached(priority: .userInitiated) {
-            ProjectGit.launch(
-                arguments, at: directory,
-                trusted: WorkspaceTrustStore.shared.allowsProjectPrograms(in: directory)
-                    || openedFolder.map { WorkspaceTrustStore.shared.allowsProjectPrograms(in: $0) } == true
-            )
+            ProjectGit.launch(arguments, at: directory, trusted: trusted)
         }.value
         guard let launch else {
             return GitProcessResult(stdout: "", stderr: needsTrustMessage, exitCode: -1)

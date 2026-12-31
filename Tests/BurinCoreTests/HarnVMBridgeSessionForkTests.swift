@@ -67,6 +67,7 @@ final class HarnVMBridgeSessionForkTests: XCTestCase {
     func testCheckpointLoadOptsInAndAMissingConfirmationSendsNothingFurther() async throws {
         for tracking in [false, true] {
             let fixture = try fixture(checkpointTracking: tracking)
+            WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: fixture.root.path)
             let outcome = try await fixture.bridge.runWorkspaceCheckpoint(
                 .plan(boundaryId: "message-1"), sessionId: "parent-session",
                 pipelinePath: fixture.root.appendingPathComponent("fixture.harn").path,

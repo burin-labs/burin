@@ -1,4 +1,10 @@
 extension HarnVMBridge {
+    /// Harn's checkpoints write to the folder's Git store through its own Git
+    /// calls, which `ProjectGit` does not reach.
+    static func mayTrackCheckpoints(in cwd: String) -> Bool {
+        WorkspaceTrustStore.shared.allowsProjectPrograms(in: cwd)
+    }
+
     /// OS loaders may strip names from an inherited launcher snapshot. Harn's
     /// structured launch refusal owns availability; do not guess an OS denylist
     /// or literalize stripped values. No prompt runs until this succeeds.
@@ -11,7 +17,7 @@ extension HarnVMBridge {
                 return try await sendRequest(
                     method: ACPAgentMethod.sessionNew.rawValue,
                     params: Self.sessionNewParams(
-                        cwd: cwd, environmentPolicy: policy, workspaceCheckpoint: config.tracksWorkspaceCheckpoints
+                        cwd: cwd, environmentPolicy: policy, workspaceCheckpoint: config.tracksWorkspaceCheckpoints && Self.mayTrackCheckpoints(in: cwd)
                     )
                 )
             } catch {

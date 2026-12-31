@@ -15,6 +15,7 @@ public final class HarnWorkspaceRuntime {
         let mode: String?
         let privacyBoundary: String
         let environment: [String: String]
+        let gitLimits: [String: String]
         let executableModified: Date?
         let executableSize: UInt64?
         let executableDevice: UInt64?
@@ -33,6 +34,7 @@ public final class HarnWorkspaceRuntime {
             let keys = Set(environment.keys).union(other.environment.keys)
                 .filter { environment[$0] != other.environment[$0] }.sorted()
             if !keys.isEmpty { changed.append("environment \(keys.joined(separator: ","))") }
+            if gitLimits != other.gitLimits { changed.append("folder trust") }
             if executableModified != other.executableModified || executableSize != other.executableSize
                 || executableDevice != other.executableDevice || executableInode != other.executableInode {
                 changed.append("runtime executable")
@@ -62,10 +64,19 @@ public final class HarnWorkspaceRuntime {
         if activeLease != nil {
             workspaceRuntimeLog.info("acquire: waiting for the previous turn to settle and release the runtime")
         }
-        while activeLease != nil, waits < 300 {
-            waits += 1
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        // Read last: trust can change while an earlier turn settles.
+        var gitLimits: [String: String] = [:]
+        repeat {
+            while activeLease != nil, waits < 300 {
+                waits += 1
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let root = (try? HarnVMBridge.agentWorkspaceRoot(projectRoot: projectRoot, environment: config.extraEnvironment))
+                ?? projectRoot
+            gitLimits = await Task.detached(priority: .userInitiated) {
+                HarnPipelineLaunchEnvironment.gitLimits(at: root, over: ProcessInfo.processInfo.environment)
+            }.value
+        } while activeLease != nil && waits < 300
         guard activeLease == nil else {
             workspaceRuntimeLog.info("acquire: previous turn still holds the runtime after 15 s; retiring it")
             retireNow()
@@ -84,7 +95,7 @@ public final class HarnWorkspaceRuntime {
         let next = LaunchIdentity(
             launcher: launcher, config: config, pipelinePath: pipelinePath,
             projectRoot: projectRoot, mode: mode, privacyBoundary: inputs.boundary,
-            environment: inputs.environment,
+            environment: inputs.environment, gitLimits: gitLimits,
             executableModified: attributes?[.modificationDate] as? Date,
             executableSize: attributes?[.size] as? UInt64,
             executableDevice: attributes?[.systemNumber] as? UInt64,

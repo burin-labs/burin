@@ -75,4 +75,24 @@ final class LlamaServerPreflightTests: XCTestCase {
             "scripts/local-llama-qwen36.sh"
         )
     }
+
+    func testTheProjectsServerScriptWaitsForTrust() throws {
+        let root = NSTemporaryDirectory() + "llama-script-\(UUID().uuidString)"
+        let script = root + "/" + LlamaServerPreflight.launcherScriptRelativePath
+        defer {
+            WorkspaceTrustStore.shared.forget(projectRoot: root)
+            try? FileManager.default.removeItem(atPath: root)
+        }
+        try FileManager.default.createDirectory(
+            atPath: (script as NSString).deletingLastPathComponent, withIntermediateDirectories: true
+        )
+        try "#!/bin/sh\n: > ran\n".write(toFile: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
+
+        XCTAssertNotNil(LlamaServerPreflight.launchServer(repoRoot: root))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root + "/ran"))
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root)
+        XCTAssertNil(LlamaServerPreflight.launchServer(repoRoot: root))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root + "/ran"))
+    }
 }

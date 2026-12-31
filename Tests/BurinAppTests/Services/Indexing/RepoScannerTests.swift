@@ -235,7 +235,7 @@ final class RepoScannerTests: XCTestCase {
         let cachedPath = (indexDir as NSString).appendingPathComponent("scan-result.json")
         try "{ invalid json }".write(toFile: cachedPath, atomically: true, encoding: .utf8)
 
-        let scanner = RepoScanner()
+        let scanner = RepoScanner(mayScan: { _ in true })
         scanner.configure(projectRoot: root)
 
         let result = await scanner.resultAfterLoadingCache()
@@ -258,7 +258,7 @@ final class RepoScannerTests: XCTestCase {
             encoding: .utf8
         )
 
-        let scanner = RepoScanner(startupScanDelayNanoseconds: 0)
+        let scanner = RepoScanner(startupScanDelayNanoseconds: 0, mayScan: { _ in true })
         scanner.configure(projectRoot: root)
 
         // Subscribe before triggering scan() so the change event cannot land
@@ -286,7 +286,8 @@ final class RepoScannerTests: XCTestCase {
             scanProvider: { _, onProgress in
                 onProgress(ScanProgress())
                 return nil
-            }
+            },
+            mayScan: { _ in true }
         )
         scanner.configure(projectRoot: root)
 
@@ -358,7 +359,7 @@ final class RepoScannerTests: XCTestCase {
             encoding: .utf8
         )
 
-        let scanner = RepoScanner(startupScanDelayNanoseconds: 0, scanProvider: { _, _ in nil })
+        let scanner = RepoScanner(startupScanDelayNanoseconds: 0, scanProvider: { _, _ in nil }, mayScan: { _ in true })
         scanner.configure(projectRoot: root)
         let restored = await scanner.resultAfterLoadingCache()
         XCTAssertEqual(restored?.scanCoverage, .stale)

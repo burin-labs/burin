@@ -51,6 +51,15 @@ extension ConversationManager {
         return await approvalQueue.request(request.withoutWorkspaceTrustAsk())
     }
 
+    /// A reply that started with full access does not carry on without it. The
+    /// next message starts a runtime with the limits the folder has by then.
+    func stopIfTrustWasTakenAway() {
+        if isProcessing || admittingTurn, activeVMBridge?.outlivesFolderTrust == true {
+            cancelCurrentOperation()
+        }
+        if !WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot) { workspaceRuntime.retire() }
+    }
+
     private static func sameFolder(_ lhs: String, _ rhs: String) -> Bool {
         WorkspaceTrustStore.normalizedProjectRoot(lhs) == WorkspaceTrustStore.normalizedProjectRoot(rhs)
     }

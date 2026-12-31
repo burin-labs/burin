@@ -51,19 +51,31 @@ public struct ProjectGit: Sendable, Equatable {
         )
     }
 
+    /// Set while a bundled pipeline runs under these limits, to the number of
+    /// settings the environment held before. `process-policy.harn` lifts the
+    /// limits with it once the person trusts the folder during a turn.
+    static let pipelineLimitsVariable = "BURIN_GIT_READ_ONLY"
+
     /// The same limits as environment variables, for a bundled pipeline that
-    /// runs Git itself in a folder that is not trusted yet.
-    static func pipelineEnvironment(at directory: String, over environment: [String: String]) -> [String: String] {
-        guard let executable = GitExecutableResolver.resolve() else { return [:] }
-        let named = namedPrograms(
-            at: directory, executable: executable,
-            environment: environment.merging(readOnlyEnvironment) { _, new in new }
-        ) ?? []
+    /// runs Git itself in a folder that is not trusted yet. When the folder's
+    /// settings cannot be listed, Git refuses every call the pipeline makes.
+    static func pipelineEnvironment(
+        at directory: String, over environment: [String: String], executable: String? = nil
+    ) -> [String: String] {
+        var limits = readOnlyEnvironment
+        limits[pipelineLimitsVariable] = String(inheritedSettingCount(environment))
+        let contained = environment.merging(readOnlyEnvironment) { _, new in new }
+        guard let executable = executable ?? GitExecutableResolver.resolve(),
+              let named = namedPrograms(at: directory, executable: executable, environment: contained),
+              let submodules = submoduleNames(at: directory, executable: executable, environment: contained) else {
+            // Not a number, which Git reports as an error before it does anything.
+            limits["GIT_CONFIG_COUNT"] = "unavailable"
+            return limits
+        }
         let overrides = programSettings + named
             + [Setting(key: "diff.ignoreSubmodules", value: "all")]
-            + submoduleNames(at: directory, executable: executable, environment: environment)
-                .map { Setting(key: "submodule.\($0).ignore", value: "all") }
-        return readOnlyEnvironment.merging(configuration(overrides, over: environment)) { _, new in new }
+            + submodules.map { Setting(key: "submodule.\($0).ignore", value: "all") }
+        return limits.merging(configuration(overrides, over: environment)) { _, new in new }
     }
 
     private static let readOnlyEnvironment = [
@@ -77,13 +89,17 @@ public struct ProjectGit: Sendable, Equatable {
     private static func configuration(
         _ settings: [Setting], over environment: [String: String]
     ) -> [String: String] {
-        let inherited = Int(environment["GIT_CONFIG_COUNT"] ?? "") ?? 0
+        let inherited = inheritedSettingCount(environment)
         var variables = ["GIT_CONFIG_COUNT": String(inherited + settings.count)]
         for (offset, setting) in settings.enumerated() {
             variables["GIT_CONFIG_KEY_\(inherited + offset)"] = setting.key
             variables["GIT_CONFIG_VALUE_\(inherited + offset)"] = setting.value
         }
         return variables
+    }
+
+    private static func inheritedSettingCount(_ environment: [String: String]) -> Int {
+        Int(environment["GIT_CONFIG_COUNT"] ?? "") ?? 0
     }
 
     private struct Setting: Sendable { let key: String; let value: String }
@@ -148,19 +164,26 @@ public struct ProjectGit: Sendable, Equatable {
                 settings["\(name).textconv"] = "cat"
             }
         }
-        return settings.map { Setting(key: $0.key, value: $0.value) }
+        return settings.sorted { $0.key < $1.key }.map { Setting(key: $0.key, value: $0.value) }
     }
 
     private static func submoduleNames(
         at directory: String, executable: String, environment: [String: String]
-    ) -> Set<String> {
-        let fields = (listConfiguration([], at: directory, executable: executable, environment: environment) ?? [])
-            + (listConfiguration(["--file", ".gitmodules"], at: directory, executable: executable, environment: environment) ?? [])
+    ) -> [String]? {
+        guard var fields = listConfiguration([], at: directory, executable: executable, environment: environment) else {
+            return nil
+        }
+        if FileManager.default.fileExists(atPath: (directory as NSString).appendingPathComponent(".gitmodules")) {
+            guard let declared = listConfiguration(
+                ["--file", ".gitmodules"], at: directory, executable: executable, environment: environment
+            ) else { return nil }
+            fields += declared
+        }
         return Set(fields.compactMap { field in
             guard let key = field.components(separatedBy: "\n").first, key.hasPrefix("submodule."),
                   let dot = key.lastIndex(of: "."), key.index(key.startIndex, offsetBy: 10) < dot else { return nil }
             return String(key[key.index(key.startIndex, offsetBy: 10)..<dot])
-        })
+        }).sorted()
     }
 
     private static func listConfiguration(
