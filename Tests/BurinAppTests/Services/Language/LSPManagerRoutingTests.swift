@@ -136,6 +136,37 @@ final class LSPManagerRoutingTests: XCTestCase {
         XCTAssertFalse(manager.activeServers.values.contains(true))
     }
 
+    func testAServerStillStartingWhenTrustIsTakenAwayNeverGetsAFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-lsp-revoked-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try installFixtureServer(in: root)
+        let slow = root.appendingPathComponent("slow")
+        try "#!/bin/sh\n: > \"$0.launched\"\nsleep 1\nexec '\(server.path)'\n".write(to: slow, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: slow.path)
+        var config = LSPLanguageConfig(languageId: "vendor", serverName: "slow",
+            candidates: [.init(slow.path)], arguments: [], fileExtensions: ["vendor"])
+        config.scopeRoot = root.path
+        let trusted = LSPServerRegistry(configs: [config])
+        var trust = true
+        let manager = LSPManager(projectRegistry: { _ in trust ? trusted : LSPServerRegistry(configs: []) })
+        defer { manager.stopAll() }
+        manager.configure(projectRoot: root.path)
+        let source = root.appendingPathComponent("source.vendor").path
+        try "text".write(toFile: source, atomically: true, encoding: .utf8)
+        let opening = Task { await manager.openDocument(path: source, content: "text") }
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: slow.path + ".launched") {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: slow.path + ".launched"))
+
+        trust = false
+        manager.configure(projectRoot: root.path)
+        await opening.value
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: server.path + ".opened"), fixtureEvidence(server.path))
+        XCTAssertFalse(manager.activeServers.values.contains(true))
+    }
+
     /// The outline asks once, soon after a file opens. A file restored at
     /// launch asks while its server is still starting.
     func testSymbolsAskedForWhileTheServerStartsWaitForIt() async throws {

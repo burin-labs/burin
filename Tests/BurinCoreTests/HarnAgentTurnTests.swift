@@ -379,6 +379,57 @@ extension HarnAgentTurnTests {
         _ = await next.turn.bridge.waitForExit(timeout: 5)
     }
 
+    /// The runtime outlives a message, so the next one must not inherit the
+    /// access of a folder whose trust has changed in between.
+    @MainActor
+    func testAWarmRuntimeIsReplacedWhenFolderTrustChanges() async throws {
+        let fixture = try makeTurnFixture(keepsRuntimeAlive: true, warmHost: true)
+        let store = WorkspaceTrustStore.shared
+        defer {
+            store.forget(projectRoot: fixture.root.path)
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        let witness = fixture.root.appendingPathComponent("limits.json")
+        let prelude = "import os, json\nwith open(\"\(witness.path)\", \"w\") as witness:\n    json.dump(os.environ.get(\"BURIN_GIT_READ_ONLY\", \"none\"), witness)\n"
+        try (prelude + fakeHarnScript()).write(
+            to: fixture.root.appendingPathComponent("fake-harn.py"), atomically: true, encoding: .utf8
+        )
+        let owner = HarnWorkspaceRuntime()
+        defer { owner.retire() }
+        func message(_ task: String) async throws -> HarnAgentTurn {
+            let lease = try await owner.acquire(
+                launcher: HarnRuntimeLauncher(kind: .burin, binaryPath: "/usr/bin/python3"), config: fixture.config,
+                pipelinePath: fixture.pipeline.path, projectRoot: fixture.root.path, mode: nil
+            )
+            defer { owner.release(lease) }
+            _ = try await lease.turn.run(.init(pipelinePath: fixture.pipeline.path, task: task, projectRoot: fixture.root.path))
+            return lease.turn
+        }
+        func limits() throws -> String { try JSONDecoder().decode(String.self, from: Data(contentsOf: witness)) }
+
+        // Whatever this process already sets for Git is what comes back later.
+        let inherited = ProcessInfo.processInfo.environment["GIT_CONFIG_COUNT"] ?? "0"
+        let untrusted = try await message("one")
+        XCTAssertEqual(try limits(), inherited)
+        let again = try await message("two")
+        XCTAssertTrue(again === untrusted, "Nothing changed, so the runtime stays warm.")
+        XCTAssertFalse(untrusted.bridge.outlivesFolderTrust)
+
+        store.setTrustLevel(.trusted, forProjectRoot: fixture.root.path)
+        let trusted = try await message("three")
+        XCTAssertFalse(trusted === untrusted)
+        XCTAssertEqual(try limits(), "none")
+        XCTAssertFalse(trusted.bridge.outlivesFolderTrust)
+
+        store.setTrustLevel(.untrusted, forProjectRoot: fixture.root.path)
+        XCTAssertTrue(trusted.bridge.outlivesFolderTrust)
+        let limited = try await message("four")
+        XCTAssertFalse(limited === trusted)
+        XCTAssertEqual(try limits(), inherited)
+        owner.retire()
+        for turn in [untrusted, trusted, limited] { _ = await turn.bridge.waitForExit(timeout: 5) }
+    }
+
     @MainActor
     func testAtomicExecutableReplacementWithSameSizeAndDateRetiresWarmRuntime() async throws {
         let fixture = try makeTurnFixture(keepsRuntimeAlive: true, warmHost: true)
@@ -597,6 +648,7 @@ extension HarnAgentTurnTests {
     @MainActor
     func testWorkspaceOwnerReusesCompatibleRuntimeAndRetiresNarrowedAuthority() async throws {
         let fixture = try makeTurnFixture()
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: fixture.root.path)
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let owner = HarnWorkspaceRuntime()
         defer { owner.retire() }

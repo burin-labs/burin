@@ -128,15 +128,7 @@ public final class WorkspaceTrustStore: @unchecked Sendable {
     /// folder, or a worktree whose repository belongs to one.
     public func allowsProjectPrograms(in directory: String) -> Bool {
         if let recorded = trustLevel(forProjectRoot: directory) { return recorded == .trusted }
-        let pointer = (directory as NSString).appendingPathComponent(".git")
-        guard let text = try? String(contentsOfFile: pointer, encoding: .utf8), text.hasPrefix("gitdir: ") else {
-            return false
-        }
-        let named = String(text.dropFirst("gitdir: ".count)).trimmingCharacters(in: .newlines)
-        let url = URL(fileURLWithPath: named, relativeTo: URL(fileURLWithPath: directory, isDirectory: true))
-        let parts = url.standardizedFileURL.resolvingSymlinksInPath().pathComponents
-        guard parts.count > 3, parts.suffix(3).dropLast().elementsEqual([".git", "worktrees"]) else { return false }
-        return isTrusted(projectRoot: NSString.path(withComponents: Array(parts.dropLast(3))))
+        return Self.linkedWorktreeParent(for: directory).map(isTrusted(projectRoot:)) == true
     }
 
     /// Whether the folder a trust hold names is trusted and is still the one
@@ -202,40 +194,29 @@ public final class WorkspaceTrustStore: @unchecked Sendable {
         }
     }
 
-    private static func linkedWorktreeParent(for root: String) -> String? {
-        let normalized = normalizedProjectRoot(root)
-        guard let top = git(["rev-parse", "--show-toplevel"], at: normalized),
-              normalizedProjectRoot(top.trimmingCharacters(in: .newlines)) == normalized,
-              let listing = git(["worktree", "list", "--porcelain"], at: normalized) else {
-            return nil
-        }
-        let paths = listing.split(separator: "\n")
-            .compactMap { line -> String? in
-                guard line.hasPrefix("worktree ") else { return nil }
-                return normalizedProjectRoot(String(line.dropFirst("worktree ".count)))
-            }
-        guard let parent = paths.first, parent != normalized,
-              paths.dropFirst().contains(normalized) else { return nil }
-        return parent
+    /// The repository `directory` is a linked worktree of, when both say so:
+    /// the folder's `.git` file names an entry in the repository, and that entry
+    /// names this folder. A folder's own word is not enough. Reads files only.
+    private static func linkedWorktreeParent(for directory: String) -> String? {
+        let folder = URL(fileURLWithPath: BurinPlatformPaths.expandHome(in: directory), isDirectory: true)
+        guard let named = line(in: folder.appendingPathComponent(".git")), named.hasPrefix("gitdir: ") else { return nil }
+        let entry = URL(
+            fileURLWithPath: String(named.dropFirst("gitdir: ".count)), relativeTo: folder
+        ).standardizedFileURL.resolvingSymlinksInPath()
+        let parts = entry.pathComponents
+        guard parts.count > 4, parts.suffix(3).dropLast().elementsEqual([".git", "worktrees"]),
+              let answer = line(in: entry.appendingPathComponent("gitdir")) else { return nil }
+        let pointer = URL(
+            fileURLWithPath: answer, relativeTo: URL(fileURLWithPath: entry.path, isDirectory: true)
+        ).standardizedFileURL
+        guard pointer.lastPathComponent == ".git",
+              pointer.deletingLastPathComponent().resolvingSymlinksInPath().path
+                == folder.standardizedFileURL.resolvingSymlinksInPath().path else { return nil }
+        return normalizedProjectRoot(NSString.path(withComponents: Array(parts.dropLast(3))))
     }
 
-    private static func git(_ arguments: [String], at root: String) -> String? {
-        var environment = ProcessInfo.processInfo.environment
-        for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"] {
-            environment.removeValue(forKey: key)
-        }
-        guard let launch = ProjectGit.launch(
-            ["-C", root] + arguments, at: root, trusted: false, environment: environment
-        ), let result = try? SubprocessDrain.run(
-            executable: launch.executable,
-            arguments: launch.arguments,
-            currentDirectory: nil,
-            environment: launch.environment,
-            timeout: nil,
-            standardInput: .inherit,
-            outputMode: .discardStderr
-        ), result.exitCode == 0 else { return nil }
-        return String(data: result.stdoutData, encoding: .utf8)
+    private static func line(in file: URL) -> String? {
+        (try? String(contentsOf: file, encoding: .utf8))?.trimmingCharacters(in: .newlines)
     }
 
     @discardableResult

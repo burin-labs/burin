@@ -633,6 +633,10 @@ extension LSPManager {
         return actions
     }
 
+    /// Resolve a repair-backed code action that has no inline `edit` into the
+    /// `WorkspaceEdit` that applies it, via harn-lsp's `harn.applyRepair`
+    /// command. Returns `nil` when the server is unavailable, doesn't know the
+    /// `repairId`, or produces no edit.
     func resolveRepairEdit(path: String, repairId: String) async -> LSPWorkspaceEdit? {
         let ext = fileExtension(path)
         let uri = "file://\(path)"
@@ -671,10 +675,6 @@ extension LSPManager {
         return result
     }
 
-    /// Resolve a repair-backed code action that has no inline `edit` into the
-    /// `WorkspaceEdit` that applies it, via harn-lsp's `harn.applyRepair`
-    /// command. Returns `nil` when the server is unavailable, doesn't know the
-    /// `repairId`, or produces no edit.
     func documentSymbols(path: String) async -> [LSPSymbolInfo] {
         let ext = fileExtension(path)
         await ensureServer(forExtension: ext, sourcePath: path)

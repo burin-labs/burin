@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import XCTest
 @testable import BurinCore
 
@@ -166,6 +167,109 @@ final class ProjectGitTests: XCTestCase {
         XCTAssertTrue(store.allowsProjectPrograms(in: worktree))
         store.setTrustLevel(.untrusted, forProjectRoot: worktree)
         XCTAssertFalse(store.allowsProjectPrograms(in: worktree), "The folder's own answer wins.")
+    }
+
+    /// A folder's own `.git` file is not enough: the repository must name it too.
+    func testAFolderCannotCallItselfAWorktree() throws {
+        let base = (root as NSString).deletingLastPathComponent
+        let store = WorkspaceTrustStore(filePath: helpers + "/trust.json")
+        store.setTrustLevel(.trusted, forProjectRoot: root)
+        try run(["-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", base + "/linked"])
+        func folder(_ name: String, pointingAt entry: String) throws -> String {
+            let path = base + "/" + name
+            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+            try "gitdir: \(entry)\n".write(toFile: path + "/.git", atomically: true, encoding: .utf8)
+            return path
+        }
+        func assertRefused(_ path: String, line: UInt = #line) {
+            XCTAssertFalse(store.allowsProjectPrograms(in: path), line: line)
+            XCTAssertNil(store.recordDiscoveredWorktreeTrust(forProjectRoot: path), line: line)
+        }
+        assertRefused(try folder("borrowed", pointingAt: root + "/.git/worktrees/linked"))
+        assertRefused(try folder("missing", pointingAt: root + "/.git/worktrees/absent"))
+
+        // An entry with an answer, but for some other folder.
+        let entry = root + "/.git/worktrees/linked/gitdir"
+        try (base + "/elsewhere/.git\n").write(toFile: entry, atomically: true, encoding: .utf8)
+        assertRefused(base + "/linked")
+        try "../../../../linked/.git\n".write(toFile: entry, atomically: true, encoding: .utf8)
+        XCTAssertTrue(store.allowsProjectPrograms(in: base + "/linked"), "Git may write either path relative.")
+        XCTAssertNotNil(store.recordDiscoveredWorktreeTrust(forProjectRoot: base + "/linked"))
+
+        // A repository that says its files are in the trusted folder.
+        try run(["init", "-q", base + "/other"])
+        try run(["-C", base + "/other", "config", "core.worktree", root])
+        assertRefused(base + "/other")
+        let other = base + "/other/.git/worktrees/x"
+        try FileManager.default.createDirectory(atPath: other, withIntermediateDirectories: true)
+        let pointed = try folder("pointed", pointingAt: other)
+        try (pointed + "/.git\n").write(toFile: other + "/gitdir", atomically: true, encoding: .utf8)
+        assertRefused(pointed)
+    }
+
+    func testAPipelineGetsNoGitWhenTheFoldersSettingsCannotBeListed() throws {
+        let environment = ProcessInfo.processInfo.environment
+        func status(_ limits: [String: String]) throws -> SubprocessDrainResult {
+            try SubprocessDrain.run(
+                executable: git, arguments: ["status", "--porcelain"], currentDirectory: root,
+                environment: environment.merging(limits) { _, new in new }, timeout: 20
+            )
+        }
+        let refused = ProjectGit.pipelineEnvironment(at: root, over: environment, executable: "/usr/bin/false")
+        XCTAssertNotEqual(try status(refused).exitCode, 0)
+        XCTAssertEqual(helpersThatRan(), [])
+        let limits = ProjectGit.pipelineEnvironment(at: root, over: environment)
+        XCTAssertEqual(limits, ProjectGit.pipelineEnvironment(at: root, over: environment), "A warm runtime compares these.")
+        XCTAssertEqual(try status(limits).stdout, " M file.odd\n M note.txt\n")
+        XCTAssertEqual(helpersThatRan(), [])
+        XCTAssertEqual(try status([:]).exitCode, 0)
+        XCTAssertFalse(helpersThatRan().isEmpty)
+    }
+
+    /// A turn that began before trust uses the folder's own Git setup from the
+    /// first command after it, without a new session.
+    @MainActor
+    func testATurnUnderWayUsesTheFoldersGitOnceItIsTrusted() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
+        let config = HarnVMConfig(timeoutSeconds: 60, extraEnvironment: ["HARN_SECRET_PROVIDERS": "env"])
+        let launcher = try XCTUnwrap(HarnVMBridge.findRuntimeLauncher(config: config))
+        let processModule = try SubprocessIntegrationTestSupport.harnStringLiteral(XCTUnwrap(HarnVMBridge.resolvePipeline(
+            named: "lib/host/process", projectRoot: root, workspaceTrust: .trusted
+        )))
+        let fixture = URL(fileURLWithPath: helpers + "/fixture")
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        try SubprocessIntegrationTestSupport.writeTrustedHostDispatchManifest(at: fixture)
+        let pipeline = fixture.appendingPathComponent("status.harn")
+        try """
+        import { host_process_exec } from \(processModule)
+
+        fn main(harness: Harness) {
+          for _ in [1, 2] {
+            const status = host_process_exec(harness, {mode: "argv", argv: ["git", "status", "--porcelain"]})
+            harness.stdio.println("EXIT " + to_string(status.exit_code) + " " + status.stderr)
+          }
+        }
+        """.write(to: pipeline, atomically: true, encoding: .utf8)
+
+        let owner = HarnWorkspaceRuntime()
+        let lease = try await owner.acquire(
+            launcher: launcher, config: config, pipelinePath: pipeline.path, projectRoot: root, mode: nil
+        )
+        defer { owner.release(lease); owner.retire() }
+        let ranBeforeEachAnswer = MutexBox(initialState: [Set<String>]())
+        let output = MutexBox(initialState: "")
+        lease.turn.bridge.onRequest = { [self] request in
+            guard "\(request)".contains("workspace_trusted") else { return .null }
+            let asked = ranBeforeEachAnswer.withLock { $0.append(helpersThatRan()); return $0.count }
+            return .bool(asked > 1)
+        }
+        lease.turn.bridge.onNotification = { _, params in
+            if let text = params?["update"]?["content"]?["text"]?.stringValue { output.withLock { $0 += text } }
+        }
+        _ = try await lease.turn.run(.init(pipelinePath: pipeline.path, task: "status", projectRoot: root))
+        XCTAssertEqual(ranBeforeEachAnswer.withLock { $0 }, [[], []], output.withLock { $0 })
+        XCTAssertEqual(output.withLock { $0.components(separatedBy: "EXIT 0").count }, 3, output.withLock { $0 })
+        XCTAssertTrue(helpersThatRan().contains("core.fsmonitor"), "\(helpersThatRan()) \(output.withLock { $0 })")
     }
 
     private func helper(named name: String) throws -> String {

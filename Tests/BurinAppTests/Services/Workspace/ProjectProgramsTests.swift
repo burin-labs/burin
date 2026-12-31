@@ -76,6 +76,69 @@ final class ProjectProgramsTests: XCTestCase {
         XCTAssertEqual(count, "1\n")
     }
 
+    /// Applying finished work is a merge and then a commit. Between the two the
+    /// folder is half changed, so trust is asked for once, before the merge.
+    func testApplyingWorkFinishesWhenTrustIsTakenAwayPartway() async throws {
+        let git = GitService()
+        trust()
+        for arguments in [
+            ["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@example.com"],
+            ["config", "commit.gpgsign", "false"], ["commit", "-q", "--allow-empty", "-m", "one"], ["checkout", "-q", "-b", "work"]
+        ] {
+            let result = await git.runGitWithStatus(arguments, at: root)
+            XCTAssertEqual(result.exitCode, 0, result.stderr)
+        }
+        try "new".write(toFile: root + "/note.txt", atomically: true, encoding: .utf8)
+        for arguments in [["add", "note.txt"], ["commit", "-q", "-m", "two"], ["checkout", "-q", "main"]] {
+            _ = await git.runGitWithStatus(arguments, at: root)
+        }
+        let hook = root + "/.git/hooks/post-merge"
+        try FileManager.default.createDirectory(atPath: root + "/.git/hooks", withIntermediateDirectories: true)
+        try "#!/bin/sh\n: > .git/started\nsleep 1\n".write(toFile: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook)
+
+        let folder = root
+        func apply() async throws {
+            try await git.applyDelegatedWork(
+                targetRepoPath: folder, sourceBranch: "work", baseRef: "main", strategy: .squashMerge, message: "applied"
+            )
+        }
+        let applying = Task { try await apply() }
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: root + "/.git/started") {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        WorkspaceTrustStore.shared.setTrustLevel(.untrusted, forProjectRoot: root)
+        try await applying.value
+        let subject = await git.runGit(["log", "-1", "--format=%s"], at: root)
+        XCTAssertEqual(subject, "applied\n")
+        do {
+            try await apply()
+            XCTFail("New work must wait for trust.")
+        } catch {
+            XCTAssertTrue("\(error)".contains(GitService.needsTrustMessage), "\(error)")
+        }
+    }
+
+    func testAnUntrustedFolderShowsNoScan() async throws {
+        let scans = MutexBox(initialState: 0)
+        let scanner = RepoScanner(startupScanDelayNanoseconds: 0, scanProvider: { root, _ in
+            scans.withLock { $0 += 1 }
+            return ScanResult.empty(projectRoot: root)
+        }, cacheLoader: { _ in nil })
+        scanner.configure(projectRoot: root)
+        scanner.scan()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(scanner.isScanning)
+        XCTAssertNil(scanner.scanResult)
+        XCTAssertEqual(scans.withLock { $0 }, 0)
+
+        trust()
+        scanner.scan()
+        for _ in 0..<100 where scanner.scanResult == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNotNil(scanner.scanResult)
+        XCTAssertFalse(scanner.isScanning)
+    }
+
     func testSourceControlReadsBeforeTrustAndChangesAfterIt() async throws {
         let git = GitService()
         trust()
