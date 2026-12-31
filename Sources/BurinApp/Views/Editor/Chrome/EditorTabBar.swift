@@ -165,6 +165,7 @@ extension EditorView {
                     HStack(spacing: BurinSpacing.xs) {
                         Image(systemName: "magnifyingglass")
                         Text(L10n.shortcut(for: .commandPalette))
+                            .fixedSize()
                             .foregroundColor(BurinColors.textMuted)
                     }
                 })
