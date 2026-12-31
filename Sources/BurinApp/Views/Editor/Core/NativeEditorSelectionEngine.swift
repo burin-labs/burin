@@ -408,14 +408,26 @@ enum NativeEditorSelectionEngine {
 
     /// UTF-16 offsets of every line start: the unit NSTextView, NSRange, and LSP all count in.
     static func lineStarts(in text: NSString) -> [Int] {
-        var starts = [0]
-        for (index, unit) in (text as String).utf16.enumerated() where unit == 0x0A {
-            starts.append(index + 1)
-        }
-        return starts
+        [0] + offsetsAfterNewlines(in: text, range: NSRange(location: 0, length: text.length))
     }
 
-    private static func contentEndOfLine(_ line: Int, lineStarts: [Int], text: NSString) -> Int {
+    /// The offset just past each newline in `range`, read a block at a time.
+    static func offsetsAfterNewlines(in text: NSString, range: NSRange) -> [Int] {
+        var offsets: [Int] = []
+        var buffer = [unichar](repeating: 0, count: min(4096, range.length))
+        var location = range.location
+        while location < NSMaxRange(range) {
+            let count = min(buffer.count, NSMaxRange(range) - location)
+            text.getCharacters(&buffer, range: NSRange(location: location, length: count))
+            for index in 0..<count where buffer[index] == 0x0A {
+                offsets.append(location + index + 1)
+            }
+            location += count
+        }
+        return offsets
+    }
+
+    static func contentEndOfLine(_ line: Int, lineStarts: [Int], text: NSString) -> Int {
         let start = lineStarts[line]
         let nextStart = line + 1 < lineStarts.count ? lineStarts[line + 1] : text.length
         var end = nextStart
@@ -430,13 +442,14 @@ enum NativeEditorSelectionEngine {
 }
 
 extension NSTextView {
-    /// The text as a native Swift string. `string` is a bridged UTF-16 object,
-    /// on which Swift's own string operations are many times slower, so text
-    /// leaves the editor through here before anything reads or compares it.
-    var nativeString: String {
-        var text = string
-        text.makeContiguousUTF8()
-        return text
+    /// Start of every line: the coordinator's maintained index in the editor, a
+    /// scan in any other text view.
+    var burinLineStarts: [Int] {
+        if let coordinator = (self as? NativeEditorTextView)?.editorCoordinator,
+           coordinator.textView === self {
+            return coordinator.currentLineStarts
+        }
+        return NativeEditorSelectionEngine.lineStarts(in: string as NSString)
     }
 
     var burinSelectedRanges: [NSRange] {

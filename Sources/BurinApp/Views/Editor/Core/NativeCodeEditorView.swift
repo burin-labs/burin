@@ -62,9 +62,12 @@ struct NativeCodeEditorView: NSViewRepresentable {
     /// The document's highlighter, shared with its minimap so one parse tree
     /// serves both.
     var highlighter = MultiLanguageHighlighter()
+    /// Line starts of the open text. The coordinator maintains it; the views
+    /// around the editor read it.
+    var lineIndex = EditorLineIndex()
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text, gutterData: gutterData, highlighter: highlighter)
+        Coordinator(text: $text, gutterData: gutterData, highlighter: highlighter, lineIndex: lineIndex)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
@@ -79,7 +82,9 @@ struct NativeCodeEditorView: NSViewRepresentable {
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
-        scrollView.drawsBackground = false
+        // Shows behind an always-visible scroll bar, whose track is nearly clear.
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = backgroundColor
         scrollView.borderType = .noBorder
         let clipView = NSClipView(frame: scrollView.bounds)
         clipView.postsBoundsChangedNotifications = true
@@ -197,6 +202,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
             || context.coordinator.currentFont.pointSize != font.pointSize
         let didDiagnosticsChange = diagnosticsSignature(context.coordinator.diagnostics) != diagnosticsSignature(diagnostics)
         let didDiffHighlightsChange = context.coordinator.diffHighlightLines != diffHighlightLines
+        let didTextColorChange = context.coordinator.defaultTextColor != textColor
 
         context.coordinator.filePath = filePath
         context.coordinator.language = language
@@ -210,8 +216,9 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
 
+        // Each of these restyles the whole document, even when nothing changed.
         if didFontChange { textView.font = font }
-        textView.textColor = textColor
+        if didTextColorChange { textView.textColor = textColor }
         textView.backgroundColor = backgroundColor
         textView.insertionPointColor = textColor
         textView.typingAttributes = [
@@ -221,9 +228,10 @@ struct NativeCodeEditorView: NSViewRepresentable {
         textView.setAccessibilityLabel(editorAccessibilityLabel)
         textView.setAccessibilityHelp(String(localized: "Edit source code. Multi-cursor selections are announced as they change."))
         documentView.backgroundColor = backgroundColor
+        scrollView.backgroundColor = backgroundColor
 
         if didLanguageChange || didThemeChange || didFontChange || didDiagnosticsChange || didDiffHighlightsChange {
-            context.coordinator.invalidateHighlighting(resetTokens: didLanguageChange)
+            context.coordinator.invalidateHighlighting()
         }
 
         context.coordinator.applyGutterState(GutterStateParams(
@@ -250,7 +258,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
             context.coordinator.lastAppliedFoldedLines = foldedLines
         }
 
-        let didModelTextChange = !context.coordinator.isUpdatingFromTextView && textView.nativeString != text
+        let didModelTextChange = !context.coordinator.isUpdatingFromTextView && context.coordinator.currentText != text
         if didModelTextChange {
             let selectedRanges = textView.burinSelectedRanges
             textView.string = text
@@ -261,7 +269,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
                 return NSRange(location: safeLocation, length: safeLength)
             }
             textView.setBurinSelectedRanges(clampedSelections)
-            context.coordinator.invalidateHighlighting(resetTokens: true)
+            context.coordinator.invalidateHighlighting()
 
             if !foldedLines.isEmpty {
                 context.coordinator.applyFoldVisuals()
@@ -336,6 +344,10 @@ final class NativeEditorTextView: NSTextView {
         }
     }
     private var isRestoringResponderState = false
+    /// Set while the document view sizes this view. AppKit answers a new width
+    /// by scrolling to the caret, which lays out every line above it and moves
+    /// the reader away from what is on screen.
+    var isSizingToViewport = false
     private var focusTransitionVersion: UInt = 0
     private var additionalInsertionPointRects: [NSRect] = []
     private var lastAccessibilitySelectionSummary: String?
@@ -407,7 +419,7 @@ final class NativeEditorTextView: NSTextView {
     }
 
     override func scrollRangeToVisible(_ range: NSRange) {
-        guard !isRestoringResponderState else { return }
+        guard !isRestoringResponderState, !isSizingToViewport else { return }
         super.scrollRangeToVisible(range)
     }
 
@@ -610,6 +622,7 @@ final class NativeEditorDocumentView: NSView {
     let minimumTextWidth: CGFloat = 240
     private var lastResolvedTextWidth: CGFloat = 0
     private var lastMeasuredContentHeight: CGFloat = 0
+    private var isFillingLayout = false
 
     init(scrollView: NSScrollView, textView: NativeEditorTextView, gutterView: GutterView) {
         self.scrollView = scrollView
@@ -637,12 +650,15 @@ final class NativeEditorDocumentView: NSView {
         let signpostState = EditorPerfSignposts.begin("SyncLayoutToViewport")
         defer { EditorPerfSignposts.end("SyncLayoutToViewport", signpostState) }
         guard let scrollView else { return }
+        textView.isSizingToViewport = true
+        defer { textView.isSizingToViewport = false }
 
         let clipBounds = scrollView.contentView.bounds
         let gutterWidth = gutterView.gutterWidth
         let requestedTextWidth = clipBounds.width - gutterWidth
         let availableTextWidth = resolveTextWidth(requestedTextWidth)
         let provisionalHeight = max(textView.frame.height, clipBounds.height)
+        let topLine = abs(textView.frame.width - availableTextWidth) > 0.5 ? topVisibleLine() : nil
 
         // Resolve the text width before TextKit lays out wrapped lines so
         // transient activation geometry cannot desync document height and scroll chrome.
@@ -670,8 +686,96 @@ final class NativeEditorDocumentView: NSView {
         gutterView.frame = NSRect(x: 0, y: 0, width: gutterWidth, height: viewHeight)
         textView.frame = NSRect(x: gutterWidth, y: 0, width: availableTextWidth, height: viewHeight)
 
+        if let topLine { keepAtTop(topLine) }
         synchronizeScrollViewChrome()
         clampScrollOffsetToDocumentBounds()
+        fillLayout()
+    }
+
+    // MARK: - Laying out text that is not on screen
+
+    /// A new width or new text leaves the whole document without layout. Only
+    /// what is on screen is laid out at once; the rest follows here in short
+    /// slices, because one pass over 50,000 lines blocks for about 300 ms.
+    /// Until it is done TextKit guesses where later lines are; as the guesses
+    /// are corrected, AppKit moves the scroll position to match.
+    private func fillLayout() {
+        guard !isFillingLayout, hasTextWithoutLayout else { return }
+        isFillingLayout = true
+        scheduleLayoutSlice()
+    }
+
+    private func scheduleLayoutSlice() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.004) { [weak self] in
+            self?.layOutSlice()
+        }
+    }
+
+    private func layOutSlice() {
+        guard let layoutManager = textView.layoutManager else { return }
+        textView.isSizingToViewport = true
+        defer { textView.isSizingToViewport = false }
+
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.003
+        var isAdvancing = true
+        while isAdvancing, hasTextWithoutLayout, ProcessInfo.processInfo.systemUptime < deadline {
+            let first = layoutManager.firstUnlaidCharacterIndex()
+            let count = min(4000, textLength - first)
+            layoutManager.ensureLayout(forCharacterRange: NSRange(location: first, length: count))
+            isAdvancing = layoutManager.firstUnlaidCharacterIndex() > first
+        }
+
+        if isAdvancing, hasTextWithoutLayout {
+            scheduleLayoutSlice()
+        } else {
+            isFillingLayout = false
+            applyContentHeight(measuredTextContentHeight())
+        }
+    }
+
+    private var textLength: Int { textView.textStorage?.length ?? 0 }
+
+    private var hasTextWithoutLayout: Bool {
+        guard let layoutManager = textView.layoutManager else { return false }
+        return layoutManager.firstUnlaidCharacterIndex() < textLength
+    }
+
+    private func applyContentHeight(_ contentHeight: CGFloat) {
+        guard let scrollView else { return }
+        lastMeasuredContentHeight = contentHeight
+        let height = max(contentHeight, scrollView.contentView.bounds.height)
+        frame.size.height = height
+        gutterView.frame.size.height = height
+        textView.frame.size.height = height
+        synchronizeScrollViewChrome()
+        clampScrollOffsetToDocumentBounds()
+        gutterView.needsDisplay = true
+    }
+
+    /// The first line on screen and how far it is scrolled past the top edge.
+    private func topVisibleLine() -> (character: Int, offset: CGFloat)? {
+        guard let scrollView,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer,
+              textLength > 0
+        else { return nil }
+        let top = scrollView.contentView.bounds.origin.y
+        guard top > 0 else { return nil }
+        let inset = textView.textContainerInset.height
+        let glyph = layoutManager.glyphIndex(for: NSPoint(x: 0, y: top - inset), in: textContainer)
+        let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        return (layoutManager.characterIndexForGlyph(at: glyph), top - inset - line.minY)
+    }
+
+    private func keepAtTop(_ line: (character: Int, offset: CGFloat)) {
+        guard let scrollView, let layoutManager = textView.layoutManager, line.character < textLength else { return }
+        layoutManager.ensureLayout(forCharacterRange: NSRange(location: line.character, length: 1))
+        let glyph = layoutManager.glyphIndexForCharacter(at: line.character)
+        let rect = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let origin = scrollView.contentView.bounds.origin
+        let top = rect.minY + textView.textContainerInset.height + line.offset
+        guard abs(top - origin.y) > 0.5 else { return }
+        scrollView.contentView.scroll(to: NSPoint(x: origin.x, y: top))
     }
 
     private func resolveTextWidth(_ requestedTextWidth: CGFloat) -> CGFloat {
@@ -767,6 +871,12 @@ final class NativeEditorDocumentView: NSView {
                 tailRect.maxY + lineHeight
             )
             contentBottom = max(contentBottom, extraLineBottom)
+        }
+        if hasTextWithoutLayout, textView.editorCoordinator?.cachedHiddenRanges.isEmpty == true,
+           let lines = textView.editorCoordinator?.currentLineStarts.count {
+            // TextKit's guess can be a third of the real height, which would
+            // stop scrolling there. No line is shorter than this.
+            contentBottom = max(contentBottom, CGFloat(lines) * lineHeight)
         }
         return ceil(contentBottom + textView.textContainerInset.height + 8)
     }
