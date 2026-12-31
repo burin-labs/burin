@@ -49,6 +49,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
     /// Without a destination, an open window comes forward as it is.
     func open(_ destination: SettingsDestination? = nil) {
+        guard let projectWindow, projectWindow.isVisible || projectWindow.isMiniaturized else { return }
         prepare(destination)?.makeKeyAndOrderFront(nil)
     }
 

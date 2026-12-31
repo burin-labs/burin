@@ -147,7 +147,7 @@ struct DebugSidebarView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .workbenchHeader()
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
+        .background(BurinColors.surfaceSubtle)
     }
 
     private func toolbarButton(

@@ -144,15 +144,18 @@ extension EditorView {
             }
 
             HStack(spacing: BurinSpacing.sm) {
-                if fileSystem.rootPath != nil && EditorProfileManager.shared.isEnabled(.showRunConfigurations) {
-                    Observing(worktreeSyncStatusStore) { store in
-                        RunConfigDropdown(
-                            configManager: RunConfigurationManager.shared,
-                            activeFilePath: selectedFilePath,
-                            syncStatus: store.status(for: fileSystem.rootPath),
-                            onRun: launchRunConfiguration,
-                            onEditConfigurations: { showRunConfigurationEditor = true }
-                        )
+                // Settings can switch this off while the window is open.
+                Observing(EditorFeatureSettings.shared) { features in
+                    if fileSystem.rootPath != nil, features.isEnabled(.runConfigurations) {
+                        Observing(worktreeSyncStatusStore) { store in
+                            RunConfigDropdown(
+                                configManager: RunConfigurationManager.shared,
+                                activeFilePath: selectedFilePath,
+                                syncStatus: store.status(for: fileSystem.rootPath),
+                                onRun: launchRunConfiguration,
+                                onEditConfigurations: { showRunConfigurationEditor = true }
+                            )
+                        }
                     }
                 }
 

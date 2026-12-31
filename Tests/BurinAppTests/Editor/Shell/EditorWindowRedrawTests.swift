@@ -84,8 +84,8 @@ final class EditorWindowRedrawTests: XCTestCase {
 
     // MARK: - Regions, from the top left of the window
 
-    private var tabBar: CGRect { CGRect(x: 0, y: 0, width: 600, height: 38) }
-    private var belowBreadcrumbs: CGRect { CGRect(x: 0, y: 66, width: 600, height: 30) }
+    private var tabBar: CGRect { CGRect(x: 0, y: 0, width: 600, height: WorkbenchHeader.height) }
+    private var belowBreadcrumbs: CGRect { CGRect(x: 0, y: WorkbenchHeader.height + 28, width: 600, height: 30) }
     private var statusBar: CGRect { CGRect(x: 640, y: 772, width: 640, height: 28) }
     private var assistant: CGRect { CGRect(x: 600, y: 40, width: 680, height: 700) }
 

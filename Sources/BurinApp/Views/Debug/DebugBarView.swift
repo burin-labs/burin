@@ -84,7 +84,7 @@ struct DebugBarView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .frame(height: 32)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(BurinColors.surfaceChrome)
         .overlay(alignment: .bottom) {
             Divider().opacity(0.5)
         }

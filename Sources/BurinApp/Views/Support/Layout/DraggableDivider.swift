@@ -17,8 +17,11 @@ struct PanelBoundaryDivider: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        // A color fills a safe area it touches, which here is the title bar:
+        // the line under the tabs would cover them.
         Divider().overlay(
-            BurinColors.boundary(.panel, increasedContrast: contrast == .increased)
+            BurinColors.boundary(.panel, increasedContrast: contrast == .increased),
+            ignoresSafeAreaEdges: []
         )
     }
 }
