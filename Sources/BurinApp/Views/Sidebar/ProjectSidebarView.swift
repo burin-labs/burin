@@ -577,8 +577,10 @@ struct HarnSidebarSectionView: View {
                     List(store.triggers, selection: $store.selectedTriggerID) { trigger in
                         TriggerRow(trigger: trigger)
                             .tag(trigger.id)
+                            .sidebarRow(isSelected: store.selectedTrigger?.id == trigger.id)
                     }
                     .listStyle(.sidebar)
+                    .scrollContentBackground(.hidden)
                 }
             case .runs:
                 if store.runs.isEmpty {
@@ -590,8 +592,10 @@ struct HarnSidebarSectionView: View {
                     List(store.runs, selection: $store.selectedRunID) { run in
                         RunRow(run: run)
                             .tag(run.id)
+                            .sidebarRow(isSelected: store.selectedRun?.id == run.id)
                     }
                     .listStyle(.sidebar)
+                    .scrollContentBackground(.hidden)
                 }
             case .dlq:
                 EmptyView()

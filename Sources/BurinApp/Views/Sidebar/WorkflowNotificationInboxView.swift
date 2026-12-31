@@ -86,6 +86,16 @@ private struct WorkflowNotificationRow: View {
             }
 
             metadata
+            if let rawResult = notification.rawResult {
+                DisclosureGroup("Details") {
+                    Text(rawResult)
+                        .font(.burin(BurinFontSize.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.burin(BurinFontSize.caption))
+                .foregroundColor(.secondary)
+            }
             actions
         }
         .padding(BurinSpacing.md)

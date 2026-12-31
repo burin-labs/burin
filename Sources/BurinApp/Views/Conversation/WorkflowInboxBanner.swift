@@ -12,16 +12,12 @@ struct WorkflowInboxBanner: View {
     let requiresAttention: Bool
     let action: () -> Void
 
-    private var displayCount: Int {
-        min(count, 99)
-    }
-
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: "tray.full")
                     .font(.burin(BurinFontSize.label, weight: .medium))
-                Text("\(displayCount)")
+                Text(sidebarBadgeText(count))
                     .font(.burin(BurinFontSize.label, weight: .semibold))
             }
             .foregroundColor(requiresAttention ? .red : BurinColors.accent)

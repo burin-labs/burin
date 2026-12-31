@@ -85,6 +85,8 @@ struct WorkflowNotificationPayload: Identifiable, Equatable, Sendable {
     let occurredAt: Date?
     let allowsReplay: Bool
     let allowsDrop: Bool
+    /// What the workflow returned, for the few readers who want it verbatim.
+    var rawResult: String?
 
     var actionNames: [String] {
         [
@@ -153,7 +155,7 @@ extension WorkflowNotificationPayload {
             title: kind == .completed
                 ? "Workflow completed: \(run.triggerId)"
                 : "Workflow failed: \(run.triggerId)",
-            detail: run.error ?? run.resultSummary,
+            detail: run.error ?? run.readableResult,
             workflowID: run.triggerId,
             triggerID: run.triggerId,
             eventID: run.eventId,
@@ -164,7 +166,8 @@ extension WorkflowNotificationPayload {
                 : nil,
             occurredAt: run.occurredAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) },
             allowsReplay: kind == .failed,
-            allowsDrop: false
+            allowsDrop: false,
+            rawResult: run.resultSummary == run.readableResult ? nil : run.resultSummary
         )
     }
 

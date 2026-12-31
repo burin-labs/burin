@@ -127,8 +127,10 @@ struct CrystallizationInboxSidebarView: View {
         List(store.items, selection: selectionBinding) { item in
             CrystallizationInboxRow(item: item, decision: store.decision(for: item))
                 .tag(item.id)
+                .sidebarRow(isSelected: store.selectedID == item.id)
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
     }
 
     private var selectionBinding: Binding<String?> {

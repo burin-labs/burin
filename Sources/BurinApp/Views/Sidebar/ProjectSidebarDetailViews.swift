@@ -372,8 +372,8 @@ struct ProjectSidebarRunDetailView: View {
                 if let error = run.error {
                     projectSidebarMetricBlock(label: String(localized: "Error"), value: error)
                 }
-                if let resultSummary = run.resultSummary {
-                    projectSidebarMetricBlock(label: String(localized: "Result"), value: resultSummary)
+                if let result = run.readableResult {
+                    projectSidebarMetricBlock(label: String(localized: "Result"), value: result)
                 }
 
                 Button("Replay event", action: onReplay)
