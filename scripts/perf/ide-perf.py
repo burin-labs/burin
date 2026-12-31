@@ -46,6 +46,8 @@ WINDOW = [1440, 900]
 REPLY_MARKER = "PERF-REPLY-COMPLETE"
 MODEL_PORT = 18434
 # The middle of the editor's text, as window fractions: left, top, right, bottom.
+# From the window's top left, in points: past the round buttons, to the sidebar's edge.
+TITLE_ICONS, TITLE_TOLERANCE = [74, 2, 236, 36], 20
 OUTLINE_ROWS = [0.01, 0.58, 0.16, 0.95]
 PANELS = {"showFileSidebar": True, "showLLMPanel": True, "showTerminal": True, "showDebugBar": True, "showSessionPane": False,
           "fileTreePosition": "left", "llmPanelPosition": "right", "terminalPosition": "bottom", "bottomPanelSelectedTab": "terminal",
@@ -303,15 +305,15 @@ def clone(source, target):
     return target
 
 
-def prepare_burin_home(home, project):
+def prepare_burin_home(home, *projects):
     """First-run choices already made, so no card or wizard covers the window."""
     shutil.rmtree(home, ignore_errors=True)
     home.mkdir(parents=True)
-    path = str(project.resolve())
+    paths = [str(project.resolve()) for project in projects]
     stamp = "2026-01-01T00:00:00.000Z"
     (home / "workspace-trust.json").write_text(json.dumps({"version": 1, "entries": [{
         "id": "sha256:" + hashlib.sha256(path.encode()).hexdigest(), "path": path,
-        "trustLevel": "trusted", "createdAt": stamp, "updatedAt": stamp}]}))
+        "trustLevel": "trusted", "createdAt": stamp, "updatedAt": stamp} for path in paths]}))
     (home / "config.json").write_text(json.dumps(
         {"privacy": {"inferenceReach": "anyHosted", "allowTrainingDiscounts": False},
          "modelSelection": {"provider": "ollama", "modelId": MODEL, "preference": "user"}}))
@@ -719,7 +721,7 @@ class Trial:
         """A fresh start with first-run state, for a closer look by name. The
         arguments hold for this launch only and change no saved setting."""
         self.driver("quit")
-        prepare_burin_home(self.work / "home", self.project)
+        prepare_burin_home(self.work / "home", self.project, self.work / "other-project")
         self.launch(args=["-AppleShowScrollBars", "Always", *args])
         self.driver("frame", size=WINDOW)
         self.open_project()
@@ -823,6 +825,54 @@ class Trial:
         picture("folded-away")
         self.driver("hover", at=gutter)
         picture("folded-over")
+        return {}
+
+    def title_bar(self, scheme):
+        """The icons over the file sidebar, compared with an approved picture
+        after each thing that can redraw the title bar."""
+        approved, differing, park = HERE / f"title-bar-{scheme}.png", {}, self.keys["chat_at"]
+
+        def check(step):
+            self.driver("hover", at=park)
+            time.sleep(1.5)
+            stem = f"{self.label}-title-{scheme}-{len(differing) + 1}-{step.replace(' ', '-')}"
+            seen = self.driver("matches", area=TITLE_ICONS, save=str(self.options.out / f"{stem}-icons.png"), approved=str(approved))
+            self.driver("png", path=str(self.options.out / f"{stem}.png"))
+            differing[step] = seen["differing"] if seen["approved"] else None
+            print(f"    {scheme}, {step}: {differing[step]} points differ", file=sys.stderr, flush=True)
+        check("launch")
+        self.open_file("small.c")
+        self.open_file("large.c", quiet_ms=OPEN_QUIET_MS)
+        check("two files open")
+        for _ in range(3):
+            self.driver("act", key=self.keys["next_tab"], min_area=0.02)
+        check("three tab switches")
+        self.in_front("small.c")
+        self.driver("act", click=self.line_at(17), measure=False)
+        self.driver("act", text="qz", measure=False)
+        self.driver("act", key="escape", measure=False)
+        check("edit")
+        self.driver("act", key=self.keys["save"], measure=False)
+        for _ in range(2):
+            self.driver("act", key=self.keys["sidebar"], min_area=0.02)
+        check("sidebar hidden and shown")
+        self.driver("act", key=self.keys["next_tab"], min_area=0.02)
+        check("tab switch after that")
+        for _ in range(2):
+            self.driver("act", key="cmd+ctrl+f", measure=False)
+            time.sleep(2)
+        check("full screen in and out")
+        other = self.work / "other-project"
+        other.mkdir(exist_ok=True)
+        (other / "notes.txt").write_text("A second window.\n")
+        self.driver("act", open=str(other), min_area=0.02, timeout_ms=60_000)
+        time.sleep(3)
+        check("second window")
+        if None in differing.values():
+            raise Invalid(f"no approved picture: look at the saved ones, then copy a good one to {approved.name}")
+        wrong = [f"{step} ({count} points)" for step, count in differing.items() if count > TITLE_TOLERANCE]
+        if wrong:
+            raise Invalid(f"the title bar differs from the approved picture after: {', '.join(wrong)}")
         return {}
 
     def outline(self):
@@ -1128,16 +1178,19 @@ class Trial:
         # Closer looks, by name only, each in an app of its own.
         (self.project / "nested.swift").write_text(nested_source()[0])
         looks = {"outline": ([], self.outline), "open_ready": ([], self.open_ready), "large_scroll": ([], self.large_scroll), "resize_anchor": ([], self.resize_anchor),
-                 **{f"gutter_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.gutter_looks(scheme)) for scheme in ("light", "dark")}}
+                 **{f"gutter_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.gutter_looks(scheme)) for scheme in ("light", "dark")},
+                 **{f"title_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.title_bar(scheme)) for scheme in ("light", "dark")}}
         for name, (args, body) in looks.items():
-            if name in (self.options.scenarios or []):
+            # Every new Burin bundle gets the title bar check, asked for or not.
+            standing = name.startswith("title_") and self.is_burin and self.label == "head" and self.index == 1
+            if name in (self.options.scenarios or []) or standing:
                 self.relaunch(*args)
                 self.measure(name, body)
 
     def skips(self, name):
         if name == "launch_cold" and self.options.in_place:
             return True  # Its pages may still be cached, so the name would be false.
-        return bool(self.options.scenarios) and name not in self.options.scenarios
+        return bool(self.options.scenarios) and not name.startswith("title_") and name not in self.options.scenarios
 
 
 # ----------------------------------------------------------------- commands
@@ -1459,7 +1512,7 @@ def forward(host, argv, options):
         subprocess.run(["git", "push", "-q", "-f", f"ssh://{host}/~/burin-perf/src", *{f"{one}:refs/perf/{one[:12]}" for one in (sha, tooling)}], cwd=repo, check=True)
         argv = ["build", sha, "--tooling", tooling]
     subprocess.run(["ssh", host, "mkdir -p burin-perf/rig"], check=True)
-    files = [str(HERE / name) for name in ("ide-perf.py", "driver.swift", "paced_model.py")]
+    files = [str(HERE / name) for name in ("ide-perf.py", "driver.swift", "paced_model.py")] + [str(path) for path in HERE.glob("title-bar-*.png")]
     subprocess.run(["scp", "-q", *files, f"{host}:burin-perf/rig/"], check=True)
     status = subprocess.run(["ssh", host, "python3 -u burin-perf/rig/ide-perf.py " + shlex.join(argv)]).returncode
     if options.command == "run":

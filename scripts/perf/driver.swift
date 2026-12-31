@@ -300,6 +300,24 @@ final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordi
         return counts.filter { $0 > 150 }.count
     }
 
+    /// The brightness of each point of an area, one byte each.
+    func gray(in area: CGRect) throws -> (width: Int, height: Int, bytes: [UInt8]) {
+        guard let frame = queue.sync(execute: { previous }) else { throw Failure("no frame to read") }
+        CVPixelBufferLockBaseAddress(frame, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+        let bounds = area.integral
+        guard let base = CVPixelBufferGetBaseAddress(frame),
+              CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(frame), height: CVPixelBufferGetHeight(frame)).contains(bounds) else {
+            throw Failure("the area is off the screen")
+        }
+        var bytes: [UInt8] = []
+        for y in Int(bounds.minY)..<Int(bounds.maxY) {
+            let row = (base + y * CVPixelBufferGetBytesPerRow(frame)).assumingMemoryBound(to: UInt8.self)
+            for x in Int(bounds.minX)..<Int(bounds.maxX) { bytes.append(row[x * 4 + 1]) }
+        }
+        return (Int(bounds.width), Int(bounds.height), bytes)
+    }
+
     func savePNG(_ path: String) throws {
         guard let pixels = queue.sync(execute: { previous }) else { throw Failure("no frame to save") }
         let image = CIImage(cvPixelBuffer: pixels)
@@ -1033,6 +1051,29 @@ final class Session {
         return ["caret_y": box.midY]
     }
 
+    /// Saves part of the front window and counts the points that differ from an
+    /// approved picture of the same part.
+    func matches(_ command: [String: Any]) throws -> [String: Any] {
+        _ = try checkedWindow()
+        guard let front = windows().first(where: { $0.owner == pid && $0.layer == 0 && $0.frame.width > 400 })?.frame,
+              let part = command["area"] as? [Double], part.count == 4, let save = command["save"] as? String else { throw Failure("needs a window, an area and save") }
+        // In points, so that the size of the window does not matter.
+        let now = try live().gray(in: CGRect(x: front.minX + part[0], y: front.minY + part[1], width: part[2] - part[0], height: part[3] - part[1]))
+        guard let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: now.width, pixelsHigh: now.height, bitsPerSample: 8, samplesPerPixel: 1,
+                                           hasAlpha: false, isPlanar: false, colorSpaceName: .deviceWhite, bytesPerRow: now.width, bitsPerPixel: 8) else {
+            throw Failure("no picture")
+        }
+        for (index, byte) in now.bytes.enumerated() { image.bitmapData![index] = byte }
+        try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: save))
+        guard let path = command["approved"] as? String, let data = FileManager.default.contents(atPath: path) else { return ["approved": false] }
+        guard let old = NSBitmapImageRep(data: data), old.pixelsWide == now.width, old.pixelsHigh == now.height, old.bitsPerPixel == 8, let bytes = old.bitmapData else {
+            throw Failure("the approved picture has another size or format")
+        }
+        var differing = 0
+        for y in 0..<now.height { for x in 0..<now.width where abs(Int(bytes[y * old.bytesPerRow + x]) - Int(now.bytes[y * now.width + x])) > 40 { differing += 1 } }
+        return ["approved": true, "differing": differing]
+    }
+
     func still(_ command: [String: Any]) throws -> [String: Any] {
         _ = try live().settle(after: nowNs() - 1, quietMs: command["quiet_ms"] as? Double ?? 1_000,
                               timeoutMs: command["timeout_ms"] as? Double ?? 30_000)
@@ -1085,6 +1126,7 @@ final class Session {
             guard let part = command["area"] as? [Double], part.count == 4 else { throw Failure("needs an area") }
             return ["edges": try live().edges(in: CGRect(x: frame.minX + part[0] * frame.width, y: frame.minY + part[1] * frame.height,
                                                          width: (part[2] - part[0]) * frame.width, height: (part[3] - part[1]) * frame.height))]
+        case "matches": return try matches(command)
         case "still": return try still(command)
         case "usage": return try usage(pid)
         case "png": try live().savePNG(command["path"] as? String ?? ""); return [:]
