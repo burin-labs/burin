@@ -1580,6 +1580,8 @@
 "Job" = "Aufgabe";
 "Join" = "Beitreten";
 "Join the lines" = "Zeilen zusammenführen";
+"Jump to latest" = "Zum Neuesten springen";
+"Scroll to the newest message and keep following" = "Zur neuesten Nachricht scrollen und der Antwort folgen";
 "Jump to symbol %@" = "Zu Symbol %1$@ springen";
 "Jump to the next cursor or file location" = "Zum nächsten Cursor- oder Dateispeicherort springen";
 "Jump to the next search result (Enter)" = "Zum nächsten Suchergebnis springen (Eingabetaste)";

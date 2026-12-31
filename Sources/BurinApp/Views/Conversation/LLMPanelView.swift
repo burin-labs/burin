@@ -94,7 +94,7 @@ struct LLMPanelView: View {
     @StateObject var secrets = SecretsManager.shared
     @StateObject var costTracker = CostTracker.shared
     @StateObject var testbenchRunSettings = TestbenchRunSettingsStore.shared
-    @State var inputText: String = ""
+    @StateObject var composer = ComposerState()
     @StateObject var voiceDictation = VoiceDictationService()
     // Seed from the last known value so Ollama models don't flash as "locked" on first open
     // before the async probe completes. Nil only when we've never successfully probed.
@@ -111,7 +111,6 @@ struct LLMPanelView: View {
 
     @StateObject var chatHistory = ChatHistoryService.shared
     @StateObject var sessionInspector = HarnSessionInspector.shared
-    @StateObject var mentionManager = MentionAutocompleteManager()
     @State var attachedImages: [Data] = []   // images to send (PNG data)
     @State var isProcessingAttachment = false
     @State var isTurnRewindPickerPresented = false
@@ -176,6 +175,15 @@ struct LLMPanelView: View {
         self.openDispatcherSessionDrawer = openDispatcherSessionDrawer
         self.onCreateTaskFromChat = onCreateTaskFromChat
     }
+
+    /// The draft. Reading it here does not make the pane redraw as it changes;
+    /// `ComposerScope` does that for the views that show it.
+    var inputText: String {
+        get { composer.draft.text }
+        nonmutating set { composer.draft.text = newValue }
+    }
+
+    var mentionManager: MentionAutocompleteManager { composer.mentions }
 
     var hasAnyKey: Bool {
         secrets.hasAnthropicKey || secrets.hasOpenAIKey
@@ -281,6 +289,7 @@ struct LLMPanelView: View {
     var panelBody: some View {
         VStack(spacing: 0) {
             panelHeader
+                .countingEvaluations(.panel)
 
             if showsConversationTabs {
                 // Keep conversation navigation adjacent to the assistant title,
@@ -358,6 +367,7 @@ struct LLMPanelView: View {
                     }
                     refreshDispatcherSummaryIfNeeded()
                 },
+                streamingMessage: conversation.tree.streamingMessage(for:),
                 welcomeContent: {
                     WelcomeView(accentColor: conversation.chatMode.accentColor) { prompt, mode in
                         switchMode(to: mode)
@@ -417,6 +427,44 @@ struct LLMPanelView: View {
 
             dispatcherChoiceBar
 
+            ComposerScope(composer) { composerArea }
+        }
+        .onAppear {
+            sessionInspector.prefetch(
+                conversations: chatHistory.conversations,
+                projectRoot: conversation.projectRoot
+            )
+            restoreActiveConversationIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .scopeAlertResolved)) { notification in
+            if let reminderID = ScopeAlertReminderContext.resolvedReminderID(from: notification, for: conversation) {
+                dismissedScopeAlertIDs.insert(reminderID)
+            }
+        }
+        .onChange(of: chatHistory.conversations.count) {
+            sessionInspector.prefetch(
+                conversations: chatHistory.conversations,
+                projectRoot: conversation.projectRoot
+            )
+            restoreActiveConversationIfNeeded()
+        }
+        .onChange(of: chatHistory.activeConversationId) {
+            if !dispatcherMode {
+                restoreActiveConversationIfNeeded(force: true)
+            }
+            conversation.refreshSessionGoalBanner()
+        }
+        .onChange(of: conversation.projectRoot) {
+            hostedProviderNotice = PrivacyProfileStore.shared.noteConfiguredProviders(projectRoot: conversation.projectRoot)
+            testbenchRunSettings.configure(projectRoot: conversation.projectRoot)
+            agentFollowState.updateProjectRoot(conversation.projectRoot)
+            restoreActiveConversationIfNeeded(force: true)
+            conversation.refreshSessionGoalBanner()
+        }
+    }
+
+    private var composerArea: some View {
+        VStack(spacing: 0) {
             // @ mention autocomplete popup
             MentionPopupView(manager: mentionManager) { idx in
                 mentionManager.selectResult(at: idx, inputText: &inputText)
@@ -433,7 +481,7 @@ struct LLMPanelView: View {
             VStack(alignment: .leading, spacing: 8) {
                 TextField(
                     inputPlaceholder,
-                    text: $inputText,
+                    text: composer.textBinding,
                     axis: .vertical
                 )
                     .font(AgentTypography.font(12, minimum: 11))
@@ -486,38 +534,6 @@ struct LLMPanelView: View {
             tokenUsageFooter
 
             slashCommandHints
-        }
-        .onAppear {
-            sessionInspector.prefetch(
-                conversations: chatHistory.conversations,
-                projectRoot: conversation.projectRoot
-            )
-            restoreActiveConversationIfNeeded()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .scopeAlertResolved)) { notification in
-            if let reminderID = ScopeAlertReminderContext.resolvedReminderID(from: notification, for: conversation) {
-                dismissedScopeAlertIDs.insert(reminderID)
-            }
-        }
-        .onChange(of: chatHistory.conversations.count) {
-            sessionInspector.prefetch(
-                conversations: chatHistory.conversations,
-                projectRoot: conversation.projectRoot
-            )
-            restoreActiveConversationIfNeeded()
-        }
-        .onChange(of: chatHistory.activeConversationId) {
-            if !dispatcherMode {
-                restoreActiveConversationIfNeeded(force: true)
-            }
-            conversation.refreshSessionGoalBanner()
-        }
-        .onChange(of: conversation.projectRoot) {
-            hostedProviderNotice = PrivacyProfileStore.shared.noteConfiguredProviders(projectRoot: conversation.projectRoot)
-            testbenchRunSettings.configure(projectRoot: conversation.projectRoot)
-            agentFollowState.updateProjectRoot(conversation.projectRoot)
-            restoreActiveConversationIfNeeded(force: true)
-            conversation.refreshSessionGoalBanner()
         }
     }
 

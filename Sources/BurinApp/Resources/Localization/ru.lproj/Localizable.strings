@@ -1579,6 +1579,8 @@
 "Job" = "Задача";
 "Join" = "Присоединиться";
 "Join the lines" = "Объединить строки";
+"Jump to latest" = "К последнему";
+"Scroll to the newest message and keep following" = "Прокрутить к последнему сообщению и следить за ответом";
 "Jump to symbol %@" = "Перейти к символу %1$@";
 "Jump to the next cursor or file location" = "Перейти к следующему курсору или расположению файла";
 "Jump to the next search result (Enter)" = "Перейти к следующему результату поиска (Enter)";

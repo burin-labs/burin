@@ -929,48 +929,6 @@ class ArtifactManager: ObservableObject {
     private init() {}
 }
 
-// MARK: - Syntax Highlighted Text View
-
-/// Renders code content with syntax highlighting using the MultiLanguageHighlighter.
-/// Includes line numbers in a gutter.
-struct SyntaxHighlightedText: View {
-    let content: String
-    let language: String
-    @ObservedObject private var themeManager = ThemeManager.shared
-
-    var body: some View {
-        let highlighter = MultiLanguageHighlighter()
-        let attributed = highlighter.getAttributedString(
-            for: content,
-            language: language,
-            colors: themeManager.colors,
-            fontSize: 11.0
-        )
-        let lines = content.components(separatedBy: "\n")
-        let lineNumWidth = String(lines.count).count
-
-        HStack(alignment: .top, spacing: 0) {
-            // Line number gutter
-            VStack(alignment: .trailing, spacing: 0) {
-                ForEach(1...max(1, lines.count), id: \.self) { num in
-                    Text("\(num)")
-                        .font(AgentTypography.font(10, minimum: 9))
-                        .foregroundColor(.gray.opacity(0.35))
-                        .frame(width: CGFloat(lineNumWidth * 8 + 12), alignment: .trailing)
-                        .frame(height: 15)
-                }
-            }
-            .padding(.trailing, 6)
-
-            // Syntax highlighted content
-            Text(AttributedString(attributed))
-                .font(AgentTypography.font(11, minimum: 10))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
-        }
-    }
-}
-
 // MARK: - Notification Names
 
 extension Notification.Name {

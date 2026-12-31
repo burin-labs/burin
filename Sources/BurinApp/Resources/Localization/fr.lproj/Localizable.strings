@@ -1580,6 +1580,8 @@
 "Job" = "Tâche";
 "Join" = "Joindre";
 "Join the lines" = "Joindre les lignes";
+"Jump to latest" = "Aller au plus récent";
+"Scroll to the newest message and keep following" = "Faire défiler jusqu’au message le plus récent et suivre la réponse";
 "Jump to symbol %@" = "Aller au symbole %1$@";
 "Jump to the next cursor or file location" = "Aller au curseur suivant ou à l’emplacement du fichier";
 "Jump to the next search result (Enter)" = "Aller au résultat de recherche suivant (Entrée)";

@@ -1580,6 +1580,8 @@
 "Job" = "ジョブ";
 "Join" = "参加";
 "Join the lines" = "行を結合";
+"Jump to latest" = "最新へ移動";
+"Scroll to the newest message and keep following" = "最新のメッセージまでスクロールして表示を追従します";
 "Jump to symbol %@" = "記号 %1$@ に移動";
 "Jump to the next cursor or file location" = "次のカーソルまたはファイル位置へ移動";
 "Jump to the next search result (Enter)" = "次の検索結果へ移動（Enter）";

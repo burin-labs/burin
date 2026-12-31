@@ -1580,6 +1580,8 @@
 "Job" = "Job";
 "Join" = "Join";
 "Join the lines" = "Join the lines";
+"Jump to latest" = "Jump to latest";
+"Scroll to the newest message and keep following" = "Scroll to the newest message and keep following";
 "Jump to symbol %@" = "Jump to symbol %1$@";
 "Jump to the next cursor or file location" = "Jump to the next cursor or file location";
 "Jump to the next search result (Enter)" = "Jump to the next search result (Enter)";

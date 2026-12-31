@@ -1580,6 +1580,8 @@
 "Job" = "작업";
 "Join" = "조인";
 "Join the lines" = "줄 이어 붙이기";
+"Jump to latest" = "최신으로 이동";
+"Scroll to the newest message and keep following" = "최신 메시지로 스크롤하고 계속 따라갑니다";
 "Jump to symbol %@" = "기호 %1$@로 이동";
 "Jump to the next cursor or file location" = "다음 커서 또는 파일 위치로 이동";
 "Jump to the next search result (Enter)" = "다음 검색 결과로 이동(Enter)";

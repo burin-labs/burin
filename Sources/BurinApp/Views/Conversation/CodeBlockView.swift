@@ -157,20 +157,29 @@ private struct HighlightedCodeText: View {
     let language: String
     let colorScheme: ColorScheme
 
+    private struct MemoKey: Hashable {
+        let code: String
+        let language: String
+        let isDark: Bool
+    }
+
+    private static let memo = RenderMemo<MemoKey, AttributedString>()
+    private static let highlighter = MultiLanguageHighlighter()
+
     var body: some View {
-        let attributed = highlightedString()
-        Text(attributed)
+        let key = MemoKey(code: code, language: language, isDark: isDark)
+        Text(Self.memo.value(for: key, cost: code.utf8.count, compute: highlightedString))
+            .font(.burin(BurinFontSize.body, design: .monospaced))
             .textSelection(.enabled)
     }
 
     private func highlightedString() -> AttributedString {
-        let highlighter = MultiLanguageHighlighter()
-        let tokens = highlighter.highlightCode(code, language: language)
+        ConversationRenderDiagnostics.record(.highlight)
+        let tokens = Self.highlighter.highlightCode(code, language: language)
 
         var result = AttributedString()
         for (text, tokenType) in tokens {
             var segment = AttributedString(text)
-            segment.font = .burin(BurinFontSize.body, design: .monospaced)
             segment.foregroundColor = swiftUIColor(for: tokenType)
             result.append(segment)
         }

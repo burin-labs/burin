@@ -1580,6 +1580,8 @@
 "Job" = "任务";
 "Join" = "加入";
 "Join the lines" = "合并这些行";
+"Jump to latest" = "跳到最新";
+"Scroll to the newest message and keep following" = "滚动到最新消息并持续跟随";
 "Jump to symbol %@" = "跳转到符号 %1$@";
 "Jump to the next cursor or file location" = "跳转到下一个光标或文件位置";
 "Jump to the next search result (Enter)" = "跳转到下一个搜索结果（Enter）";

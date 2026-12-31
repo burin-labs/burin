@@ -24,8 +24,7 @@ struct AgentModeView: View {
     @StateObject var sessionReadiness = BurinSessionReadiness.shared
     @StateObject var secrets = SecretsManager.shared
     @StateObject var costTracker = CostTracker.shared
-    @StateObject var mentionManager = MentionAutocompleteManager()
-    @State var inputText: String = ""
+    @StateObject var composer = ComposerState()
     @State var attachedImages: [Data] = []
     @State var isProcessingAttachment = false
     @AppStorage("burin_showPersonas") var showPersonas = false
@@ -53,6 +52,15 @@ struct AgentModeView: View {
         self.transcriptStore = conversation.transcriptStore
         self.openWorkflowInbox = openWorkflowInbox
     }
+
+    /// The draft. Reading it here does not make the view redraw as it changes;
+    /// `ComposerScope` does that for the views that show it.
+    var inputText: String {
+        get { composer.draft.text }
+        nonmutating set { composer.draft.text = newValue }
+    }
+
+    var mentionManager: MentionAutocompleteManager { composer.mentions }
 
     var hasAnyKey: Bool {
         secrets.hasAnthropicKey || secrets.hasOpenAIKey
@@ -85,6 +93,7 @@ struct AgentModeView: View {
                 contentPadding: EdgeInsets(top: 16, leading: 0, bottom: 16, trailing: 0),
                 toolCallExpansion: runtime.toolCallExpansion,
                 includeEntry: includeAgentTranscriptEntry,
+                streamingMessage: conversation.tree.streamingMessage(for:),
                 welcomeContent: {
                     agentWelcome
                         .padding(.top, 60)
@@ -212,7 +221,7 @@ struct AgentModeView: View {
             }
 
             // Input area
-            agentInputArea
+            ComposerScope(composer) { agentInputArea }
         }
         .background(Color(nsColor: .textBackgroundColor))
         .onAppear {
@@ -460,7 +469,7 @@ struct AgentModeView: View {
                 // Text input
                 TextField(
                     "Ask anything... (@ to attach files, open files, edit code, run commands)",
-                    text: $inputText,
+                    text: composer.textBinding,
                     axis: .vertical
                 )
                 .font(.burin(BurinFontSize.subheadline))

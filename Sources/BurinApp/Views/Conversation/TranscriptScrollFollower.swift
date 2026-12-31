@@ -1,0 +1,166 @@
+//
+//  TranscriptScrollFollower.swift
+//  burin
+//
+//  Keeps the newest text in view while the reader is at the end of the
+//  conversation, and leaves the reader alone everywhere else.
+//
+
+import AppKit
+import SwiftUI
+
+/// Watches the transcript's scroll view. Following stops when the reader moves
+/// up and starts again when they return to the end, press the jump button, or
+/// send a message. Content that grows or shrinks never changes that choice.
+@MainActor
+final class TranscriptScrollFollower: ObservableObject {
+    @Published private(set) var isFollowing = true
+
+    /// How close to the end still counts as being at the end.
+    static let tolerance: CGFloat = 24
+
+    private weak var scrollView: NSScrollView?
+    private var observers: [NSObjectProtocol] = []
+    private var isReaderScrolling = false
+    private var isPinning = false
+    private var lastOffset: CGFloat = 0
+    private var lastContentHeight: CGFloat = 0
+
+    func attach(to scrollView: NSScrollView) {
+        guard self.scrollView !== scrollView else { return }
+        detach()
+        self.scrollView = scrollView
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollView.contentView.postsFrameChangedNotifications = true
+        scrollView.documentView?.postsFrameChangedNotifications = true
+        observe(NSScrollView.willStartLiveScrollNotification, scrollView) { $0.isReaderScrolling = true }
+        observe(NSScrollView.didEndLiveScrollNotification, scrollView) {
+            $0.isReaderScrolling = false
+            $0.pinIfFollowing()
+        }
+        observe(NSView.boundsDidChangeNotification, scrollView.contentView) { $0.offsetChanged() }
+        observe(NSView.frameDidChangeNotification, scrollView.contentView) { $0.pinIfFollowing() }
+        observe(NSView.frameDidChangeNotification, scrollView.documentView) { $0.pinIfFollowing() }
+        pinIfFollowing()
+    }
+
+    func detach() {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        scrollView = nil
+        isReaderScrolling = false
+    }
+
+    /// Moves to the newest message and stays there.
+    func follow() {
+        if !isFollowing { isFollowing = true }
+        pinIfFollowing()
+    }
+
+    private func observe(
+        _ name: Notification.Name,
+        _ object: AnyObject?,
+        _ handler: @escaping @MainActor (TranscriptScrollFollower) -> Void
+    ) {
+        guard let object else { return }
+        // AppKit posts these on the main thread; no queue keeps the pin in the
+        // same frame as the growth that caused it.
+        observers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                handler(self)
+            }
+        })
+    }
+
+    private struct Geometry {
+        let offset: CGFloat
+        /// The offset that shows the last line.
+        let end: CGFloat
+        let contentHeight: CGFloat
+    }
+
+    private var geometry: Geometry? {
+        guard let scrollView, let content = scrollView.documentView else { return nil }
+        let clip = scrollView.contentView
+        let insets = scrollView.contentInsets
+        let end = content.frame.height + insets.bottom - clip.bounds.height
+        return Geometry(offset: clip.bounds.minY, end: max(end, -insets.top), contentHeight: content.frame.height)
+    }
+
+    private func offsetChanged() {
+        guard !isPinning, let now = geometry else { return }
+        let movedUp = now.offset < lastOffset - 0.5
+        let contentResized = abs(now.contentHeight - lastContentHeight) > 0.5
+        lastOffset = now.offset
+        lastContentHeight = now.contentHeight
+        if now.end - now.offset <= Self.tolerance {
+            if !isFollowing { isFollowing = true }
+        } else if movedUp, isFollowing {
+            // Rows above get measured as they appear, which also moves the
+            // offset. Only a move the reader made ends following.
+            let event = NSApplication.shared.currentEvent?.type
+            if isReaderScrolling || !contentResized || event == .scrollWheel || event == .keyDown {
+                isFollowing = false
+            }
+        }
+    }
+
+    private func pinIfFollowing() {
+        guard isFollowing, !isReaderScrolling, !isPinning, let scrollView, let now = geometry else { return }
+        lastContentHeight = now.contentHeight
+        lastOffset = now.end
+        guard abs(now.end - now.offset) > 0.5 else { return }
+        isPinning = true
+        scrollView.contentView.scroll(to: NSPoint(x: scrollView.contentView.bounds.minX, y: now.end))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        isPinning = false
+    }
+}
+
+/// Finds the scroll view that encloses the transcript's rows.
+struct TranscriptScrollProbe: NSViewRepresentable {
+    let follower: TranscriptScrollFollower
+
+    func makeNSView(context: Context) -> ProbeView { ProbeView(follower: follower) }
+    func updateNSView(_ view: ProbeView, context: Context) {}
+    static func dismantleNSView(_ view: ProbeView, coordinator: ()) { view.follower.detach() }
+
+    final class ProbeView: NSView {
+        let follower: TranscriptScrollFollower
+
+        init(follower: TranscriptScrollFollower) {
+            self.follower = follower
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil, let scrollView = enclosingScrollView { follower.attach(to: scrollView) }
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+/// Shown only while the reader is away from the end.
+struct JumpToLatestButton: View {
+    @ObservedObject var follower: TranscriptScrollFollower
+
+    var body: some View {
+        if !follower.isFollowing {
+            Button(action: follower.follow) {
+                Label("Jump to latest", systemImage: "arrow.down")
+                    .font(.burin(BurinFontSize.label, weight: .medium))
+            }
+            .buttonStyle(.burinStandard)
+            .controlSize(.small)
+            .background(BurinColors.appBackground, in: Capsule())
+            .help("Scroll to the newest message and keep following")
+            .padding(.bottom, BurinSpacing.sm)
+        }
+    }
+}
