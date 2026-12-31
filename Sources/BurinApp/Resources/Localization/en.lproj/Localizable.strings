@@ -1,3 +1,7 @@
+"Resolve the open conflicts before you accept." = "Resolve the open conflicts before you accept.";
+"Fix the blocked checks before you accept." = "Fix the blocked checks before you accept.";
+"A required test failed. Fix it before you accept." = "A required test failed. Fix it before you accept.";
+"Edits: %lld" = "Edits: %1$lld";
 "Cancel stops this task at its next safe point." = "Cancel stops this task at its next safe point.";
 "Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "Continue gives this task another instruction. Retask starts a new task that knows what this one did.";
 "Waiting for your answer" = "Waiting for your answer";
@@ -481,8 +485,6 @@
 "Assistive commands" = "Assistive commands";
 "Atom A" = "Atom A";
 "Atom B" = "Atom B";
-"Atoms / Conflicts / Invariants / Tests" = "Atoms / Conflicts / Invariants / Tests";
-"Atoms: %lld" = "Atoms: %1$lld";
 "Attach an image or mention a file" = "Attach an image or mention a file";
 "Attach session to conversation" = "Attach session to conversation";
 "Attach to Local Agent Server" = "Attach to Local Agent Server";
@@ -546,7 +548,6 @@
 "Blocked events" = "Blocked events";
 "Blocked label" = "Blocked label";
 "Blocked safety" = "Blocked safety";
-"Blocking invariants must be resolved before this slice can be accepted." = "Blocking invariants must be resolved before this slice can be accepted.";
 "Blocking: %@" = "Blocking: %1$@";
 "Body" = "Body";
 "Both" = "Both";
@@ -2602,7 +2603,6 @@
 "Resolve this conflict by keeping both versions" = "Resolve this conflict by keeping both versions";
 "Resolve this conflict using the current branch version" = "Resolve this conflict using the current branch version";
 "Resolve this conflict using the incoming branch version" = "Resolve this conflict using the incoming branch version";
-"Resolve typed Flow conflicts before accepting this slice." = "Resolve typed Flow conflicts before accepting this slice.";
 "Resolved" = "Resolved";
 "Resolved manifest secret environment variables: %lld." = "Resolved manifest secret environment variables: %1$lld.";
 "Resolved: %@" = "Resolved: %1$@";

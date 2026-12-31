@@ -1,3 +1,7 @@
+"Resolve the open conflicts before you accept." = "承認する前に、未解決の競合を解決してください。";
+"Fix the blocked checks before you accept." = "承認する前に、ブロックされているチェックを修正してください。";
+"A required test failed. Fix it before you accept." = "必須テストが失敗しました。承認する前に修正してください。";
+"Edits: %lld" = "編集: %1$lld";
 "Cancel stops this task at its next safe point." = "「キャンセル」は、次の安全な時点でこのタスクを停止します。";
 "Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "「続行」はこのタスクに追加の指示を出します。「再タスク」は、このタスクの内容を引き継ぐ新しいタスクを開始します。";
 "Waiting for your answer" = "あなたの回答待ち";
@@ -481,8 +485,6 @@
 "Assistive commands" = "支援コマンド";
 "Atom A" = "Atom A";
 "Atom B" = "Atom B";
-"Atoms / Conflicts / Invariants / Tests" = "Atoms / 衝突 / 不変条件 / テスト";
-"Atoms: %lld" = "アトム: %1$lld";
 "Attach an image or mention a file" = "画像を添付するか、ファイルを指定してください";
 "Attach session to conversation" = "セッションを会話に添付";
 "Attach to Local Agent Server" = "Local Agent Server に接続";
@@ -546,7 +548,6 @@
 "Blocked events" = "ブロックされたイベント";
 "Blocked label" = "ブロック済みラベル";
 "Blocked safety" = "ブロックされた安全性";
-"Blocking invariants must be resolved before this slice can be accepted." = "このスライスを受け入れる前に、ブロッキング不変条件を解決する必要があります。";
 "Blocking: %@" = "ブロック中: %1$@";
 "Body" = "本文";
 "Both" = "両方";
@@ -2602,7 +2603,6 @@
 "Resolve this conflict by keeping both versions" = "両方の版を保持してこの競合を解決";
 "Resolve this conflict using the current branch version" = "現在のブランチ版を使用してこの競合を解決";
 "Resolve this conflict using the incoming branch version" = "取り込み元ブランチ版を使用してこの競合を解決";
-"Resolve typed Flow conflicts before accepting this slice." = "このスライスを受け入れる前に、型付きFlowの競合を解決してください。";
 "Resolved" = "解決済み";
 "Resolved manifest secret environment variables: %lld." = "マニフェストのシークレット環境変数の解決件数：%1$lld。";
 "Resolved: %@" = "解決済み: %1$@";

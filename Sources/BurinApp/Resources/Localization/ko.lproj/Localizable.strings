@@ -1,3 +1,7 @@
+"Resolve the open conflicts before you accept." = "수락하기 전에 열려 있는 충돌을 해결하세요.";
+"Fix the blocked checks before you accept." = "수락하기 전에 차단된 검사를 수정하세요.";
+"A required test failed. Fix it before you accept." = "필수 테스트가 실패했습니다. 수락하기 전에 수정하세요.";
+"Edits: %lld" = "편집: %1$lld";
 "Cancel stops this task at its next safe point." = "취소하면 다음 안전한 지점에서 이 작업이 중지됩니다.";
 "Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "계속은 이 작업에 추가 지시를 내립니다. 다시 지정은 이 작업의 내용을 아는 새 작업을 시작합니다.";
 "Waiting for your answer" = "답변을 기다리는 중";
@@ -481,8 +485,6 @@
 "Assistive commands" = "보조 명령";
 "Atom A" = "Atom A";
 "Atom B" = "Atom B";
-"Atoms / Conflicts / Invariants / Tests" = "원자 / 충돌 / 불변식 / 테스트";
-"Atoms: %lld" = "원자: %1$lld";
 "Attach an image or mention a file" = "이미지를 첨부하거나 파일을 언급하세요";
 "Attach session to conversation" = "세션을 대화에 첨부";
 "Attach to Local Agent Server" = "로컬 에이전트 서버에 연결";
@@ -546,7 +548,6 @@
 "Blocked events" = "차단된 이벤트";
 "Blocked label" = "차단된 레이블";
 "Blocked safety" = "차단된 안전성";
-"Blocking invariants must be resolved before this slice can be accepted." = "이 슬라이스를 수락하기 전에 차단 중인 불변 조건을 해결해야 합니다.";
 "Blocking: %@" = "차단됨: %1$@";
 "Body" = "본문";
 "Both" = "둘 다";
@@ -2602,7 +2603,6 @@
 "Resolve this conflict by keeping both versions" = "두 버전을 모두 유지하여 이 충돌을 해결";
 "Resolve this conflict using the current branch version" = "현재 브랜치 버전을 사용하여 이 충돌을 해결";
 "Resolve this conflict using the incoming branch version" = "들어오는 브랜치 버전을 사용하여 이 충돌을 해결";
-"Resolve typed Flow conflicts before accepting this slice." = "이 조각을 수락하기 전에 입력된 Flow 충돌을 해결하세요.";
 "Resolved" = "해결됨";
 "Resolved manifest secret environment variables: %lld." = "확인된 매니페스트 비밀 환경 변수: %1$lld.";
 "Resolved: %@" = "해결됨: %1$@";

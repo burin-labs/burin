@@ -1,3 +1,7 @@
+"Resolve the open conflicts before you accept." = "Résolvez les conflits ouverts avant d'accepter.";
+"Fix the blocked checks before you accept." = "Corrigez les vérifications bloquées avant d'accepter.";
+"A required test failed. Fix it before you accept." = "Un test requis a échoué. Corrigez-le avant d'accepter.";
+"Edits: %lld" = "Modifications : %1$lld";
 "Cancel stops this task at its next safe point." = "Annuler arrête cette tâche à son prochain point sûr.";
 "Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "Continuer donne une autre instruction à cette tâche. Réaffecter lance une nouvelle tâche qui sait ce que celle-ci a fait.";
 "Waiting for your answer" = "En attente de votre réponse";
@@ -481,8 +485,6 @@
 "Assistive commands" = "Commandes d’assistance";
 "Atom A" = "Atome A";
 "Atom B" = "Atome B";
-"Atoms / Conflicts / Invariants / Tests" = "Atomes / Conflits / Invariants / Tests";
-"Atoms: %lld" = "Atomes : %1$lld";
 "Attach an image or mention a file" = "Joignez une image ou mentionnez un fichier";
 "Attach session to conversation" = "Joindre la session à la conversation";
 "Attach to Local Agent Server" = "Se connecter au serveur d’agent local";
@@ -546,7 +548,6 @@
 "Blocked events" = "Événements bloqués";
 "Blocked label" = "Étiquette bloquée";
 "Blocked safety" = "Sécurité bloquée";
-"Blocking invariants must be resolved before this slice can be accepted." = "Les invariants bloquants doivent être résolus avant que cette tranche puisse être acceptée.";
 "Blocking: %@" = "Bloquant : %1$@";
 "Body" = "Corps";
 "Both" = "Les deux";
@@ -2602,7 +2603,6 @@
 "Resolve this conflict by keeping both versions" = "Résoudre ce conflit en conservant les deux versions";
 "Resolve this conflict using the current branch version" = "Résoudre ce conflit en utilisant la version de la branche actuelle";
 "Resolve this conflict using the incoming branch version" = "Résoudre ce conflit en utilisant la version de la branche entrante";
-"Resolve typed Flow conflicts before accepting this slice." = "Résolvez les conflits Flow typés avant d'accepter cette tranche.";
 "Resolved" = "Résolu";
 "Resolved manifest secret environment variables: %lld." = "Variables d'environnement secrètes du manifeste résolues : %1$lld.";
 "Resolved: %@" = "Résolu : %1$@";

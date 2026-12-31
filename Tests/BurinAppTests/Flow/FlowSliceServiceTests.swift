@@ -103,6 +103,15 @@ final class FlowSliceServiceTests: XCTestCase {
         defer { window.contentView = nil }
         hosting.layoutSubtreeIfNeeded()
         XCTAssertLessThanOrEqual(hosting.fittingSize.width, 220)
+
+        // Accept is off, and both the page and VoiceOver say why.
+        let page = try FlowSliceView(service: service).inspect()
+        let reason = L10n.FlowSliceReview.conflictsBlockAcceptHint
+        XCTAssertNoThrow(try page.find(text: reason))
+        XCTAssertNoThrow(try page.find(text: "Conflicts: 1"), "The row must name what it counts.")
+        let accept = try page.find(viewWithAccessibilityIdentifier: "flow.accept")
+        XCTAssertTrue(accept.isDisabled())
+        XCTAssertEqual(try accept.accessibilityHint().string(), reason)
     }
 
     func testConfigureClearsPendingDecisionFromPreviousProject() async throws {

@@ -1,3 +1,7 @@
+"Resolve the open conflicts before you accept." = "Разрешите открытые конфликты, прежде чем принять.";
+"Fix the blocked checks before you accept." = "Исправьте заблокированные проверки, прежде чем принять.";
+"A required test failed. Fix it before you accept." = "Обязательный тест не пройден. Исправьте его, прежде чем принять.";
+"Edits: %lld" = "Правки: %1$lld";
 "Cancel stops this task at its next safe point." = "Отмена остановит эту задачу в ближайшей безопасной точке.";
 "Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "«Продолжить» даёт этой задаче ещё одно указание. «Переназначить» запускает новую задачу, которая знает, что сделала эта.";
 "Waiting for your answer" = "Ждёт вашего ответа";
@@ -480,8 +484,6 @@
 "Assistive commands" = "Команды помощника";
 "Atom A" = "Атом A";
 "Atom B" = "Атом B";
-"Atoms / Conflicts / Invariants / Tests" = "Атомы / Конфликты / Инварианты / Тесты";
-"Atoms: %lld" = "Атомы: %1$lld";
 "Attach an image or mention a file" = "Прикрепите изображение или укажите файл";
 "Attach session to conversation" = "Прикрепить сеанс к разговору";
 "Attach to Local Agent Server" = "Подключиться к локальному серверу агента";
@@ -545,7 +547,6 @@
 "Blocked events" = "Заблокированные события";
 "Blocked label" = "Заблокированная метка";
 "Blocked safety" = "Блокировка безопасности";
-"Blocking invariants must be resolved before this slice can be accepted." = "Блокирующие инварианты должны быть устранены, прежде чем этот срез можно будет принять.";
 "Blocking: %@" = "Блокировка: %1$@";
 "Body" = "Тело";
 "Both" = "Оба";
@@ -2602,7 +2603,6 @@
 "Resolve this conflict by keeping both versions" = "Разрешите этот конфликт, сохранив обе версии";
 "Resolve this conflict using the current branch version" = "Разрешить этот конфликт, используя версию из текущей ветки";
 "Resolve this conflict using the incoming branch version" = "Разрешить этот конфликт, используя версию из входящей ветки";
-"Resolve typed Flow conflicts before accepting this slice." = "Разрешите типизированные конфликты Flow перед принятием этого среза.";
 "Resolved" = "Разрешено";
 "Resolved manifest secret environment variables: %lld." = "Разрешены переменные окружения секретов манифеста: %1$lld.";
 "Resolved: %@" = "Разрешено: %1$@";

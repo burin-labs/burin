@@ -110,6 +110,50 @@ final class ProjectSidebarWidthTests: XCTestCase {
         XCTAssertEqual(table.selectionHighlightStyle, .none)
     }
 
+    func testAListIsAsTallAsItsRowsUntilThePersonDragsTheDivider() throws {
+        let key = SidebarListDetail<EmptyView, EmptyView>.heightKey("runs")
+        UserDefaults.standard.removeObject(forKey: key)
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let store = longWorkflowState()
+        func show(_ count: Int) {
+            store.applyTestState(runtimeState: .running(bind: "127.0.0.1:7777"), runs: (1...count).map {
+                HarnDispatchRun(
+                    id: "\($0)", status: "succeeded", kind: "dispatch_succeeded", triggerId: "Run \($0)",
+                    eventId: "\($0)", traceID: nil, runPath: nil, occurredAtMs: nil, attempt: nil,
+                    replayOfEventId: nil, error: nil, resultSummary: nil, rawJSON: "{}")
+            }, selectedRunID: "1")
+        }
+        show(2)
+        let hosting = NSHostingView(rootView: HarnSidebarSectionView(
+            store: store, proposalStore: WorkflowProposalSidebarStore(), section: .runs))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 800),
+                              styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.contentView = nil }
+        func height() throws -> CGFloat {
+            for _ in 0..<3 { settle() }
+            return try XCTUnwrap(firstTable(in: hosting)?.enclosingScrollView).frame.height
+        }
+
+        let two = try height()
+        let table = try XCTUnwrap(firstTable(in: hosting))
+        XCTAssertGreaterThanOrEqual(two, table.rect(ofRow: 1).maxY, "A row is cut off.")
+        XCTAssertLessThan(two, table.rect(ofRow: 1).maxY + 40, "The list has empty space below its rows.")
+        show(4)
+        let four = try height()
+        XCTAssertGreaterThan(four, two)
+        show(60)
+        let many = try height()
+        XCTAssertGreaterThan(many, four)
+        XCTAssertLessThanOrEqual(many, 400)
+
+        UserDefaults.standard.set(210.0, forKey: key)
+        XCTAssertEqual(try height(), 210, accuracy: 1)
+        show(2)
+        XCTAssertEqual(try height(), 210, accuracy: 1, "New rows moved the divider the person placed.")
+    }
+
     private func settle() {
         for _ in 0..<4 { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
     }

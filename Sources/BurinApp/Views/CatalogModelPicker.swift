@@ -285,7 +285,7 @@ struct CatalogModelPickerContent: View {
                 }
                 Text("Let Burin pick the model and thinking time for each turn.")
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.secondary)
+                    .foregroundColor(BurinColors.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(9)
@@ -316,8 +316,9 @@ struct CatalogModelPickerContent: View {
         }, label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                Text(CatalogCopyL10n.text(preset.label))
+                    Text(CatalogCopyL10n.text(preset.label))
                         .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
+                        .foregroundColor(usable ? .primary : BurinColors.textMuted)
                     Spacer()
                     if selected {
                         Image(systemName: "checkmark.circle.fill")
@@ -329,12 +330,12 @@ struct CatalogModelPickerContent: View {
                 }
                 Text(CatalogCopyL10n.text(preset.plainBlurb))
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.secondary)
+                    .foregroundColor(BurinColors.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
                 if !usable, let model {
                     Text(needsKeyLine(for: model.provider))
                         .font(.burin(BurinFontSize.caption))
-                        .foregroundColor(.orange)
+                        .foregroundColor(BurinColors.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -348,7 +349,6 @@ struct CatalogModelPickerContent: View {
         })
         .buttonStyle(.plain)
         .disabled(model == nil)
-        .opacity(usable ? 1 : 0.7)
         .accessibilityLabel("\(CatalogCopyL10n.text(preset.label)), \(CatalogCopyL10n.text(preset.plainBlurb))")
         .accessibilityValue(selected ? String(localized: "Selected") : (usable ? String(localized: "Not selected") : String(localized: "Needs setup")))
         .help(model.map {
@@ -579,7 +579,7 @@ struct CatalogModelPickerContent: View {
                             .font(.burin(BurinFontSize.body))
                         Text(row.availability.badgeLabel)
                             .font(.burin(BurinFontSize.caption, weight: .medium))
-                            .foregroundColor(row.isReady ? .secondary : .orange)
+                            .foregroundColor(row.isReady ? .secondary : BurinColors.warning)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(BurinColors.surfaceSubtle)
@@ -589,7 +589,7 @@ struct CatalogModelPickerContent: View {
                     if let requirement = row.requirement {
                         Text(requirement)
                             .font(.burin(BurinFontSize.caption))
-                            .foregroundColor(.orange)
+                            .foregroundColor(BurinColors.warning)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let supersededBy = row.supersededBy {
@@ -608,7 +608,6 @@ struct CatalogModelPickerContent: View {
             .contentShape(Rectangle())
         })
         .buttonStyle(.plain)
-        .opacity(row.isReady ? 1 : 0.8)
         .accessibilityLabel("\(row.displayLabel), \(row.model.provider.rawValue), \(row.availability.badgeLabel)")
         .accessibilityValue(selected ? String(localized: "Selected") : (row.requirement ?? row.model.id))
         .accessibilityIdentifier("catalog-model-row-\(row.id)")
@@ -663,7 +662,7 @@ private struct CatalogModelFamilySection: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(family.label)
                             .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
-                        Text(expanded ? CatalogCopyL10n.text(family.plainDescription) : collapsedSummary)
+                        Text(CatalogCopyL10n.text(family.plainDescription))
                             .font(.burin(BurinFontSize.label))
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -698,13 +697,6 @@ private struct CatalogModelFamilySection: View {
             didSeedExpansion = true
             if holdsSelection { isExpanded = true }
         }
-    }
-
-    private var collapsedSummary: String {
-        let axes = family.dimensions.map { dimension in
-            String(localized: "\(CatalogCopyL10n.text(dimension.label)): \(dimension.orderedValues.count)")
-        }
-        return axes.isEmpty ? CatalogCopyL10n.text(family.plainDescription) : axes.metadataJoined()
     }
 
     private func oneDimensionalGrid(_ dimension: ProviderRegistry.ModelFamilyDimension) -> some View {

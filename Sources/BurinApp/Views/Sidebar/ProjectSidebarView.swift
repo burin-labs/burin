@@ -444,7 +444,7 @@ struct HarnSidebarSectionView: View {
                 } else if section == .dlq {
                     DlqBrowserView(store: store)
                 } else {
-                    SidebarListDetail {
+                    SidebarListDetail(page: section == .runs ? "runs" : "triggers") {
                         listColumn
                     } detail: {
                         detailColumn

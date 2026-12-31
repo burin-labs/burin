@@ -1,3 +1,7 @@
+"Resolve the open conflicts before you accept." = "接受前请先解决未解决的冲突。";
+"Fix the blocked checks before you accept." = "接受前请先修复被阻止的检查。";
+"A required test failed. Fix it before you accept." = "一项必需测试失败。接受前请先修复。";
+"Edits: %lld" = "编辑：%1$lld";
 "Cancel stops this task at its next safe point." = "取消会在下一个安全点停止此任务。";
 "Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "继续会给此任务追加指令。重新指派会启动一个了解此任务内容的新任务。";
 "Waiting for your answer" = "等待你的回答";
@@ -481,8 +485,6 @@
 "Assistive commands" = "辅助命令";
 "Atom A" = "Atom A";
 "Atom B" = "Atom B";
-"Atoms / Conflicts / Invariants / Tests" = "原子 / 冲突 / 不变式 / 测试";
-"Atoms: %lld" = "原子数：%1$lld";
 "Attach an image or mention a file" = "附加图片或提及文件";
 "Attach session to conversation" = "将会话附加到对话";
 "Attach to Local Agent Server" = "连接到本地代理服务器";
@@ -546,7 +548,6 @@
 "Blocked events" = "被阻止的事件";
 "Blocked label" = "阻止标签";
 "Blocked safety" = "阻止的安全检查";
-"Blocking invariants must be resolved before this slice can be accepted." = "在接受此切片之前，必须先解决阻塞性不变量。";
 "Blocking: %@" = "阻塞：%1$@";
 "Body" = "正文";
 "Both" = "两者";
@@ -2602,7 +2603,6 @@
 "Resolve this conflict by keeping both versions" = "通过保留两个版本解决此冲突";
 "Resolve this conflict using the current branch version" = "使用当前分支版本解决此冲突";
 "Resolve this conflict using the incoming branch version" = "使用传入分支版本解决此冲突";
-"Resolve typed Flow conflicts before accepting this slice." = "在接受此片段之前，请解决已类型化的 Flow 冲突。";
 "Resolved" = "已解决";
 "Resolved manifest secret environment variables: %lld." = "已解析的清单机密环境变量数量：%1$lld。";
 "Resolved: %@" = "已解决：%1$@";

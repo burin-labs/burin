@@ -27,7 +27,7 @@ struct FlowSliceView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(NSColor.windowBackgroundColor))
+        .background(BurinColors.surfaceChrome)
     }
 
     // MARK: - Header
@@ -73,7 +73,7 @@ struct FlowSliceView: View {
     // MARK: - Content
 
     private var content: some View {
-        SidebarListDetail {
+        SidebarListDetail(page: "changes") {
             FlowSliceListView(service: service)
         } detail: {
             if let proposal = service.selectedProposal {
@@ -128,6 +128,16 @@ struct FlowSliceListRow: View {
     let isSelected: Bool
     let onSelect: () -> Void
 
+    /// What the proposal holds, in words, without the kinds it has none of.
+    private var contents: String {
+        [
+            (proposal.atoms.count, L10n.FlowSliceReview.atomCountSummary),
+            (proposal.conflicts.count, L10n.FlowSliceReview.conflictCountSummary),
+            (proposal.invariants.count, L10n.FlowSliceReview.invariantCountSummary),
+            (proposal.requiredTests.count, L10n.FlowSliceReview.testCountSummary)
+        ].filter { $0.0 > 0 }.map { $0.1($0.0) }.joined(separator: ", ")
+    }
+
     var body: some View {
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: BurinSpacing.xxs) {
@@ -142,13 +152,13 @@ struct FlowSliceListRow: View {
                 }
                 HStack(spacing: BurinSpacing.xs) {
                     FlowSliceStatePill(state: proposal.state)
-                    Text(
-                        "\(proposal.atoms.count), \(proposal.conflicts.count), "
-                            + "\(proposal.invariants.count), \(proposal.requiredTests.count)"
-                    )
-                        .font(.burin(BurinFontSize.caption, design: .monospaced))
-                        .foregroundColor(.secondary)
                     Spacer()
+                }
+                if !contents.isEmpty {
+                    Text(contents)
+                        .font(.burin(BurinFontSize.caption))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(proposal.captain.persona)
                     .font(.burin(BurinFontSize.caption))

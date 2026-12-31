@@ -1,3 +1,7 @@
+"Resolve the open conflicts before you accept." = "Löse zuerst die offenen Konflikte, um anzunehmen.";
+"Fix the blocked checks before you accept." = "Behebe zuerst die blockierten Prüfungen, um anzunehmen.";
+"A required test failed. Fix it before you accept." = "Ein erforderlicher Test ist fehlgeschlagen. Behebe ihn, um anzunehmen.";
+"Edits: %lld" = "Bearbeitungen: %1$lld";
 "Cancel stops this task at its next safe point." = "„Abbrechen“ stoppt diese Aufgabe am nächsten sicheren Punkt.";
 "Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "„Fortfahren“ gibt dieser Aufgabe eine weitere Anweisung. „Neu zuweisen“ startet eine neue Aufgabe, die weiß, was diese getan hat.";
 "Waiting for your answer" = "Wartet auf deine Antwort";
@@ -481,8 +485,6 @@
 "Assistive commands" = "Assistive Befehle";
 "Atom A" = "Atom A";
 "Atom B" = "Atom B";
-"Atoms / Conflicts / Invariants / Tests" = "Atome / Konflikte / Invarianten / Tests";
-"Atoms: %lld" = "Atome: %1$lld";
 "Attach an image or mention a file" = "Ein Bild anhängen oder eine Datei erwähnen";
 "Attach session to conversation" = "Sitzung an die Unterhaltung anhängen";
 "Attach to Local Agent Server" = "Mit dem lokalen Agent-Server verbinden";
@@ -546,7 +548,6 @@
 "Blocked events" = "Blockierte Ereignisse";
 "Blocked label" = "Blockiertes Label";
 "Blocked safety" = "Blockierte Sicherheit";
-"Blocking invariants must be resolved before this slice can be accepted." = "Blockierende Invarianten müssen behoben werden, bevor dieser Abschnitt akzeptiert werden kann.";
 "Blocking: %@" = "Blockierend: %1$@";
 "Body" = "Inhalt";
 "Both" = "Beides";
@@ -2602,7 +2603,6 @@
 "Resolve this conflict by keeping both versions" = "Diesen Konflikt lösen, indem beide Versionen beibehalten werden";
 "Resolve this conflict using the current branch version" = "Diesen Konflikt mit der aktuellen Branch-Version lösen";
 "Resolve this conflict using the incoming branch version" = "Diesen Konflikt mit der eingehenden Branch-Version lösen";
-"Resolve typed Flow conflicts before accepting this slice." = "Beheben Sie typisierte Flow-Konflikte, bevor Sie diesen Ausschnitt übernehmen.";
 "Resolved" = "Gelöst";
 "Resolved manifest secret environment variables: %lld." = "Aufgelöste Manifest-Secret-Umgebungsvariablen: %1$lld.";
 "Resolved: %@" = "Gelöst: %1$@";
