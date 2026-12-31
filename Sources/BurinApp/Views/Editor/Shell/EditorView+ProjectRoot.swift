@@ -109,9 +109,8 @@ extension EditorView {
             Button("Cancel") {
                 codeReviewService.cancelReview()
             }
-            .buttonStyle(.plain)
-            .font(.burin(BurinFontSize.body))
-            .foregroundStyle(.secondary)
+            .buttonStyle(.burinStandard)
+            .controlSize(.small)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -133,9 +132,8 @@ extension EditorView {
             Button("Cancel") {
                 pairReviewService.cancelReview()
             }
-            .buttonStyle(.plain)
-            .font(.burin(BurinFontSize.body))
-            .foregroundStyle(.secondary)
+            .buttonStyle(.burinStandard)
+            .controlSize(.small)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

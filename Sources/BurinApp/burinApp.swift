@@ -45,7 +45,6 @@ struct BurinCodeApp: App {
                 }
         }
         .defaultSize(width: 1280, height: 800)
-        .windowStyle(.hiddenTitleBar)
 
         Window(L10n.LocalAgentAttach.windowTitle, id: LocalAgentAttachWindow.id) {
             LocalAgentAttachView()
@@ -79,7 +78,7 @@ struct BurinCodeApp: App {
                 Menu(L10n.Menu.recentProjects) {
                     if recentProjects.recentProjects.isEmpty {
                         Text(L10n.Menu.noRecentProjects)
-                            .foregroundColor(.gray)
+                            .foregroundColor(.secondary)
                     } else {
                         ForEach(recentProjects.recentProjects.prefix(10)) { project in
                             Button(action: {
@@ -114,6 +113,9 @@ struct BurinCodeApp: App {
 
                 menuItem(notification: .saveFile, shortcut: "s")
                 menuItem(notification: .saveAllFiles, shortcut: "s", modifiers: [.command, .shift])
+                Button(L10n.Menu.revealProjectInFinder) {
+                    NotificationCenter.default.post(name: .revealProjectInFinder, object: nil)
+                }
 
                 Divider()
 
@@ -157,6 +159,7 @@ struct BurinCodeApp: App {
 
             // View menu
             CommandGroup(after: .toolbar) {
+                menuItem(notification: .toggleFileSidebar, shortcut: "s", modifiers: [.command, .control])
                 menuItem(notification: .toggleTerminal, shortcut: "`")
                 menuItem(notification: .newTerminalTab, shortcut: "t", modifiers: [.command, .shift])
                 menuItem(notification: .toggleSidebar, shortcut: "b")
@@ -211,6 +214,9 @@ struct BurinCodeApp: App {
                 // Cmd+Shift+D belongs to View > Toggle diff view, for the same
                 // reason as Send selection to AI above (#6246).
                 menuItem(notification: .projectDiff, shortcut: "d", modifiers: [.command, .shift, .option])
+                Button(L10n.Menu.reviewAgentChanges) {
+                    NotificationCenter.default.post(name: .openAgentReview, object: nil)
+                }
 
                 Divider()
 
@@ -247,6 +253,10 @@ struct BurinCodeApp: App {
 
                 menuItem(notification: .runLastBuildCommand, shortcut: "b", modifiers: [.command, .shift])
 
+                Button(L10n.Menu.analyzeProjectConventions) {
+                    NotificationCenter.default.post(name: .analyzeProjectConventions, object: nil)
+                }
+
                 Button(L10n.Menu.planMode) {
                     NotificationCenter.default.post(name: .startPlanMode, object: nil)
                 }
@@ -275,7 +285,10 @@ struct BurinCodeApp: App {
             }
         }
         .commands {
-            CommandGroup(after: .appInfo) {
+            CommandGroup(replacing: .appInfo) {
+                Button(L10n.StatusBar.about) {
+                    NotificationCenter.default.post(name: .showAbout, object: nil)
+                }
                 if appUpdater.isConfigured {
                     Button(L10n.Menu.checkForUpdates, action: appUpdater.checkForUpdates)
                         .disabled(!appUpdater.canCheckForUpdates)
@@ -284,6 +297,9 @@ struct BurinCodeApp: App {
 
             CommandMenu("Run") {
                 menuItem(notification: .runSelectedConfiguration, shortcut: "r")
+                Button(L10n.Menu.debugCurrentFile) {
+                    NotificationCenter.default.post(name: .debugPlayCurrent, object: nil)
+                }
                 Button(L10n.Menu.editRunConfigurations) {
                     NotificationCenter.default.post(name: .editRunConfigurations, object: nil)
                 }
@@ -468,6 +484,7 @@ extension Notification.Name {
     /// need the live project context — e.g. the feature-flag refresher — observe
     /// this to re-evaluate against the new project.
     static let projectDidOpen = Notification.Name("burin.projectDidOpen")
+    static let revealProjectInFinder = Notification.Name("burin.revealProjectInFinder")
     static let openRecentProject = Notification.Name("burin.openRecentProject")
     static let newProject = Notification.Name("burin.newProject")
     static let newFile = Notification.Name("burin.newFile")
@@ -508,7 +525,9 @@ extension Notification.Name {
     // MARK: - View & Layout
     static let toggleTerminal = Notification.Name("burin.toggleTerminal")
     static let newTerminalTab = Notification.Name("burin.newTerminalTab")
+    /// The assistant panel. `toggleFileSidebar` is the sidebar with the files.
     static let toggleSidebar = Notification.Name("burin.toggleSidebar")
+    static let toggleFileSidebar = Notification.Name("burin.toggleFileSidebar")
     static let toggleBlame = Notification.Name("burin.toggleBlame")
     static let toggleDiffView = Notification.Name("burin.toggleDiffView")
     static let cycleTranscriptDensity = Notification.Name("burin.cycleTranscriptDensity")
@@ -542,6 +561,7 @@ extension Notification.Name {
     static let loadSkillFromPalette = Notification.Name("burin.loadSkillFromPalette")
     static let openAgentContextWorkbench = Notification.Name("burin.openAgentContextWorkbench")
     static let insertPromptLibrarianFragment = Notification.Name("burin.insertPromptLibrarianFragment")
+    static let analyzeProjectConventions = Notification.Name("burin.analyzeProjectConventions")
     static let captureHumanHypothesis = Notification.Name("burin.captureHumanHypothesis")
     static let cycleOutputStyle = Notification.Name("burin.cycleOutputStyle")
     static let commandPalette = Notification.Name("burin.commandPalette")
@@ -555,7 +575,7 @@ extension Notification.Name {
     static let agentFilesChanged = Notification.Name("burin.agentFilesChanged")
     static let agentTurnCompleted = Notification.Name("burin.agentTurnCompleted")
     /// Open the unified agent-edit review surface for the whole pending
-    /// changeset. Posted by the status-bar pending-edits indicator and the
+    /// changeset. Posted by Source Control > Review Agent Changes and the
     /// in-editor pending-edits banner so every entry point lands on one sheet.
     static let openAgentReview = Notification.Name("burin.openAgentReview")
     static let focusAIChatInput = Notification.Name("burin.focusAIChatInput")
@@ -617,6 +637,7 @@ extension Notification.Name {
     static let previewTabPromote = Notification.Name("burin.previewTabPromote")
 
     // MARK: - App
+    static let showAbout = Notification.Name("burin.showAbout")
     static let extensionBrowser = Notification.Name("burin.extensionBrowser")
     static let extensionCommandExecute = Notification.Name("burin.extensionCommandExecute")
     static let openWorkflowNotification = Notification.Name("burin.openWorkflowNotification")
@@ -625,7 +646,6 @@ extension Notification.Name {
 // MARK: - App Delegate
 
 class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
-    private var doubleClickMonitor: Any?
     private var logSinkToken: BurinLogSinkToken?
     /// Whether the IDE is currently the foreground app. Kept in sync by the
     /// activate/resign delegate callbacks. Notifiers read
@@ -706,38 +726,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         DispatchQueue.main.async {
             if let window = NSApplication.shared.windows.first {
                 window.makeKeyAndOrderFront(nil)
-                window.title = "Burin Code"
                 // Preserve valid saved geometry while repairing any edges invalidated
                 // by display, scaling, menu-bar, or Dock changes.
                 MainWindowFramePolicy.restoreAndClamp(window)
-                // Don't allow dragging from arbitrary background areas — only the title/tab bar
+                // Don't allow dragging from arbitrary background areas — only the title bar
                 window.isMovableByWindowBackground = false
             }
-        }
-
-        // Monitor double-clicks in the title bar / tab bar area to zoom window
-        doubleClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
-            guard event.clickCount == 2,
-                  let window = event.window else { return event }
-
-            // Convert click location to window coordinates
-            let locationInWindow = event.locationInWindow
-            let windowHeight = window.frame.height
-            // Top 32pt strip is the tab bar / title bar area
-            let titleBarHeight: CGFloat = 32
-            let distanceFromTop = windowHeight - locationInWindow.y
-
-            if distanceFromTop <= titleBarHeight {
-                // Check the user's system preference for double-click behavior
-                let action = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") ?? "Maximize"
-                if action == "Minimize" {
-                    window.miniaturize(nil)
-                } else {
-                    window.zoom(nil)
-                }
-                return nil // Consume the event
-            }
-            return event
         }
 
         // Wire the on-disk session registry cache before rehydrating, so
@@ -810,10 +804,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         // Graceful shutdown should not create a new recovery session.
         UnsavedChangesManager.shared.clearCache()
-
-        if let monitor = doubleClickMonitor {
-            NSEvent.removeMonitor(monitor)
-        }
 
         logSinkToken?.unregister()
         logSinkToken = nil

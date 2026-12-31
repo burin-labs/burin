@@ -84,7 +84,7 @@ struct LanguagePickerButton: View {
                 if hasOverride {
                     Image(systemName: "pencil.circle.fill")
                         .font(.burin(BurinFontSize.micro))
-                        .foregroundColor(.orange)
+                        .foregroundColor(BurinColors.warning)
                 }
                 Text(currentName)
                     .font(.burin(BurinFontSize.label))
@@ -115,7 +115,7 @@ struct FileConflictBanner: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundColor(.orange)
+                .foregroundColor(BurinColors.warning)
                 .font(.burin(BurinFontSize.headline))
 
             VStack(alignment: .leading, spacing: 2) {
@@ -154,7 +154,7 @@ struct FileConflictBanner: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
             .background(BurinColors.warningMuted)
-            .foregroundColor(.orange)
+            .foregroundColor(BurinColors.warning)
             .continuousCornerRadius(BurinCornerRadius.sm)
             .accessibilityLabel(L10n.EditorUtilities.reloadFromDisk)
 
@@ -209,7 +209,7 @@ struct TabDropDelegate: DropDelegate {
                 let targetIsPinned = pinnedTabPaths.contains(targetPath)
                 guard draggedIsPinned == targetIsPinned else { return }
 
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(BurinMotion.standard) {
                     openTabPaths.move(fromOffsets: IndexSet(integer: fromIndex), toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex)
                 }
             }

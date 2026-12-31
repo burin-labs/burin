@@ -33,8 +33,8 @@ struct RecoveryPromptView: View {
             // Header
             VStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 36))
-                    .foregroundColor(.orange)
+                    .font(.burin(BurinFontSize.iconHero))
+                    .foregroundColor(BurinColors.warning)
 
                 Text("Recover unsaved changes?")
                     .font(.headline)
@@ -136,7 +136,7 @@ private struct RecoveryFileRow: View {
                     if !file.originalFileExists {
                         Text("(deleted from disk)")
                             .font(.caption)
-                            .foregroundColor(.orange)
+                            .foregroundColor(BurinColors.warning)
                     }
                 }
 

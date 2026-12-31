@@ -36,22 +36,42 @@ extension GitCommitView {
         try? AuthorModeConfigStore.save(config, projectRoot: root)
     }
 
+    func select(_ change: GitFileChange) {
+        selection = GitCommitSelection(change)
+        loadDiff(for: change)
+    }
+
+    /// Staging moves a file to the other list; keep it selected and show that side's diff.
+    func followSelection(into changes: [GitFileChange]) {
+        guard let selection else { return }
+        let next = selection.following(changes)
+        if let next, let change = changes.first(where: { GitCommitSelection($0) == next }) {
+            select(change)
+        } else {
+            self.selection = nil
+            diffText = ""
+        }
+    }
+
     func loadDiff(for change: GitFileChange) {
         Task {
-            diffText = await gitService.diff(for: change.path, staged: change.isStaged)
-            if diffText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            var text = await gitService.diff(for: change.path, staged: change.isStaged)
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 // For untracked files, show the file content
                 if change.status == .untracked, let root = gitService.projectRoot {
                     let fullPath = (root as NSString).appendingPathComponent(change.path)
                     if let content = try? String(contentsOfFile: fullPath, encoding: .utf8) {
-                        diffText = "+ (new file)\n\n" + content
+                        text = "+ (new file)\n\n" + content
                     } else {
-                        diffText = "(binary or unreadable file)"
+                        text = "(binary or unreadable file)"
                     }
                 } else {
-                    diffText = "(no diff available)"
+                    text = "(no diff available)"
                 }
             }
+            // A slower diff for an earlier click must not replace the current one.
+            guard selection == GitCommitSelection(change) else { return }
+            diffText = text
         }
     }
 

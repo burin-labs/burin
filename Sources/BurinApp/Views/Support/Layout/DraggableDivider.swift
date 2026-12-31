@@ -45,7 +45,6 @@ struct DraggableDivider: View {
 
     @State private var isHovering = false
     @State private var dragStartSize: CGFloat?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
     /// Hit area width/height. It overhangs the neighboring panes instead of
@@ -124,7 +123,7 @@ struct DraggableDivider: View {
                 height: direction == .horizontal ? lineThickness : nil
             )
             .shadow(color: isHovering ? BurinColors.accent.opacity(0.3) : .clear, radius: 4)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isHovering)
+            .animation(BurinMotion.quick, value: isHovering)
     }
 
     // MARK: - Gesture

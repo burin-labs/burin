@@ -155,7 +155,7 @@ extension EditorView {
             Task { await gitHubService.detectRepo(projectRoot: root) }
         }
         canvasStore = getOrCreateCanvasStore(projectRoot: root)
-        acpBridge.configure(projectRoot: root)
+        ACPBridge.shared.configure(projectRoot: root)
         extensionRegistry.scan(projectRoot: root, workspaceTrust: trustLevel)
         for entry in extensionRegistry.contributions(ofKind: ContributionKind.theme) {
             guard let file = entry.contribution.config["file"]?.stringValue else { continue }
@@ -301,7 +301,7 @@ extension EditorView {
             acceptPendingEditsAndSave()
             // Invalidate pragma cache for saved file so breadcrumbs pick up changes
             if let path = selectedFilePath {
-                pragmaCache.removeValue(forKey: path)
+                caret.marksByPath.removeValue(forKey: path)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .saveAllFiles)) { _ in
@@ -366,7 +366,7 @@ extension EditorView {
             conversation: conversation,
             projectRoot: fileSystem.rootPath,
             roots: fileSystem.workspace?.allRootPaths ?? [],
-            openLedgerItems: conversation.dayPlanLedgerItems(roots: fileSystem.workspace?.allRootPaths ?? [])
+            openLedgerItems: { [conversation] roots in conversation.dayPlanLedgerItems(roots: roots) }
         ))
     }
 
@@ -375,6 +375,15 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .toggleTerminal)) { _ in
             showTerminal.toggle()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .newTerminalTab)) { _ in
+            openTerminalTab()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .analyzeProjectConventions)) { _ in
+            reviewConventionAnalysis()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .revealProjectInFinder)) { _ in
+            revealProjectRootInFinder()
+        }
         .modifier(RunConfigurationObserverModifier(
             isEditorPresented: $showRunConfigurationEditor,
             runSelectedConfiguration: launchPreferredRunConfiguration
@@ -382,8 +391,12 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .toggleSidebar)) { _ in
             showLLMPanel.toggle()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .toggleFileSidebar)) { _ in
+            showFileSidebar.toggle()
+        }
         .modifier(DebugObserversModifier(
-            showDebugBar: $showDebugBar,
+            debugBar: $debugBar,
+            isDebugging: debugManager.isDebugging,
             showSessionPane: $showSessionPane,
             showTerminal: $showTerminal,
             bottomPanelTab: $bottomPanelTab,
@@ -422,6 +435,28 @@ extension EditorView {
         }
     }
 
+    /// The panel opens on the terminal it already has; only a visible terminal
+    /// gets another tab.
+    func openTerminalTab() {
+        if showTerminal, bottomPanelTab == .terminal {
+            terminalTabManager.addSession()
+        } else {
+            showTerminal = true
+            bottomPanelTab = .terminal
+        }
+    }
+
+    /// Asks before spending tokens. With nothing left to analyze, the
+    /// workbench shows what the assistant already knows.
+    func reviewConventionAnalysis() {
+        guard fileSystem.rootPath != nil else { return }
+        if enrichmentEstimate != nil, !isEnriching {
+            activeEditorAlert = .enrichment
+        } else {
+            showAgentContextWorkbench = true
+        }
+    }
+
     func openHarnNotebookFromCommand() {
         // The notebook opens immediately; configuring it stages provider
         // credentials, which blocks on the keychain and must not hold the
@@ -435,7 +470,7 @@ extension EditorView {
         .onReceive(RepoScanner.shared.$scanResult) { _ in
             checkEnrichmentNeeded()
         }
-        .onChange(of: RepoScanner.shared.isScanning) { _, isScanning in
+        .onChange(in: RepoScanner.shared, of: \.isScanning) { isScanning in
             if !isScanning { checkEnrichmentNeeded() }
         }
     }
@@ -475,17 +510,16 @@ extension EditorView {
     }
 
     func analyzeContextNow(projectRoot: String) {
-        guard let result = RepoScanner.shared.scanResult else {
+        Task {
             RepoScanner.shared.configure(projectRoot: projectRoot)
-            if let cached = RepoScanner.shared.scanResult {
-                Task { await runEnrichment(scanResult: cached, projectRoot: projectRoot) }
+            guard let result = await RepoScanner.shared.resultAfterLoadingCache() else {
+                RepoScanner.shared.scan()
+                NotificationManager.shared.addNotification(.info("Repo scan started"))
                 return
             }
-            RepoScanner.shared.scan()
-            NotificationManager.shared.addNotification(.info("Repo scan started"))
-            return
+            guard fileSystem.rootPath == projectRoot else { return }
+            await runEnrichment(scanResult: result, projectRoot: projectRoot)
         }
-        Task { await runEnrichment(scanResult: result, projectRoot: projectRoot) }
     }
 
     func runEnrichment(scanResult: ScanResult, projectRoot: String) async {

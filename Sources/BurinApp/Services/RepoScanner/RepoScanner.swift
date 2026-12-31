@@ -21,6 +21,7 @@ class RepoScanner: ObservableObject {
         _ projectRoot: String,
         _ onProgress: @escaping @Sendable (ScanProgress) -> Void
     ) async -> ScanResult?
+    typealias CacheLoader = @Sendable (_ projectRoot: String) -> ScanResult?
 
     @Published var progress = ScanProgress()
     @Published var isScanning = false
@@ -30,22 +31,31 @@ class RepoScanner: ObservableObject {
 
     private var projectRoot: String = ""
     private let scanProvider: ScanProvider
+    private let cacheLoader: CacheLoader
     private var scanTask: Task<Void, Never>?
     private var scheduledScanTask: Task<Void, Never>?
+    /// Reads the last saved scan. Decoding it and listing the project's files
+    /// can take seconds in a large project, so neither runs on the main actor.
+    private var cacheTask: Task<Void, Never>?
     private var activeScanShowsProgress = false
 
     init(
         startupScanDelayNanoseconds: UInt64 = defaultScannerStartupDelayNanos,
-        scanProvider: @escaping ScanProvider = RepoScanner.defaultScanProvider
+        scanProvider: @escaping ScanProvider = RepoScanner.defaultScanProvider,
+        // The most recent saved scan, even one that needs a refresh.
+        cacheLoader: @escaping CacheLoader = { ScanResultCache.loadLastKnown(projectRoot: $0) }
     ) {
         self.startupScanDelayNanoseconds = startupScanDelayNanoseconds
         self.scanProvider = scanProvider
+        self.cacheLoader = cacheLoader
     }
 
     func configure(projectRoot: String) {
         if self.projectRoot != projectRoot {
             scanTask?.cancel()
             scheduledScanTask?.cancel()
+            cacheTask?.cancel()
+            cacheTask = nil
             progress = ScanProgress()
             isScanning = false
             scanResult = nil
@@ -53,10 +63,19 @@ class RepoScanner: ObservableObject {
         }
         self.projectRoot = projectRoot
 
-        guard !projectRoot.isEmpty, scanResult == nil else { return }
-        if let cached = loadCached() {
+        guard !projectRoot.isEmpty, scanResult == nil, cacheTask == nil else { return }
+        let load = cacheLoader
+        cacheTask = Task { [weak self] in
+            let cached = await Task.detached(priority: .userInitiated) { load(projectRoot) }.value
+            guard !Task.isCancelled, let self, let cached else { return }
             publishCachedResult(cached, for: projectRoot)
         }
+    }
+
+    /// The current result, once the saved scan has had its chance to load.
+    func resultAfterLoadingCache() async -> ScanResult? {
+        await cacheTask?.value
+        return scanResult
     }
 
     func scan() {
@@ -66,21 +85,18 @@ class RepoScanner: ObservableObject {
         scheduledScanTask?.cancel()
 
         let root = projectRoot
-        let shouldShowProgress = scanResult == nil
-        guard startupScanDelayNanoseconds > 0 else {
-            beginScheduledScan(for: root, showProgress: shouldShowProgress)
-            return
-        }
-
+        let delay = startupScanDelayNanoseconds
+        let cacheTask = cacheTask
         scheduledScanTask = Task { [weak self] in
-            do {
-                try await Task.sleep(nanoseconds: self?.startupScanDelayNanoseconds ?? 0)
-            } catch {
-                return
+            if delay > 0 {
+                do { try await Task.sleep(nanoseconds: delay) } catch { return }
             }
+            // A saved result decides whether this scan shows progress, and
+            // must not arrive after the fresh one.
+            await cacheTask?.value
 
-            guard !Task.isCancelled else { return }
-            self?.beginScheduledScan(for: root, showProgress: shouldShowProgress)
+            guard !Task.isCancelled, let self else { return }
+            beginScheduledScan(for: root, showProgress: scanResult == nil)
         }
     }
 
@@ -122,18 +138,6 @@ class RepoScanner: ObservableObject {
         }.value
     }
 
-    /// Load a previously persisted scan result from disk using the shared cache policy.
-    func loadCached() -> ScanResult? {
-        guard !projectRoot.isEmpty else {
-            logger.error("Attempted to load cached repo scan without a configured project root")
-            return nil
-        }
-
-        // The editor should always seed itself from the most recent durable scan
-        // it can find, even if that scan needs a background refresh afterward.
-        return ScanResultCache.loadLastKnown(projectRoot: projectRoot)
-    }
-
     private func publish(progress: ScanProgress, for root: String) {
         guard projectRoot == root else { return }
         guard activeScanShowsProgress else { return }
@@ -168,7 +172,7 @@ class RepoScanner: ObservableObject {
     }
 
     private func publishCachedResult(_ result: ScanResult, for root: String) {
-        guard projectRoot == root else { return }
+        guard projectRoot == root, scanResult == nil else { return }
         scanResult = result
         progress.phase = .complete
         progress.filesDiscovered = result.files.count

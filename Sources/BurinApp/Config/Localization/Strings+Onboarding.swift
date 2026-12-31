@@ -25,11 +25,6 @@ extension L10n {
         static let importEmpty = String(localized: "No importable settings found for this editor.")
         static let editorUnavailable = String(localized: "Not found")
 
-        static let profileTitle = String(localized: "Choose your experience")
-        static let profileSubtitle = String(localized: "You can change this anytime in Settings > Editor.")
-        static let profileEssential = String(localized: "Essential")
-        static let profileProfessional = String(localized: "Professional")
-
         static let appearanceTitle = String(localized: "Appearance")
         static let appearanceMode = String(localized: "Appearance mode")
         static let colorTheme = String(localized: "Color theme")
@@ -41,7 +36,6 @@ extension L10n {
 
         static let readyTitle = String(localized: "You're all set")
         static let settingsHint = String(localized: "You can change any of these in Settings (⌘,)")
-        static let summaryProfile = String(localized: "Profile")
         static let summaryTheme = String(localized: "Theme")
         static let summaryAppearance = String(localized: "Appearance")
         static let summaryFont = String(localized: "Font")
@@ -50,20 +44,5 @@ extension L10n {
 
         static let previewPrimaryFile = String(localized: "main.swift")
         static let previewSecondaryFile = String(localized: "utils.swift")
-
-        static func featureTooltip(_ feature: ProfileFeature) -> String {
-            switch feature {
-            case .showBreadcrumbScope:
-                return String(localized: "Show the current scope (function, class) in the breadcrumb bar above the editor.")
-            case .showMinimap:
-                return String(localized: "Show a zoomed-out preview of the file on the right side of the editor.")
-            case .showGutterFolding:
-                return String(localized: "Show fold/unfold arrows in the gutter to collapse code blocks.")
-            case .compactStatusBar:
-                return String(localized: "Use a single-line status bar instead of a full-height one.")
-            case .showRunConfigurations:
-                return String(localized: "Show run/debug configuration controls in the toolbar.")
-            }
-        }
     }
 }

@@ -185,17 +185,17 @@ extension SettingsView {
 
             // Ghost text provider picker (only shown when ghost text is enabled)
             if enableGhostText {
-                HStack {
+                HStack(spacing: BurinSpacing.sm) {
                     Text(SettingsL10n.Agent.ghostTextProvider)
-                        .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                        .frame(width: 150, alignment: .leading)
+                        .settingsRowLabel()
 
-                    Picker("", selection: $ghostTextProvider) {
+                    Picker(SettingsL10n.Agent.ghostTextProvider, selection: $ghostTextProvider) {
                         ForEach(LLMProviderType.allCases, id: \.rawValue) { provider in
                             Text(provider.rawValue).tag(provider)
                         }
                     }
                     .pickerStyle(.menu)
+                    .settingsPicker()
                     .onChange(of: ghostTextProvider) { _, newValue in
                         UserDefaults.standard.set(newValue.rawValue, forKey: CompletionModelSettings.providerDefaultsKey)
                     }
@@ -203,10 +203,9 @@ extension SettingsView {
                     Spacer()
                 }
 
-                HStack {
+                HStack(spacing: BurinSpacing.sm) {
                     Text(SettingsL10n.Agent.ghostTextModel)
-                        .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                        .frame(width: 150, alignment: .leading)
+                        .settingsRowLabel()
 
                     TextField(CompletionModelSettings.defaultModel, text: $ghostTextModel)
                         .textFieldStyle(.burin)
@@ -225,10 +224,9 @@ extension SettingsView {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack {
+                    HStack(spacing: BurinSpacing.sm) {
                         Text(SettingsL10n.Agent.ghostTextDisabledLanguages)
-                            .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                            .frame(width: 150, alignment: .leading)
+                            .settingsRowLabel()
 
                         TextField("markdown, json", text: $ghostTextDisabledLanguages)
                             .textFieldStyle(.burin)
@@ -242,8 +240,8 @@ extension SettingsView {
 
                     Text(SettingsL10n.Agent.ghostTextDisabledLanguagesHelp)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray)
-                        .padding(.leading, 150)
+                        .foregroundColor(BurinColors.textMuted)
+                        .padding(.leading, SettingsRowMetrics.controlLeading)
                 }
 
                 inlineCompletionPolicyRows
@@ -254,10 +252,9 @@ extension SettingsView {
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
+                HStack(spacing: BurinSpacing.sm) {
                     Text(SettingsRow.defaultShell.title)
-                        .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                        .frame(width: 120, alignment: .leading)
+                        .settingsRowLabel()
 
                     Picker("Shell", selection: Binding(
                         get: { ShellPathResolver.preferredShell() },
@@ -269,6 +266,7 @@ extension SettingsView {
                         }
                     }
                     .pickerStyle(.menu)
+                    .settingsPicker()
 
                     Spacer()
                 }
@@ -276,8 +274,8 @@ extension SettingsView {
                 if let unavailable = shellCatalog.unavailableConfiguredShell {
                     Text("Configured shell unavailable: \(unavailable.path). Burin will use \(ShellPathResolver.preferredShell()).")
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.orange)
-                        .padding(.leading, 120)
+                        .foregroundColor(BurinColors.warning)
+                        .padding(.leading, SettingsRowMetrics.controlLeading)
                 }
             }
             .settingsSearchAnchor(SettingsRow.defaultShell)
@@ -285,12 +283,11 @@ extension SettingsView {
             Divider()
 
             // Max agent iterations
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsRow.maxAgentSteps.title)
-                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    .frame(width: 120, alignment: .leading)
+                    .settingsRowLabel()
 
-                Picker("", selection: Binding(
+                Picker(SettingsRow.maxAgentSteps.title, selection: Binding(
                     get: {
                         let val = UserDefaults.standard.integer(forKey: "burin_maxIterations")
                         // Default to 25 if not set (integer returns 0 for missing keys)
@@ -304,7 +301,7 @@ extension SettingsView {
                     Text("50").tag(50)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 200)
+                .settingsPicker()
 
                 Spacer()
             }
@@ -312,14 +309,14 @@ extension SettingsView {
 
             Text(SettingsRow.maxAgentSteps.help)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             Divider()
 
             // New project & environment toggles
             Text(SettingsRow.aiProjectCreation.section)
                 .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             SettingsToggle(
                 .aiProjectCreation,
@@ -362,7 +359,7 @@ extension SettingsView {
 
             Text(SettingsRow.commandPreapprovals.help)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             // Allowlist editor
             VStack(alignment: .leading, spacing: 4) {
@@ -383,7 +380,7 @@ extension SettingsView {
                 TextEditor(text: $commandAllowlistText)
                     .font(.burin(BurinFontSize.body))
                     .frame(height: 120)
-                    .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
+                    .background(BurinColors.surfaceSubtle)
                     .overlay(
                         RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous)
                             .stroke(BurinColors.accentOverlay, lineWidth: 1)
@@ -415,10 +412,9 @@ extension SettingsView {
                 )
             )
 
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text("Minimum name length")
-                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    .frame(width: 150, alignment: .leading)
+                    .settingsRowLabel()
                 Stepper(
                     "\(siblingProjectDetectionThreshold) characters",
                     value: Binding(
@@ -458,10 +454,9 @@ extension SettingsView {
 
     private var inlineCompletionPolicyRows: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsL10n.Agent.inlineCompletionLatencyBudget)
-                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    .frame(width: 150, alignment: .leading)
+                    .settingsRowLabel()
                 Slider(
                     value: Binding(
                         get: { Double(InlineCompletionPolicy.latencyBudgetMs()) },
@@ -476,10 +471,9 @@ extension SettingsView {
                     .frame(width: 60, alignment: .trailing)
             }
 
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsL10n.Agent.inlineCompletionCostCap)
-                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    .frame(width: 150, alignment: .leading)
+                    .settingsRowLabel()
                 TextField(
                     "0 (no cap)",
                     value: Binding(
@@ -496,12 +490,11 @@ extension SettingsView {
                 Spacer()
             }
 
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsL10n.Agent.inlineCompletionReplayMode)
-                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    .frame(width: 150, alignment: .leading)
+                    .settingsRowLabel()
                 Picker(
-                    "",
+                    SettingsL10n.Agent.inlineCompletionReplayMode,
                     selection: Binding(
                         get: { InlineCompletionPolicy.replayMode() },
                         set: { InlineCompletionPolicy.setReplayMode($0) }
@@ -512,7 +505,7 @@ extension SettingsView {
                     Text(SettingsL10n.Agent.inlineCompletionReplayOff).tag(InlineCompletionReplayMode.off)
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 360)
+                .settingsPicker()
                 Spacer()
             }
 
@@ -527,7 +520,7 @@ extension SettingsView {
             Text(SettingsL10n.Agent.inlineCompletionPolicyHelp)
                 .font(.burin(BurinFontSize.label))
                 .foregroundColor(.secondary)
-                .padding(.leading, 150)
+                .padding(.leading, SettingsRowMetrics.controlLeading)
         }
     }
 
@@ -537,14 +530,14 @@ extension SettingsView {
         let isLocal = InlineCompletionPolicy.isLocalProvider(route.provider)
         HStack(spacing: 8) {
             Image(systemName: isLocal ? "lock.shield" : "globe")
-                .foregroundColor(isLocal ? .green : .orange)
+                .foregroundColor(isLocal ? BurinColors.success : BurinColors.warning)
             Text(isLocal
                 ? SettingsL10n.Agent.inlineCompletionPrivacyLocal
                 : String(format: SettingsL10n.Agent.inlineCompletionPrivacyRemoteFormat, route.provider.rawValue))
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(isLocal ? .secondary : .orange)
+                .foregroundColor(isLocal ? .secondary : BurinColors.warning)
         }
-        .padding(.leading, 150)
+        .padding(.leading, SettingsRowMetrics.controlLeading)
     }
 
     private var ghostTextTelemetryRow: some View {
@@ -623,15 +616,15 @@ extension SettingsView {
                 .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
             Text(SettingsRow.conversationLanguage.help)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
-            Picker("", selection: $conversationLanguage) {
+            Picker(SettingsRow.conversationLanguage.title, selection: $conversationLanguage) {
                 ForEach(ConversationLanguage.allCases, id: \.self) { lang in
                     Text(conversationLanguageRowLabel(lang)).tag(lang)
                 }
             }
             .pickerStyle(.menu)
-            .frame(maxWidth: 320, alignment: .leading)
+            .settingsPicker()
             .onChange(of: conversationLanguage) { _, newValue in
                 let needsRestart = ConversationLanguagePreference.save(newValue)
                 conversationLanguageRestartHintVisible = needsRestart && newValue != .system

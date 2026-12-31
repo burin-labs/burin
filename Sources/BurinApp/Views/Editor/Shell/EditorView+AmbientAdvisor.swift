@@ -8,10 +8,12 @@ import BurinCore
 
 extension EditorView {
     var ambientAdvisorLayer: some View {
-        AmbientAdvisorLayer(controller: ambientAdvisor) { action in
-            handleAmbientAdvisorAction(action)
+        Observing(ambientAdvisor) { advisor in
+            AmbientAdvisorLayer(controller: advisor) { action in
+                handleAmbientAdvisorAction(action)
+            }
+            .allowsHitTesting(advisor.currentTip != nil)
         }
-        .allowsHitTesting(ambientAdvisor.currentTip != nil)
     }
 
     func refreshAmbientAdvisor(now: Date = Date()) {

@@ -356,7 +356,6 @@
 "Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "当 Harn 会话需要你的输入时，代理问题、审批和升级将显示在这里。";
 "Agent response complete." = "代理响应已完成。";
 "Agent run mode" = "代理运行模式";
-"Agent session notebook" = "代理会话笔记本";
 "Agent sessions" = "代理会话";
 "Agent testbench controls" = "代理测试台控制";
 "Agent timeline" = "代理时间线";
@@ -935,8 +934,6 @@
 "Current mode: actions" = "当前模式：操作";
 "Current mode: files" = "当前模式：文件";
 "Current model" = "当前模型";
-"Current model: %@" = "当前模型：%1$@";
-"Current model: %@ — Click to open AI panel (⌘B)" = "当前模型：%1$@ — 点击打开 AI 面板（⌘B）";
 "Current structure" = "当前结构";
 "Custom instructions injected into the system prompt. One rule per line works best." = "注入到系统提示中的自定义指令。最好每行一条规则。";
 "Custom servers" = "自定义服务器";
@@ -1123,7 +1120,6 @@
 "Edit Run Configurations..." = "编辑运行配置...";
 "Edit all" = "全部编辑";
 "Edit all results in a multibuffer" = "在多缓冲区中编辑所有结果";
-"Edit checkpoints" = "编辑检查点";
 "Edit configurations..." = "编辑配置...";
 "Edit file" = "编辑文件";
 "Edit files yourself with AI guidance and review" = "在 AI 指导和审阅下自行编辑文件";
@@ -1701,7 +1697,6 @@
 "Manage Worktrees" = "管理工作树";
 "Manage Worktrees..." = "管理工作树...";
 "Manage personas..." = "管理人格...";
-"Manage recovery copies" = "管理恢复副本";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "可选的设备端模型，用于检查网页和 MCP 工具结果中是否含有针对代理的指令。提示注入防护设为本地 ML 时使用。";
 "Manifest" = "清单";
 "Manifest default (%@)" = "清单默认值（%1$@）";
@@ -2096,7 +2091,6 @@
 "Open all search results in a multibuffer for batch editing" = "在多缓冲区中打开所有搜索结果以进行批量编辑";
 "Open another terminal tab" = "打开另一个终端标签页";
 "Open as draft" = "以草稿形式打开";
-"Open background tasks" = "打开后台任务";
 "Open child run" = "打开子运行";
 "Open delegated task explorer (%lld)" = "打开委派任务浏览器 (%1$lld)";
 "Open dispatcher sessions" = "打开调度器会话";
@@ -2136,12 +2130,8 @@
 "Open tabs" = "打开标签页";
 "Open task canvas" = "打开任务画布";
 "Open the %@ persona in the manager" = "在管理器中打开 %1$@ persona";
-"Open the AI chat panel" = "打开 AI 聊天面板";
-"Open the about window" = "打开关于窗口";
-"Open the background task panel" = "打开后台任务面板";
 "Open the bundled Burin demo project and start the guided agent task." = "打开捆绑的 Burin 演示项目并启动引导式代理任务。";
 "Open the bundled demo project and start the agent prompt" = "打开捆绑的演示项目并启动代理提示";
-"Open the edit checkpoints popover" = "打开编辑检查点弹出菜单";
 "Open the file in the editor to review the full diff" = "在编辑器中打开文件以查看完整差异";
 "Open the file search and command palette, including %@…" = "打开文件搜索和命令面板，包括 %1$@…";
 "Open the file search and command palette, including Load skill…" = "打开文件搜索和命令面板，包括加载技能…";
@@ -2149,9 +2139,7 @@
 "Open the notebook" = "打开笔记本";
 "Open the notifications center" = "打开通知中心";
 "Open the package repository (one-click install is a follow-up)." = "打开软件包仓库（单击安装是后续步骤）。";
-"Open the pending edits popover" = "打开待处理编辑弹出菜单";
 "Open the project diff view" = "打开项目差异视图";
-"Open the session notebook for the running agent" = "打开正在运行的代理的会话笔记本";
 "Open the setup wizard to customize your editor" = "打开设置向导以自定义你的编辑器";
 "Open the unified review surface for all pending changes" = "打开所有待处理更改的统一审查界面";
 "Open this assistant response as a markdown file in the editor" = "在编辑器中将此助手回复作为 markdown 文件打开";
@@ -2272,7 +2260,6 @@
 "Pending approval requests" = "待审批请求";
 "Pending changes: %lld" = "待处理更改：%1$lld";
 "Pending comments: %lld" = "待处理评论：%1$lld";
-"Pending edits awaiting approval" = "等待审批的待编辑内容";
 "Pending permission requests" = "待处理的权限请求";
 "Pending review" = "待审核";
 "Per-model breakdown" = "按模型拆分";
@@ -2360,7 +2347,6 @@
 "Project diff" = "项目差异";
 "Project name" = "项目名称";
 "Project root" = "项目根目录";
-"Project root %@" = "项目根目录 %1$@";
 "Promoted: %@" = "已提升：%1$@";
 "Promotion / rollback" = "推广 / 回滚";
 "Prompt" = "提示";
@@ -2449,9 +2435,7 @@
 "Recording" = "正在录制";
 "Records: %lld" = "记录：%1$lld";
 "Recover unsaved changes?" = "恢复未保存的更改？";
-"Recovery" = "恢复";
 "Recovery copies" = "恢复副本";
-"Recovery copies enabled" = "已启用恢复副本";
 "Redacted paths:" = "已隐藏的路径：";
 "Redaction" = "隐藏";
 "Redo" = "重做";
@@ -2662,12 +2646,10 @@
 "Reuse last: %@%@" = "重复使用上次：%1$@%2$@";
 "Reveal Current Root" = "显示当前根目录";
 "Reveal in Finder" = "在 Finder 中显示";
-"Reveal project root in Finder" = "在 Finder 中显示项目根目录";
 "Reveal receipt in Finder" = "在 Finder 中显示收据";
 "Reveal run" = "显示运行";
 "Reveal run log" = "显示运行日志";
 "Reveal snapshot" = "显示快照";
-"Reveal the project root in Finder" = "在 Finder 中显示项目根目录";
 "Reveal the recording in Finder" = "在 Finder 中显示录制内容";
 "Review" = "审查";
 "Review & create" = "审查并创建";
@@ -2950,6 +2932,7 @@
 "Show or hide the diff" = "显示或隐藏差异";
 "Show or hide the document symbol outline" = "显示或隐藏文档符号大纲";
 "Show or hide the performance overlay" = "显示或隐藏性能叠加层";
+"Show or hide the file sidebar" = "显示或隐藏文件边栏";
 "Show or hide the terminal" = "显示或隐藏终端";
 "Show or hide this file patch" = "显示或隐藏此文件补丁";
 "Show or hide who changed each line" = "显示或隐藏每行的修改者";
@@ -2971,7 +2954,6 @@
 "Shown" = "已显示";
 "Shows at most one confidence-gated tip from grounded editor and project-context signals." = "仅显示一条由置信度门控的提示，来源于已落地的编辑器和项目上下文信号。";
 "Shows cursor ghost text and next-edit predictions. Press Tab to accept or jump through predicted edits." = "显示光标幽灵文本和下一步编辑预测。按 Tab 接受或跳转到预测的编辑。";
-"Shows delegated worker activity, task timelines, and results" = "显示委派工作线程活动、任务时间线和结果";
 "Shows development tools detected on your system. Install missing tools to unlock project templates that require them." = "显示系统中检测到的开发工具。安装缺失的工具以解锁需要它们的项目模板。";
 "Shows fix suggestions when opening projects with missing tools. No token cost." = "在打开缺少工具的项目时显示修复建议。无 token 成本。";
 "Shows internal pipeline steps, LLM calls, and builtin invocations in the agent sidebar." = "在代理侧边栏中显示内部流水线步骤、LLM 调用和内置调用。";
@@ -3306,6 +3288,7 @@
 "Toggle Diff View" = "切换差异视图";
 "Toggle Git Blame" = "切换 Git Blame";
 "Toggle Markdown Preview" = "切换 Markdown 预览";
+"Toggle File Sidebar" = "切换文件边栏";
 "Toggle Terminal" = "切换终端";
 "Toggle between file search and command palette" = "在文件搜索和命令面板之间切换";
 "Toggle include and exclude search filters" = "切换包含和排除搜索筛选器";
@@ -3987,3 +3970,7 @@
 "Using the key from %@" = "正在使用 %@ 中的密钥";
 "Built-in prompts can't be kept yet. Copy the edited text to use it elsewhere." = "内置提示词暂时无法保留。请复制编辑后的文本，在其他地方使用。";
 "Kept: %lld. Not kept yet: %lld." = "已保留：%lld。尚未保留：%lld。";
+"Reveal Project in Finder" = "在 Finder 中显示项目";
+"Review Agent Changes" = "审查智能体更改";
+"Debug Current File" = "调试当前文件";
+"Analyze Project Conventions..." = "分析项目约定...";

@@ -2,7 +2,7 @@
 //  OnboardingView+Steps.swift
 //  burin
 //
-//  Onboarding step views: welcome, import, profile, appearance, ready.
+//  Onboarding step views: welcome, import, appearance, ready.
 //
 
 import BurinCore
@@ -17,7 +17,7 @@ extension OnboardingView {
             Spacer()
 
             Text(L10n.Onboarding.title)
-                .font(.system(size: 42, weight: .bold))
+                .font(.burin(BurinFontSize.iconHero, weight: .bold))
                 .tracking(12)
                 .foregroundColor(BurinColors.accent)
 
@@ -39,7 +39,7 @@ extension OnboardingView {
     var importStep: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text(L10n.Onboarding.importTitle)
-                .font(.system(size: 20, weight: .semibold))
+                .font(.burin(BurinFontSize.title, weight: .semibold))
                 .foregroundColor(.primary)
                 .frame(maxWidth: .infinity, alignment: .center)
 
@@ -99,7 +99,7 @@ extension OnboardingView {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark")
                         .font(.burin(BurinFontSize.caption))
-                        .foregroundColor(.green)
+                        .foregroundColor(BurinColors.success)
                     Text(item)
                         .font(.burin(BurinFontSize.body))
                         .foregroundColor(.secondary)
@@ -112,90 +112,7 @@ extension OnboardingView {
         .padding(.horizontal, 60)
     }
 
-    // MARK: - Step 3: Experience level
-
-    var profileStep: some View {
-        VStack(spacing: 20) {
-            Text(L10n.Onboarding.profileTitle)
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundColor(.primary)
-
-            Text(L10n.Onboarding.profileSubtitle)
-                .font(.burin(BurinFontSize.bodyLarge))
-                .foregroundColor(.secondary)
-
-            HStack(spacing: 16) {
-                profileCard(.essential)
-                profileCard(.professional)
-            }
-            .padding(.horizontal, 40)
-
-            Spacer()
-        }
-        .padding(.top, 16)
-    }
-
-    func profileCard(_ profile: EditorProfile) -> some View {
-        let isSelected = selectedProfile == profile
-
-                return Button(action: { selectedProfile = profile }, label: {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Image(systemName: profile == .essential ? "leaf" : "gearshape.2")
-                        .font(.system(size: 18))
-                        .foregroundColor(BurinColors.accent)
-                    Text(profile.rawValue)
-                        .font(.system(size: 15, weight: .semibold))
-                    Spacer()
-                    if isSelected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundColor(BurinColors.accent)
-                    }
-                }
-
-                Text(profile.description)
-                    .font(.burin(BurinFontSize.body))
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Divider()
-
-                featureList(for: profile)
-            }
-            .padding(16)
-            .background(isSelected ? BurinColors.accentWash : Color(nsColor: .controlBackgroundColor))
-            .continuousCornerRadius(BurinCornerRadius.xl)
-            .overlay(
-                RoundedRectangle(cornerRadius: BurinCornerRadius.xl, style: .continuous)
-                    .stroke(isSelected ? BurinColors.accent : BurinColors.border, lineWidth: isSelected ? 2 : 1)
-            )
-        })
-        .buttonStyle(.plain)
-        .plainButtonHover()
-    }
-
-    private func featureList(for profile: EditorProfile) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(ProfileFeature.allCases, id: \.rawValue) { feature in
-                HStack(spacing: 6) {
-                    Image(systemName: profile.defaultValue(for: feature) ? "checkmark" : "minus")
-                        .font(.burin(BurinFontSize.caption, weight: .medium))
-                        .foregroundColor(profile.defaultValue(for: feature) ? .green : BurinColors.textDimmed)
-                        .frame(width: 12)
-                    Text(feature.rawValue)
-                        .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.secondary)
-                }
-                .help(featureTooltip(for: feature))
-            }
-        }
-    }
-
-    private func featureTooltip(for feature: ProfileFeature) -> String {
-        L10n.Onboarding.featureTooltip(feature)
-    }
-
-    // MARK: - Step 4: Appearance
+    // MARK: - Step 3: Appearance
 
     var appearanceStep: some View {
         HStack(spacing: 24) {
@@ -209,7 +126,7 @@ extension OnboardingView {
     private var appearanceControls: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text(L10n.Onboarding.appearanceTitle)
-                .font(.system(size: 20, weight: .semibold))
+                .font(.burin(BurinFontSize.title, weight: .semibold))
                 .foregroundColor(.primary)
 
             VStack(alignment: .leading, spacing: 8) {
@@ -217,12 +134,13 @@ extension OnboardingView {
                     .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
                     .foregroundColor(.secondary)
 
-                Picker("", selection: $previewColorScheme) {
+                Picker(L10n.Onboarding.appearanceMode, selection: $previewColorScheme) {
                     ForEach(BurinColorScheme.allCases, id: \.self) { mode in
                         Text(mode.displayName).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
+                .settingsPicker()
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -230,12 +148,14 @@ extension OnboardingView {
                     .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
                     .foregroundColor(.secondary)
 
-                Picker("", selection: $previewThemePack) {
+                Picker(L10n.Onboarding.colorTheme, selection: $previewThemePack) {
                     ForEach(BurinThemePack.allCases, id: \.self) { pack in
                         Text(pack.displayName).tag(pack)
                     }
                 }
                 .pickerStyle(.menu)
+                .labelsHidden()
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -243,7 +163,7 @@ extension OnboardingView {
                     .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
                     .foregroundColor(.secondary)
 
-                Picker("", selection: $previewFontFamily) {
+                Picker(L10n.Onboarding.font, selection: $previewFontFamily) {
                     Text(L10n.Onboarding.systemMonospaced).tag("System Monospaced")
                     Divider()
                     ForEach(themeManager.availableMonospacedFonts, id: \.self) { family in
@@ -251,6 +171,8 @@ extension OnboardingView {
                     }
                 }
                 .pickerStyle(.menu)
+                .labelsHidden()
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             fontSizeControl
@@ -269,7 +191,7 @@ extension OnboardingView {
             HStack(spacing: 12) {
                 Button(action: { previewFontSize = max(8, previewFontSize - 1) }, label: {
                     Image(systemName: "minus.circle.fill")
-                        .font(.system(size: 18))
+                        .font(.burin(BurinFontSize.iconAction))
                         .foregroundColor(previewFontSize <= 8 ? BurinColors.border : .primary)
                 })
                 .buttonStyle(.plain)
@@ -284,7 +206,7 @@ extension OnboardingView {
 
                 Button(action: { previewFontSize = min(24, previewFontSize + 1) }, label: {
                     Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 18))
+                        .font(.burin(BurinFontSize.iconAction))
                         .foregroundColor(previewFontSize >= 24 ? BurinColors.border : .primary)
                 })
                 .buttonStyle(.plain)
@@ -295,21 +217,20 @@ extension OnboardingView {
         }
     }
 
-    // MARK: - Step 5: Ready
+    // MARK: - Step 4: Ready
 
     var readyStep: some View {
         VStack(spacing: 24) {
             Spacer()
 
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 48))
+                .font(.burin(BurinFontSize.iconHero))
                 .foregroundColor(BurinColors.accent)
 
             Text(L10n.Onboarding.readyTitle)
-                .font(.system(size: 22, weight: .semibold))
+                .font(.burin(BurinFontSize.title, weight: .semibold))
 
             VStack(alignment: .leading, spacing: 8) {
-                summaryRow(L10n.Onboarding.summaryProfile, selectedProfile.rawValue)
                 summaryRow(L10n.Onboarding.summaryTheme, previewThemePack.displayName)
                 summaryRow(L10n.Onboarding.summaryAppearance, previewColorScheme.displayName)
                 summaryRow(L10n.Onboarding.summaryFont, previewFontFamily)
@@ -319,7 +240,7 @@ extension OnboardingView {
                 }
             }
             .padding(16)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+            .background(BurinColors.surfaceChrome)
             .continuousCornerRadius(BurinCornerRadius.lg)
 
             Text(L10n.Onboarding.settingsHint)

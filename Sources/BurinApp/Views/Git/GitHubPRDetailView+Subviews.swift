@@ -66,7 +66,7 @@ struct GitHubPRDetailView: View {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.triangle.pull")
                     .font(.burin(BurinFontSize.bodyLarge))
-                    .foregroundColor(pr.state == "open" ? .green : BurinColors.accent)
+                    .foregroundColor(pr.state == "open" ? BurinColors.success : BurinColors.accent)
 
                 Text(pr.title)
                     .font(.burin(BurinFontSize.subheadline, weight: .semibold))
@@ -180,10 +180,10 @@ struct GitHubPRDetailView: View {
 
     private func reviewColor(_ state: String) -> Color {
         switch state {
-        case "APPROVED": return .green
-        case "CHANGES_REQUESTED": return .red
+        case "APPROVED": return BurinColors.success
+        case "CHANGES_REQUESTED": return BurinColors.danger
         case "COMMENTED": return BurinColors.info
-        case "DISMISSED": return .gray
+        case "DISMISSED": return BurinColors.textMuted
         default: return .secondary
         }
     }
@@ -197,23 +197,23 @@ struct GitHubPRDetailView: View {
             if failCount > 0 {
                 Image(systemName: "xmark.circle.fill")
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.red)
+                    .foregroundColor(BurinColors.danger)
                 Text("\(failCount) failed")
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.red)
+                    .foregroundColor(BurinColors.danger)
             } else if pendingCount > 0 {
                 ProgressView()
                     .scaleEffect(0.5)
                 Text("\(pendingCount) pending")
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.orange)
+                    .foregroundColor(BurinColors.warning)
             } else if passCount > 0 {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.green)
+                    .foregroundColor(BurinColors.success)
                 Text("\(passCount) passed")
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.green)
+                    .foregroundColor(BurinColors.success)
             }
         }
     }

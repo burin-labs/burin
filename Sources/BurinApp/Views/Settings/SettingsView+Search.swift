@@ -102,7 +102,7 @@ extension SettingsView {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(BurinColors.surfaceSubtle)
         .continuousCornerRadius(BurinCornerRadius.sm)
     }
 
@@ -243,7 +243,7 @@ extension SettingsView {
                 hoveredSidebarTab = nil
             }
         }
-        .animation(.easeOut(duration: 0.12), value: hovered)
+        .animation(BurinMotion.quick, value: hovered)
         .help(tab.accessibleName)
         .accessibilityLabel(tab.accessibleName)
         .accessibilityAddTraits(selectedTrait)
@@ -266,7 +266,7 @@ extension SettingsView {
     private func scrollSettingsSearch(proxy: ScrollViewProxy, to rowID: String?) {
         guard let rowID else { return }
         DispatchQueue.main.async {
-            withAnimation(.easeInOut(duration: 0.2)) {
+            withAnimation(BurinMotion.standard) {
                 proxy.scrollTo(rowID, anchor: .center)
             }
         }

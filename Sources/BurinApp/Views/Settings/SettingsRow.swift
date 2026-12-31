@@ -61,8 +61,8 @@ enum SettingsRow: String, CaseIterable {
     case apiKeys = "api-keys"
     case localModelServer = "models.local-model-server"
     // Editor
-    case editorProfile = "editor.profile"
-    case editorFeatures = "editor.features"
+    case showMinimap = "editor.show-minimap"
+    case showRunConfigurations = "editor.show-run-configurations"
     case fileCaptionModel = "editor.file-caption-model"
     case liveRuleDiagnostics = "editor.live-rule-diagnostics"
     case keepRecoveryCopies = "editor.keep-recovery-copies"
@@ -139,6 +139,11 @@ enum SettingsRow: String, CaseIterable {
 }
 
 private extension SettingsRow {
+    static func editorFeatureCopy(_ feature: EditorFeature) -> SettingsRowCopy {
+        SettingsRowCopy(category: .editor, section: SettingsL10n.EditorSettings.editorFeatures,
+                        title: feature.title, help: feature.helpText)
+    }
+
     /// One exhaustive table, so a new case cannot compile without its copy.
     var copy: SettingsRowCopy {
         let projectAndCost = SettingsL10n.Agent.projectAndCost
@@ -238,13 +243,10 @@ private extension SettingsRow {
         case .localModelServer:
             return SettingsRowCopy(category: .models, title: SettingsL10n.APIKeys.localLLM,
                                    help: SettingsL10n.APIKeys.localLLMHelp)
-        case .editorProfile:
-            return SettingsRowCopy(category: .editor, title: SettingsL10n.EditorSettings.editorProfile,
-                                   help: SettingsL10n.EditorSettings.editorProfileHelp)
-        case .editorFeatures:
-            return SettingsRowCopy(category: .editor, title: SettingsL10n.EditorSettings.editorFeatures,
-                                   help: SettingsL10n.EditorSettings.editorFeaturesHelp,
-                                   synonyms: ProfileFeature.allCases.map(\.rawValue))
+        case .showMinimap:
+            return Self.editorFeatureCopy(.minimap)
+        case .showRunConfigurations:
+            return Self.editorFeatureCopy(.runConfigurations)
         case .fileCaptionModel:
             return SettingsRowCopy(
                 category: .editor,
