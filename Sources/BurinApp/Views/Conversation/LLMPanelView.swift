@@ -301,9 +301,7 @@ struct LLMPanelView: View {
                 toolCallExpansion: conversation.runtimeState.toolCallExpansion,
                 includeEntry: includePanelTranscriptEntry,
                 onTurnCompleted: {
-                    if showsConversationTabs || dispatcherMode {
-                        saveCurrentConversation()
-                    }
+                    saveCurrentConversation()
                     refreshDispatcherSummaryIfNeeded()
                 },
                 streamingMessage: conversation.tree.streamingMessage(for:),

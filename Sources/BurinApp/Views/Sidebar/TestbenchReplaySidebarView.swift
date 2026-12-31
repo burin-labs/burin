@@ -251,6 +251,7 @@ struct TestbenchReplaySidebarView: View {
             .tag(record.seq)
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
     }
 
     private func inspector(_ tape: TestbenchTape) -> some View {

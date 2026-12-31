@@ -134,7 +134,7 @@ extension EditorView {
                     DispatcherView(
                         conversation: conversation,
                         harnSidebarStore: harnSidebarStore,
-                        openHitlInbox: { openSidebar(.hitl) },
+                        openHitlInbox: { openSidebar(.inbox) },
                         openWorkflowInbox: { openSidebar(.inbox) },
                         onCreateTaskFromChat: { request in
                             createHomeTaskFromChat(request)
@@ -145,7 +145,7 @@ extension EditorView {
                         LLMPanelView(
                             conversation: conversation,
                             harnSidebarStore: harnSidebarStore,
-                            openHitlInbox: { openSidebar(.hitl) },
+                            openHitlInbox: { openSidebar(.inbox) },
                             openWorkflowInbox: { openSidebar(.inbox) },
                             onCreateTaskFromChat: { request in
                                 createHomeTaskFromChat(request)

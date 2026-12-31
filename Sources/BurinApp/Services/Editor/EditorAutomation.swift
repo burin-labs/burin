@@ -74,7 +74,7 @@ enum EditorAutomationSettings {
 
     /// The project sidebar tab to show at launch, by its title (for example `Replay`).
     static var sidebarTab: ProjectSidebarTab? {
-        isEnabled ? env("BURIN_UI_TEST_SIDEBAR_TAB").flatMap(ProjectSidebarTab.init(rawValue:)) : nil
+        isEnabled ? env("BURIN_UI_TEST_SIDEBAR_TAB").map(ProjectSidebarTab.init(savedName:)) : nil
     }
 
     static var statePath: String? {

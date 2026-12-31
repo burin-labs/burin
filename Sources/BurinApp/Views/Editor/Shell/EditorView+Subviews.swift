@@ -18,7 +18,7 @@ struct EditorView: View {
     // Observed, because the window's structure depends on them and they
     // change rarely.
     @ObservedObject var themeManager = ThemeManager.shared
-    @StateObject var fileSystem = FileSystemModel()
+    @StateObject var fileSystem: FileSystemModel
     @StateObject var codeReviewService = CodeReviewService()
     @StateObject var pairReviewService = PairReviewService()
 
@@ -152,9 +152,11 @@ struct EditorView: View {
     init(
         initialProjectPath: String? = nil,
         launchOptions: FirstRunLaunchOptions = .current,
-        services: @autoclosure @escaping () -> EditorServices = EditorServices()
+        services: @autoclosure @escaping () -> EditorServices = EditorServices(),
+        fileSystem: @autoclosure @escaping () -> FileSystemModel = FileSystemModel()
     ) {
         self._services = StateObject(wrappedValue: services())
+        self._fileSystem = StateObject(wrappedValue: fileSystem())
         self.initialProjectPath = initialProjectPath
         self.launchOptions = launchOptions
         let shouldShowFirstRunWizard = launchOptions.demoRequested

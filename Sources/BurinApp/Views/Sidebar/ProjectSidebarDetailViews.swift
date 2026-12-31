@@ -15,100 +15,98 @@ struct WorkflowCenterSidebarView: View {
     @ObservedObject var proposalStore: WorkflowProposalSidebarStore
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                summaryGrid
+        VStack(alignment: .leading, spacing: 14) {
+            summaryGrid
 
-                if let lastError = store.lastError {
-                    Text(lastError)
-                        .font(.burin(BurinFontSize.body))
-                        .foregroundColor(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                        .background(BurinColors.surfaceSubtle)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
+            if let lastError = store.lastError {
+                Text(lastError)
+                    .font(.burin(BurinFontSize.body))
+                    .foregroundColor(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(BurinColors.surfaceSubtle)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
 
-                WorkflowProposalSidebarView(store: proposalStore)
+            WorkflowProposalSidebarView(store: proposalStore)
 
-                workflowSection(title: String(localized: "Scheduled Workflows")) {
-                    if store.triggers.isEmpty {
-                        workflowEmptyText(String(localized: "No registered local triggers."))
-                    } else {
-                        ForEach(store.triggers) { trigger in
-                            WorkflowTriggerCard(trigger: trigger)
-                        }
+            workflowSection(title: String(localized: "Scheduled Workflows")) {
+                if store.triggers.isEmpty {
+                    workflowEmptyText(String(localized: "No registered local triggers."))
+                } else {
+                    ForEach(store.triggers) { trigger in
+                        WorkflowTriggerCard(trigger: trigger)
                     }
                 }
+            }
 
-                workflowSection(title: String(localized: "Running and Recent")) {
-                    if store.runs.isEmpty {
-                        workflowEmptyText(String(localized: "Runs appear after a trigger dispatches."))
-                    } else {
-                        ForEach(store.runs.prefix(8)) { run in
-                            WorkflowRunCard(run: run) {
-                                Task { await store.replay(run: run) }
-                            }
-                        }
-                    }
-                }
-
-                workflowSection(title: String(localized: "Blocked")) {
-                    if store.dlqEntries.isEmpty && store.hitlRequests.isEmpty && store.handoffRequests.isEmpty {
-                        workflowEmptyText(String(localized: "No approval blockers or dead-lettered events."))
-                    } else {
-                        ForEach(store.handoffRequests) { request in
-                            WorkflowBlockedCard(
-                                title: request.task.isEmpty ? request.title : request.task,
-                                subtitle: request.title,
-                                detail: request.id
-                            )
-                        }
-                        ForEach(store.hitlRequests) { request in
-                            WorkflowBlockedCard(
-                                title: request.title,
-                                subtitle: request.agentLabel,
-                                detail: request.requestID
-                            )
-                        }
-                        ForEach(store.dlqEntries) { entry in
-                            WorkflowDlqCard(entry: entry) {
-                                Task { await store.replay(entry: entry) }
-                            } onDiscard: {
-                                Task { await store.discard(entry: entry) }
-                            }
-                        }
-                    }
-                }
-
-                workflowSection(title: String(localized: "Catchup")) {
-                    if store.strandedEnvelopes.isEmpty {
-                        workflowEmptyText(String(localized: "No missed trigger envelopes waiting for catchup."))
-                    } else {
-                        Button("Catch up missed triggers") {
-                            Task { await store.catchUpStrandedEnvelopes() }
-                        }
-                        .buttonStyle(.burinPrimary)
-                        .controlSize(.small)
-
-                        ForEach(store.strandedEnvelopes) { envelope in
-                            WorkflowStrandedEnvelopeCard(envelope: envelope)
-                        }
-                    }
-                }
-
-                workflowSection(title: String(localized: "Worker Queues")) {
-                    if store.workerQueues.isEmpty {
-                        workflowEmptyText(String(localized: "No worker queues have pending local jobs."))
-                    } else {
-                        ForEach(store.workerQueues) { queue in
-                            WorkflowQueueCard(queue: queue)
+            workflowSection(title: String(localized: "Running and Recent")) {
+                if store.runs.isEmpty {
+                    workflowEmptyText(String(localized: "Runs appear after a trigger dispatches."))
+                } else {
+                    ForEach(store.runs.prefix(8)) { run in
+                        WorkflowRunCard(run: run) {
+                            Task { await store.replay(run: run) }
                         }
                     }
                 }
             }
-            .padding()
+
+            workflowSection(title: String(localized: "Blocked")) {
+                if store.dlqEntries.isEmpty && store.hitlRequests.isEmpty && store.handoffRequests.isEmpty {
+                    workflowEmptyText(String(localized: "No approval blockers or dead-lettered events."))
+                } else {
+                    ForEach(store.handoffRequests) { request in
+                        WorkflowBlockedCard(
+                            title: request.task.isEmpty ? request.title : request.task,
+                            subtitle: request.title,
+                            detail: request.id
+                        )
+                    }
+                    ForEach(store.hitlRequests) { request in
+                        WorkflowBlockedCard(
+                            title: request.title,
+                            subtitle: request.agentLabel,
+                            detail: request.requestID
+                        )
+                    }
+                    ForEach(store.dlqEntries) { entry in
+                        WorkflowDlqCard(entry: entry) {
+                            Task { await store.replay(entry: entry) }
+                        } onDiscard: {
+                            Task { await store.discard(entry: entry) }
+                        }
+                    }
+                }
+            }
+
+            workflowSection(title: String(localized: "Catchup")) {
+                if store.strandedEnvelopes.isEmpty {
+                    workflowEmptyText(String(localized: "No missed trigger envelopes waiting for catchup."))
+                } else {
+                    Button("Catch up missed triggers") {
+                        Task { await store.catchUpStrandedEnvelopes() }
+                    }
+                    .buttonStyle(.burinPrimary)
+                    .controlSize(.small)
+
+                    ForEach(store.strandedEnvelopes) { envelope in
+                        WorkflowStrandedEnvelopeCard(envelope: envelope)
+                    }
+                }
+            }
+
+            workflowSection(title: String(localized: "Worker Queues")) {
+                if store.workerQueues.isEmpty {
+                    workflowEmptyText(String(localized: "No worker queues have pending local jobs."))
+                } else {
+                    ForEach(store.workerQueues) { queue in
+                        WorkflowQueueCard(queue: queue)
+                    }
+                }
+            }
         }
+        .padding()
     }
 
     private var summaryGrid: some View {
@@ -372,8 +370,8 @@ struct ProjectSidebarRunDetailView: View {
                 if let error = run.error {
                     projectSidebarMetricBlock(label: String(localized: "Error"), value: error)
                 }
-                if let resultSummary = run.resultSummary {
-                    projectSidebarMetricBlock(label: String(localized: "Result"), value: resultSummary)
+                if let result = run.readableResult {
+                    projectSidebarMetricBlock(label: String(localized: "Result"), value: result)
                 }
 
                 Button("Replay event", action: onReplay)
