@@ -170,10 +170,30 @@ final class DocumentOutlineViewTests: XCTestCase {
     }
 
     @MainActor
+    private var assistiveClient: Bool {
+        get {
+            let value = NSApplication.shared.perform(
+                NSSelectorFromString("accessibilityAttributeValue:"), with: "AXEnhancedUserInterface")
+            return (value?.takeUnretainedValue() as? NSNumber)?.boolValue ?? false
+        }
+        set {
+            _ = NSApplication.shared.perform(
+                NSSelectorFromString("accessibilitySetValue:forAttribute:"),
+                with: NSNumber(value: newValue), with: "AXEnhancedUserInterface")
+        }
+    }
+
+    @MainActor
     private func mount(_ symbols: [LSPDocumentSymbol]) -> NSWindow {
         // SwiftUI builds its accessibility tree only once an assistive client asks for it.
-        _ = NSApplication.shared.perform(
-            NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: true, with: "AXEnhancedUserInterface")
+        // That is a setting of the whole process, so later tests get the old value back.
+        let before = assistiveClient
+        assistiveClient = true
+        XCTAssertTrue(assistiveClient)
+        addTeardownBlock { @MainActor in
+            self.assistiveClient = before
+            XCTAssertEqual(self.assistiveClient, before)
+        }
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 260, height: 300), styleMask: [.borderless], backing: .buffered, defer: true
         )
