@@ -200,6 +200,20 @@ final class EditorLargeFileHarness {
         gutterView.display()
     }
 
+    /// Collapses the lines between each 1-based pair.
+    func fold(_ pairs: [(start: Int, end: Int)]) {
+        coordinator.foldRanges = pairs.map { FoldRange(startLine: $0.start - 1, endLine: $0.end - 1, kind: .braces) }
+        coordinator.foldedLines = Set(pairs.map { $0.start - 1 })
+        coordinator.applyFoldVisuals()
+        documentView.syncLayoutToViewport()
+    }
+
+    func setWidth(_ width: CGFloat) {
+        scrollView.setFrameSize(NSSize(width: width, height: scrollView.frame.height))
+        scrollView.tile()
+        documentView.syncLayoutToViewport()
+    }
+
     func insertAtEnd(_ text: String) {
         let location = nsContent.length
         let range = NSRange(location: location, length: 0)
@@ -285,6 +299,35 @@ final class EditorLargeFileHarness {
         let maxOffset = maxScrollOffsetY
         guard maxOffset > 0 else { return 0 }
         return currentScrollOffsetY / maxOffset
+    }
+
+    /// 1-based lines whose text is inside the visible area.
+    var visibleLines: ClosedRange<Int> {
+        let characters = visibleCharacters
+        let first = lineStarts.lastIndex { $0 <= characters.lowerBound } ?? 0
+        let last = lineStarts.lastIndex { $0 <= characters.upperBound } ?? 0
+        return (first + 1)...(last + 1)
+    }
+
+    /// Empty space between the last visible line and the bottom of the view.
+    var lastVisibleLineGap: CGFloat {
+        guard let layoutManager = textView.layoutManager else { return .greatestFiniteMagnitude }
+        let glyph = layoutManager.glyphIndexForCharacter(at: visibleCharacters.upperBound)
+        let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        return visibleMaxY - line.maxY - textView.textContainerOrigin.y
+    }
+
+    var unlaidCharacter: Int? {
+        guard let first = textView.layoutManager?.firstUnlaidCharacterIndex(), first < nsContent.length else { return nil }
+        return first
+    }
+
+    private var visibleCharacters: ClosedRange<Int> {
+        guard let layoutManager = textView.layoutManager, let container = textView.textContainer else { return 0...0 }
+        let rect = scrollView.contentView.bounds.offsetBy(dx: 0, dy: -textView.textContainerOrigin.y)
+        let glyphs = layoutManager.glyphRange(forBoundingRect: rect, in: container)
+        let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        return characters.location...max(characters.location, NSMaxRange(characters) - 1)
     }
 
     var lastLineGapToVisibleBottom: CGFloat {

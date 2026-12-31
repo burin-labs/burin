@@ -8,6 +8,7 @@
 //  test rather than silently regressing the UI.
 //
 
+#if DEBUG // uses applyTestState, which release builds leave out
 import Foundation
 import SwiftUI
 import ViewInspector
@@ -90,3 +91,4 @@ final class DlqBrowserViewTests: XCTestCase {
         )
     }
 }
+#endif

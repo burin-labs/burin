@@ -217,7 +217,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.enableGhostText = enableGhostText
 
         // Each of these restyles the whole document, even when nothing changed.
-        if didFontChange { textView.font = font }
+        if didFontChange { documentView.keepingPlace { textView.font = font } }
         if didTextColorChange { textView.textColor = textColor }
         textView.backgroundColor = backgroundColor
         textView.insertionPointColor = textColor
@@ -261,7 +261,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         let didModelTextChange = !context.coordinator.isUpdatingFromTextView && context.coordinator.currentText != text
         if didModelTextChange {
             let selectedRanges = textView.burinSelectedRanges
-            textView.string = text
+            documentView.keepingPlace { textView.string = text }
             let textLength = (textView.string as NSString).length
             let clampedSelections = selectedRanges.map { range -> NSRange in
                 let safeLocation = min(range.location, textLength)
@@ -343,7 +343,7 @@ final class NativeEditorTextView: NSTextView {
             MainActor.assumeIsolated { work() }
         }
     }
-    private var isRestoringResponderState = false
+    fileprivate var isRestoringResponderState = false
     /// Set while the document view sizes this view. AppKit answers a new width
     /// by scrolling to the caret, which lays out every line above it and moves
     /// the reader away from what is on screen.
@@ -420,7 +420,10 @@ final class NativeEditorTextView: NSTextView {
 
     override func scrollRangeToVisible(_ range: NSRange) {
         guard !isRestoringResponderState, !isSizingToViewport else { return }
-        super.scrollRangeToVisible(range)
+        guard let documentView = superview as? NativeEditorDocumentView else {
+            return super.scrollRangeToVisible(range)
+        }
+        documentView.scrollToText { super.scrollRangeToVisible(range) }
     }
 
     /// Paint full-row highlight bands behind the glyph layer. Called once
@@ -578,6 +581,7 @@ final class NativeEditorTextView: NSTextView {
 
     private func restoreVisibleOrigin(_ origin: NSPoint, in scrollView: NSScrollView) {
         guard let documentView = scrollView.documentView else { return }
+        if (documentView as? NativeEditorDocumentView)?.returnToHeldLine() == true { return }
 
         let clipHeight = scrollView.contentView.bounds.height
         let maxOffsetY = max(0, documentView.frame.height - clipHeight)
@@ -623,6 +627,19 @@ final class NativeEditorDocumentView: NSView {
     private var lastResolvedTextWidth: CGFloat = 0
     private var lastMeasuredContentHeight: CGFloat = 0
     private var isFillingLayout = false
+    private var isPlacingText = false
+    /// The line at the top of the view, kept there while layout is unfinished.
+    /// Nil at the very top of the document.
+    private var heldLine: HeldLine?
+    private var lastJump: TimeInterval = 0
+
+    private struct HeldLine {
+        var character: Int
+        /// How far the line is scrolled past the top edge.
+        var offset: CGFloat
+        /// Where the line was in the text when it was last put in place.
+        var position: CGFloat
+    }
 
     init(scrollView: NSScrollView, textView: NativeEditorTextView, gutterView: GutterView) {
         self.scrollView = scrollView
@@ -652,13 +669,18 @@ final class NativeEditorDocumentView: NSView {
         guard let scrollView else { return }
         textView.isSizingToViewport = true
         defer { textView.isSizingToViewport = false }
+        // New geometry moves the scroll position before the text has followed.
+        let wasPlacingText = isPlacingText
+        isPlacingText = true
+        let wasLaidOut = !hasTextWithoutLayout
 
         let clipBounds = scrollView.contentView.bounds
         let gutterWidth = gutterView.gutterWidth
         let requestedTextWidth = clipBounds.width - gutterWidth
         let availableTextWidth = resolveTextWidth(requestedTextWidth)
         let provisionalHeight = max(textView.frame.height, clipBounds.height)
-        let topLine = abs(textView.frame.width - availableTextWidth) > 0.5 ? topVisibleLine() : nil
+        let isNewWidth = abs(textView.frame.width - availableTextWidth) > 0.5
+        if isNewWidth, wasLaidOut { heldLine = topVisibleLine() }
 
         // Resolve the text width before TextKit lays out wrapped lines so
         // transient activation geometry cannot desync document height and scroll chrome.
@@ -686,9 +708,11 @@ final class NativeEditorDocumentView: NSView {
         gutterView.frame = NSRect(x: 0, y: 0, width: gutterWidth, height: viewHeight)
         textView.frame = NSRect(x: gutterWidth, y: 0, width: availableTextWidth, height: viewHeight)
 
-        if let topLine { keepAtTop(topLine) }
+        if isNewWidth { putHeldLineAtTop() }
         synchronizeScrollViewChrome()
         clampScrollOffsetToDocumentBounds()
+        isPlacingText = wasPlacingText
+        if !isNewWidth { showTextAtScrollPosition() }
         fillLayout()
     }
 
@@ -697,8 +721,8 @@ final class NativeEditorDocumentView: NSView {
     /// A new width or new text leaves the whole document without layout. Only
     /// what is on screen is laid out at once; the rest follows here in short
     /// slices, because one pass over 50,000 lines blocks for about 300 ms.
-    /// Until it is done TextKit guesses where later lines are; as the guesses
-    /// are corrected, AppKit moves the scroll position to match.
+    /// Until it is done TextKit guesses where later lines are; each slice
+    /// corrects some guesses and puts the held line back at the top.
     private func fillLayout() {
         guard !isFillingLayout, hasTextWithoutLayout else { return }
         isFillingLayout = true
@@ -712,25 +736,211 @@ final class NativeEditorDocumentView: NSView {
     }
 
     private func layOutSlice() {
-        guard let layoutManager = textView.layoutManager else { return }
-        textView.isSizingToViewport = true
-        defer { textView.isSizingToViewport = false }
-
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.003
-        var isAdvancing = true
-        while isAdvancing, hasTextWithoutLayout, ProcessInfo.processInfo.systemUptime < deadline {
-            let first = layoutManager.firstUnlaidCharacterIndex()
-            let count = min(4000, textLength - first)
-            layoutManager.ensureLayout(forCharacterRange: NSRange(location: first, length: count))
-            isAdvancing = layoutManager.firstUnlaidCharacterIndex() > first
+        var isAdvancing = false
+        placeText {
+            isAdvancing = layOutText(within: 0.003)
+            putHeldLineAtTop()
         }
-
         if isAdvancing, hasTextWithoutLayout {
             scheduleLayoutSlice()
         } else {
             isFillingLayout = false
             applyContentHeight(measuredTextContentHeight())
+            heldLine = nil
         }
+    }
+
+    /// Runs a change that leaves the document without layout, such as new text
+    /// or a new font, and puts the same line back at the top of the view.
+    func keepingPlace(_ change: () -> Void) {
+        guard let coordinator = textView.editorCoordinator else { return change() }
+        let top = hasTextWithoutLayout ? heldLine : topVisibleLine()
+        let line = top.map { max(0, coordinator.lineIndex.lineCount(startingBefore: $0.character + 1) - 1) }
+        let column = top.flatMap { top in line.map { top.character - coordinator.currentLineStarts[$0] } }
+        placeText {
+            change()
+            guard let top, let line, let column, textLength > 0 else { return heldLine = nil }
+            let starts = coordinator.currentLineStarts
+            let start = starts[min(line, starts.count - 1)]
+            let end = line + 1 < starts.count ? starts[line + 1] : textLength
+            let character = min(start + column, max(start, end - 1), textLength - 1)
+            heldLine = HeldLine(character: character, offset: top.offset, position: 0)
+            putHeldLineAtTop()
+        }
+    }
+
+    /// Runs `body` with AppKit's own scrolling held off. While it corrects its
+    /// guesses TextKit scrolls to where it thinks the visible text went.
+    private func placeText(_ body: () -> Void) {
+        let wasPlacingText = isPlacingText
+        let wasSizing = textView.isSizingToViewport
+        isPlacingText = true
+        textView.isSizingToViewport = true
+        body()
+        textView.isSizingToViewport = wasSizing
+        isPlacingText = wasPlacingText
+    }
+
+    /// Extends the laid-out text from its end until `isDone` or time runs out.
+    /// Returns false when TextKit stops making progress.
+    @discardableResult
+    private func layOutText(within seconds: TimeInterval, until isDone: () -> Bool = { false }) -> Bool {
+        guard let layoutManager = textView.layoutManager else { return false }
+        let deadline = ProcessInfo.processInfo.systemUptime + seconds
+        while hasTextWithoutLayout, !isDone(), ProcessInfo.processInfo.systemUptime < deadline {
+            let first = layoutManager.firstUnlaidCharacterIndex()
+            let count = min(4000, textLength - first)
+            layoutManager.ensureLayout(forCharacterRange: NSRange(location: first, length: count))
+            guard layoutManager.firstUnlaidCharacterIndex() > first else { return false }
+        }
+        return true
+    }
+
+    /// Runs a scroll aimed at a character rather than a position: TextKit
+    /// brings the right text on screen wherever it thinks that text is.
+    func scrollToText(_ scroll: () -> Void) {
+        let wasPlacingText = isPlacingText
+        isPlacingText = true
+        scroll()
+        isPlacingText = wasPlacingText
+        if hasTextWithoutLayout { heldLine = topVisibleLine() }
+    }
+
+    /// Puts the held line back after something else moved the view. Returns
+    /// false when layout is finished and a saved position can be used instead.
+    func returnToHeldLine() -> Bool {
+        guard hasTextWithoutLayout else { return false }
+        placeText { putHeldLineAtTop() }
+        return true
+    }
+
+    /// How long a jump may lay out text to reach its final place. One jump gets
+    /// about a frame and a half, enough for roughly 4,000 lines; the steps of a
+    /// scroll bar drag follow each other and get a fraction of a frame.
+    private func jumpBudget() -> TimeInterval {
+        let now = ProcessInfo.processInfo.systemUptime
+        defer { lastJump = now }
+        return now - lastJump < 0.25 ? 0.002 : 0.025
+    }
+
+    /// Puts real text on screen after the view was scrolled to a position whose
+    /// text has no layout yet. The document already has its full height, but
+    /// TextKit still guesses that the text ends well above that.
+    func showTextAtScrollPosition() {
+        guard !isPlacingText, !textView.isRestoringResponderState, hasTextWithoutLayout,
+              let scrollView, let coordinator = textView.editorCoordinator
+        else { return }
+        var isNear = false
+        var isInPlace = false
+        placeText {
+            let origin = scrollView.contentView.bounds.origin.y
+            let position = heldLinePosition
+            isNear = isHeldLineNearScreen
+            if isNear, let heldLine {
+                // Either nothing scrolled, or TextKit found out where the text
+                // on screen really is and scrolled after it, to the nearest row.
+                let expected = heldLine.position + heldLine.offset + textView.textContainerInset.height
+                isInPlace = position != heldLine.position || abs(origin - expected) < 0.5
+            }
+            if isInPlace { putHeldLineAtTop() }
+        }
+        if isInPlace { return }
+        if !isNear {
+            let clipView = scrollView.contentView
+            let origin = clipView.bounds.origin
+            let isAtEnd = clipView.bounds.maxY >= frame.height - 1
+            let line = lineWithoutLayout(at: clipView.bounds.maxY, coordinator: coordinator)
+            placeText {
+                layOutText(within: jumpBudget()) { !isAtEnd && laidOutBottom >= clipView.bounds.maxY }
+                growToFitText(coordinator)
+                if !isAtEnd, laidOutBottom >= clipView.bounds.maxY || !hasTextWithoutLayout {
+                    clipView.scroll(to: origin)
+                } else {
+                    putAtBottom(line: line, coordinator: coordinator)
+                }
+            }
+            scrollView.reflectScrolledClipView(clipView)
+        }
+        placeText { layOutVisibleText() }
+        heldLine = topVisibleLine()
+    }
+
+    /// The line a position past the laid-out text stands for. Wrapping there is
+    /// not known yet, so the remaining lines share the remaining height evenly.
+    private func lineWithoutLayout(at position: CGFloat, coordinator: NativeCodeEditorView.Coordinator) -> Int {
+        guard let layoutManager = textView.layoutManager else { return 0 }
+        let folds = coordinator.foldedLineRanges
+        let lineCount = coordinator.currentLineStarts.count
+        let firstRow = folds.row(ofLine: coordinator.lineIndex.lineCount(startingBefore: layoutManager.firstUnlaidCharacterIndex()))
+        let rowCount = folds.row(ofLine: lineCount) - firstRow
+        let top = laidOutBottom
+        let fraction = min(1, max(0, (position - top) / max(1, frame.height - top)))
+        return min(lineCount - 1, folds.line(atRow: firstRow + Int(CGFloat(rowCount) * fraction)))
+    }
+
+    private func putAtBottom(line: Int, coordinator: NativeCodeEditorView.Coordinator) {
+        guard let scrollView, let layoutManager = textView.layoutManager, textLength > 0 else { return }
+        let starts = coordinator.currentLineStarts
+        let end = line + 1 < starts.count ? starts[line + 1] : textLength
+        let last = max(0, end - 1)
+        let clipView = scrollView.contentView
+        // Laying out the screen above the line can move the line itself.
+        for _ in 0..<2 {
+            layoutManager.ensureLayout(forCharacterRange: NSRange(location: last, length: 1))
+            let rect = layoutManager.lineFragmentRect(forGlyphAt: layoutManager.glyphIndexForCharacter(at: last), effectiveRange: nil)
+            let bottom = rect.maxY + textView.textContainerInset.height + 8
+            clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: max(0, bottom - clipView.bounds.height)))
+            layOutVisibleText()
+        }
+    }
+
+    private func layOutVisibleText() {
+        guard let scrollView, let layoutManager = textView.layoutManager, let textContainer = textView.textContainer else { return }
+        let visible = scrollView.contentView.bounds.offsetBy(dx: 0, dy: -textView.textContainerInset.height)
+        layoutManager.ensureLayout(forBoundingRect: visible, in: textContainer)
+    }
+
+    /// Where the text laid out without gaps from the start ends.
+    private var laidOutBottom: CGFloat {
+        guard let layoutManager = textView.layoutManager else { return 0 }
+        let first = layoutManager.firstUnlaidCharacterIndex()
+        guard first > 0 else { return 0 }
+        let glyph = layoutManager.glyphIndexForCharacter(at: min(first, textLength) - 1)
+        return layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).maxY + textView.textContainerInset.height
+    }
+
+    /// Wrapped lines make the laid-out part taller than first assumed.
+    private func growToFitText(_ coordinator: NativeCodeEditorView.Coordinator) {
+        guard let layoutManager = textView.layoutManager else { return }
+        let folds = coordinator.foldedLineRanges
+        let laidOutLines = coordinator.lineIndex.lineCount(startingBefore: layoutManager.firstUnlaidCharacterIndex())
+        let remaining = folds.row(ofLine: coordinator.currentLineStarts.count) - folds.row(ofLine: laidOutLines)
+        let lineHeight = layoutManager.defaultLineHeight(for: textView.font ?? .monospacedSystemFont(ofSize: 12, weight: .regular))
+        growDocument(to: laidOutBottom + CGFloat(max(0, remaining)) * lineHeight + 8)
+    }
+
+    private func growDocument(to height: CGFloat) {
+        guard height > frame.height else { return }
+        frame.size.height = height
+        gutterView.frame.size.height = height
+        textView.frame.size.height = height
+    }
+
+    private var heldLinePosition: CGFloat? {
+        guard let heldLine, heldLine.character < textLength, let layoutManager = textView.layoutManager else { return nil }
+        let glyph = layoutManager.glyphIndexForCharacter(at: heldLine.character)
+        return layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
+    }
+
+    /// A short scroll stays near text already on screen; a jump does not.
+    private var isHeldLineNearScreen: Bool {
+        guard let scrollView, let layoutManager = textView.layoutManager else { return true }
+        let bounds = scrollView.contentView.bounds
+        guard let heldLine else { return bounds.minY < bounds.height }
+        guard heldLine.character < textLength else { return false }
+        let glyph = layoutManager.glyphIndexForCharacter(at: heldLine.character)
+        let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        return line.maxY > bounds.minY - bounds.height && line.minY < bounds.maxY + bounds.height
     }
 
     private var textLength: Int { textView.textStorage?.length ?? 0 }
@@ -753,29 +963,45 @@ final class NativeEditorDocumentView: NSView {
     }
 
     /// The first line on screen and how far it is scrolled past the top edge.
-    private func topVisibleLine() -> (character: Int, offset: CGFloat)? {
+    private func topVisibleLine() -> HeldLine? {
         guard let scrollView,
               let layoutManager = textView.layoutManager,
               let textContainer = textView.textContainer,
               textLength > 0
         else { return nil }
+        guard scrollView.contentView.bounds.origin.y > 0 else { return nil }
+        // Finding a line lays it out, and that can move the view.
+        placeText { layOutVisibleText() }
         let top = scrollView.contentView.bounds.origin.y
-        guard top > 0 else { return nil }
         let inset = textView.textContainerInset.height
         let glyph = layoutManager.glyphIndex(for: NSPoint(x: 0, y: top - inset), in: textContainer)
         let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        return (layoutManager.characterIndexForGlyph(at: glyph), top - inset - line.minY)
+        return HeldLine(
+            character: layoutManager.characterIndexForGlyph(at: glyph),
+            offset: top - inset - line.minY,
+            position: line.minY
+        )
     }
 
-    private func keepAtTop(_ line: (character: Int, offset: CGFloat)) {
-        guard let scrollView, let layoutManager = textView.layoutManager, line.character < textLength else { return }
-        layoutManager.ensureLayout(forCharacterRange: NSRange(location: line.character, length: 1))
-        let glyph = layoutManager.glyphIndexForCharacter(at: line.character)
-        let rect = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        let origin = scrollView.contentView.bounds.origin
-        let top = rect.minY + textView.textContainerInset.height + line.offset
-        guard abs(top - origin.y) > 0.5 else { return }
-        scrollView.contentView.scroll(to: NSPoint(x: origin.x, y: top))
+    private func putHeldLineAtTop() {
+        guard let heldLine, heldLine.character < textLength,
+              let scrollView, let layoutManager = textView.layoutManager
+        else { return }
+        let clipView = scrollView.contentView
+        // Laying out the rest of the screen can move the line itself.
+        for _ in 0..<2 {
+            layoutManager.ensureLayout(forCharacterRange: NSRange(location: heldLine.character, length: 1))
+            let glyph = layoutManager.glyphIndexForCharacter(at: heldLine.character)
+            let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let top = line.minY + textView.textContainerInset.height + heldLine.offset
+            growDocument(to: top + clipView.bounds.height)
+            if abs(top - clipView.bounds.origin.y) > 0.5 {
+                clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: top))
+            }
+            layOutVisibleText()
+        }
+        let position = heldLinePosition ?? 0
+        self.heldLine?.position = position
     }
 
     private func resolveTextWidth(_ requestedTextWidth: CGFloat) -> CGFloat {
@@ -872,11 +1098,11 @@ final class NativeEditorDocumentView: NSView {
             )
             contentBottom = max(contentBottom, extraLineBottom)
         }
-        if hasTextWithoutLayout, textView.editorCoordinator?.cachedHiddenRanges.isEmpty == true,
-           let lines = textView.editorCoordinator?.currentLineStarts.count {
+        if hasTextWithoutLayout, let coordinator = textView.editorCoordinator {
             // TextKit's guess can be a third of the real height, which would
-            // stop scrolling there. No line is shorter than this.
-            contentBottom = max(contentBottom, CGFloat(lines) * lineHeight)
+            // stop scrolling there. No line outside a fold is shorter than this.
+            let rows = coordinator.foldedLineRanges.row(ofLine: coordinator.currentLineStarts.count)
+            contentBottom = max(contentBottom, CGFloat(rows) * lineHeight)
         }
         return ceil(contentBottom + textView.textContainerInset.height + 8)
     }

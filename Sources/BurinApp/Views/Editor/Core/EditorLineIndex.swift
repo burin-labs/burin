@@ -74,6 +74,11 @@ final class EditorLineIndex {
         return NativeEditorSelectionEngine.lineStarts(in: text as NSString)
     }
 
+    /// How many lines start before `offset`.
+    func lineCount(startingBefore offset: Int) -> Int {
+        firstLine(startingAfter: offset - 1)
+    }
+
     private func firstLine(startingAfter offset: Int) -> Int {
         var low = 0
         var high = starts.count
@@ -82,5 +87,36 @@ final class EditorLineIndex {
             if starts[mid] > offset { high = mid } else { low = mid + 1 }
         }
         return low
+    }
+}
+
+/// Lines hidden by collapsed folds, and the conversion between a line and the
+/// row it is on when hidden lines take no space. All values are 0-based.
+struct FoldedLineRanges {
+    /// Sorted, with overlapping and nested folds merged.
+    private var hidden: [Range<Int>] = []
+
+    init(_ ranges: [Range<Int>]) {
+        for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) where !range.isEmpty {
+            if let last = hidden.last, range.lowerBound <= last.upperBound {
+                hidden[hidden.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+            } else {
+                hidden.append(range)
+            }
+        }
+    }
+
+    /// The number of rows above `line`.
+    func row(ofLine line: Int) -> Int {
+        hidden.reduce(line) { $0 - max(0, min($1.upperBound, line) - $1.lowerBound) }
+    }
+
+    func line(atRow row: Int) -> Int {
+        var line = row
+        for range in hidden {
+            guard range.lowerBound <= line else { break }
+            line += range.count
+        }
+        return line
     }
 }
