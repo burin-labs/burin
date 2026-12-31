@@ -59,15 +59,12 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var onBreakpointCommand: ((Int) -> Void)?
     var onEditorAction: ((EditorAction) -> Void)?
     var gutterData: GutterData
-    /// The document's highlighter, shared with its minimap so one parse tree
-    /// serves both.
-    var highlighter = MultiLanguageHighlighter()
-    /// Line starts of the open text. The coordinator maintains it; the views
-    /// around the editor read it.
-    var lineIndex = EditorLineIndex()
+    /// The open file's, shared by every pane that shows it. Text without a
+    /// document, such as a notebook cell's, gets one of its own.
+    var session: EditorSession?
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text, gutterData: gutterData, highlighter: highlighter, lineIndex: lineIndex)
+        Coordinator(text: $text, gutterData: gutterData, session: session ?? EditorSession())
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
@@ -95,11 +92,10 @@ struct NativeCodeEditorView: NSViewRepresentable {
             scrollView.identifier = NSUserInterfaceItemIdentifier(filePath)
         }
 
-        let textView = NativeEditorTextView(usingTextLayoutManager: false)
+        let session = context.coordinator.session
+        let textView = session.makeTextView()
         textView.editorCoordinator = context.coordinator
         textView.delegate = context.coordinator
-        textView.font = font
-        textView.textColor = textColor
         textView.backgroundColor = backgroundColor
         textView.drawsBackground = true
         textView.isEditable = true
@@ -127,7 +123,11 @@ struct NativeCodeEditorView: NSViewRepresentable {
         textView.textContainer?.lineFragmentPadding = 0
         textView.layoutManager?.allowsNonContiguousLayout = true
         textView.layoutManager?.delegate = context.coordinator
-        textView.string = text
+        if session.documentText == nil {
+            textView.string = text
+            session.documentText = text
+        }
+        session.style(textView, font: font, color: textColor)
         // Setting the text leaves the caret after its last character.
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         textView.setAccessibilityLabel(editorAccessibilityLabel)
@@ -146,7 +146,6 @@ struct NativeCodeEditorView: NSViewRepresentable {
         scrollView.documentView = documentView
 
         context.coordinator.textView = textView
-        context.coordinator.documentText = text
         context.coordinator.scrollView = scrollView
         context.coordinator.documentView = documentView
         context.coordinator.gutterView = gutterView
@@ -181,6 +180,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
         ))
         context.coordinator.installObservers()
         context.coordinator.setupEventMonitors()
+        // The document can have changed while no pane showed it.
+        if session.documentText?.isSameText(as: text) == false { context.coordinator.takeOutsideChange(text) }
 
         DispatchQueue.main.async {
             documentView.syncLayoutToViewport()
@@ -218,9 +219,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.enableGhostText = enableGhostText
 
         // Each of these restyles the whole document, even when nothing changed.
-        if didFontChange { documentView.keepingPlace { textView.font = font } }
-        if didTextColorChange {
-            textView.textColor = textColor
+        if didFontChange || didTextColorChange {
+            context.coordinator.session.style(textView, font: font, color: textColor)
             context.coordinator.gutterView?.currentLineColor = textColor
         }
         textView.backgroundColor = backgroundColor
@@ -262,9 +262,9 @@ struct NativeCodeEditorView: NSViewRepresentable {
             context.coordinator.lastAppliedFoldedLines = foldedLines
         }
 
-        let didModelTextChange = !context.coordinator.isUpdatingFromTextView && !context.coordinator.documentText.isSameText(as: text)
+        let didModelTextChange = !context.coordinator.isUpdatingFromTextView && context.coordinator.session.documentText?.isSameText(as: text) == false
         if didModelTextChange {
-            documentView.keepingPlace { context.coordinator.takeOutsideChange(text) }
+            context.coordinator.takeOutsideChange(text)
             context.coordinator.invalidateHighlighting()
 
             if !foldedLines.isEmpty {
@@ -296,6 +296,10 @@ struct NativeCodeEditorView: NSViewRepresentable {
             }
             context.coordinator.gutterView?.needsDisplay = true
         }
+    }
+
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        coordinator.close()
     }
 
     private var editorAccessibilityLabel: String {
@@ -663,9 +667,11 @@ final class NativeEditorDocumentView: NSView {
     func syncLayoutToViewport(focusRecovery: Bool = false) {
         let signpostState = EditorPerfSignposts.begin("SyncLayoutToViewport")
         defer { EditorPerfSignposts.end("SyncLayoutToViewport", signpostState) }
-        guard let scrollView else { return }
+        // Queued work can run after the pane has closed.
+        guard let scrollView, textView.textStorage != nil else { return }
+        let wasSizing = textView.isSizingToViewport
         textView.isSizingToViewport = true
-        defer { textView.isSizingToViewport = false }
+        defer { textView.isSizingToViewport = wasSizing }
         // New geometry moves the scroll position before the text has followed.
         let wasPlacingText = isPlacingText
         isPlacingText = true
@@ -761,11 +767,21 @@ final class NativeEditorDocumentView: NSView {
         heldLine?.position = nil
     }
 
+    /// Before an edit made in another pane, which must not move this one.
+    func holdPlace() {
+        if !hasTextWithoutLayout || heldLine == nil { heldLine = topVisibleLine() }
+    }
+
+    func returnToHeldPlace() {
+        placeText { putHeldLineAtTop() }
+        if !hasTextWithoutLayout { heldLine = nil }
+    }
+
     /// Runs a change that leaves the document without layout, such as new text
     /// or a new font, and puts the same line back at the top of the view.
     func keepingPlace(_ change: () -> Void) {
         guard let coordinator = textView.editorCoordinator else { return change() }
-        let top = hasTextWithoutLayout ? heldLine : topVisibleLine()
+        let top = hasTextWithoutLayout ? heldLine ?? topVisibleLine() : topVisibleLine()
         let line = top.map { max(0, coordinator.lineIndex.lineCount(startingBefore: $0.character + 1) - 1) }
         let column = top.flatMap { top in line.map { top.character - coordinator.currentLineStarts[$0] } }
         placeText {

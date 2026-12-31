@@ -11,7 +11,6 @@ import XCTest
 final class EditorLineIndexTests: XCTestCase {
     private var textView: NativeEditorTextView!
     private var coordinator: NativeCodeEditorView.Coordinator!
-    private var undoHost: UndoHost!
     private var received = ""
 
     private static let samples = [
@@ -49,11 +48,11 @@ final class EditorLineIndexTests: XCTestCase {
             replace(NSRange(location: middle, length: 0), with: "p\r\nq\n👩‍👩‍👧\n")
             let edited = textView.string
 
-            undoHost.manager.undo()
+            coordinator.session.undoManager.undo()
             XCTAssertEqual(textView.string, sample)
             assertInStep("undo in \(sample.debugDescription)")
 
-            undoHost.manager.redo()
+            coordinator.session.undoManager.redo()
             XCTAssertEqual(textView.string, edited)
             assertInStep("redo in \(sample.debugDescription)")
         }
@@ -64,27 +63,27 @@ final class EditorLineIndexTests: XCTestCase {
     func testAnOutsideChangeIsOneUndoStepBetweenTheOthers() {
         open("one\n👍 two\nthree\n")
         // Each edit is an event of its own in the app.
-        undoHost.manager.groupsByEvent = false
-        undoHost.manager.beginUndoGrouping()
+        coordinator.session.undoManager.groupsByEvent = false
+        coordinator.session.undoManager.beginUndoGrouping()
         replace(NSRange(location: 14, length: 0), with: "typed ")
-        undoHost.manager.endUndoGrouping()
+        coordinator.session.undoManager.endUndoGrouping()
         let typed = textView.string
         let changed = "a new first line\n" + typed.replacingOccurrences(of: "👍", with: "👎")
         received = ""
-        undoHost.manager.beginUndoGrouping()
+        coordinator.session.undoManager.beginUndoGrouping()
         coordinator.takeOutsideChange(changed)
-        undoHost.manager.endUndoGrouping()
+        coordinator.session.undoManager.endUndoGrouping()
         XCTAssertEqual(textView.string, changed)
         XCTAssertEqual(received, "", "the document already has it")
         XCTAssertEqual(coordinator.lineIndex.starts, rebuilt())
 
-        undoHost.manager.undo()
+        coordinator.session.undoManager.undo()
         XCTAssertEqual(textView.string, typed)
         XCTAssertEqual(received, typed)
-        undoHost.manager.undo()
+        coordinator.session.undoManager.undo()
         XCTAssertEqual(textView.string, "one\n👍 two\nthree\n")
-        undoHost.manager.redo()
-        undoHost.manager.redo()
+        coordinator.session.undoManager.redo()
+        coordinator.session.undoManager.redo()
         XCTAssertEqual(textView.string, changed)
     }
 
@@ -166,10 +165,10 @@ final class EditorLineIndexTests: XCTestCase {
                 replace(span, with: piece)
             case ..<72:
                 kind = "undo"
-                undoHost.manager.undo()
+                coordinator.session.undoManager.undo()
             case ..<78:
                 kind = "redo"
-                undoHost.manager.redo()
+                coordinator.session.undoManager.redo()
             case ..<84:
                 kind = "delete"
                 textView.setSelectedRange(span)
@@ -340,16 +339,14 @@ final class EditorLineIndexTests: XCTestCase {
             text: Binding(get: { [unowned self] in received }, set: { [unowned self] in received = $0 }),
             gutterData: GutterData()
         )
-        undoHost = UndoHost(frame: .zero)
         textView = NativeEditorTextView(usingTextLayoutManager: false)
         textView.isRichText = false
         textView.allowsUndo = true
         textView.string = content
         textView.editorCoordinator = coordinator
         textView.delegate = coordinator
-        undoHost.addSubview(textView)
         coordinator.textView = textView
-        coordinator.documentText = content
+        coordinator.session.documentText = content
         // Read once, so the next edit is applied to the copy already held.
         XCTAssertEqual(coordinator.currentText, content)
     }
@@ -390,11 +387,4 @@ private struct SeededRandom: RandomNumberGenerator {
         z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
         return z ^ (z >> 31)
     }
-}
-
-/// A text view finds its undo manager through the responder chain; this stands
-/// in for the window, so no window is needed.
-private final class UndoHost: NSView {
-    let manager = UndoManager()
-    override var undoManager: UndoManager? { manager }
 }

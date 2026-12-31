@@ -62,9 +62,8 @@ final class EditorTabLifetimeTests: XCTestCase {
         try open("second.swift")
         settle(3)
         XCTAssertNil(closedView, "the view outlives switching away")
-        XCTAssertNil(closedStorage, "the text and its layout outlive switching away")
+        XCTAssertEqual(closedStorage?.layoutManagers.count, 0, "hidden text keeps its undo history but no layout")
         XCTAssertNil(closedCoordinator, "the coordinator outlives switching away")
-        XCTAssertNil(closedHighlighter, "the syntax tree outlives switching away")
 
         NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": path("first.swift")])
         settle(1)
@@ -72,6 +71,8 @@ final class EditorTabLifetimeTests: XCTestCase {
         settle(3)
         XCTAssertFalse(UnsavedChangesManager.shared.openDocuments.keys.contains { $0.hasSuffix("first.swift") }, "the tab never closed")
         XCTAssertNil(closedDocument, "the document outlives its tab")
+        XCTAssertNil(closedStorage, "the text outlives its tab")
+        XCTAssertNil(closedHighlighter, "the syntax tree outlives its tab")
     }
 
     /// Each window has its own open files. A rename must find a tab in any of

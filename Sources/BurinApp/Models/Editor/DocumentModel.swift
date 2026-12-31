@@ -216,8 +216,11 @@ class DocumentModel: ObservableObject {
             contentChangedAt = Date()
         }
     }
+    /// The text as the editor holds it, with its undo history. Goes when the
+    /// last tab on this file closes.
+    private(set) lazy var session = EditorSession()
     /// The editor `content` last came from; nil after a reload, a format or an
-    /// agent's edit. Two panes can show one file.
+    /// agent's edit.
     private(set) weak var textSource: AnyObject?
     private var editorBeingRead: AnyObject?
     private(set) var contentChangedAt = Date.distantPast

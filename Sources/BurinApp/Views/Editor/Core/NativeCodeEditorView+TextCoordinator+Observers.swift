@@ -14,25 +14,29 @@ import LSPClient
 import SwiftUI
 
 extension NativeCodeEditorView.Coordinator {
-    func textStorage(
-        _ textStorage: NSTextStorage,
-        didProcessEditing editedMask: NSTextStorageEditActions,
-        range editedRange: NSRange,
-        changeInLength delta: Int
-    ) {
-        guard editedMask.contains(.editedCharacters) else { return }
-        lineIndex.applyEdit(editedRange: editedRange, changeInLength: delta, in: textStorage.mutableString)
-        documentView?.textDidChange(in: editedRange, changeInLength: delta)
+    func undoManager(for view: NSTextView) -> UndoManager? { session.undoManager }
+
+    /// The pane is going; its text stays with the session.
+    func close() {
+        let wasComposing = textView?.hasMarkedText() == true
+        if wasComposing {
+            session.isTakingOutsideChange = true
+            textView?.unmarkText()
+            session.isTakingOutsideChange = false
+        }
+        session.detach(self)
+        guard wasComposing else { return }
+        // Not now: SwiftUI is updating its views.
+        DispatchQueue.main.async { self.sendTextToDocument() }
     }
 
     /// The editor's text as a native string, converted at most once per edit.
     var currentText: String {
-        guard let storage = textView?.textStorage else { return "" }
-        return lineIndex.text(of: storage)
+        lineIndex.text(of: session.storage)
     }
 
     var currentLineStarts: [Int] {
-        guard let storage = textView?.textStorage else { return [0] }
+        let storage = session.storage
         // While a batch of storage edits is open its changes are not reported yet.
         guard lineIndex.length == storage.length else {
             return NativeEditorSelectionEngine.lineStarts(in: storage.mutableString)
@@ -45,6 +49,7 @@ extension NativeCodeEditorView.Coordinator {
     /// undo step. Replacing everything unseen by the undo manager would leave
     /// earlier steps pointing at the wrong text.
     func takeOutsideChange(_ newText: String) {
+        if let composing = session.composingPane, composing !== self { return composing.takeOutsideChange(newText) }
         guard let textView else { return }
         var target = newText
         let isComposing = textView.hasMarkedText()
@@ -53,20 +58,26 @@ extension NativeCodeEditorView.Coordinator {
             textView.inputContext?.discardMarkedText()
             textView.unmarkText()
         }
-        documentText = newText
+        session.documentText = newText
         if let change = TextDifference.replacement(from: currentText, to: target) {
             let selections = textView.burinSelectedRanges.map { $0.moved(by: change) }
-            isTakingOutsideChange = true
+            session.isTakingOutsideChange = true
             textView.breakUndoCoalescing()
-            if textView.shouldChangeText(in: change.range, replacementString: change.text) {
-                textView.replaceCharacters(in: change.range, with: change.text)
-                textView.didChangeText()
-            } else {
-                textView.string = target
+            session.keepingPlaces {
+                if textView.shouldChangeText(in: change.range, replacementString: change.text) {
+                    textView.replaceCharacters(in: change.range, with: change.text)
+                    textView.didChangeText()
+                } else {
+                    textView.string = target
+                }
             }
             textView.breakUndoCoalescing()
             textView.setBurinSelectedRanges(selections)
-            isTakingOutsideChange = false
+            session.isTakingOutsideChange = false
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                for pane in session.panes where pane !== self { pane.refreshAfterEdit() }
+            }
         }
         guard isComposing else { return }
         // The document lacks the composed characters. Not now: this can run
@@ -76,6 +87,7 @@ extension NativeCodeEditorView.Coordinator {
 
     /// `newText` with the characters being composed put where they now belong.
     private func keepingComposition(in newText: String) -> String {
+        let documentText = session.documentText ?? ""
         guard let composed = TextDifference.replacement(from: documentText, to: currentText) else { return newText }
         guard let change = TextDifference.replacement(from: documentText, to: newText) else { return currentText }
         let isApart = NSMaxRange(composed.range) <= change.range.location
@@ -87,19 +99,29 @@ extension NativeCodeEditorView.Coordinator {
     }
 
     private func sendTextToDocument() {
-        guard textView != nil else { return }
         let content = currentText
-        documentText = content
+        session.documentText = content
         isUpdatingFromTextView = true
         text = content
         isUpdatingFromTextView = false
     }
 
     func textDidChange(_ notification: Notification) {
-        guard textView != nil, !isTakingOutsideChange else { return }
+        guard textView != nil, !session.isTakingOutsideChange else { return }
         sendTextToDocument()
-        let content = documentText
-        detectFileIndentation(content)
+        for pane in session.panes {
+            if pane !== self { pane.documentView?.returnToHeldPlace() }
+            pane.refreshAfterEdit()
+        }
+        // Undo reports to the pane opened first, whichever is in use.
+        let pane = session.focusedPane ?? self
+        pane.scheduleCompletion()
+        pane.activateNextEditPredictionIfNeeded(afterContent: currentText)
+    }
+
+    /// The text changed, in this pane or another.
+    func refreshAfterEdit() {
+        detectFileIndentation(currentText)
         invalidateHighlighting()
         lastAppliedFoldedLines = []
         documentView?.syncLayoutToViewport()
@@ -109,8 +131,6 @@ extension NativeCodeEditorView.Coordinator {
             cachedHiddenRanges = []
         }
         scheduleHighlighting()
-        scheduleCompletion()
-        activateNextEditPredictionIfNeeded(afterContent: content)
         gutterView?.needsDisplay = true
     }
 
@@ -174,7 +194,8 @@ extension NativeCodeEditorView.Coordinator {
         shouldChangeTextIn affectedCharRange: NSRange,
         replacementString: String?
     ) -> Bool {
-        guard !isTakingOutsideChange else { return true }
+        guard !session.isTakingOutsideChange else { return true }
+        for pane in session.panes where pane !== self { pane.documentView?.holdPlace() }
         captureNextEditSeed(
             affectedCharRange: affectedCharRange,
             replacementString: replacementString,
@@ -477,19 +498,5 @@ extension NativeCodeEditorView.Coordinator {
         )
 
         installAgentCursorObservers()
-    }
-}
-
-private extension NSRange {
-    /// Where the same text is once `change` has been made.
-    func moved(by change: (range: NSRange, text: String)) -> NSRange {
-        let added = change.text.utf16.count
-        func moved(_ position: Int) -> Int {
-            if position <= change.range.location { return position }
-            if position >= NSMaxRange(change.range) { return position + added - change.range.length }
-            return min(position, change.range.location + added)
-        }
-        let start = moved(location)
-        return NSRange(location: start, length: max(0, moved(NSMaxRange(self)) - start))
     }
 }

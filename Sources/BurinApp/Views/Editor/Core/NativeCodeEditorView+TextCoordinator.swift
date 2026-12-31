@@ -80,22 +80,20 @@ struct GutterStateParams {
 
 extension NativeCodeEditorView {
     @MainActor
-    final class Coordinator: NSObject, NSTextViewDelegate, @preconcurrency NSLayoutManagerDelegate,
-        @preconcurrency NSTextStorageDelegate {
+    final class Coordinator: NSObject, NSTextViewDelegate, @preconcurrency NSLayoutManagerDelegate {
         @Binding var text: String
         let gutterData: GutterData
         var keybindingsManager: KeybindingsManager?
 
         weak var textView: NativeEditorTextView? {
             didSet {
-                guard textView !== oldValue, let storage = textView?.textStorage else { return }
-                storage.delegate = self
-                lineIndex.rebuild(from: storage.mutableString)
+                guard textView !== oldValue else { return }
+                session.attach(self)
             }
         }
-        /// Line starts and native text of `textView`, updated by every edit to
-        /// its storage: typing, paste, undo, and text set from the document.
-        let lineIndex: EditorLineIndex
+        let session: EditorSession
+        var lineIndex: EditorLineIndex { session.lineIndex }
+        var highlighter: MultiLanguageHighlighter { session.highlighter }
         weak var scrollView: NSScrollView?
         weak var documentView: NativeEditorDocumentView?
         weak var gutterView: GutterView?
@@ -107,12 +105,6 @@ extension NativeCodeEditorView {
         }
         var filePath: String?
         var isUpdatingFromTextView = false
-        /// The text this editor and the document last agreed on. The text view
-        /// can be ahead: characters an input method is still composing are not
-        /// the document's yet.
-        var documentText = ""
-        /// While the text view takes a change made outside it.
-        var isTakingOutsideChange = false
         var language: String = ""
         var themeColors: ThemeColors?
         var currentFont: NSFont = .monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -125,7 +117,6 @@ extension NativeCodeEditorView {
         var lastAppliedFoldedLines: Set<Int> = []
         var editorActionHandler: ((EditorAction) -> Void)?
         var breakpointCommandHandler: ((Int) -> Void)?
-        let highlighter: MultiLanguageHighlighter
         var isHighlighting = false
         var highlightScheduleToken = UUID()
         var isViewportHighlightScheduled = false
@@ -190,13 +181,11 @@ extension NativeCodeEditorView {
         init(
             text: Binding<String>,
             gutterData: GutterData,
-            highlighter: MultiLanguageHighlighter = MultiLanguageHighlighter(),
-            lineIndex: EditorLineIndex = EditorLineIndex()
+            session: EditorSession = EditorSession()
         ) {
             self._text = text
             self.gutterData = gutterData
-            self.highlighter = highlighter
-            self.lineIndex = lineIndex
+            self.session = session
         }
 
         var effectiveIndent: String {

@@ -42,11 +42,6 @@ struct CodeEditorView: View {
     @State var showBlame = false
     @State var enableGhostText = UserDefaults.standard.bool(forKey: "enableGhostText")
     @StateObject var gutterData = GutterData()
-    /// One highlighter per open document: the editor and its minimap share its
-    /// incrementally edited parse tree.
-    @State var highlighter = MultiLanguageHighlighter()
-    /// Line starts of the open text, maintained by the editor's coordinator.
-    @State var lineIndex = EditorLineIndex()
     @ObservedObject var pendingEditsManager = PendingEditsManager.shared
     @FocusState var isEditorFocused: Bool
     @FocusState var isRenameFieldFocused: Bool
@@ -65,6 +60,8 @@ struct CodeEditorView: View {
     }
 
     var colors: ThemeColors { themeManager.colors }
+    /// Line starts of the open text.
+    var lineIndex: EditorLineIndex { document.session.lineIndex }
 
     var conflictCount: Int {
         GitConflictHighlighter.conflictCount(document.content)
@@ -271,7 +268,7 @@ struct CodeEditorView: View {
                             selections: editorSelections,
                             themeColors: colors,
                             language: language,
-                            highlighter: highlighter,
+                            highlighter: document.session.highlighter,
                             totalLines: lineCount,
                             onScrollToLine: { line in
                                 NotificationCenter.default.post(

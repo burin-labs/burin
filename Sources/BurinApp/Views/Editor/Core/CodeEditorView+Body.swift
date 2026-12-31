@@ -95,8 +95,7 @@ extension CodeEditorView {
         EmptyView()
             .onReceive(document.willSave) { _ in
                 Task { [lspManager, filePath] in await lspManager.sendWaitingText(of: filePath) }
-                // Only the pane the text came from may correct it; another one
-                // can be behind.
+                // Text from elsewhere is newer than the editor's.
                 guard document.textSource === lineIndex else { return }
                 if let text = lineIndex.correction(of: document.content) { document.take(text, from: lineIndex) }
             }
@@ -164,12 +163,9 @@ extension CodeEditorView {
 
     // MARK: - Content Change Handler
 
-    /// One post for each change, from the pane it was made in, also when others
-    /// show the same file.
     private func postContentChange() {
         let change = lineIndex.takeLineChange()
         let isOwnEdit = document.textSource === lineIndex
-        guard isOwnEdit || document.textSource == nil else { return }
         var info: [String: Any] = ["filePath": filePath]
         if isOwnEdit, let change {
             info["line"] = change.line
@@ -190,16 +186,17 @@ extension CodeEditorView {
                 userInfo: ["filePath": filePath]
             )
         }
-        postContentChange()
-
         documentVersion += 1
-        // In a task, so it follows the one that opened the file. It captures
-        // only what it needs: `self` would keep the document alive.
-        Task { [lspManager, filePath] in
-            lspManager.updateDocument(path: filePath, content: newValue)
+        // Once for each change, also when several panes show the file.
+        if document.session.shouldAnnounce(changeAt: document.contentChangedAt) {
+            postContentChange()
+            // In a task, so it follows the one that opened the file. It captures
+            // only what it needs: `self` would keep the document alive.
+            Task { [lspManager, filePath] in
+                lspManager.updateDocument(path: filePath, content: newValue)
+            }
+            gitGutter.updateGutter(forFile: filePath, currentContent: newValue)
         }
-
-        gitGutter.updateGutter(forFile: filePath, currentContent: newValue)
 
         if showBlame {
             blameService.invalidate(filePath: filePath)

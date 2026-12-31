@@ -34,7 +34,7 @@ extension CodeEditorView {
         NativeCodeEditorView(
             text: Binding(
                 get: { [document] in document.content },
-                set: { [document, lineIndex] in document.take($0, from: lineIndex) }
+                set: { [document] in document.take($0, from: document.session.lineIndex) }
             ),
             font: themeManager.editorNSFont,
             textColor: swuiColorToNSColor(colors.editorForeground),
@@ -71,8 +71,7 @@ extension CodeEditorView {
             },
             onEditorAction: handleEditorAction,
             gutterData: gutterData,
-            highlighter: highlighter,
-            lineIndex: lineIndex
+            session: document.session
         )
     }
 
