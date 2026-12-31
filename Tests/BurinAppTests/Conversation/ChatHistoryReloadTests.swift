@@ -143,46 +143,6 @@ final class ChatHistoryReloadTests: XCTestCase {
         )
     }
 
-    /// A session store whose next read can be held after it has its answer.
-    private final class HeldStore: @unchecked Sendable {
-        private struct State { var sessions: [HarnCanonicalSession]; var fails = false; var holds = false; var held = false }
-        private let state: MutexBox<State>
-        private let gate = DispatchSemaphore(value: 0)
-        init(_ sessions: [HarnCanonicalSession]) { state = MutexBox(initialState: State(sessions: sessions)) }
-
-        var sessions: [HarnCanonicalSession] {
-            get { state.withLock { $0.sessions } }
-            set { state.withLock { $0.sessions = newValue } }
-        }
-        var fails: Bool {
-            get { state.withLock { $0.fails } }
-            set { state.withLock { $0.fails = newValue } }
-        }
-        func hold() { state.withLock { $0.holds = true } }
-        func release() { gate.signal() }
-
-        func waitForHeldRead() async throws {
-            for _ in 0..<500 where !state.withLock({ $0.held }) { try await Task.sleep(for: .milliseconds(10)) }
-            XCTAssertTrue(state.withLock { $0.held })
-        }
-
-        @MainActor func service(root: String) -> ChatHistoryService {
-            let service = ChatHistoryService(canonicalSessionLoader: { [self] _ in
-                let (answer, holds) = state.withLock { state in
-                    let holds = state.holds
-                    state.holds = false
-                    state.held = state.held || holds
-                    return (state, holds)
-                }
-                if holds { _ = gate.wait(timeout: .now() + 10) }
-                if answer.fails { throw CocoaError(.fileReadCorruptFile) }
-                return answer.sessions
-            }, retentionSweeper: { _ in throw CocoaError(.featureUnsupported) })
-            service.projectRoot = root
-            return service
-        }
-    }
-
     // MARK: - One turn, one reload
 
     private static let reply = "Hello from the scripted model."
@@ -330,5 +290,45 @@ final class ChatHistoryReloadTests: XCTestCase {
             window?.contentView?.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(10))
         }
+    }
+}
+
+/// A session store whose next read can be held after it has its answer.
+private final class HeldStore: @unchecked Sendable {
+    private struct State { var sessions: [HarnCanonicalSession]; var fails = false; var holds = false; var held = false }
+    private let state: MutexBox<State>
+    private let gate = DispatchSemaphore(value: 0)
+    init(_ sessions: [HarnCanonicalSession]) { state = MutexBox(initialState: State(sessions: sessions)) }
+
+    var sessions: [HarnCanonicalSession] {
+        get { state.withLock { $0.sessions } }
+        set { state.withLock { $0.sessions = newValue } }
+    }
+    var fails: Bool {
+        get { state.withLock { $0.fails } }
+        set { state.withLock { $0.fails = newValue } }
+    }
+    func hold() { state.withLock { $0.holds = true } }
+    func release() { gate.signal() }
+
+    func waitForHeldRead() async throws {
+        for _ in 0..<500 where !state.withLock({ $0.held }) { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(state.withLock { $0.held })
+    }
+
+    @MainActor func service(root: String) -> ChatHistoryService {
+        let service = ChatHistoryService(canonicalSessionLoader: { [self] _ in
+            let (answer, holds) = state.withLock { state in
+                let holds = state.holds
+                state.holds = false
+                state.held = state.held || holds
+                return (state, holds)
+            }
+            if holds { _ = gate.wait(timeout: .now() + 10) }
+            if answer.fails { throw CocoaError(.fileReadCorruptFile) }
+            return answer.sessions
+        }, retentionSweeper: { _ in throw CocoaError(.featureUnsupported) })
+        service.projectRoot = root
+        return service
     }
 }
