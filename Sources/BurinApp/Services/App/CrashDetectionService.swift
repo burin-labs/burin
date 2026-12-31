@@ -8,6 +8,7 @@
 //  UnsavedChangesManager, this enables a crash recovery prompt.
 //
 
+import BurinCore
 import Foundation
 import os
 
@@ -23,8 +24,7 @@ final class CrashDetectionService {
     private(set) var previousSessionCrashed = false
 
     private init() {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let recoveryDir = home.appendingPathComponent(".burin/recovery")
+        let recoveryDir = URL(fileURLWithPath: BurinPlatformPaths.burinFile("recovery"), isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: recoveryDir, withIntermediateDirectories: true)
         } catch {
