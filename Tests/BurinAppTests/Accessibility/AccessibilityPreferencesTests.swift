@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import BurinApp
 import AcceptanceSupport
@@ -53,6 +54,41 @@ final class AccessibilityPreferencesTests: XCTestCase {
 
         XCTAssertEqual(BurinUIFontScale.integerAdjustment(for: .editor, defaults: defaults), 5)
         XCTAssertEqual(BurinUIFontScale.integerAdjustment(for: .agentTranscript, defaults: defaults), 3)
+    }
+
+    func testAViewIsRedrawnWhenTheTextSizeSettingChanges() {
+        struct Label: View {
+            let drawn: () -> Void
+            var body: some View {
+                drawn()
+                return Text(verbatim: "Files").font(.burin(BurinFontSize.body)).fixedSize()
+            }
+        }
+        let key = BurinFontScaleArea.ui.defaultsKey
+        let original = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(original, forKey: key) }
+        UserDefaults.standard.set(0, forKey: key)
+
+        var draws = 0
+        let hosting = NSHostingView(rootView: Label { draws += 1 })
+        func settle() {
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            hosting.layoutSubtreeIfNeeded()
+        }
+        settle()
+        let height = hosting.fittingSize.height
+        let before = draws
+
+        UserDefaults.standard.set(true, forKey: "AccessibilityPreferencesTests.unrelated")
+        UserDefaults.standard.removeObject(forKey: "AccessibilityPreferencesTests.unrelated")
+        settle()
+        XCTAssertEqual(draws, before, "An unrelated setting redrew the view.")
+
+        UserDefaults.standard.set(6, forKey: key)
+        settle()
+        XCTAssertGreaterThan(draws, before)
+        XCTAssertGreaterThan(hosting.fittingSize.height, height)
     }
 
     func testSingleHandModeRaisesMinimumHitTarget() {
