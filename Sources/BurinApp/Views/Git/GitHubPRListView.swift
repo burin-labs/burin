@@ -123,8 +123,8 @@ struct GitHubPRListView: View {
         VStack(spacing: 8) {
             Spacer()
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 20))
-                .foregroundColor(.orange)
+                .font(.burin(BurinFontSize.iconPrimary))
+                .foregroundColor(BurinColors.warning)
             Text(message)
                 .font(.burin(BurinFontSize.label))
                 .foregroundColor(.secondary)
@@ -141,7 +141,7 @@ struct GitHubPRListView: View {
         VStack(spacing: 8) {
             Spacer()
             Image(systemName: "tray")
-                .font(.system(size: 20))
+                .font(.burin(BurinFontSize.iconPrimary))
                 .foregroundColor(.secondary)
             Text(L10n.PullRequests.empty)
                 .font(.burin(BurinFontSize.body, weight: .medium))
@@ -177,7 +177,7 @@ struct PRRowView: View {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.triangle.pull")
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(pr.state == "open" ? .green : BurinColors.accent)
+                    .foregroundColor(pr.state == "open" ? BurinColors.success : BurinColors.accent)
 
                 Text("#\(pr.number)")
                     .font(.burin(BurinFontSize.label, weight: .bold))
@@ -242,7 +242,7 @@ struct LabelPill: View {
     private var labelColor: Color {
         guard label.color.count == 6,
               let hex = UInt(label.color, radix: 16) else {
-            return .gray
+            return BurinColors.textMuted
         }
         let r = Double((hex >> 16) & 0xFF) / 255.0
         let g = Double((hex >> 8) & 0xFF) / 255.0

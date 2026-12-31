@@ -74,14 +74,14 @@ struct MCPServerEditorView: View {
                             .font(.burin(BurinFontSize.body))
                             .frame(width: 120)
 
-                            Text("=").foregroundColor(.gray)
+                            Text("=").foregroundColor(BurinColors.textMuted)
 
                             TextField("value", text: $pair.value)
                             .textFieldStyle(.burin)
                             .font(.burin(BurinFontSize.body))
 
                             Button(action: { draft.removeEnvironmentVariable(id: pair.id) }, label: {
-                                Image(systemName: "minus.circle").font(.burin(BurinFontSize.label)).foregroundColor(.red)
+                                Image(systemName: "minus.circle").font(.burin(BurinFontSize.label)).foregroundColor(BurinColors.danger)
                             }).buttonStyle(.plain)
                               .plainButtonHover()
                         }
@@ -128,7 +128,7 @@ struct MCPServerEditorView: View {
                             if draft.config.clientSecretID.mcpNilIfBlank != nil {
                                 Text(SettingsL10n.MCP.oauthClientSecretStored)
                                     .font(.burin(BurinFontSize.label))
-                                    .foregroundColor(.gray)
+                                    .foregroundColor(BurinColors.textMuted)
                             }
                         }
 
@@ -156,7 +156,7 @@ struct MCPServerEditorView: View {
             }
 
             if let error = draft.validationError {
-                Text(error).font(.burin(BurinFontSize.label)).foregroundColor(.red)
+                Text(error).font(.burin(BurinFontSize.label)).foregroundColor(BurinColors.danger)
             }
 
             // Actions

@@ -2,7 +2,7 @@
 //  SettingsView+Editor.swift
 //  burin
 //
-//  Settings sections: editor profile, feature toggles, and run configurations.
+//  Settings sections: optional editor parts, rule engine, and recovery copies.
 //
 
 import SwiftUI
@@ -10,96 +10,25 @@ import BurinCore
 
 extension SettingsView {
 
-    // MARK: - Editor profile
-
-    var editorProfileSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsRow.editorProfile.title)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
-            Text(SettingsRow.editorProfile.help)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
-
-            HStack(spacing: 12) {
-                ForEach(EditorProfile.allCases, id: \.self) { profile in
-                    profileOptionCard(profile)
-                }
-            }
-        }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.editorProfile)
-    }
-
-    private func profileOptionCard(_ profile: EditorProfile) -> some View {
-        let isSelected = editorProfileManager.profile == profile
-
-        return Button(action: {
-            editorProfileManager.profile = profile
-                }, label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Image(systemName: profile == .essential ? "leaf" : "gearshape.2")
-                        .font(.burin(BurinFontSize.headline))
-                        .foregroundColor(BurinColors.accent)
-                    Text(profile.rawValue)
-                        .font(.burin(BurinFontSize.subheadline, weight: .semibold))
-                    Spacer()
-                    if isSelected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundColor(BurinColors.accent)
-                    }
-                }
-
-                Text(profile.description)
-                    .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(12)
-            .background(isSelected ? BurinColors.accent.opacity(0.06) : Color.clear)
-            .continuousCornerRadius(BurinCornerRadius.lg)
-            .overlay(
-                RoundedRectangle(cornerRadius: BurinCornerRadius.lg)
-                    .stroke(isSelected ? BurinColors.accent : BurinColors.border, lineWidth: isSelected ? 2 : 1)
-            )
-        })
-        .buttonStyle(.plain)
-        .plainButtonHover()
-    }
-
-    // MARK: - Feature toggles
+    // MARK: - Editor features
 
     var editorFeaturesSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(SettingsRow.editorFeatures.title)
-                    .font(.system(.headline))
-                    .foregroundColor(BurinColors.accent)
+            Text(SettingsRow.showMinimap.section)
+                .font(.system(.headline))
+                .foregroundColor(BurinColors.accent)
 
-                Spacer()
-
-                if !editorProfileManager.featureOverrides.isEmpty {
-                    Button(SettingsL10n.EditorSettings.resetToProfileDefaults) {
-                        editorProfileManager.resetToProfileDefaults()
-                    }
-                    .font(.burin(BurinFontSize.label))
-                    .buttonStyle(.borderless)
-                    .foregroundColor(BurinColors.accent)
-                }
-            }
-
-            Text(SettingsRow.editorFeatures.help)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
-
-            ForEach(ProfileFeature.allCases, id: \.rawValue) { feature in
-                featureToggleRow(feature)
-            }
+            SettingsToggle(.showMinimap, isOn: editorFeatureBinding(.minimap))
+            SettingsToggle(.showRunConfigurations, isOn: editorFeatureBinding(.runConfigurations))
         }
         .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.editorFeatures)
+    }
+
+    private func editorFeatureBinding(_ feature: EditorFeature) -> Binding<Bool> {
+        Binding(
+            get: { editorFeatures.isEnabled(feature) },
+            set: { editorFeatures.setEnabled(feature, $0) }
+        )
     }
 
     // MARK: - Rule engine
@@ -135,7 +64,7 @@ extension SettingsView {
                 if let ruleEngineSaveMessage {
                     Text(ruleEngineSaveMessage)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(ruleEngineSaveMessage == "Saved" ? .secondary : .red)
+                        .foregroundColor(ruleEngineSaveMessage == "Saved" ? .secondary : BurinColors.danger)
                 }
 
                 Spacer()
@@ -150,12 +79,13 @@ extension SettingsView {
                 .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
             TextEditor(text: text)
                 .font(.system(.body, design: .monospaced))
+                .scrollContentBackground(.hidden)
                 .frame(height: 82)
                 .padding(6)
-                .background(Color(nsColor: .textBackgroundColor).opacity(0.75))
-                .continuousCornerRadius(BurinCornerRadius.sm)
+                .background(BurinColors.surfaceSubtle)
+                .continuousCornerRadius(BurinCornerRadius.md)
                 .overlay(
-                    RoundedRectangle(cornerRadius: BurinCornerRadius.md)
+                    RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous)
                         .stroke(BurinColors.border, lineWidth: 1)
                 )
         }
@@ -186,7 +116,7 @@ extension SettingsView {
 
             Text(SettingsL10n.EditorSettings.recoveryCopiesHelp)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             SettingsToggle(.keepRecoveryCopies, isOn: $autoSaveService.isEnabled)
 
@@ -196,13 +126,13 @@ extension SettingsView {
                 Text(SettingsL10n.EditorSettings.saveTrigger)
                     .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
                 Spacer()
-                Picker("", selection: $autoSaveService.saveMode) {
+                Picker(SettingsL10n.EditorSettings.saveTrigger, selection: $autoSaveService.saveMode) {
                     ForEach(AutoSaveService.SaveMode.allCases) { mode in
                         Text(mode.label).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 320)
+                .settingsPicker()
             }
             .disabled(!autoSaveService.isEnabled)
 
@@ -211,48 +141,17 @@ extension SettingsView {
                     Text(SettingsL10n.EditorSettings.interval)
                         .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
                     Spacer()
-                    Picker("", selection: $autoSaveService.interval) {
+                    Picker(SettingsL10n.EditorSettings.interval, selection: $autoSaveService.interval) {
                         ForEach(AutoSaveService.Interval.allCases) { preset in
                             Text(preset.label).tag(preset)
                         }
                     }
-                    .frame(maxWidth: 200)
+                    .settingsPicker()
                 }
                 .disabled(!autoSaveService.isEnabled)
             }
         }
         .settingsSectionCard()
         .settingsSearchAnchor(SettingsRegistry.recoveryCopies)
-    }
-
-    private func featureToggleRow(_ feature: ProfileFeature) -> some View {
-        let manager = editorProfileManager
-        let isEnabled = manager.isEnabled(feature)
-        let hasOverride = manager.featureOverrides[feature] != nil
-
-        return Toggle(isOn: Binding(
-            get: { isEnabled },
-            set: { manager.setOverride(feature, value: $0) }
-        )) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(feature.rawValue)
-                        .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    if hasOverride {
-                        Text(SettingsL10n.EditorSettings.custom)
-                            .font(.burin(BurinFontSize.micro, weight: .medium))
-                            .foregroundColor(.orange)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Color.orange.opacity(0.12))
-                            .continuousCornerRadius(BurinCornerRadius.xs)
-                    }
-                }
-                Text(feature.helpText)
-                    .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.gray)
-            }
-        }
-        .toggleStyle(.burinSwitch)
     }
 }

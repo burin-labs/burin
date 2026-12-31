@@ -28,11 +28,11 @@ struct ProjectChecksSection: View {
                 .foregroundColor(BurinColors.accent)
             Text(SettingsRow.projectChecks.help)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
             if let loadError {
                 Text(loadError)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.red.opacity(0.85))
+                    .foregroundColor(BurinColors.danger.opacity(0.85))
             }
             ForEach(rows) { row in
                 checkRow(row)
@@ -78,7 +78,7 @@ struct ProjectChecksSection: View {
                     }
                     Text(row.originText)
                         .font(.burin(BurinFontSize.caption))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                 }
                 Spacer()
                 Button(row.command.isEmpty ? SettingsL10n.ProjectChecks.setCommand : SettingsL10n.ProjectChecks.edit) {

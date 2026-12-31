@@ -27,7 +27,7 @@ struct UserProfileEditorView: View {
             if let errorMessage = store.errorMessage {
                 Text(errorMessage)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.red.opacity(0.85))
+                    .foregroundColor(BurinColors.danger.opacity(0.85))
             }
 
             lessonsRow
@@ -35,7 +35,7 @@ struct UserProfileEditorView: View {
             if store.layers.flatMap(\.bullets).isEmpty {
                 Text(SettingsL10n.UserProfile.noPreferences)
                     .font(.burin(BurinFontSize.body))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
             } else {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(store.layers) { layer in
@@ -62,7 +62,7 @@ struct UserProfileEditorView: View {
                     .foregroundColor(BurinColors.accent)
                 Text(SettingsRow.learnedPreferences.help)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
             }
             Spacer()
             Button(SettingsL10n.UserProfile.refresh) {
@@ -86,7 +86,7 @@ struct UserProfileEditorView: View {
                         lessons.memories.filter { $0.status == .pending }.count
                     ))
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                 }
             }
             Spacer(minLength: 12)
@@ -104,7 +104,7 @@ struct UserProfileEditorView: View {
                     .font(.burin(BurinFontSize.body, weight: .semibold))
                 Text(layer.path)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }

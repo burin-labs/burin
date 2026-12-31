@@ -18,7 +18,7 @@ extension SettingsView {
                 HStack(alignment: .top, spacing: 8) {
                     Label(SettingsL10n.APIKeys.savedKeysUnavailable, systemImage: "exclamationmark.triangle")
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.orange)
+                        .foregroundColor(BurinColors.warning)
                     Spacer()
                     Button(SettingsL10n.APIKeys.retrySavedKeys) {
                         retryCredentialLookup()
@@ -214,7 +214,7 @@ extension SettingsView {
                 Text(SettingsL10n.APIKeys.keysAreSharedNote)
             }
             .font(.burin(BurinFontSize.label))
-            .foregroundColor(.gray)
+            .foregroundColor(BurinColors.textMuted)
         }
         .settingsSectionCard()
     }
@@ -287,11 +287,11 @@ extension SettingsView {
             if let status = healthStatus {
                 HStack(spacing: 4) {
                     Image(systemName: status.valid ? "checkmark.circle.fill" : "xmark.circle.fill")
-                        .foregroundColor(status.valid ? .green : .red)
+                        .foregroundColor(status.valid ? BurinColors.success : BurinColors.danger)
                         .font(.burin(BurinFontSize.label))
                     Text(status.message)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(status.valid ? .green : .red)
+                        .foregroundColor(status.valid ? BurinColors.success : BurinColors.danger)
                 }
             } else if case .ready(let text) = badge {
                 statusLine(text, ok: true)
@@ -304,11 +304,11 @@ extension SettingsView {
     private func statusLine(_ text: String, ok: Bool) -> some View {
         HStack(spacing: 4) {
             Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-                .foregroundColor(ok ? .green : .red)
+                .foregroundColor(ok ? BurinColors.success : BurinColors.danger)
                 .font(.burin(BurinFontSize.label))
             Text(text)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(ok ? .green : .red)
+                .foregroundColor(ok ? BurinColors.success : BurinColors.danger)
         }
     }
 
@@ -422,38 +422,39 @@ extension SettingsView {
                         .font(.burin(BurinFontSize.label))
                         .frame(width: 90, alignment: .leading)
 
-                    Picker("", selection: $localLLMModelInput) {
+                    Picker(SettingsL10n.APIKeys.detected, selection: $localLLMModelInput) {
                         ForEach(localLLMDiscoveredModels, id: \.id) { model in
                             Text(model.name).tag(model.id)
                         }
                     }
                     .pickerStyle(.menu)
+                    .settingsPicker()
                 }
             }
 
             if let status = healthStatuses["Local"] {
                 HStack(spacing: 4) {
                     Image(systemName: status.valid ? "checkmark.circle.fill" : "xmark.circle.fill")
-                        .foregroundColor(status.valid ? .green : .red)
+                        .foregroundColor(status.valid ? BurinColors.success : BurinColors.danger)
                         .font(.burin(BurinFontSize.label))
                     Text(status.message)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(status.valid ? .green : .red)
+                        .foregroundColor(status.valid ? BurinColors.success : BurinColors.danger)
                 }
             } else if LocalLLMSettings.isConfigured() {
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundColor(.green)
+                        .foregroundColor(BurinColors.success)
                         .font(.burin(BurinFontSize.label))
                     Text(SettingsL10n.APIKeys.configured)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.green)
+                        .foregroundColor(BurinColors.success)
                 }
             }
 
             Text(SettingsRow.localModelServer.help)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
         }
         .settingsSearchAnchor(SettingsRow.localModelServer)
     }
@@ -563,18 +564,18 @@ extension SettingsView {
                 if !rulesText.isEmpty {
                     Text(SettingsL10n.APIKeys.ruleCount(rulesText.split(separator: "\n").count))
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                 }
             }
 
             Text(SettingsRow.userRules.help)
                 .font(.burin(BurinFontSize.body))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             TextEditor(text: $rulesText)
                 .font(.burin(BurinFontSize.body))
                 .frame(minHeight: 80, maxHeight: 160)
-                .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
+                .background(BurinColors.surfaceSubtle)
                 .overlay(
                     RoundedRectangle(cornerRadius: BurinCornerRadius.md)
                         .stroke(BurinColors.accent.opacity(0.15), lineWidth: 1)
@@ -586,7 +587,7 @@ extension SettingsView {
 
             Text(SettingsL10n.APIKeys.userRulesExample)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray.opacity(0.6))
+                .foregroundColor(BurinColors.textMuted.opacity(0.6))
                 .italic()
         }
         .settingsSectionCard()

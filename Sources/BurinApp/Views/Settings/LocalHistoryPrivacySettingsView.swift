@@ -29,16 +29,15 @@ struct LocalHistoryPrivacySettingsView: View {
 
             Text(SettingsL10n.Privacy.sectionHelp)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             if projectRoot.isEmpty {
                 Text(SettingsL10n.Privacy.openProjectHelp)
                     .foregroundStyle(.secondary)
             } else {
-                HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .center, spacing: BurinSpacing.sm) {
                     Text(SettingsL10n.Privacy.keepHistory)
-                        .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                        .frame(width: 130, alignment: .trailing)
+                        .settingsRowLabel()
 
                     TextField(SettingsL10n.Privacy.days, value: $retentionDays, format: .number)
                         .textFieldStyle(.burin)
@@ -71,7 +70,7 @@ struct LocalHistoryPrivacySettingsView: View {
                 if let errorText {
                     Text(errorText)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundStyle(.red)
+                        .foregroundStyle(BurinColors.danger)
                         .accessibilityIdentifier("local-history-retention-error")
                 }
 

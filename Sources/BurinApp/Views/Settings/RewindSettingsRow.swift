@@ -18,7 +18,7 @@ struct RewindSettingsRow: View {
             Text(L10n.Rewind.conversationOnly).tag(RewindConfirmation.conversationOnly)
         } footer: {
             if let saveProblem {
-                Text(saveProblem).font(.caption).foregroundColor(.orange)
+                Text(saveProblem).font(.caption).foregroundColor(BurinColors.warning)
             }
         }
         .onChange(of: confirmation) { _, newValue in

@@ -15,7 +15,7 @@ struct SettingsSectionCard: ViewModifier {
         content
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+            .background(BurinColors.surfaceChrome)
             .continuousCornerRadius(BurinCornerRadius.lg)
             .overlay {
                 RoundedRectangle(cornerRadius: BurinCornerRadius.lg, style: .continuous)
@@ -30,6 +30,26 @@ struct SettingsSectionCard: ViewModifier {
 extension View {
     func settingsSectionCard() -> some View {
         modifier(SettingsSectionCard())
+    }
+}
+
+/// One left edge for every "label, then control" settings row.
+enum SettingsRowMetrics {
+    static let labelWidth: CGFloat = 170
+    /// Lines a note up with the controls above it.
+    static let controlLeading: CGFloat = labelWidth + BurinSpacing.sm
+}
+
+extension View {
+    func settingsRowLabel() -> some View {
+        font(.burin(BurinFontSize.bodyLarge, weight: .medium))
+            .frame(width: SettingsRowMetrics.labelWidth, alignment: .leading)
+    }
+
+    /// Keeps a picker at its natural width. A wider frame centers it, and an unhidden
+    /// empty label indents it, so either one moves it off the shared edge.
+    func settingsPicker() -> some View {
+        labelsHidden().fixedSize()
     }
 }
 
@@ -64,7 +84,7 @@ struct SettingsToggle: View {
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                 }
             }
             Spacer()

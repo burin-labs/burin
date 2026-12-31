@@ -68,7 +68,7 @@ struct HookAuthoringSheetView: View {
                 if let validationError {
                     Section("Validation") {
                         Text(validationError)
-                            .foregroundColor(.red)
+                            .foregroundColor(BurinColors.danger)
                     }
                 }
 
