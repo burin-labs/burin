@@ -38,10 +38,33 @@ struct BurinControlProminenceFixtures: View {
                     .disabled(true)
                     .accessibilityIdentifier(Self.idDisabled)
             }
+
+            Grid(horizontalSpacing: BurinSpacing.md, verticalSpacing: BurinSpacing.md) {
+                ForEach(Self.roles, id: \.name) { row in
+                    GridRow {
+                        ForEach(Self.interactions, id: \.name) { state in
+                            BurinButtonChrome(role: row.role, interaction: state.interaction) {
+                                Text(verbatim: "\(row.name) \(state.name)")
+                            }
+                        }
+                    }
+                }
+            }
+            .accessibilityHidden(true)
         }
         .padding(BurinSpacing.lg)
         .accessibilityIdentifier(Self.rootID)
     }
+
+    /// Every state side by side, because a still image cannot hover, press, or tab.
+    private static let roles: [(name: String, role: BurinButtonStyle.Role)] = [
+        ("Primary", .primary), ("Standard", .standard), ("Destructive", .destructive),
+        ("Quiet", .quiet(isSelected: false)), ("Selected", .quiet(isSelected: true))
+    ]
+    private static let interactions: [(name: String, interaction: BurinButtonInteraction)] = [
+        ("rest", .init()), ("hover", .init(isHovered: true)), ("press", .init(isPressed: true)),
+        ("focus", .init(isFocused: true)), ("disabled", .init(isEnabled: false))
+    ]
 
     static let rootID = "fixture.controlProminence.root"
     static let idDisabled = "fixture.control.disabled"
@@ -54,6 +77,6 @@ struct BurinControlProminenceFixtures: View {
 #if DEBUG
 #Preview("Control prominence fixtures") {
     BurinControlProminenceFixtures()
-        .frame(width: 640)
+        .frame(width: 860)
 }
 #endif
