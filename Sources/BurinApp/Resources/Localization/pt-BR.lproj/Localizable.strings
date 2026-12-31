@@ -1,3 +1,6 @@
+"Cancel stops this task at its next safe point." = "Cancelar interrompe esta tarefa no próximo ponto seguro.";
+"Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "Continuar dá outra instrução a esta tarefa. Reatribuir inicia uma nova tarefa que sabe o que esta fez.";
+"Waiting for your answer" = "Aguardando sua resposta";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Perguntas de agentes, aprovações e sessões de fluxo de trabalho concluídas, com falha ou perdidas aparecerão aqui.";
 "Back to Workflows" = "Voltar para Fluxos de trabalho";
 "Burin could not save your key. Try again." = "O Burin não conseguiu salvar sua chave. Tente novamente.";
@@ -1869,7 +1872,6 @@
 "No agent sessions yet" = "Ainda não há sessões de agente";
 "No agent-authored workflow proposals waiting for review." = "Não há propostas de fluxo de trabalho criadas por agentes aguardando revisão.";
 "No annotations on this event." = "Nenhuma anotação neste evento.";
-"No approval blockers or dead-lettered events." = "Sem bloqueios de aprovação ou eventos mortos.";
 "No artifacts recorded for this delegated task." = "Nenhum artefato registrado para esta tarefa delegada.";
 "No auto-learned preferences saved yet." = "Ainda não há preferências aprendidas automaticamente salvas.";
 "No automated install recipe for this OS. Install manually:" = "Não há receita de instalação automatizada para este SO. Instale manualmente:";
@@ -1934,7 +1936,6 @@
 "No matching skills" = "Nenhuma habilidade correspondente";
 "No messages yet" = "Ainda não há mensagens";
 "No microphone input format is available." = "Nenhum formato de entrada de microfone está disponível.";
-"No missed trigger envelopes waiting for catchup." = "Nenhum envelope de gatilho perdido aguardando recuperação.";
 "No models match that search." = "Nenhum modelo corresponde a essa busca.";
 "No notifications" = "Nenhuma notificação";
 "No orchestrator activity recorded for this event yet." = "Nenhuma atividade do orchestrator registrada ainda para este evento.";
@@ -1960,7 +1961,6 @@
 "No recorded model calls in this run." = "Nenhuma chamada de modelo registrada nesta execução.";
 "No recorded retry attempts." = "Nenhuma tentativa de repetição registrada.";
 "No recorded runs" = "Nenhuma execução registrada";
-"No registered local triggers." = "Nenhum gatilho local registrado.";
 "No remembered rules at this layer yet." = "Ainda não há regras lembradas neste nível.";
 "No repair workers dispatched for this repo this sweep." = "Nenhum trabalhador de reparo despachado para este repositório nesta varredura.";
 "No resolved skills found for this workspace." = "Nenhuma habilidade resolvida encontrada para este workspace.";
@@ -1996,7 +1996,6 @@
 "No variables in this conversation" = "Nenhuma variável nesta conversa";
 "No verified installed neural model is available. Local ML uses the built-in heuristic classifier with Spotlight framing until you install and verify a model." = "Nenhum modelo neural verificado instalado está disponível. O ML local usa o classificador heurístico integrado com o enquadramento do Spotlight até que você instale e verifique um modelo.";
 "No widget runtimes" = "Nenhum runtime de widget";
-"No worker queues have pending local jobs." = "Nenhuma fila de trabalhadores tem tarefas locais pendentes.";
 "No workflow notifications" = "Nenhuma notificação do fluxo de trabalho";
 "No workspace file changes" = "Nenhuma alteração de arquivos do workspace";
 "No workspace is open — cannot export the fixture." = "Nenhum workspace está aberto — não é possível exportar o fixture.";
@@ -2194,7 +2193,6 @@
 "Optional — recorded when produced." = "Opcional — registrado quando produzido.";
 "Options" = "Opções";
 "Orchestrator API key" = "Chave de API do Orchestrator";
-"Orchestrator running on %@" = "Orquestrador em execução em %1$@";
 "Original task" = "Tarefa original";
 "Other" = "Outro";
 "Out" = "Fora";
@@ -2278,7 +2276,6 @@
 "Persona packages are discovered locally. Reload to fetch them from disk." = "Os pacotes de personas são descobertos localmente. Recarregue para obtê-los do disco.";
 "Persona-to-persona and persona-to-human handoffs will appear here." = "As transferências de persona para persona e de persona para humano aparecerão aqui.";
 "Personas" = "Personas";
-"Phase 0 — review Ship Captain proposals" = "Fase 0 — revisar propostas do Ship Captain";
 "Picked from smaller readable files so your first glance is useful." = "Selecionado de arquivos menores e legíveis para que sua primeira olhada seja útil.";
 "Pin tab" = "Fixar aba";
 "Pinned" = "Fixado";
@@ -2744,7 +2741,6 @@
 "Running..." = "Executando...";
 "Running…" = "Em execução…";
 "Runs" = "Execuções";
-"Runs appear after a trigger dispatches." = "As execuções aparecem depois que um acionador é disparado.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "Executa tudo automaticamente. Sem confirmações. Modo mais rápido — confie totalmente no agente.";
 "Runs on the local %@ provider." = "Executa no provedor local %1$@.";
 "Runtime" = "Tempo de execução";
@@ -2998,7 +2994,6 @@
 "Skip setup" = "Pular configuração";
 "Skip the next match" = "Pular a próxima ocorrência";
 "Skipped" = "Ignorado";
-"Slice review" = "Revisão do slice";
 "Slices" = "Fatias";
 "Slowest step" = "Etapa mais lenta";
 "Smart model routing" = "Roteamento inteligente de modelos";
@@ -3354,7 +3349,6 @@
 "Unassigned" = "Não atribuído";
 "Unavailable" = "Indisponível";
 "Unavailable for %@" = "Indisponível para %1$@";
-"Unavailable for this worker's current status" = "Indisponível para o status atual deste trabalhador";
 "Under review" = "Em revisão";
 "Understand this project" = "Entender este projeto";
 "Undo" = "Desfazer";

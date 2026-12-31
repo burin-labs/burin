@@ -34,13 +34,8 @@ struct FlowSliceView: View {
 
     private var header: some View {
         HStack(spacing: BurinSpacing.sm) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(L10n.FlowSliceReview.panelTitle)
-                    .font(.burin(BurinFontSize.headline, weight: .semibold))
-                Text(L10n.FlowSliceReview.panelSubtitle)
-                    .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.secondary)
-            }
+            Text(ProjectSidebarTab.slices.title)
+                .font(.burin(BurinFontSize.headline, weight: .semibold))
             Spacer()
             if !service.pendingProposals.isEmpty {
                 Text("\(service.pendingProposals.count)")

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ViewInspector
 import XCTest
 @testable import BurinApp
 
@@ -25,6 +26,19 @@ final class ProjectSidebarWidthTests: XCTestCase {
             hosting.layoutSubtreeIfNeeded()
             XCTAssertEqual(hosting.frame.width, narrowest, "\(tab.rawValue) needs a wider sidebar.")
             window.contentView = nil
+        }
+    }
+
+    /// This task is finished and kept no transcript, so nothing can be done with it.
+    func testATaskOffersNoControlsItCannotUse() throws {
+        let tasks = try longTask()
+        let task = try XCTUnwrap(tasks.selectedTask)
+        XCTAssertFalse(task.canCancel || task.isResumable)
+        let texts = try BackgroundTaskSidebarView(store: tasks).inspect()
+            .findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        XCTAssertTrue(texts.contains(task.workerName))
+        for label in ["Controls", "Cancel", "Continue\u{2026}", "Retask\u{2026}"] {
+            XCTAssertFalse(texts.contains(label), label)
         }
     }
 

@@ -1,3 +1,6 @@
+"Cancel stops this task at its next safe point." = "Cancel stops this task at its next safe point.";
+"Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "Continue gives this task another instruction. Retask starts a new task that knows what this one did.";
+"Waiting for your answer" = "Waiting for your answer";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here.";
 "Back to Workflows" = "Back to Workflows";
 "Burin could not save your key. Try again." = "Burin could not save your key. Try again.";
@@ -1869,7 +1872,6 @@
 "No agent sessions yet" = "No agent sessions yet";
 "No agent-authored workflow proposals waiting for review." = "No agent-authored workflow proposals waiting for review.";
 "No annotations on this event." = "No annotations on this event.";
-"No approval blockers or dead-lettered events." = "No approval blockers or dead-lettered events.";
 "No artifacts recorded for this delegated task." = "No artifacts recorded for this delegated task.";
 "No auto-learned preferences saved yet." = "No auto-learned preferences saved yet.";
 "No automated install recipe for this OS. Install manually:" = "No automated install recipe for this OS. Install manually:";
@@ -1934,7 +1936,6 @@
 "No matching skills" = "No matching skills";
 "No messages yet" = "No messages yet";
 "No microphone input format is available." = "No microphone input format is available.";
-"No missed trigger envelopes waiting for catchup." = "No missed trigger envelopes waiting for catchup.";
 "No models match that search." = "No models match that search.";
 "No notifications" = "No notifications";
 "No orchestrator activity recorded for this event yet." = "No orchestrator activity recorded for this event yet.";
@@ -1960,7 +1961,6 @@
 "No recorded model calls in this run." = "No recorded model calls in this run.";
 "No recorded retry attempts." = "No recorded retry attempts.";
 "No recorded runs" = "No recorded runs";
-"No registered local triggers." = "No registered local triggers.";
 "No remembered rules at this layer yet." = "No remembered rules at this layer yet.";
 "No repair workers dispatched for this repo this sweep." = "No repair workers dispatched for this repo this sweep.";
 "No resolved skills found for this workspace." = "No resolved skills found for this workspace.";
@@ -1996,7 +1996,6 @@
 "No variables in this conversation" = "No variables in this conversation";
 "No verified installed neural model is available. Local ML uses the built-in heuristic classifier with Spotlight framing until you install and verify a model." = "No verified installed neural model is available. Local ML uses the built-in heuristic classifier with Spotlight framing until you install and verify a model.";
 "No widget runtimes" = "No widget runtimes";
-"No worker queues have pending local jobs." = "No worker queues have pending local jobs.";
 "No workflow notifications" = "No workflow notifications";
 "No workspace file changes" = "No workspace file changes";
 "No workspace is open — cannot export the fixture." = "No workspace is open — cannot export the fixture.";
@@ -2194,7 +2193,6 @@
 "Optional — recorded when produced." = "Optional — recorded when produced.";
 "Options" = "Options";
 "Orchestrator API key" = "Orchestrator API key";
-"Orchestrator running on %@" = "Orchestrator running on %1$@";
 "Original task" = "Original task";
 "Other" = "Other";
 "Out" = "Out";
@@ -2278,7 +2276,6 @@
 "Persona packages are discovered locally. Reload to fetch them from disk." = "Persona packages are discovered locally. Reload to fetch them from disk.";
 "Persona-to-persona and persona-to-human handoffs will appear here." = "Persona-to-persona and persona-to-human handoffs will appear here.";
 "Personas" = "Personas";
-"Phase 0 — review Ship Captain proposals" = "Phase 0 — review Ship Captain proposals";
 "Picked from smaller readable files so your first glance is useful." = "Picked from smaller readable files so your first glance is useful.";
 "Pin tab" = "Pin tab";
 "Pinned" = "Pinned";
@@ -2744,7 +2741,6 @@
 "Running..." = "Running...";
 "Running…" = "Running…";
 "Runs" = "Runs";
-"Runs appear after a trigger dispatches." = "Runs appear after a trigger dispatches.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully.";
 "Runs on the local %@ provider." = "Runs on the local %1$@ provider.";
 "Runtime" = "Runtime";
@@ -2998,7 +2994,6 @@
 "Skip setup" = "Skip setup";
 "Skip the next match" = "Skip the next match";
 "Skipped" = "Skipped";
-"Slice review" = "Slice review";
 "Slices" = "Slices";
 "Slowest step" = "Slowest step";
 "Smart model routing" = "Smart model routing";
@@ -3354,7 +3349,6 @@
 "Unassigned" = "Unassigned";
 "Unavailable" = "Unavailable";
 "Unavailable for %@" = "Unavailable for %1$@";
-"Unavailable for this worker's current status" = "Unavailable for this worker's current status";
 "Under review" = "Under review";
 "Understand this project" = "Understand this project";
 "Undo" = "Undo";

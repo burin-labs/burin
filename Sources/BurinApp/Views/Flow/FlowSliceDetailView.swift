@@ -67,14 +67,13 @@ struct FlowSliceDetailView: View {
                 FlowSliceStatePill(state: proposal.state)
                 Spacer()
             }
-            HStack(spacing: BurinSpacing.md) {
+            FlowLayout(spacing: BurinSpacing.md) {
                 metaField(label: L10n.FlowSliceReview.captainLabel, value: proposal.captain.persona)
                 if let intentId = proposal.intentId {
                     metaField(label: L10n.FlowSliceReview.intentLabel, value: intentId)
                 }
                 metaField(label: L10n.FlowSliceReview.createdLabel, value: relativeDateLabel(proposal.createdAt))
                 metaField(label: L10n.FlowSliceReview.updatedLabel, value: relativeDateLabel(proposal.updatedAt))
-                Spacer()
             }
         }
         .padding(BurinSpacing.md)

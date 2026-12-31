@@ -302,11 +302,6 @@ struct EditorView: View {
         .onChange(of: showFileSidebar) { saveLayoutDimensions() }
         .onChange(of: showTerminal) { saveLayoutDimensions() }
         .onChange(of: showLLMPanel) { saveLayoutDimensions() }
-        .onChange(of: projectSidebarTab) { _, newValue in
-            if newValue != .files {
-                paneSizes.fileTree = max(paneSizes.fileTree, 420)
-            }
-        }
         .onChange(of: selectedFilePath) { oldPath, newPath in
             handleSelectedFileSelectionChange(from: oldPath, to: newPath)
         }

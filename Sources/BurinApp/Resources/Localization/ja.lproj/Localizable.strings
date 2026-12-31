@@ -1,3 +1,6 @@
+"Cancel stops this task at its next safe point." = "「キャンセル」は、次の安全な時点でこのタスクを停止します。";
+"Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "「続行」はこのタスクに追加の指示を出します。「再タスク」は、このタスクの内容を引き継ぐ新しいタスクを開始します。";
+"Waiting for your answer" = "あなたの回答待ち";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "エージェントからの質問、承認、および完了、失敗、未実施のワークフローセッションがここに表示されます。";
 "Back to Workflows" = "ワークフローに戻る";
 "Burin could not save your key. Try again." = "キーを保存できませんでした。もう一度お試しください。";
@@ -1869,7 +1872,6 @@
 "No agent sessions yet" = "まだエージェントセッションはありません";
 "No agent-authored workflow proposals waiting for review." = "レビュー待ちのエージェント作成ワークフロー提案はありません。";
 "No annotations on this event." = "このイベントには注釈がありません。";
-"No approval blockers or dead-lettered events." = "承認ブロッカーまたはデッドレター化したイベントはありません。";
 "No artifacts recorded for this delegated task." = "この委任タスクに記録された成果物はありません。";
 "No auto-learned preferences saved yet." = "まだ自動学習された設定は保存されていません。";
 "No automated install recipe for this OS. Install manually:" = "この OS 用の自動インストール手順はありません。手動でインストールしてください:";
@@ -1934,7 +1936,6 @@
 "No matching skills" = "一致するスキルはありません";
 "No messages yet" = "まだメッセージはありません";
 "No microphone input format is available." = "利用可能なマイク入力形式がありません。";
-"No missed trigger envelopes waiting for catchup." = "キャッチアップ待ちの見逃したトリガー封筒はありません。";
 "No models match that search." = "その検索に一致するモデルはありません。";
 "No notifications" = "通知はありません";
 "No orchestrator activity recorded for this event yet." = "このイベントについては、まだオーケストレータのアクティビティが記録されていません。";
@@ -1960,7 +1961,6 @@
 "No recorded model calls in this run." = "この実行では記録されたモデル呼び出しはありません。";
 "No recorded retry attempts." = "記録された再試行はありません。";
 "No recorded runs" = "記録された実行はありません";
-"No registered local triggers." = "登録済みのローカルトリガーはありません。";
 "No remembered rules at this layer yet." = "このレイヤーにはまだ記憶されたルールがありません。";
 "No repair workers dispatched for this repo this sweep." = "このリポジトリの今回のスイープでは、修復ワーカーは派遣されていません。";
 "No resolved skills found for this workspace." = "このワークスペースで解決済みのスキルは見つかりませんでした。";
@@ -1996,7 +1996,6 @@
 "No variables in this conversation" = "この会話に変数はありません";
 "No verified installed neural model is available. Local ML uses the built-in heuristic classifier with Spotlight framing until you install and verify a model." = "インストール済みで検証済みのニューラルモデルがありません。モデルをインストールして検証するまで、Local ML は Spotlight のフレーミングを使う内蔵ヒューリスティック分類器を使用します。";
 "No widget runtimes" = "ウィジェットのランタイムはありません";
-"No worker queues have pending local jobs." = "ワーカーキューに保留中のローカルジョブはありません。";
 "No workflow notifications" = "ワークフロー通知はありません";
 "No workspace file changes" = "ワークスペースのファイル変更はありません";
 "No workspace is open — cannot export the fixture." = "ワークスペースが開かれていないため、fixture をエクスポートできません。";
@@ -2194,7 +2193,6 @@
 "Optional — recorded when produced." = "任意 — 生成時に記録されます。";
 "Options" = "オプション";
 "Orchestrator API key" = "Orchestrator APIキー";
-"Orchestrator running on %@" = "%1$@ で実行中のオーケストレーター";
 "Original task" = "元のタスク";
 "Other" = "その他";
 "Out" = "出力";
@@ -2278,7 +2276,6 @@
 "Persona packages are discovered locally. Reload to fetch them from disk." = "ペルソナパッケージはローカルで検出されます。再読み込みしてディスクから取得してください。";
 "Persona-to-persona and persona-to-human handoffs will appear here." = "ペルソナ間およびペルソナから人への引き継ぎがここに表示されます。";
 "Personas" = "ペルソナ";
-"Phase 0 — review Ship Captain proposals" = "フェーズ 0 — Ship Captain の提案をレビューする";
 "Picked from smaller readable files so your first glance is useful." = "より小さく読みやすいファイルから選んでいるため、最初の一瞥で役立ちます。";
 "Pin tab" = "タブを固定";
 "Pinned" = "固定済み";
@@ -2744,7 +2741,6 @@
 "Running..." = "実行中...";
 "Running…" = "実行中…";
 "Runs" = "実行";
-"Runs appear after a trigger dispatches." = "トリガーがディスパッチされると、実行が表示されます。";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "すべてを自動で実行します。確認はありません。最速モード — エージェントを完全に信頼します。";
 "Runs on the local %@ provider." = "ローカルの %1$@ プロバイダー上で動作します。";
 "Runtime" = "ランタイム";
@@ -2998,7 +2994,6 @@
 "Skip setup" = "セットアップをスキップ";
 "Skip the next match" = "次の一致をスキップ";
 "Skipped" = "スキップ済み";
-"Slice review" = "スライスレビュー";
 "Slices" = "スライス";
 "Slowest step" = "最も遅いステップ";
 "Smart model routing" = "スマートなモデルルーティング";
@@ -3354,7 +3349,6 @@
 "Unassigned" = "未割り当て";
 "Unavailable" = "利用不可";
 "Unavailable for %@" = "%1$@ では利用できません";
-"Unavailable for this worker's current status" = "このワーカーの現在のステータスでは利用できません";
 "Under review" = "審査中";
 "Understand this project" = "このプロジェクトを理解する";
 "Undo" = "元に戻す";

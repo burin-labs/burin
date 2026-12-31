@@ -10,8 +10,6 @@ import Foundation
 extension L10n {
     enum FlowSliceReview {
         static let tabTitle = String(localized: "Slices")
-        static let panelTitle = String(localized: "Slice review")
-        static let panelSubtitle = String(localized: "Phase 0 — review Ship Captain proposals")
 
         static let emptyTitle = String(localized: "No slices to review")
         static let emptyMessage = String(localized: "When the Ship Captain proposes a candidate slice, it will appear here for ≤1-minute review.")

@@ -27,7 +27,7 @@ struct FlowSliceActionsFooter: View {
             if showRequestChanges {
                 requestChangesEditor
             }
-            HStack(spacing: BurinSpacing.xsm) {
+            FlowLayout(spacing: BurinSpacing.xsm) {
                 Button(action: {
                     if showRequestChanges {
                         service.submitRequestChanges()
@@ -46,8 +46,6 @@ struct FlowSliceActionsFooter: View {
                 })
                 .buttonStyle(.burinStandard)
                 .disabled(service.pendingDecisionSliceID == proposal.id)
-
-                Spacer()
 
                 Button(role: .destructive, action: { service.submitDismiss() }, label: {
                     Label(L10n.FlowSliceReview.dismissButton, systemImage: "xmark.circle")
