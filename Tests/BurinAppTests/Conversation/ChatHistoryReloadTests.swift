@@ -76,6 +76,79 @@ final class ChatHistoryReloadTests: XCTestCase {
         XCTAssertEqual(manager.entries.map(\.text), ["Side chat"])
     }
 
+    func testSideChatActionsLeaveTheMainChatAlone() async throws {
+        try await open()
+        let main = history.createConversation(title: "New chat")
+        await settle()
+        manager.entries = [ChatEntry(kind: .userMessage, text: "Main question")]
+        let mainPanel = panel(for: manager)
+        mainPanel.saveCurrentConversationImmediately()
+
+        let actions: [(String, (LLMPanelView) -> Void)] = [
+            ("mode change", { $0.switchMode(to: $0.conversation.chatMode == .plan ? .agent : .plan) }),
+            ("new chat", { $0.newChat() }),
+            ("save after a turn", { $0.saveCurrentConversation() }),
+            ("save now", { $0.saveCurrentConversationImmediately() }),
+            ("dispatcher save", {
+                DispatcherConversationController.saveCurrent(conversation: $0.conversation, chatHistory: $0.chatHistory)
+            })
+        ]
+        for (label, action) in actions {
+            // The pane the person gets from "Add agent pane".
+            let side = mainPanel.makeBlankPane(index: 2).conversation
+            side.entries = [ChatEntry(kind: .userMessage, text: "Side question")]
+            action(panel(for: side))
+            await settle(0.2)
+            XCTAssertEqual(savedText(main), "Main question", label)
+            XCTAssertEqual(history.conversations.map(\.id), [main], label)
+            XCTAssertEqual(history.activeConversationId, main, label)
+            XCTAssertEqual(manager.entries.map(\.text), ["Main question"], label)
+            if label == "mode change" || label == "new chat" {
+                XCTAssertTrue(side.entries.isEmpty, "\(label) must still start the side chat over")
+            }
+        }
+    }
+
+    func testATaskFromASideChatIsNotLinkedToTheMainChat() async throws {
+        try await open()
+        let main = history.createConversation(title: "Website launch")
+        await settle()
+        var requests: [DashboardChatTaskRequest] = []
+        let side = panel(for: manager).makeBlankPane(index: 2).conversation
+        side.entries = [ChatEntry(kind: .userMessage, text: "Side question")]
+        panel(for: side) { requests.append($0) }.createTaskFromActiveChat()
+        panel(for: manager) { requests.append($0) }.createTaskFromActiveChat()
+
+        XCTAssertEqual(requests.map(\.title), ["Side question", "Website launch"])
+        XCTAssertEqual(requests.map(\.conversationID), [nil, main.uuidString])
+    }
+
+    func testRewindInASideChatNeverTargetsTheMainChat() async throws {
+        try await open()
+        let main = history.createConversation(title: "Main")
+        let row = try XCTUnwrap(history.conversations.firstIndex { $0.id == main })
+        history.conversations[row].history = SavedConversationHistory(
+            source: .harnProjection, harnSessionId: "main-session", workspaceRoot: project.path
+        )
+        var turn = ChatEntry(kind: .userMessage, text: "Main question")
+        turn.historyAnchor = HarnHistoryAnchor(sessionId: "main-session", sourceEventId: "event-1")
+        turn.callerMessageId = "message-1"
+        manager.entries = [turn]
+        XCTAssertEqual(manager.rewindableTurns.count, 1)
+        let side = panel(for: manager).makeBlankPane(index: 2).conversation
+        side.entries = [turn]
+        XCTAssertTrue(side.rewindableTurns.isEmpty)
+    }
+
+    private func panel(
+        for conversation: ConversationManager, onCreateTask: ((DashboardChatTaskRequest) -> Void)? = nil
+    ) -> LLMPanelView {
+        LLMPanelView(
+            conversation: conversation, harnSidebarStore: HarnOrchestratorSidebarStore(),
+            onCreateTaskFromChat: onCreateTask
+        )
+    }
+
     // MARK: - What a reload may drop
 
     func testDeletedChatsGoAndALateReadCannotBringThemBack() async throws {
