@@ -7,7 +7,21 @@
 //  The UI still renders a linear list (the active path) with branch indicators.
 //
 
+import Combine
 import Foundation
+
+// MARK: - Streaming Message
+
+/// The text of one reply while it arrives. Only that reply's row observes it,
+/// so new text redraws the row and nothing else.
+@MainActor
+final class StreamingMessage: ObservableObject {
+    @Published fileprivate(set) var text: String
+
+    fileprivate init(text: String) {
+        self.text = text
+    }
+}
 
 // MARK: - Node Status
 
@@ -41,10 +55,19 @@ struct ChatNode: Identifiable {
 
 @MainActor
 class ConversationTree: ObservableObject {
+    /// Every change publishes `objectWillChange`, including streamed text.
     @Published var nodes: [UUID: ChatNode] = [:] {
+        willSet { if !isAppendingStreamedText { structureWillChange.send() } }
         didSet { cachedActivePath = nil }
     }
     @Published private(set) var rootId: UUID?
+
+    /// Fires before every change except more text for a reply already on
+    /// screen. Views that draw the whole conversation follow this publisher;
+    /// the reply's own row follows its `StreamingMessage`.
+    let structureWillChange = PassthroughSubject<Void, Never>()
+    private var isAppendingStreamedText = false
+    private var streamingMessages: [UUID: StreamingMessage] = [:]
 
     /// Cached active path — invalidated on any tree mutation
     private var cachedActivePath: [ChatNode]?
@@ -78,6 +101,9 @@ class ConversationTree: ObservableObject {
     func append(entry: ChatEntry, parentId: UUID?) -> UUID {
         let nodeId = entry.id
         var node = ChatNode(id: nodeId, parentId: parentId, entry: entry)
+        if entry.isStreaming {
+            streamingMessages[nodeId] = StreamingMessage(text: entry.text)
+        }
 
         if let parentId = parentId {
             node.parentId = parentId
@@ -209,6 +235,7 @@ class ConversationTree: ObservableObject {
             for childId in n.children {
                 removeDescendants(from: childId)
                 nodes.removeValue(forKey: childId)
+                streamingMessages.removeValue(forKey: childId)
             }
         }
         // Only remove the currently active branch's descendants
@@ -217,6 +244,7 @@ class ConversationTree: ObservableObject {
             let activeChildId = node.children[activeIdx]
             removeDescendants(from: activeChildId)
             nodes.removeValue(forKey: activeChildId)
+            streamingMessages.removeValue(forKey: activeChildId)
             node.children.remove(at: activeIdx)
             node.activeChildIndex = max(0, node.children.count - 1)
             nodes[nodeId] = node
@@ -227,8 +255,34 @@ class ConversationTree: ObservableObject {
     /// Clear the entire tree
     func clear() {
         nodes.removeAll()
+        streamingMessages.removeAll()
         rootId = nil
         invalidate()
+    }
+
+    /// The live text of a reply that arrived in this session. It outlives the
+    /// stream so the row keeps its identity when the reply finishes.
+    func streamingMessage(for id: UUID) -> StreamingMessage? {
+        streamingMessages[id]
+    }
+
+    /// Adds streamed text to a message. The first text makes the row appear, so
+    /// it counts as a structural change; later text reaches only the row.
+    func appendText(_ delta: String, to id: UUID) {
+        guard let node = nodes[id] else { return }
+        guard let message = streamingMessages[id], node.entry.isStreaming, !node.entry.text.isEmpty else {
+            updateEntry(id: id) { $0.text += delta }
+            return
+        }
+        let path = cachedActivePath
+        isAppendingStreamedText = true
+        nodes[id]?.entry.text += delta
+        isAppendingStreamedText = false
+        if var path, let updated = nodes[id], let index = path.lastIndex(where: { $0.id == id }) {
+            path[index] = updated
+            cachedActivePath = path
+        }
+        message.text += delta
     }
 
     /// Update an entry in-place by its ID
@@ -236,6 +290,9 @@ class ConversationTree: ObservableObject {
         guard var node = nodes[id] else { return }
         transform(&node.entry)
         nodes[id] = node
+        if let message = streamingMessages[id], message.text != node.entry.text {
+            message.text = node.entry.text
+        }
         invalidate()
     }
 

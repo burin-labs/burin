@@ -36,6 +36,8 @@ struct TranscriptView<
     @ObservedObject private var densityStore: TranscriptDensityStore
     @ObservedObject private var toolCallExpansion: ToolCallExpansionStore
     @Namespace private var accessibilityRotorNamespace
+    /// Held without observing it: only the jump button redraws when it changes.
+    @State private var follower = TranscriptScrollFollower()
 
     /// A fixed level for previews and tests; `nil` follows the reader's store.
     private let densityOverride: TranscriptDensity?
@@ -48,6 +50,8 @@ struct TranscriptView<
     let contentPadding: EdgeInsets
     let includeEntry: (ChatEntry) -> Bool
     let onTurnCompleted: (() -> Void)?
+    /// The live text of a reply still arriving, observed by that reply's row.
+    let streamingMessage: (UUID) -> StreamingMessage?
     let welcomeContent: () -> WelcomeContent
     let messageContent: (ChatEntry) -> MessageContent
     let toolCallGroupContent: ([String], Bool) -> ToolCallGroupContent
@@ -80,6 +84,7 @@ struct TranscriptView<
         toolCallExpansion: ToolCallExpansionStore? = nil,
         includeEntry: @escaping (ChatEntry) -> Bool = { _ in true },
         onTurnCompleted: (() -> Void)? = nil,
+        streamingMessage: @escaping (UUID) -> StreamingMessage? = { _ in nil },
         @ViewBuilder welcomeContent: @escaping () -> WelcomeContent,
         @ViewBuilder messageContent: @escaping (ChatEntry) -> MessageContent,
         @ViewBuilder toolCallGroupContent: @escaping ([String], Bool) -> ToolCallGroupContent,
@@ -114,6 +119,7 @@ struct TranscriptView<
         self.toolCallExpansion = toolCallExpansion ?? ToolCallExpansionStore()
         self.includeEntry = includeEntry
         self.onTurnCompleted = onTurnCompleted
+        self.streamingMessage = streamingMessage
         self.welcomeContent = welcomeContent
         self.messageContent = messageContent
         self.toolCallGroupContent = toolCallGroupContent
@@ -145,38 +151,36 @@ struct TranscriptView<
                             .padding(.top, index == 0 ? 0 : gap(after: items[index - 1], before: item))
                             .id(item.id)
                             .accessibilityRotorEntry(id: item.id, in: accessibilityRotorNamespace)
-                            .transition(reduceMotionEnabled ? .identity : .opacity.animation(.easeInOut(duration: 0.2)))
+                            .transition(reduceMotionEnabled ? .identity : .opacity.animation(BurinMotion.standard))
                     }
-
-                    Color.clear
-                        .frame(height: 1)
-                        .id(Self.bottomID)
                 }
                 .padding(contentPadding)
+                .background(TranscriptScrollProbe(follower: follower))
             }
-            .onChange(of: entries.count) {
-                scrollToBottom(proxy)
+            .overlay(alignment: .bottom) {
+                JumpToLatestButton(follower: follower)
             }
-            .onChange(of: transcript.count) {
-                scrollToBottom(proxy)
-            }
-            .onChange(of: isProcessing) {
-                scrollToBottom(proxy)
+            .onChange(of: latestOwnMessageID) {
+                follower.follow()
             }
             .onChange(of: transcriptAccessibilitySnapshot) { oldValue, newValue in
-                guard let message = TranscriptAccessibilityAnnouncements.message(from: oldValue, to: newValue) else {
-                    return
-                }
+                guard let oldValue, let newValue,
+                      let message = TranscriptAccessibilityAnnouncements.message(from: oldValue, to: newValue)
+                else { return }
                 announceForScreenReader(message)
             }
             .onReceive(NotificationCenter.default.publisher(for: .agentTurnCompleted)) { _ in
                 onTurnCompleted?()
-                scrollToBottom(proxy)
                 announceForScreenReader(TranscriptAccessibilityAnnouncements.turnCompletedMessage)
             }
             .accessibilityRotor("Agent timeline") {
                 ForEach(accessibilityRotorItems(for: items)) { item in
-                    AccessibilityRotorEntry(Text(item.label), id: item.id, in: accessibilityRotorNamespace)
+                    AccessibilityRotorEntry(
+                        Text(item.label),
+                        id: item.id,
+                        in: accessibilityRotorNamespace,
+                        prepare: { proxy.scrollTo(item.id) }
+                    )
                 }
             }
         }
@@ -193,7 +197,16 @@ struct TranscriptView<
     private func itemView(_ item: TranscriptDisplayItem) -> some View {
         switch item.kind {
         case .entry(let entry):
-            messageContent(entry)
+            if let message = streamingMessage(entry.id) {
+                StreamingEntryRow(
+                    message: message,
+                    entry: entry,
+                    onText: screenReaderAgentOutput ? { announceForScreenReader("Agent added transcript output.") } : nil,
+                    content: messageContent
+                )
+            } else {
+                messageContent(entry)
+            }
         case .toolCallGroup(_, let ids, let forcesDetail):
             toolCallGroupContent(ids, forcesDetail)
         case .compositionRun(let run):
@@ -233,6 +246,7 @@ struct TranscriptView<
     /// survivors fold. Both rules belong to `TranscriptDensityProjection`; this
     /// view only merges its three streams into time order and draws the blocks.
     private var displayItems: [TranscriptDisplayItem] {
+        ConversationRenderDiagnostics.record(.transcript)
         let density = self.density
         let slots = mergedTimeline(density: density)
         var items: [TranscriptDisplayItem] = TranscriptDensityProjection
@@ -431,22 +445,20 @@ struct TranscriptView<
         return items.sorted { $0.timestamp < $1.timestamp }
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy) {
-        guard !reduceMotionEnabled else {
-            proxy.scrollTo(Self.bottomID, anchor: .bottom)
-            return
-        }
-        withAnimation(.easeOut(duration: 0.2)) {
-            proxy.scrollTo(Self.bottomID, anchor: .bottom)
-        }
+    /// The last message the reader sent here. It changes when they send one or
+    /// open another chat, and both should show the end of the conversation.
+    private var latestOwnMessageID: UUID? {
+        entries.last { $0.kind == .userMessage && $0.origin == .ideUser }?.id
     }
 
     private var reduceMotionEnabled: Bool {
         systemReduceMotion || reduceMotionOverride
     }
 
-    private var transcriptAccessibilitySnapshot: TranscriptAccessibilitySnapshot {
-        TranscriptAccessibilitySnapshot(
+    /// Counts every message's text, so it exists only while someone listens.
+    private var transcriptAccessibilitySnapshot: TranscriptAccessibilitySnapshot? {
+        guard screenReaderAgentOutput else { return nil }
+        return TranscriptAccessibilitySnapshot(
             textEntryCount: entries.filter(\.isAgentTextForAccessibility).count,
             textLength: entries.reduce(0) { total, entry in
                 guard entry.isAgentTextForAccessibility else { return total }
@@ -517,8 +529,26 @@ struct TranscriptView<
     private func showsReminders(at density: TranscriptDensity) -> Bool {
         debugMode || TranscriptNoticeClass.diagnostic.isVisible(at: density)
     }
+}
 
-    private static var bottomID: String { "transcript-bottom" }
+/// A reply that is still arriving. It observes its own text, so a new chunk
+/// redraws this row and not the timeline around it.
+private struct StreamingEntryRow<Content: View>: View {
+    @ObservedObject var message: StreamingMessage
+    let entry: ChatEntry
+    let onText: (() -> Void)?
+    let content: (ChatEntry) -> Content
+
+    var body: some View {
+        content(current)
+            .onChange(of: message.text) { if entry.isStreaming { onText?() } }
+    }
+
+    private var current: ChatEntry {
+        var current = entry
+        if entry.isStreaming { current.text = message.text }
+        return current
+    }
 }
 
 private struct TranscriptDisplayItem: Identifiable {

@@ -2,7 +2,7 @@
 //  AgentFollowView.swift
 //  burin
 //
-//  Compact file-tracking menu for the agent pane.
+//  File-tracking submenu of the assistant's More menu.
 //
 
 import SwiftUI
@@ -64,10 +64,8 @@ struct AgentFollowView: View {
                 Text(L10n.AgentFollow.waitingForActivity)
             }
         } label: {
-            Image(systemName: "scope")
-                .chromeIcon(tint: state.isFollowing ? BurinColors.accent : nil)
+            Label(L10n.AgentFollow.followLabel, systemImage: "scope")
         }
-        .chromeIconMenu()
         .help(L10n.AgentFollow.followHelp)
         .accessibilityLabel(L10n.AgentFollow.followLabel)
         .accessibilityValue(state.isFollowing ? "On" : "Off")

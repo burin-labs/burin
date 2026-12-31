@@ -6,8 +6,16 @@ struct SessionInputsButton: View {
 
     var body: some View {
         Button { isPresented = true } label: {
-            Label(L10n.SessionInputs.buttonTitle(controller.entries.count), systemImage: "lock.shield")
-                .burinQuietChip()
+            // The words appear once there is something to count; until then the
+            // icon keeps its name in the tooltip and for VoiceOver.
+            Group {
+                if controller.entries.isEmpty {
+                    Image(systemName: "lock.shield")
+                } else {
+                    Label(L10n.SessionInputs.buttonTitle(controller.entries.count), systemImage: "lock.shield")
+                }
+            }
+            .burinQuietChip()
         }
         .buttonStyle(.plain)
         .background(SessionInputWindowBinding(controller: controller).allowsHitTesting(false))
