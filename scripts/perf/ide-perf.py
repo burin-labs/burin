@@ -275,6 +275,19 @@ def make_fixture(root, file_count):
     return root
 
 
+def nested_source():
+    """300 symbols, five in each of 50 types, and the line each one is on."""
+    out, symbols = ["import Foundation", ""], []
+    for outer in range(1, 51):
+        symbols.append((f"Part{outer}", len(out) + 1))
+        out.append(f"struct Part{outer} {{")
+        for inner in range(1, 6):
+            symbols.append((f"step{outer}x{inner}", len(out) + 1))
+            out += [f"    func step{outer}x{inner}() -> Int {{", f"        return {outer * inner}", "    }", ""]
+        out += ["}", ""]
+    return "\n".join(out) + "\n", symbols
+
+
 def clone(source, target):
     """An APFS clone: instant, and its pages start out of the file cache."""
     shutil.rmtree(target, ignore_errors=True)
@@ -765,6 +778,101 @@ class Trial:
         picture("folded-over")
         return {}
 
+    def outline(self):
+        """What the symbol outline does for a click, and what it tells
+        accessibility. It writes findings and gives no verdict. It does not use
+        VoiceOver, so it cannot show whether VoiceOver walks past the last row."""
+        prefix, wanted = "Jump to symbol ", nested_source()[1]
+        order, line_of, findings = [name for name, _ in wanted], dict(wanted), {}
+
+        def rows():
+            found = self.driver("labelled", prefix=prefix)["found"]
+            return [{**row, "name": row["label"][len(prefix):].split("(")[0]} for row in found]
+
+        def on_screen(listed):
+            return [row for row in listed if row["box"] and row["area"] and row["box"][1] >= row["area"][1] and row["box"][3] <= row["area"][3]]
+
+        def note(step, **facts):
+            findings[step] = facts
+            print(f"    outline {step}: {facts}", file=sys.stderr)
+
+        def shows(name):
+            seen = self.lines("nested.swift")
+            return {"symbol_line": line_of[name], "first_line": seen["first"], "last_line": seen["last"],
+                    "symbol_on_screen": seen["first"] <= line_of[name] <= seen["last"]}
+
+        def in_order(names):
+            places = [order.index(name) for name in names if name in line_of]
+            return places == sorted(set(places)) and len(places) == len(names)
+
+        self.open_file("nested.swift")
+        deadline = time.time() + 90
+        while not on_screen(rows()):
+            if time.time() > deadline:
+                raise Invalid("no outline rows appeared within 90 s")
+            time.sleep(1)
+        time.sleep(3)
+        listed = rows()
+        visible = on_screen(listed)
+        names = [row["name"] for row in listed]
+        note("at first", symbols=len(order), in_tree=len(listed), on_screen=len(visible), in_document_order=in_order(names),
+             first_label=listed[0]["label"], roles=sorted({row["role"] for row in listed}), actions=sorted({one for row in listed for one in row["actions"]}),
+             # A row that hides its children also hides its arrow from VoiceOver.
+             arrows_exposed=sum(row["children"] > 0 for row in listed))
+        self.driver("record", path=str(self.options.out / f"{self.label}-{self.index}-outline.mp4"))
+        try:
+            # A real click, on a symbol far enough down to be off the editor's screen.
+            middle = visible[len(visible) // 2]
+            at = [(middle["box"][0] + middle["box"][2]) / 2, (middle["box"][1] + middle["box"][3]) / 2]
+            before = self.lines("nested.swift")["first"]
+            self.driver("act", click=at, measure=False)
+            self.driver("sharp", path=str(self.options.out / f"{self.label}-outline-clicked.png"))
+            note("click", name=middle["name"], first_line_before=before, **shows(middle["name"]))
+
+            parent = next((row for row in on_screen(rows()) if row["name"].startswith("Part")), None)
+            if parent:
+                kids = [name for name in order if name.startswith(f"step{parent['name'][4:]}x")]
+                arrow = [parent["box"][0] + 14 / WINDOW[0], (parent["box"][1] + parent["box"][3]) / 2]
+                for step in ("arrow closes", "arrow opens"):
+                    before = self.lines("nested.swift")["first"]
+                    self.driver("act", click=arrow, measure=False)
+                    left = [name for name in kids if name in [row["name"] for row in rows()]]
+                    note(step, parent=parent["name"], children_listed=len(left), of=len(kids),
+                         editor_moved_lines=abs(self.lines("nested.swift")["first"] - before))
+                    self.picture(f"outline-{step.replace(' ', '-')}")
+
+            # The last row offered: can accessibility bring it into view, and do more follow?
+            last = rows()[-1]
+            reply = self.driver("labelled", prefix=prefix, label=last["label"], action="AXScrollToVisible")
+            after = rows()
+            note("reveal last row", name=last["name"], error_code=reply["result"], now_on_screen=last["name"] in [row["name"] for row in on_screen(after)],
+                 last_row_now=after[-1]["name"], in_tree=len(after))
+
+            # Then scroll the list as a person would, reading the tree at each stop.
+            area, heard, stops = listed[0]["area"], [], 0
+            while stops < 80:
+                now = [row["name"] for row in rows()]
+                fresh = [name for name in now if name not in heard]
+                heard += fresh
+                stops += 1
+                try:
+                    self.driver("motion", at=[(area[0] + area[2]) / 2, (area[1] + area[3]) / 2], points_per_s=900, duration_ms=300, moving=True)
+                except Invalid:
+                    break  # Nothing moved: the end of the list.
+                time.sleep(0.4)
+            missing = [name for name in order if name not in heard]
+            note("scrolling the list", stops=stops, heard=len(heard), never_offered=len(missing), examples=missing[:5],
+                 each_reading_in_order=in_order([row["name"] for row in rows()]), reached_last=order[-1] in heard)
+
+            target = on_screen(rows())[0]
+            before = self.lines("nested.swift")["first"]
+            reply = self.driver("labelled", prefix=prefix, label=target["label"], action="AXPress")
+            note("accessibility press", name=target["name"], error_code=reply["result"], first_line_before=before, **shows(target["name"]))
+        finally:
+            self.driver("record")
+            (self.options.out / f"{self.label}-{self.index}-outline.json").write_text(json.dumps(findings, indent=1))
+        return {}
+
     def scrolling(self, name, **options):
         if self.front != name:
             self.open_file(name)
@@ -947,7 +1055,8 @@ class Trial:
         if self.options.scenarios and "first_click" in self.options.scenarios:
             self.measure("first_click", self.first_click)
         # Closer looks, by name only, each in an app of its own.
-        looks = {"large_scroll": ([], self.large_scroll), "resize_anchor": ([], self.resize_anchor),
+        (self.project / "nested.swift").write_text(nested_source()[0])
+        looks = {"outline": ([], self.outline), "large_scroll": ([], self.large_scroll), "resize_anchor": ([], self.resize_anchor),
                  **{f"gutter_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.gutter_looks(scheme)) for scheme in ("light", "dark")}}
         for name, (args, body) in looks.items():
             if name in (self.options.scenarios or []):

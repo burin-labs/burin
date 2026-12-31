@@ -860,6 +860,46 @@ final class Session {
                 "repaints_after": shown.filter { ms(released, $0.ns) > 100 }.count]
     }
 
+    /// Every element whose spoken label starts with `prefix`, in the order
+    /// accessibility gives them, with the scroll area each one is in. With
+    /// `label` and `action`, performs that action on the first exact match.
+    func labelled(_ command: [String: Any]) throws -> [String: Any] {
+        let prefix = command["prefix"] as? String ?? "", window = try checkedWindow()
+        let box = { (frame: CGRect?) -> [Double] in
+            frame.map { [($0.minX - window.minX) / window.width, ($0.minY - window.minY) / window.height,
+                         ($0.maxX - window.minX) / window.width, ($0.maxY - window.minY) / window.height] } ?? []
+        }
+        var found: [(element: AXUIElement, entry: [String: Any])] = [], visited = 0
+        func walk(_ element: AXUIElement, _ area: CGRect?) {
+            visited += 1
+            guard visited <= 20_000 else { return }
+            let role = read(element, kAXRoleAttribute) as? String ?? ""
+            let area = role == kAXScrollAreaRole ? readFrame(element) : area
+            let label = [kAXDescriptionAttribute, kAXTitleAttribute, kAXValueAttribute]
+                .lazy.compactMap { self.read(element, $0) as? String }.first { !$0.isEmpty } ?? ""
+            if label.hasPrefix(prefix) {
+                var names: CFArray?
+                AXUIElementCopyActionNames(element, &names)
+                found.append((element, ["label": label, "role": role, "box": box(readFrame(element)), "area": box(area),
+                                        "actions": names as? [String] ?? [],
+                                        "children": (read(element, kAXChildrenAttribute) as? [AXUIElement])?.count ?? 0]))
+            }
+            for child in read(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] { walk(child, area) }
+        }
+        guard let main = read(AXUIElementCreateApplication(pid), kAXMainWindowAttribute) else { throw Failure("the app exposes no main window") }
+        walk(main as! AXUIElement, nil)
+        guard visited <= 20_000 else { throw Failure("the accessibility tree is too large to read whole") }
+        var reply: [String: Any] = ["found": found.map(\.entry)]
+        if let action = command["action"] as? String {
+            guard let target = found.first(where: { $0.entry["label"] as? String == command["label"] as? String }) else {
+                throw Failure("nothing is labelled \(command["label"] ?? "")")
+            }
+            reply["result"] = Int(AXUIElementPerformAction(target.element, action as CFString).rawValue)
+            usleep(700_000)
+        }
+        return reply
+    }
+
     func hover(_ command: [String: Any]) throws -> [String: Any] {
         mouse(.mouseMoved, try point(command["at"], in: checkedWindow()))
         usleep(500_000)
@@ -933,6 +973,7 @@ final class Session {
         case "view": return try view(command)
         case "drag_bar": return try dragBar(command)
         case "hover": return try hover(command)
+        case "labelled": return try labelled(command)
         case "record": try live().record(to: command["path"] as? String); return [:]
         case "sharp": try live().saveSharp(command["path"] as? String ?? ""); return [:]
         case "hues":
