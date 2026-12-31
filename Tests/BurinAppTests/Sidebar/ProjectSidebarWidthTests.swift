@@ -111,21 +111,13 @@ final class ProjectSidebarWidthTests: XCTestCase {
     }
 
     func testAListIsAsTallAsItsRowsUntilThePersonDragsTheDivider() throws {
-        let key = SidebarListDetail<EmptyView, EmptyView>.heightKey("runs")
-        UserDefaults.standard.removeObject(forKey: key)
+        // Saved settings are shared by every test process running now, so the page is this one's own.
+        let page = "test-\(ProcessInfo.processInfo.processIdentifier)"
+        let key = SidebarListDetail<EmptyView, EmptyView>.heightKey(page)
         defer { UserDefaults.standard.removeObject(forKey: key) }
-        let store = longWorkflowState()
-        func show(_ count: Int) {
-            store.applyTestState(runtimeState: .running(bind: "127.0.0.1:7777"), runs: (1...count).map {
-                HarnDispatchRun(
-                    id: "\($0)", status: "succeeded", kind: "dispatch_succeeded", triggerId: "Run \($0)",
-                    eventId: "\($0)", traceID: nil, runPath: nil, occurredAtMs: nil, attempt: nil,
-                    replayOfEventId: nil, error: nil, resultSummary: nil, rawJSON: "{}")
-            }, selectedRunID: "1")
-        }
-        show(2)
-        let hosting = NSHostingView(rootView: HarnSidebarSectionView(
-            store: store, proposalStore: WorkflowProposalSidebarStore(), section: .runs))
+        let rows = ListRows()
+        func show(_ count: Int) { rows.count = count }
+        let hosting: NSView = NSHostingView(rootView: ListPage(name: page, rows: rows))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 800),
                               styleMask: [.borderless], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
@@ -181,5 +173,21 @@ final class ProjectSidebarWidthTests: XCTestCase {
     func testBadgeSaysWhenThereAreMoreThanItCanShow() {
         XCTAssertEqual(sidebarBadgeText(99), "99")
         XCTAssertEqual(sidebarBadgeText(100), "99+")
+    }
+}
+
+private final class ListRows: ObservableObject {
+    @Published var count = 2
+}
+
+private struct ListPage: View {
+    let name: String
+    @ObservedObject var rows: ListRows
+    var body: some View {
+        SidebarListDetail(page: name) {
+            List(0..<rows.count, id: \.self) { Text(verbatim: "Run \($0)") }
+        } detail: {
+            Color.clear
+        }
     }
 }

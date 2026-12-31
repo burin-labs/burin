@@ -64,10 +64,17 @@ final class AccessibilityPreferencesTests: XCTestCase {
                 return Text(verbatim: "Files").font(.burin(BurinFontSize.body)).fixedSize()
             }
         }
+        // Saved settings are shared by every test process running now. The argument
+        // domain is this process's own and is read ahead of them.
+        let original = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer { UserDefaults.standard.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+        func setArgument(_ value: Int, for key: String) {
+            var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            arguments[key] = value
+            UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+        }
         let key = BurinFontScaleArea.ui.defaultsKey
-        let original = UserDefaults.standard.object(forKey: key)
-        defer { UserDefaults.standard.set(original, forKey: key) }
-        UserDefaults.standard.set(0, forKey: key)
+        setArgument(0, for: key)
 
         var draws = 0
         let hosting = NSHostingView(rootView: Label { draws += 1 })
@@ -80,12 +87,11 @@ final class AccessibilityPreferencesTests: XCTestCase {
         let height = hosting.fittingSize.height
         let before = draws
 
-        UserDefaults.standard.set(true, forKey: "AccessibilityPreferencesTests.unrelated")
-        UserDefaults.standard.removeObject(forKey: "AccessibilityPreferencesTests.unrelated")
+        setArgument(1, for: "AccessibilityPreferencesTests.unrelated")
         settle()
         XCTAssertEqual(draws, before, "An unrelated setting redrew the view.")
 
-        UserDefaults.standard.set(6, forKey: key)
+        setArgument(6, for: key)
         settle()
         XCTAssertGreaterThan(draws, before)
         XCTAssertGreaterThan(hosting.fittingSize.height, height)
