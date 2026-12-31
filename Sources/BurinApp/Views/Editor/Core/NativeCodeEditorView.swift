@@ -248,7 +248,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
             context.coordinator.lastAppliedFoldedLines = foldedLines
         }
 
-        let didModelTextChange = !context.coordinator.isUpdatingFromTextView && textView.string != text
+        let didModelTextChange = !context.coordinator.isUpdatingFromTextView && textView.nativeString != text
         if didModelTextChange {
             let selectedRanges = textView.burinSelectedRanges
             textView.string = text
