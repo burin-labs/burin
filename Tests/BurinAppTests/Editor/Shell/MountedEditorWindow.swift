@@ -14,7 +14,7 @@ final class MountedEditorWindow {
     private let window: NSWindow
     private var savedEnvironment: [String: String?] = [:]
 
-    init(files: [String: String], prepare: (URL) throws -> Void = { _ in }) throws {
+    init(files: [String: String], opensProject: Bool = true, prepare: (URL) throws -> Void = { _ in }) throws {
         let services = services
         directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("EditorWindow-\(UUID().uuidString)").resolvingSymlinksInPath()
@@ -23,12 +23,12 @@ final class MountedEditorWindow {
             try text.write(to: directory.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
         try prepare(directory)
-        for (key, value) in ["BURIN_UI_AUTOMATION": "1", "BURIN_UI_TEST_PROJECT_PATH": directory.path] {
+        if opensProject { for (key, value) in ["BURIN_UI_AUTOMATION": "1", "BURIN_UI_TEST_PROJECT_PATH": directory.path] {
             savedEnvironment[key] = ProcessInfo.processInfo.environment[key]
             setenv(key, value, 1)
-        }
+        } }
         hosting = NSHostingView(rootView: EditorView(
-            initialProjectPath: directory.path,
+            initialProjectPath: opensProject ? directory.path : nil,
             launchOptions: FirstRunLaunchOptions(arguments: []),
             services: services
         ))

@@ -75,9 +75,7 @@ final class EditorWindowRedrawTests: XCTestCase {
     }
 
     func testUnsavedEditMarksItsTabWithoutTheWindowBody() throws {
-        let document = try XCTUnwrap(UnsavedChangesManager.shared.openDocuments.first {
-            $0.key.hasSuffix("notes.txt")
-        }?.value)
+        let document = try XCTUnwrap(services.documents.all.first?.value)
         NotificationCenter.default.post(name: .previewTabPromote, object: nil, userInfo: ["filePath": document.filePath])
         settle(0.5)
         try expect(bodies: 0, changing: tabBar) { step in document.content += "edit \(step)" }

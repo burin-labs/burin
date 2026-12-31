@@ -23,7 +23,6 @@ struct EditorView: View {
     @StateObject var pairReviewService = PairReviewService()
 
     @State var highlightedDirectoryPath: String?
-    @State var openDocuments: [String: DocumentModel] = [:]
     @State var openTabPaths: [String] = []
     @State var pinnedTabPaths: Set<String> = []
     @State var previewTabPath: String?
@@ -243,7 +242,7 @@ struct EditorView: View {
             representedPath: selectedFilePath ?? fileSystem.rootPath,
             backgroundColor: colors.panelBackground,
             headersFillTitleBar: !isAgentMode,
-            documents: Array(openDocuments.values),
+            documents: openDocuments,
             buttonSpace: services.windowButtonSpace,
             conversation: conversation
         ))

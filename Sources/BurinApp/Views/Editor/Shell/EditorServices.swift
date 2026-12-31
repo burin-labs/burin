@@ -25,6 +25,7 @@ final class EditorServices: ObservableObject {
     /// Starts auto-save with the window.
     let autoSaveService = AutoSaveService.shared
 
+    let documents = OpenDocuments()
     let selection = SelectedFile()
     let caret = EditorCaret()
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
@@ -45,6 +46,7 @@ extension EditorView {
     var harnNotebook: HarnNotebook { services.harnNotebook }
     var harnNotebookRunner: HarnNotebookRunner { services.harnNotebookRunner }
     var caret: EditorCaret { services.caret }
+    var openDocuments: OpenDocuments { services.documents }
     var selectedFilePath: String? {
         get { services.selection.path }
         nonmutating set { services.selection.path = newValue }

@@ -93,10 +93,7 @@ extension EditorView {
     }
 
     func resetEditorStateForWorkspaceSwitch() {
-        for path in openTabPaths {
-            openDocuments[path]?.stopWatching()
-        }
-        openDocuments = [:]
+        openDocuments.closeAll()
         openTabPaths = []
         pinnedTabPaths = []
         previewTabPath = nil
@@ -186,9 +183,8 @@ extension EditorView {
 
     func handleOpenTabPathsChanged(_: [String]) {
         saveWorkspaceState()
-        UnsavedChangesManager.shared.openDocuments = openDocuments
         EditorStateProvider.shared.openTabPaths = openTabPaths
-        EditorStateProvider.shared.unsavedPaths = Set(openDocuments.filter { $0.value.hasUnsavedChanges }.map { $0.key })
+        EditorStateProvider.shared.unsavedPaths = Set(openDocuments.all.filter { $0.value.hasUnsavedChanges }.map { $0.key })
         publishAutomationSnapshot()
     }
 

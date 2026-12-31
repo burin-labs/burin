@@ -16,8 +16,8 @@ private let unsavedChangesLog = Logger(subsystem: "com.burin.code", category: "U
 final class UnsavedChangesManager: ObservableObject {
     static let shared = UnsavedChangesManager()
 
-    /// Registered open documents (set by EditorView)
-    var openDocuments: [String: DocumentModel] = [:]
+    /// The open documents of every window.
+    var openDocuments: [String: DocumentModel] { OpenDocuments.everywhere }
 
     /// Project root for cache directory
     var projectRoot: String?

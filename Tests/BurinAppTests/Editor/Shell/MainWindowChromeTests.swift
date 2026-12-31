@@ -16,10 +16,11 @@ final class MainWindowChromeTests: XCTestCase {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).txt")
         try Data().write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let document = DocumentModel(filePath: file.path)
+        let documents = OpenDocuments()
+        let document = try documents.open(file.path)
         let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let hosting = NSHostingView(rootView: chrome(file.path, .red, documents: [document]))
+        let hosting = NSHostingView(rootView: chrome(file.path, .red, documents: documents))
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
         XCTAssertEqual(window.representedURL?.path, file.path)
@@ -28,7 +29,7 @@ final class MainWindowChromeTests: XCTestCase {
         XCTAssertFalse(window.isDocumentEdited)
 
         document.content = "changed"
-        settle(0.3)
+        wait { window.isDocumentEdited }
         XCTAssertTrue(window.isDocumentEdited)
 
         hosting.rootView = chrome("/missing/draft.txt", .blue, headersFillTitleBar: false)
@@ -148,7 +149,7 @@ final class MainWindowChromeTests: XCTestCase {
     }
 
     private func chrome(
-        _ path: String?, _ color: Color, documents: [DocumentModel] = [],
+        _ path: String?, _ color: Color, documents: OpenDocuments = OpenDocuments(),
         headersFillTitleBar: Bool = true, space: WindowButtonSpace = WindowButtonSpace()
     ) -> MainWindowChrome {
         MainWindowChrome(
