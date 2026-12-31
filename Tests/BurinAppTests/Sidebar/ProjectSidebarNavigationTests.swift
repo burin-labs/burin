@@ -69,8 +69,13 @@ final class ProjectSidebarNavigationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: project) }
         let files = FileSystemModel()
         files.rootPath = project.path
+        let services = EditorServices()
+        services.paneSizes.fileTree = 260
+        // Widths are saved for every test process; a wide panel leaves room for one tab only.
+        services.paneSizes.assistant = 320
         let hosting = NSHostingView(rootView: EditorView(
-            initialProjectPath: nil, launchOptions: FirstRunLaunchOptions(arguments: []), fileSystem: files))
+            initialProjectPath: nil, launchOptions: FirstRunLaunchOptions(arguments: []),
+            services: services, fileSystem: files))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
