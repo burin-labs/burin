@@ -29,7 +29,7 @@ final class MainWindowChromeTests: XCTestCase {
         XCTAssertFalse(window.isDocumentEdited)
 
         document.content = "changed"
-        wait(until: { window.isDocumentEdited })
+        wait { window.isDocumentEdited }
         XCTAssertTrue(window.isDocumentEdited)
 
         hosting.rootView = chrome("/missing/draft.txt", .blue, headersFillTitleBar: false)
@@ -49,12 +49,12 @@ final class MainWindowChromeTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: chrome(nil, .red, space: space))
         window.layoutIfNeeded()
-        settle(0.2)
 
         let close = try XCTUnwrap(window.standardWindowButton(.closeButton))
         let zoom = try XCTUnwrap(window.standardWindowButton(.zoomButton))
-        let fromTop = window.frame.height - close.convert(close.bounds, to: nil).midY
-        XCTAssertEqual(fromTop, WorkbenchHeader.height / 2, accuracy: 1)
+        func fromTop() -> CGFloat { window.frame.height - close.convert(close.bounds, to: nil).midY }
+        wait { abs(fromTop() - WorkbenchHeader.height / 2) <= 1 }
+        XCTAssertEqual(fromTop(), WorkbenchHeader.height / 2, accuracy: 1)
         XCTAssertLessThan(zoom.convert(zoom.bounds, to: nil).maxX, space.leading)
 
         // AppKit drops every event in the process between "will" and "did", so post both.

@@ -168,14 +168,16 @@ final class ConversationStreamingTests: XCTestCase {
     }
 
     func testJumpsReachMessagesFarOffScreen() throws {
+        AccessibilityProbe.enable()
         let pane = try MountedAssistantPane(messageCount: 300)
         defer { pane.close() }
         let entries = pane.manager.entries
+        let targets = [0: "Question 0:", 151: "Answer 151.", 299: "Answer 299.", 40: "Question 40:"]
         for index in [0, 151, 299, 40] {
             try pane.jump(to: entries[index])
             pane.waitForAnimations()
             let words = try pane.visibleWords()
-            XCTAssertTrue(words.contains("\(index.isMultiple(of: 2) ? "Question" : "Answer") \(index)"), "\(index): \(words)")
+            XCTAssertEqual(targets.filter { words.contains($0.value) }.map(\.key), [index], words)
         }
         try pane.follower().follow()
         pane.waitForAnimations()

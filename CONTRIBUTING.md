@@ -17,8 +17,8 @@ like, and how contributions are licensed.
 
 ## Build and test
 
-Run `make setup` once. It installs the pinned Harn runtime and the Node
-workspace. Then:
+Run `make setup` once. It installs the pinned Harn runtime and, if pnpm is
+installed, the Node tools that lint the documentation. Then:
 
 | Task | Command |
 | --- | --- |
@@ -27,12 +27,19 @@ workspace. Then:
 | Run the Rust tests | `make test` |
 | Lint and format the Rust workspace | `make lint`, `make fmt` |
 | Build and test the Swift package (macOS) | `make swift-build`, `make swift-test` |
+| Run every Swift test before a merge, including those CI cannot run | `make swift-test-all` |
 | Run the Harn pipeline regressions | `pnpm run test:harn` |
+
+The Rust and Swift commands run at most two builds or test runs at once on one
+machine. A third waits and shows which ones are running. Set
+`BURIN_BUILD_SLOTS=0` to build without waiting, or another number to change the
+limit.
 
 Pass focused arguments with `ARGS`, for example `make test ARGS='-p burin-tui-util'`.
 Prerequisites are the Rust toolchain pinned in
-`crates/burin-tui/rust-toolchain.toml`, the Node version in `.node-version`,
-and, for the macOS IDE, Xcode with Swift 6.
+`crates/burin-tui/rust-toolchain.toml` and, for the macOS IDE, Xcode with
+Swift 6.2 or later. The `pnpm` commands also need pnpm and the Node version in
+`.node-version`.
 
 ## Open a pull request
 

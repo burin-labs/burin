@@ -347,6 +347,18 @@ final class EditorLargeFileHarness {
         return first
     }
 
+    /// Runs the main loop until the whole file is laid out. A slow machine
+    /// needs far longer than a fast one, so this waits for it to happen.
+    func finishLayout(timeout: TimeInterval = 60, file: StaticString = #filePath, line: UInt = #line) {
+        let start = Date()
+        let deadline = start.addingTimeInterval(timeout)
+        while unlaidCharacter != nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        print("Layout of \(nsContent.length) characters finished after \(String(format: "%.2f", -start.timeIntervalSinceNow)) s")
+        XCTAssertNil(unlaidCharacter, "the file was never fully laid out", file: file, line: line)
+    }
+
     private var visibleCharacters: ClosedRange<Int> {
         guard let layoutManager = textView.layoutManager, let container = textView.textContainer else { return 0...0 }
         let rect = scrollView.contentView.bounds.offsetBy(dx: 0, dy: -textView.textContainerOrigin.y)

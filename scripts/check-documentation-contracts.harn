@@ -46,20 +46,25 @@ fn main(harness: Harness) {
       placed_at = placed_at + {[overlay.from]: overlay.to}
     }
   }
-  const errors = examples.errors + link_errors(harness.fs, root, files, placed_at)
-    + help_frontmatter_errors(harness.fs, root)
+  let errors = examples.errors + link_errors(harness.fs, root, files, placed_at)
     + keybinding_errors(catalog, bindings)
     + command_label_errors(harness.fs, root, catalog)
-    + shortcut_errors(harness.fs, root, catalog, bindings)
-    + slash_errors(harness.fs, root)
-    + language_reference_errors(harness.fs, root)
-    + config_errors(harness.fs, root)
-    + help_coverage_errors(harness.fs, root)
+  // The public repository has no website, so it has no help pages to compare.
+  // A website without its help pages still fails.
+  const has_site = harness.fs.exists(path_join(root, "site"))
+  if has_site {
+    errors += help_frontmatter_errors(harness.fs, root)
+      + shortcut_errors(harness.fs, root, catalog, bindings)
+      + slash_errors(harness.fs, root)
+      + language_reference_errors(harness.fs, root)
+      + config_errors(harness.fs, root)
+      + help_coverage_errors(harness.fs, root)
+  }
   for error in errors {
     harness.stdio.eprintln("documentation contract: ${error}")
   }
   harness.stdio.println(
-    "Documentation: files=${len(files)} packageExamples=${examples.checked} defects=${len(errors)}",
+    "Documentation: files=${len(files)} packageExamples=${examples.checked} helpPages=${has_site ? "checked" : "skipped, no site folder"} defects=${len(errors)}",
   )
   harness.runtime.exit(len(errors) == 0 ? 0 : 1)
 }

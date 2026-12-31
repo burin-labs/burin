@@ -36,9 +36,10 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
         with:
-          path: |
+          path: &rust-cache-paths |
             ~/.cargo/registry
             ~/.cargo/git
             crates/burin-tui/target
@@ -48,6 +49,13 @@ jobs:
         run: cargo fmt --all --check
       - name: Check the TUI and headless binaries
         run: cargo check --locked -p burin-tui-app -p burin-tui-headless
+      # Pull requests read the caches and never write them. Their copies would
+      # push the ones from main out of the repository's 10 GB.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: *rust-cache-paths
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   harn:
     name: Harn pipelines
@@ -71,17 +79,81 @@ jobs:
           rg --version | head -1
           python3 -m pytest --version
       - name: Install the pinned Harn runtime
+        id: harn
         run: ./scripts/fetch-harn.sh
+      # The quick checks come first, and each step below runs even if an earlier
+      # one failed, so one run reports every failure.
+      - name: Check that the IDE takes its colors and metrics from the design system
+        run: |
+          ./scripts/harnw test scripts/tests/test_check_chrome_colors_harn.harn
+          ./scripts/harnw run scripts/check-chrome-colors.harn -- --check
+      - name: Check the documentation links and the menu and shortcut catalog
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: ./scripts/harnw run scripts/check-documentation-contracts.harn
       - name: Run the pipeline regression tests
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         env:
           HARN_STATE_DIR: Sources/BurinCore/Resources/pipeline-tests/tests/.harn-state
         run: |
           mkdir -p "$RUNNER_TEMP/harn-test"
           TMPDIR="$RUNNER_TEMP/harn-test" ./scripts/harnw test Sources/BurinCore/Resources/pipeline-tests/tests/ --parallel
 
+  # The Swift package links one Rust library and its tests drive one Rust binary.
+  # Each has its own job, because together they took 31 minutes on one runner.
+  swift-rust:
+    name: Rust ${{ matrix.target }} (macOS)
+    if: github.repository == 'burin-labs/burin'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - target: host-core
+            folder: crates/burin-tui/target/host-core
+            output: .build/host-core/debug/libburin_host_core_ffi.dylib
+          - target: tui-binary
+            folder: crates/burin-tui/target/debug
+            output: crates/burin-tui/target/debug/burin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &select-xcode
+        name: Select the newest installed Xcode
+        run: |
+          xcode="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          sudo xcode-select -s "$xcode"
+          swift --version
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: &swift-rust-cache-paths |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ matrix.folder }}
+          key: ${{ matrix.target }}-${{ runner.os }}-${{ hashFiles('crates/burin-tui/Cargo.lock', 'crates/burin-tui/rust-toolchain.toml', 'Makefile') }}
+          restore-keys: ${{ matrix.target }}-${{ runner.os }}-
+      - name: Build ${{ matrix.target }}
+        run: make ${{ matrix.target }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: *swift-rust-cache-paths
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Pack the result with its file mode
+        run: tar -czf ${{ matrix.target }}.tar.gz ${{ matrix.output }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: ${{ matrix.target }}.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
   swift:
     name: Swift package (macOS)
     if: github.repository == 'burin-labs/burin'
+    needs: swift-rust
     # The host core links the system SQLite, and its Rust binding calls
     # sqlite3_set_clientdata, which macOS 15's libsqlite3 lacks at run time.
     runs-on: macos-latest
@@ -90,31 +162,60 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Select the newest installed Xcode
-        run: |
-          xcode="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
-          sudo xcode-select -s "$xcode"
-          swift --version
-      - name: Fetch SSH-addressed package submodules over HTTPS
-        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+      - *select-xcode
       - name: Install the pinned Harn runtime
         run: ./scripts/fetch-harn.sh
-      - name: Build the package and the Rust host core it links
-        run: make swift-build ARGS=--build-tests
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: packages
+        with:
+          path: &swift-package-paths |
+            .build/artifacts
+            .build/checkouts
+            .build/repositories
+            .build/workspace-state.json
+          key: swift-packages-${{ hashFiles('Package.resolved') }}
+          restore-keys: swift-packages-
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/rust
+          merge-multiple: true
+      - name: Unpack the Rust library and binary
+        run: |
+          tar -xzf "$RUNNER_TEMP/rust/host-core.tar.gz"
+          tar -xzf "$RUNNER_TEMP/rust/tui-binary.tar.gz"
+      - name: Download the Swift packages
+        run: make swift-packages
+      - name: Check that the committed package versions resolve unchanged
+        run: git diff --exit-code Package.resolved
+      # Saved before the compile, so a compile error does not cost the next run
+      # the download again.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'pull_request' && steps.packages.outputs.cache-hit != 'true'
+        with:
+          path: *swift-package-paths
+          key: ${{ steps.packages.outputs.cache-primary-key }}
+      - name: Build the package
+        run: make -o host-core swift-build ARGS=--build-tests
       - name: Run the Swift tests
         # A CI runner has no login keychain to unlock; window-driving UI tests
         # need an interactive session. Hosted macOS runners also run with System
         # Integrity Protection off, so Burin refuses to start its agent sandbox
-        # there by design; the suites that start a real agent run are skipped.
+        # there by design; the tests that start a real agent run are skipped.
+        # Four of ChatHistoryReloadTests are among them, so only a full local run
+        # covers those. Verbose output names the tests that skip themselves.
         # The run timeline's wall-clock budgets measure dedicated hardware, not a
         # shared hosted runner.
         env:
           BURIN_SKIP_KEYCHAIN: "1"
         run: >-
-          make swift-test ARGS='--skip-build --parallel --skip UITests
+          make -o host-core -o tui-binary swift-test ARGS='--skip-build --parallel --verbose --skip UITests
           --skip NativeNotebookAcceptanceTests --skip ModelAccessReadinessTests
           --skip ProviderTurnGateTests --skip LocalModelTurnReadinessTests
           --skip AssistantModelRecoveryTests --skip ComposerAdmissionDraftTests
+          --skip ChatHistoryReloadTests/testReplySurvivesAReloadWithASavedChat
+          --skip ChatHistoryReloadTests/testReplySurvivesAReloadWithNoChatSelected
+          --skip ChatHistoryReloadTests/testReplySurvivesAFailedReload
+          --skip ChatHistoryReloadTests/testChatPickedDuringATurnIsShownWhenTheTurnEnds
           --skip testThePaneDetectorFindsGitThroughTheHarnAnswer
           --skip testLargeRunPaintsFirstCallWithin300ms
           --skip testManySpanCallBuildsItsFragmentsOnceAndQuickly'
@@ -124,7 +225,7 @@ jobs:
   status:
     name: CI status
     if: always() && github.repository == 'burin-labs/burin'
-    needs: [rust, harn, swift]
+    needs: [rust, harn, swift-rust, swift]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -133,4 +234,4 @@ jobs:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "job results: $RESULTS"
-          test "$RESULTS" = "success success success"
+          test "$RESULTS" = "success success success success"
