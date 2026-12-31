@@ -81,12 +81,15 @@ enum EditorAutomationSettings {
         normalizedPath(env(statePathKey))
     }
 
+    /// Where `MainThreadPerfRecorder` writes. Independent of `isEnabled`, so a
+    /// measured app does not also pay for automation snapshots.
     static var mainQueueProbePath: String? {
-        isEnabled ? normalizedPath(env(mainQueueProbePathKey)) : nil
+        normalizedPath(env(mainQueueProbePathKey))
     }
 
+    /// Known stall injected on every key press, to prove the rig sees one.
     static var mainQueueProbeControlMs: Int {
-        min(100, max(0, Int(env(mainQueueProbeControlKey) ?? "") ?? 0))
+        min(1_000, max(0, Int(env(mainQueueProbeControlKey) ?? "") ?? 0))
     }
 
     /// When set, automation submits this prompt through the real composer path
@@ -347,7 +350,6 @@ enum EditorAutomationRuntime {
     private(set) static var followUpsStarted = false
     private(set) static var steerStarted = false
     private static var heartbeatTimer: DispatchSourceTimer?
-    private static var mainQueueProbe: MainQueueLatencyProbe?
     private static var snapshotPublisher: (@MainActor () -> Void)?
     private static var accessibilityProbeInFlight = false
 
@@ -462,13 +464,6 @@ enum EditorAutomationRuntime {
     static func ensureHeartbeatPublisher(owner: ConversationManager, onTick: @escaping @MainActor () -> Void) {
         guard canPublishSnapshot(owner: owner) else { return }
         snapshotPublisher = onTick
-        if mainQueueProbe == nil, let path = EditorAutomationSettings.mainQueueProbePath {
-            mainQueueProbe = MainQueueLatencyProbe(
-                outputPath: path,
-                controlStallMs: EditorAutomationSettings.mainQueueProbeControlMs
-            )
-            mainQueueProbe?.start()
-        }
         guard heartbeatTimer == nil else { return }
 
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
@@ -493,8 +488,6 @@ enum EditorAutomationRuntime {
     static func resetForTests() {
         heartbeatTimer?.cancel()
         heartbeatTimer = nil
-        mainQueueProbe?.cancel()
-        mainQueueProbe = nil
         snapshotPublisher = nil
         mainActorHeartbeat = 0
         accessibilityProbeSequence = 0
@@ -510,128 +503,6 @@ enum EditorAutomationRuntime {
         submittedExecutionGeneration = nil
         submittedPrompt = nil
         steerStarted = false
-    }
-}
-
-/// Optional native UI-smoke instrument. A background timer posts one ping at
-/// a time to the main queue and records how long it waits to be served. This
-/// measures main-queue service latency, not rendered frame duration.
-private final class MainQueueLatencyProbe: @unchecked Sendable {
-    private let outputPath: String
-    private let controlStallMs: Int
-    private let queue = DispatchQueue(label: "com.burin.code.main-queue-probe", qos: .userInitiated)
-    private let lock = NSLock()
-    /// Timer and control work item are owned by `queue`.
-    private var timer: DispatchSourceTimer?
-    private var controlWorkItem: DispatchWorkItem?
-    private var pending = false
-    private var finished = false
-    private var samples = 0
-    private var overFrameSamples = 0
-    private var maxLatencyNs: UInt64 = 0
-
-    init(outputPath: String, controlStallMs: Int) {
-        self.outputPath = outputPath
-        self.controlStallMs = controlStallMs
-    }
-
-    func start() {
-        queue.async { [self] in
-            lock.lock()
-            let cancelled = finished
-            lock.unlock()
-            guard !cancelled else { return }
-            let timer = DispatchSource.makeTimerSource(queue: queue)
-            self.timer = timer
-            timer.schedule(deadline: .now() + .seconds(5), repeating: .milliseconds(2))
-            timer.setEventHandler { [weak self] in self?.tick() }
-            timer.resume()
-            queue.asyncAfter(deadline: .now() + .seconds(15)) { [weak self] in self?.finish() }
-        }
-    }
-
-    func cancel() {
-        lock.lock()
-        let alreadyFinished = finished
-        finished = true
-        lock.unlock()
-        guard !alreadyFinished else { return }
-        queue.async { [self] in
-            timer?.cancel()
-            timer = nil
-            controlWorkItem?.cancel()
-            controlWorkItem = nil
-            write(active: false, cancelled: true)
-        }
-    }
-
-    private func tick() {
-        lock.lock()
-        guard !finished else { lock.unlock(); return }
-        let firstTick = samples == 0 && !pending
-        guard !pending else { lock.unlock(); return }
-        pending = true
-        lock.unlock()
-        if firstTick {
-            write(active: true)
-            if controlStallMs > 0 {
-                let control = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    lock.lock()
-                    let cancelled = finished
-                    lock.unlock()
-                    guard !cancelled else { return }
-                    Thread.sleep(forTimeInterval: Double(controlStallMs) / 1_000)
-                }
-                controlWorkItem = control
-                DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1), execute: control)
-            }
-        }
-        let sentAt = DispatchTime.now().uptimeNanoseconds
-        DispatchQueue.main.async { [weak self] in self?.recordPing(sentAt: sentAt) }
-    }
-
-    private func recordPing(sentAt: UInt64) {
-        let delay = DispatchTime.now().uptimeNanoseconds - sentAt
-        lock.lock()
-        defer { lock.unlock() }
-        guard !finished else { return }
-        samples += 1
-        // One frame at 60 Hz. Count samples as well as the maximum so a
-        // single outlier stays visible instead of becoming a pass/fail bit.
-        if delay > 16_666_667 { overFrameSamples += 1 }
-        maxLatencyNs = max(maxLatencyNs, delay)
-        pending = false
-    }
-
-    private func finish() {
-        lock.lock()
-        guard !finished else { lock.unlock(); return }
-        finished = true
-        lock.unlock()
-        timer?.cancel()
-        timer = nil
-        controlWorkItem?.cancel()
-        controlWorkItem = nil
-        write(active: false)
-    }
-
-    private func write(active: Bool, cancelled: Bool = false) {
-        lock.lock()
-        let count = samples
-        let overFrameCount = overFrameSamples
-        let maximum = maxLatencyNs
-        lock.unlock()
-        let result: [String: Any] = [
-            "active": active,
-            "cancelled": cancelled,
-            "samples": count,
-            "overFrameSamples": overFrameCount,
-            "maxMainQueueLatencyMs": Double(maximum) / 1_000_000,
-            "controlStallMs": controlStallMs
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]) else { return }
-        try? data.write(to: URL(fileURLWithPath: outputPath), options: .atomic)
     }
 }
 

@@ -638,6 +638,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     func applicationWillFinishLaunching(_ notification: Notification) {
         ProcessSignalSupport.ignoreSIGPIPE()
 
+        MainThreadPerfRecorder.startIfRequested()
+
         // Apply the persisted conversation-language preference before
         // SwiftUI initializes any view — Foundation reads AppleLanguages
         // exactly once when bundles resolve their first localized string,

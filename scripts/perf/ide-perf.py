@@ -1,0 +1,746 @@
+#!/usr/bin/env python3
+"""Measure how fast a macOS editor feels, and compare two builds of it.
+
+  ide-perf.py --host MINI doctor                 can this host measure right now?
+  ide-perf.py --host MINI selftest               does the rig find a known delay?
+  ide-perf.py --host MINI build [REF]            release app bundle for a commit
+  ide-perf.py --host MINI run --app APP --trials 10 --out DIR
+  ide-perf.py --host MINI run --app HEAD_APP --baseline BASE_APP --trials 10 --out DIR
+  ide-perf.py compare BASE.json HEAD.json        paired deltas, 95% intervals
+
+Without --host, a command runs on this Mac and takes over its keyboard, mouse
+and screen. --app takes any editor; pick its shortcuts with --keymap and
+override one with --key NAME=CHORD. --scenarios limits the run.
+
+A measurement is `valid` or it is `invalid` with reasons. A locked or sleeping
+screen, a missing permission, a covered window, input that changed nothing, a
+busy host: each invalidates the scenario, and `compare` never counts it.
+
+--no-input needs no permission. It covers launch, memory, idle cost and, for
+Burin, one agent turn started through the app's own automation hook.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import plistlib
+import random
+import shlex
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = Path.home() / "burin-perf"
+REFRESH_MS = 1000 / 60
+WINDOW = [1440, 900]
+REPLY_MARKER = "PERF-REPLY-COMPLETE"
+
+COMMON = {
+    "palette": "cmd+shift+p", "quick_open": "cmd+p", "search": "cmd+shift+f", "next_tab": "cmd+shift+]",
+    "save": "cmd+s", "settings": "cmd+,", "editor_at": [0.45, 0.4],
+}
+KEYMAPS = {
+    "burin": {**COMMON, "sidebar": "cmd+b", "terminal": "cmd+`", "chat": "cmd+l", "chat_at": [0.86, 0.4]},
+    "vscode": {**COMMON, "sidebar": "cmd+b", "terminal": "ctrl+`"},
+    "zed": {**COMMON, "sidebar": "cmd+b", "terminal": "ctrl+`"},
+    "sublime": COMMON,
+    "codeedit": {**COMMON, "terminal": "cmd+shift+y"},
+}
+
+
+# ---------------------------------------------------------------- statistics
+
+def percentile(values, q):
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * q
+    low = int(position)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (position - low)
+
+
+def spread(name, values):
+    return {f"{name}_p50": percentile(values, 0.5), f"{name}_p95": percentile(values, 0.95), f"{name}_worst": max(values)}
+
+
+def frame_metrics(gaps, duration_ms):
+    """Hitch time is how late each frame was, as Apple defines it, per second."""
+    late = [max(0, round(gap / REFRESH_MS) - 1) for gap in gaps]
+    return {
+        "dropped_frames": sum(late),
+        "hitch_ms_per_s": sum(late) * REFRESH_MS / (duration_ms / 1000),
+        "frame_gap_worst": max(gaps),
+        "gaps_over_100ms": sum(gap > 100 for gap in gaps),
+    }
+
+
+def bootstrap(deltas, rounds=10_000):
+    rng = random.Random(1)
+    means = sorted(statistics.fmean(rng.choices(deltas, k=len(deltas))) for _ in range(rounds))
+    return means[int(rounds * 0.025)], means[int(rounds * 0.975)]
+
+
+# ------------------------------------------------------------------- driver
+
+class Invalid(Exception):
+    """This measurement cannot be trusted. The message says why."""
+
+
+class Driver:
+    def __init__(self):
+        source = HERE / "driver.swift"
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()[:12]
+        self.binary = ROOT / "bin" / f"driver-{digest}"
+        if not self.binary.exists():
+            self.binary.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["xcrun", "swiftc", "-O", str(source), "-o", str(self.binary)], check=True)
+        self.process = subprocess.Popen([str(self.binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def __call__(self, do, **command):
+        self.process.stdin.write(json.dumps({"do": do, **command}) + "\n")
+        self.process.stdin.flush()
+        line = self.process.stdout.readline()
+        if not line:
+            raise Invalid("the driver exited")
+        reply = json.loads(line)
+        if not reply.get("ok"):
+            raise Invalid(reply.get("error", "the driver gave no reason"))
+        return reply
+
+    def close(self):
+        self.process.stdin.close()
+        self.process.wait(timeout=20)
+
+
+def host_problems(state, needs_input=True):
+    problems = []
+    if not state["has_session"]:
+        problems.append("no GUI session")
+    if state["locked"]:
+        problems.append("the screen is locked")
+    if state["display_asleep"]:
+        problems.append("the display is asleep")
+    if needs_input and not state["screen_recording"]:
+        problems.append("Screen Recording is not granted")
+    if needs_input and not state["accessibility"]:
+        problems.append("Accessibility is not granted")
+    return problems + busy_problems()
+
+
+def busy_problems():
+    jobs = subprocess.run(["pgrep", "-f", "Runner.Worker"], capture_output=True, text=True).stdout.split()
+    return [f"{len(jobs)} CI job(s) are running on this host"] if jobs else []
+
+
+# ----------------------------------------------------------------- fixtures
+
+def swift_source(lines, seed):
+    rng, out = random.Random(seed), ["import Foundation", ""]
+    index = 0
+    while len(out) < lines:
+        index += 1
+        out += [
+            f"/// Computes step {index} of the generated pipeline.",
+            f"func step{seed}_{index}(_ input: [Int], label: String = \"step {index}\") -> Int {{",
+            f"    let offset = {rng.randrange(1000)}  // tuned by hand",
+            "    let total = input.reduce(0) { $0 + $1 &* offset }",
+            f"    guard total != {rng.randrange(9000)} else {{ return label.count }}",
+            "    return total % 7 == 0 ? total / 2 : total &+ offset",
+            "}", "",
+        ]
+    return "\n".join(out[:lines]) + "\n"
+
+
+def smoke_fixture():
+    name = "ui-smoke-prompt-reply.jsonl"
+    beside = HERE / name  # Where `--host` puts it.
+    return beside if beside.exists() else HERE.parent / "fixtures" / name
+
+
+def reply_text():
+    parts = []
+    for section in range(60):
+        parts.append(
+            f"## Finding {section + 1}\n\nThe loader reads **every** file before it filters, so `open()` runs for "
+            f"paths nobody asked for. Moving the filter ahead of the read removes {section * 3 + 5} calls.\n\n"
+            f"- Affected module: `Module{section}`\n- Risk: low\n\n"
+            f"```swift\nlet kept = paths.filter {{ $0.hasSuffix(\".swift\") }}\nfor path in kept {{ load(path, step: {section}) }}\n```\n"
+        )
+    return "\n".join(parts) + f"\n{REPLY_MARKER}\n"
+
+
+def make_fixture(root, file_count):
+    """A Git project that is byte-identical every time it is generated."""
+    if (root / ".complete").exists():
+        return root
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+    for index in range(file_count):
+        folder = root / "Sources" / f"Module{index // 50:03d}"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"File{index:05d}.swift").write_text(swift_source(40 + index % 160, index))
+    (root / "small.swift").write_text(swift_source(200, 900_001))
+    (root / "large.swift").write_text(swift_source(50_000, 900_002))
+    row = ",".join(f'{{"id":{n},"name":"item {n}","tags":["alpha","beta"]}}' for n in range(400))
+    (root / "longlines.json").write_text("[\n" + ",\n".join(f"[{row}]" for _ in range(40)) + "\n]\n")
+
+    # Burin's deterministic model: the UI smoke's fixture with a long reply.
+    text = f"<user_response>{reply_text()}</user_response><done>##DONE##</done>"
+    records = [json.loads(line) for line in smoke_fixture().read_text().splitlines() if line]
+    for record in records:
+        if record.get("id") == "reply":
+            record["text"] = text
+            record["stream_chunks"] = [text[at:at + 12] for at in range(0, len(text), 12)]
+    burin = root / ".burin"
+    burin.mkdir()
+    (burin / "mock.jsonl").write_text("".join(json.dumps(record) + "\n" for record in records))
+
+    git = ["git", "-c", "user.name=Perf Fixture", "-c", "user.email=perf@example.invalid", "-c", "commit.gpgsign=false"]
+    for step in (["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]):
+        subprocess.run(git + step, cwd=root, check=True)
+    (root / ".complete").write_text("")
+    return root
+
+
+def clone(source, target):
+    """An APFS clone: instant, and its pages start out of the file cache."""
+    shutil.rmtree(target, ignore_errors=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["cp", "-cR", str(source), str(target)], check=True)
+    return target
+
+
+def prepare_burin_home(home, project):
+    """First-run choices already made, so no card or wizard covers the window."""
+    shutil.rmtree(home, ignore_errors=True)
+    home.mkdir(parents=True)
+    path = str(project.resolve())
+    stamp = "2026-01-01T00:00:00.000Z"
+    (home / "workspace-trust.json").write_text(json.dumps({"version": 1, "entries": [{
+        "id": "sha256:" + hashlib.sha256(path.encode()).hexdigest(), "path": path,
+        "trustLevel": "trusted", "createdAt": stamp, "updatedAt": stamp}]}))
+    (home / "config.json").write_text(json.dumps(
+        {"privacy": {"inferenceReach": "anyHosted", "allowTrainingDiscounts": False}}))
+    (home / "wizard-completed").write_text(f"completed_at={stamp}\n")
+    (project / ".burin" / "testbench-settings.json").write_text(json.dumps(
+        {"mode": "mock", "mockFixturePath": str(project / ".burin" / "mock.jsonl"), "replayTapePath": ""}))
+
+
+# -------------------------------------------------------------------- trial
+
+class Trial:
+    def __init__(self, driver, options, app, index):
+        self.driver, self.options, self.index = driver, options, index
+        self.is_burin = options.keymap == "burin"
+        self.keys = options.keys
+        self.work = ROOT / "work"
+        self.app = Path(app).expanduser()
+        if not options.in_place:
+            self.app = clone(self.app, self.work / "app" / self.app.name)
+        self.project = clone(options.project, self.work / "project")
+        self.record = self.work / "main-thread.jsonl"
+        self.scenarios = {}
+        self.env = dict(options.env)
+        if self.is_burin:
+            home = self.work / "home"
+            prepare_burin_home(home, self.project)
+            self.env.update({"BURIN_HOME": str(home), "BURIN_SKIP_KEYCHAIN": "1", "BURIN_CACHE_DISABLE": "1"})
+            # Placeholders: the turn is mocked, and a real key must never be read.
+            self.env.update({name: "perf-placeholder" for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY")})
+            self.env["BURIN_UI_TEST_MAIN_QUEUE_PROBE_PATH"] = str(self.record)
+            self.env["BURIN_UI_TEST_MAIN_QUEUE_PROBE_CONTROL_MS"] = str(options.stall_ms)
+
+    def launch(self, **extra):
+        self.record.unlink(missing_ok=True)
+        args = ["-ApplePersistenceIgnoreState", "YES"] + self.options.arg
+        if self.is_burin:
+            args += ["-burin_hasCompletedOnboarding", "YES"]
+        env = {**self.env, **extra.pop("env", {})}
+        return self.driver("launch", app=str(self.app), args=args, env=env, **extra)
+
+    def measure(self, name, body):
+        """Run one scenario. Whatever goes wrong becomes its reason, not a gap."""
+        if self.skips(name):
+            return
+        entry = {"status": "invalid", "reasons": [], "samples": {}, "metrics": {}}
+        self.scenarios[name] = entry
+        try:
+            before = None if name.startswith("launch") else self.driver("usage")
+            result = body()
+            start = result.pop("start_ns", None) or before["ns"]
+            after = self.driver("usage")
+            entry["samples"] = {key: value for key, value in result.items() if key.endswith("_ms") and isinstance(value, list)}
+            entry["metrics"] = self.reduce(result, before, after)
+            entry["metrics"].update(self.main_thread(start, after["ns"], result.get("window_ms") or result.get("first_ms")))
+            if before:
+                seconds = (after["ns"] - before["ns"]) / 1e9
+                other = (after["other_cpu_s"] - before["other_cpu_s"]) / seconds
+                entry["other_cpu_cores"] = other
+                if other > self.options.max_other_cpu:
+                    entry["reasons"].append(f"other processes used {other:.1f} CPU cores")
+        except Invalid as problem:
+            entry["reasons"].append(str(problem))
+        except KeyError as missing:
+            entry["reasons"].append(f"no {missing} shortcut in the {self.options.keymap} keymap")
+        entry["reasons"] += busy_problems()
+        if self.options.no_input:
+            entry["reasons"] += [p for p in host_problems(self.driver("host"), needs_input=False) if p not in entry["reasons"]]
+        entry["status"] = "invalid" if entry["reasons"] else "valid"
+        print(f"  trial {self.index} {name}: {entry['status']} {'; '.join(entry['reasons'])}", file=sys.stderr, flush=True)
+
+    @staticmethod
+    def reduce(result, before, after):
+        metrics = {}
+        for key, value in result.items():
+            if key in ("gaps_ms", "duration_ms"):
+                continue
+            if key.endswith("_ms"):
+                metrics.update(spread(key[:-3], value if isinstance(value, list) else [value]))
+            elif key in ("idle_cpu_percent", "idle_wakeups_per_s"):
+                metrics[key] = value
+        if "gaps_ms" in result:
+            metrics.update(frame_metrics(result["gaps_ms"], result["duration_ms"]))
+        if before:
+            metrics["cpu_s"] = after["cpu_s"] - before["cpu_s"]
+        metrics["footprint_mb"] = after["footprint_mb"]
+        return metrics
+
+    def main_thread(self, start, end, visible_ms):
+        """What the app recorded about itself. Only Burin has this layer."""
+        if not self.is_burin:
+            return {}
+        time.sleep(0.4)  # The recorder writes within 250 ms.
+        lines = self.record.read_text().splitlines() if self.record.exists() else []
+        records = [json.loads(line) for line in lines]
+        if not any(record["kind"] == "start" for record in records):
+            raise Invalid("the app wrote no main-thread record; build it from a commit that has MainThreadPerfRecorder")
+        records = [record for record in records if start <= record["ns"] <= end]
+        busy = [record for record in records if record["kind"] == "busy"]
+        lengths = [record["ms"] for record in busy]
+        metrics = {
+            "main_stalls_16ms": sum(length > REFRESH_MS for length in lengths),
+            "main_stalls_100ms": sum(length > 100 for length in lengths),
+            "main_busy_worst": max(lengths, default=0),
+            "main_busy_total": sum(lengths),
+        }
+        waits = [record["ms"] for record in records if record["kind"] == "input"]
+        if waits:
+            metrics["input_wait_p95"] = percentile(waits, 0.95)
+        for name in {record["name"] for record in records if record["kind"] == "span"}:
+            metrics[f"span_{name}_p95"] = percentile([r["ms"] for r in records if r["name"] == name], 0.95)
+        if visible_ms is not None and "main_busy_worst" in metrics and lengths:
+            # Interactive: visible, then 500 ms with no main-thread task over 50 ms.
+            ready = start + visible_ms * 1e6
+            for record in busy:
+                if record["ms"] < 50 or record["ns"] + record["ms"] * 1e6 < ready:
+                    continue
+                if record["ns"] - ready > 500e6:
+                    break
+                ready = record["ns"] + record["ms"] * 1e6
+            metrics["interactive"] = (ready - start) / 1e6
+        return metrics
+
+    # Scenarios ------------------------------------------------------------
+
+    def repeat(self, count, open_key, close="escape", **options):
+        first, settle = [], []
+        for _ in range(count):
+            shown = self.driver("act", key=self.keys[open_key], **options)
+            first.append(shown["first_ms"])
+            settle.append(shown["settle_ms"])
+            if close:
+                self.driver("act", key=close, measure=False)
+        return {"first_ms": first, "settle_ms": settle}
+
+    def open_paths(self, *names):
+        for name in names:
+            if not (self.project / name).exists():
+                raise Invalid(f"the project has no {name}")
+        shown = [self.driver("act", open=str(self.project / name), min_area=0.05, timeout_ms=30_000) for name in names]
+        return {"first_ms": [s["first_ms"] for s in shown], "settle_ms": [s["settle_ms"] for s in shown]}
+
+    def typing(self, name):
+        path, at = self.project / name, self.keys["editor_at"]
+        self.driver("act", open=str(path), measure=False)
+        self.driver("act", click=at, measure=False)
+        rng = random.Random(self.index)
+        letters = [rng.choice("bcdfghjkmnpqrstvwxz") for _ in range(30)]
+        samples = self.driver("type", keys=letters, at=at)["samples_ms"]
+        self.driver("act", key=self.keys["save"], measure=False)
+        deadline = time.time() + 5
+        while "".join(letters) not in path.read_text():
+            if time.time() > deadline:
+                raise Invalid("the typed text never reached the file on disk")
+            time.sleep(0.1)
+        samples += self.driver("type", keys=["delete"] * len(letters), at=at)["samples_ms"]
+        return {"key_to_screen_ms": samples}
+
+    def scrolling(self, name):
+        self.driver("act", open=str(self.project / name), measure=False)
+        return self.driver("motion", at=self.keys["editor_at"], duration_ms=4_000)
+
+    def stream(self):
+        self.driver("act", key=self.keys["chat"], measure=False)
+        for letter in "summarize the loader":
+            self.driver("act", key=letter, measure=False)
+        shown = self.driver("act", key="return", quiet_ms=4_000, timeout_ms=120_000, min_area=0.002)
+        self.check_reply()
+        return shown
+
+    def check_reply(self, timeout=5):
+        deadline = time.time() + timeout
+        while not any(REPLY_MARKER in log.read_text(errors="replace") for log in (self.project / ".burin/logs").glob("*.md")):
+            if time.time() > deadline:
+                raise Invalid("the agent's reply never reached the conversation log")
+            time.sleep(0.05)
+
+    def idle(self):
+        seconds = self.options.idle_seconds
+        time.sleep(3)
+        before = self.driver("usage")
+        time.sleep(seconds)
+        after = self.driver("usage")
+        elapsed = (after["ns"] - before["ns"]) / 1e9
+        return {"idle_cpu_percent": 100 * (after["cpu_s"] - before["cpu_s"]) / elapsed,
+                "idle_wakeups_per_s": (after["wakeups"] - before["wakeups"]) / elapsed}
+
+    def run(self):
+        try:
+            if self.options.no_input:
+                self.run_without_input()
+            else:
+                self.run_with_input()
+        finally:
+            try:
+                self.driver("quit")
+            except Invalid:
+                pass
+        return {"trial": self.index, "scenarios": self.scenarios}
+
+    def run_without_input(self):
+        self.measure("launch_cold", lambda: self.launch(capture=False))
+        self.driver("quit")
+        self.measure("launch_warm", lambda: self.launch(capture=False))
+        self.measure("idle_empty", self.idle)
+        if not self.is_burin:
+            return
+        self.driver("quit")
+        automation = {
+            "BURIN_UI_AUTOMATION": "1", "BURIN_UI_TEST_PROJECT_PATH": str(self.project),
+            "BURIN_UI_TEST_FILE_PATH": str(self.project / "large.swift"),
+            "BURIN_UI_TEST_PROMPT": "summarize the loader",
+            "BURIN_UI_TEST_MOCK_FIXTURE": str(self.project / ".burin" / "mock.jsonl"),
+        }
+
+        def turn():
+            launched = self.launch(capture=False, env=automation)
+            self.check_reply(timeout=120)
+            return {"start_ns": launched["start_ns"], "reply_ms": self.driver("usage")["ns"] / 1e6 - launched["start_ns"] / 1e6}
+        self.measure("launch_and_turn", turn)
+
+    def run_with_input(self):
+        self.measure("launch_cold", self.launch)
+        self.driver("quit")
+        self.measure("launch_warm", self.launch)
+        if "launch_warm" not in self.scenarios:
+            self.launch()
+        self.driver("frame", size=WINDOW)
+        self.measure("idle_empty", self.idle)
+        if self.skips("open_project"):
+            self.driver("act", open=str(self.project), measure=False)
+        self.measure("open_project", lambda: self.driver("act", open=str(self.project), min_area=0.02, timeout_ms=60_000))
+        self.driver("still", quiet_ms=1_500, timeout_ms=60_000)
+        self.measure("open_small", lambda: self.open_paths("small.swift"))
+        self.measure("open_large", lambda: self.open_paths("large.swift"))
+        self.measure("open_longlines", lambda: self.open_paths("longlines.json"))
+        self.measure("switch_tabs", lambda: self.repeat(9, "next_tab", close=None, min_area=0.02))
+        self.measure("type_small", lambda: self.typing("small.swift"))
+        self.measure("type_large", lambda: self.typing("large.swift"))
+        self.measure("scroll_editor", lambda: self.scrolling("large.swift"))
+        self.measure("scroll_longlines", lambda: self.scrolling("longlines.json"))
+        self.measure("command_palette", lambda: self.repeat(5, "palette"))
+        self.measure("quick_open", lambda: self.repeat(5, "quick_open"))
+        self.measure("project_search", lambda: self.repeat(3, "search"))
+        self.measure("toggle_sidebar", lambda: self.repeat(6, "sidebar", close=None, min_area=0.05))
+        self.measure("toggle_terminal", lambda: self.repeat(6, "terminal", close=None, min_area=0.05))
+        self.measure("resize_window", lambda: self.driver("motion", resize=True, points_per_s=600, duration_ms=3_000))
+        self.measure("settings", lambda: self.repeat(3, "settings", min_area=0.05))
+        if self.is_burin:
+            self.measure("stream_reply", self.stream)
+            self.measure("scroll_conversation", lambda: self.driver(
+                "motion", at=self.keys["chat_at"], points_per_s=-1_800, duration_ms=3_000))
+        self.measure("idle_loaded", self.idle)
+        self.driver("png", path=str(self.options.out / f"trial-{self.index}.png"))
+
+    def skips(self, name):
+        if name == "launch_cold" and self.options.in_place:
+            return True  # Its pages may still be cached, so the name would be false.
+        return bool(self.options.scenarios) and name not in self.options.scenarios
+
+
+# ----------------------------------------------------------------- commands
+
+def app_identity(app):
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    binary = app / "Contents/MacOS" / info["CFBundleExecutable"]
+    return {"path": str(app), "version": info.get("CFBundleShortVersionString"),
+            "executable_sha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
+
+
+def summarize(trials):
+    summary = {}
+    for name in dict.fromkeys(name for trial in trials for name in trial["scenarios"]):
+        entries = [trial["scenarios"].get(name, {"status": "invalid", "reasons": ["not reached"]}) for trial in trials]
+        valid = [entry for entry in entries if entry["status"] == "valid"]
+        metrics = {}
+        for key in sorted({key for entry in valid for key in entry["metrics"]}):
+            values = [entry["metrics"][key] for entry in valid if key in entry["metrics"]]
+            metrics[key] = {"median": statistics.median(values), "min": min(values), "max": max(values), "n": len(values),
+                            "trial_sd": statistics.stdev(values) if len(values) > 1 else None}
+        summary[name] = {"valid": len(valid), "invalid": len(entries) - len(valid), "metrics": metrics,
+                         "reasons": sorted({reason for entry in entries for reason in entry["reasons"]})}
+    return summary
+
+
+def command_run(options):
+    options.out = Path(options.out).expanduser().resolve()
+    options.out.mkdir(parents=True, exist_ok=True)
+    options.project = Path(options.project).expanduser() if options.project else make_fixture(
+        ROOT / "fixtures" / f"project-{options.files}", options.files)
+    options.env = dict(pair.split("=", 1) for pair in options.env)
+    options.keys = {**KEYMAPS[options.keymap], **dict(pair.split("=", 1) for pair in options.key)}
+    driver = Driver()
+    state = driver("host")
+    problems = host_problems(state, needs_input=not options.no_input)
+    if problems and not options.no_input:
+        driver.close()
+        print("REFUSED: " + "; ".join(problems), file=sys.stderr)
+        return 3
+    apps = {"head": options.app}
+    if options.baseline:
+        apps["base"] = options.baseline
+    trials = {label: [] for label in apps}
+    for index in range(1, options.trials + 1):
+        # Alternate which build goes first, so drift does not favor either.
+        for label in sorted(apps, reverse=index % 2 == 0):
+            print(f"trial {index}/{options.trials} {label}", file=sys.stderr, flush=True)
+            trial = Trial(driver, options, apps[label], index)
+            try:
+                trials[label].append(trial.run())
+            except Invalid as problem:
+                trial.scenarios["session"] = {"status": "invalid", "reasons": [str(problem)], "samples": {}, "metrics": {}}
+                trials[label].append({"trial": index, "scenarios": trial.scenarios})
+                print(f"  trial {index} stopped: {problem}", file=sys.stderr)
+    driver.close()
+    paths = {}
+    for label, app in apps.items():
+        paths[label] = options.out / f"{label}.json"
+        paths[label].write_text(json.dumps({
+            "schema": 1, "app": app_identity(Path(app).expanduser()), "host": {"name": platform.node(), **state},
+            "keymap": options.keymap, "files": options.files, "stall_ms": options.stall_ms, "input": not options.no_input,
+            "summary": summarize(trials[label]), "trials": trials[label]}, indent=1))
+        print_summary(label, json.loads(paths[label].read_text()))
+        print(f"wrote {paths[label]}")
+    if options.baseline:
+        compare(paths["base"], paths["head"])
+    bad = sum(entry["invalid"] for label in apps for entry in summarize(trials[label]).values())
+    return 1 if bad else 0
+
+
+HEADLINES = ("first_p50", "first_p95", "settle_p50", "key_to_screen_p50", "key_to_screen_p95", "key_to_screen_worst",
+             "window_p50", "interactive", "reply_p50", "hitch_ms_per_s", "dropped_frames", "main_stalls_16ms",
+             "main_stalls_100ms", "main_busy_worst", "cpu_s", "footprint_mb", "idle_cpu_percent", "idle_wakeups_per_s")
+
+
+def print_summary(label, result):
+    print(f"\n{label}: {result['app']['path']}")
+    for name, entry in result["summary"].items():
+        print(f"  {name}: {entry['valid']} valid, {entry['invalid']} invalid" +
+              (f" ({'; '.join(entry['reasons'])})" if entry["reasons"] else ""))
+        for key in HEADLINES:
+            if key in entry["metrics"]:
+                value = entry["metrics"][key]
+                noise = f"  sd {value['trial_sd']:.2f}" if value["trial_sd"] is not None else ""
+                print(f"    {key:<20} {value['median']:>10.2f}  [{value['min']:.2f}, {value['max']:.2f}]{noise}")
+
+
+def compare(base_path, head_path):
+    base, head = (json.loads(Path(path).read_text()) for path in (base_path, head_path))
+    by_trial = [{trial["trial"]: trial["scenarios"] for trial in result["trials"]} for result in (base, head)]
+    rows, unmeasured = [], []
+    for name in dict.fromkeys([*base["summary"], *head["summary"]]):
+        pairs = [(by_trial[0][n][name]["metrics"], by_trial[1][n][name]["metrics"])
+                 for n in sorted(set(by_trial[0]) & set(by_trial[1]))
+                 if all(name in side[n] and side[n][name]["status"] == "valid" for side in by_trial)]
+        if len(pairs) < 5:
+            unmeasured.append(f"{name}: {len(pairs)} valid pairs, 5 needed")
+            continue
+        for key in sorted(set().union(*(set(b) | set(h) for b, h in pairs))):
+            both = [(b[key], h[key]) for b, h in pairs if key in b and key in h]
+            if len(both) < 5:
+                unmeasured.append(f"{name} {key}: {len(both)} valid pairs, 5 needed")
+                continue
+            low, high = bootstrap([h - b for b, h in both])
+            rows.append({"scenario": name, "metric": key, "pairs": len(both),
+                         "base": statistics.fmean(b for b, _ in both), "delta": statistics.fmean(h - b for b, h in both),
+                         "ci95": [low, high], "verdict": "worse" if low > 0 else "better" if high < 0 else "no clear change"})
+    print("\nhead minus base, paired by trial; every metric is lower-is-better")
+    print(f"{'scenario':<20}{'metric':<24}{'base':>10}{'delta':>10}   95% interval")
+    for row in rows:
+        if row["metric"] in HEADLINES or row["verdict"] != "no clear change":
+            print(f"{row['scenario']:<20}{row['metric']:<24}{row['base']:>10.2f}{row['delta']:>+10.2f}   "
+                  f"[{row['ci95'][0]:+.2f}, {row['ci95'][1]:+.2f}]  {row['verdict']}  n={row['pairs']}")
+    # About 1 metric in 20 is flagged by chance alone, so say how many were read.
+    print(f"{len(rows)} metrics compared, {sum(r['verdict'] != 'no clear change' for r in rows)} flagged")
+    if unmeasured:
+        print("NOT MEASURED:\n  " + "\n  ".join(unmeasured))
+    return {"rows": rows, "unmeasured": unmeasured}
+
+
+def command_compare(options):
+    result = compare(options.base, options.head)
+    if options.json:
+        Path(options.json).write_text(json.dumps(result, indent=1))
+    return 1 if result["unmeasured"] or not result["rows"] else 0
+
+
+def command_doctor(_options):
+    driver = Driver()
+    state = driver("host")
+    driver.close()
+    problems = host_problems(state)
+    print(json.dumps({**state, "ready": not problems, "problems": problems}, indent=1))
+    return 1 if problems else 0
+
+
+def command_selftest(options):
+    """The rig must report a delay it was not told about, and refuse a no-op."""
+    driver = Driver()
+    problems = host_problems(driver("host"))
+    if problems:
+        driver.close()
+        print("REFUSED: " + "; ".join(problems))
+        return 3
+    app = ROOT / "work" / "PerfTarget.app"
+    shutil.rmtree(app, ignore_errors=True)
+    (app / "Contents/MacOS").mkdir(parents=True)
+    shutil.copy(driver.binary, app / "Contents/MacOS/target")
+    (app / "Contents/Info.plist").write_text(
+        '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>target</string>'
+        '<key>CFBundleIdentifier</key><string>com.burin.perf-target</string><key>CFBundlePackageType</key><string>APPL</string>'
+        '<key>NSHighResolutionCapable</key><true/></dict></plist>')
+    results = {}
+    try:
+        for stall in (0, options.stall_ms):
+            driver("launch", app=str(app), env={"PERF_TARGET": "1", "PERF_TARGET_STALL_MS": str(stall)})
+            typed = driver("type", keys=["x", "delete"] * 30, at=[0.6, 0.5])["samples_ms"]
+            moved = driver("motion", at=[0.2, 0.5], duration_ms=4_000)
+            results[stall] = {**spread("key_to_screen", typed), **frame_metrics(moved["gaps_ms"], moved["duration_ms"])}
+            if stall == 0:
+                try:
+                    driver("act", key="cmd+j", timeout_ms=1_500)
+                    refused = False
+                except Invalid:
+                    refused = True
+            driver("quit")
+    finally:
+        driver.close()
+    quiet, slow = results[0], results[options.stall_ms]
+    typing = slow["key_to_screen_p50"] - quiet["key_to_screen_p50"]
+    hitch = slow["hitch_ms_per_s"] - quiet["hitch_ms_per_s"]
+    # The calibration app stalls on two scroll events a second.
+    checks = {
+        f"typing delay of {options.stall_ms} ms is reported as {typing:.1f} ms": abs(typing - options.stall_ms) <= REFRESH_MS,
+        f"scroll stalls of {2 * options.stall_ms} ms/s are reported as {hitch:.1f} ms/s": abs(hitch - 2 * options.stall_ms) <= 0.35 * 2 * options.stall_ms,
+        f"an undelayed window scrolls with {quiet['hitch_ms_per_s']:.1f} ms/s of hitches": quiet["hitch_ms_per_s"] < 10,
+        "a key that does nothing is refused": refused,
+    }
+    for text, passed in checks.items():
+        print(("PASS " if passed else "FAIL ") + text)
+    print(json.dumps(results, indent=1))
+    return 0 if all(checks.values()) else 1
+
+
+def command_build(options):
+    """Runs on the build host. `--host` has already delivered the commit."""
+    source, app = ROOT / "src", ROOT / "builds" / options.ref[:12] / "Burin Code.app"
+    if not app.exists():
+        subprocess.run(["git", "checkout", "-q", "--detach", options.ref], cwd=source, check=True)
+        env = {**os.environ, "BURIN_BUNDLE_CONFIGURATION": "release", "BURIN_DEV_SIGN_IDENTITY": "-",
+               "PATH": f"/opt/homebrew/bin:{Path.home()}/.cargo/bin:{os.environ['PATH']}"}
+        with open(ROOT / "build.log", "w") as log:
+            if subprocess.run(["nice", "./build-app-bundle.sh"], cwd=source, env=env, stdout=log, stderr=log).returncode:
+                print(f"build failed; see {ROOT / 'build.log'}", file=sys.stderr)
+                return 1
+        clone(source / "Burin Code.app", app)
+    print(app)
+    return 0
+
+
+def forward(host, argv, options):
+    """Copy the rig to `host` and run the same command there."""
+    if options.command == "build":
+        repo = HERE.parent.parent
+        sha = subprocess.run(["git", "rev-parse", f"{options.ref}^{{commit}}"], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+        subprocess.run(["ssh", host, "git init -q burin-perf/src"], check=True)
+        subprocess.run(["git", "push", "-q", "-f", f"ssh://{host}/~/burin-perf/src", f"{sha}:refs/perf/{sha[:12]}"], cwd=repo, check=True)
+        argv = ["build", sha]
+    subprocess.run(["ssh", host, "mkdir -p burin-perf/rig"], check=True)
+    files = [str(HERE / "ide-perf.py"), str(HERE / "driver.swift"), str(smoke_fixture())]
+    subprocess.run(["scp", "-q", *files, f"{host}:burin-perf/rig/"], check=True)
+    status = subprocess.run(["ssh", host, "python3 -u burin-perf/rig/ide-perf.py " + shlex.join(argv)]).returncode
+    if options.command == "run":
+        local = Path(options.out)
+        local.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["scp", "-q", "-r", f"{host}:{options.out}/.", str(local)])
+    return status
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--host", help="run on this Mac over ssh; results are copied back")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("doctor")
+    selftest = commands.add_parser("selftest")
+    selftest.add_argument("--stall-ms", type=int, default=80)
+    build = commands.add_parser("build")
+    build.add_argument("ref", nargs="?", default="HEAD")
+    run = commands.add_parser("run")
+    run.add_argument("--app", required=True)
+    run.add_argument("--baseline", help="second build, measured in alternation with --app")
+    run.add_argument("--trials", type=int, default=10)
+    run.add_argument("--out", required=True, help="absolute path, used on both machines")
+    run.add_argument("--keymap", choices=sorted(KEYMAPS), default="burin")
+    run.add_argument("--key", action="append", default=[], metavar="NAME=CHORD")
+    run.add_argument("--project", help="folder holding small.swift, large.swift and longlines.json")
+    run.add_argument("--files", type=int, default=5_000, help="size of the generated project")
+    run.add_argument("--scenarios", type=lambda text: text.split(","))
+    run.add_argument("--arg", action="append", default=[], help="extra argument for the app; write --arg=-flag for a dash")
+    run.add_argument("--in-place", action="store_true",
+                     help="run the app where it is, for one that keeps data beside its bundle; drops launch_cold")
+    run.add_argument("--env", action="append", default=[], metavar="K=V")
+    run.add_argument("--stall-ms", type=int, default=0, help="Burin only: known delay injected on each key press")
+    run.add_argument("--idle-seconds", type=float, default=15)
+    run.add_argument("--max-other-cpu", type=float, default=1.5, help="CPU cores other processes may use")
+    run.add_argument("--no-input", action="store_true")
+    compare_parser = commands.add_parser("compare")
+    compare_parser.add_argument("base")
+    compare_parser.add_argument("head")
+    compare_parser.add_argument("--json")
+    options = parser.parse_args()
+    if options.host and options.command != "compare":
+        argv = sys.argv[1:]
+        at = next(i for i, word in enumerate(argv) if word == "--host" or word.startswith("--host="))
+        del argv[at:at + (1 if "=" in argv[at] else 2)]
+        return forward(options.host, argv, options)
+    return {"doctor": command_doctor, "selftest": command_selftest, "build": command_build,
+            "run": command_run, "compare": command_compare}[options.command](options)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
