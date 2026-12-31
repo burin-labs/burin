@@ -1353,10 +1353,14 @@ def command_selftest(options):
                     refused = True
             driver("quit")
             driver("launch", app=str(app), env={"PERF_TARGET": "1", "PERF_TARGET_STALL_MS": str(stall), "PERF_TARGET_STREAM": "1"})
+            time.sleep(6)
             seen = driver("watch", duration_ms=4_000)
             results[stall].update({f"stream_{key}": value for key, value in {
                 **frame_metrics(seen["gaps_ms"], seen["duration_ms"]), "answer_worst": max(seen["answer_ms"])}.items()})
             driver("quit")
+        driver("launch", app=str(app), env={"PERF_TARGET": "1", "PERF_TARGET_STALL_MS": str(options.stall_ms), "PERF_TARGET_LATE_MS": "85"})
+        late = driver("type", keys=["x"] * 15 + ["delete"] * 15, at=[0.6, 0.5])
+        driver("quit")
     finally:
         driver.close()
     quiet, slow = results[0], results[options.stall_ms]
@@ -1373,6 +1377,8 @@ def command_selftest(options):
         f"stalls while it moves by itself are reported as {playing:.1f} ms/s": abs(playing - 2 * options.stall_ms) <= 0.25 * 2 * options.stall_ms,
         f"its slowest answer meanwhile is {answer:.1f} ms": 0.5 * options.stall_ms <= answer <= options.stall_ms + 2 * REFRESH_MS,
         f"by itself and undelayed it shows {quiet['stream_hitch_ms_per_s']:.1f} ms/s of hitches": quiet["stream_hitch_ms_per_s"] < 10,
+        f"{late['other_repaints']} late repaints were seen, and the quickest key still took {min(late['samples_ms']):.1f} ms":
+            late["other_repaints"] >= 10 and min(late["samples_ms"]) >= options.stall_ms,
         "a key that does nothing is refused": refused,
     }
     for text, passed in checks.items():

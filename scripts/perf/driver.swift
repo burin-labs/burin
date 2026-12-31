@@ -40,6 +40,8 @@ struct Change {
     /// How much text the watched area held in this frame, or nil when the
     /// change did not cover a good part of that area.
     let text: Int?
+    /// Where the watched line ended in this frame.
+    let lineEnd: Int?
     /// A blinking bar caret is a few points wide. Anything wider is content.
     var isContent: Bool { box.width > 4 }
     /// Too big for a block caret, such as an idle terminal's. Only changes
@@ -58,7 +60,7 @@ final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordi
     private var stopped: String?
     private var previous: CVPixelBuffer?
     private(set) var frames = 0
-    private var textArea: CGRect?
+    private var textArea: CGRect?, line: CGRect?
     private var recording: SCRecordingOutput?
 
     /// Records the screen to a movie at `path`, or stops when it is nil.
@@ -98,6 +100,15 @@ final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordi
 
     /// From now on, note whether each change filled `area` with text.
     func watchText(in area: CGRect?) { queue.sync { textArea = area } }
+
+    /// Watches where one line of text ends, and returns where it ends now.
+    func watchLine(in area: CGRect?) -> Int? {
+        queue.sync {
+            line = area
+            guard let area, let previous else { return nil }
+            return Self.end(previous, of: area)
+        }
+    }
 
     func start() throws {
         let done = DispatchSemaphore(value: 0)
@@ -160,8 +171,9 @@ final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordi
         if let textArea, found.box.intersection(textArea).height * found.box.intersection(textArea).width >= textArea.width * textArea.height / 4 {
             text = Self.edges(pixels, in: textArea)
         }
+        let lineEnd = line.map { Self.end(pixels, of: $0) }
         lock.lock()
-        changes.append(Change(ns: ticksToNs(shown), box: found.box, pixels: found.pixels, text: text))
+        changes.append(Change(ns: ticksToNs(shown), box: found.box, pixels: found.pixels, text: text, lineEnd: lineEnd))
         lock.broadcast()
         lock.unlock()
     }
@@ -180,6 +192,23 @@ final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordi
             where abs(Int(row[x * 4 + 1]) - Int(row[x * 4 + 5])) > 60 { count += 1 }
         }
         return count
+    }
+
+    /// The last column that differs from the plain background at the far right.
+    private static func end(_ frame: CVPixelBuffer, of area: CGRect) -> Int {
+        CVPixelBufferLockBaseAddress(frame, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(frame) else { return 0 }
+        let bounds = area.intersection(CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(frame), height: CVPixelBufferGetHeight(frame)))
+        var last = 0
+        for y in Int(bounds.minY)..<Int(bounds.maxY) {
+            let row = (base + y * CVPixelBufferGetBytesPerRow(frame)).assumingMemoryBound(to: UInt8.self)
+            var x = Int(bounds.maxX) - 1
+            let plain = Int(row[x * 4 + 1])
+            while x > max(last, Int(bounds.minX)), abs(Int(row[x * 4 + 1]) - plain) <= 60 { x -= 1 }
+            last = max(last, x)
+        }
+        return last
     }
 
     private static func difference(_ old: CVPixelBuffer, _ new: CVPixelBuffer) -> (box: CGRect, pixels: Int)? {
@@ -700,19 +729,29 @@ final class Session {
         let watcher = try live(), frame = try checkedWindow()
         guard let keys = command["keys"] as? [String], !keys.isEmpty else { throw Failure("nothing to type") }
         let at = try point(command["at"], in: frame)
-        let row = CGRect(x: frame.minX, y: at.y - 14, width: frame.width, height: 28)
-        var samples: [Double] = []
+        // The line has to grow or shrink by a letter. Any change at all is not
+        // enough: an app may repaint the line again, late, for the key before.
+        let line = CGRect(x: at.x - frame.width * 0.25, y: at.y - 5, width: frame.width * 0.4, height: 10)
+        guard var end = watcher.watchLine(in: line) else { throw Failure("no frame to read the line from") }
+        defer { _ = watcher.watchLine(in: nil) }
+        var samples: [Double] = [], early = 0
         for (index, key) in keys.enumerated() {
-            let start = try press(key)
-            guard let change = try watcher.firstChange(after: start, in: row, timeoutMs: 15_000) else {
-                throw Failure("key \(index + 1) of \(keys.count) never appeared on screen")
+            let start = try press(key), deadline = start + 15_000_000_000
+            var from = start, shown: Change?
+            while shown == nil {
+                guard nowNs() < deadline, let next = try watcher.firstChange(after: from, in: line, timeoutMs: ms(nowNs(), deadline)) else {
+                    throw Failure("key \(index + 1) of \(keys.count) never appeared on screen")
+                }
+                from = next.ns
+                if let now = next.lineEnd, key == "delete" ? now <= end - 4 : now >= end + 4 { (shown, end) = (next, now) } else { early += 1 }
             }
+            let change = shown!
             samples.append(ms(start, change.ns))
             // Uneven spacing, so presses do not lock to one phase of the refresh.
             sleepUntil(max(change.ns, start) + 60_000_000 + UInt64.random(in: 0..<17_000_000))
         }
         _ = try checkedWindow()
-        return ["samples_ms": samples]
+        return ["samples_ms": samples, "other_repaints": early]
     }
 
     /// Scrolls, or drags the window corner, at a steady speed and records when
@@ -1045,11 +1084,17 @@ final class Session {
 
 final class TargetView: NSView {
     private let stallMs = Double(ProcessInfo.processInfo.environment["PERF_TARGET_STALL_MS"] ?? "") ?? 0
+    /// Recolours the typed text this long after each key, as an editor that
+    /// highlights late does. It must not count as the next key being shown.
+    private let lateMs = Double(ProcessInfo.processInfo.environment["PERF_TARGET_LATE_MS"] ?? "") ?? 0
+    private var recoloured = false
     private var typed = "", offset = 0.0, lastHalfSecond: UInt64 = 0
     /// Moves the lines 60 times a second, with the same known stalls, the way
     /// an arriving reply does. No input is involved.
     func playStream() {
-        Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in self?.advance(by: 3) }
+        // Later than a launch takes to settle, since this never does.
+        let timer = Timer(fire: Date(timeIntervalSinceNow: 6), interval: 1 / 60, repeats: true) { [weak self] _ in self?.advance(by: 3) }
+        RunLoop.main.add(timer, forMode: .common)
     }
     private func advance(by points: Double) {
         let halfSecond = nowNs() / 500_000_000
@@ -1064,6 +1109,11 @@ final class TargetView: NSView {
         Thread.sleep(forTimeInterval: stallMs / 1_000)
         if event.keyCode == 51 { typed = String(typed.dropLast()) } else { typed += event.characters ?? "" }
         needsDisplay = true
+        guard lateMs > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + lateMs / 1_000) { [weak self] in
+            self?.recoloured.toggle()
+            self?.needsDisplay = true
+        }
     }
     /// Two stalls a second by the clock. AppKit merges scroll events, so
     /// counting them would not give a known rate.
@@ -1078,7 +1128,9 @@ final class TargetView: NSView {
             let y = (Double(line) * 24 + offset).truncatingRemainder(dividingBy: 960)
             NSRect(x: 40, y: y < 0 ? y + 960 : y, width: 200 + Double(line % 7) * 40, height: 10).fill()
         }
-        (typed as NSString).draw(at: NSPoint(x: 700, y: bounds.height / 2 - 8), withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)])
+        (typed as NSString).draw(at: NSPoint(x: 700, y: bounds.height / 2 - 22), withAttributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular), .foregroundColor: recoloured ? NSColor.blue : .black
+        ])
     }
 }
 
