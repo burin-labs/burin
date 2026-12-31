@@ -22,6 +22,9 @@ class LSPManager: ObservableObject {
 
     private var servers: [String: LanguageServerClient] = [:]
     private var serverSelections: [String: ResolvedLSPServer] = [:]
+    /// Servers being started, by their first candidate. Requests wait for
+    /// these: one sent to a server that is not running yet comes back empty.
+    private var startingServers: [String: Task<Void, Never>] = [:]
     private var projectRoot: String = ""
     private var registry: LSPServerRegistry
     private let projectDiscoveryEnabled: Bool
@@ -80,16 +83,18 @@ class LSPManager: ObservableObject {
             removeDiagnostics(owner: id)
             await client?.stop()
         }
+        guard let preferred = candidates.first else { return }
+        if let start = startingServers[preferred.sessionKey] { return await start.value }
         if candidates.contains(where: {
             serverSelections[$0.sessionKey] == $0 && servers[$0.sessionKey] != nil
         }) { return }
-        for candidate in candidates {
-            guard await startServer(resolved: candidate) else { continue }
-            return
+        let start = Task {
+            for candidate in candidates where await startServer(resolved: candidate) { return }
+            NotificationManager.shared.addNotification(.error("Failed to start \(preferred.serverName) LSP server"))
         }
-        if let candidate = candidates.first {
-            NotificationManager.shared.addNotification(.error("Failed to start \(candidate.serverName) LSP server"))
-        }
+        startingServers[preferred.sessionKey] = start
+        await start.value
+        if startingServers[preferred.sessionKey] == start { startingServers.removeValue(forKey: preferred.sessionKey) }
     }
 
     private func startServer(resolved: ResolvedLSPServer) async -> Bool {
@@ -258,6 +263,7 @@ class LSPManager: ObservableObject {
             Task { await client.stop() }
         }
         servers.removeAll()
+        startingServers.removeAll()
         serverSelections.removeAll()
         serverStatus.removeAll()
         diagnosticsByOwner.removeAll()
@@ -401,21 +407,23 @@ class LSPManager: ObservableObject {
 
     /// An editor started showing `path`. Balance with `closeDocument(path:)`.
     func openDocument(path: String, content: String) async {
-        editorCounts[path, default: 0] += 1
+        let editors = editorCounts[path, default: 0] + 1
+        editorCounts[path] = editors
         let ext = fileExtension(path)
+        // TSX/JSX need distinct languageId for proper JSX parsing
+        let langId = Self.documentLanguageId(forExtension: ext)
+        // Recorded first: a server that starts now is sent every open file. A
+        // second pane must not turn back the version the first has reached.
+        if editors == 1 || openDocuments[path] == nil {
+            openDocuments[path] = OpenDocumentSnapshot(content: content, version: 1, languageId: langId)
+        }
         await ensureServer(forExtension: ext, sourcePath: path)
         if ext != "harn" {
             await ensureRuleEngineServer()
         }
         // The editor can close while its server is still starting.
-        guard let editors = editorCounts[path] else { return }
+        guard editorCounts[path] != nil else { return }
         let uri = "file://\(path)"
-        // TSX/JSX need distinct languageId for proper JSX parsing
-        let langId = Self.documentLanguageId(forExtension: ext)
-        // A second pane must not turn back the version the first has reached.
-        if editors == 1 || openDocuments[path] == nil {
-            openDocuments[path] = OpenDocumentSnapshot(content: content, version: 1, languageId: langId)
-        }
         for entry in documentClientEntries(forExtension: ext, sourcePath: path) {
             do {
                 try await entry.client.openDocument(uri: uri, content: content, languageId: langId)
