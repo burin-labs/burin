@@ -66,6 +66,23 @@ final class BackgroundTaskStoreTests: XCTestCase {
         XCTAssertEqual(task.artifacts.last?.preview, "All tests passed")
     }
 
+    func testRestoredTaskWithNoRecordedTimeClaimsNoAgeOrDuration() throws {
+        let projectRoot = try makeProjectRoot()
+        let rootRunURL = projectRoot.appendingPathComponent("root-run.json")
+        try writeRunView(
+            to: rootRunURL, runID: "root-1", status: "completed", task: "Root task",
+            childRuns: [childRun(workerID: "worker-1", workerName: "Fixer", status: "completed", task: "Patch")]
+        )
+        let store = BackgroundTaskStore()
+        store.restore(trace: nil, runRecordPath: rootRunURL.path, projectRoot: projectRoot.path)
+
+        let task = try XCTUnwrap(store.tasks.first)
+        XCTAssertNil(task.latestTimestamp)
+        XCTAssertNil(task.elapsed)
+        XCTAssertFalse(task.events.isEmpty)
+        XCTAssertTrue(task.events.allSatisfy { $0.timestamp == nil })
+    }
+
     func testRestoreDoesNotEmitTerminalNotifications() throws {
         let projectRoot = try makeProjectRoot()
         let rootRunURL = projectRoot.appendingPathComponent("root-run.json")

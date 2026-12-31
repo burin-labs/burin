@@ -2,19 +2,17 @@ import SwiftUI
 
 struct TrustGraphSidebarView: View {
     @ObservedObject var store: HarnOrchestratorSidebarStore
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var expandedTraceIDs: Set<String> = []
     @State private var knownTraceIDs: Set<String> = []
     @State private var selectedTiers: Set<TrustRecordSummary.AutonomyTier> = []
     @State private var selectedOutcomes: Set<TrustRecordSummary.Outcome> = []
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
+        SidebarListDetail {
             listColumn
         } detail: {
             detailColumn
         }
-        .navigationSplitViewStyle(.balanced)
         .onAppear {
             syncExpandedTraceState()
             normalizeSelection()

@@ -34,8 +34,21 @@ extension ConversationManager {
         }
     }
 
+    /// Give a message a saved chat to land in. Without one, neither the pane's
+    /// save nor the runtime's session has a row, and the reply is lost.
+    func ensureSavedConversation() {
+        let history = ChatHistoryService.shared
+        guard usesChatHistorySessionGoal, history.projectRoot == projectRoot else { return }
+        if let selected = history.activeConversationId {
+            savedConversationID = savedConversationID ?? selected
+        } else {
+            savedConversationID = history.createConversation()
+        }
+    }
+
     /// Adopt the selected session before asynchronous transcript loading begins.
     func prepareTranscriptRestore(sessionID: String?, conversationID: UUID? = nil) {
+        if let conversationID { savedConversationID = conversationID }
         let sessionChanged = representedSessionID != sessionID
         if representedSessionID != sessionID {
             sessionInputs.reset()

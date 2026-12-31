@@ -67,17 +67,14 @@ private struct WorkflowNotificationRow: View {
                     Text(notification.title)
                         .font(.burin(BurinFontSize.body, weight: .semibold))
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(notification.kind.label)
-                        .font(.burin(BurinFontSize.caption))
-                        .foregroundColor(.secondary)
-                }
-
-                Spacer()
-
-                if let occurredAt = notification.occurredAt {
-                    Text(occurredAt.formatted(date: .abbreviated, time: .shortened))
-                        .font(.burin(BurinFontSize.caption))
-                        .foregroundColor(.secondary)
+                    FlowLayout(spacing: BurinSpacing.sm) {
+                        Text(notification.kind.label)
+                        if let occurredAt = notification.occurredAt {
+                            Text(occurredAt.formatted(date: .abbreviated, time: .shortened))
+                        }
+                    }
+                    .font(.burin(BurinFontSize.caption))
+                    .foregroundColor(.secondary)
                 }
             }
 

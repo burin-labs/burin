@@ -3986,3 +3986,5 @@
 "Stop debugging" = "Arrêter le débogage";
 "Toggle Breakpoint" = "Activer/désactiver le point d’arrêt";
 "Toggle Comment" = "Commenter/décommenter";
+"Could not refresh your chats" = "Impossible d’actualiser vos discussions";
+"Some chats may be missing or out of date. The chat you have open is not affected." = "Certaines discussions peuvent manquer ou ne pas être à jour. La discussion ouverte n’est pas affectée.";

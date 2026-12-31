@@ -3986,3 +3986,5 @@
 "Stop debugging" = "Interrompi il debug";
 "Toggle Breakpoint" = "Attiva/disattiva punto di interruzione";
 "Toggle Comment" = "Attiva/disattiva commento";
+"Could not refresh your chats" = "Impossibile aggiornare le chat";
+"Some chats may be missing or out of date. The chat you have open is not affected." = "Alcune chat potrebbero mancare o non essere aggiornate. La chat aperta non è interessata.";

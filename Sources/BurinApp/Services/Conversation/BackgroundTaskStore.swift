@@ -62,13 +62,13 @@ typealias BackgroundTaskArtifactLink = WorkerArtifact
 
 struct BackgroundTaskEvent: Identifiable, Equatable {
     let id: UUID
-    let timestamp: Date
+    let timestamp: Date?
     let status: BackgroundTaskStatus
     let label: String
     let detail: String?
 
     init(
-        timestamp: Date,
+        timestamp: Date?,
         status: BackgroundTaskStatus,
         label: String,
         detail: String? = nil
@@ -109,14 +109,15 @@ struct BackgroundTaskSnapshot: Identifiable, Equatable {
     var directives: [WorkerDirective] = []
     var pendingCancel: Bool = false
 
-    var latestTimestamp: Date {
-        finishedAt ?? lastObservedAt ?? startedAt ?? createdAt ?? firstObservedAt ?? .distantPast
+    /// Nil when the run record carries no time at all, so nothing shows a made-up age.
+    var latestTimestamp: Date? {
+        finishedAt ?? lastObservedAt ?? startedAt ?? createdAt ?? firstObservedAt
     }
 
-    var elapsed: TimeInterval {
+    var elapsed: TimeInterval? {
         let start = startedAt ?? createdAt ?? firstObservedAt ?? lastObservedAt
         let end = finishedAt ?? lastObservedAt ?? Date()
-        guard let start else { return 0 }
+        guard let start else { return nil }
         return max(0, end.timeIntervalSince(start))
     }
 
@@ -701,7 +702,7 @@ private extension BackgroundTaskStore {
                 if $0.latestTimestamp == $1.latestTimestamp {
                     return $0.workerName.localizedCaseInsensitiveCompare($1.workerName) == .orderedAscending
                 }
-                return $0.latestTimestamp > $1.latestTimestamp
+                return ($0.latestTimestamp ?? .distantPast) > ($1.latestTimestamp ?? .distantPast)
             }
     }
 

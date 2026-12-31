@@ -37,6 +37,7 @@ signal.signal(signal.SIGTERM, stopped)
 publish_marker(".started", "started")
 if "--fail-startup" in sys.argv:
     raise RuntimeError("controlled LSP startup failure")
+opened = set()
 while True:
     headers = {}
     line = sys.stdin.buffer.readline()
@@ -51,7 +52,10 @@ while True:
     if method == "initialize":
         publish_marker(".root", message["params"].get("rootUri", ""))
     if method == "textDocument/didOpen":
+        opened.add(message["params"]["textDocument"]["uri"])
         publish_marker(".opened", message["params"]["textDocument"]["text"])
+    if method == "textDocument/didClose":
+        publish_marker(".closed", message["params"]["textDocument"]["uri"])
     if method == "exit":
         break
     if "id" in message:
@@ -59,6 +63,9 @@ while True:
             (None if message["params"]["position"]["character"] == 1 else [])
             if method == "textDocument/references" else None
         )
+        if method == "textDocument/documentSymbol" and message["params"]["textDocument"]["uri"] in opened:
+            line = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}
+            result = [{"name": "found", "kind": 12, "range": line, "selectionRange": line}]
         body = json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}).encode()
         sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
         sys.stdout.buffer.flush()

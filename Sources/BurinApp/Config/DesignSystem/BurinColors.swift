@@ -23,52 +23,14 @@ enum BurinColors {
         }
     }
 
-    private static var roles: BurinThemeRoles {
-        semanticRoles(defaults: .standard)
-    }
+    /// The theme on screen. `ThemeManager` decides it; reading a color in a
+    /// view body redraws that view when it changes.
+    private static var theme: ActiveTheme { ActiveThemeStore.shared.theme }
+
+    private static var roles: BurinThemeRoles { theme.colors.roles }
 
     /// Generated per-mode accents for the selected pack and resolved scheme.
-    static var modeAccents: BurinThemeModeAccents {
-        semanticModeAccents(defaults: .standard)
-    }
-
-    static func semanticRoles(defaults: UserDefaults) -> BurinThemeRoles {
-        selectedColors(defaults: defaults).roles
-    }
-
-    /// Roles for the selected pack in an explicitly named scheme. Surfaces that
-    /// pin their own light/dark appearance — the terminal, for one — resolve
-    /// through this instead of the app-wide scheme preference.
-    static func semanticRoles(
-        scheme: BurinResolvedColorScheme,
-        defaults: UserDefaults = .standard
-    ) -> BurinThemeRoles {
-        selectedPack(defaults: defaults).colors(for: scheme).roles
-    }
-
-    static func selectedPack(defaults: UserDefaults) -> BurinThemePack {
-        defaults.string(forKey: ThemePreferenceKeys.pack)
-            .flatMap(BurinThemePack.init(rawValue:)) ?? .defaultPack
-    }
-
-    static func semanticModeAccents(defaults: UserDefaults) -> BurinThemeModeAccents {
-        selectedColors(defaults: defaults).modeAccents
-    }
-
-    static func selectedColors(defaults: UserDefaults) -> BurinThemeColors {
-        let pack = selectedPack(defaults: defaults)
-        let preference = defaults.string(forKey: ThemePreferenceKeys.colorScheme)
-            .flatMap(BurinColorScheme.init(rawValue:)) ?? .defaultScheme
-        let scheme: BurinResolvedColorScheme = switch preference {
-        case .dark:
-            .dark
-        case .light:
-            .light
-        case .system:
-            defaults.string(forKey: "AppleInterfaceStyle")?.lowercased() == "dark" ? .dark : .light
-        }
-        return pack.colors(for: scheme)
-    }
+    static var modeAccents: BurinThemeModeAccents { theme.colors.modeAccents }
 
     // MARK: - Backgrounds
 
@@ -187,24 +149,12 @@ enum BurinColors {
     /// Subtle internal separator, intentionally quieter than a pane boundary.
     static var border: Color { boundary(.separator) }
 
-    static func boundary(
-        _ role: BoundaryRole,
-        increasedContrast: Bool = false,
-        defaults: UserDefaults = .standard
-    ) -> Color {
-        Color(nsColor: boundaryNSColor(
-            role, increasedContrast: increasedContrast, defaults: defaults
-        ))
+    static func boundary(_ role: BoundaryRole, increasedContrast: Bool = false) -> Color {
+        Color(nsColor: boundaryNSColor(role, increasedContrast: increasedContrast))
     }
 
-    static func boundaryNSColor(
-        _ role: BoundaryRole,
-        increasedContrast: Bool = false,
-        defaults: UserDefaults = .standard
-    ) -> NSColor {
-        boundaryNSColor(
-            role, roles: semanticRoles(defaults: defaults), increasedContrast: increasedContrast
-        )
+    static func boundaryNSColor(_ role: BoundaryRole, increasedContrast: Bool = false) -> NSColor {
+        boundaryNSColor(role, roles: roles, increasedContrast: increasedContrast)
     }
 
     static func boundaryNSColor(
@@ -256,12 +206,12 @@ enum BurinColors {
 
         /// Background for a surface that pins its own light/dark appearance.
         static func background(_ scheme: BurinResolvedColorScheme) -> NSColor {
-            semanticRoles(scheme: scheme).background.nsColor
+            theme.pack.colors(for: scheme).roles.background.nsColor
         }
 
         /// Primary text for a surface that pins its own light/dark appearance.
         static func text(_ scheme: BurinResolvedColorScheme) -> NSColor {
-            semanticRoles(scheme: scheme).text.nsColor
+            theme.pack.colors(for: scheme).roles.text.nsColor
         }
 
         /// Accent for NSView-backed overlays and tooltips.

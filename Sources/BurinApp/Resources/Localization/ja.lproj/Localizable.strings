@@ -3986,3 +3986,5 @@
 "Stop debugging" = "デバッグを停止";
 "Toggle Breakpoint" = "ブレークポイントの切り替え";
 "Toggle Comment" = "コメントの切り替え";
+"Could not refresh your chats" = "チャットを更新できませんでした";
+"Some chats may be missing or out of date. The chat you have open is not affected." = "一部のチャットが表示されないか、古い可能性があります。開いているチャットには影響しません。";
