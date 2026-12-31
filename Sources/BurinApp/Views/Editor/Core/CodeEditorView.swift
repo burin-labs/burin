@@ -260,7 +260,7 @@ struct CodeEditorView: View {
 
                     // Only show minimap when editor is wide enough and file isn't too large
                     if showMinimap && lineCount > 10 && geo.size.width > 400
-                        && document.content.count < 500_000 {
+                        && document.content.utf8.count < 500_000 {
                         Divider()
                         EditorMinimapSidebar(
                             viewportState: viewportState,

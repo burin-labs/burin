@@ -430,6 +430,15 @@ enum NativeEditorSelectionEngine {
 }
 
 extension NSTextView {
+    /// The text as a native Swift string. `string` is a bridged UTF-16 object,
+    /// on which Swift's own string operations are many times slower, so text
+    /// leaves the editor through here before anything reads or compares it.
+    var nativeString: String {
+        var text = string
+        text.makeContiguousUTF8()
+        return text
+    }
+
     var burinSelectedRanges: [NSRange] {
         let ranges = selectedRanges.map(\.rangeValue)
         return ranges.isEmpty ? [selectedRange()] : ranges
