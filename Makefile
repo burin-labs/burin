@@ -1,4 +1,4 @@
-.PHONY: setup build run check test lint fmt host-core tui-binary swift-packages swift-build swift-test swift-test-all
+.PHONY: setup app build run check test lint fmt host-core tui-binary swift-packages swift-build swift-test swift-test-all
 
 # Plain commands for the Rust TUI and headless app, and for the Swift package.
 # Pass focused arguments with ARGS, for example:
@@ -46,7 +46,8 @@ fmt:
 
 # The Swift package links the Rust host core as a shared library, and its native
 # tests drive the `burin` binary. Both build from crates/burin-tui on macOS.
-HOST_CORE := $(CURDIR)/.build/host-core/debug
+PROFILE ?= debug
+HOST_CORE := $(CURDIR)/.build/host-core/$(PROFILE)
 # Kept apart from the TUI's own target folder: the two builds link SQLite
 # differently, and in one folder each would invalidate the other's crates.
 HOST_CORE_TARGET := $(CURDIR)/$(TUI)/target/host-core
@@ -58,9 +59,13 @@ host-core:
 	MACOSX_DEPLOYMENT_TARGET="$$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' $(CURDIR)/Sources/BurinApp/Info.plist)" \
 	LIBSQLITE3_SYS_USE_PKG_CONFIG=1 SQLITE3_NO_PKG_CONFIG=1 SQLITE3_STATIC=0 \
 	SQLITE3_LIB_DIR="$$SDK/usr/lib" SQLITE3_INCLUDE_DIR="$$SDK/usr/include" \
-	$(SLOT) cargo build --locked --target-dir $(HOST_CORE_TARGET) -p burin-host-core-ffi
+	$(SLOT) cargo build --locked --target-dir $(HOST_CORE_TARGET) -p burin-host-core-ffi $(if $(filter release,$(PROFILE)),--release)
 	mkdir -p $(HOST_CORE)
-	bash ./scripts/host-core/publish-library.sh $(HOST_CORE_TARGET)/debug/libburin_host_core_ffi.dylib $(HOST_CORE)/libburin_host_core_ffi.dylib
+	bash ./scripts/host-core/publish-library.sh $(HOST_CORE_TARGET)/$(PROFILE)/libburin_host_core_ffi.dylib $(HOST_CORE)/libburin_host_core_ffi.dylib
+
+# "Burin Code.app", optimized, with Harn, the TUI program and all resources inside.
+app:
+	$(SLOT) ./build-app-bundle.sh
 
 swift-packages:
 	swift package resolve
