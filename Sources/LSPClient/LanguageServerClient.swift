@@ -89,7 +89,8 @@ public actor LanguageServerClient {
     private var isInitialized = false
     var serverCapabilities: LSPServerCapabilities = .none
     private var projectRoot = ""
-    private var openDocuments: Set<String> = []
+    /// The text the server has for each open document, by URI.
+    private var openDocuments: [String: (text: String, version: Int)] = [:]
     private var workProgress = LSPWorkProgress()
     private var progressWaiters: [UUID: ProgressWaiter] = [:]
     private var progressEvents: AsyncStream<(ProgressToken, Bool)>.Continuation?
@@ -184,10 +185,7 @@ public actor LanguageServerClient {
 
     private func startStderrDrain(handle: FileHandle) {
         stderrReadTask = Task.detached {
-            while !Task.isCancelled {
-                let data = handle.availableData
-                if data.isEmpty { break }
-            }
+            handle.discardOutput()
         }
     }
 
@@ -354,10 +352,19 @@ public actor LanguageServerClient {
 
     // MARK: - Document Sync
 
+    /// Opens the document, or brings it up to date if the server has it open.
+    public func sendDocument(uri: String, content: String, version: Int, languageId: String?) async throws {
+        if openDocuments[uri] == nil {
+            try await openDocument(uri: uri, content: content, languageId: languageId)
+        } else {
+            try await updateDocument(uri: uri, content: content, version: version)
+        }
+    }
+
     public func openDocument(uri: String, content: String, languageId: String? = nil) async throws {
-        guard isRunning, !openDocuments.contains(uri), let connection else { return }
+        guard isRunning, openDocuments[uri] == nil, let connection else { return }
         let documentURI = try DocumentURI(string: uri)
-        openDocuments.insert(uri)
+        openDocuments[uri] = (content, 1)
         connection.send(
             DidOpenTextDocumentNotification(
                 textDocument: TextDocumentItem(
@@ -370,20 +377,29 @@ public actor LanguageServerClient {
         )
     }
 
+    /// Sends nothing when the server already has this text at this version.
     public func updateDocument(uri: String, content: String, version: Int) async throws {
-        guard isRunning, openDocuments.contains(uri), let connection else { return }
+        guard isRunning, let sent = openDocuments[uri], let connection else { return }
+        guard version > sent.version || !content.isSameText(as: sent.text) else { return }
         let documentURI = try DocumentURI(string: uri)
+        // Versions must rise, also when the caller has begun counting again.
+        let version = max(version, sent.version + 1)
+        openDocuments[uri] = (content, version)
         connection.send(
             DidChangeTextDocumentNotification(
                 textDocument: VersionedTextDocumentIdentifier(documentURI, version: version),
-                contentChanges: [TextDocumentContentChangeEvent(text: content)]
+                contentChanges: [
+                    serverCapabilities.takesEdits
+                        ? TextDocumentChange.event(from: sent.text, to: content)
+                        : TextDocumentContentChangeEvent(text: content)
+                ]
             )
         )
     }
 
     public func closeDocument(uri: String) async throws {
         guard isRunning, let connection else { return }
-        openDocuments.remove(uri)
+        openDocuments.removeValue(forKey: uri)
         connection.send(
             DidCloseTextDocumentNotification(
                 textDocument: TextDocumentIdentifier(try DocumentURI(string: uri))

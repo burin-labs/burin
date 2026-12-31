@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import LSPClient
 import Combine
 import os
 
@@ -210,8 +211,19 @@ class DocumentModel: ObservableObject {
     @Published var content: String = "" {
         didSet {
             hasMergeConflictMarkers = GitConflictResolver.hasConflictMarkers(content)
-            differsFromDisk = content != savedContent
+            differsFromDisk = !content.isSameText(as: savedContent)
+            textSource = editorBeingRead
         }
+    }
+    /// The editor `content` last came from; nil after a reload, a format or an
+    /// agent's edit. Two panes can show one file.
+    private(set) weak var textSource: AnyObject?
+    private var editorBeingRead: AnyObject?
+
+    func take(_ text: String, from editor: AnyObject) {
+        editorBeingRead = editor
+        content = text
+        editorBeingRead = nil
     }
     private(set) var hasMergeConflictMarkers = false
     var hasUnsavedChanges: Bool { isUntitledDraft || differsFromDisk }
@@ -232,7 +244,7 @@ class DocumentModel: ObservableObject {
     @Published var isDeletedOnDisk: Bool = false
 
     @Published private var savedContent: String = "" {
-        didSet { differsFromDisk = content != savedContent }
+        didSet { differsFromDisk = !content.isSameText(as: savedContent) }
     }
     private var fileWatcher: DispatchSourceFileSystemObject?
     private var fileDescriptor: Int32 = -1
@@ -254,7 +266,7 @@ class DocumentModel: ObservableObject {
             } else { diskReadFailed = false }
         }
         hasMergeConflictMarkers = GitConflictResolver.hasConflictMarkers(content)
-        differsFromDisk = content != savedContent
+        differsFromDisk = !content.isSameText(as: savedContent)
         if !diskReadFailed { startWatching() }
     }
 
@@ -288,8 +300,24 @@ class DocumentModel: ObservableObject {
         }
     }
 
+    /// Changes the text as one step. It is saved too if it had no unsaved edits
+    /// and its file is as the document last read it.
+    func change(_ edit: (String) throws -> String) rethrows -> ProjectFileEditor.Outcome {
+        willSave.send()
+        let after = try edit(content)
+        guard !after.isSameText(as: content) else { return .unchanged }
+        let hadUnsavedChanges = hasUnsavedChanges
+        content = after
+        guard !hadUnsavedChanges, !diskReadFailed else { return .leftUnsaved }
+        readDiskChange()
+        guard conflict == nil, !isDeletedOnDisk, write() else { return .leftUnsaved }
+        return .saved
+    }
+
     @discardableResult
-    func save() async -> Bool {
+    func save() async -> Bool { write() }
+
+    private func write() -> Bool {
         guard !diskReadFailed else {
             lastError = "The file could not be read. Reopen it before saving; your editor changes are kept."
             return false
@@ -426,9 +454,15 @@ class DocumentModel: ObservableObject {
         // Don't reload if we just saved (avoid bounce from file watcher)
         guard !isSaving else { return }
         guard Date().timeIntervalSince(lastSaveTime) > 1.0 else { return }
+        readDiskChange()
+    }
 
+    /// Takes in a change made to the file by something else. Unsaved edits are
+    /// never replaced: they become a conflict for the person to settle.
+    func readDiskChange() {
         // Check if file was deleted
         guard FileManager.default.fileExists(atPath: filePath) else {
+            guard !isDeletedOnDisk else { return }
             isDeletedOnDisk = true
             NotificationManager.shared.addNotification(
                 .warning("\(fileName) was deleted on disk")
@@ -446,9 +480,12 @@ class DocumentModel: ObservableObject {
         }
 
         // If disk content matches what we have saved, nothing to do
-        guard newData != savedContent else { return }
+        guard !newData.isSameText(as: savedContent), newData != conflict?.diskContent else { return }
 
-        if hasUnsavedChanges {
+        if content.isSameText(as: newData) {
+            savedContent = newData
+            conflict = nil
+        } else if hasUnsavedChanges {
             // User has local edits AND file changed on disk — conflict!
             conflict = FileConflict(
                 filePath: filePath,

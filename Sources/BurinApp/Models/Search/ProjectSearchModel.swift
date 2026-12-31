@@ -115,14 +115,15 @@ class ProjectSearchModel: ObservableObject {
         guard canReplaceAll,
               let pattern = SearchPattern(query: request.query, caseSensitive: caseSensitive, regex: useRegex, wholeWord: wholeWord)
         else { return }
-        for (filePath, fileResults) in groupedResults {
-            guard let content = ProjectFileSearch.readText(filePath) else { continue }
-            var lines = content.components(separatedBy: "\n")
-            for result in fileResults where lines.indices.contains(result.lineNumber - 1) {
-                lines[result.lineNumber - 1] = pattern.replacing(lines[result.lineNumber - 1], with: replaceText)
-            }
+        for (filePath, _) in groupedResults {
             do {
-                try lines.joined(separator: "\n").write(toFile: filePath, atomically: true, encoding: .utf8)
+                // Every line, not the line numbers found: an open tab's unsaved
+                // edits can have moved them.
+                try ProjectFileEditor.change(filePath) { content in
+                    content.components(separatedBy: "\n")
+                        .map { pattern.replacing($0, with: replaceText) }
+                        .joined(separator: "\n")
+                }
             } catch {
                 projectSearchLogger.error("Failed to replace in \(filePath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
             }

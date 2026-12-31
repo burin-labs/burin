@@ -597,6 +597,7 @@ extension Notification.Name {
     static let editorCursorMoved = Notification.Name("burin.editorCursorMoved")
     static let editorVisibleRangeChanged = Notification.Name("burin.editorVisibleRangeChanged")
     static let editorContentDidChange = Notification.Name("burin.editorContentDidChange")
+    static let editorTextSettled = Notification.Name("burin.editorTextSettled")
     static let probeTypecheckSelection = Notification.Name("burin.probeTypecheckSelection")
 
     // MARK: - AI & Agent

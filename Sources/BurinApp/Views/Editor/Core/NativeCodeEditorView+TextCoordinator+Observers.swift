@@ -10,6 +10,7 @@
 //
 
 import AppKit
+import LSPClient
 import SwiftUI
 
 extension NativeCodeEditorView.Coordinator {
@@ -39,11 +40,28 @@ extension NativeCodeEditorView.Coordinator {
         return lineIndex.starts
     }
 
+    /// Makes the text view show `newText`, which came from outside: a reload, an
+    /// agent, a rename, the other pane. Only what differs is replaced, as one
+    /// undo step. Replacing everything unseen by the undo manager would leave
+    /// earlier steps pointing at the wrong text.
+    func takeOutsideChange(_ newText: String) {
+        guard let textView, let change = TextDifference.replacement(from: currentText, to: newText) else { return }
+        isTakingOutsideChange = true
+        defer { isTakingOutsideChange = false }
+        textView.breakUndoCoalescing()
+        guard textView.shouldChangeText(in: change.range, replacementString: change.text) else {
+            textView.string = newText
+            return
+        }
+        textView.replaceCharacters(in: change.range, with: change.text)
+        textView.didChangeText()
+        textView.breakUndoCoalescing()
+    }
+
     func textDidChange(_ notification: Notification) {
-        guard textView != nil else { return }
+        guard textView != nil, !isTakingOutsideChange else { return }
         let content = currentText
         isUpdatingFromTextView = true
-        lineIndex.isDocumentSource = true
         text = content
         isUpdatingFromTextView = false
         detectFileIndentation(content)
@@ -121,6 +139,7 @@ extension NativeCodeEditorView.Coordinator {
         shouldChangeTextIn affectedCharRange: NSRange,
         replacementString: String?
     ) -> Bool {
+        guard !isTakingOutsideChange else { return true }
         captureNextEditSeed(
             affectedCharRange: affectedCharRange,
             replacementString: replacementString,

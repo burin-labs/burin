@@ -21,9 +21,8 @@ final class EditorLineIndex {
     /// Counts the edits applied, so readers can tell whether text changed.
     private(set) var revision = 0
 
-    /// Whether the document last took its text from this editor. Another pane
-    /// showing the same file, or a reload, makes it false.
-    var isDocumentSource = false
+    private var lineChange: (line: Int, delta: Int)?
+    private var editsSinceTaken = 0
     /// How often `text(of:)` had to convert the whole text.
     private(set) var fullReads = 0
 
@@ -33,6 +32,8 @@ final class EditorLineIndex {
     private weak var storage: NSTextStorage?
 
     func rebuild(from text: NSString) {
+        lineChange = nil
+        editsSinceTaken += 2
         starts = NativeEditorSelectionEngine.lineStarts(in: text)
         length = text.length
         revision += 1
@@ -52,6 +53,8 @@ final class EditorLineIndex {
             editStart..<oldEnd, lineStart: starts[lower - 1], lines: lower..<upper, with: editedRange, in: text
         ) == true
         starts.replaceSubrange(lower..<upper, with: inserted)
+        lineChange = (lower - 1, inserted.count - (upper - lower))
+        editsSinceTaken += 1
         if delta != 0 {
             for index in (lower + inserted.count)..<starts.count {
                 starts[index] += delta
@@ -82,9 +85,9 @@ final class EditorLineIndex {
 
     /// Reads the whole text again and returns it if the copy kept edit by edit
     /// had drifted from it. Too slow for a key; for use before a save. Returns
-    /// nil when `documentText` did not come from this editor's copy.
+    /// nil when `documentText` is not what the copy holds.
     func correction(of documentText: String) -> String? {
-        guard isDocumentSource, let storage, let copy, copyRevision == revision, copy.string == documentText else { return nil }
+        guard let storage, let copy, copyRevision == revision, copy.string == documentText else { return nil }
         let actual = EditorTextCopy(storage.mutableString)
         guard !copy.isIdentical(to: actual) else { return nil }
         lineIndexLogger.fault("The editor's text copy did not match the text on screen; corrected before saving")
@@ -92,6 +95,13 @@ final class EditorLineIndex {
         self.copy = actual
         copyRevision = revision
         return actual.string
+    }
+
+    /// The first line touched since the last call and how many lines were added
+    /// or removed there, or nil unless exactly one edit was made.
+    func takeLineChange() -> (line: Int, delta: Int)? {
+        defer { editsSinceTaken = 0 }
+        return editsSinceTaken == 1 ? lineChange : nil
     }
 
     /// Line starts of `text`: the maintained index when `text` is what the

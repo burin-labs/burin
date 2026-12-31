@@ -46,7 +46,16 @@ class LSPManager: ObservableObject {
         var content: String
         var version: Int
         var languageId: String?
+        /// Whether `content` still has to be sent.
+        var isWaiting = false
     }
+
+    /// Counts down to sending each file's latest text.
+    private var typingPauses: [String: Task<Void, Never>] = [:]
+    /// The last send of each file; the next one waits for it.
+    private var sends: [String: Task<Void, Never>] = [:]
+    /// Long enough to skip most keys, short enough for diagnostics to feel live.
+    static let typingPause = Duration.milliseconds(300)
 
     init(registry: LSPServerRegistry? = nil) {
         self.registry = registry ?? LSPServerRegistry()
@@ -134,7 +143,9 @@ class LSPManager: ObservableObject {
         do {
             try await client.start(projectRoot: resolved.workspaceRoot ?? projectRoot)
             serverStatus[serverId] = true
-            await reopenDocumentsForPrimary(client, resolved: resolved)
+            await reopenDocuments { path in
+                resolved.fileExtensions.contains(fileExtension(path)) && resolved.contains(path: path)
+            }
             // F19: record the PID so we can target it for orphan cleanup
             // on the next restart without resorting to system-wide `pkill`.
             if let pid = await client.processIdentifier {
@@ -185,7 +196,7 @@ class LSPManager: ObservableObject {
             if let pid = await client.processIdentifier {
                 trackedLSPPids[ruleEngineServerId, default: []].insert(pid)
             }
-            await reopenDocumentsForRuleEngine(client)
+            await reopenDocuments { fileExtension($0) != "harn" }
             lspLog.info("[LSP] Harn rule engine started successfully")
         } catch {
             servers.removeValue(forKey: ruleEngineServerId)
@@ -343,49 +354,47 @@ class LSPManager: ObservableObject {
         }
     }
 
-    private func reopenDocumentsForRuleEngine(_ client: LanguageServerClient) async {
-        for (path, snapshot) in openDocuments where fileExtension(path) != "harn" {
-            do {
-                try await client.openDocument(
-                    uri: "file://\(path)",
-                    content: snapshot.content,
-                    languageId: snapshot.languageId
-                )
-                if snapshot.version > 1 {
-                    try await client.updateDocument(
-                        uri: "file://\(path)",
-                        content: snapshot.content,
-                        version: snapshot.version
-                    )
-                }
-            } catch {
-                lspLog.error("[LSP] Failed to resync rule-engine document \(path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-            }
+    /// Gives a server that has just started every open file it serves. Servers
+    /// that have the text already are not sent it again.
+    private func reopenDocuments(where serves: (String) -> Bool) async {
+        for path in openDocuments.keys where serves(path) {
+            openDocuments[path]?.isWaiting = true
+            await sendWaitingText(of: path)
         }
     }
 
-    private func reopenDocumentsForPrimary(
-        _ client: LanguageServerClient,
-        resolved: ResolvedLSPServer
-    ) async {
-        for (path, snapshot) in openDocuments where resolved.fileExtensions.contains(fileExtension(path)) && resolved.contains(path: path) {
-            do {
-                try await client.openDocument(
-                    uri: "file://\(path)",
-                    content: snapshot.content,
-                    languageId: snapshot.languageId
-                )
-                if snapshot.version > 1 {
-                    try await client.updateDocument(
-                        uri: "file://\(path)",
-                        content: snapshot.content,
-                        version: snapshot.version
-                    )
-                }
-            } catch {
-                lspLog.error("[LSP] Failed to resync document \(path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
+    private func send(_ snapshot: OpenDocumentSnapshot, of path: String, to client: LanguageServerClient) async {
+        do {
+            try await client.sendDocument(
+                uri: "file://\(path)", content: snapshot.content, version: snapshot.version, languageId: snapshot.languageId
+            )
+        } catch {
+            lspLog.error("[LSP] Failed to send \(path, privacy: .private(mask: .hash)) at version \(snapshot.version): \(error.localizedDescription)")
+        }
+    }
+
+    /// Every request about a file goes through here first, so that its server
+    /// answers for the text on screen. Returns once the text has been sent.
+    func sendWaitingText(of path: String) async {
+        typingPauses.removeValue(forKey: path)?.cancel()
+        if openDocuments[path]?.isWaiting == true, var snapshot = openDocuments[path] {
+            snapshot.isWaiting = false
+            openDocuments[path] = snapshot
+            let clients = documentClientEntries(forExtension: fileExtension(path), sourcePath: path).map(\.client)
+            let previous = sends[path]
+            sends[path] = Task {
+                await previous?.value
+                for client in clients { await send(snapshot, of: path, to: client) }
+                if openDocuments[path]?.version == snapshot.version { postTextSettled(path) }
             }
         }
+        await sends[path]?.value
+    }
+
+    /// Its language servers have this file's current text: ask them again now.
+    private func postTextSettled(_ path: String) {
+        guard !documentClientEntries(forExtension: fileExtension(path), sourcePath: path).isEmpty else { return }
+        NotificationCenter.default.post(name: .editorTextSettled, object: nil, userInfo: ["filePath": path])
     }
 
     private func openDocumentForFeature(
@@ -394,7 +403,9 @@ class LSPManager: ObservableObject {
         path: String,
         ext: String
     ) async {
-        guard let content = readFileContent(path: path) else { return }
+        await sendWaitingText(of: path)
+        // An open file was sent when it was opened, with its unsaved edits.
+        guard openDocuments[path] == nil, let content = readFileContent(path: path) else { return }
         let langId = Self.documentLanguageId(forExtension: ext)
         do {
             try await client.openDocument(uri: uri, content: content, languageId: langId)
@@ -415,7 +426,7 @@ class LSPManager: ObservableObject {
         // Recorded first: a server that starts now is sent every open file. A
         // second pane must not turn back the version the first has reached.
         if editors == 1 || openDocuments[path] == nil {
-            openDocuments[path] = OpenDocumentSnapshot(content: content, version: 1, languageId: langId)
+            openDocuments[path] = OpenDocumentSnapshot(content: content, version: 1, languageId: langId, isWaiting: true)
         }
         await ensureServer(forExtension: ext, sourcePath: path)
         if ext != "harn" {
@@ -423,14 +434,7 @@ class LSPManager: ObservableObject {
         }
         // The editor can close while its server is still starting.
         guard editorCounts[path] != nil else { return }
-        let uri = "file://\(path)"
-        for entry in documentClientEntries(forExtension: ext, sourcePath: path) {
-            do {
-                try await entry.client.openDocument(uri: uri, content: content, languageId: langId)
-            } catch {
-                lspLog.error("[LSP] Failed to open document for \(entry.id, privacy: .public) \(path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-            }
-        }
+        await sendWaitingText(of: path)
     }
 
     static func documentLanguageId(forExtension ext: String) -> String {
@@ -439,18 +443,27 @@ class LSPManager: ObservableObject {
             ?? ext
     }
 
-    func updateDocument(path: String, content: String, version: Int) async {
-        let ext = fileExtension(path)
-        let uri = "file://\(path)"
-        let langId = openDocuments[path]?.languageId ?? Self.documentLanguageId(forExtension: ext)
-        openDocuments[path] = OpenDocumentSnapshot(content: content, version: version, languageId: langId)
-        for entry in documentClientEntries(forExtension: ext, sourcePath: path) {
-            do {
-                try await entry.client.updateDocument(uri: uri, content: content, version: version)
-            } catch {
-                lspLog.error("[LSP] Failed to update document for \(entry.id, privacy: .public) \(path, privacy: .private(mask: .hash)) to version \(version): \(error.localizedDescription)")
-            }
+    /// Notes a file's new text and sends it once typing pauses. A request that
+    /// needs it sooner sends it at once.
+    func updateDocument(path: String, content: String) {
+        // Every pane showing the file reports the same change.
+        guard let snapshot = openDocuments[path], !snapshot.content.isSameText(as: content) else { return }
+        note(content, of: path)
+        typingPauses[path]?.cancel()
+        typingPauses[path] = Task {
+            try? await Task.sleep(for: Self.typingPause)
+            if !Task.isCancelled { await sendWaitingText(of: path) }
         }
+    }
+
+    private func note(_ content: String, of path: String) {
+        let last = openDocuments[path]
+        openDocuments[path] = OpenDocumentSnapshot(
+            content: content,
+            version: (last?.version ?? 1) + 1,
+            languageId: last?.languageId ?? Self.documentLanguageId(forExtension: fileExtension(path)),
+            isWaiting: true
+        )
     }
 
     func closeDocument(path: String) async {
@@ -462,6 +475,10 @@ class LSPManager: ObservableObject {
         let ext = fileExtension(path)
         let uri = "file://\(path)"
         openDocuments.removeValue(forKey: path)
+        typingPauses.removeValue(forKey: path)?.cancel()
+        await sends.removeValue(forKey: path)?.value
+        // Another tab can have opened the file again meanwhile.
+        guard editorCounts[path] == nil else { return }
         for entry in documentClientEntries(forExtension: ext, sourcePath: path) {
             do {
                 try await entry.client.closeDocument(uri: uri)
@@ -535,6 +552,7 @@ class LSPManager: ObservableObject {
         let ext = fileExtension(path)
         guard let client = client(forExtension: ext, sourcePath: path) else { return [] }
         let uri = "file://\(path)"
+        await sendWaitingText(of: path)
         do {
             return try await client.completions(uri: uri, line: line, character: character)
         } catch {
@@ -547,6 +565,7 @@ class LSPManager: ObservableObject {
         let ext = fileExtension(path)
         guard let client = client(forExtension: ext, sourcePath: path) else { return nil }
         let uri = "file://\(path)"
+        await sendWaitingText(of: path)
         do {
             return try await client.signatureHelp(uri: uri, line: line, character: character)
         } catch {
@@ -586,6 +605,7 @@ class LSPManager: ObservableObject {
             end: LSPPosition(line: line, character: character)
         )
 
+        await sendWaitingText(of: path)
         var actions: [LSPCodeAction] = []
         if let entry = primaryClientEntry(forExtension: ext, sourcePath: path) {
             do {
@@ -617,6 +637,7 @@ extension LSPManager {
     func resolveRepairEdit(path: String, repairId: String) async -> LSPWorkspaceEdit? {
         let ext = fileExtension(path)
         let uri = "file://\(path)"
+        await sendWaitingText(of: path)
         let preferredClients: [(id: String, client: LanguageServerClient)]
         if repairId.hasPrefix("rules/"), let ruleClient = ruleEngineClientEntry(forExtension: ext) {
             preferredClients = [ruleClient] + [primaryClientEntry(forExtension: ext, sourcePath: path)].compactMap { $0 }
@@ -657,6 +678,7 @@ extension LSPManager {
         await ensureServer(forExtension: ext, sourcePath: path)
         guard let client = client(forExtension: ext, sourcePath: path) else { return [] }
         let uri = "file://\(path)"
+        await sendWaitingText(of: path)
         do {
             return try await client.documentSymbols(uri: uri)
         } catch {
@@ -670,6 +692,7 @@ extension LSPManager {
         await ensureServer(forExtension: ext, sourcePath: path)
         guard let client = client(forExtension: ext, sourcePath: path) else { return [] }
         let uri = "file://\(path)"
+        await sendWaitingText(of: path)
         do {
             return try await client.documentSymbolsHierarchical(uri: uri)
         } catch {
@@ -680,6 +703,7 @@ extension LSPManager {
 
     /// Search workspace symbols across all active language servers
     func workspaceSymbols(query: String) async -> [LSPSymbolInfo] {
+        for (path, snapshot) in openDocuments where snapshot.isWaiting { await sendWaitingText(of: path) }
         var allSymbols: [LSPSymbolInfo] = []
         for (serverId, client) in servers where serverId != ruleEngineServerId {
             do {
@@ -700,25 +724,11 @@ extension LSPManager {
         if ext != "harn" {
             await ensureRuleEngineServer()
         }
-        let uri = "file://\(path)"
-
-        // Read the current file content from disk and send it to the LSP
-        guard let content = readFileContent(path: path) else { return }
-        let snapshot = openDocuments[path]
-        let nextVersion = max((snapshot?.version ?? 1) + 1, 2)
-        openDocuments[path] = OpenDocumentSnapshot(
-            content: content,
-            version: nextVersion,
-            languageId: snapshot?.languageId ?? Self.documentLanguageId(forExtension: ext)
-        )
-        for entry in documentClientEntries(forExtension: ext, sourcePath: path) {
-            do {
-                try await entry.client.openDocument(uri: uri, content: content, languageId: openDocuments[path]?.languageId)
-                try await entry.client.updateDocument(uri: uri, content: content, version: nextVersion)
-            } catch {
-                lspLog.error("[LSP] Diagnostics refresh sync failed for \(entry.id, privacy: .public) \(path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-            }
-        }
+        // The text on screen counts, also when the file on disk differs.
+        let openText = editorCounts[path] == nil ? nil : openDocuments[path]?.content
+        guard let content = openText ?? readFileContent(path: path) else { return }
+        note(content, of: path)
+        await sendWaitingText(of: path)
         // The LSP will publish diagnostics asynchronously via the diagnostics handler
     }
 

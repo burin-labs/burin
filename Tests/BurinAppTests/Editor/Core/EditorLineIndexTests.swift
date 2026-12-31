@@ -59,6 +59,35 @@ final class EditorLineIndexTests: XCTestCase {
         }
     }
 
+    /// Replacing the whole text behind the undo manager left earlier steps
+    /// pointing at the wrong place, so an undo could garble the file.
+    func testAnOutsideChangeIsOneUndoStepBetweenTheOthers() {
+        open("one\n👍 two\nthree\n")
+        // Each edit is an event of its own in the app.
+        undoHost.manager.groupsByEvent = false
+        undoHost.manager.beginUndoGrouping()
+        replace(NSRange(location: 14, length: 0), with: "typed ")
+        undoHost.manager.endUndoGrouping()
+        let typed = textView.string
+        let changed = "a new first line\n" + typed.replacingOccurrences(of: "👍", with: "👎")
+        received = ""
+        undoHost.manager.beginUndoGrouping()
+        coordinator.takeOutsideChange(changed)
+        undoHost.manager.endUndoGrouping()
+        XCTAssertEqual(textView.string, changed)
+        XCTAssertEqual(received, "", "the document already has it")
+        XCTAssertEqual(coordinator.lineIndex.starts, rebuilt())
+
+        undoHost.manager.undo()
+        XCTAssertEqual(textView.string, typed)
+        XCTAssertEqual(received, typed)
+        undoHost.manager.undo()
+        XCTAssertEqual(textView.string, "one\n👍 two\nthree\n")
+        undoHost.manager.redo()
+        undoHost.manager.redo()
+        XCTAssertEqual(textView.string, changed)
+    }
+
     func testIndexFollowsSeveralEditsInOneTransaction() {
         open("one\ntwo\nthree\nfour\n")
         textView.textStorage?.beginEditing()
@@ -175,9 +204,35 @@ final class EditorLineIndexTests: XCTestCase {
         driftSilently(to: "ONE")
         // The other pane has moved the document on; this one is behind.
         XCTAssertNil(coordinator.lineIndex.correction(of: "xone\ntwo\nnewer"))
-        // Same text again, but it came from the other pane.
-        coordinator.lineIndex.isDocumentSource = false
-        XCTAssertNil(coordinator.lineIndex.correction(of: received))
+        // Same text again: the document knows which pane it came from.
+        let document = DocumentModel(filePath: "/nonexistent/panes.txt")
+        let otherPane = EditorLineIndex()
+        document.take("a", from: coordinator.lineIndex)
+        XCTAssertTrue(document.textSource === coordinator.lineIndex)
+        document.take("a", from: otherPane)
+        XCTAssertTrue(document.textSource === otherPane)
+        document.content = "from an agent"
+        XCTAssertNil(document.textSource)
+    }
+
+    /// The outline moves its symbols by this until the server answers again.
+    func testReportsWhichLineAnEditTouchedAndHowManyItAdded() throws {
+        open("one\ntwo\nthree\nfour\n")
+        _ = coordinator.lineIndex.takeLineChange()
+        for (range, text, line, delta) in [
+            (NSRange(location: 5, length: 0), "x", 1, 0),
+            (NSRange(location: 5, length: 0), "\n\n", 1, 2),
+            (NSRange(location: 0, length: 8), "", 0, -3)
+        ] {
+            replace(range, with: text)
+            let change = try XCTUnwrap(coordinator.lineIndex.takeLineChange())
+            XCTAssertEqual(change.line, line)
+            XCTAssertEqual(change.delta, delta)
+            XCTAssertNil(coordinator.lineIndex.takeLineChange())
+        }
+        replace(NSRange(location: 0, length: 0), with: "a")
+        replace(NSRange(location: 0, length: 0), with: "b")
+        XCTAssertNil(coordinator.lineIndex.takeLineChange(), "two edits have no one line")
     }
 
     /// An edit the index never hears about, of the same length.

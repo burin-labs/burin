@@ -1,0 +1,124 @@
+import LSPClient
+import XCTest
+@testable import BurinApp
+
+/// A rename once wrote to disk behind an open tab, so saving the tab undid it
+/// and reloading the tab dropped the person's edits.
+@MainActor
+final class ProjectFileEditorTests: XCTestCase {
+    private var directory: URL!
+    private var previousDocuments: [String: DocumentModel] = [:]
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("file editor \(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        previousDocuments = UnsavedChangesManager.shared.openDocuments
+        UnsavedChangesManager.shared.openDocuments = [:]
+    }
+
+    override func tearDownWithError() throws {
+        UnsavedChangesManager.shared.openDocuments.values.forEach { $0.stopWatching() }
+        UnsavedChangesManager.shared.openDocuments = previousDocuments
+        try FileManager.default.removeItem(at: directory)
+    }
+
+    func testAClosedFileIsWritten() throws {
+        let path = try file("👍 old\n")
+        rename(path, line: 0, from: 3)
+        XCTAssertEqual(try disk(path), "👍 new\n")
+    }
+
+    func testACleanTabIsChangedAndSaved() throws {
+        let path = try file("old\n")
+        let document = open(path)
+        rename(path, line: 0, from: 0)
+        XCTAssertEqual(document.content, "new\n")
+        XCTAssertFalse(document.hasUnsavedChanges)
+        XCTAssertEqual(try disk(path), "new\n")
+    }
+
+    func testATabWithUnsavedEditsKeepsThemAndStaysUnsaved() throws {
+        let path = try file("old\n")
+        let document = open(path)
+        document.content = "typed\nold\n"
+        rename(path, line: 1, from: 0)
+        XCTAssertEqual(document.content, "typed\nnew\n")
+        XCTAssertTrue(document.hasUnsavedChanges)
+        XCTAssertNil(document.conflict)
+        XCTAssertEqual(try disk(path), "old\n")
+    }
+
+    func testACleanTabWhoseFileChangedOnDiskOverwritesNothing() throws {
+        let path = try file("old\n")
+        let document = open(path)
+        try "from elsewhere\n".write(toFile: path, atomically: true, encoding: .utf8)
+        rename(path, line: 0, from: 0)
+        XCTAssertEqual(document.content, "new\n")
+        XCTAssertEqual(document.conflict?.diskContent, "from elsewhere\n")
+        XCTAssertEqual(try disk(path), "from elsewhere\n")
+    }
+
+    func testAClosedFileThatChangesWhileItIsEditedIsLeftAlone() throws {
+        let path = try file("old\n")
+        XCTAssertThrowsError(try ProjectFileEditor.change(path) { _ in
+            try "from elsewhere\n".write(toFile: path, atomically: true, encoding: .utf8)
+            return "new\n"
+        })
+        XCTAssertEqual(try disk(path), "from elsewhere\n")
+    }
+
+    /// An agent's change used to replace the tab's text, unsaved edits and all.
+    func testAFileAnAgentChangedNeverReplacesUnsavedEdits() throws {
+        let path = try file("old\n")
+        let document = open(path)
+        document.content = "typed\n"
+        try "agent\n".write(toFile: path, atomically: true, encoding: .utf8)
+        document.readDiskChange()
+        XCTAssertEqual(document.content, "typed\n")
+        XCTAssertEqual(document.conflict?.diskContent, "agent\n")
+
+        document.resolveConflict(.reloadFromDisk)
+        try "agent again\n".write(toFile: path, atomically: true, encoding: .utf8)
+        document.readDiskChange()
+        XCTAssertEqual(document.content, "agent again\n")
+        XCTAssertFalse(document.hasUnsavedChanges)
+    }
+
+    func testReplaceInProjectChangesTheOpenTextWhereverItHasMoved() async throws {
+        let path = try file("old\n")
+        let document = open(path)
+        document.content = "typed old\n\nold\n"
+        let search = ProjectSearchModel()
+        search.projectRoot = directory.path
+        search.query = "old"
+        search.replaceText = "new"
+        search.search()
+        for _ in 0..<200 where search.isSearching { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertEqual(search.resultCount, 1)
+        search.replaceAll()
+        XCTAssertEqual(document.content, "typed new\n\nnew\n")
+        XCTAssertEqual(try disk(path), "old\n")
+    }
+
+    private func rename(_ path: String, line: Int, from character: Int) {
+        let range = LSPRange(start: LSPPosition(line: line, character: character),
+                             end: LSPPosition(line: line, character: character + 3))
+        ProjectFileEditor.apply(LSPWorkspaceEdit(changes: [
+            LSPFileURI.uri(forPath: path): [LSPTextEdit(range: range, newText: "new")]
+        ]))
+    }
+
+    private func file(_ text: String) throws -> String {
+        let path = directory.appendingPathComponent("\(UUID().uuidString).txt").path
+        try text.write(toFile: path, atomically: true, encoding: .utf8)
+        return path
+    }
+
+    private func open(_ path: String) -> DocumentModel {
+        let document = DocumentModel(filePath: path)
+        UnsavedChangesManager.shared.openDocuments[path] = document
+        return document
+    }
+
+    private func disk(_ path: String) throws -> String { try String(contentsOfFile: path, encoding: .utf8) }
+}

@@ -158,24 +158,18 @@ struct CodemodBatchApplyFailure: Equatable, Identifiable {
     }
 }
 
+@MainActor
 enum CodemodBatchApplier {
     static func apply(
         changes: [CodemodPreviewChange],
-        projectRoot: String,
-        fileManager: FileManager = .default
+        projectRoot: String
     ) -> CodemodBatchApplyResult {
         var result = CodemodBatchApplyResult()
         for change in changes where change.canApplyAfterReview {
             do {
                 let path = try resolvePath(change.path, projectRoot: projectRoot)
-                let source = try String(contentsOfFile: path, encoding: .utf8)
-                let edited = try UnifiedDiffApplier.apply(change.diff, to: source)
-                if edited != source {
-                    let directory = (path as NSString).deletingLastPathComponent
-                    try fileManager.createDirectory(atPath: directory, withIntermediateDirectories: true)
-                    try edited.write(toFile: path, atomically: true, encoding: .utf8)
-                    result.appliedPaths.insert(path)
-                }
+                let outcome = try ProjectFileEditor.change(path) { try UnifiedDiffApplier.apply(change.diff, to: $0) }
+                if outcome != .unchanged { result.appliedPaths.insert(path) }
                 result.appliedChangeIDs.insert(change.id)
             } catch {
                 result.failures.append(CodemodBatchApplyFailure(

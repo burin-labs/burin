@@ -107,6 +107,8 @@ extension NativeCodeEditorView {
         }
         var filePath: String?
         var isUpdatingFromTextView = false
+        /// While the text view takes a change made outside it.
+        var isTakingOutsideChange = false
         var language: String = ""
         var themeColors: ThemeColors?
         var currentFont: NSFont = .monospacedSystemFont(ofSize: 12, weight: .regular)

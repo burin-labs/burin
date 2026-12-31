@@ -360,13 +360,17 @@ public struct LanguageServerConfig: Sendable {
 public struct LSPServerCapabilities: Sendable, Equatable {
     public let supported: Set<LSPServerFeature>
     public let executeCommandNames: Set<String>
+    /// Whether the server takes edits, not only a document's full text.
+    public let takesEdits: Bool
 
     public init(
         supported: Set<LSPServerFeature>,
-        executeCommandNames: Set<String>
+        executeCommandNames: Set<String>,
+        takesEdits: Bool = false
     ) {
         self.supported = supported
         self.executeCommandNames = executeCommandNames
+        self.takesEdits = takesEdits
     }
 
     public func supports(_ feature: LSPServerFeature) -> Bool {
@@ -398,9 +402,15 @@ extension LSPServerCapabilities {
         if capabilities.codeActionProvider?.isSupported == true { supported.insert(.codeAction) }
         if capabilities.executeCommandProvider != nil { supported.insert(.executeCommand) }
         if capabilities.workspaceSymbolProvider?.isSupported == true { supported.insert(.workspaceSymbol) }
+        let changes: TextDocumentSyncKind? = switch capabilities.textDocumentSync {
+        case .options(let options): options.change
+        case .kind(let kind): kind
+        case nil: nil
+        }
         self.init(
             supported: supported,
-            executeCommandNames: Set(capabilities.executeCommandProvider?.commands ?? [])
+            executeCommandNames: Set(capabilities.executeCommandProvider?.commands ?? []),
+            takesEdits: changes == .incremental
         )
     }
 }

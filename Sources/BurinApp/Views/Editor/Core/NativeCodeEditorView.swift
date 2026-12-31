@@ -261,11 +261,10 @@ struct NativeCodeEditorView: NSViewRepresentable {
             context.coordinator.lastAppliedFoldedLines = foldedLines
         }
 
-        let didModelTextChange = !context.coordinator.isUpdatingFromTextView && context.coordinator.currentText != text
+        let didModelTextChange = !context.coordinator.isUpdatingFromTextView && !context.coordinator.currentText.isSameText(as: text)
         if didModelTextChange {
             let selectedRanges = textView.burinSelectedRanges
-            documentView.keepingPlace { textView.string = text }
-            context.coordinator.lineIndex.isDocumentSource = false
+            documentView.keepingPlace { context.coordinator.takeOutsideChange(text) }
             let textLength = (textView.string as NSString).length
             let clampedSelections = selectedRanges.map { range -> NSRange in
                 let safeLocation = min(range.location, textLength)
