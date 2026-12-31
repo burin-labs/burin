@@ -376,9 +376,10 @@ struct LLMPanelView: View {
                         .padding(.horizontal, 8)
                 }
             )
-
             .overlay(alignment: .top) {
-                if unreadState == .reading, conversation.entries.isEmpty { LoadingMessagesLine() }
+                if unreadState == .reading, conversation.entries.isEmpty {
+                    LoadingMessagesLine().id(conversation.savedChatID)
+                }
             }
 
             dispatcherChoiceBar
