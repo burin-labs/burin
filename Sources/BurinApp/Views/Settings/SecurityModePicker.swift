@@ -27,7 +27,7 @@ struct SecurityModePicker: View {
         } footer: {
             Text(Self.description(for: mode))
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.accent.opacity(0.7))
+                .foregroundColor(BurinColors.textMuted)
         }
     }
 

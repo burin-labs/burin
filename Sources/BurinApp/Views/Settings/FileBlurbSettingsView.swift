@@ -9,21 +9,14 @@ struct FileBlurbSettingsView: View {
     @FocusState private var modelFieldFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsRegistry.fileTreeCaptions.title)
-                .font(.headline)
-                .foregroundColor(BurinColors.accent)
-            Text("Descriptions written in your repository appear automatically. You can let a model fill the gaps within a daily limit for each project.")
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(.secondary)
-
+        Section {
             SettingsToggle(.fileCaptionModel, isOn: binding(\.enabled))
 
-            VStack(alignment: .leading, spacing: 10) {
+            Group {
                 HStack {
                     Text("Model")
                     Spacer()
-                    TextField("auto", text: $modelDraft)
+                    TextField("auto", text: $modelDraft, prompt: Text("auto").foregroundStyle(.secondary))
                         .textFieldStyle(.burin)
                         .frame(width: 220)
                         .accessibilityLabel("Caption model")
@@ -54,19 +47,23 @@ struct FileBlurbSettingsView: View {
             if let runReason, let explanation = Self.explanation(for: runReason) {
                 Text(explanation).font(.caption).foregroundColor(.secondary)
             }
-        }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRegistry.fileTreeCaptions)
-        .onAppear {
-            settings = FileBlurbSettings.load()
-            modelDraft = settings.model
-            runReason = FileBlurbStatus.reason
-        }
-        .onChange(of: modelFieldFocused) { _, focused in
-            if !focused { commitModelDraft() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .fileBlurbGenerationStatusChanged)) { _ in
-            runReason = FileBlurbStatus.reason
+        } header: {
+            SettingsSectionHeader(
+                SettingsRegistry.fileTreeCaptions.title,
+                help: String(localized: "Descriptions written in your repository appear automatically. You can let a model fill the gaps within a daily limit for each project."),
+                anchor: .setting(SettingsRegistry.fileTreeCaptions)
+            )
+            .onAppear {
+                settings = FileBlurbSettings.load()
+                modelDraft = settings.model
+                runReason = FileBlurbStatus.reason
+            }
+            .onChange(of: modelFieldFocused) { _, focused in
+                if !focused { commitModelDraft() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fileBlurbGenerationStatusChanged)) { _ in
+                runReason = FileBlurbStatus.reason
+            }
         }
     }
 

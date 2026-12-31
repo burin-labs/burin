@@ -15,6 +15,7 @@ import AppKit
 struct CodeBlockView: View {
     let language: String
     let code: String
+    var isStreaming = false
     @State private var isCopied = false
     @State private var isApplied = false
     @Environment(\.colorScheme) private var colorScheme
@@ -43,15 +44,15 @@ struct CodeBlockView: View {
             }
             .padding(.horizontal, BurinSpacing.sm)
             .padding(.vertical, BurinSpacing.xs)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.8))
+            .background(BurinColors.surfaceSubtle)
 
             // Syntax-highlighted code content
             ScrollView(.horizontal, showsIndicators: false) {
-                HighlightedCodeText(code: code, language: language, colorScheme: colorScheme)
+                HighlightedCodeText(code: code, language: language, colorScheme: colorScheme, isStreaming: isStreaming)
                     .padding(BurinSpacing.sm)
             }
         }
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
+        .background(BurinColors.sectionBackground)
         .continuousCornerRadius(BurinCornerRadius.md)
         .overlay(
             RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous)
@@ -156,21 +157,31 @@ private struct HighlightedCodeText: View {
     let code: String
     let language: String
     let colorScheme: ColorScheme
+    let isStreaming: Bool
+
+    private struct MemoKey: Hashable {
+        let code: String
+        let language: String
+        let isDark: Bool
+    }
+
+    private static let memo = RenderMemo<MemoKey, AttributedString>()
+    private static let highlighter = MultiLanguageHighlighter()
 
     var body: some View {
-        let attributed = highlightedString()
-        Text(attributed)
-            .textSelection(.enabled)
+        let key = MemoKey(code: code, language: language, isDark: isDark)
+        Text(Self.memo.value(for: key, cost: code.utf8.count, compute: highlightedString))
+            .font(.burin(BurinFontSize.body, design: .monospaced))
+            .textSelectionOnceWritten(isStreaming: isStreaming)
     }
 
     private func highlightedString() -> AttributedString {
-        let highlighter = MultiLanguageHighlighter()
-        let tokens = highlighter.highlightCode(code, language: language)
+        ConversationRenderDiagnostics.record(.highlight)
+        let tokens = Self.highlighter.highlightCode(code, language: language)
 
         var result = AttributedString()
         for (text, tokenType) in tokens {
             var segment = AttributedString(text)
-            segment.font = .burin(BurinFontSize.body, design: .monospaced)
             segment.foregroundColor = swiftUIColor(for: tokenType)
             result.append(segment)
         }

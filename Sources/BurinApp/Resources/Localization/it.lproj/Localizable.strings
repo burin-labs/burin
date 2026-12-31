@@ -308,7 +308,6 @@
 "Add Hook" = "Aggiungi hook";
 "Add Kubernetes manifests" = "Aggiungi manifesti Kubernetes";
 "Add Root" = "Aggiungi root";
-"Add Root..." = "Aggiungi root...";
 "Add Workspace Root" = "Aggiungi root dell'area di lavoro";
 "Add a comment before requesting changes." = "Aggiungi un commento prima di richiedere modifiche.";
 "Add a cursor above" = "Aggiungi un cursore sopra";
@@ -501,8 +500,6 @@
 "Auto-Review" = "Auto-revisione";
 "Auto-close brackets and quotes" = "Chiudi automaticamente parentesi e virgolette";
 "Auto-detect indentation" = "Rileva automaticamente l'indentazione";
-"Auto-generate conversation titles" = "Genera automaticamente i titoli delle conversazioni";
-"Auto-learned preferences" = "Preferenze apprese automaticamente";
 "Auto-redeploy" = "Ridistribuzione automatica";
 "Auto-redeploy on save" = "Ridispiega automaticamente al salvataggio";
 "Auto-redeploying" = "Ridistribuzione automatica in corso";
@@ -829,7 +826,6 @@
 "Context window:" = "Finestra contesto:";
 "Continue" = "Continua";
 "Continue %@" = "Continua %1$@";
-"Continue (F5)" = "Continua (F5)";
 "Continue child transcript" = "Continua la trascrizione figlia";
 "Continue to privacy choices" = "Continua alle scelte sulla privacy";
 "Continue to the demo step" = "Continua al passaggio demo";
@@ -849,6 +845,7 @@
 "Copied %@." = "Copiato %1$@.";
 "Copied profile bulletin JSON." = "Copiato il JSON del bollettino del profilo.";
 "Copy" = "Copia";
+"Copy command" = "Copia comando";
 "Copy Block" = "Copia blocco";
 "Copy File Name" = "Copia nome file";
 "Copy Filtered as JSON" = "Copia filtrato come JSON";
@@ -1384,7 +1381,6 @@
 "General" = "Generale";
 "Generate" = "Genera";
 "Generated" = "Generato";
-"Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise." = "Genera titoli concisi sul dispositivo — gratuiti e privati — quando Apple Intelligence è disponibile, altrimenti ricorre al modello cloud più economico.";
 "Generating edit..." = "Generazione della modifica...";
 "Generator" = "Generatore";
 "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor." = "Endpoint generico configurato dall'utente compatibile con OpenAI. Il contratto di rete che usa documenta nessun controllo di conservazione oltre a store, che un server locale non è tenuto a rispettare.";
@@ -1576,6 +1572,8 @@
 "Job" = "Lavoro";
 "Join" = "Unisci";
 "Join the lines" = "Unisci le righe";
+"Jump to latest" = "Vai al più recente";
+"Scroll to the newest message and keep following" = "Scorri fino al messaggio più recente e segui la risposta";
 "Jump to symbol %@" = "Vai al simbolo %1$@";
 "Jump to the next cursor or file location" = "Vai al cursore o alla posizione del file successiva";
 "Jump to the next search result (Enter)" = "Vai al risultato di ricerca successivo (Invio)";
@@ -1609,6 +1607,7 @@
 "LLM model" = "Modello LLM";
 "LSP servers" = "Server LSP";
 "Label" = "Etichetta";
+"Language and tips" = "Lingua e suggerimenti";
 "Language formatters" = "Formattatori della lingua";
 "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch." = "La lingua che l'agente usa nelle sue risposte. Il codice, i percorsi dei file, i nomi dei comandi e l'output degli strumenti rimangono nella loro forma originale. Modificando questo si aggiorna anche la lingua dell'interfaccia dell'IDE al prossimo avvio.";
 "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns." = "I contesti più ampi usano più VRAM. 32K è consigliato per la modifica del codice. Riduci se noti rallentamenti.";
@@ -1803,9 +1802,11 @@
 "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON." = "Capitano della coda PR multi-repo. Harn gestisce l'orchestrazione; questa schermata riflette il più recente sweep + JSON del ciclo di vita.";
 "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses." = "Muse Wonder è offerto solo in modalità standard sull’API del modello, che non addestra su richieste o risposte.";
 "Name" = "Nome";
+"Name sessions from the work" = "Assegna i nomi alle sessioni dal lavoro";
+"Name sessions on this device" = "Assegna i nomi alle sessioni su questo dispositivo";
+"Use my first line" = "Usa la mia prima riga";
 "Name is required" = "Il nome è obbligatorio";
 "Name:" = "Nome:";
-"Navigate" = "Naviga";
 "Navigate to this code scope" = "Vai a questo ambito di codice";
 "Needs attention" = "Richiede attenzione";
 "Needs review" = "Da rivedere";
@@ -2240,8 +2241,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "La patch non corrisponde più alla riga %1$lld: previsto %2$@, trovato %3$@";
 "Path:" = "Percorso:";
 "Pause" = "Pausa";
-"Pause (F6)" = "Pausa (F6)";
-"Pause (⌘⌃Y)" = "Pausa (⌘⌃Y)";
 "Pause all panes" = "Metti in pausa tutti i pannelli";
 "Pause teaching replay" = "Metti in pausa la riproduzione didattica";
 "Pause to evaluate" = "Metti in pausa per valutare";
@@ -2402,7 +2401,6 @@
 "Raw record" = "Record grezzo";
 "Re-anchor" = "Riancora";
 "Re-anchor Workspace" = "Rian c ora area di lavoro";
-"Re-anchor Workspace..." = "Rian c ora area di lavoro...";
 "Re-check" = "Ricontrolla";
 "Reachable" = "Raggiungibile";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "Leggi /.well-known/mcp.json e compila l'endpoint MCP.";
@@ -2501,6 +2499,8 @@
 "Remove worktree at %@?\nBranch: %@" = "Rimuovere il worktree in %1$@?\nRamo: %2$@";
 "Removed" = "Rimosso";
 "Rename" = "Rinomina";
+"Rename chat" = "Rinomina chat";
+"Rename chat..." = "Rinomina chat...";
 "Rename %@" = "Rinomina %1$@";
 "Rename Symbol" = "Rinomina simbolo";
 "Rename everywhere" = "Rinomina ovunque";
@@ -3064,12 +3064,6 @@
 "Steer the agent" = "Guida l'agente";
 "Step %lld" = "Passo %1$lld";
 "Step %lld of %lld" = "Passo %1$lld di %2$lld";
-"Step Into (F11)" = "Entra nel codice (F11)";
-"Step Out (Shift+F11)" = "Esci dal codice (Shift+F11)";
-"Step Over (F10)" = "Passa oltre (F10)";
-"Step in (F7)" = "Entra (F7)";
-"Step out (F8)" = "Esci (F8)";
-"Step over (F6)" = "Esegui passo oltre (F6)";
 "Stepping in..." = "Ingresso nella funzione...";
 "Stepping out..." = "Uscita dalla funzione...";
 "Stepping..." = "Esecuzione passo passo...";
@@ -3077,14 +3071,12 @@
 "Steps: %lld" = "Passaggi: %1$lld";
 "Stop" = "Interrompi";
 "Stop %@. Active sessions will be terminated." = "Interrompi %1$@. Le sessioni attive verranno terminate.";
-"Stop (Shift+F5)" = "Interrompi (Shift+F5)";
 "Stop Generation" = "Interrompi generazione";
 "Stop highlighting this failure" = "Interrompi l'evidenziazione di questo errore";
 "Stop local server" = "Interrompi server locale";
 "Stop on entry" = "Interrompi all'ingresso";
 "Stop on-device dictation" = "Interrompi la dettatura sul dispositivo";
 "Stop the current agent operation" = "Interrompi l'operazione corrente dell'agente";
-"Stop the current debugging session" = "Interrompi la sessione di debug corrente";
 "Stopped" = "Interrotto";
 "Stops what the agent is doing so it reads this first." = "Interrompe ciò che sta facendo l'agente, così legge prima questo.";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "Le completions memorizzate sono disattivate a meno che store sia true; il negozio separato di monitoraggio degli abusi è un'applicazione a livello di account, non un campo della richiesta.";
@@ -3897,6 +3889,7 @@
 "Wait for the recording to finish." = "Attendi la fine della registrazione.";
 "Wait for the replay to finish." = "Attendi la fine della ripetizione.";
 "Wall time" = "Tempo reale";
+"Working with the agent" = "Lavorare con l'agente";
 "Record a run" = "Registra un'esecuzione";
 "Record" = "Registra";
 "Check" = "Controllo";
@@ -3920,6 +3913,7 @@
 "This check already passes before the agent works, so it can't show the task was done." = "Questo controllo passa già prima che l'agente lavori, quindi non può dimostrare che l'attività sia stata svolta.";
 "Type a check for this task, such as a test that fails today." = "Inserisci un controllo per questa attività, ad esempio un test che oggi fallisce.";
 "Passed before the agent worked" = "Passava già prima dell'agente";
+"Permissions & privacy" = "Permessi e privacy";
 "Calls" = "Chiamate";
 "Teaching" = "Insegnamento";
 "Model call" = "Chiamata al modello";
@@ -3936,7 +3930,10 @@
 "%lld prompt files" = "%lld file di prompt";
 "Removed lines are the original's; added lines are the replay's." = "Le righe rimosse sono dell'originale; quelle aggiunte sono della ripetizione.";
 "Check command" = "Comando di controllo";
+"Code suggestions" = "Suggerimenti di codice";
+"Commands and debugging" = "Comandi e debug";
 "The run passes when this command, such as make test, exits 0 in the agent's copy of the project." = "L'esecuzione passa quando questo comando, ad esempio make test, termina con 0 nella copia del progetto dell'agente.";
+"Tools & skills" = "Strumenti e competenze";
 "%lld tool calls" = "%lld chiamate a strumenti";
 "%@ · %@" = "%@ · %@";
 "Added by the runtime, not editable" = "Aggiunto dal runtime, non modificabile";
@@ -3946,6 +3943,7 @@
 "(commands not recorded)" = "(comandi non registrati)";
 "(command not recorded)" = "(comando non registrato)";
 "(not recorded)" = "(non registrato)";
+"Add Folder to Project..." = "Aggiungi cartella al progetto...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "Preselezionato quando aggiungi un'altra cartella a questo spazio di lavoro. Puoi cambiarlo per ogni cartella. La modalità di approvazione stabilisce quali azioni richiedono il tuo consenso.";
 "Show end-of-turn summary" = "Mostra il riepilogo a fine turno";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "Dopo ogni turno dell'agente, mostra una breve scheda con lo stato attuale, cosa è stato fatto e cosa viene dopo.";
@@ -3974,3 +3972,20 @@
 "Review Agent Changes" = "Rivedi le modifiche dell'agente";
 "Debug Current File" = "Esegui il debug del file corrente";
 "Analyze Project Conventions..." = "Analizza le convenzioni del progetto...";
+"Appearance & accessibility" = "Aspetto e accessibilità";
+"Approvals and safety" = "Approvazioni e sicurezza";
+"Change Project Folder..." = "Cambia cartella del progetto...";
+"Continue debugging" = "Continua il debug";
+"Find Next" = "Trova successivo";
+"Find Previous" = "Trova precedente";
+"Pause debugging" = "Metti in pausa il debug";
+"Rename Symbol..." = "Rinomina simbolo...";
+"Step Into" = "Entra nel codice";
+"Step Out" = "Esci dal codice";
+"Step Over" = "Passa oltre";
+"Step into" = "Entra nel codice";
+"Step out" = "Esci dal codice";
+"Step over" = "Passa oltre";
+"Stop debugging" = "Interrompi il debug";
+"Toggle Breakpoint" = "Attiva/disattiva punto di interruzione";
+"Toggle Comment" = "Attiva/disattiva commento";

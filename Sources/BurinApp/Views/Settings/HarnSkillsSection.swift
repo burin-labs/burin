@@ -25,35 +25,25 @@ struct HarnSkillsSection: View {
     let projectRoot: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
+        Section {
             installRow
             if let installError {
                 errorBanner(installError)
             }
             skillsList
-        }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.harnSkills)
-        .onAppear { store.refresh(projectRoot: projectRoot, includeShadowed: showShadowed) }
-        .onChange(of: showShadowed) { _, newValue in
-            store.refresh(projectRoot: projectRoot, includeShadowed: newValue)
-        }
-    }
-
-    private var header: some View {
-        HStack {
-            Text(SettingsRow.harnSkills.title)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-            Spacer()
-            Toggle(SettingsL10n.Skills.showShadowed, isOn: $showShadowed)
-                .toggleStyle(.burinCheckbox)
-                .font(.burin(BurinFontSize.label))
-            Button(SettingsL10n.Skills.refresh) {
-                store.refresh(projectRoot: projectRoot, includeShadowed: showShadowed)
+        } header: {
+            SettingsSectionHeader(SettingsRow.harnSkills.title, anchor: .row(.harnSkills)) {
+                Toggle(SettingsL10n.Skills.showShadowed, isOn: $showShadowed)
+                    .toggleStyle(.burinCheckbox)
+                    .font(.burin(BurinFontSize.label))
+                Button(SettingsL10n.Skills.refresh) {
+                    store.refresh(projectRoot: projectRoot, includeShadowed: showShadowed)
+                }
             }
-            .font(.burin(BurinFontSize.label))
+            .onAppear { store.refresh(projectRoot: projectRoot, includeShadowed: showShadowed) }
+            .onChange(of: showShadowed) { _, newValue in
+                store.refresh(projectRoot: projectRoot, includeShadowed: newValue)
+            }
         }
     }
 
@@ -63,13 +53,22 @@ struct HarnSkillsSection: View {
                 .font(.burin(BurinFontSize.body, weight: .semibold))
                 .foregroundColor(BurinColors.textMuted)
             HStack(spacing: 6) {
-                TextField(SettingsL10n.Skills.installSpecPlaceholder, text: $installSpec)
+                TextField(
+                    SettingsL10n.Skills.installSpecPlaceholder, text: $installSpec,
+                    prompt: Text(SettingsL10n.Skills.installSpecPlaceholder).foregroundStyle(.secondary)
+                )
                     .textFieldStyle(.burin)
                     .font(.burin(BurinFontSize.body))
-                TextField(SettingsL10n.Skills.namePlaceholder, text: $installName)
+                TextField(
+                    SettingsL10n.Skills.namePlaceholder, text: $installName,
+                    prompt: Text(SettingsL10n.Skills.namePlaceholder).foregroundStyle(.secondary)
+                )
                     .textFieldStyle(.burin)
                     .frame(maxWidth: 110)
-                TextField(SettingsL10n.Skills.tagPlaceholder, text: $installTag)
+                TextField(
+                    SettingsL10n.Skills.tagPlaceholder, text: $installTag,
+                    prompt: Text(SettingsL10n.Skills.tagPlaceholder).foregroundStyle(.secondary)
+                )
                     .textFieldStyle(.burin)
                     .frame(maxWidth: 90)
                 Button(isInstalling ? SettingsL10n.Skills.installing : SettingsL10n.Skills.install) { install() }
@@ -77,7 +76,7 @@ struct HarnSkillsSection: View {
             }
             Text(SettingsL10n.Skills.installCacheHelp)
                 .font(.burin(BurinFontSize.caption))
-                .foregroundColor(BurinColors.textMuted.opacity(0.7))
+                .foregroundColor(BurinColors.textMuted)
         }
     }
 
@@ -99,10 +98,8 @@ struct HarnSkillsSection: View {
                 .font(.burin(BurinFontSize.body))
                 .foregroundColor(BurinColors.textMuted)
         } else {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(store.skills) { skill in
-                    HarnSkillRow(skill: skill)
-                }
+            ForEach(store.skills) { skill in
+                HarnSkillRow(skill: skill)
             }
         }
     }

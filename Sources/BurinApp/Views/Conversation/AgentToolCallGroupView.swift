@@ -149,7 +149,7 @@ struct AgentToolCallGroupView: View {
     // MARK: - Helpers
 
     private func toggleGroupExpansion() {
-        withAnimation(.easeInOut(duration: 0.15)) {
+        withAnimation(BurinMotion.standard) {
             expansion.toggleExpanded(groupKey)
         }
     }

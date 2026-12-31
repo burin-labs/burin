@@ -308,7 +308,6 @@
 "Add Hook" = "添加 Hook";
 "Add Kubernetes manifests" = "添加 Kubernetes 清单";
 "Add Root" = "添加根目录";
-"Add Root..." = "添加根目录...";
 "Add Workspace Root" = "添加工作区根目录";
 "Add a comment before requesting changes." = "在请求更改之前添加评论。";
 "Add a cursor above" = "在上方添加光标";
@@ -501,8 +500,6 @@
 "Auto-Review" = "自动审查";
 "Auto-close brackets and quotes" = "自动关闭括号和引号";
 "Auto-detect indentation" = "自动检测缩进";
-"Auto-generate conversation titles" = "自动生成对话标题";
-"Auto-learned preferences" = "自动学习的偏好";
 "Auto-redeploy" = "自动重新部署";
 "Auto-redeploy on save" = "保存时自动重新部署";
 "Auto-redeploying" = "正在自动重新部署";
@@ -829,7 +826,6 @@
 "Context window:" = "上下文窗口：";
 "Continue" = "继续";
 "Continue %@" = "继续 %1$@";
-"Continue (F5)" = "继续（F5）";
 "Continue child transcript" = "继续子转录";
 "Continue to privacy choices" = "继续进行隐私选择";
 "Continue to the demo step" = "继续到演示步骤";
@@ -849,6 +845,7 @@
 "Copied %@." = "已复制 %1$@。";
 "Copied profile bulletin JSON." = "已复制资料简报 JSON。";
 "Copy" = "复制";
+"Copy command" = "复制命令";
 "Copy Block" = "复制块";
 "Copy File Name" = "复制文件名";
 "Copy Filtered as JSON" = "复制筛选结果为 JSON";
@@ -1384,7 +1381,6 @@
 "General" = "通用";
 "Generate" = "生成";
 "Generated" = "已生成";
-"Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise." = "在设备上生成简洁标题——免费且私密——当 Apple Intelligence 可用时；否则回退到最便宜的云模型。";
 "Generating edit..." = "正在生成编辑...";
 "Generator" = "生成器";
 "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor." = "通用的、用户配置的 OpenAI 兼容端点。它所遵循的线协议文档仅要求存储，不要求其他保留控制，而本地服务器不必遵守该要求。";
@@ -1576,6 +1572,8 @@
 "Job" = "任务";
 "Join" = "加入";
 "Join the lines" = "合并这些行";
+"Jump to latest" = "跳到最新";
+"Scroll to the newest message and keep following" = "滚动到最新消息并持续跟随";
 "Jump to symbol %@" = "跳转到符号 %1$@";
 "Jump to the next cursor or file location" = "跳转到下一个光标或文件位置";
 "Jump to the next search result (Enter)" = "跳转到下一个搜索结果（Enter）";
@@ -1609,6 +1607,7 @@
 "LLM model" = "LLM 模型";
 "LSP servers" = "LSP 服务器";
 "Label" = "标签";
+"Language and tips" = "语言与提示";
 "Language formatters" = "语言格式器";
 "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch." = "代理在回复中使用的语言。代码、文件路径、命令名称和工具输出保持原样。更改此项也会在下次启动时更新 IDE 的界面语言。";
 "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns." = "更大的上下文会使用更多 VRAM。用于代码编辑时推荐 32K。如果出现卡顿，请降低。";
@@ -1803,9 +1802,11 @@
 "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON." = "多仓库 PR 队列负责人。Harn 负责编排；此界面镜像最新的扫描 + 生命周期 JSON。";
 "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses." = "Muse Wonder 仅以标准模式在 Model API 上提供，该模式不会对请求或响应进行训练。";
 "Name" = "名称";
+"Name sessions from the work" = "根据工作命名会话";
+"Name sessions on this device" = "在此设备上命名会话";
+"Use my first line" = "使用我的第一行";
 "Name is required" = "名称为必填项";
 "Name:" = "名称：";
-"Navigate" = "导航";
 "Navigate to this code scope" = "导航到此代码作用域";
 "Needs attention" = "需要注意";
 "Needs review" = "需要审核";
@@ -2240,8 +2241,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "补丁不再与第 %1$lld 行匹配：应为 %2$@，实际为 %3$@";
 "Path:" = "路径：";
 "Pause" = "暂停";
-"Pause (F6)" = "暂停 (F6)";
-"Pause (⌘⌃Y)" = "暂停 (⌘⌃Y)";
 "Pause all panes" = "暂停所有窗格";
 "Pause teaching replay" = "暂停教学回放";
 "Pause to evaluate" = "暂停以进行评估";
@@ -2402,7 +2401,6 @@
 "Raw record" = "原始记录";
 "Re-anchor" = "重新锚定";
 "Re-anchor Workspace" = "重新锚定工作区";
-"Re-anchor Workspace..." = "重新锚定工作区...";
 "Re-check" = "重新检查";
 "Reachable" = "可达";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "读取 /.well-known/mcp.json 并填写 MCP 端点。";
@@ -2501,6 +2499,8 @@
 "Remove worktree at %@?\nBranch: %@" = "要删除 %1$@ 处的 worktree 吗？\n分支：%2$@";
 "Removed" = "已移除";
 "Rename" = "重命名";
+"Rename chat" = "重命名聊天";
+"Rename chat..." = "重命名聊天...";
 "Rename %@" = "重命名 %1$@";
 "Rename Symbol" = "重命名符号";
 "Rename everywhere" = "在所有位置重命名";
@@ -3064,12 +3064,6 @@
 "Steer the agent" = "引导代理";
 "Step %lld" = "步骤 %1$lld";
 "Step %lld of %lld" = "步骤 %1$lld/%2$lld";
-"Step Into (F11)" = "单步进入 (F11)";
-"Step Out (Shift+F11)" = "单步跳出 (Shift+F11)";
-"Step Over (F10)" = "单步跳过 (F10)";
-"Step in (F7)" = "单步进入 (F7)";
-"Step out (F8)" = "单步跳出 (F8)";
-"Step over (F6)" = "单步跳过 (F6)";
 "Stepping in..." = "正在单步进入...";
 "Stepping out..." = "正在单步跳出...";
 "Stepping..." = "正在单步执行...";
@@ -3077,14 +3071,12 @@
 "Steps: %lld" = "步骤：%1$lld";
 "Stop" = "停止";
 "Stop %@. Active sessions will be terminated." = "停止 %1$@。活动会话将被终止。";
-"Stop (Shift+F5)" = "停止 (Shift+F5)";
 "Stop Generation" = "停止生成";
 "Stop highlighting this failure" = "停止高亮显示此失败";
 "Stop local server" = "停止本地服务器";
 "Stop on entry" = "进入时停止";
 "Stop on-device dictation" = "停止设备端听写";
 "Stop the current agent operation" = "停止当前代理操作";
-"Stop the current debugging session" = "停止当前调试会话";
 "Stopped" = "已停止";
 "Stops what the agent is doing so it reads this first." = "停止代理正在执行的操作，以便先读取此内容。";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "除非 store 为 true，否则会关闭已存储的补全；单独的滥用监控存储是账户级应用，而不是请求字段。";
@@ -3897,6 +3889,7 @@
 "Wait for the recording to finish." = "请等待录制完成。";
 "Wait for the replay to finish." = "请等待重放完成。";
 "Wall time" = "实际耗时";
+"Working with the agent" = "与智能体协作";
 "Record a run" = "录制运行";
 "Record" = "录制";
 "Check" = "检查";
@@ -3920,6 +3913,7 @@
 "This check already passes before the agent works, so it can't show the task was done." = "此检查在智能体工作前就已通过，因此无法证明任务已完成。";
 "Type a check for this task, such as a test that fails today." = "请为此任务输入检查，例如目前会失败的测试。";
 "Passed before the agent worked" = "智能体工作前已通过";
+"Permissions & privacy" = "权限与隐私";
 "Calls" = "调用";
 "Teaching" = "教学";
 "Model call" = "模型调用";
@@ -3936,7 +3930,10 @@
 "%lld prompt files" = "%lld 个提示文件";
 "Removed lines are the original's; added lines are the replay's." = "删除的行来自原始运行，新增的行来自重放。";
 "Check command" = "检查命令";
+"Code suggestions" = "代码建议";
+"Commands and debugging" = "命令与调试";
 "The run passes when this command, such as make test, exits 0 in the agent's copy of the project." = "当此命令（例如 make test）在智能体的项目副本中以 0 退出时，运行即通过。";
+"Tools & skills" = "工具与技能";
 "%lld tool calls" = "%lld 次工具调用";
 "%@ · %@" = "%@ · %@";
 "Added by the runtime, not editable" = "由运行时添加，不可编辑";
@@ -3946,6 +3943,7 @@
 "(commands not recorded)" = "（未记录命令）";
 "(command not recorded)" = "（未记录命令）";
 "(not recorded)" = "（未记录）";
+"Add Folder to Project..." = "将文件夹添加到项目...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "向此工作区添加其他文件夹时预先选中。每个文件夹都可以更改。哪些操作需要你同意由审批模式决定。";
 "Show end-of-turn summary" = "显示回合结束摘要";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "每个代理回合结束后，显示一张简短卡片，说明当前进展、已完成的工作和下一步。";
@@ -3974,3 +3972,20 @@
 "Review Agent Changes" = "审查智能体更改";
 "Debug Current File" = "调试当前文件";
 "Analyze Project Conventions..." = "分析项目约定...";
+"Appearance & accessibility" = "外观与辅助功能";
+"Approvals and safety" = "审批与安全";
+"Change Project Folder..." = "更改项目文件夹...";
+"Continue debugging" = "继续调试";
+"Find Next" = "查找下一个";
+"Find Previous" = "查找上一个";
+"Pause debugging" = "暂停调试";
+"Rename Symbol..." = "重命名符号...";
+"Step Into" = "单步进入";
+"Step Out" = "单步跳出";
+"Step Over" = "单步跳过";
+"Step into" = "单步进入";
+"Step out" = "单步跳出";
+"Step over" = "单步跳过";
+"Stop debugging" = "停止调试";
+"Toggle Breakpoint" = "切换断点";
+"Toggle Comment" = "切换注释";

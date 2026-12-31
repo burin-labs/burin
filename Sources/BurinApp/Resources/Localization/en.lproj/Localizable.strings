@@ -308,7 +308,6 @@
 "Add Hook" = "Add Hook";
 "Add Kubernetes manifests" = "Add Kubernetes manifests";
 "Add Root" = "Add Root";
-"Add Root..." = "Add Root...";
 "Add Workspace Root" = "Add Workspace Root";
 "Add a comment before requesting changes." = "Add a comment before requesting changes.";
 "Add a cursor above" = "Add a cursor above";
@@ -501,8 +500,6 @@
 "Auto-Review" = "Auto-Review";
 "Auto-close brackets and quotes" = "Auto-close brackets and quotes";
 "Auto-detect indentation" = "Auto-detect indentation";
-"Auto-generate conversation titles" = "Auto-generate conversation titles";
-"Auto-learned preferences" = "Auto-learned preferences";
 "Auto-redeploy" = "Auto-redeploy";
 "Auto-redeploy on save" = "Auto-redeploy on save";
 "Auto-redeploying" = "Auto-redeploying";
@@ -829,7 +826,6 @@
 "Context window:" = "Context window:";
 "Continue" = "Continue";
 "Continue %@" = "Continue %1$@";
-"Continue (F5)" = "Continue (F5)";
 "Continue child transcript" = "Continue child transcript";
 "Continue to privacy choices" = "Continue to privacy choices";
 "Continue to the demo step" = "Continue to the demo step";
@@ -849,6 +845,7 @@
 "Copied %@." = "Copied %1$@.";
 "Copied profile bulletin JSON." = "Copied profile bulletin JSON.";
 "Copy" = "Copy";
+"Copy command" = "Copy command";
 "Copy Block" = "Copy Block";
 "Copy File Name" = "Copy File Name";
 "Copy Filtered as JSON" = "Copy Filtered as JSON";
@@ -1384,7 +1381,6 @@
 "General" = "General";
 "Generate" = "Generate";
 "Generated" = "Generated";
-"Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise." = "Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise.";
 "Generating edit..." = "Generating edit...";
 "Generator" = "Generator";
 "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor." = "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor.";
@@ -1576,6 +1572,8 @@
 "Job" = "Job";
 "Join" = "Join";
 "Join the lines" = "Join the lines";
+"Jump to latest" = "Jump to latest";
+"Scroll to the newest message and keep following" = "Scroll to the newest message and keep following";
 "Jump to symbol %@" = "Jump to symbol %1$@";
 "Jump to the next cursor or file location" = "Jump to the next cursor or file location";
 "Jump to the next search result (Enter)" = "Jump to the next search result (Enter)";
@@ -1609,6 +1607,7 @@
 "LLM model" = "LLM model";
 "LSP servers" = "LSP servers";
 "Label" = "Label";
+"Language and tips" = "Language and tips";
 "Language formatters" = "Language formatters";
 "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch." = "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch.";
 "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns." = "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns.";
@@ -1803,9 +1802,11 @@
 "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON." = "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON.";
 "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses." = "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses.";
 "Name" = "Name";
+"Name sessions from the work" = "Name sessions from the work";
+"Name sessions on this device" = "Name sessions on this device";
+"Use my first line" = "Use my first line";
 "Name is required" = "Name is required";
 "Name:" = "Name:";
-"Navigate" = "Navigate";
 "Navigate to this code scope" = "Navigate to this code scope";
 "Needs attention" = "Needs attention";
 "Needs review" = "Needs review";
@@ -2240,8 +2241,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "Patch no longer matches line %1$lld: expected %2$@, found %3$@";
 "Path:" = "Path:";
 "Pause" = "Pause";
-"Pause (F6)" = "Pause (F6)";
-"Pause (⌘⌃Y)" = "Pause (⌘⌃Y)";
 "Pause all panes" = "Pause all panes";
 "Pause teaching replay" = "Pause teaching replay";
 "Pause to evaluate" = "Pause to evaluate";
@@ -2402,7 +2401,6 @@
 "Raw record" = "Raw record";
 "Re-anchor" = "Re-anchor";
 "Re-anchor Workspace" = "Re-anchor Workspace";
-"Re-anchor Workspace..." = "Re-anchor Workspace...";
 "Re-check" = "Re-check";
 "Reachable" = "Reachable";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "Read /.well-known/mcp.json and fill the MCP endpoint.";
@@ -2501,6 +2499,8 @@
 "Remove worktree at %@?\nBranch: %@" = "Remove worktree at %1$@?\nBranch: %2$@";
 "Removed" = "Removed";
 "Rename" = "Rename";
+"Rename chat" = "Rename chat";
+"Rename chat..." = "Rename chat...";
 "Rename %@" = "Rename %1$@";
 "Rename Symbol" = "Rename Symbol";
 "Rename everywhere" = "Rename everywhere";
@@ -3064,12 +3064,6 @@
 "Steer the agent" = "Steer the agent";
 "Step %lld" = "Step %1$lld";
 "Step %lld of %lld" = "Step %1$lld of %2$lld";
-"Step Into (F11)" = "Step Into (F11)";
-"Step Out (Shift+F11)" = "Step Out (Shift+F11)";
-"Step Over (F10)" = "Step Over (F10)";
-"Step in (F7)" = "Step in (F7)";
-"Step out (F8)" = "Step out (F8)";
-"Step over (F6)" = "Step over (F6)";
 "Stepping in..." = "Stepping in...";
 "Stepping out..." = "Stepping out...";
 "Stepping..." = "Stepping...";
@@ -3077,14 +3071,12 @@
 "Steps: %lld" = "Steps: %1$lld";
 "Stop" = "Stop";
 "Stop %@. Active sessions will be terminated." = "Stop %1$@. Active sessions will be terminated.";
-"Stop (Shift+F5)" = "Stop (Shift+F5)";
 "Stop Generation" = "Stop Generation";
 "Stop highlighting this failure" = "Stop highlighting this failure";
 "Stop local server" = "Stop local server";
 "Stop on entry" = "Stop on entry";
 "Stop on-device dictation" = "Stop on-device dictation";
 "Stop the current agent operation" = "Stop the current agent operation";
-"Stop the current debugging session" = "Stop the current debugging session";
 "Stopped" = "Stopped";
 "Stops what the agent is doing so it reads this first." = "Stops what the agent is doing so it reads this first.";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field.";
@@ -3897,6 +3889,7 @@
 "Wait for the recording to finish." = "Wait for the recording to finish.";
 "Wait for the replay to finish." = "Wait for the replay to finish.";
 "Wall time" = "Wall time";
+"Working with the agent" = "Working with the agent";
 "Record a run" = "Record a run";
 "Record" = "Record";
 "Check" = "Check";
@@ -3920,6 +3913,7 @@
 "This check already passes before the agent works, so it can't show the task was done." = "This check already passes before the agent works, so it can't show the task was done.";
 "Type a check for this task, such as a test that fails today." = "Type a check for this task, such as a test that fails today.";
 "Passed before the agent worked" = "Passed before the agent worked";
+"Permissions & privacy" = "Permissions & privacy";
 "Calls" = "Calls";
 "Teaching" = "Teaching";
 "Model call" = "Model call";
@@ -3936,7 +3930,10 @@
 "%lld prompt files" = "%lld prompt files";
 "Removed lines are the original's; added lines are the replay's." = "Removed lines are the original's; added lines are the replay's.";
 "Check command" = "Check command";
+"Code suggestions" = "Code suggestions";
+"Commands and debugging" = "Commands and debugging";
 "The run passes when this command, such as make test, exits 0 in the agent's copy of the project." = "The run passes when this command, such as make test, exits 0 in the agent's copy of the project.";
+"Tools & skills" = "Tools & skills";
 "%lld tool calls" = "%lld tool calls";
 "%@ · %@" = "%@ · %@";
 "Added by the runtime, not editable" = "Added by the runtime, not editable";
@@ -3946,6 +3943,7 @@
 "(commands not recorded)" = "(commands not recorded)";
 "(command not recorded)" = "(command not recorded)";
 "(not recorded)" = "(not recorded)";
+"Add Folder to Project..." = "Add Folder to Project...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK.";
 "Show end-of-turn summary" = "Show end-of-turn summary";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "After each agent turn, show a short card with where things stand, what was done, and what comes next.";
@@ -3974,3 +3972,20 @@
 "Review Agent Changes" = "Review Agent Changes";
 "Debug Current File" = "Debug Current File";
 "Analyze Project Conventions..." = "Analyze Project Conventions...";
+"Appearance & accessibility" = "Appearance & accessibility";
+"Approvals and safety" = "Approvals and safety";
+"Change Project Folder..." = "Change Project Folder...";
+"Continue debugging" = "Continue debugging";
+"Find Next" = "Find Next";
+"Find Previous" = "Find Previous";
+"Pause debugging" = "Pause debugging";
+"Rename Symbol..." = "Rename Symbol...";
+"Step Into" = "Step Into";
+"Step Out" = "Step Out";
+"Step Over" = "Step Over";
+"Step into" = "Step into";
+"Step out" = "Step out";
+"Step over" = "Step over";
+"Stop debugging" = "Stop debugging";
+"Toggle Breakpoint" = "Toggle Breakpoint";
+"Toggle Comment" = "Toggle Comment";

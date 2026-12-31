@@ -9,73 +9,68 @@ import SwiftUI
 import BurinCore
 import AppKit
 
-private struct AdaptiveTranscriptDensityPicker: View {
-    @ObservedObject var store: TranscriptDensityStore
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            TranscriptDensityPicker(store: store)
-
-            Menu {
-                TranscriptDensityMenuItems(store: store)
-            } label: {
-                Image(systemName: "text.alignleft")
-                    .chromeIcon()
-            }
-            .chromeIconMenu()
-            .help(L10n.TranscriptDensity.help)
-            .accessibilityLabel(L10n.TranscriptDensity.title)
-            .accessibilityValue(store.density.displayName)
-        }
-    }
-}
-
 extension LLMPanelView {
 
     // MARK: - Panel Header
 
+    /// One row: which chat this is, anything that needs attention, a new chat,
+    /// and a menu for the rest.
     var panelHeader: some View {
-        VStack(spacing: 0) {
-            panelTitleHeader
-                .workbenchHeader()
-                .borderBottom()
-            HStack {
-                CatalogModelPickerButton(
-                    modelRegistry: modelRegistry,
-                    accessibilityIdentifier: "chat-model-picker",
-                    isProviderConfigured: isProviderConfigured,
-                    onSelection: { model in
-                        if model.provider == .ollama { checkOllamaStatus() }
-                        if model.provider == .llamacpp { checkLlamacppStatus() }
-                    }
-                )
-                .help(L10n.LLMPanelExt.selectModel)
+        HStack(spacing: BurinSpacing.xs) {
+            if showsConversationTabs, chatHistory.conversations.count > 1 {
+                conversationTabStrip
+            } else {
+                panelTitle
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-            .borderBottom()
+
+            headerStatus
+                .fixedSize()
+
+            if showsConversationTabs {
+                newChatButton
+            }
+            moreMenu
+        }
+        .padding(.leading, BurinSpacing.md)
+        .padding(.trailing, BurinSpacing.sm)
+        .workbenchHeader()
+        .borderBottom()
+        .alert(L10n.LLMPanel.renameChat, isPresented: $isRenamingChat) {
+            TextField("Name", text: $chatTitleDraft)
+            Button("Rename") { renameActiveChat() }
+            Button("Cancel", role: .cancel) { }
         }
     }
 
-    private var panelTitleHeader: some View {
-        HStack {
-            Text(L10n.LLMPanelExt.aiAssistant)
-                .font(.burin(BurinFontSize.headline, weight: .semibold))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-
-            Spacer()
-
-            AdaptiveTranscriptDensityPicker(store: TranscriptDensityStore.shared)
-
-            if conversation.chatMode == .agent {
-                AgentFollowView(
-                    state: agentFollowState,
-                    isActionable: conversation.hasProjectOpen
-                )
+    var composerModelPicker: some View {
+        CatalogModelPickerButton(
+            modelRegistry: modelRegistry,
+            accessibilityIdentifier: "chat-model-picker",
+            isProviderConfigured: isProviderConfigured,
+            wraps: true,
+            onSelection: { model in
+                if model.provider == .ollama { checkOllamaStatus() }
+                if model.provider == .llamacpp { checkLlamacppStatus() }
             }
+        )
+        .help(L10n.LLMPanelExt.selectModel)
+    }
 
+    /// The chat's own name once it has one to show.
+    private var panelTitle: some View {
+        let chat = showsConversationTabs ? chatHistory.conversations.first : nil
+        return Text(chat?.title ?? L10n.LLMPanelExt.aiAssistant)
+            .font(.burin(BurinFontSize.headline, weight: .semibold))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .help(chat.map { ChatTabView.help(for: $0, sessionMetadata: sessionInspector.metadata(for: $0)) } ?? "")
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// Shown only while there is something to act on.
+    private var headerStatus: some View {
+        HStack(spacing: BurinSpacing.xs) {
             if dispatcherMode {
                 Button(action: { openDispatcherSessionDrawer?() }, label: {
                     HStack(spacing: 4) {
@@ -101,54 +96,6 @@ extension LLMPanelView {
                     .controlSize(.small)
                     .help("Routing message")
                     .accessibilityLabel("Routing message")
-            }
-
-            if showsSideChatWorkspace {
-                Menu {
-                    if paneWorkspace.visiblePanes.count == 1 {
-                        Text("Single pane")
-                    } else {
-                        ForEach(paneWorkspace.visiblePanes) { pane in
-                            Label(
-                                pane.title,
-                                systemImage: pane.conversation.isProcessing
-                                    ? "circle.fill"
-                                    : "arrow.triangle.branch"
-                            )
-                        }
-                    }
-                    Divider()
-                    Picker("Layout", selection: Binding(
-                        get: { paneWorkspace.layoutPreset },
-                        set: { paneWorkspace.applyLayoutPreset($0, makePane: makeBlankPane(index:)) }
-                    )) {
-                        ForEach(AgentPaneLayoutPreset.allCases) { preset in
-                            Label(preset.displayName, systemImage: preset.systemImage)
-                                .tag(preset)
-                        }
-                    }
-                    Picker("Isolation", selection: Binding(
-                        get: { paneWorkspace.isolationTier },
-                        set: { setPaneIsolationTier($0) }
-                    )) {
-                        ForEach(AgentPaneIsolationTier.allCases) { tier in
-                            Label(tier.displayName, systemImage: tier.systemImage)
-                                .tag(tier)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "point.3.connected.trianglepath.dotted")
-                        if paneWorkspace.visiblePanes.count > 1 {
-                            Text("\(paneWorkspace.visiblePanes.count)")
-                                .font(.burin(BurinFontSize.label, weight: .medium))
-                        }
-                    }
-                    .chromeIcon()
-                }
-                .chromeIconMenu()
-                .help("Switch between related chats and arrange their panes, layout, and workspace isolation")
-                .accessibilityLabel("Session tree")
             }
 
             if !harnSidebarStore.hitlRequests.isEmpty {
@@ -182,63 +129,21 @@ extension LLMPanelView {
                 .accessibilityLabel(L10n.TaskWorktrees.openExplorer(delegatedTaskExplorerCount))
             }
 
-            if canShowSessionPortabilityMenu || !conversation.entries.isEmpty {
-                moreMenu
-            }
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 12)
     }
 
-    /// Everything the header does not need at a glance: session import and
+    /// Everything the header does not need at a glance: how much the transcript
+    /// shows, this chat's name, its panes and tracked file, session import and
     /// export, a Home task from this chat, and clearing the chat.
     private var moreMenu: some View {
         Menu {
-            if !conversation.entries.isEmpty, onCreateTaskFromChat != nil {
-                Button(action: { createTaskFromActiveChat() }, label: {
-                    Label("Create Home task from chat", systemImage: "checklist")
-                })
-            }
-            if canShowSessionPortabilityMenu {
-                if !conversation.entries.isEmpty, onCreateTaskFromChat != nil { Divider() }
-                Button(action: { importSessionBundle() }, label: {
-                    Label("Import session bundle...", systemImage: "tray.and.arrow.down")
-                })
-
-                if activeRunRecordPathForSessionPortability != nil {
-                    Divider()
-                    Button(action: { exportConversation() }, label: {
-                        Label("Export sanitized bundle...", systemImage: "square.and.arrow.up")
-                    })
-                } else if !conversation.entries.isEmpty {
-                    Divider()
-                    Button(action: { exportConversation() }, label: {
-                        Label("Export Markdown transcript...", systemImage: "doc.text")
-                    })
-                }
-                // Redaction preview and local bundles are for people debugging Burin.
-                if debugModeEnabled, activeRunRecordPathForSessionPortability != nil {
-                    Divider()
-                    Button(action: { previewSessionBundleRedactions() }, label: {
-                        Label("Preview bundle redactions", systemImage: "eye")
-                    })
-                    Button(action: { exportLocalSessionBundle() }, label: {
-                        Label("Export local bundle...", systemImage: "externaldrive")
-                    })
-                }
-            }
-            if !conversation.entries.isEmpty {
-                Divider()
-                Button(role: .destructive, action: { isConfirmingClearConversation = true }, label: {
-                    Label(L10n.LLMPanelExt.clearConversation, systemImage: "trash")
-                })
-            }
+            moreMenuItems
         } label: {
             Image(systemName: "ellipsis")
                 .chromeIcon()
         }
         .chromeIconMenu()
-        .help("Import or export this chat, create a task from it, or clear it")
+        .help("More chat actions")
         .accessibilityLabel("More chat actions")
         .confirmationDialog(
             L10n.LLMPanelExt.clearConversation,
@@ -251,6 +156,106 @@ extension LLMPanelView {
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("This clears all messages in the current conversation. This can't be undone.")
+        }
+    }
+
+    /// Each group brings its own leading divider, so an absent group leaves none.
+    @ViewBuilder
+    var moreMenuItems: some View {
+        Menu {
+            TranscriptDensityMenuItems(store: TranscriptDensityStore.shared)
+        } label: {
+            Label(L10n.TranscriptDensity.title, systemImage: "text.alignleft")
+        }
+        .help(L10n.TranscriptDensity.help)
+        if conversation.chatMode == .agent {
+            AgentFollowView(state: agentFollowState, isActionable: conversation.hasProjectOpen)
+        }
+        if showsSideChatWorkspace {
+            Menu {
+                if paneWorkspace.visiblePanes.count == 1 {
+                    Text("Single pane")
+                } else {
+                    ForEach(paneWorkspace.visiblePanes) { pane in
+                        Label(
+                            pane.title,
+                            systemImage: pane.conversation.isProcessing
+                                ? "circle.fill"
+                                : "arrow.triangle.branch"
+                        )
+                    }
+                }
+                Divider()
+                Picker("Layout", selection: Binding(
+                    get: { paneWorkspace.layoutPreset },
+                    set: { paneWorkspace.applyLayoutPreset($0, makePane: makeBlankPane(index:)) }
+                )) {
+                    ForEach(AgentPaneLayoutPreset.allCases) { preset in
+                        Label(preset.displayName, systemImage: preset.systemImage)
+                            .tag(preset)
+                    }
+                }
+                Picker("Isolation", selection: Binding(
+                    get: { paneWorkspace.isolationTier },
+                    set: { setPaneIsolationTier($0) }
+                )) {
+                    ForEach(AgentPaneIsolationTier.allCases) { tier in
+                        Label(tier.displayName, systemImage: tier.systemImage)
+                            .tag(tier)
+                    }
+                }
+            } label: {
+                Label("Session tree", systemImage: "point.3.connected.trianglepath.dotted")
+            }
+            .help("Switch between related chats and arrange their panes, layout, and workspace isolation")
+        }
+        if showsConversationTabs, let activeID = chatHistory.activeConversationId {
+            Divider()
+            Button(L10n.LLMPanel.renameChatMenu) {
+                chatTitleDraft = chatHistory.conversation(id: activeID)?.title ?? ""
+                isRenamingChat = true
+            }
+            Button(L10n.Accessibility.closeChat) { closeChat(activeID) }
+        }
+        if !conversation.entries.isEmpty, onCreateTaskFromChat != nil {
+            Divider()
+            Button(action: { createTaskFromActiveChat() }, label: {
+                Label("Create Home task from chat", systemImage: "checklist")
+            })
+        }
+        if canShowSessionPortabilityMenu {
+            Divider()
+            Button(action: { importSessionBundle() }, label: {
+                Label("Import session bundle...", systemImage: "tray.and.arrow.down")
+            })
+
+            if activeRunRecordPathForSessionPortability != nil {
+                Divider()
+                Button(action: { exportConversation() }, label: {
+                    Label("Export sanitized bundle...", systemImage: "square.and.arrow.up")
+                })
+            } else if !conversation.entries.isEmpty {
+                Divider()
+                Button(action: { exportConversation() }, label: {
+                    Label("Export Markdown transcript...", systemImage: "doc.text")
+                })
+            }
+            // Redaction preview and local bundles are for people debugging Burin.
+            if debugModeEnabled, activeRunRecordPathForSessionPortability != nil {
+                Divider()
+                Button(action: { previewSessionBundleRedactions() }, label: {
+                    Label("Preview bundle redactions", systemImage: "eye")
+                })
+                Button(action: { exportLocalSessionBundle() }, label: {
+                    Label("Export local bundle...", systemImage: "externaldrive")
+                })
+            }
+        }
+        if !conversation.entries.isEmpty {
+            Divider()
+            Button(role: .destructive, action: { isConfirmingClearConversation = true }, label: {
+                Label(L10n.LLMPanelExt.clearConversation, systemImage: "trash")
+            })
         }
     }
 

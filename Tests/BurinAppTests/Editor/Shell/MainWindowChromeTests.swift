@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import SwiftUI
 import XCTest
@@ -11,21 +12,164 @@ final class MainWindowChromeTests: XCTestCase {
         XCTAssertEqual(MainWindowTitle.text(projectName: "shop", filePath: "/tmp/shop/main.ts"), "shop \u{2014} main.ts")
     }
 
-    func testChromeFollowsTheOpenFileAndTheme() throws {
+    func testChromeFollowsTheOpenFileThemeAndUnsavedEdits() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).txt")
         try Data().write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
-        let hosting = NSHostingView(rootView: MainWindowChrome(representedPath: file.path, backgroundColor: .red))
+        let document = DocumentModel(filePath: file.path)
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: chrome(file.path, .red, documents: [document]))
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
         XCTAssertEqual(window.representedURL?.path, file.path)
         XCTAssertEqual(window.backgroundColor, NSColor(Color.red))
+        XCTAssertEqual(window.titleVisibility, .hidden)
+        XCTAssertFalse(window.isDocumentEdited)
 
-        hosting.rootView = MainWindowChrome(representedPath: "/missing/draft.txt", backgroundColor: .blue)
+        document.content = "changed"
+        settle(0.3)
+        XCTAssertTrue(window.isDocumentEdited)
+
+        hosting.rootView = chrome("/missing/draft.txt", .blue, headersFillTitleBar: false)
         hosting.layoutSubtreeIfNeeded()
         XCTAssertNil(window.representedURL)
         XCTAssertEqual(window.backgroundColor, NSColor(Color.blue))
+        XCTAssertEqual(window.titleVisibility, .visible)
+        XCTAssertFalse(window.isDocumentEdited)
+    }
+
+    func testWindowButtonsLineUpWithTheHeaderAndLeaveItInFullScreen() throws {
+        let space = WindowButtonSpace()
+        let window = NSWindow(
+            contentRect: CGRect(x: -9000, y: -9000, width: 600, height: 400),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: chrome(nil, .red, space: space))
+        window.layoutIfNeeded()
+        settle(0.2)
+
+        let close = try XCTUnwrap(window.standardWindowButton(.closeButton))
+        let zoom = try XCTUnwrap(window.standardWindowButton(.zoomButton))
+        let fromTop = window.frame.height - close.convert(close.bounds, to: nil).midY
+        XCTAssertEqual(fromTop, WorkbenchHeader.height / 2, accuracy: 1)
+        XCTAssertLessThan(zoom.convert(zoom.bounds, to: nil).maxX, space.leading)
+
+        NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: window)
+        XCTAssertEqual(space.leading, 0)
+        XCTAssertEqual(window.toolbar?.isVisible, false)
+        NotificationCenter.default.post(name: NSWindow.willExitFullScreenNotification, object: window)
+        XCTAssertEqual(space.leading, WindowButtonSpace.width)
+        XCTAssertEqual(window.toolbar?.isVisible, true)
+    }
+
+    /// The window is never shown, so SwiftUI ignores presses here; this checks
+    /// which view gets one and what the empty space does with it.
+    func testOnlyTheEmptyPartOfAHeaderMovesTheWindow() throws {
+        let window = RecordingWindow(
+            contentRect: CGRect(x: -9000, y: -9000, width: 600, height: 400),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Button {} label: { Color.green.frame(width: 60, height: 30) }.buttonStyle(.plain)
+                Spacer()
+                DraggableDivider(size: .constant(100), direction: .vertical, minSize: 50, maxSize: 200)
+                Color.clear.frame(width: 100)
+            }
+            .workbenchHeader()
+            // A second header row is not the title bar.
+            Color.clear.workbenchHeader()
+            Spacer()
+        }
+        .environment(\.windowButtonSpace, WindowButtonSpace.width)
+        .background(chrome(nil, .red))
+        .ignoresSafeArea())
+        window.layoutIfNeeded()
+        settle(0.3)
+
+        for (control, x) in [("button", WindowButtonSpace.width + 30), ("pane divider", 499.5)] {
+            let hit = window.contentView?.superview?.hitTest(CGPoint(x: x, y: window.frame.height - 20))
+            XCTAssertNotNil(hit)
+            XCTAssertFalse(hit is WindowDragArea.DragView, control)
+        }
+        try press(window, x: 400, fromTop: 60)
+        XCTAssertEqual(window.calls, [], "the second row")
+        try press(window, x: 400, fromTop: 20)
+        XCTAssertEqual(window.calls, ["drag"])
+        try press(window, x: 400, fromTop: 20, count: 2)
+        let action = switch TitleBarDoubleClick.current() {
+        case .zoom: ["zoom"]
+        case .minimize: ["minimize"]
+        case .nothing: [String]()
+        }
+        XCTAssertEqual(window.calls, ["drag"] + action)
+    }
+
+    func testTheLineUnderAHeaderDoesNotCoverIt() throws {
+        let window = NSWindow(
+            contentRect: CGRect(x: -9000, y: -9000, width: 300, height: 200),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: VStack(spacing: 0) {
+            Color(nsColor: .red).frame(height: WorkbenchHeader.height)
+            PanelBoundaryDivider()
+            Color(nsColor: .red)
+        }
+        .background(chrome(nil, .red))
+        .ignoresSafeArea())
+        window.contentView = hosting
+        window.layoutIfNeeded()
+        settle(0.3)
+        let image = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: image)
+        let scale = CGFloat(image.pixelsHigh) / hosting.bounds.height
+        func color(_ y: CGFloat) -> NSColor? { image.colorAt(x: image.pixelsWide / 2, y: Int(y * scale)) }
+        let below = try XCTUnwrap(color(150))
+        XCTAssertGreaterThan(below.redComponent, 0.8)
+        XCTAssertEqual(color(20), below)
+        XCTAssertNotEqual(color(WorkbenchHeader.height), below)
+    }
+
+    func testTitleBarDoubleClickFollowsSystemSettings() throws {
+        let name = "TitleBarDoubleClick-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestUserDefaults.suite(name))
+        defer { TestUserDefaults.deleteSuite(named: name) }
+        for (setting, expected) in [("Maximize", TitleBarDoubleClick.zoom), ("Minimize", .minimize), ("None", .nothing)] {
+            defaults.set(setting, forKey: "AppleActionOnDoubleClick")
+            XCTAssertEqual(TitleBarDoubleClick.current(defaults), expected)
+        }
+    }
+
+    private func chrome(
+        _ path: String?, _ color: Color, documents: [DocumentModel] = [],
+        headersFillTitleBar: Bool = true, space: WindowButtonSpace = WindowButtonSpace()
+    ) -> MainWindowChrome {
+        MainWindowChrome(
+            representedPath: path, backgroundColor: color, headersFillTitleBar: headersFillTitleBar,
+            documents: documents, buttonSpace: space, conversation: conversation
+        )
+    }
+
+    private let conversation = ConversationManager()
+
+    private func settle(_ seconds: TimeInterval) {
+        // One call returns early when the loop has nothing to wait on.
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    }
+
+    private func press(_ window: NSWindow, x: CGFloat, fromTop: CGFloat, count: Int = 1) throws {
+        let point = CGPoint(x: x, y: window.frame.height - fromTop)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: count, pressure: 1
+        ))
+        try XCTUnwrap(window.contentView?.superview?.hitTest(point)).mouseDown(with: event)
     }
 
     func testDebugBarFollowsTheSessionUnlessPinnedOrHidden() {
@@ -63,4 +207,11 @@ final class MainWindowChromeTests: XCTestCase {
             .stopped("Code rules")
         )
     }
+}
+
+private final class RecordingWindow: NSWindow {
+    var calls: [String] = []
+    override func performDrag(with event: NSEvent) { calls.append("drag") }
+    override func performZoom(_ sender: Any?) { calls.append("zoom") }
+    override func performMiniaturize(_ sender: Any?) { calls.append("minimize") }
 }

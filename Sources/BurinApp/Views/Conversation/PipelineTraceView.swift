@@ -53,7 +53,7 @@ struct PipelineTraceView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top, spacing: 8) {
                     Button(action: {
-                        withAnimation(.easeInOut(duration: 0.16)) {
+                        withAnimation(BurinMotion.standard) {
                             isExpanded.toggle()
                         }
                     }, label: {
@@ -391,7 +391,7 @@ private struct LLMGroupRow: View {
             .background(BurinColors.accent.opacity(0.05))
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
-            .onTapGesture { withAnimation(.easeInOut(duration: 0.15)) { isExpanded.toggle() } }
+            .onTapGesture { withAnimation(BurinMotion.standard) { isExpanded.toggle() } }
 
             if isExpanded {
                 LazyVStack(alignment: .leading, spacing: 6) {
@@ -437,7 +437,7 @@ private struct HostCallGroupRow: View {
             .background(Color.orange.opacity(0.05))
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
-            .onTapGesture { withAnimation(.easeInOut(duration: 0.15)) { isExpanded.toggle() } }
+            .onTapGesture { withAnimation(BurinMotion.standard) { isExpanded.toggle() } }
 
             if isExpanded {
                 LazyVStack(alignment: .leading, spacing: 6) {
@@ -522,7 +522,7 @@ private struct SpanRow: View {
             .background(Color(nsColor: .controlBackgroundColor).opacity(0.22))
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
-            .onTapGesture { withAnimation(.easeInOut(duration: 0.15)) { showDetail.toggle() } }
+            .onTapGesture { withAnimation(BurinMotion.standard) { showDetail.toggle() } }
 
             if showDetail {
                 VStack(alignment: .leading, spacing: 6) {

@@ -10,25 +10,18 @@ import SwiftUI
 extension SettingsView {
 
     var formatterSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsRow.formatOnSave.section)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
+        Section {
             formatOnSaveToggle
             autoCloseBracketsToggle
             trimWhitespaceToggle
 
-            Divider()
-
             indentationSettings
 
-            Divider()
-
             languageFormattersSection
+        } header: {
+            SettingsSectionHeader(SettingsRow.formatOnSave.section)
+            .onAppear { Task { await formatterService.prewarmCommandCache() } }
         }
-        .settingsSectionCard()
-        .onAppear { Task { await formatterService.prewarmCommandCache() } }
     }
 
     private var formatOnSaveToggle: some View {
@@ -63,26 +56,20 @@ extension SettingsView {
             }
             .toggleStyle(.burinSwitch)
 
-            HStack(spacing: 16) {
-                Toggle(isOn: $formatterService.useSpacesForTabs) {
-                    Text(SettingsL10n.Formatter.insertSpaces)
-                        .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                }
-                .toggleStyle(.burinSwitch)
+            Toggle(isOn: $formatterService.useSpacesForTabs) {
+                Text(SettingsL10n.Formatter.insertSpaces)
+                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
+            }
+            .toggleStyle(.burinSwitch)
 
-                HStack(spacing: 6) {
-                    Text(SettingsL10n.Formatter.tabSize)
-                        .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    Picker(SettingsL10n.Formatter.tabSize, selection: $formatterService.tabSize) {
-                        Text("2").tag(2)
-                        Text("4").tag(4)
-                        Text("8").tag(8)
-                    }
-                    .pickerStyle(.segmented)
-                    .settingsPicker()
+            SettingsControlRow(SettingsL10n.Formatter.tabSize) {
+                Picker(SettingsL10n.Formatter.tabSize, selection: $formatterService.tabSize) {
+                    Text("2").tag(2)
+                    Text("4").tag(4)
+                    Text("8").tag(8)
                 }
-
-                Spacer()
+                .pickerStyle(.segmented)
+                .settingsPicker()
             }
 
             Text(SettingsRow.indentation.help)
@@ -152,7 +139,7 @@ extension SettingsView {
 
             Text(lang)
                 .font(.burin(BurinFontSize.body, weight: .medium))
-                .frame(width: 120, alignment: .leading)
+                .frame(width: 104, alignment: .leading)
 
             TextField("command", text: Binding(
                 get: { config.command },
@@ -161,10 +148,10 @@ extension SettingsView {
                     updated.command = newValue
                     formatterService.formatterConfigs[lang] = updated
                 }
-            ))
+            ), prompt: Text("command").foregroundStyle(.secondary))
             .textFieldStyle(.burin)
             .font(.burin(BurinFontSize.body, design: .monospaced))
-            .frame(width: 120)
+            .frame(minWidth: 80, maxWidth: 160)
 
             TextField("args", text: Binding(
                 get: { config.arguments.joined(separator: " ") },
@@ -173,10 +160,10 @@ extension SettingsView {
                     updated.arguments = newValue.split(separator: " ").map(String.init)
                     formatterService.formatterConfigs[lang] = updated
                 }
-            ))
+            ), prompt: Text("args").foregroundStyle(.secondary))
             .textFieldStyle(.burin)
             .font(.burin(BurinFontSize.body, design: .monospaced))
-            .frame(width: 120)
+            .frame(minWidth: 80, maxWidth: 160)
 
             formatterStatusIndicator(config: config, resolvedPath: resolvedPath)
 

@@ -238,6 +238,8 @@ extension L10n {
         static let aiChat = String(localized: "AI Chat")
         static let pullRequests = String(localized: "PRs")
         static let newChat = String(localized: "New chat")
+        static let renameChat = String(localized: "Rename chat")
+        static let renameChatMenu = String(localized: "Rename chat...")
         static let switchConversation = String(localized: "Switch conversation")
         static let continueChat = String(localized: "Continue")
         static let configureAPIKey = String(localized: "Configure API key in Settings")
@@ -245,6 +247,7 @@ extension L10n {
 
     enum LLMPanelExt {
         static let aiAssistant = String(localized: "AI Assistant")
+        static let copyCommand = String(localized: "Copy command")
         static let aiChatPanel = String(localized: "AI Chat panel")
         static let pullRequestsPanel = String(localized: "Pull requests panel")
         static let stopGeneration = String(localized: "Stop Generation")

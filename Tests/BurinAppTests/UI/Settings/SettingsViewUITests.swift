@@ -6,64 +6,31 @@ import SwiftUI
 
 final class SettingsViewUITests: XCTestCase {
 
-    func testEverySettingCategoryHasASettingsTab() {
-        for category in SettingCategory.allCases {
-            XCTAssertEqual(SettingsView.SettingsTab(category: category).rawValue, category.rawValue)
+    func testEverySettingOpensOnThePageThatShowsIt() {
+        typealias Tab = SettingsView.SettingsTab
+        XCTAssertEqual(Set(SettingCategory.allCases.map(Tab.init(category:))), Set(Tab.allCases))
+
+        // About, language, and tips live in General although their categories do not.
+        for row in [SettingsRow.about, .conversationLanguage, .showWelcomeTips] {
+            XCTAssertEqual(Tab(rowID: row.rawValue, category: row.category), .general, "\(row)")
         }
+        XCTAssertEqual(SettingsDestination.apiKeys.tab, .models)
+        XCTAssertEqual(SettingsDestination.privacy.tab, .permissions)
+        XCTAssertEqual(SettingsDestination.setting(SettingsRegistry.ollamaNumCtx).tab, .models)
+        XCTAssertEqual(SettingsDestination.setting(SettingsRegistry.otelEnabled).tab, .permissions)
     }
 
-    func testUserProfileDestinationCopyRolesDifferWhenNeeded() {
-        let tab = SettingsView.SettingsTab.userProfile
-        XCTAssertEqual(tab.title, SettingsL10n.UserProfile.sidebarTitle)
-        XCTAssertEqual(tab.pageTitle, SettingsL10n.UserProfile.pageTitle)
-        XCTAssertEqual(tab.accessibleName, SettingsL10n.UserProfile.accessibleName)
-        XCTAssertNotEqual(
-            tab.title,
-            tab.accessibleName,
-            "Sidebar display label and accessible full name must be independently owned"
-        )
-        XCTAssertTrue(
-            SettingsL10n.UserProfile.help.localizedCaseInsensitiveContains("automatically"),
-            "Help copy must preserve that preferences are learned automatically"
-        )
-    }
-
-    func testUserProfileSidebarLabelFitsDefaultWidthAndKeepsAccessibleName() {
-        let tab = SettingsView.SettingsTab.userProfile
-        let defaultSize = SettingsSidebarLabelMetrics.fontSize()
-        XCTAssertTrue(
-            SettingsSidebarLabelMetrics.fitsWithoutTruncation(tab.title, fontSize: defaultSize),
-            "English sidebar label must fit the default 220 pt destination row"
-        )
-
-        // Moderate accessibility UI scaling still keeps the short label identifiable.
-        let moderateSize = SettingsSidebarLabelMetrics.fontSize(
+    func testSidebarLabelsFitAtModerateTextScaling() {
+        let size = SettingsSidebarLabelMetrics.fontSize(
             uiScaleAdjustment: SettingsSidebarLabelMetrics.moderateUIScaleAdjustment
         )
-        XCTAssertTrue(
-            SettingsSidebarLabelMetrics.fitsWithoutTruncation(tab.title, fontSize: moderateSize),
-            "English sidebar label must remain identifiable at +\(SettingsSidebarLabelMetrics.moderateUIScaleAdjustment) pt UI chrome scaling"
-        )
-
-        // At the maximum supported UI scale, truncation is a deliberate layout choice;
-        // VoiceOver / tooltip still receive the full accessible name.
-        let maxSize = SettingsSidebarLabelMetrics.fontSize(
-            uiScaleAdjustment: SettingsSidebarLabelMetrics.maxSupportedUIScaleAdjustment
-        )
-        XCTAssertFalse(
-            SettingsSidebarLabelMetrics.fitsWithoutTruncation(tab.title, fontSize: maxSize),
-            "Max UI scale is expected to overflow; accessibleName must cover that case"
-        )
-        XCTAssertEqual(tab.accessibleName, SettingsL10n.UserProfile.accessibleName)
-
-        // Prove the metric would catch the pre-fix long label at moderate scale.
-        XCTAssertFalse(
-            SettingsSidebarLabelMetrics.fitsWithoutTruncation(
-                "Auto-learned preferences",
-                fontSize: moderateSize
-            ),
-            "Regression seam must treat the old long label as overflowing at moderate UI scale"
-        )
+        for tab in SettingsView.SettingsTab.allCases {
+            XCTAssertTrue(SettingsSidebarLabelMetrics.fitsWithoutTruncation(tab.title, fontSize: size), tab.title)
+        }
+        // The measurement still catches a label that is too long.
+        XCTAssertFalse(SettingsSidebarLabelMetrics.fitsWithoutTruncation(
+            "Appearance, accessibility and themes", fontSize: size
+        ))
     }
 
     // MARK: - SettingsToggle Component

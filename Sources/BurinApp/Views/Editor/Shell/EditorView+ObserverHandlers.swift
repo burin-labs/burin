@@ -340,10 +340,6 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .openProjectSearch)) { _ in
             showProjectSearch = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { notification in
-            settingsDestination = notification.object as? SettingsDestination ?? .defaultSettings
-            showSettings = true
-        }
         .modifier(HumanHypothesisCaptureObserverModifier(
             projectRoot: fileSystem.rootPath,
             draft: $hypothesisCaptureDraft,
@@ -351,9 +347,7 @@ extension EditorView {
         ))
         .modifier(AgentContextWorkbenchObserverModifier(
             projectRoot: fileSystem.rootPath,
-            showAgentContextWorkbench: $showAgentContextWorkbench,
-            showSettings: $showSettings,
-            openAfterSettings: $openWorkbenchAfterSettings
+            showAgentContextWorkbench: $showAgentContextWorkbench
         ))
         .onReceive(NotificationCenter.default.publisher(for: .openHarnNotebook)) { _ in
             guard FeatureFlags.shared.isNotificationVisible(.openHarnNotebook) else { return }

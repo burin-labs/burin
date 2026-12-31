@@ -52,10 +52,3 @@ final class EditorFeatureSettings: ObservableObject {
         defaults.set(isEnabled, forKey: feature.rawValue)
     }
 }
-
-// The editor's two readers still use the old names; both lines go when they switch.
-typealias EditorProfileManager = EditorFeatureSettings
-extension EditorFeature {
-    static let showMinimap = EditorFeature.minimap
-    static let showRunConfigurations = EditorFeature.runConfigurations
-}

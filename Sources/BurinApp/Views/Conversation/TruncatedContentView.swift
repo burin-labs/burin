@@ -32,8 +32,8 @@ struct TruncatedContentView: View {
     private var fullContent: some View {
         let blocks = ChatContentBlockParser.parse(text + (isStreaming ? "\u{2588}" : ""))
         return VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                ContentBlockRendererView(block: block, isStreaming: isStreaming)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                ContentBlockRendererView(block: block, isStreaming: isStreaming && index == blocks.count - 1)
             }
         }
     }
@@ -55,7 +55,7 @@ struct TruncatedContentView: View {
                 ContentBlockRendererView(block: block, isStreaming: false)
             }
 
-            Button(action: { withAnimation(.easeInOut(duration: 0.2)) { isExpanded = true } }, label: {
+            Button(action: { withAnimation(BurinMotion.standard) { isExpanded = true } }, label: {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.down")
                         .font(.burin(BurinFontSize.micro))

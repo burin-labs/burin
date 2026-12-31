@@ -10,6 +10,8 @@ struct BurinTextFieldStyle: TextFieldStyle {
     func _body(configuration: TextField<_Label>) -> some View {
         configuration
             .textFieldStyle(.plain)
+            // A grouped form would print the prompt as a second label inside the box.
+            .labelsHidden()
             .modifier(BurinTextFieldChrome())
     }
 }
@@ -18,6 +20,9 @@ private struct BurinTextFieldChrome: ViewModifier {
     @Environment(\.controlSize) private var controlSize
     @Environment(\.isEnabled) private var isEnabled
     @FocusState private var isFocused: Bool
+
+    /// A text field style builds this outside the main actor.
+    nonisolated init() {}
 
     func body(content: Content) -> some View {
         let isCompact = controlSize == .small || controlSize == .mini

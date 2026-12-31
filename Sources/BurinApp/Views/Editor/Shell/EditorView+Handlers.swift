@@ -37,7 +37,40 @@ extension EditorView {
         }
     }
 
+    /// Two properties, because one chain this long is too slow for Swift 6.3 to type-check.
     var bodyWithNotifications: some View {
+        bodyWithNavigationNotifications
+        .onReceive(NotificationCenter.default.publisher(for: .editorCursorMoved)) { notification in
+            handleCursorMoved(notification)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .editorContentDidChange)) { notification in
+            if let path = notification.userInfo?["filePath"] as? String {
+                caret.symbols.documentChanged(path)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .modelChanged)) { _ in
+            Task { await configureConversation() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .applyCodeCreateNewFile)) { notification in
+            guard let code = notification.userInfo?["code"] as? String else { return }
+            let language = notification.userInfo?["language"] as? String ?? ""
+            createNewFileWithContent(code, language: language)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .restartCurrentLSP)) { _ in
+            handleRestartCurrentLSP()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .restartAllLSP)) { _ in
+            lspManager.restartAll()
+            NotificationManager.shared.addNotification(
+                .success("Restarting all language servers")
+            )
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .showLSPStatus)) { _ in
+            handleShowLSPStatus()
+        }
+    }
+
+    private var bodyWithNavigationNotifications: some View {
         bodyWithKeyboardShortcuts
         .onReceive(NotificationCenter.default.publisher(for: .gitCommit)) { _ in
             showGitCommit = true
@@ -67,34 +100,6 @@ extension EditorView {
         }
         .onReceive(NotificationCenter.default.publisher(for: .openHomeDashboard)) { _ in
             openHomeDashboard()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .editorCursorMoved)) { notification in
-            handleCursorMoved(notification)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .editorContentDidChange)) { notification in
-            if let path = notification.userInfo?["filePath"] as? String {
-                caret.symbols.documentChanged(path)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .modelChanged)) { _ in
-            Task { await configureConversation() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .applyCodeCreateNewFile)) { notification in
-            guard let code = notification.userInfo?["code"] as? String else { return }
-            let language = notification.userInfo?["language"] as? String ?? ""
-            createNewFileWithContent(code, language: language)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .restartCurrentLSP)) { _ in
-            handleRestartCurrentLSP()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .restartAllLSP)) { _ in
-            lspManager.restartAll()
-            NotificationManager.shared.addNotification(
-                .success("Restarting all language servers")
-            )
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .showLSPStatus)) { _ in
-            handleShowLSPStatus()
         }
     }
 
@@ -326,19 +331,6 @@ extension EditorView {
     private var agentModePresentationContent: some View {
         agentModeNavigationContent
         .preferredColorScheme(themeManager.colorScheme.swiftUIColorScheme)
-        .sheet(isPresented: $showSettings, onDismiss: settingsDismissed, content: {
-            SettingsView(
-                themeManager: themeManager,
-                secrets: secrets,
-                modelRegistry: modelRegistry,
-                conversation: conversation,
-                destination: settingsDestination
-            )
-        })
-        .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { notification in
-            settingsDestination = notification.object as? SettingsDestination ?? .defaultSettings
-            showSettings = true
-        }
         .onReceive(NotificationCenter.default.publisher(for: .openFolder)) { _ in
             fileSystem.openFolderDialog()
         }

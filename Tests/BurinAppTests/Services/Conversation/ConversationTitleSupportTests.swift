@@ -3,7 +3,7 @@ import XCTest
 import BurinCore
 
 final class ConversationTitleSupportTests: XCTestCase {
-    /// The toggle reads and writes the shared `sessionTitles` block, never a
+    /// The setting is read from the shared `sessionTitles` block, never a
     /// UserDefaults key that a fresh BURIN_HOME would inherit (bc#9355).
     func testAutoGenerateTitlesFollowsTheSharedSetting() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -12,12 +12,10 @@ final class ConversationTitleSupportTests: XCTestCase {
         let path = directory.appendingPathComponent("config.json").path
 
         XCTAssertTrue(ConversationTitleSupport.autoGenerateTitlesEnabled(path: path))
-        ConversationTitleSupport.setAutoGenerateTitles(false, path: path)
-        XCTAssertEqual(SessionTitleSettings.load(path: path).mode, .off)
+        try SessionTitleSettings.update(path: path) { $0.mode = .off }
         XCTAssertFalse(ConversationTitleSupport.autoGenerateTitlesEnabled(path: path))
         try SessionTitleSettings.update(path: path) { $0.mode = .instant }
-        ConversationTitleSupport.setAutoGenerateTitles(true, path: path)
-        XCTAssertEqual(SessionTitleSettings.load(path: path).mode, .instant, "turning on keeps a chosen mode")
+        XCTAssertTrue(ConversationTitleSupport.autoGenerateTitlesEnabled(path: path))
     }
 
     func testPromptSeedReturnsTrailingPromptBlockForBracketedMessages() {
