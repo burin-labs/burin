@@ -57,13 +57,17 @@ class GutterView: NSView {
     /// When set, drawAllMarksForLine renders a faded "preview" circle on
     /// that line so the click target is visible (VS Code-style).
     private(set) var breakpointHoverLine: Int?
-    private var breakpointTrackingArea: NSTrackingArea?
+    private var pointerTrackingArea: NSTrackingArea?
+    private var isPointerInside = false {
+        didSet { if isPointerInside != oldValue { needsDisplay = true } }
+    }
     private var visibleLineHitRegions: [(range: ClosedRange<CGFloat>, lineNumber: Int)] = []
     private var lastPostedVisibleRange: ClosedRange<Int>?
     private var lastPostedVisibleFilePath: String?
     private lazy var regularLineNumberFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
     private lazy var currentLineNumberFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
     private var lineNumberWidthCache: [Int: CGFloat] = [:]
+    private var symbolCache: [SymbolKey: NSImage] = [:]
 
     var gutterWidth: CGFloat {
         showBlame ? baseGutterWidth + blameColumnWidth : baseGutterWidth
@@ -146,7 +150,7 @@ class GutterView: NSView {
         let visibleGlyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
         let visibleCharRange = layoutManager.characterRange(forGlyphRange: visibleGlyphRange, actualGlyphRange: nil)
 
-        let lineStarts = NativeEditorSelectionEngine.lineStarts(in: nsString)
+        let lineStarts = textView.burinLineStarts
         let currentLineNumber = NativeEditorSelectionEngine.lineColumn(at: textView.selectedRange.location, in: nsString, lineStarts: lineStarts).line + 1
         visibleLineHitRegions.removeAll(keepingCapacity: true)
 
@@ -343,45 +347,53 @@ class GutterView: NSView {
         }
     }
 
+    /// A thin chevron, shown while the pointer is over the gutter; a folded
+    /// line keeps its chevron so hidden code stays discoverable. The whole fold
+    /// lane stays clickable either way.
     private func drawFoldIndicator(at y: CGFloat, lineHeight: CGFloat, isFolded: Bool) {
-        let symbolName = isFolded ? "chevron.right.circle.fill" : "chevron.down.circle.fill"
-        let symbolSize = max(10, min(lineHeight * 0.8, 13))
-        let laneWidth = foldLaneMaxX - foldLaneMinX
-        let x = foldLaneMinX + max(0, (laneWidth - symbolSize) / 2)
-        let iconY = y + (lineHeight - symbolSize) / 2
+        guard isFolded || isPointerInside,
+              let image = tintedSymbol(
+                  isFolded ? "chevron.right" : "chevron.down",
+                  pointSize: max(8, min(lineHeight * 0.6, 10)),
+                  weight: .light,
+                  color: .secondaryLabelColor
+              )
+        else { return }
+        image.draw(in: NSRect(
+            x: (foldLaneMinX + foldLaneMaxX - image.size.width) / 2,
+            y: y + (lineHeight - image.size.height) / 2,
+            width: image.size.width,
+            height: image.size.height
+        ))
+    }
 
-        if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
-            let config = NSImage.SymbolConfiguration(pointSize: symbolSize, weight: .medium)
-            let configured = image.withSymbolConfiguration(config) ?? image
-            guard let tinted = configured.copy() as? NSImage else { return }
-            tinted.lockFocus()
-            NSColor.tertiaryLabelColor.withAlphaComponent(0.95).set()
-            NSRect(origin: .zero, size: tinted.size).fill(using: .sourceAtop)
-            tinted.unlockFocus()
-            tinted.draw(in: NSRect(x: x, y: iconY, width: symbolSize, height: symbolSize))
-        } else {
-            let fallbackSize = max(5, min(lineHeight * 0.5, 10))
-            let fallbackX = foldLaneMinX + max(0, (laneWidth - fallbackSize) / 2)
-            let centerY = y + lineHeight / 2
-            let color = NSColor.secondaryLabelColor.withAlphaComponent(0.7)
-            color.setStroke()
-            color.setFill()
+    private struct SymbolKey: Hashable {
+        let name: String
+        let pointSize: CGFloat
+        let color: NSColor
+        let backingScale: CGFloat
+    }
 
-            let path = NSBezierPath()
-            if isFolded {
-                path.move(to: NSPoint(x: fallbackX, y: centerY - fallbackSize / 2))
-                path.line(to: NSPoint(x: fallbackX + fallbackSize, y: centerY))
-                path.line(to: NSPoint(x: fallbackX, y: centerY + fallbackSize / 2))
-                path.close()
-                path.fill()
-            } else {
-                path.move(to: NSPoint(x: fallbackX, y: centerY - fallbackSize / 3))
-                path.line(to: NSPoint(x: fallbackX + fallbackSize, y: centerY - fallbackSize / 3))
-                path.line(to: NSPoint(x: fallbackX + fallbackSize / 2, y: centerY + fallbackSize / 2))
-                path.close()
-                path.stroke()
-            }
-        }
+    /// Building and tinting a symbol costs far more than drawing it, so each
+    /// one is built once per color the current appearance resolves to.
+    private func tintedSymbol(
+        _ name: String,
+        pointSize: CGFloat,
+        weight: NSFont.Weight,
+        color: NSColor
+    ) -> NSImage? {
+        let resolved = color.usingColorSpace(.sRGB) ?? color
+        let key = SymbolKey(name: name, pointSize: pointSize, color: resolved, backingScale: window?.backingScaleFactor ?? 0)
+        if let cached = symbolCache[key] { return cached }
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
+        let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        guard let tinted = (image.withSymbolConfiguration(config) ?? image).copy() as? NSImage else { return nil }
+        tinted.lockFocus()
+        resolved.set()
+        NSRect(origin: .zero, size: tinted.size).fill(using: .sourceAtop)
+        tinted.unlockFocus()
+        symbolCache[key] = tinted
+        return tinted
     }
 
     private func drawDiagnosticMark(_ mark: DiagnosticGutterMark, at y: CGFloat, lineHeight: CGFloat) {
@@ -403,16 +415,8 @@ class GutterView: NSView {
             symbol = "info.circle.fill"
         }
 
-        if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
-            let config = NSImage.SymbolConfiguration(pointSize: iconSize, weight: .regular)
-            let configured = image.withSymbolConfiguration(config) ?? image
-            guard let tinted = configured.copy() as? NSImage else { return }
-            tinted.lockFocus()
-            color.set()
-            NSRect(origin: .zero, size: tinted.size).fill(using: .sourceAtop)
-            tinted.unlockFocus()
-            tinted.draw(in: NSRect(x: x, y: iconY, width: iconSize, height: iconSize))
-        }
+        tintedSymbol(symbol, pointSize: iconSize, weight: .regular, color: color)?
+            .draw(in: NSRect(x: x, y: iconY, width: iconSize, height: iconSize))
     }
 
     // MARK: - Blame Annotations
@@ -421,33 +425,34 @@ class GutterView: NSView {
 
     // MARK: - Click Handling
 
-    // MARK: - Hover preview (breakpoint lane)
+    // MARK: - Hover
     //
-    // Tracks the cursor only while it's inside the leading breakpoint
-    // lane and updates `breakpointHoverLine` so drawAllMarksForLine can
-    // paint a faint circle on the prospective row. Dim cue, no commitment
-    // — clicking commits via the existing mouseDown path.
+    // The pointer anywhere over the gutter shows the fold chevrons. Where
+    // breakpoints are allowed it also sets `breakpointHoverLine`, so
+    // drawAllMarksForLine can paint a faint circle on the prospective row.
+    // Dim cues, no commitment; clicking commits via mouseDown.
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let existing = breakpointTrackingArea {
+        if let existing = pointerTrackingArea {
             removeTrackingArea(existing)
-            breakpointTrackingArea = nil
         }
-        guard allowsBreakpointInteraction else { return }
-        // Lane is `0..<20` per dispatchGutterAction; mirror that here.
-        let laneRect = NSRect(x: 0, y: 0, width: 20, height: bounds.height)
         let area = NSTrackingArea(
-            rect: laneRect,
+            rect: .zero,
             options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
         addTrackingArea(area)
-        breakpointTrackingArea = area
+        pointerTrackingArea = area
+    }
+
+    override func mouseEntered(with _: NSEvent) {
+        isPointerInside = true
     }
 
     override func mouseMoved(with event: NSEvent) {
+        isPointerInside = true
         guard allowsBreakpointInteraction else { return }
         let point = convert(event.locationInWindow, from: nil)
         let line = findLineAtClickY(point.y)
@@ -458,6 +463,7 @@ class GutterView: NSView {
     }
 
     override func mouseExited(with _: NSEvent) {
+        isPointerInside = false
         if breakpointHoverLine != nil {
             breakpointHoverLine = nil
             needsDisplay = true

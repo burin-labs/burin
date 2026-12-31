@@ -22,39 +22,12 @@ struct EnvironmentSettingsPane: View {
     @ObservedObject var scanner: EnvironmentScanner
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(SettingsRow.developmentEnvironment.title)
-                    .font(.system(.headline))
-                    .foregroundColor(BurinColors.accent)
-
-                Spacer()
-
-                if scanner.isScanning {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                                        Button(action: { Task { await scanner.scanAll() } }, label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.burin(BurinFontSize.label))
-                            Text(L10n.Common.refresh)
-                                .font(.burin(BurinFontSize.body))
-                        }
-                    })
-                    .buttonStyle(.borderless)
-                }
-            }
-
+        Section {
             if let lastScan = scanner.lastScanDate {
                 Text(SettingsL10n.Environment.lastScanned(relativeTime(lastScan)))
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
             }
-
-            Text(SettingsRow.developmentEnvironment.help)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
 
             // A detector that could not run must not read as a machine with
             // nothing installed (bc#8991).
@@ -70,12 +43,22 @@ struct EnvironmentSettingsPane: View {
                     environmentCategorySection(category: category, tools: categoryTools)
                 }
             }
-        }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.developmentEnvironment)
-        .onAppear {
-            if scanner.tools.isEmpty {
-                Task { await scanner.scanAll() }
+        } header: {
+            SettingsSectionHeader(
+                SettingsRow.developmentEnvironment.title,
+                help: SettingsRow.developmentEnvironment.help,
+                anchor: .row(.developmentEnvironment)
+            ) {
+                if scanner.isScanning {
+                    ProgressView()
+                } else {
+                    Button(L10n.Common.refresh) { Task { await scanner.scanAll() } }
+                }
+            }
+            .onAppear {
+                if scanner.tools.isEmpty {
+                    Task { await scanner.scanAll() }
+                }
             }
         }
     }
@@ -84,7 +67,7 @@ struct EnvironmentSettingsPane: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(category.rawValue)
                 .font(.burin(BurinFontSize.body, weight: .semibold))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
                 .padding(.top, 4)
 
             ForEach(tools) { tool in
@@ -103,7 +86,7 @@ struct EnvironmentSettingsPane: View {
             // Tool name
             Text(tool.displayName)
                 .font(.burin(BurinFontSize.body, weight: .medium))
-                .frame(width: 130, alignment: .leading)
+                .frame(width: 110, alignment: .leading)
 
             // Version / status text
             switch tool.status {
@@ -114,7 +97,7 @@ struct EnvironmentSettingsPane: View {
                     .frame(width: 80, alignment: .leading)
                 Text(path)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.gray.opacity(0.6))
+                    .foregroundColor(BurinColors.textMuted.opacity(0.6))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(path)
@@ -122,17 +105,17 @@ struct EnvironmentSettingsPane: View {
             case .notFound:
                 Text(SettingsL10n.Environment.notInstalled)
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.red.opacity(0.7))
+                    .foregroundColor(BurinColors.danger.opacity(0.7))
             case .neverAnswered(let reason):
                 Text(SettingsL10n.Environment.notChecked)
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                     .help(reason)
                     .accessibilityLabel(reason)
             case .versionMismatch(let found, let required):
                 Text(SettingsL10n.Environment.versionMismatch(found: found, required: required))
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.orange)
+                    .foregroundColor(BurinColors.warning)
             }
 
             Spacer()
@@ -152,7 +135,7 @@ struct EnvironmentSettingsPane: View {
                 Link(destination: url) {
                     Image(systemName: "questionmark.circle")
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray.opacity(0.5))
+                        .foregroundColor(BurinColors.textMuted.opacity(0.5))
                 }
                 .help(docsURL)
                 .accessibilityLabel(docsURL)
@@ -162,11 +145,11 @@ struct EnvironmentSettingsPane: View {
 
     private func toolStatusColor(_ status: ToolStatus) -> Color {
         switch status {
-        case .found: return .green
-        case .notFound: return .red.opacity(0.6)
+        case .found: return BurinColors.success
+        case .notFound: return BurinColors.danger.opacity(0.6)
         // The check never answered, so this row is not a verdict either way.
-        case .neverAnswered: return .gray
-        case .versionMismatch: return .orange
+        case .neverAnswered: return BurinColors.textMuted
+        case .versionMismatch: return BurinColors.warning
         }
     }
 

@@ -17,8 +17,8 @@ extension EditorView {
             workspace: fileSystem.workspace,
             conversation: conversation,
             selectedFilePath: selectedFilePath,
-            selectedLine: cursorLine,
-            selectedColumn: cursorColumn,
+            selectedLine: caret.line,
+            selectedColumn: caret.column,
             openTabPaths: openTabPaths
         )
         launchHandoff(envelope)
@@ -63,9 +63,7 @@ extension EditorView {
         openFile(at: openState.filePath)
         selectedFilePath = openState.filePath
         if let line = openState.line {
-            cursorLine = max(1, line)
-            cursorColumn = max(1, openState.column ?? 1)
-            tabCursorPositions[openState.filePath] = cursorLine
+            caret.move(toLine: max(1, line), column: max(1, openState.column ?? 1), in: openState.filePath)
         }
 
         Task { @MainActor in

@@ -14,8 +14,7 @@ struct ProtectedProfileEditorView: View {
     @State private var confirmDelete = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            header
+        Section {
             status
             if model.isEditing {
                 fields
@@ -24,33 +23,26 @@ struct ProtectedProfileEditorView: View {
             if let message = model.message {
                 Text(message)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundStyle(model.hasError ? Color.red : Color.secondary)
+                    .foregroundStyle(model.hasError ? BurinColors.danger : Color.secondary)
                     .accessibilityLabel(message)
             }
-        }
-        .settingsSectionCard()
-        .task { model.refreshStatus() }
-        .onDisappear { model.clearDraft() }
-        .confirmationDialog(
-            "Delete protected personal details?",
-            isPresented: $confirmDelete,
-            titleVisibility: .visible
-        ) {
-            Button("Delete", role: .destructive) { Task { await model.delete() } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This removes the encrypted profile and its encryption key from this Mac.")
-        }
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Protected personal details")
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-            Text("Burin keeps these details encrypted on this Mac. They are not assistant memory. A service receives only the exact field classes approved for one action.")
-                .font(.burin(BurinFontSize.caption))
-                .foregroundColor(.gray)
+        } header: {
+            SettingsSectionHeader(
+                String(localized: "Protected personal details"),
+                help: String(localized: "Burin keeps these details encrypted on this Mac. They are not assistant memory. A service receives only the exact field classes approved for one action.")
+            )
+            .task { model.refreshStatus() }
+            .onDisappear { model.clearDraft() }
+            .confirmationDialog(
+                "Delete protected personal details?",
+                isPresented: $confirmDelete,
+                titleVisibility: .visible
+            ) {
+                Button("Delete", role: .destructive) { Task { await model.delete() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes the encrypted profile and its encryption key from this Mac.")
+            }
         }
     }
 
@@ -118,7 +110,7 @@ struct ProtectedProfileEditorView: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 GridRow {
                     Text(row.0).font(.burin(BurinFontSize.label))
-                    TextField(row.0, text: row.1)
+                    TextField(row.0, text: row.1, prompt: Text(row.0).foregroundStyle(.secondary))
                         .textFieldStyle(.burin)
                 }
             }

@@ -66,32 +66,51 @@ enum KeybindingAction: String, CaseIterable, Codable, Sendable {
     case addCursorBelow = "burin.editor.addCursorBelow"
     case columnSelectAbove = "burin.editor.columnSelectAbove"
     case columnSelectBelow = "burin.editor.columnSelectBelow"
+    // Debugger
+    case debugContinue = "burin.debugContinue"
+    case debugPause = "burin.debugPause"
+    case debugStepOver = "burin.debugStepOver"
+    case debugStepIn = "burin.debugStepIn"
+    case debugStepOut = "burin.debugStepOut"
+    case debugStop = "burin.debugStop"
 
     /// What the user reads for this command, from the shortcut catalog.
     var displayName: String {
         CommandLabel.name(commandId: rawValue) ?? rawValue
     }
 
-    var category: String {
+    /// Groups in the Settings shortcut list, in the order it shows them.
+    enum Category: String, CaseIterable {
+        case editor = "Editor"
+        case navigation = "Navigation"
+        case debugging = "Debugging"
+        case files = "Files"
+        case system = "System"
+        case ai = "AI"
+    }
+
+    var category: Category {
         switch self {
         case .gotoDefinition, .peekDefinition, .findReferences, .renameSymbol, .quickInfo:
-            return "Editor"
+            return .editor
         case .toggleLineComment, .deleteLine, .duplicateLine, .moveLineUp, .moveLineDown,
-             .selectLine, .selectNextOccurrence, .selectAllOccurrences, .toggleBreakpoint,
+             .selectLine, .selectNextOccurrence, .selectAllOccurrences,
              .foldAtCursor, .unfoldAtCursor, .indentLines, .outdentLines,
              .deleteToBeginningOfLine, .deleteToEndOfLine, .joinLines,
              .insertLineAbove, .insertLineBelow,
              .skipNextOccurrence, .addCursorAbove, .addCursorBelow,
              .columnSelectAbove, .columnSelectBelow:
-            return "Editor"
+            return .editor
         case .commandPalette, .projectSearch, .openFolder, .settings:
-            return "Navigation"
+            return .navigation
+        case .toggleBreakpoint, .debugContinue, .debugPause, .debugStepOver, .debugStepIn, .debugStepOut, .debugStop:
+            return .debugging
         case .save, .closeTab, .nextTab, .previousTab:
-            return "Files"
+            return .files
         case .toggleTerminal, .restartLSP:
-            return "System"
+            return .system
         case .focusAIChat, .sendSelectionToAI, .inlineAIEdit, .runLastBuild:
-            return "AI"
+            return .ai
         }
     }
 }
@@ -157,6 +176,14 @@ class KeybindingsManager: ObservableObject {
         // sidebar toggle and Cmd+\ is Split Editor Right, both menu items that
         // win the chord outright (#6246).
         Keybinding(key: "f9", modifiers: 0, action: .toggleBreakpoint),
+        // Xcode's step keys. VS Code's F11 is Show Desktop on a Mac, so it
+        // would never arrive here.
+        Keybinding(key: "f5", modifiers: 0, action: .debugContinue),
+        Keybinding(key: "y", modifiers: NSEvent.ModifierFlags([.command, .control]).rawValue, action: .debugPause),
+        Keybinding(key: "f6", modifiers: 0, action: .debugStepOver),
+        Keybinding(key: "f7", modifiers: 0, action: .debugStepIn),
+        Keybinding(key: "f8", modifiers: 0, action: .debugStepOut),
+        Keybinding(key: "f5", modifiers: NSEvent.ModifierFlags.shift.rawValue, action: .debugStop),
         Keybinding(key: "]", modifiers: NSEvent.ModifierFlags([.command, .option]).rawValue, action: .foldAtCursor),
         Keybinding(key: "[", modifiers: NSEvent.ModifierFlags([.command, .option]).rawValue, action: .unfoldAtCursor),
         Keybinding(key: "]", modifiers: NSEvent.ModifierFlags.command.rawValue, action: .indentLines),

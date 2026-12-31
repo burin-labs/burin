@@ -1,0 +1,142 @@
+import AppKit
+import Combine
+import SwiftUI
+
+/// The main window's title, shown in the Window menu and Mission Control.
+enum MainWindowTitle {
+    static func text(projectName: String?, filePath: String?) -> String {
+        let parts = [projectName, filePath.map { ($0 as NSString).lastPathComponent }]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? "Burin Code" : parts.joined(separator: " \u{2014} ")
+    }
+}
+
+/// Room the window's buttons take from the leftmost pane header.
+@MainActor
+final class WindowButtonSpace: ObservableObject {
+    /// Clears the zoom button and the gap macOS leaves after it.
+    static let width: CGFloat = 80
+
+    /// Zero in full screen, where macOS hides the buttons.
+    @Published fileprivate(set) var leading = width
+}
+
+extension NSWindow {
+    /// True for a window that holds a project, not Settings or a panel.
+    var isProjectWindow: Bool { toolbar?.identifier == MainWindowChrome.toolbarIdentifier }
+}
+
+/// Merges the pane headers into the system title bar.
+///
+/// An empty unified compact toolbar makes the title bar one header tall and
+/// centers the window's buttons in it. The headers draw there themselves,
+/// except in agent mode, which keeps a plain title bar with its title.
+struct MainWindowChrome: NSViewRepresentable {
+    static let toolbarIdentifier = NSToolbar.Identifier("burin.mainWindow")
+
+    let representedPath: String?
+    let backgroundColor: Color
+    let headersFillTitleBar: Bool
+    let documents: [DocumentModel]
+    let buttonSpace: WindowButtonSpace
+    let conversation: ConversationManager
+
+    func makeNSView(context: Context) -> BindingView { BindingView() }
+
+    func updateNSView(_ view: BindingView, context: Context) {
+        // An unsaved draft has no file to point at.
+        view.representedURL = representedPath.flatMap { path in
+            FileManager.default.fileExists(atPath: path) ? URL(fileURLWithPath: path) : nil
+        }
+        view.color = NSColor(backgroundColor)
+        view.headersFillTitleBar = headersFillTitleBar
+        view.buttonSpace = buttonSpace
+        view.conversation = conversation
+        view.apply()
+        view.follow(documents)
+    }
+
+    final class BindingView: NSView {
+        var representedURL: URL?
+        var color: NSColor?
+        var headersFillTitleBar = true
+        weak var buttonSpace: WindowButtonSpace?
+        weak var conversation: ConversationManager?
+        private var documents: [DocumentModel] = []
+        private var edits: AnyCancellable?
+        private var windowEvents: Set<AnyCancellable> = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+            showEdited()
+            observeWindow()
+        }
+
+        func apply() {
+            guard let window, let color else { return }
+            if !window.isProjectWindow {
+                window.styleMask.insert(.fullSizeContentView)
+                let toolbar = NSToolbar(identifier: MainWindowChrome.toolbarIdentifier)
+                toolbar.allowsUserCustomization = false
+                window.toolbar = toolbar
+                window.toolbarStyle = .unifiedCompact
+                window.titlebarSeparatorStyle = .none
+                toolbar.isVisible = !window.styleMask.contains(.fullScreen)
+            }
+            window.titleVisibility = headersFillTitleBar ? .hidden : .visible
+            window.representedURL = representedURL
+            window.titlebarAppearsTransparent = true
+            window.backgroundColor = color
+        }
+
+        /// The close button shows a dot while any open file has unsaved edits.
+        func follow(_ documents: [DocumentModel]) {
+            guard Set(documents.map(ObjectIdentifier.init)) != Set(self.documents.map(ObjectIdentifier.init)) else {
+                return
+            }
+            self.documents = documents
+            edits = Publishers.MergeMany(documents.map(\.objectWillChange))
+                .debounce(for: .milliseconds(100), scheduler: DispatchQueue.main)
+                .sink { [weak self] _ in self?.showEdited() }
+            showEdited()
+        }
+
+        private func showEdited() {
+            window?.isDocumentEdited = documents.contains(where: \.hasUnsavedChanges)
+        }
+
+        private func observeWindow() {
+            windowEvents = []
+            guard let window else { return }
+            func on(_ name: Notification.Name, _ action: @escaping (BindingView, NSWindow) -> Void) {
+                NotificationCenter.default.publisher(for: name, object: window)
+                    .sink { [weak self, weak window] _ in
+                        guard let self, let window else { return }
+                        action(self, window)
+                    }
+                    .store(in: &windowEvents)
+            }
+            // An empty toolbar would cover the headers in full screen.
+            on(NSWindow.willEnterFullScreenNotification) { view, window in
+                window.toolbar?.isVisible = false
+                view.buttonSpace?.leading = 0
+            }
+            on(NSWindow.willExitFullScreenNotification) { view, window in
+                window.toolbar?.isVisible = true
+                view.buttonSpace?.leading = WindowButtonSpace.width
+            }
+            on(NSWindow.didBecomeKeyNotification) { view, window in
+                guard let conversation = view.conversation else { return }
+                SettingsWindow.shared.follow(conversation, in: window)
+            }
+            // After this view update, which must not publish.
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self, let window else { return }
+                if window.styleMask.contains(.fullScreen) { buttonSpace?.leading = 0 }
+                if let conversation { SettingsWindow.shared.follow(conversation, in: window, onlyIfNone: true) }
+            }
+        }
+    }
+}

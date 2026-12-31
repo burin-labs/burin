@@ -20,6 +20,8 @@ enum CommandLabel {
         case "burin.openCommandPalette": return String(localized: "Quick file open")
         case "burin.actionPalette": return String(localized: "Command palette")
         case "burin.findInFile": return String(localized: "Find in this file")
+        case "burin.findNext": return String(localized: "Next match")
+        case "burin.findPrevious": return String(localized: "Previous match")
         case "burin.openProjectSearch": return String(localized: "Search the whole project")
         case "burin.goToLine": return String(localized: "Go to a line")
         case "burin.symbolSearch": return String(localized: "Go to a symbol")
@@ -63,6 +65,7 @@ enum CommandLabel {
         case "burin.focusAgentPane2": return String(localized: "Focus assistant pane 2")
         case "burin.focusAgentPane3": return String(localized: "Focus assistant pane 3")
         case "burin.focusAgentPane4": return String(localized: "Focus assistant pane 4")
+        case "burin.toggleFileSidebar": return String(localized: "Show or hide the file sidebar")
         case "burin.toggleTerminal": return String(localized: "Show or hide the terminal")
         case "burin.newTerminalTab": return String(localized: "New terminal tab")
         case "burin.splitEditorRight": return String(localized: "Split to the right")
@@ -83,6 +86,12 @@ enum CommandLabel {
         case "burin.projectDiff": return String(localized: "Review every change in the project")
         case "burin.runLastBuild": return String(localized: "Run the last build again")
         case "burin.runSelectedConfiguration": return String(localized: "Run the selected configuration")
+        case "burin.debugContinue": return String(localized: "Continue debugging")
+        case "burin.debugPause": return String(localized: "Pause debugging")
+        case "burin.debugStepOver": return String(localized: "Step over")
+        case "burin.debugStepIn": return String(localized: "Step into")
+        case "burin.debugStepOut": return String(localized: "Step out")
+        case "burin.debugStop": return String(localized: "Stop debugging")
         case "burin.restartLanguageServer": return String(localized: "Restart the language server")
         case "burin.openSettings": return String(localized: "Settings")
         default: return nil
@@ -108,12 +117,22 @@ enum CommandLabel {
         case "burin.commandPalette": return String(localized: "Quick Open...")
         case "burin.actionPalette": return String(localized: "Command Palette...")
         case "burin.findInFile": return String(localized: "Find in File")
+        case "burin.findNext": return String(localized: "Find Next")
+        case "burin.findPrevious": return String(localized: "Find Previous")
         case "burin.openProjectSearch": return String(localized: "Search in Project")
         case "burin.goToLine": return String(localized: "Go to Line...")
         case "burin.symbolSearch": return String(localized: "Go to Symbol in Workspace...")
+        case "burin.gotoDefinition": return String(localized: "Go to Definition")
+        case "burin.peekDefinition": return String(localized: "Peek Definition")
+        case "burin.findReferences": return String(localized: "Find All References")
         case "burin.navigateBack": return String(localized: "Go Back")
         case "burin.navigateForward": return String(localized: "Go Forward")
+        case "burin.renameSymbol": return String(localized: "Rename Symbol...")
         case "burin.triggerSuggestions": return String(localized: "Trigger Suggestions")
+        case "burin.editor.toggleLineComment": return String(localized: "Toggle Comment")
+        case "burin.editor.fold": return String(localized: "Fold")
+        case "burin.editor.unfold": return String(localized: "Unfold")
+        case "burin.toggleBreakpoint": return String(localized: "Toggle Breakpoint")
         case "burin.focusAIChat": return String(localized: "Focus Chat")
         case "burin.sendSelectionToAI": return String(localized: "Send Selection to Chat")
         case "burin.inlineAIEdit": return String(localized: "Edit with Assistant...")
@@ -123,6 +142,7 @@ enum CommandLabel {
         case "burin.focusAgentPane2": return String(localized: "Focus Agent Pane 2")
         case "burin.focusAgentPane3": return String(localized: "Focus Agent Pane 3")
         case "burin.focusAgentPane4": return String(localized: "Focus Agent Pane 4")
+        case "burin.toggleFileSidebar": return String(localized: "Toggle File Sidebar")
         case "burin.toggleTerminal": return String(localized: "Toggle Terminal")
         case "burin.newTerminalTab": return String(localized: "New Terminal Tab")
         case "burin.splitEditorRight": return String(localized: "Split Editor Right")
@@ -143,6 +163,12 @@ enum CommandLabel {
         case "burin.projectDiff": return String(localized: "Project Diff")
         case "burin.runLastBuildCommand": return String(localized: "Run Last Build")
         case "burin.runSelectedConfiguration": return String(localized: "Run Selected Configuration")
+        case "burin.debugContinue": return String(localized: "Continue")
+        case "burin.debugPause": return String(localized: "Pause")
+        case "burin.debugStepOver": return String(localized: "Step Over")
+        case "burin.debugStepIn": return String(localized: "Step Into")
+        case "burin.debugStepOut": return String(localized: "Step Out")
+        case "burin.debugStop": return String(localized: "Stop")
         case "burin.openSettings": return String(localized: "Settings...")
         default: return nil
         }
@@ -160,6 +186,8 @@ enum CommandLabel {
         "burin.openCommandPalette",
         "burin.actionPalette",
         "burin.findInFile",
+        "burin.findNext",
+        "burin.findPrevious",
         "burin.openProjectSearch",
         "burin.goToLine",
         "burin.symbolSearch",
@@ -203,6 +231,7 @@ enum CommandLabel {
         "burin.focusAgentPane2",
         "burin.focusAgentPane3",
         "burin.focusAgentPane4",
+        "burin.toggleFileSidebar",
         "burin.toggleTerminal",
         "burin.newTerminalTab",
         "burin.splitEditorRight",
@@ -223,6 +252,12 @@ enum CommandLabel {
         "burin.projectDiff",
         "burin.runLastBuild",
         "burin.runSelectedConfiguration",
+        "burin.debugContinue",
+        "burin.debugPause",
+        "burin.debugStepOver",
+        "burin.debugStepIn",
+        "burin.debugStepOut",
+        "burin.debugStop",
         "burin.restartLanguageServer",
         "burin.openSettings",
     ]
@@ -239,12 +274,22 @@ enum CommandLabel {
         "burin.commandPalette": "burin.openCommandPalette",
         "burin.actionPalette": "burin.actionPalette",
         "burin.findInFile": "burin.findInFile",
+        "burin.findNext": "burin.findNext",
+        "burin.findPrevious": "burin.findPrevious",
         "burin.openProjectSearch": "burin.openProjectSearch",
         "burin.goToLine": "burin.goToLine",
         "burin.symbolSearch": "burin.symbolSearch",
+        "burin.gotoDefinition": "burin.gotoDefinition",
+        "burin.peekDefinition": "burin.peekDefinition",
+        "burin.findReferences": "burin.findReferences",
         "burin.navigateBack": "burin.navigateBack",
         "burin.navigateForward": "burin.navigateForward",
+        "burin.renameSymbol": "burin.renameSymbol",
         "burin.triggerSuggestions": "burin.triggerSuggestions",
+        "burin.editor.toggleLineComment": "burin.editor.toggleLineComment",
+        "burin.editor.fold": "burin.editor.fold",
+        "burin.editor.unfold": "burin.editor.unfold",
+        "burin.toggleBreakpoint": "burin.toggleBreakpoint",
         "burin.focusAIChat": "burin.focusAIChat",
         "burin.sendSelectionToAI": "burin.sendSelectionToAI",
         "burin.inlineAIEdit": "burin.inlineAIEdit",
@@ -254,6 +299,7 @@ enum CommandLabel {
         "burin.focusAgentPane2": "burin.focusAgentPane2",
         "burin.focusAgentPane3": "burin.focusAgentPane3",
         "burin.focusAgentPane4": "burin.focusAgentPane4",
+        "burin.toggleFileSidebar": "burin.toggleFileSidebar",
         "burin.toggleTerminal": "burin.toggleTerminal",
         "burin.newTerminalTab": "burin.newTerminalTab",
         "burin.splitEditorRight": "burin.splitEditorRight",
@@ -274,6 +320,12 @@ enum CommandLabel {
         "burin.projectDiff": "burin.projectDiff",
         "burin.runLastBuildCommand": "burin.runLastBuild",
         "burin.runSelectedConfiguration": "burin.runSelectedConfiguration",
+        "burin.debugContinue": "burin.debugContinue",
+        "burin.debugPause": "burin.debugPause",
+        "burin.debugStepOver": "burin.debugStepOver",
+        "burin.debugStepIn": "burin.debugStepIn",
+        "burin.debugStepOut": "burin.debugStepOut",
+        "burin.debugStop": "burin.debugStop",
         "burin.openSettings": "burin.openSettings",
     ]
 }

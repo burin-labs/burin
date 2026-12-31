@@ -7,11 +7,23 @@ import XCTest
 /// Hosts the real first-run editor window offscreen at short sizes. Before,
 /// a window shorter than its fixed content centered the column row, so the
 /// tab bar and the AI Assistant header slid off the top under the title bar.
-/// The status bar is the window's bottom row and must stay inside it too.
+/// The status bar shows only when there is something to report.
 /// Set `BURIN_LAYOUT_SNAPSHOT_DIR` to keep the PNGs for inspection.
 @MainActor
 final class EditorWindowShortLayoutTests: XCTestCase {
-    func testEveryPaneHeaderAndTheStatusBarStayInsideShortWindows() throws {
+    func testEveryPaneHeaderStaysInsideShortEmptyWindows() throws {
+        try checkShortWindows(statusBars: 0)
+    }
+
+    func testOneStatusBarStaysInsideShortWindowsWithAnErrorToReport() throws {
+        let manager = NotificationManager.shared
+        let before = manager.notifications
+        defer { manager.notifications = before }
+        manager.addNotification(.error("Could not start"))
+        try checkShortWindows(statusBars: 1)
+    }
+
+    private func checkShortWindows(statusBars: Int) throws {
         let outputDir = ProcessInfo.processInfo.environment["BURIN_LAYOUT_SNAPSHOT_DIR"]
         for size in [MainWindowFramePolicy.minimumContentSize, CGSize(width: 1000, height: 650)] {
             let chrome = ChromeFrames()
@@ -27,10 +39,10 @@ final class EditorWindowShortLayoutTests: XCTestCase {
                 hosting.layoutSubtreeIfNeeded()
             }
 
-            // The tab bar and the AI Assistant panel header, at least, and the status bar.
+            // The tab bar and the AI Assistant panel header, at least.
             let headers = chrome.frames.filter { $0.role == .paneHeader }
             XCTAssertGreaterThanOrEqual(headers.count, 2, "headers laid out at \(size)")
-            XCTAssertEqual(chrome.frames.filter { $0.role == .statusBar }.count, 1, "status bar laid out at \(size)")
+            XCTAssertEqual(chrome.frames.filter { $0.role == .statusBar }.count, statusBars, "status bars at \(size)")
             for item in chrome.frames {
                 XCTAssertGreaterThan(item.frame.height, 0, "\(item.role) collapsed at \(size)")
                 XCTAssertGreaterThanOrEqual(item.frame.minY, 0, "\(item.role) \(item.frame) leaves the top of \(size)")
@@ -44,7 +56,7 @@ final class EditorWindowShortLayoutTests: XCTestCase {
                 hosting.cacheDisplay(in: hosting.bounds, to: rep)
                 let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
                 try png.write(to: URL(fileURLWithPath: outputDir)
-                    .appendingPathComponent("editor-\(Int(size.width))x\(Int(size.height)).png"))
+                    .appendingPathComponent("editor-\(Int(size.width))x\(Int(size.height))-status\(statusBars).png"))
             }
         }
     }

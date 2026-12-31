@@ -13,108 +13,58 @@ extension SettingsView {
 
     // MARK: - Keybindings
 
+    @ViewBuilder
     var keybindingsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Spacer()
-
-                Button(SettingsL10n.Keybindings.editJSON) {
-                    revealKeybindingsFile()
-                }
-                .font(.burin(BurinFontSize.label))
-
-                Button(L10n.Settings.resetToDefaults) {
-                    keybindingsManager.resetToDefaults()
-                }
-                .font(.burin(BurinFontSize.label))
-            }
-
+        Section {
             if let error = keybindingsManager.errorMessage {
-                Text(error).foregroundColor(.orange)
+                Text(error).foregroundColor(BurinColors.warning)
             }
             ForEach(Array(keybindingsManager.inactiveEntries.enumerated()), id: \.offset) { _, inactive in
                 Text(SettingsL10n.Keybindings.inactiveEntry(inactive))
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.orange)
+                    .foregroundColor(BurinColors.warning)
             }
-
             let categories = Dictionary(grouping: KeybindingAction.allCases, by: \.category)
-            ForEach(["Editor", "Navigation", "Files", "System", "AI"], id: \.self) { category in
+            ForEach(KeybindingAction.Category.allCases, id: \.self) { category in
                 if let actions = categories[category], !actions.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(category)
-                            .font(.burin(BurinFontSize.body, weight: .semibold))
-                            .foregroundColor(.gray)
-                            .padding(.top, 4)
-
-                        ForEach(actions, id: \.self) { action in
-                            HStack {
-                                Text(action.displayName)
-                                    .font(.burin(BurinFontSize.body))
-                                    .frame(width: 200, alignment: .leading)
-
-                                Spacer()
-
-                                if recordingAction == action {
-                                    Text(SettingsL10n.Keybindings.pressAKey)
-                                        .font(.burin(BurinFontSize.body, weight: .medium))
-                                        .foregroundColor(.orange)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 2)
-                                        .background(Color.orange.opacity(0.12))
-                                        .continuousCornerRadius(BurinCornerRadius.sm)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: BurinCornerRadius.sm)
-                                                .stroke(Color.orange.opacity(0.4), lineWidth: 1)
-                                        )
-
-                                                                        Button(action: { stopRecording() }, label: {
-                                        Text(L10n.Common.cancel)
-                                            .font(.burin(BurinFontSize.label))
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .contentShape(Rectangle())
-                                    })
-                                    .buttonStyle(.plain)
-                                    .plainButtonHover()
-                                    .frame(width: 70)
-                                } else {
-                                    let shortcuts = keybindingsManager.bindings.filter { $0.action == action }
-                                    Text(shortcuts.isEmpty ? SettingsL10n.Keybindings.unassigned
-                                         : shortcuts.map(\.displayString).joined(separator: ", "))
-                                        .font(.burin(BurinFontSize.body, weight: .medium))
-                                        .foregroundColor(BurinColors.accent)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 2)
-                                        .background(BurinColors.accent.opacity(0.08))
-                                        .continuousCornerRadius(BurinCornerRadius.sm)
-                                        .frame(minWidth: 80, alignment: .center)
-
-                                                                        Button(action: { startRecording(for: action) }, label: {
-                                        Text(SettingsL10n.Keybindings.remap)
-                                            .font(.burin(BurinFontSize.label))
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .contentShape(Rectangle())
-                                            .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
-                                            .continuousCornerRadius(BurinCornerRadius.sm)
-                                    })
-                                    .buttonStyle(.plain)
-                                    .plainButtonHover()
-                                    .frame(width: 70)
-                                }
-                            }
-                        }
-                    }
+                    Text(category.rawValue)
+                        .font(.burin(BurinFontSize.body, weight: .semibold))
+                        .foregroundColor(BurinColors.textMuted)
+                    ForEach(actions, id: \.self) { keybindingRow($0) }
                 }
             }
+        } header: {
+            SettingsSectionHeader(SettingsRow.keyboardShortcuts.title, anchor: .row(.keyboardShortcuts)) {
+                Button(SettingsL10n.Keybindings.editJSON) { revealKeybindingsFile() }
+                Button(L10n.Settings.resetToDefaults) { keybindingsManager.resetToDefaults() }
+            }
+            .onAppear { keybindingsManager.reloadFromDisk() }
+            .onDisappear { stopRecording() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                keybindingsManager.reloadFromDisk()
+            }
         }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.keyboardShortcuts)
-        .onAppear { keybindingsManager.reloadFromDisk() }
-        .onDisappear { stopRecording() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            keybindingsManager.reloadFromDisk()
+    }
+
+    private func keybindingRow(_ action: KeybindingAction) -> some View {
+        SettingsControlRow(action.displayName) {
+            if recordingAction == action {
+                Text(SettingsL10n.Keybindings.pressAKey)
+                    .font(.burin(BurinFontSize.body, weight: .medium))
+                    .foregroundColor(BurinColors.warning)
+                Button(L10n.Common.cancel) { stopRecording() }
+                    .buttonStyle(.burinStandard)
+                    .controlSize(.small)
+            } else {
+                let shortcuts = keybindingsManager.bindings.filter { $0.action == action }
+                Text(shortcuts.isEmpty ? SettingsL10n.Keybindings.unassigned
+                     : shortcuts.map(\.displayString).joined(separator: ", "))
+                    .font(.burin(BurinFontSize.body, weight: .medium))
+                    .foregroundColor(shortcuts.isEmpty ? BurinColors.textMuted : .primary)
+                Button(SettingsL10n.Keybindings.remap) { startRecording(for: action) }
+                    .buttonStyle(.burinStandard)
+                    .controlSize(.small)
+            }
         }
     }
 
@@ -130,142 +80,71 @@ extension SettingsView {
         }
     }
 
+    @ViewBuilder
     var mcpServersSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(SettingsRow.mcpServers.title)
-                    .font(.system(.headline))
-                    .foregroundColor(BurinColors.accent)
-
-                Spacer()
-
-                Button(action: {
-                    Task { await mcpConnections.refreshCatalog(projectRoot: conversation.projectRoot) }
-                }, label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.burin(BurinFontSize.body, weight: .medium))
-                })
-                .buttonStyle(.plain)
-                .plainButtonHover()
-                .help(SettingsL10n.MCP.refreshCatalog)
-
-                Button(action: {
-                    Task { await mcpConnections.connectAll() }
-                }, label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "bolt.horizontal.circle")
-                        Text(SettingsL10n.MCP.connectAll)
-                    }
-                    .font(.burin(BurinFontSize.body, weight: .medium))
-                })
-                .buttonStyle(.plain)
-                .plainButtonHover()
-                .disabled(!hasConnectableMCPServers)
-                .help(SettingsL10n.MCP.connectAllHelp)
-
-                Button(action: {
+        Section {
+            ForEach(mcpStore.preconfiguredServers) { server in
+                preconfiguredServerRow(server)
+            }
+        } header: {
+            SettingsSectionHeader(
+                SettingsRow.mcpServers.title,
+                help: SettingsRow.mcpServers.help,
+                anchor: .row(.mcpServers)
+            ) {
+                Button(SettingsL10n.MCP.connectAll) { Task { await mcpConnections.connectAll() } }
+                    .disabled(!hasConnectableMCPServers)
+                    .help(SettingsL10n.MCP.connectAllHelp)
+                Button(SettingsL10n.MCP.addStdioServer) {
                     editingMCPServer = MCPServerConfig()
                     showMCPEditor = true
-                }, label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                        Text(SettingsL10n.MCP.addStdioServer)
-                    }
-                    .font(.burin(BurinFontSize.body, weight: .medium))
-                })
-            }
-
-            Text(SettingsRow.mcpServers.help)
-                .font(.burin(BurinFontSize.body))
-                .foregroundColor(.gray)
-
-            mcpCatalogDashboard
-
-            connectorRecoveryDashboard
-
-            oauthRedirectURIsSection
-
-            // Preconfigured cloud MCP servers
-            VStack(alignment: .leading, spacing: 6) {
-                Text(SettingsL10n.MCP.cloudIntegrations)
-                    .font(.burin(BurinFontSize.label, weight: .semibold))
-                    .foregroundColor(.gray)
-                    .padding(.top, 4)
-
-                ForEach(mcpStore.preconfiguredServers) { server in
-                    preconfiguredServerRow(server)
                 }
             }
-
-            // User-configured servers
-            if !mcpStore.servers.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(SettingsL10n.MCP.customServers)
-                        .font(.burin(BurinFontSize.label, weight: .semibold))
-                        .foregroundColor(.gray)
-                        .padding(.top, 4)
-
-                    ForEach(mcpStore.servers) { server in
-                        mcpServerRow(server)
-                    }
+            .task(id: conversation.projectRoot) {
+                mcpStore.loadFromConfigFile(projectRoot: conversation.projectRoot)
+                await mcpStore.loadPreconfiguredServers(projectRoot: conversation.projectRoot)
+                await mcpConnections.refreshCatalog(projectRoot: conversation.projectRoot)
+            }
+            .sheet(isPresented: $showMCPEditor) {
+                if let server = editingMCPServer {
+                    MCPServerEditorView(
+                        config: server,
+                        onSave: { updated in
+                            if mcpStore.servers.contains(where: { $0.id == updated.id }) {
+                                mcpStore.updateServer(updated)
+                            } else {
+                                mcpStore.addServer(updated)
+                            }
+                            showMCPEditor = false
+                        },
+                        onCancel: { showMCPEditor = false }
+                    )
                 }
             }
         }
-        .task(id: conversation.projectRoot) {
-            mcpStore.loadFromConfigFile(projectRoot: conversation.projectRoot)
-            await mcpStore.loadPreconfiguredServers(projectRoot: conversation.projectRoot)
-            await mcpConnections.refreshCatalog(projectRoot: conversation.projectRoot)
-        }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.mcpServers)
-        .sheet(isPresented: $showMCPEditor) {
-            if let server = editingMCPServer {
-                MCPServerEditorView(
-                    config: server,
-                    onSave: { updated in
-                        if mcpStore.servers.contains(where: { $0.id == updated.id }) {
-                            mcpStore.updateServer(updated)
-                        } else {
-                            mcpStore.addServer(updated)
-                        }
-                        showMCPEditor = false
-                    },
-                    onCancel: { showMCPEditor = false }
-                )
+
+        if !mcpStore.servers.isEmpty {
+            Section {
+                ForEach(mcpStore.servers) { server in
+                    mcpServerRow(server)
+                }
+            } header: {
+                SettingsSectionHeader(SettingsL10n.MCP.customServers)
             }
         }
+
+        connectorRecoveryDashboard
+        mcpCatalogDashboard
+        oauthRedirectURIsSection
     }
 
     @ViewBuilder
     private var mcpCatalogDashboard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(SettingsL10n.MCP.mcpCatalog)
-                    .font(.burin(BurinFontSize.label, weight: .semibold))
-                    .foregroundColor(.gray)
-                Text(
-                    mcpConnections.catalog.defaultEnabled
-                    ? SettingsL10n.MCP.catalogDefaultOn
-                    : SettingsL10n.MCP.catalogDefaultOff
-                )
-                .font(.burin(BurinFontSize.micro, weight: .bold))
-                .foregroundColor(.gray)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
-                .continuousCornerRadius(BurinCornerRadius.xs)
-                Spacer()
-                if mcpConnections.catalogIsLoading {
-                    Text(SettingsL10n.MCP.catalogLoading)
-                        .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray)
-                }
-            }
-
+        Section {
             if let error = mcpConnections.catalogError {
                 Text(error)
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.orange)
+                    .foregroundColor(BurinColors.warning)
                     .lineLimit(2)
             }
 
@@ -275,7 +154,7 @@ extension SettingsView {
                         .font(.burin(BurinFontSize.body, weight: .medium))
                     Text(SettingsL10n.MCP.noCatalogItemsHelp)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                 }
                 .padding(.vertical, 6)
             } else {
@@ -285,7 +164,7 @@ extension SettingsView {
                     }
                 }
                 .pickerStyle(.menu)
-                .frame(maxWidth: 260, alignment: .leading)
+                .settingsPicker()
 
                 if let server = selectedMCPCatalogServer {
                     ForEach(MCPItemKind.allCases, id: \.self) { kind in
@@ -296,11 +175,23 @@ extension SettingsView {
                     }
                 }
             }
+        } header: {
+            SettingsSectionHeader(
+                SettingsL10n.MCP.mcpCatalog,
+                help: mcpConnections.catalog.defaultEnabled
+                    ? SettingsL10n.MCP.catalogDefaultOn
+                    : SettingsL10n.MCP.catalogDefaultOff
+            ) {
+                if mcpConnections.catalogIsLoading {
+                    ProgressView()
+                        .accessibilityLabel(SettingsL10n.MCP.catalogLoading)
+                }
+                Button(SettingsL10n.MCP.refresh) {
+                    Task { await mcpConnections.refreshCatalog(projectRoot: conversation.projectRoot) }
+                }
+                .help(SettingsL10n.MCP.refreshCatalog)
+            }
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 10)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
-        .continuousCornerRadius(BurinCornerRadius.md)
     }
 
     private var selectedMCPCatalogServerBinding: Binding<String> {
@@ -326,10 +217,10 @@ extension SettingsView {
             HStack(spacing: 6) {
                 Image(systemName: kind.iconName)
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                 Text(kind.title)
                     .font(.burin(BurinFontSize.label, weight: .semibold))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
             }
             ForEach(items) { item in
                 mcpCatalogItemRow(server: server, item: item)
@@ -359,12 +250,12 @@ extension SettingsView {
                 if let description = item.description?.mcpNilIfBlank {
                     Text(description)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                         .lineLimit(2)
                 } else if item.displayTitle != item.name {
                     Text(item.name)
                         .font(.burin(BurinFontSize.label, design: .monospaced))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                         .lineLimit(1)
                 }
             }
@@ -373,80 +264,46 @@ extension SettingsView {
     }
 
     private var oauthRedirectURIsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(SettingsL10n.MCP.oauthRedirectURIs)
-                .font(.burin(BurinFontSize.label, weight: .semibold))
-                .foregroundColor(.gray)
-                .padding(.top, 4)
-
-            Text(SettingsL10n.MCP.redirectURIHelp)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
-
-            redirectURIRow(
-                title: SettingsL10n.MCP.localRedirectURI,
-                value: mcpConnections.localRedirectURI
-            )
-        }
-    }
-
-    private func redirectURIRow(title: String, value: String) -> some View {
-        HStack(spacing: 8) {
-            Text(title)
-                .font(.burin(BurinFontSize.body, weight: .medium))
-                .frame(width: 140, alignment: .leading)
-            Text(value)
-                .font(.burin(BurinFontSize.label, design: .monospaced))
-                .textSelection(.enabled)
-                .foregroundColor(.gray)
-            Spacer()
-            Button(SettingsL10n.MCP.copy) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(value, forType: .string)
+        Section {
+            SettingsControlRow(SettingsL10n.MCP.localRedirectURI) {
+                Text(mcpConnections.localRedirectURI)
+                    .font(.burin(BurinFontSize.label, design: .monospaced))
+                    .textSelection(.enabled)
+                    .foregroundColor(BurinColors.textMuted)
+                Button(SettingsL10n.MCP.copy) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(mcpConnections.localRedirectURI, forType: .string)
+                }
+                .buttonStyle(.burinStandard)
+                .controlSize(.small)
             }
-            .font(.burin(BurinFontSize.label))
-            .buttonStyle(.plain)
-            .plainButtonHover()
+        } header: {
+            SettingsSectionHeader(SettingsL10n.MCP.oauthRedirectURIs, help: SettingsL10n.MCP.redirectURIHelp)
         }
-        .padding(.vertical, 4)
-        .padding(.horizontal, 8)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
-        .continuousCornerRadius(BurinCornerRadius.md)
     }
 
     @ViewBuilder
     private var connectorRecoveryDashboard: some View {
         if !mcpConnections.connectorRecoveryRows.isEmpty || mcpConnections.connectorRecoveryError != nil {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(SettingsL10n.MCP.connectorHealth)
-                        .font(.burin(BurinFontSize.label, weight: .semibold))
-                        .foregroundColor(.gray)
-                    Spacer()
-                    Button(SettingsL10n.MCP.refresh) {
-                        Task {
-                            await mcpConnections.refreshConnectorRecovery(projectRoot: ProjectStateManager.shared.projectRoot)
-                        }
-                    }
-                    .font(.burin(BurinFontSize.label))
-                    .buttonStyle(.plain)
-                    .plainButtonHover()
-                }
-
+            Section {
                 if let error = mcpConnections.connectorRecoveryError {
                     Text(error)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.orange)
+                        .foregroundColor(BurinColors.warning)
                 }
 
                 ForEach(mcpConnections.connectorRecoveryRows) { row in
                     connectorRecoveryRow(row)
                 }
+            } header: {
+                SettingsSectionHeader(SettingsL10n.MCP.connectorHealth) {
+                    Button(SettingsL10n.MCP.refresh) {
+                        Task {
+                            await mcpConnections.refreshConnectorRecovery(projectRoot: ProjectStateManager.shared.projectRoot)
+                        }
+                    }
+                }
             }
-            .padding(.vertical, 8)
-            .padding(.horizontal, 10)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
-            .continuousCornerRadius(BurinCornerRadius.md)
         }
     }
 
@@ -459,7 +316,7 @@ extension SettingsView {
         return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Circle()
-                    .fill(row.isUsable ? Color.green : Color.orange)
+                    .fill(row.isUsable ? BurinColors.success : BurinColors.warning)
                     .frame(width: 7, height: 7)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -467,11 +324,11 @@ extension SettingsView {
                             .font(.burin(BurinFontSize.body, weight: .medium))
                         Text(row.statusLabel.uppercased())
                             .font(.burin(BurinFontSize.micro, weight: .bold))
-                            .foregroundColor(row.isUsable ? .green : .orange)
+                            .foregroundColor(row.isUsable ? BurinColors.success : BurinColors.warning)
                     }
                     Text(row.detail)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                         .lineLimit(2)
                     if let description = row.description, !description.isEmpty {
                         Text(description)
@@ -493,20 +350,20 @@ extension SettingsView {
                 .font(.burin(BurinFontSize.label, weight: .semibold))
                 .buttonStyle(.plain)
                 .plainButtonHover()
-                .foregroundColor(row.isUsable ? .gray : BurinColors.accent)
+                .foregroundColor(row.isUsable ? BurinColors.textMuted : BurinColors.accent)
                 .disabled(setup?.isBusy == true)
             }
 
             if let setup {
                 Text(setup.message)
                     .font(.burin(BurinFontSize.micro))
-                    .foregroundColor(setup.phase == .failed ? .orange : .secondary)
+                    .foregroundColor(setup.phase == .failed ? BurinColors.warning : .secondary)
                     .accessibilityLabel("\(row.name) setup: \(setup.message)")
             }
 
             if setup?.needsCredential == true {
                 HStack(spacing: 8) {
-                    SecureField("\(row.name) key", text: credentialInput)
+                    SecureField("\(row.name) key", text: credentialInput, prompt: Text("\(row.name) key").foregroundStyle(.secondary))
                         .textFieldStyle(.burin)
                     Button("Save securely") {
                         let credential = connectorCredentialInputs.removeValue(forKey: row.id) ?? ""
@@ -536,7 +393,7 @@ extension SettingsView {
         if let identity, !identity.isEmpty {
             Text(SettingsL10n.MCP.connectedAs(identity))
                 .font(.burin(BurinFontSize.micro))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
                 .lineLimit(1)
         }
     }
@@ -555,7 +412,7 @@ extension SettingsView {
             VStack(alignment: .leading, spacing: 2) {
                 Text(server.name).font(.burin(BurinFontSize.bodyLarge, weight: .medium))
                 Text(server.description)
-                    .font(.burin(BurinFontSize.label)).foregroundColor(.gray)
+                    .font(.burin(BurinFontSize.label)).foregroundColor(BurinColors.textMuted)
             }
 
             Spacer()
@@ -613,7 +470,7 @@ extension SettingsView {
                         }, label: {
                             Text(SettingsL10n.MCP.disconnect)
                                 .font(.burin(BurinFontSize.body, weight: .medium))
-                                .foregroundColor(.red.opacity(0.85))
+                                .foregroundColor(BurinColors.danger.opacity(0.85))
                                 .padding(.horizontal, 8).padding(.vertical, 4)
                                 .background(BurinColors.diffRemoved).continuousCornerRadius(BurinCornerRadius.base)
                         })
@@ -623,10 +480,6 @@ extension SettingsView {
                 }
             }
         }
-        .padding(.vertical, 6)
-        .padding(.horizontal, 8)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
-        .continuousCornerRadius(BurinCornerRadius.md)
     }
 
     private func mcpServerRow(_ server: MCPServerConfig) -> some View {
@@ -641,18 +494,18 @@ extension SettingsView {
                     Text(server.effectiveDisplayName).font(.burin(BurinFontSize.bodyLarge, weight: .medium))
                     Text(server.transport == .http ? SettingsL10n.MCP.http : SettingsL10n.MCP.stdio)
                         .font(.burin(BurinFontSize.micro, weight: .bold))
-                        .foregroundColor(server.transport == .http ? BurinColors.info : .gray)
+                        .foregroundColor(server.transport == .http ? BurinColors.info : BurinColors.textMuted)
                         .padding(.horizontal, 4).padding(.vertical, 1)
-                        .background((server.transport == .http ? BurinColors.info : Color.gray).opacity(0.1))
+                        .background((server.transport == .http ? BurinColors.info : BurinColors.textMuted).opacity(0.1))
                         .continuousCornerRadius(BurinCornerRadius.xs)
                 }
                 if server.transport == .stdio {
                     Text(server.command + " " + server.arguments.joined(separator: " "))
-                        .font(.burin(BurinFontSize.label)).foregroundColor(.gray).lineLimit(1)
+                        .font(.burin(BurinFontSize.label)).foregroundColor(BurinColors.textMuted).lineLimit(1)
                 } else {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(server.url)
-                            .font(.burin(BurinFontSize.label)).foregroundColor(.gray).lineLimit(1)
+                            .font(.burin(BurinFontSize.label)).foregroundColor(BurinColors.textMuted).lineLimit(1)
                         if !server.statusMessage.isEmpty {
                             Text(server.statusMessage)
                                 .font(.burin(BurinFontSize.label))
@@ -667,7 +520,7 @@ extension SettingsView {
 
             if server.transport == .stdio, userConfigured {
                 Button(action: { editingMCPServer = server; showMCPEditor = true }, label: {
-                    Image(systemName: "pencil").font(.burin(BurinFontSize.label)).foregroundColor(.gray)
+                    Image(systemName: "pencil").font(.burin(BurinFontSize.label)).foregroundColor(BurinColors.textMuted)
                 }).buttonStyle(.plain)
                   .plainButtonHover()
             } else {
@@ -681,41 +534,31 @@ extension SettingsView {
 
             if server.transport == .http {
                 Button(action: { Task { await mcpConnections.disconnect(server) } }, label: {
-                    Image(systemName: "power").font(.burin(BurinFontSize.label)).foregroundColor(.orange)
+                    Image(systemName: "power").font(.burin(BurinFontSize.label)).foregroundColor(BurinColors.warning)
                 }).buttonStyle(.plain)
                   .plainButtonHover()
             }
 
             if userConfigured {
                 Button(action: { mcpStore.removeServer(id: server.id) }, label: {
-                    Image(systemName: "trash").font(.burin(BurinFontSize.label)).foregroundColor(.red.opacity(0.6))
+                    Image(systemName: "trash").font(.burin(BurinFontSize.label)).foregroundColor(BurinColors.danger.opacity(0.6))
                 }).buttonStyle(.plain)
                   .plainButtonHover()
             }
         }
-        .padding(.vertical, 6)
-        .padding(.horizontal, 8)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
-        .continuousCornerRadius(BurinCornerRadius.md)
     }
 
     // MARK: - About
 
     var aboutSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsRow.about.title)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-            HStack {
-                Text(SettingsL10n.MCP.version)
-                    .frame(width: 120, alignment: .leading)
+        Section {
+            SettingsControlRow(SettingsL10n.MCP.version) {
                 Text(SettingsL10n.MCP.versionValue)
-                    .foregroundColor(.gray)
-                Spacer()
+                    .foregroundColor(BurinColors.textMuted)
             }
+        } header: {
+            SettingsSectionHeader(SettingsRow.about.title, anchor: .row(.about))
         }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.about)
     }
 
     // MARK: - MCP Action Button
@@ -741,11 +584,11 @@ extension SettingsView {
 
     private func color(for state: MCPConnectionState) -> Color {
         switch state {
-        case .connected: return .green
+        case .connected: return BurinColors.success
         case .connecting: return BurinColors.info
-        case .needsAuth: return .orange
-        case .error: return .red
-        case .disconnected: return .gray
+        case .needsAuth: return BurinColors.warning
+        case .error: return BurinColors.danger
+        case .disconnected: return BurinColors.textMuted
         }
     }
 

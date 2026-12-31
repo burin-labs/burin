@@ -12,7 +12,7 @@ extension OnboardingView {
     var codePreview: some View {
         let colors = ThemeColors.builtIn(
             pack: previewThemePack,
-            scheme: previewColorScheme.resolved()
+            scheme: themeManager.resolve(previewColorScheme)
         )
         let font = previewFontFamily == "System Monospaced"
             ? NSFont.monospacedSystemFont(ofSize: CGFloat(previewFontSize), weight: .regular)
@@ -38,7 +38,7 @@ extension OnboardingView {
         }
         .continuousCornerRadius(BurinCornerRadius.lg)
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: BurinCornerRadius.lg, style: .continuous)
                 .stroke(colors.panelBorder, lineWidth: 1)
         )
     }
@@ -96,6 +96,7 @@ extension OnboardingView {
                 }
             }
             .font(Font(font))
+            .lineLimit(1)
 
             Spacer()
         }

@@ -34,8 +34,28 @@ extension ConversationManager {
         }
     }
 
+    /// The saved chat this transcript belongs to, for everything that reads or
+    /// writes one. A side chat belongs to none, whatever chat is selected.
+    var savedChatID: UUID? {
+        guard usesChatHistorySessionGoal else { return nil }
+        return savedConversationID ?? ChatHistoryService.shared.activeConversationId
+    }
+
+    /// Give a message a saved chat to land in. Without one, neither the pane's
+    /// save nor the runtime's session has a row, and the reply is lost.
+    func ensureSavedConversation() {
+        let history = ChatHistoryService.shared
+        guard usesChatHistorySessionGoal, history.projectRoot == projectRoot else { return }
+        if let selected = history.activeConversationId {
+            savedConversationID = savedConversationID ?? selected
+        } else {
+            savedConversationID = history.createConversation()
+        }
+    }
+
     /// Adopt the selected session before asynchronous transcript loading begins.
     func prepareTranscriptRestore(sessionID: String?, conversationID: UUID? = nil) {
+        if let conversationID { savedConversationID = conversationID }
         let sessionChanged = representedSessionID != sessionID
         if representedSessionID != sessionID {
             sessionInputs.reset()
@@ -116,7 +136,7 @@ extension ConversationManager {
     }
 
     private func chatHistoryToolEndedAt(for entryID: UUID) -> Date? {
-        guard let conversationID = ChatHistoryService.shared.activeConversationId else {
+        guard let conversationID = savedChatID else {
             return nil
         }
         return ChatHistoryService.shared

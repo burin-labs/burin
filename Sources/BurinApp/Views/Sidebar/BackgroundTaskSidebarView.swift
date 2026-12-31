@@ -10,7 +10,6 @@ import SwiftUI
 
 struct BackgroundTaskSidebarView: View {
     @ObservedObject var store: BackgroundTaskStore
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State var pendingDirectiveSheet: WorkerDirectiveSheetContext?
     @State var pendingCancelConfirmation: BackgroundTaskSnapshot?
 
@@ -21,12 +20,11 @@ struct BackgroundTaskSidebarView: View {
             if store.tasks.isEmpty {
                 emptyState
             } else {
-                NavigationSplitView(columnVisibility: $columnVisibility) {
+                SidebarListDetail {
                     taskList
                 } detail: {
                     taskDetail
                 }
-                .navigationSplitViewStyle(.balanced)
             }
         }
         .sheet(item: $pendingDirectiveSheet) { context in
@@ -61,10 +59,10 @@ struct BackgroundTaskSidebarView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        FlowLayout(spacing: 8) {
             Text("Background sessions")
                 .font(.burin(BurinFontSize.headline, weight: .semibold))
-            Spacer()
+                .lineLimit(1)
             if store.activeTaskCount > 0 {
                 statusPill(
                     text: String(localized: "\(store.activeTaskCount) active"),
@@ -78,6 +76,7 @@ struct BackgroundTaskSidebarView: View {
                 )
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, BurinSpacing.md)
         .padding(.vertical, BurinSpacing.sm)
         .borderBottom()
@@ -87,8 +86,10 @@ struct BackgroundTaskSidebarView: View {
         List(store.tasks, selection: selectionBinding) { task in
             BackgroundTaskRow(task: task)
                 .tag(task.id)
+                .sidebarRow(isSelected: store.selectedTask?.id == task.id)
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
     }
 
     private var taskDetail: some View {
@@ -164,14 +165,11 @@ struct BackgroundTaskSidebarView: View {
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
-                statusPill(
-                    text: task.statusLabel,
-                    tint: task.statusTint
-                )
+                Spacer(minLength: 0)
             }
 
-            HStack(spacing: 8) {
+            FlowLayout(spacing: 6) {
+                statusPill(text: task.statusLabel, tint: task.statusTint)
                 if let artifactCount = task.artifactCount {
                     detailPill(
                         icon: "shippingbox",
@@ -196,7 +194,9 @@ struct BackgroundTaskSidebarView: View {
                 if task.needsAttention {
                     detailPill(icon: "exclamationmark.circle.fill", text: String(localized: "Needs attention"))
                 }
-                detailPill(icon: "clock", text: formatDuration(task.elapsed))
+                if let elapsed = task.elapsed {
+                    detailPill(icon: "clock", text: formatDuration(elapsed))
+                }
             }
 
             childRunActions(for: task)
@@ -297,7 +297,7 @@ struct BackgroundTaskSidebarView: View {
                     .foregroundColor(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(task.events.sorted { $0.timestamp < $1.timestamp }) { event in
+                    ForEach(task.events.sorted { ($0.timestamp ?? .distantFuture) < ($1.timestamp ?? .distantFuture) }) { event in
                         HStack(alignment: .top, spacing: 10) {
                             Circle()
                                 .fill(event.status.tint)
@@ -309,9 +309,11 @@ struct BackgroundTaskSidebarView: View {
                                     Text(event.label)
                                         .font(.burin(BurinFontSize.body, weight: .semibold))
                                     Spacer()
-                                    Text(event.timestamp.formatted(date: .omitted, time: .standard))
-                                        .font(.burin(BurinFontSize.caption))
-                                        .foregroundColor(.secondary)
+                                    if let timestamp = event.timestamp {
+                                        Text(timestamp.formatted(date: .omitted, time: .standard))
+                                            .font(.burin(BurinFontSize.caption))
+                                            .foregroundColor(.secondary)
+                                    }
                                 }
                                 if let detail = event.detail, !detail.isEmpty {
                                     Text(detail)
@@ -503,6 +505,9 @@ private struct BackgroundTaskRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(task.workerName)
                         .font(.burin(BurinFontSize.body, weight: .semibold))
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .help(task.workerName)
                     Text(task.task)
                         .font(.burin(BurinFontSize.caption))
                         .foregroundColor(.secondary)
@@ -515,10 +520,12 @@ private struct BackgroundTaskRow: View {
                 Text(task.statusLabel)
                     .font(.burin(BurinFontSize.caption, weight: .medium))
                     .foregroundColor(task.statusTint)
-                Text(relativeDateText(task.latestTimestamp))
-                    .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.secondary)
-                Spacer()
+                if let latest = task.latestTimestamp {
+                    Text(relativeDateText(latest))
+                        .font(.burin(BurinFontSize.caption))
+                        .foregroundColor(.secondary)
+                }
+                Spacer(minLength: 0)
                 if let artifactCount = task.artifactCount {
                     Text("\(artifactCount)")
                         .font(.burin(BurinFontSize.caption, weight: .semibold))

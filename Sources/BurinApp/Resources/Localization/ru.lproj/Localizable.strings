@@ -1,5 +1,8 @@
+"Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Здесь появятся вопросы агентов, запросы на одобрение, а также завершенные, неудачные и пропущенные сеансы рабочих процессов.";
+"Back to Workflows" = "Назад к рабочим процессам";
 "Burin could not save your key. Try again." = "Burin не удалось сохранить ваш ключ. Попробуйте ещё раз.";
 "2" = "2";
+"Failed work" = "Неудавшаяся работа";
 "Folder (project root if empty)" = "Папка (корень проекта, если пусто)";
 "4" = "4";
 "8" = "8";
@@ -11,6 +14,14 @@
 " " = " ";
 "  • %@" = "  • %1$@";
 " vs " = " против ";
+"Inbox, requests: %lld, notifications: %lld" = "Входящие, запросы: %1$lld, уведомления: %2$lld";
+"Learned from your sessions" = "Изучено по вашим сеансам";
+"More tabs. Current view: %@" = "Другие вкладки. Текущий вид: %1$@";
+"Permission records" = "Записи о разрешениях";
+"Proposed workflow changes" = "Предлагаемые изменения рабочих процессов";
+"Recorded changes" = "Записанные изменения";
+"See what agents were allowed to do in this project." = "Посмотрите, что агентам было разрешено делать в этом проекте.";
+"Show in sidebar" = "Показать на боковой панели";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Показывать, какие файлы восстановит откат, и сначала спрашивать, или откатывать сразу. Если откат оставит файл как есть или не сможет что-то отменить, вопрос всё равно задаётся.";
 "When you rewind to a message" = "Когда вы отматываете назад к сообщению";
 "\"Hello, \\(name)!\"" = "\"Привет, \\(name)!\"";
@@ -307,7 +318,6 @@
 "Add Hook" = "Добавить хук";
 "Add Kubernetes manifests" = "Добавить манифесты Kubernetes";
 "Add Root" = "Добавить корень";
-"Add Root..." = "Добавить корень...";
 "Add Workspace Root" = "Добавить корень рабочей области";
 "Add a comment before requesting changes." = "Добавьте комментарий, прежде чем запрашивать изменения.";
 "Add a cursor above" = "Добавить курсор выше";
@@ -352,10 +362,8 @@
 "Agent activity: %@" = "Активность агента: %1$@";
 "Agent model picker" = "Выбор модели агента";
 "Agent pane layout" = "Макет панели агента";
-"Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "Вопросы, подтверждения и эскалации агента появятся здесь, когда сеансу Harn потребуется ваше участие.";
 "Agent response complete." = "Ответ агента завершён.";
 "Agent run mode" = "Режим запуска агента";
-"Agent session notebook" = "Блокнот сеанса агента";
 "Agent sessions" = "Сеансы агента";
 "Agent testbench controls" = "Элементы управления тестовым стендом агента";
 "Agent timeline" = "Временная шкала агента";
@@ -439,7 +447,6 @@
 "Approval needed" = "Требуется одобрение";
 "Approval policy" = "Политика одобрения";
 "Approvals" = "Одобрения";
-"Approvals, permissions, workflow history, and recovery tools. Current view: %@" = "Одобрения, разрешения, история рабочего процесса и инструменты восстановления. Текущий вид: %1$@";
 "Approve" = "Утвердить";
 "Approve & execute" = "Утвердить и выполнить";
 "Approved" = "Утверждено";
@@ -501,8 +508,6 @@
 "Auto-Review" = "Автопроверка";
 "Auto-close brackets and quotes" = "Автоматически закрывать скобки и кавычки";
 "Auto-detect indentation" = "Автоопределение отступов";
-"Auto-generate conversation titles" = "Автоматически генерировать заголовки бесед";
-"Auto-learned preferences" = "Автоизученные предпочтения";
 "Auto-redeploy" = "Автоповторное развёртывание";
 "Auto-redeploy on save" = "Автоповторное развёртывание при сохранении";
 "Auto-redeploying" = "Выполняется автоповторное развёртывание";
@@ -784,7 +789,6 @@
 "Compare conflict" = "Конфликт при сравнении";
 "Compatibility: %@" = "Совместимость: %1$@";
 "Completed" = "Завершено";
-"Completed, failed, blocked, and missed workflow sessions will appear here." = "Завершенные, неудачные, заблокированные и пропущенные сеансы рабочего процесса будут отображаться здесь.";
 "Composing day plan..." = "Формирование плана дня...";
 "Composition" = "Состав";
 "Composition %@ %@, %@, %lld child operations" = "Состав %1$@ %2$@, %3$@, %4$lld дочерних операций";
@@ -829,7 +833,6 @@
 "Context window:" = "Окно контекста:";
 "Continue" = "Продолжить";
 "Continue %@" = "Продолжить %1$@";
-"Continue (F5)" = "Продолжить (F5)";
 "Continue child transcript" = "Продолжить дочерний транскрипт";
 "Continue to privacy choices" = "Продолжить к настройкам приватности";
 "Continue to the demo step" = "Продолжить к шагу демо";
@@ -849,6 +852,7 @@
 "Copied %@." = "Скопировано %1$@.";
 "Copied profile bulletin JSON." = "JSON бюллетеня профиля скопирован.";
 "Copy" = "Копировать";
+"Copy command" = "Копировать команду";
 "Copy Block" = "Копировать блок";
 "Copy File Name" = "Копировать имя файла";
 "Copy Filtered as JSON" = "Копировать отфильтрованное как JSON";
@@ -934,8 +938,6 @@
 "Current mode: actions" = "Текущий режим: действия";
 "Current mode: files" = "Текущий режим: файлы";
 "Current model" = "Текущая модель";
-"Current model: %@" = "Текущая модель: %1$@";
-"Current model: %@ — Click to open AI panel (⌘B)" = "Текущая модель: %1$@ — щелкните, чтобы открыть панель ИИ (⌘B)";
 "Current structure" = "Текущая структура";
 "Custom instructions injected into the system prompt. One rule per line works best." = "Пользовательские инструкции, внедряемые в системный запрос. Лучше всего — одна инструкция на строку.";
 "Custom servers" = "Пользовательские серверы";
@@ -1122,7 +1124,6 @@
 "Edit Run Configurations..." = "Изменить конфигурации запуска...";
 "Edit all" = "Изменить всё";
 "Edit all results in a multibuffer" = "Изменить все результаты в мультбуфере";
-"Edit checkpoints" = "Изменить контрольные точки";
 "Edit configurations..." = "Изменить конфигурации...";
 "Edit file" = "Изменить файл";
 "Edit files yourself with AI guidance and review" = "Редактируйте файлы самостоятельно с помощью ИИ-подсказок и проверки";
@@ -1387,7 +1388,6 @@
 "General" = "Общее";
 "Generate" = "Сгенерировать";
 "Generated" = "Сгенерировано";
-"Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise." = "Создаёт краткие заголовки на устройстве — бесплатно и конфиденциально — когда доступен Apple Intelligence, иначе использует самый дешёвый облачный модельный вариант.";
 "Generating edit..." = "Создание правки...";
 "Generator" = "Генератор";
 "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor." = "Универсальная настраиваемая конечная точка, совместимая с OpenAI. Протокол, который она использует, не предусматривает контроля хранения данных, кроме store, и локальный сервер не обязан его соблюдать.";
@@ -1579,6 +1579,8 @@
 "Job" = "Задача";
 "Join" = "Присоединиться";
 "Join the lines" = "Объединить строки";
+"Jump to latest" = "К последнему";
+"Scroll to the newest message and keep following" = "Прокрутить к последнему сообщению и следить за ответом";
 "Jump to symbol %@" = "Перейти к символу %1$@";
 "Jump to the next cursor or file location" = "Перейти к следующему курсору или расположению файла";
 "Jump to the next search result (Enter)" = "Перейти к следующему результату поиска (Enter)";
@@ -1610,9 +1612,9 @@
 "LLM Model" = "Модель LLM";
 "LLM call" = "Вызов LLM";
 "LLM metadata" = "Метаданные LLM";
-"LLM model" = "Модель LLM";
 "LSP servers" = "Серверы LSP";
 "Label" = "Метка";
+"Language and tips" = "Язык и подсказки";
 "Language formatters" = "Форматтеры языков";
 "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch." = "Язык, на котором агент отвечает. Код, пути к файлам, имена команд и вывод инструментов остаются в исходном виде. Изменение этого параметра также обновит язык интерфейса IDE при следующем запуске.";
 "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns." = "Более большие контексты используют больше VRAM. Для редактирования кода рекомендуется 32K. Уменьшите значение, если заметите замедление.";
@@ -1701,7 +1703,6 @@
 "Manage Worktrees" = "Управление рабочими деревьями";
 "Manage Worktrees..." = "Управление рабочими деревьями...";
 "Manage personas..." = "Управление персонами...";
-"Manage recovery copies" = "Управление резервными копиями";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Необязательные модели на устройстве, которые проверяют веб-страницы и результаты инструментов MCP на инструкции, адресованные агенту. Используются, когда для защиты от внедрения промптов выбран Локальный ML.";
 "Manifest" = "Манифест";
 "Manifest default (%@)" = "Манифест по умолчанию (%1$@)";
@@ -1808,9 +1809,11 @@
 "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON." = "Капитан очереди PR для нескольких репозиториев. Harn отвечает за оркестрацию; этот экран отражает последний проход и JSON жизненного цикла.";
 "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses." = "Muse Wonder доступен только в стандартном режиме в Model API, который не обучается на запросах или ответах.";
 "Name" = "Имя";
+"Name sessions from the work" = "Называть сессии по работе";
+"Name sessions on this device" = "Называть сессии на этом устройстве";
+"Use my first line" = "Использовать мою первую строку";
 "Name is required" = "Имя обязательно";
 "Name:" = "Имя:";
-"Navigate" = "Перейти";
 "Navigate to this code scope" = "Перейти к этой области кода";
 "Needs attention" = "Требует внимания";
 "Needs review" = "Требует проверки";
@@ -2096,7 +2099,6 @@
 "Open all search results in a multibuffer for batch editing" = "Открыть все результаты поиска в мультибуфере для пакетного редактирования";
 "Open another terminal tab" = "Открыть ещё одну вкладку терминала";
 "Open as draft" = "Открыть как черновик";
-"Open background tasks" = "Открыть фоновые задачи";
 "Open child run" = "Открыть дочерний запуск";
 "Open delegated task explorer (%lld)" = "Открыть проводник делегированных задач (%1$lld)";
 "Open dispatcher sessions" = "Открыть сеансы диспетчера";
@@ -2136,12 +2138,8 @@
 "Open tabs" = "Открытые вкладки";
 "Open task canvas" = "Открыть рабочее полотно задачи";
 "Open the %@ persona in the manager" = "Откройте персонажа %1$@ в менеджере";
-"Open the AI chat panel" = "Открыть панель чата с ИИ";
-"Open the about window" = "Открыть окно «О программе»";
-"Open the background task panel" = "Открыть панель фоновых задач";
 "Open the bundled Burin demo project and start the guided agent task." = "Откройте встроенный демонстрационный проект Burin и запустите пошаговую задачу агента.";
 "Open the bundled demo project and start the agent prompt" = "Откройте встроенный демонстрационный проект и запустите запрос агента";
-"Open the edit checkpoints popover" = "Открыть всплывающее окно редактирования контрольных точек";
 "Open the file in the editor to review the full diff" = "Откройте файл в редакторе, чтобы просмотреть полный diff";
 "Open the file search and command palette, including %@…" = "Откройте поиск по файлам и командную палитру, включая %1$@…";
 "Open the file search and command palette, including Load skill…" = "Откройте поиск по файлам и командную палитру, включая «Загрузить навык»…";
@@ -2149,9 +2147,7 @@
 "Open the notebook" = "Откройте блокнот";
 "Open the notifications center" = "Откройте центр уведомлений";
 "Open the package repository (one-click install is a follow-up)." = "Откройте репозиторий пакетов (установка в один клик — следующий шаг).";
-"Open the pending edits popover" = "Откройте всплывающее окно ожидающих правок";
 "Open the project diff view" = "Откройте представление diff проекта";
-"Open the session notebook for the running agent" = "Откройте сеансовый блокнот для запущенного агента";
 "Open the setup wizard to customize your editor" = "Откройте мастер настройки, чтобы настроить редактор";
 "Open the unified review surface for all pending changes" = "Откройте единый экран проверки всех ожидающих изменений";
 "Open this assistant response as a markdown file in the editor" = "Откройте этот ответ ассистента как markdown-файл в редакторе";
@@ -2252,8 +2248,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "Патч больше не соответствует строке %1$lld: ожидалось %2$@, найдено %3$@";
 "Path:" = "Путь:";
 "Pause" = "Пауза";
-"Pause (F6)" = "Пауза (F6)";
-"Pause (⌘⌃Y)" = "Пауза (⌘⌃Y)";
 "Pause all panes" = "Поставить на паузу все панели";
 "Pause teaching replay" = "Поставить на паузу воспроизведение обучения";
 "Pause to evaluate" = "Пауза для оценки";
@@ -2272,7 +2266,6 @@
 "Pending approval requests" = "Ожидающие запросы на утверждение";
 "Pending changes: %lld" = "Ожидающие изменения: %1$lld";
 "Pending comments: %lld" = "Ожидающие комментарии: %1$lld";
-"Pending edits awaiting approval" = "Правки, ожидающие утверждения";
 "Pending permission requests" = "Ожидающие запросы разрешений";
 "Pending review" = "Ожидание проверки";
 "Per-model breakdown" = "Разбивка по моделям";
@@ -2360,7 +2353,6 @@
 "Project diff" = "Различия проекта";
 "Project name" = "Имя проекта";
 "Project root" = "Корень проекта";
-"Project root %@" = "Корень проекта %1$@";
 "Promoted: %@" = "Повышено: %1$@";
 "Promotion / rollback" = "Публикация / откат";
 "Prompt" = "Промпт";
@@ -2416,7 +2408,6 @@
 "Raw record" = "Сырая запись";
 "Re-anchor" = "Переякорить";
 "Re-anchor Workspace" = "Переякорить рабочее пространство";
-"Re-anchor Workspace..." = "Переякорить рабочее пространство...";
 "Re-check" = "Перепроверить";
 "Reachable" = "Доступно";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "Прочитайте /.well-known/mcp.json и заполните конечную точку MCP.";
@@ -2449,9 +2440,7 @@
 "Recording" = "Запись";
 "Records: %lld" = "Записей: %1$lld";
 "Recover unsaved changes?" = "Восстановить несохранённые изменения?";
-"Recovery" = "Восстановление";
 "Recovery copies" = "Резервные копии";
-"Recovery copies enabled" = "Резервные копии включены";
 "Redacted paths:" = "Пути, скрытые из вывода:";
 "Redaction" = "Скрытие";
 "Redo" = "Повторить";
@@ -2517,6 +2506,8 @@
 "Remove worktree at %@?\nBranch: %@" = "Удалить worktree в %1$@?\nВетка: %2$@";
 "Removed" = "Удалено";
 "Rename" = "Переименовать";
+"Rename chat" = "Переименовать чат";
+"Rename chat..." = "Переименовать чат...";
 "Rename %@" = "Переименовать %1$@";
 "Rename Symbol" = "Переименовать символ";
 "Rename everywhere" = "Переименовать везде";
@@ -2606,7 +2597,6 @@
 "Reset to Auto-Detect" = "Сбросить на автоопределение";
 "Reset to default" = "Сбросить до значений по умолчанию";
 "Reset to defaults" = "Сбросить настройки по умолчанию";
-"Reset to profile defaults" = "Сбросить настройки профиля по умолчанию";
 "Residual risk: %@" = "Остаточный риск: %1$@";
 "Resolve" = "Разрешить";
 "Resolve conflicts manually, then save" = "Разрешите конфликты вручную, затем сохраните";
@@ -2662,12 +2652,10 @@
 "Reuse last: %@%@" = "Использовать последний: %1$@%2$@";
 "Reveal Current Root" = "Показать текущий корень";
 "Reveal in Finder" = "Показать в Finder";
-"Reveal project root in Finder" = "Показать корень проекта в Finder";
 "Reveal receipt in Finder" = "Показать квитанцию в Finder";
 "Reveal run" = "Показать запуск";
 "Reveal run log" = "Показать журнал запуска";
 "Reveal snapshot" = "Показать снимок";
-"Reveal the project root in Finder" = "Показать корень проекта в Finder";
 "Reveal the recording in Finder" = "Показать запись в Finder";
 "Review" = "Проверить";
 "Review & create" = "Проверить и создать";
@@ -2942,7 +2930,6 @@
 "Show more or less of the transcript" = "Показывать больше или меньше расшифровки";
 "Show omitted lines" = "Показывать опущенные строки";
 "Show or hide agent sessions" = "Показывать или скрывать сеансы агента";
-"Show or hide nested symbols" = "Показывать или скрывать вложенные символы";
 "Show or hide replace controls" = "Показывать или скрывать элементы замены";
 "Show or hide replace options" = "Показывать или скрывать параметры замены";
 "Show or hide the assistant" = "Показывать или скрывать помощника";
@@ -2950,6 +2937,7 @@
 "Show or hide the diff" = "Показывать или скрывать различия";
 "Show or hide the document symbol outline" = "Показывать или скрывать оглавление символов документа";
 "Show or hide the performance overlay" = "Показывать или скрывать оверлей производительности";
+"Show or hide the file sidebar" = "Показать или скрыть боковую панель файлов";
 "Show or hide the terminal" = "Показывать или скрывать терминал";
 "Show or hide this file patch" = "Показывать или скрывать этот патч файла";
 "Show or hide who changed each line" = "Показывать или скрывать, кто изменил каждую строку";
@@ -2971,7 +2959,6 @@
 "Shown" = "Показано";
 "Shows at most one confidence-gated tip from grounded editor and project-context signals." = "Показывает не более одной подсказки с ограничением по уверенности на основе сигналов из редактора и контекста проекта.";
 "Shows cursor ghost text and next-edit predictions. Press Tab to accept or jump through predicted edits." = "Показывает призрачный текст курсора и прогнозы следующего редактирования. Нажмите Tab, чтобы принять или перейти к предсказанным изменениям.";
-"Shows delegated worker activity, task timelines, and results" = "Показывает активность делегированных рабочих, временные шкалы задач и результаты";
 "Shows development tools detected on your system. Install missing tools to unlock project templates that require them." = "Показывает инструменты разработки, обнаруженные в вашей системе. Установите отсутствующие инструменты, чтобы разблокировать шаблоны проектов, которым они нужны.";
 "Shows fix suggestions when opening projects with missing tools. No token cost." = "Показывает предложения по исправлению при открытии проектов с отсутствующими инструментами. Без расхода токенов.";
 "Shows internal pipeline steps, LLM calls, and builtin invocations in the agent sidebar." = "Показывает внутренние шаги конвейера, вызовы LLM и встроенные вызовы на боковой панели агента.";
@@ -3082,12 +3069,6 @@
 "Steer the agent" = "Управляйте агентом";
 "Step %lld" = "Шаг %1$lld";
 "Step %lld of %lld" = "Шаг %1$lld из %2$lld";
-"Step Into (F11)" = "Шаг внутрь (F11)";
-"Step Out (Shift+F11)" = "Шаг наружу (Shift+F11)";
-"Step Over (F10)" = "Шаг с обходом (F10)";
-"Step in (F7)" = "Шаг внутрь (F7)";
-"Step out (F8)" = "Шаг наружу (F8)";
-"Step over (F6)" = "Шаг с обходом (F6)";
 "Stepping in..." = "Выполнение шага внутрь...";
 "Stepping out..." = "Выполнение шага наружу...";
 "Stepping..." = "Выполнение шага...";
@@ -3095,14 +3076,12 @@
 "Steps: %lld" = "Шаги: %1$lld";
 "Stop" = "Остановить";
 "Stop %@. Active sessions will be terminated." = "Остановить %1$@. Активные сеансы будут завершены.";
-"Stop (Shift+F5)" = "Остановить (Shift+F5)";
 "Stop Generation" = "Остановить генерацию";
 "Stop highlighting this failure" = "Перестать подсвечивать эту ошибку";
 "Stop local server" = "Остановить локальный сервер";
 "Stop on entry" = "Останавливать при входе";
 "Stop on-device dictation" = "Остановить диктовку на устройстве";
 "Stop the current agent operation" = "Остановить текущее действие агента";
-"Stop the current debugging session" = "Остановить текущий сеанс отладки";
 "Stopped" = "Остановлено";
 "Stops what the agent is doing so it reads this first." = "Останавливает текущие действия агента, чтобы сначала прочитать это.";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "Сохранённые завершения отключены, если store не true; отдельное хранилище для мониторинга злоупотреблений — это настройка уровня аккаунта, а не поле запроса.";
@@ -3306,6 +3285,7 @@
 "Toggle Diff View" = "Переключить просмотр diff";
 "Toggle Git Blame" = "Переключить Git Blame";
 "Toggle Markdown Preview" = "Переключить предпросмотр Markdown";
+"Toggle File Sidebar" = "Переключить боковую панель файлов";
 "Toggle Terminal" = "Переключить терминал";
 "Toggle between file search and command palette" = "Переключаться между поиском файлов и палитрой команд";
 "Toggle include and exclude search filters" = "Переключать фильтры поиска: включать и исключать";
@@ -3470,7 +3450,6 @@
 "When on, Burin spawns Harn with the OTLP exporter configured to use the endpoint below. The current session-redaction policy still scrubs auth headers and OAuth tokens before they leave the process." = "Когда включено, Burin запускает Harn с экспортером OTLP, настроенным на конечную точку ниже. Текущая политика редактирования сеанса по-прежнему скрывает заголовки аутентификации и токены OAuth, прежде чем они покинут процесс.";
 "When the Ship Captain proposes a candidate slice, it will appear here for ≤1-minute review." = "Когда Ship Captain предложит кандидата на фрагмент, он появится здесь для проверки в течение ≤1 минуты.";
 "When the agent sees this" = "Когда агент видит это";
-"Where Burin can send model requests" = "Куда Burin может отправлять запросы к модели";
 "Where model requests may go" = "Куда могут направляться запросы к модели";
 "Whether the terminal follows the editor appearance or stays dark/light." = "Следует ли терминалу оформлению редактора или оставаться в тёмной/светлой теме.";
 "Whole word" = "Слово целиком";
@@ -3486,9 +3465,6 @@
 "Worker branch and base ref are required for review actions." = "Для действий проверки требуются рабочая ветка и базовый ref.";
 "Workflow" = "Рабочий процесс";
 "Workflow %@" = "Рабочий процесс %1$@";
-"Workflow Center" = "Центр рабочих процессов";
-"Workflow Proposals" = "Предложения рабочих процессов";
-"Workflow crystallization" = "Кристаллизация рабочего процесса";
 "Workflow inbox" = "Входящие рабочих процессов";
 "Workflow notifications: %lld" = "Уведомления рабочего процесса: %1$lld";
 "Workflows" = "Рабочие процессы";
@@ -3913,6 +3889,7 @@
 "Wait for the recording to finish." = "Дождитесь окончания записи.";
 "Wait for the replay to finish." = "Дождитесь окончания повтора.";
 "Wall time" = "Время выполнения";
+"Working with the agent" = "Работа с агентом";
 "Record a run" = "Записать запуск";
 "Record" = "Записать";
 "Check" = "Проверка";
@@ -3936,6 +3913,7 @@
 "This check already passes before the agent works, so it can't show the task was done." = "Эта проверка проходит ещё до работы агента, поэтому не может показать, что задача выполнена.";
 "Type a check for this task, such as a test that fails today." = "Введите проверку для этой задачи, например тест, который сейчас не проходит.";
 "Passed before the agent worked" = "Проходила до работы агента";
+"Permissions & privacy" = "Разрешения и конфиденциальность";
 "Calls" = "Вызовы";
 "Teaching" = "Обучение";
 "Model call" = "Вызов модели";
@@ -3952,7 +3930,10 @@
 "%lld prompt files" = "Файлов промптов: %lld";
 "Removed lines are the original's; added lines are the replay's." = "Удалённые строки взяты из оригинала, добавленные — из повтора.";
 "Check command" = "Команда проверки";
+"Code suggestions" = "Подсказки кода";
+"Commands and debugging" = "Команды и отладка";
 "The run passes when this command, such as make test, exits 0 in the agent's copy of the project." = "Запуск проходит, если эта команда, например make test, завершается с кодом 0 в копии проекта агента.";
+"Tools & skills" = "Инструменты и навыки";
 "%lld tool calls" = "Вызовов инструментов: %lld";
 "%@ · %@" = "%@ · %@";
 "Added by the runtime, not editable" = "Добавлено средой выполнения, не редактируется";
@@ -3962,6 +3943,7 @@
 "(commands not recorded)" = "(команды не записаны)";
 "(command not recorded)" = "(команда не записана)";
 "(not recorded)" = "(не записано)";
+"Add Folder to Project..." = "Добавить папку в проект...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "Выбирается заранее, когда вы добавляете в это рабочее пространство ещё одну папку. Для каждой папки можно изменить. Какие действия требуют вашего согласия, задаёт режим одобрения.";
 "Show end-of-turn summary" = "Показывать сводку в конце хода";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "После каждого хода агента показывать короткую карточку: где сейчас работа, что сделано и что дальше.";
@@ -3986,3 +3968,26 @@
 "Using the key from %@" = "Используется ключ из %@";
 "Built-in prompts can't be kept yet. Copy the edited text to use it elsewhere." = "Встроенные промпты пока нельзя сохранить. Скопируйте отредактированный текст, чтобы использовать его в другом месте.";
 "Kept: %lld. Not kept yet: %lld." = "Сохранено: %lld. Ещё не сохранено: %lld.";
+"Reveal Project in Finder" = "Показать проект в Finder";
+"Review Agent Changes" = "Просмотреть изменения агента";
+"Debug Current File" = "Отладить текущий файл";
+"Analyze Project Conventions..." = "Проанализировать соглашения проекта...";
+"Appearance & accessibility" = "Внешний вид и доступность";
+"Approvals and safety" = "Подтверждения и безопасность";
+"Change Project Folder..." = "Изменить папку проекта...";
+"Continue debugging" = "Продолжить отладку";
+"Find Next" = "Найти далее";
+"Find Previous" = "Найти ранее";
+"Pause debugging" = "Приостановить отладку";
+"Rename Symbol..." = "Переименовать символ...";
+"Step Into" = "Шаг внутрь";
+"Step Out" = "Шаг наружу";
+"Step Over" = "Шаг с обходом";
+"Step into" = "Шаг внутрь";
+"Step out" = "Шаг наружу";
+"Step over" = "Шаг с обходом";
+"Stop debugging" = "Остановить отладку";
+"Toggle Breakpoint" = "Переключить точку останова";
+"Toggle Comment" = "Переключить комментарий";
+"Could not refresh your chats" = "Не удалось обновить чаты";
+"Some chats may be missing or out of date. The chat you have open is not affected." = "Некоторые чаты могут отсутствовать или быть устаревшими. Открытый чат не затронут.";

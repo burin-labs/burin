@@ -10,7 +10,7 @@ struct ComposeDayPlanObserverModifier: ViewModifier {
     let conversation: ConversationManager
     let projectRoot: String?
     let roots: [String]
-    let openLedgerItems: [DayPlanLedgerItem]
+    let openLedgerItems: ([String]) -> [DayPlanLedgerItem]
     @State private var isPresented = false
     @State private var isComposing = false
     @State private var viewModel = DayPlanPanelViewModel()
@@ -81,10 +81,11 @@ struct ComposeDayPlanObserverModifier: ViewModifier {
             lines.append("Workspace roots:")
             lines.append(contentsOf: roots.map { "- \($0)" })
         }
-        if !openLedgerItems.isEmpty {
+        let openItems = openLedgerItems(self.roots)
+        if !openItems.isEmpty {
             lines.append("")
             lines.append("Open work:")
-            for item in openLedgerItems {
+            for item in openItems {
                 var line = "- \(item.id): \(item.title)"
                 if let scope = item.scope { line += " [scope=\(scope)]" }
                 if let kind = item.kind { line += " [kind=\(kind)]" }

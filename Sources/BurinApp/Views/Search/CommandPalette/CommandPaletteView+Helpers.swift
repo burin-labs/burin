@@ -15,17 +15,13 @@ extension CommandPaletteView {
     }
 
     func moveSelection(by delta: Int) {
-        let total = currentResultCount
-        guard total > 0 else { return }
-        state.selectedIndex = max(0, min(total - 1, state.selectedIndex + delta))
+        state.moveSelection(by: delta, count: currentResultCount)
     }
 
     func executeSelected() {
         switch mode {
         case .files:
-            let results = state.fileResults
-            guard !results.isEmpty, state.selectedIndex < results.count else { return }
-            openFile(results[state.selectedIndex])
+            state.openSelectedFile { openFile($0) }
         case .actions:
             let results = filteredActionResults
             guard !results.isEmpty, state.selectedIndex < results.count else { return }
@@ -51,12 +47,12 @@ extension CommandPaletteView {
         }
         // Post after a short delay to allow the palette to close first
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            NotificationCenter.default.post(name: action.notification, object: nil)
+            MenuCommand.perform(action.notification)
         }
     }
 
     func dismiss() {
-        state.searchText = ""
+        state.close()
         mode = .files
         isPresented = false
     }

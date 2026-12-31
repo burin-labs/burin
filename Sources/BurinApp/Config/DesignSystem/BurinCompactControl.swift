@@ -1,22 +1,11 @@
 import SwiftUI
 
-/// Compact workbench actions share type, hit targets, and continuous curves.
+/// Compact workbench actions: the quiet role of the shared button chrome.
 struct BurinCompactButtonStyle: ButtonStyle {
     var isSelected = false
-    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-            .padding(BurinControlTokens.quietInset)
-            .background(
-                RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous)
-                    .fill(isSelected ? BurinColors.accentSubtle
-                          : configuration.isPressed ? BurinColors.hoverFill : .clear)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous))
-            .plainButtonHover()
-            .opacity(isEnabled ? 1 : BurinControlTokens.quietDisabledOpacity)
+        BurinButtonStyle(role: .quiet(isSelected: isSelected)).makeBody(configuration: configuration)
     }
 }
 

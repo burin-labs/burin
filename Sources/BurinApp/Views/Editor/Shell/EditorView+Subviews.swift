@@ -12,16 +12,15 @@ struct EditorView: View {
     var initialProjectPath: String?
     var launchOptions: FirstRunLaunchOptions
 
+    /// Held, not observed: see `EditorServices`.
+    @StateObject var services: EditorServices
+
+    // Observed, because the window's structure depends on them and they
+    // change rarely.
     @ObservedObject var themeManager = ThemeManager.shared
-    @StateObject var fileSystem = FileSystemModel()
-    @StateObject var conversation = ConversationManager()
-    @ObservedObject var worktreeSyncStatusStore = WorktreeSyncStatusStore.shared
-    @StateObject var secrets = SecretsManager.shared
-    @StateObject var gitService = GitService()
+    @StateObject var fileSystem: FileSystemModel
     @StateObject var codeReviewService = CodeReviewService()
     @StateObject var pairReviewService = PairReviewService()
-    @StateObject var modelRegistry = ModelRegistry.shared
-    @StateObject var lspManager = LSPManager.shared
 
     @State var selectedFilePath: String?
     @State var highlightedDirectoryPath: String?
@@ -29,8 +28,6 @@ struct EditorView: View {
     @State var openTabPaths: [String] = []
     @State var pinnedTabPaths: Set<String> = []
     @State var previewTabPath: String?
-    @State var showSettings = false
-    @State var settingsDestination: SettingsDestination = .defaultSettings
     @State var showAbout = false
     @State var showCommandPalette = false
     @State var commandPaletteMode: PaletteMode = .files
@@ -38,8 +35,6 @@ struct EditorView: View {
     @State var showSymbolSearch = false
     @State var showLoadSkillPicker = false
     @State var showAgentContextWorkbench = false
-    /// Settings asked for the workbench; it opens once the Settings sheet is gone.
-    @State var openWorkbenchAfterSettings = false
     @State var showHypothesisCapture = false
     @State var hypothesisCaptureDraft = HumanHypothesisDraft()
     @State var showAddHookSheet = false
@@ -76,37 +71,15 @@ struct EditorView: View {
 
     enum BottomPanelTab { case terminal, problems, output }
     private static let initialLayout = LayoutPreference.load()
-    @State var fileTreeWidth: CGFloat = EditorView.initialLayout.fileTreeWidth
-    @State var llmPanelWidth: CGFloat = EditorView.initialLayout.llmPanelWidth
-    @State var terminalHeight: CGFloat = EditorView.initialLayout.terminalHeight
+    @State var showFileSidebar: Bool = EditorView.initialLayout.showFileSidebar
     @State var showTerminal: Bool = EditorView.initialLayout.showTerminal
-    @StateObject var terminalTabManager = TerminalTabManager()
     @State var showLLMPanel: Bool = EditorView.initialLayout.showLLMPanel
     @State var showMarkdownPreview = false
-    @StateObject var diagnosticsManager = DiagnosticsManager.shared
-    @StateObject var pendingEditsManager = PendingEditsManager.shared
-    @StateObject var notificationManager = NotificationManager.shared
-    @StateObject var ambientAdvisor = AmbientAdvisorController()
     @State var ambientAdvisorQuietRefreshTask: Task<Void, Never>?
     @State var showNotifications = false
-    @State var showHitlInbox = false
     @State var showGitCommit = false
     @State var showDiffView = false
-    @State var cursorLine = 1
-    @State var cursorColumn = 1
-    /// Per-tab cursor line positions for workspace state persistence.
-    @State var tabCursorPositions: [String: Int] = [:]
-    @State var currentScope: String?
-    /// Cached pragma markers per file path (invalidated on file save)
-    @State var pragmaCache: [String: [(line: Int, name: String)]] = [:]
-    @StateObject var splitState = EditorSplitState()
-    @StateObject var recentProjects = RecentProjectsManager.shared
-    @StateObject var projectState = ProjectStateManager.shared
-    @StateObject var harnSidebarStore = HarnOrchestratorSidebarStore()
-    @StateObject var workflowProposalStore = WorkflowProposalSidebarStore()
-    @StateObject var crystallizationInboxStore = CrystallizationInboxStore()
-    @StateObject var sliceService = FlowSliceService()
-    // History changes only drive the status-bar back/forward controls. Keep
+    // History changes only drive the breadcrumb bar's back/forward controls. Keep
     // the reference in State so pushes do not invalidate the full editor tree.
     @State var navigationHistory = NavigationHistory()
     @State var suppressSelectionHistoryTracking = false
@@ -117,7 +90,7 @@ struct EditorView: View {
     @StateObject var debugManager = DebugManager.shared
     @State var showDebugSidebar = false
     @State var showDebugLaunch = false
-    @State var showDebugBar: Bool = EditorView.initialLayout.showDebugBar
+    @State var debugBar = DebugBarVisibility(staysVisible: EditorView.initialLayout.keepDebugBarVisible)
     @State var showSessionPane: Bool = EditorView.initialLayout.showSessionPane
     @State var sessionPaneWidth: CGFloat = EditorView.initialLayout.sessionPaneWidth
     /// When true, DebugTaskPromptSheet is presented over the editor.
@@ -142,7 +115,6 @@ struct EditorView: View {
     @State var canvasStore: CanvasStore?
 
     // Burin Home state
-    @StateObject var dashboardHomeViewModel = DashboardViewModel()
     @State var isHomeTabOpen = false
     @State var isHomeTabActive = false
 
@@ -157,20 +129,11 @@ struct EditorView: View {
     @State var showExtensionBrowser = false
     @StateObject var extensionRegistry = ExtensionRegistry.shared
 
-    // ACP bridge
-    @StateObject var acpBridge = ACPBridge.shared
-
-    // Auto-save
-    @StateObject var autoSaveService = AutoSaveService.shared
-
     // Harn notebook
     @State var showHarnNotebook = false
-    @StateObject var harnNotebook = HarnNotebook()
-    @StateObject var harnNotebookRunner = HarnNotebookRunner()
 
     // Performance overlay (developer HUD: RAM/CPU/LSP/parse-times/tokens)
     @AppStorage("burin_showPerformanceOverlay") var showPerformanceOverlay: Bool = false
-    @StateObject var performanceMonitor = PerformanceMonitorService.shared
 
     // Onboarding
     @State var showFirstRunWizard: Bool
@@ -189,8 +152,12 @@ struct EditorView: View {
 
     init(
         initialProjectPath: String? = nil,
-        launchOptions: FirstRunLaunchOptions = .current
+        launchOptions: FirstRunLaunchOptions = .current,
+        services: @autoclosure @escaping () -> EditorServices = EditorServices(),
+        fileSystem: @autoclosure @escaping () -> FileSystemModel = FileSystemModel()
     ) {
+        self._services = StateObject(wrappedValue: services())
+        self._fileSystem = StateObject(wrappedValue: fileSystem())
         self.initialProjectPath = initialProjectPath
         self.launchOptions = launchOptions
         let shouldShowFirstRunWizard = launchOptions.demoRequested
@@ -207,9 +174,27 @@ struct EditorView: View {
         return DispatcherModeSettings.isEnabled()
     }
 
+    /// Names the project first, so the Window menu and Mission Control tell
+    /// two projects apart before they tell two files apart.
+    var windowTitle: String {
+        MainWindowTitle.text(
+            projectName: fileSystem.rootPath == nil ? nil : fileSystem.projectName,
+            filePath: selectedFilePath
+        )
+    }
+
     var unsavedAlertPath: String? { tabCloseRequest?.paths.first }
 
+    #if DEBUG
+    /// How often the window's root body ran. Tests assert that caret moves,
+    /// streamed replies and divider drags leave it alone.
+    static var bodyEvaluations = 0
+    #endif
+
     var body: some View {
+        #if DEBUG
+        Self.bodyEvaluations += 1
+        #endif
         let alert = activeEditorAlert
         let closingPath = unsavedAlertPath
         return editorContentWithLayoutPersistence
@@ -254,6 +239,24 @@ struct EditorView: View {
             editorModeContent
         }
         .approvalSheet(observer: conversation.approvalObserver)
+        .navigationTitle(windowTitle)
+        .background(MainWindowChrome(
+            representedPath: selectedFilePath ?? fileSystem.rootPath,
+            backgroundColor: colors.panelBackground,
+            headersFillTitleBar: !isAgentMode,
+            documents: Array(openDocuments.values),
+            buttonSpace: services.windowButtonSpace,
+            conversation: conversation
+        ))
+        .onReceive(NotificationCenter.default.publisher(for: .settingsDidClose)) { _ in
+            checkEnrichmentNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .layoutPreferenceDidSave)) { _ in
+            adoptPanePositions()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .showAbout)) { _ in
+            showAbout = true
+        }
     }
 
     @ViewBuilder
@@ -267,6 +270,8 @@ struct EditorView: View {
 
     private var nonAgentModeContent: some View {
         bodyWithAIHandlers
+        // The pane headers are the title bar.
+        .ignoresSafeArea(.container, edges: .top)
         .onReceive(NotificationCenter.default.publisher(for: .toggleAgentMode)) { _ in
             isAgentMode = SettingsRegistry.bool(for: SettingsRegistry.agentModeEnabled)
         }
@@ -290,14 +295,16 @@ struct EditorView: View {
 
     private var editorContentWithLayoutPersistence: some View {
         editorContentWithZoomCommands
-        .onChange(of: fileTreeWidth) { saveLayoutDimensions() }
-        .onChange(of: llmPanelWidth) { saveLayoutDimensions() }
-        .onChange(of: terminalHeight) { saveLayoutDimensions() }
+        // Once per drag, after it settles: saving updates window state.
+        .onReceive(paneSizes.objectWillChange.debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)) { _ in
+            saveLayoutDimensions()
+        }
+        .onChange(of: showFileSidebar) { saveLayoutDimensions() }
         .onChange(of: showTerminal) { saveLayoutDimensions() }
         .onChange(of: showLLMPanel) { saveLayoutDimensions() }
         .onChange(of: projectSidebarTab) { _, newValue in
             if newValue != .files {
-                fileTreeWidth = max(fileTreeWidth, 420)
+                paneSizes.fileTree = max(paneSizes.fileTree, 420)
             }
         }
         .onChange(of: selectedFilePath) { oldPath, newPath in
@@ -306,14 +313,26 @@ struct EditorView: View {
     }
 
     /// Persist current panel dimensions and visibility to LayoutPreference.
-    /// Debounced to avoid encoding JSON on every pixel of a drag gesture.
     private func saveLayoutDimensions() {
-        layoutPreference.fileTreeWidth = fileTreeWidth
-        layoutPreference.llmPanelWidth = llmPanelWidth
-        layoutPreference.terminalHeight = terminalHeight
+        layoutPreference.fileTreeWidth = paneSizes.fileTree
+        layoutPreference.llmPanelWidth = paneSizes.assistant
+        layoutPreference.terminalHeight = paneSizes.terminal
+        layoutPreference.showFileSidebar = showFileSidebar
         layoutPreference.showTerminal = showTerminal
         layoutPreference.showLLMPanel = showLLMPanel
         Self.debouncedSave(layoutPreference)
+    }
+
+    /// Settings can move a pane while this window is open.
+    private func adoptPanePositions() {
+        let saved = LayoutPreference.load()
+        guard !layoutPreference.hasSamePanePositions(as: saved) else { return }
+        layoutPreference.fileTreePosition = saved.fileTreePosition
+        layoutPreference.llmPanelPosition = saved.llmPanelPosition
+        layoutPreference.terminalPosition = saved.terminalPosition
+        layoutPreference.debugSidebarPosition = saved.debugSidebarPosition
+        // Settings wrote the sizes it read when it opened.
+        saveLayoutDimensions()
     }
 
     private static var saveWorkItem: DispatchWorkItem?

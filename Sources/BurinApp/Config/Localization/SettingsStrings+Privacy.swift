@@ -15,7 +15,6 @@ extension SettingsL10n {
         static let advancedChoices = String(localized: "More privacy choices")
         static let tabTitle = String(localized: "Privacy")
         static let inferenceSectionTitle = String(localized: "Where model requests may go")
-        static let inferenceTitle = String(localized: "Where Burin can send model requests")
         static let inferenceHelp = String(localized: "These choices apply when a run starts. Stop ongoing runs before tightening them. Choose a ready model separately.")
         static let localOnlyTitle = String(localized: "On this Mac only")
         static let unsavedHelp = String(localized: "Until you choose, model requests stay on this Mac. Hosted models receive your prompts and relevant code only after you allow a hosted destination below.")

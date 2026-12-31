@@ -8,28 +8,61 @@
 import SwiftUI
 import BurinCore
 
+/// What the sidebar shows: one of its tabs, or a page opened from the Workflows tab.
 enum ProjectSidebarTab: String, CaseIterable, Identifiable {
     case files = "Files"
     case tasks = "Tasks"
     case inbox = "Inbox"
-    case slices = "Slices"
-    case trust = "Trust"
+    case workflows = "Workflows"
+    case slices = "Recorded changes"
     case triggers = "Triggers"
     case runs = "Runs"
-    case replay = "Replay"
     case dlq = "Failed work"
-    case hitl = "Requests"
-    case workflowCenter = "Workflow Center"
-    case workflows = "Workflows"
+    case suggestions = "Learned from your sessions"
+    case replay = "Replay"
+    case trust = "Trust"
+
+    static let tabs: [Self] = [.files, .tasks, .inbox, .workflows, .slices]
+    static let workflowPages: [Self] = [.triggers, .runs, .dlq, .suggestions, .replay, .trust]
+
+    /// Finds a tab by name. Names of tabs that were merged lead to the tab that
+    /// took them over, and an unknown name leads to the files.
+    init(savedName: String) {
+        switch savedName {
+        case "Requests": self = .inbox
+        case "Slices": self = .slices
+        case "Workflow Center": self = .workflows
+        default: self = Self(rawValue: savedName) ?? .files
+        }
+    }
 
     var id: String { rawValue }
 
-    var isPrimary: Bool { self == .files || self == .tasks || self == .inbox }
+    var isWorkflowPage: Bool { Self.workflowPages.contains(self) }
+
+    /// The tab to highlight while this is showing.
+    var tab: Self { isWorkflowPage ? .workflows : self }
+
+    var title: String {
+        switch self {
+        case .files: String(localized: "Files")
+        case .tasks: String(localized: "Tasks")
+        case .inbox: String(localized: "Inbox")
+        case .workflows: String(localized: "Workflows")
+        case .slices: String(localized: "Recorded changes")
+        case .triggers: String(localized: "Triggers")
+        case .runs: String(localized: "Runs")
+        case .dlq: String(localized: "Failed work")
+        case .suggestions: String(localized: "Learned from your sessions")
+        case .replay: String(localized: "Replay")
+        case .trust: String(localized: "Trust")
+        }
+    }
 
     var requiresOrchestratorRefresh: Bool {
         switch self {
-        case .inbox, .trust, .triggers, .runs, .dlq, .workflowCenter: true
-        case .files, .tasks, .slices, .replay, .hitl, .workflows: false
+        case .inbox, .trust, .triggers, .runs, .dlq, .workflows: true
+        case .files, .tasks, .slices, .replay, .suggestions: false
         }
     }
 
@@ -37,35 +70,38 @@ enum ProjectSidebarTab: String, CaseIterable, Identifiable {
         switch self {
         case .files: "Browse and open project files"
         case .tasks: "Follow background tasks and their results"
-        case .inbox: "Review workflow notifications and next actions"
+        case .inbox: "Answer requests and review workflow notifications"
+        case .workflows: "Inspect workflow health and recover interrupted work"
         case .slices: "Inspect recorded changes and their context"
-        case .trust: "Inspect agent permissions and trust decisions"
         case .triggers: "Inspect workflow triggers and delivery progress"
         case .runs: "Inspect workflow execution history"
-        case .replay: "Replay a recorded run to inspect its behavior"
         case .dlq: "Inspect failed work and choose a recovery action"
-        case .hitl: "Review pending approvals and handoff requests"
-        case .workflowCenter: "Inspect workflow health and recover interrupted work"
-        case .workflows: "Review suggested workflows learned from your sessions"
+        case .suggestions: "Review suggested workflows learned from your sessions"
+        case .replay: "Replay a recorded run to inspect its behavior"
+        case .trust: "Inspect agent permissions and trust decisions"
         }
     }
 
     var iconName: String {
         switch self {
-        case .files: return "folder"
-        case .tasks: return "checklist"
-        case .inbox: return "tray.full"
-        case .slices: return "square.stack.3d.up"
-        case .trust: return "point.3.connected.trianglepath.dotted"
-        case .triggers: return "bolt.horizontal.circle"
-        case .runs: return "clock.arrow.circlepath"
-        case .replay: return "play.rectangle.on.rectangle"
-        case .dlq: return "exclamationmark.triangle"
-        case .hitl: return "person.badge.key"
-        case .workflowCenter: return "rectangle.stack.badge.play"
-        case .workflows: return "checkmark.rectangle.stack"
+        case .files: "folder"
+        case .tasks: "checklist"
+        case .inbox: "tray.full"
+        case .workflows: "rectangle.stack.badge.play"
+        case .slices: "square.stack.3d.up"
+        case .triggers: "bolt.horizontal.circle"
+        case .runs: "clock.arrow.circlepath"
+        case .dlq: "exclamationmark.triangle"
+        case .suggestions: "checkmark.rectangle.stack"
+        case .replay: "play.rectangle.on.rectangle"
+        case .trust: "point.3.connected.trianglepath.dotted"
         }
     }
+}
+
+extension Notification.Name {
+    /// Opens the record of what agents were allowed to do.
+    static let openTrustRecords = Notification.Name("burin.openTrustRecords")
 }
 
 struct ProjectSidebarView: View {
@@ -84,6 +120,7 @@ struct ProjectSidebarView: View {
         VStack(spacing: 0) {
             tabBar
             Divider()
+            if selectedTab.isWorkflowPage { backToWorkflows }
 
             switch selectedTab {
             case .files:
@@ -108,15 +145,14 @@ struct ProjectSidebarView: View {
                 TestbenchReplaySidebarView(store: testbenchReplayStore, fileSystem: fileSystem)
             case .dlq:
                 HarnSidebarSectionView(store: orchestratorStore, proposalStore: proposalStore, section: .dlq)
-            case .hitl:
-                HarnSidebarSectionView(store: orchestratorStore, proposalStore: proposalStore, section: .hitl)
-            case .workflowCenter:
+            case .workflows:
                 HarnSidebarSectionView(
                     store: orchestratorStore,
                     proposalStore: proposalStore,
-                    section: .workflowCenter
+                    section: .workflowCenter,
+                    openPage: { selectedTab = $0 }
                 )
-            case .workflows:
+            case .suggestions:
                 CrystallizationInboxSidebarView(store: crystallizationStore)
             }
         }
@@ -138,9 +174,6 @@ struct ProjectSidebarView: View {
                 proposalStore.bind(projectRoot: newValue)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openWorkflowNotification)) { _ in
-            selectedTab = .inbox
-        }
         .task(id: pollKey) {
             guard selectedTab.requiresOrchestratorRefresh,
                   fileSystem.rootPath != nil else { return }
@@ -159,46 +192,91 @@ struct ProjectSidebarView: View {
         "\(selectedTab.rawValue)::\(fileSystem.rootPath ?? "")"
     }
 
-    /// Labeled tabs when the sidebar is wide enough, icon-only tabs otherwise,
-    /// so a narrow sidebar never clips a tab behind the divider.
+    private var backToWorkflows: some View {
+        Button { selectedTab = .workflows } label: {
+            Label(ProjectSidebarTab.workflows.title, systemImage: "chevron.left")
+        }
+        .buttonStyle(BurinCompactButtonStyle())
+        .accessibilityLabel("Back to Workflows")
+        .accessibilityIdentifier("sidebar.backToWorkflows")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, BurinSpacing.sm)
+        .padding(.top, BurinSpacing.xs)
+    }
+
+    private enum TabBarDensity {
+        case labels, icons
+        /// Icons only, with Home in the menu.
+        case iconsWithoutHome
+        /// As above, with Tasks or Workflows in the menu too, whichever is not showing.
+        case threeIcons
+        /// The current tab, with everything else in the menu.
+        case currentOnly
+
+        func tabs(showing current: ProjectSidebarTab) -> [ProjectSidebarTab] {
+            switch self {
+            case .labels, .icons, .iconsWithoutHome: [.files, .tasks, .inbox, .workflows]
+            case .threeIcons: current == .workflows ? [.files, .inbox, .workflows] : [.files, .tasks, .inbox]
+            case .currentOnly: [current == .slices ? .files : current]
+            }
+        }
+    }
+
+    /// The most that fits, so a narrow sidebar never clips a tab behind the
+    /// divider or slides one under the window's buttons.
     private var tabBar: some View {
         ViewThatFits(in: .horizontal) {
-            tabBarRow(showsLabels: true)
-            tabBarRow(showsLabels: false)
+            tabBarRow(.labels)
+            tabBarRow(.icons)
+            tabBarRow(.iconsWithoutHome)
+            tabBarRow(.threeIcons)
+            tabBarRow(.currentOnly)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .workbenchHeader()
     }
 
-    private func tabBarRow(showsLabels: Bool) -> some View {
-        HStack(spacing: 4) {
-            BurinIconButton(title: "Open Burin Home", systemImage: "house.fill", help: "Open your workbench dashboard") {
-                NotificationCenter.default.post(name: .openHomeDashboard, object: nil)
+    private func openHome() {
+        NotificationCenter.default.post(name: .openHomeDashboard, object: nil)
+    }
+
+    private func tabBarRow(_ density: TabBarDensity) -> some View {
+        let shown = density.tabs(showing: selectedTab.tab)
+        let showsHome = density == .labels || density == .icons
+        return HStack(spacing: 4) {
+            if showsHome {
+                BurinIconButton(title: "Open Burin Home", systemImage: "house.fill",
+                                help: "Open your workbench dashboard", action: openHome)
+                    .disabled(fileSystem.rootPath == nil)
+
+                Divider()
+                    .frame(height: 18)
             }
-            .disabled(fileSystem.rootPath == nil)
 
-            Divider()
-                .frame(height: 18)
-
-            ForEach(ProjectSidebarTab.allCases.filter(\.isPrimary)) { tab in
-                tabButton(for: tab, showsLabel: showsLabels)
+            ForEach(shown) { tab in
+                tabButton(for: tab, showsLabel: density == .labels)
             }
             Menu {
-                ForEach(ProjectSidebarTab.allCases.filter { !$0.isPrimary }) { tab in
-                    Button { selectedTab = tab } label: { Label(tab.rawValue, systemImage: tab.iconName) }
+                if !showsHome {
+                    Button(action: openHome) { Label("Open Burin Home", systemImage: "house.fill") }
+                    Divider()
+                }
+                ForEach(ProjectSidebarTab.tabs.filter { !shown.contains($0) }) { tab in
+                    Button { selectedTab = tab } label: { Label(tab.title, systemImage: tab.iconName) }
                         .help(tab.help)
+                        .accessibilityLabel(accessibilityLabel(for: tab))
                 }
             } label: {
                 HStack(spacing: 2) {
                     Image(systemName: "ellipsis")
-                    tabBadge(for: .hitl)
+                    if !shown.contains(.inbox) { tabBadge(for: .inbox) }
                 }
             }
             .menuStyle(.button)
-            .buttonStyle(BurinCompactButtonStyle(isSelected: !selectedTab.isPrimary))
+            .buttonStyle(BurinCompactButtonStyle(isSelected: !shown.contains(selectedTab.tab)))
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Approvals, permissions, workflow history, and recovery tools. Current view: \(selectedTab.rawValue)")
+            .help("More tabs. Current view: \(selectedTab.title)")
             .accessibilityLabel("More project tools")
             .disabled(fileSystem.rootPath == nil)
         }
@@ -213,17 +291,22 @@ struct ProjectSidebarView: View {
             HStack(spacing: 5) {
                 Image(systemName: tab.iconName)
                 if showsLabel {
-                    Text(tab.rawValue)
+                    Text(tab.title)
                         .fixedSize(horizontal: true, vertical: false)
                 }
                 tabBadge(for: tab)
             }
-            .foregroundColor(selectedTab == tab ? BurinColors.accent : .primary)
+            .foregroundColor(selectedTab.tab == tab ? BurinColors.accent : .primary)
         })
-        .buttonStyle(BurinCompactButtonStyle(isSelected: selectedTab == tab))
+        .buttonStyle(BurinCompactButtonStyle(isSelected: selectedTab.tab == tab))
         .help(tab.help)
-        .accessibilityLabel(tab.rawValue)
+        .accessibilityLabel(accessibilityLabel(for: tab))
         .disabled(tab != .files && fileSystem.rootPath == nil)
+    }
+
+    private func accessibilityLabel(for tab: ProjectSidebarTab) -> String {
+        guard tab == .inbox else { return tab.title }
+        return orchestratorStore.inboxAccessibilityLabel
     }
 
     @ViewBuilder
@@ -234,41 +317,13 @@ struct ProjectSidebarView: View {
                 badgePill(text: badge, tint: tasksBadgeColor)
             }
         case .inbox:
-            if !orchestratorStore.workflowNotifications.isEmpty {
-                badgePill(
-                    text: "\(min(orchestratorStore.workflowNotifications.count, 99))",
-                    tint: workflowInboxBadgeColor
-                )
+            if orchestratorStore.inboxCount > 0 {
+                badgePill(text: sidebarBadgeText(orchestratorStore.inboxCount), tint: inboxBadgeColor)
             }
-        case .hitl:
-            let count = orchestratorStore.hitlRequests.count + orchestratorStore.pendingHandoffCount
+        case .workflows:
+            let count = orchestratorStore.dlqEntries.count + orchestratorStore.strandedEnvelopes.count
             if count > 0 {
-                badgePill(
-                    text: "\(min(count, 99))",
-                    tint: BurinColors.accent
-                )
-            }
-        case .workflowCenter:
-            let count = orchestratorStore.dlqEntries.count
-                + orchestratorStore.strandedEnvelopes.count
-                + orchestratorStore.hitlRequests.count
-                + orchestratorStore.pendingHandoffCount
-            if count > 0 {
-                badgePill(text: "\(min(count, 99))", tint: .orange)
-            }
-        case .slices:
-            if !sliceService.pendingProposals.isEmpty {
-                badgePill(
-                    text: "\(min(sliceService.pendingProposals.count, 99))",
-                    tint: BurinColors.accent
-                )
-            }
-        case .replay:
-            if !testbenchReplayStore.tapes.isEmpty {
-                badgePill(
-                    text: "\(min(testbenchReplayStore.tapes.count, 99))",
-                    tint: BurinColors.accent
-                )
+                badgePill(text: sidebarBadgeText(count), tint: .orange)
             }
         default:
             EmptyView()
@@ -287,7 +342,7 @@ struct ProjectSidebarView: View {
 
     private var tasksBadgeText: String? {
         if taskStore.activeTaskCount > 0 {
-            return "\(min(taskStore.activeTaskCount, 99))"
+            return sidebarBadgeText(taskStore.activeTaskCount)
         }
         if taskStore.terminalFailureCount > 0 {
             return "!"
@@ -302,8 +357,9 @@ struct ProjectSidebarView: View {
         return BurinColors.accent
     }
 
-    private var workflowInboxBadgeColor: Color {
-        orchestratorStore.workflowNotifications.contains(where: { $0.kind.requiresAttention })
+    private var inboxBadgeColor: Color {
+        orchestratorStore.waitingRequestCount > 0
+            || orchestratorStore.workflowNotifications.contains(where: { $0.kind.requiresAttention })
             ? .red
             : BurinColors.accent
     }
@@ -315,7 +371,6 @@ enum HarnSidebarSection: Equatable {
     case triggers
     case runs
     case dlq
-    case hitl
     case workflowCenter
 
     var title: String {
@@ -324,9 +379,8 @@ enum HarnSidebarSection: Equatable {
         case .trust: return String(localized: "Trust")
         case .triggers: return String(localized: "Triggers")
         case .runs: return String(localized: "Runs")
-        case .dlq: return ProjectSidebarTab.dlq.rawValue
-        case .hitl: return String(localized: "Requests")
-        case .workflowCenter: return String(localized: "Workflow Center")
+        case .dlq: return ProjectSidebarTab.dlq.title
+        case .workflowCenter: return ProjectSidebarTab.workflows.title
         }
     }
 }
@@ -335,78 +389,131 @@ struct HarnSidebarSectionView: View {
     @ObservedObject var store: HarnOrchestratorSidebarStore
     @ObservedObject var proposalStore: WorkflowProposalSidebarStore
     let section: HarnSidebarSection
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    let openPage: (ProjectSidebarTab) -> Void
 
     init(
         store: HarnOrchestratorSidebarStore,
         proposalStore: WorkflowProposalSidebarStore,
-        section: HarnSidebarSection
+        section: HarnSidebarSection,
+        openPage: @escaping (ProjectSidebarTab) -> Void = { _ in }
     ) {
         self.store = store
         self.proposalStore = proposalStore
         self.section = section
+        self.openPage = openPage
     }
 
     var body: some View {
         VStack(spacing: 0) {
             header
 
-            if section == .hitl {
-                hitlInbox
-            } else if section == .inbox {
-                workflowInbox
+            if section == .inbox {
+                inbox
+            } else if section == .workflowCenter {
+                workflowOverview
             } else if case .unavailable(let message) = store.runtimeState {
                 unavailableState(message: message)
             } else {
                 statusBanner
                 connectorRecoveryDashboard
-                if section == .workflowCenter {
-                    WorkflowCenterSidebarView(store: store, proposalStore: proposalStore)
-                } else if section == .trust {
+                if section == .trust {
                     TrustGraphSidebarView(store: store)
                 } else if section == .dlq {
                     DlqBrowserView(store: store)
                 } else {
-                    NavigationSplitView(columnVisibility: $columnVisibility) {
+                    SidebarListDetail {
                         listColumn
                     } detail: {
                         detailColumn
                     }
-                    .navigationSplitViewStyle(.balanced)
                 }
             }
         }
     }
 
-    private var hitlInbox: some View {
-        Group {
-            if store.handoffRequests.isEmpty {
-                hitlInboxView(showsEmptyState: true, wrapsListInScroll: true)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: BurinSpacing.lg) {
-                        HandoffInboxView(
-                            requests: store.handoffRequests,
-                            onAction: handleHandoffAction
-                        )
-                        hitlInboxView(showsEmptyState: false, wrapsListInScroll: false)
+    /// Requests keep their own space above the notifications, so nothing that
+    /// arrives or gets scrolled can move them out of sight.
+    @ViewBuilder
+    private var inbox: some View {
+        if store.hitlRequests.isEmpty && store.handoffRequests.isEmpty {
+            workflowInbox
+        } else {
+            SidebarListDetail {
+                requestList
+            } detail: {
+                workflowInbox
+            }
+        }
+    }
+
+    private var requestList: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: BurinSpacing.lg) {
+                if !store.handoffRequests.isEmpty {
+                    HandoffInboxView(requests: store.handoffRequests, onAction: handleHandoffAction)
+                }
+                HitlInboxView(
+                    requests: store.hitlRequests,
+                    respondingIDs: store.respondingHitlRequestIDs,
+                    onSubmit: { request, action in
+                        Task { await store.submitHitlResponse(request: request, action: action) }
                     }
-                    .padding(BurinSpacing.md)
+                )
+            }
+            .padding(BurinSpacing.md)
+        }
+    }
+
+    /// The links stay available when the local orchestrator is not, since some
+    /// of the pages do not need it.
+    private var workflowOverview: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    ForEach(ProjectSidebarTab.workflowPages) { page in
+                        pageLink(page)
+                    }
+                }
+                .padding(BurinSpacing.sm)
+                .borderBottom()
+
+                if case .unavailable(let message) = store.runtimeState {
+                    unavailableState(message: message)
+                } else {
+                    statusBanner
+                    connectorRecoveryDashboard
+                    WorkflowCenterSidebarView(store: store, proposalStore: proposalStore)
                 }
             }
         }
     }
 
-    private func hitlInboxView(showsEmptyState: Bool, wrapsListInScroll: Bool) -> HitlInboxView {
-        HitlInboxView(
-            requests: store.hitlRequests,
-            respondingIDs: store.respondingHitlRequestIDs,
-            showsEmptyState: showsEmptyState,
-            wrapsListInScroll: wrapsListInScroll,
-            onSubmit: { request, action in
-                Task { await store.submitHitlResponse(request: request, action: action) }
+    private func pageLink(_ page: ProjectSidebarTab) -> some View {
+        Button { openPage(page) } label: {
+            HStack(spacing: BurinSpacing.sm) {
+                Image(systemName: page.iconName)
+                    .frame(width: 18)
+                    .foregroundColor(.secondary)
+                Text(page.title)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if page == .dlq, !store.dlqEntries.isEmpty {
+                    Text(sidebarBadgeText(store.dlqEntries.count))
+                        .foregroundColor(.secondary)
+                }
+                Image(systemName: "chevron.right")
+                    .foregroundColor(.secondary)
+                    .accessibilityHidden(true)
             }
-        )
+            .font(.burin(BurinFontSize.body))
+            .padding(.horizontal, BurinSpacing.sm)
+            .padding(.vertical, BurinSpacing.xs)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .plainButtonHover()
+        .help(page.help)
+        .accessibilityIdentifier("sidebar.workflows.\(page.rawValue)")
     }
 
     private func handleHandoffAction(
@@ -427,7 +534,7 @@ struct HarnSidebarSectionView: View {
 
     private var workflowInbox: some View {
         WorkflowNotificationInboxView(
-            notifications: store.workflowNotifications,
+            notifications: store.inboxNotifications,
             onReplay: { notification in
                 Task { await store.replay(notification: notification) }
             },
@@ -446,16 +553,14 @@ struct HarnSidebarSectionView: View {
                 .font(.burin(BurinFontSize.headline, weight: .semibold))
                 .lineLimit(1)
             Spacer()
-            if section != .hitl {
-                Button(action: { Task { await store.refresh() } }, label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.burin(BurinFontSize.body))
-                })
-                .buttonStyle(.plain)
-                .plainButtonHover()
-                .disabled(store.isRefreshing)
-                .accessibilityLabel("Refresh \(section.title)")
-            }
+            Button(action: { Task { await store.refresh() } }, label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.burin(BurinFontSize.body))
+            })
+            .buttonStyle(.plain)
+            .plainButtonHover()
+            .disabled(store.isRefreshing)
+            .accessibilityLabel("Refresh \(section.title)")
         }
         .padding(.horizontal, BurinSpacing.md)
         .padding(.vertical, BurinSpacing.sm)
@@ -557,8 +662,10 @@ struct HarnSidebarSectionView: View {
                     List(store.triggers, selection: $store.selectedTriggerID) { trigger in
                         TriggerRow(trigger: trigger)
                             .tag(trigger.id)
+                            .sidebarRow(isSelected: store.selectedTrigger?.id == trigger.id)
                     }
                     .listStyle(.sidebar)
+                    .scrollContentBackground(.hidden)
                 }
             case .runs:
                 if store.runs.isEmpty {
@@ -570,14 +677,14 @@ struct HarnSidebarSectionView: View {
                     List(store.runs, selection: $store.selectedRunID) { run in
                         RunRow(run: run)
                             .tag(run.id)
+                            .sidebarRow(isSelected: store.selectedRun?.id == run.id)
                     }
                     .listStyle(.sidebar)
+                    .scrollContentBackground(.hidden)
                 }
             case .dlq:
                 EmptyView()
             case .workflowCenter:
-                EmptyView()
-            case .hitl:
                 EmptyView()
             }
         }
@@ -609,8 +716,6 @@ struct HarnSidebarSectionView: View {
         case .dlq:
             EmptyView()
         case .workflowCenter:
-            EmptyView()
-        case .hitl:
             EmptyView()
         }
     }
@@ -704,6 +809,8 @@ private struct TriggerRow: View {
                 Text(trigger.id)
                     .font(.burin(BurinFontSize.body, weight: .medium))
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(trigger.id)
                 Spacer()
                 Text(trigger.provider)
                     .font(.burin(BurinFontSize.micro))
@@ -738,9 +845,12 @@ private struct RunRow: View {
                 Text(run.triggerId)
                     .font(.burin(BurinFontSize.body, weight: .medium))
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(run.triggerId)
                 Spacer()
                 Text(run.status)
                     .font(.burin(BurinFontSize.micro, weight: .semibold))
+                    .fixedSize()
                     .foregroundColor(run.status == "failed" ? .red : .green)
             }
             Text(run.eventId)

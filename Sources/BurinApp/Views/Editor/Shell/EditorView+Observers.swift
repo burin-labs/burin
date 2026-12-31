@@ -103,7 +103,7 @@ extension EditorView {
         .onChange(of: fileSystem.workspace) { oldWorkspace, newWorkspace in
             Task { await handleWorkspaceChanged(oldWorkspace: oldWorkspace, newWorkspace: newWorkspace) }
         }
-        .onChange(of: gitService.worktrees) { _, worktrees in
+        .onChange(in: gitService, of: \.worktrees) { worktrees in
             syncWorkspaceWorktreesFromGitService(worktrees)
         }
         .onChange(of: fileSystem.workspaceTrustLevel) { _, _ in
@@ -130,8 +130,8 @@ extension EditorView {
         .onChange(of: fileSystem.expandedDirectoryPaths) { _, newValue in
             handleExpandedDirectoriesChanged(newValue)
         }
-        .onChange(of: secrets.anthropicAPIKey) { Task { await configureConversation() } }
-        .onChange(of: modelRegistry.selectedModelId) { Task { await configureConversation() } }
+        .onChange(in: secrets, of: \.anthropicAPIKey) { _ in Task { await configureConversation() } }
+        .onChange(in: modelRegistry, of: \.selectedModelId) { _ in Task { await configureConversation() } }
         .task { await handleContentAppear() }
     }
 
@@ -139,7 +139,7 @@ extension EditorView {
         bodyWithPersistenceObservers
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             // Save conversation state on app quit
-            if let id = ChatHistoryService.shared.activeConversationId {
+            if let id = conversation.savedChatID {
                 ChatHistoryService.shared.flushPendingSave()
                 let children = SubagentCheckpointBuilder.checkpointChildren(
                     trace: conversation.runtimeState.pipelineTrace,
@@ -155,39 +155,15 @@ extension EditorView {
                 )
             }
         }
-        .preferredColorScheme(themeManager.colorScheme.swiftUIColorScheme)
+        .preferredColorScheme(themeManager.activeScheme.swiftUIColorScheme)
     }
 
     var bodyWithObservers: some View {
         bodyWithReviewAndUtilityPresentation
     }
 
-    /// One sheet at a time: a workbench Settings asked for opens only now.
-    func settingsDismissed() {
-        settingsDestination = .defaultSettings
-        if openWorkbenchAfterSettings {
-            openWorkbenchAfterSettings = false
-            showAgentContextWorkbench = true
-        }
-    }
-
-    private var bodyWithSettingsPresentation: some View {
+    private var bodyWithSetupPresentation: some View {
         bodyWithEventObservers
-        .sheet(isPresented: $showSettings, onDismiss: settingsDismissed, content: {
-            SettingsView(
-                themeManager: themeManager,
-                secrets: secrets,
-                modelRegistry: modelRegistry,
-                conversation: conversation,
-                destination: settingsDestination
-            )
-        })
-        .onChange(of: showSettings) { _, isShowing in
-            if !isShowing {
-                layoutPreference = LayoutPreference.load()
-                checkEnrichmentNeeded()
-            }
-        }
         .sheet(isPresented: $showAbout) { AboutView() }
         .sheet(isPresented: onboardingSheetBinding) {
             onboardingSheet
@@ -207,7 +183,7 @@ extension EditorView {
     }
 
     private var bodyWithSavePresentation: some View {
-        bodyWithSettingsPresentation
+        bodyWithSetupPresentation
         .sheet(isPresented: $showFirstSavePrompt) {
             FirstSavePromptView(
                 fileName: $firstSaveFileName,

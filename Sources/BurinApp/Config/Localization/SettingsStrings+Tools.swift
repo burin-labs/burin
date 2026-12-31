@@ -69,14 +69,7 @@ extension SettingsL10n {
     }
 
     enum UserProfile {
-        /// Compact destination label for the fixed-width settings sidebar.
-        static let sidebarTitle = String(localized: "Learned preferences")
-        /// Title above the destination's page content.
-        static let pageTitle = String(localized: "Learned preferences")
-        /// Heading inside the destination card.
         static let sectionTitle = String(localized: "Learned preferences")
-        /// Full name for VoiceOver / tooltip when a localization truncates the sidebar label.
-        static let accessibleName = String(localized: "Auto-learned preferences")
         static let help = String(localized: "Burin learns these preferences automatically. They are loaded from your user profile, this project, and the current workspace directory.")
         static let refresh = String(localized: "Refresh")
         static let noPreferences = String(localized: "No auto-learned preferences saved yet.")

@@ -1,10 +1,21 @@
+"Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "智能体的问题、审批以及已完成、失败或错过的工作流会话将显示在此处。";
+"Back to Workflows" = "返回工作流";
 "Burin could not save your key. Try again." = "Burin未能保存您的密钥。请重试。";
 /* App interface translations. Keys retain compiler interpolation types. */
+"Failed work" = "失败的工作";
 "Folder (project root if empty)" = "文件夹（留空表示项目根目录）";
 "" = "";
 " " = " ";
 "  • %@" = "  • %1$@";
 " vs " = " vs ";
+"Inbox, requests: %lld, notifications: %lld" = "收件箱，请求：%1$lld，通知：%2$lld";
+"Learned from your sessions" = "从你的会话中学到的内容";
+"More tabs. Current view: %@" = "更多标签页。当前视图：%1$@";
+"Permission records" = "权限记录";
+"Proposed workflow changes" = "建议的工作流更改";
+"Recorded changes" = "已记录的更改";
+"See what agents were allowed to do in this project." = "查看智能体在此项目中获准执行的操作。";
+"Show in sidebar" = "在边栏中显示";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "显示回退会恢复哪些文件并先询问，或直接回退。如果回退会保留某个文件或无法撤销某些操作，仍会询问。";
 "When you rewind to a message" = "回退到某条消息时";
 "\"Hello, \\(name)!\"" = "\"Hello, \\(name)!\"";
@@ -308,7 +319,6 @@
 "Add Hook" = "添加 Hook";
 "Add Kubernetes manifests" = "添加 Kubernetes 清单";
 "Add Root" = "添加根目录";
-"Add Root..." = "添加根目录...";
 "Add Workspace Root" = "添加工作区根目录";
 "Add a comment before requesting changes." = "在请求更改之前添加评论。";
 "Add a cursor above" = "在上方添加光标";
@@ -353,10 +363,8 @@
 "Agent activity: %@" = "代理活动：%1$@";
 "Agent model picker" = "代理模型选择器";
 "Agent pane layout" = "代理窗格布局";
-"Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "当 Harn 会话需要你的输入时，代理问题、审批和升级将显示在这里。";
 "Agent response complete." = "代理响应已完成。";
 "Agent run mode" = "代理运行模式";
-"Agent session notebook" = "代理会话笔记本";
 "Agent sessions" = "代理会话";
 "Agent testbench controls" = "代理测试台控制";
 "Agent timeline" = "代理时间线";
@@ -440,7 +448,6 @@
 "Approval needed" = "需要批准";
 "Approval policy" = "批准策略";
 "Approvals" = "批准";
-"Approvals, permissions, workflow history, and recovery tools. Current view: %@" = "审批、权限、工作流历史和恢复工具。当前视图：%1$@";
 "Approve" = "批准";
 "Approve & execute" = "批准并执行";
 "Approved" = "已批准";
@@ -502,8 +509,6 @@
 "Auto-Review" = "自动审查";
 "Auto-close brackets and quotes" = "自动关闭括号和引号";
 "Auto-detect indentation" = "自动检测缩进";
-"Auto-generate conversation titles" = "自动生成对话标题";
-"Auto-learned preferences" = "自动学习的偏好";
 "Auto-redeploy" = "自动重新部署";
 "Auto-redeploy on save" = "保存时自动重新部署";
 "Auto-redeploying" = "正在自动重新部署";
@@ -785,7 +790,6 @@
 "Compare conflict" = "比较冲突";
 "Compatibility: %@" = "兼容性：%1$@";
 "Completed" = "已完成";
-"Completed, failed, blocked, and missed workflow sessions will appear here." = "已完成、失败、阻塞和错过的工作流会话将显示在此处。";
 "Composing day plan..." = "正在制定日计划...";
 "Composition" = "合成";
 "Composition %@ %@, %@, %lld child operations" = "组合 %1$@ %2$@、%3$@、%4$lld 个子操作";
@@ -830,7 +834,6 @@
 "Context window:" = "上下文窗口：";
 "Continue" = "继续";
 "Continue %@" = "继续 %1$@";
-"Continue (F5)" = "继续（F5）";
 "Continue child transcript" = "继续子转录";
 "Continue to privacy choices" = "继续进行隐私选择";
 "Continue to the demo step" = "继续到演示步骤";
@@ -850,6 +853,7 @@
 "Copied %@." = "已复制 %1$@。";
 "Copied profile bulletin JSON." = "已复制资料简报 JSON。";
 "Copy" = "复制";
+"Copy command" = "复制命令";
 "Copy Block" = "复制块";
 "Copy File Name" = "复制文件名";
 "Copy Filtered as JSON" = "复制筛选结果为 JSON";
@@ -935,8 +939,6 @@
 "Current mode: actions" = "当前模式：操作";
 "Current mode: files" = "当前模式：文件";
 "Current model" = "当前模型";
-"Current model: %@" = "当前模型：%1$@";
-"Current model: %@ — Click to open AI panel (⌘B)" = "当前模型：%1$@ — 点击打开 AI 面板（⌘B）";
 "Current structure" = "当前结构";
 "Custom instructions injected into the system prompt. One rule per line works best." = "注入到系统提示中的自定义指令。最好每行一条规则。";
 "Custom servers" = "自定义服务器";
@@ -1123,7 +1125,6 @@
 "Edit Run Configurations..." = "编辑运行配置...";
 "Edit all" = "全部编辑";
 "Edit all results in a multibuffer" = "在多缓冲区中编辑所有结果";
-"Edit checkpoints" = "编辑检查点";
 "Edit configurations..." = "编辑配置...";
 "Edit file" = "编辑文件";
 "Edit files yourself with AI guidance and review" = "在 AI 指导和审阅下自行编辑文件";
@@ -1388,7 +1389,6 @@
 "General" = "通用";
 "Generate" = "生成";
 "Generated" = "已生成";
-"Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise." = "在设备上生成简洁标题——免费且私密——当 Apple Intelligence 可用时；否则回退到最便宜的云模型。";
 "Generating edit..." = "正在生成编辑...";
 "Generator" = "生成器";
 "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor." = "通用的、用户配置的 OpenAI 兼容端点。它所遵循的线协议文档仅要求存储，不要求其他保留控制，而本地服务器不必遵守该要求。";
@@ -1580,6 +1580,8 @@
 "Job" = "任务";
 "Join" = "加入";
 "Join the lines" = "合并这些行";
+"Jump to latest" = "跳到最新";
+"Scroll to the newest message and keep following" = "滚动到最新消息并持续跟随";
 "Jump to symbol %@" = "跳转到符号 %1$@";
 "Jump to the next cursor or file location" = "跳转到下一个光标或文件位置";
 "Jump to the next search result (Enter)" = "跳转到下一个搜索结果（Enter）";
@@ -1610,9 +1612,9 @@
 "LLM Model" = "LLM 模型";
 "LLM call" = "LLM 调用";
 "LLM metadata" = "LLM 元数据";
-"LLM model" = "LLM 模型";
 "LSP servers" = "LSP 服务器";
 "Label" = "标签";
+"Language and tips" = "语言与提示";
 "Language formatters" = "语言格式器";
 "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch." = "代理在回复中使用的语言。代码、文件路径、命令名称和工具输出保持原样。更改此项也会在下次启动时更新 IDE 的界面语言。";
 "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns." = "更大的上下文会使用更多 VRAM。用于代码编辑时推荐 32K。如果出现卡顿，请降低。";
@@ -1701,7 +1703,6 @@
 "Manage Worktrees" = "管理工作树";
 "Manage Worktrees..." = "管理工作树...";
 "Manage personas..." = "管理人格...";
-"Manage recovery copies" = "管理恢复副本";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "可选的设备端模型，用于检查网页和 MCP 工具结果中是否含有针对代理的指令。提示注入防护设为本地 ML 时使用。";
 "Manifest" = "清单";
 "Manifest default (%@)" = "清单默认值（%1$@）";
@@ -1808,9 +1809,11 @@
 "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON." = "多仓库 PR 队列负责人。Harn 负责编排；此界面镜像最新的扫描 + 生命周期 JSON。";
 "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses." = "Muse Wonder 仅以标准模式在 Model API 上提供，该模式不会对请求或响应进行训练。";
 "Name" = "名称";
+"Name sessions from the work" = "根据工作命名会话";
+"Name sessions on this device" = "在此设备上命名会话";
+"Use my first line" = "使用我的第一行";
 "Name is required" = "名称为必填项";
 "Name:" = "名称：";
-"Navigate" = "导航";
 "Navigate to this code scope" = "导航到此代码作用域";
 "Needs attention" = "需要注意";
 "Needs review" = "需要审核";
@@ -2096,7 +2099,6 @@
 "Open all search results in a multibuffer for batch editing" = "在多缓冲区中打开所有搜索结果以进行批量编辑";
 "Open another terminal tab" = "打开另一个终端标签页";
 "Open as draft" = "以草稿形式打开";
-"Open background tasks" = "打开后台任务";
 "Open child run" = "打开子运行";
 "Open delegated task explorer (%lld)" = "打开委派任务浏览器 (%1$lld)";
 "Open dispatcher sessions" = "打开调度器会话";
@@ -2136,12 +2138,8 @@
 "Open tabs" = "打开标签页";
 "Open task canvas" = "打开任务画布";
 "Open the %@ persona in the manager" = "在管理器中打开 %1$@ persona";
-"Open the AI chat panel" = "打开 AI 聊天面板";
-"Open the about window" = "打开关于窗口";
-"Open the background task panel" = "打开后台任务面板";
 "Open the bundled Burin demo project and start the guided agent task." = "打开捆绑的 Burin 演示项目并启动引导式代理任务。";
 "Open the bundled demo project and start the agent prompt" = "打开捆绑的演示项目并启动代理提示";
-"Open the edit checkpoints popover" = "打开编辑检查点弹出菜单";
 "Open the file in the editor to review the full diff" = "在编辑器中打开文件以查看完整差异";
 "Open the file search and command palette, including %@…" = "打开文件搜索和命令面板，包括 %1$@…";
 "Open the file search and command palette, including Load skill…" = "打开文件搜索和命令面板，包括加载技能…";
@@ -2149,9 +2147,7 @@
 "Open the notebook" = "打开笔记本";
 "Open the notifications center" = "打开通知中心";
 "Open the package repository (one-click install is a follow-up)." = "打开软件包仓库（单击安装是后续步骤）。";
-"Open the pending edits popover" = "打开待处理编辑弹出菜单";
 "Open the project diff view" = "打开项目差异视图";
-"Open the session notebook for the running agent" = "打开正在运行的代理的会话笔记本";
 "Open the setup wizard to customize your editor" = "打开设置向导以自定义你的编辑器";
 "Open the unified review surface for all pending changes" = "打开所有待处理更改的统一审查界面";
 "Open this assistant response as a markdown file in the editor" = "在编辑器中将此助手回复作为 markdown 文件打开";
@@ -2252,8 +2248,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "补丁不再与第 %1$lld 行匹配：应为 %2$@，实际为 %3$@";
 "Path:" = "路径：";
 "Pause" = "暂停";
-"Pause (F6)" = "暂停 (F6)";
-"Pause (⌘⌃Y)" = "暂停 (⌘⌃Y)";
 "Pause all panes" = "暂停所有窗格";
 "Pause teaching replay" = "暂停教学回放";
 "Pause to evaluate" = "暂停以进行评估";
@@ -2272,7 +2266,6 @@
 "Pending approval requests" = "待审批请求";
 "Pending changes: %lld" = "待处理更改：%1$lld";
 "Pending comments: %lld" = "待处理评论：%1$lld";
-"Pending edits awaiting approval" = "等待审批的待编辑内容";
 "Pending permission requests" = "待处理的权限请求";
 "Pending review" = "待审核";
 "Per-model breakdown" = "按模型拆分";
@@ -2360,7 +2353,6 @@
 "Project diff" = "项目差异";
 "Project name" = "项目名称";
 "Project root" = "项目根目录";
-"Project root %@" = "项目根目录 %1$@";
 "Promoted: %@" = "已提升：%1$@";
 "Promotion / rollback" = "推广 / 回滚";
 "Prompt" = "提示";
@@ -2416,7 +2408,6 @@
 "Raw record" = "原始记录";
 "Re-anchor" = "重新锚定";
 "Re-anchor Workspace" = "重新锚定工作区";
-"Re-anchor Workspace..." = "重新锚定工作区...";
 "Re-check" = "重新检查";
 "Reachable" = "可达";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "读取 /.well-known/mcp.json 并填写 MCP 端点。";
@@ -2449,9 +2440,7 @@
 "Recording" = "正在录制";
 "Records: %lld" = "记录：%1$lld";
 "Recover unsaved changes?" = "恢复未保存的更改？";
-"Recovery" = "恢复";
 "Recovery copies" = "恢复副本";
-"Recovery copies enabled" = "已启用恢复副本";
 "Redacted paths:" = "已隐藏的路径：";
 "Redaction" = "隐藏";
 "Redo" = "重做";
@@ -2517,6 +2506,8 @@
 "Remove worktree at %@?\nBranch: %@" = "要删除 %1$@ 处的 worktree 吗？\n分支：%2$@";
 "Removed" = "已移除";
 "Rename" = "重命名";
+"Rename chat" = "重命名聊天";
+"Rename chat..." = "重命名聊天...";
 "Rename %@" = "重命名 %1$@";
 "Rename Symbol" = "重命名符号";
 "Rename everywhere" = "在所有位置重命名";
@@ -2606,7 +2597,6 @@
 "Reset to Auto-Detect" = "重置为自动检测";
 "Reset to default" = "重置为默认值";
 "Reset to defaults" = "重置为默认设置";
-"Reset to profile defaults" = "重置为配置文件默认值";
 "Residual risk: %@" = "残余风险：%1$@";
 "Resolve" = "解决";
 "Resolve conflicts manually, then save" = "手动解决冲突，然后保存";
@@ -2662,12 +2652,10 @@
 "Reuse last: %@%@" = "重复使用上次：%1$@%2$@";
 "Reveal Current Root" = "显示当前根目录";
 "Reveal in Finder" = "在 Finder 中显示";
-"Reveal project root in Finder" = "在 Finder 中显示项目根目录";
 "Reveal receipt in Finder" = "在 Finder 中显示收据";
 "Reveal run" = "显示运行";
 "Reveal run log" = "显示运行日志";
 "Reveal snapshot" = "显示快照";
-"Reveal the project root in Finder" = "在 Finder 中显示项目根目录";
 "Reveal the recording in Finder" = "在 Finder 中显示录制内容";
 "Review" = "审查";
 "Review & create" = "审查并创建";
@@ -2942,7 +2930,6 @@
 "Show more or less of the transcript" = "显示更多或更少的会话内容";
 "Show omitted lines" = "显示省略的行";
 "Show or hide agent sessions" = "显示或隐藏代理会话";
-"Show or hide nested symbols" = "显示或隐藏嵌套符号";
 "Show or hide replace controls" = "显示或隐藏替换控件";
 "Show or hide replace options" = "显示或隐藏替换选项";
 "Show or hide the assistant" = "显示或隐藏助手";
@@ -2950,6 +2937,7 @@
 "Show or hide the diff" = "显示或隐藏差异";
 "Show or hide the document symbol outline" = "显示或隐藏文档符号大纲";
 "Show or hide the performance overlay" = "显示或隐藏性能叠加层";
+"Show or hide the file sidebar" = "显示或隐藏文件边栏";
 "Show or hide the terminal" = "显示或隐藏终端";
 "Show or hide this file patch" = "显示或隐藏此文件补丁";
 "Show or hide who changed each line" = "显示或隐藏每行的修改者";
@@ -2971,7 +2959,6 @@
 "Shown" = "已显示";
 "Shows at most one confidence-gated tip from grounded editor and project-context signals." = "仅显示一条由置信度门控的提示，来源于已落地的编辑器和项目上下文信号。";
 "Shows cursor ghost text and next-edit predictions. Press Tab to accept or jump through predicted edits." = "显示光标幽灵文本和下一步编辑预测。按 Tab 接受或跳转到预测的编辑。";
-"Shows delegated worker activity, task timelines, and results" = "显示委派工作线程活动、任务时间线和结果";
 "Shows development tools detected on your system. Install missing tools to unlock project templates that require them." = "显示系统中检测到的开发工具。安装缺失的工具以解锁需要它们的项目模板。";
 "Shows fix suggestions when opening projects with missing tools. No token cost." = "在打开缺少工具的项目时显示修复建议。无 token 成本。";
 "Shows internal pipeline steps, LLM calls, and builtin invocations in the agent sidebar." = "在代理侧边栏中显示内部流水线步骤、LLM 调用和内置调用。";
@@ -3082,12 +3069,6 @@
 "Steer the agent" = "引导代理";
 "Step %lld" = "步骤 %1$lld";
 "Step %lld of %lld" = "步骤 %1$lld/%2$lld";
-"Step Into (F11)" = "单步进入 (F11)";
-"Step Out (Shift+F11)" = "单步跳出 (Shift+F11)";
-"Step Over (F10)" = "单步跳过 (F10)";
-"Step in (F7)" = "单步进入 (F7)";
-"Step out (F8)" = "单步跳出 (F8)";
-"Step over (F6)" = "单步跳过 (F6)";
 "Stepping in..." = "正在单步进入...";
 "Stepping out..." = "正在单步跳出...";
 "Stepping..." = "正在单步执行...";
@@ -3095,14 +3076,12 @@
 "Steps: %lld" = "步骤：%1$lld";
 "Stop" = "停止";
 "Stop %@. Active sessions will be terminated." = "停止 %1$@。活动会话将被终止。";
-"Stop (Shift+F5)" = "停止 (Shift+F5)";
 "Stop Generation" = "停止生成";
 "Stop highlighting this failure" = "停止高亮显示此失败";
 "Stop local server" = "停止本地服务器";
 "Stop on entry" = "进入时停止";
 "Stop on-device dictation" = "停止设备端听写";
 "Stop the current agent operation" = "停止当前代理操作";
-"Stop the current debugging session" = "停止当前调试会话";
 "Stopped" = "已停止";
 "Stops what the agent is doing so it reads this first." = "停止代理正在执行的操作，以便先读取此内容。";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "除非 store 为 true，否则会关闭已存储的补全；单独的滥用监控存储是账户级应用，而不是请求字段。";
@@ -3306,6 +3285,7 @@
 "Toggle Diff View" = "切换差异视图";
 "Toggle Git Blame" = "切换 Git Blame";
 "Toggle Markdown Preview" = "切换 Markdown 预览";
+"Toggle File Sidebar" = "切换文件边栏";
 "Toggle Terminal" = "切换终端";
 "Toggle between file search and command palette" = "在文件搜索和命令面板之间切换";
 "Toggle include and exclude search filters" = "切换包含和排除搜索筛选器";
@@ -3471,7 +3451,6 @@
 "When on, Burin spawns Harn with the OTLP exporter configured to use the endpoint below. The current session-redaction policy still scrubs auth headers and OAuth tokens before they leave the process." = "开启后，Burin 会启动 Harn，并将 OTLP 导出器配置为使用下方的端点。当前的会话脱敏策略仍会在 auth headers 和 OAuth tokens 离开进程之前将其清除。";
 "When the Ship Captain proposes a candidate slice, it will appear here for ≤1-minute review." = "当 Ship Captain 提出一个候选切片时，它会显示在这里供 ≤1 分钟审核。";
 "When the agent sees this" = "当 agent 看到这条内容时";
-"Where Burin can send model requests" = "Burin 可以将模型请求发送到的位置";
 "Where model requests may go" = "模型请求可能发送到的位置";
 "Whether the terminal follows the editor appearance or stays dark/light." = "终端是跟随编辑器外观还是保持深色/浅色。";
 "Whole word" = "全字匹配";
@@ -3487,9 +3466,6 @@
 "Worker branch and base ref are required for review actions." = "执行审查操作需要 worker 分支和 base ref。";
 "Workflow" = "工作流";
 "Workflow %@" = "工作流 %1$@";
-"Workflow Center" = "工作流中心";
-"Workflow Proposals" = "工作流提案";
-"Workflow crystallization" = "工作流凝练";
 "Workflow inbox" = "工作流收件箱";
 "Workflow notifications: %lld" = "工作流通知：%1$lld";
 "Workflows" = "工作流";
@@ -3914,6 +3890,7 @@
 "Wait for the recording to finish." = "请等待录制完成。";
 "Wait for the replay to finish." = "请等待重放完成。";
 "Wall time" = "实际耗时";
+"Working with the agent" = "与智能体协作";
 "Record a run" = "录制运行";
 "Record" = "录制";
 "Check" = "检查";
@@ -3937,6 +3914,7 @@
 "This check already passes before the agent works, so it can't show the task was done." = "此检查在智能体工作前就已通过，因此无法证明任务已完成。";
 "Type a check for this task, such as a test that fails today." = "请为此任务输入检查，例如目前会失败的测试。";
 "Passed before the agent worked" = "智能体工作前已通过";
+"Permissions & privacy" = "权限与隐私";
 "Calls" = "调用";
 "Teaching" = "教学";
 "Model call" = "模型调用";
@@ -3953,7 +3931,10 @@
 "%lld prompt files" = "%lld 个提示文件";
 "Removed lines are the original's; added lines are the replay's." = "删除的行来自原始运行，新增的行来自重放。";
 "Check command" = "检查命令";
+"Code suggestions" = "代码建议";
+"Commands and debugging" = "命令与调试";
 "The run passes when this command, such as make test, exits 0 in the agent's copy of the project." = "当此命令（例如 make test）在智能体的项目副本中以 0 退出时，运行即通过。";
+"Tools & skills" = "工具与技能";
 "%lld tool calls" = "%lld 次工具调用";
 "%@ · %@" = "%@ · %@";
 "Added by the runtime, not editable" = "由运行时添加，不可编辑";
@@ -3963,6 +3944,7 @@
 "(commands not recorded)" = "（未记录命令）";
 "(command not recorded)" = "（未记录命令）";
 "(not recorded)" = "（未记录）";
+"Add Folder to Project..." = "将文件夹添加到项目...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "向此工作区添加其他文件夹时预先选中。每个文件夹都可以更改。哪些操作需要你同意由审批模式决定。";
 "Show end-of-turn summary" = "显示回合结束摘要";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "每个代理回合结束后，显示一张简短卡片，说明当前进展、已完成的工作和下一步。";
@@ -3987,3 +3969,26 @@
 "Using the key from %@" = "正在使用 %@ 中的密钥";
 "Built-in prompts can't be kept yet. Copy the edited text to use it elsewhere." = "内置提示词暂时无法保留。请复制编辑后的文本，在其他地方使用。";
 "Kept: %lld. Not kept yet: %lld." = "已保留：%lld。尚未保留：%lld。";
+"Reveal Project in Finder" = "在 Finder 中显示项目";
+"Review Agent Changes" = "审查智能体更改";
+"Debug Current File" = "调试当前文件";
+"Analyze Project Conventions..." = "分析项目约定...";
+"Appearance & accessibility" = "外观与辅助功能";
+"Approvals and safety" = "审批与安全";
+"Change Project Folder..." = "更改项目文件夹...";
+"Continue debugging" = "继续调试";
+"Find Next" = "查找下一个";
+"Find Previous" = "查找上一个";
+"Pause debugging" = "暂停调试";
+"Rename Symbol..." = "重命名符号...";
+"Step Into" = "单步进入";
+"Step Out" = "单步跳出";
+"Step Over" = "单步跳过";
+"Step into" = "单步进入";
+"Step out" = "单步跳出";
+"Step over" = "单步跳过";
+"Stop debugging" = "停止调试";
+"Toggle Breakpoint" = "切换断点";
+"Toggle Comment" = "切换注释";
+"Could not refresh your chats" = "无法刷新聊天";
+"Some chats may be missing or out of date. The chat you have open is not affected." = "部分聊天可能缺失或不是最新的。当前打开的聊天不受影响。";

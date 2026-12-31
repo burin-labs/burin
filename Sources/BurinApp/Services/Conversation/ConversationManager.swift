@@ -139,6 +139,9 @@ class ConversationManager: ObservableObject {
     /// history picker and of whether its VM is currently running.
     var representedSessionID: String?
     var draftConversationID = UUID()
+    /// The saved chat last restored here or created for a message. Read
+    /// `savedChatID` instead, which also covers side chats.
+    var savedConversationID: UUID?
     var conversationLogID: String?
     /// Canonical journal ownership survives an explicit working-directory reanchor.
     var companionStoreRoot: String?
@@ -632,8 +635,9 @@ class ConversationManager: ObservableObject {
             }
         }
 
-        // Forward tree changes to trigger SwiftUI updates on this ObservableObject
-        treeCancellable = tree.objectWillChange.sink { [weak self] _ in
+        // The window and the assistant pane observe this object, so forward only
+        // changes to which rows exist. Streamed text reaches its row directly.
+        treeCancellable = tree.structureWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
         canonicalHydrationCancellable = ChatHistoryService.shared.canonicalTimelineHydrations.sink { [weak self] context in

@@ -13,8 +13,11 @@ struct PrivacyInferenceChoicesView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(onboarding ? SettingsL10n.Privacy.onboardingTitle : SettingsL10n.Privacy.inferenceTitle)
-                .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
+            // In Settings the section heading already asks the question.
+            if onboarding {
+                Text(SettingsL10n.Privacy.onboardingTitle)
+                    .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
+            }
             Text(onboarding ? SettingsL10n.Privacy.onboardingHelp : SettingsRow.modelRequestDestinations.help)
                 .font(.burin(BurinFontSize.label))
                 .foregroundStyle(.secondary)
@@ -82,7 +85,7 @@ struct PrivacyInferenceChoicesView: View {
             if let error = store.persistenceError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.burin(BurinFontSize.label))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(BurinColors.danger)
                     .accessibilityIdentifier("privacy-profile-save-error")
             }
         }

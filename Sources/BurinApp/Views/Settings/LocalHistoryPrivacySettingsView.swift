@@ -22,24 +22,13 @@ struct LocalHistoryPrivacySettingsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsL10n.Privacy.sectionTitle)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
-            Text(SettingsL10n.Privacy.sectionHelp)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
-
+        Section {
             if projectRoot.isEmpty {
                 Text(SettingsL10n.Privacy.openProjectHelp)
                     .foregroundStyle(.secondary)
+                    .settingsSearchAnchor(SettingsRegistry.historyRetentionDays)
             } else {
-                HStack(alignment: .center, spacing: 8) {
-                    Text(SettingsL10n.Privacy.keepHistory)
-                        .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                        .frame(width: 130, alignment: .trailing)
-
+                SettingsControlRow(SettingsL10n.Privacy.keepHistory) {
                     TextField(SettingsL10n.Privacy.days, value: $retentionDays, format: .number)
                         .textFieldStyle(.burin)
                         .frame(width: 90)
@@ -71,11 +60,9 @@ struct LocalHistoryPrivacySettingsView: View {
                 if let errorText {
                     Text(errorText)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundStyle(.red)
+                        .foregroundStyle(BurinColors.danger)
                         .accessibilityIdentifier("local-history-retention-error")
                 }
-
-                Divider()
 
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
@@ -98,18 +85,19 @@ struct LocalHistoryPrivacySettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-        }
-        .settingsSectionCard()
-        .task(id: projectRoot) {
-            await loadStatus()
-        }
-        .alert(SettingsL10n.Privacy.forgetConfirmationTitle, isPresented: $showClearConfirmation) {
-            Button(SettingsL10n.Privacy.cancel, role: .cancel) {}
-            Button(SettingsL10n.Privacy.forgetConfirmationButton, role: .destructive) {
-                Task { await clearHistory() }
+        } header: {
+            SettingsSectionHeader(SettingsL10n.Privacy.sectionTitle, help: SettingsL10n.Privacy.sectionHelp)
+            .task(id: projectRoot) {
+                await loadStatus()
             }
-        } message: {
-            Text(SettingsL10n.Privacy.forgetConfirmationHelp)
+            .alert(SettingsL10n.Privacy.forgetConfirmationTitle, isPresented: $showClearConfirmation) {
+                Button(SettingsL10n.Privacy.cancel, role: .cancel) {}
+                Button(SettingsL10n.Privacy.forgetConfirmationButton, role: .destructive) {
+                    Task { await clearHistory() }
+                }
+            } message: {
+                Text(SettingsL10n.Privacy.forgetConfirmationHelp)
+            }
         }
     }
 

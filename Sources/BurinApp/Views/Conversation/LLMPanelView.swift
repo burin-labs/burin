@@ -11,37 +11,6 @@ import BurinCore
 
 // MARK: - LLM Panel View
 
-private struct LLMPanelModeChipButton: View {
-    let mode: ChatMode
-    let isSelected: Bool
-    let action: () -> Void
-    @State private var isHovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: mode.icon)
-                    .font(.burin(BurinFontSize.label, weight: .medium))
-                Text(mode.displayName)
-                    .font(AgentTypography.font(11, weight: .semibold, minimum: 10))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .foregroundColor(isSelected ? mode.accentColor : .secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .contentShape(Rectangle())
-            .background(isSelected ? mode.accentColor.opacity(0.14) : isHovering ? BurinColors.hoverFill : Color.clear)
-            .clipShape(RoundedRectangle(cornerRadius: BurinCornerRadius.sm, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .plainButtonHover()
-        .help(mode.description)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .onHover { isHovering = $0 }
-    }
-}
-
 struct LLMPanelHitlPendingBanner: View {
     let count: Int
     let action: () -> Void
@@ -94,7 +63,7 @@ struct LLMPanelView: View {
     @StateObject var secrets = SecretsManager.shared
     @StateObject var costTracker = CostTracker.shared
     @StateObject var testbenchRunSettings = TestbenchRunSettingsStore.shared
-    @State var inputText: String = ""
+    @StateObject var composer = ComposerState()
     @StateObject var voiceDictation = VoiceDictationService()
     // Seed from the last known value so Ollama models don't flash as "locked" on first open
     // before the async probe completes. Nil only when we've never successfully probed.
@@ -111,12 +80,13 @@ struct LLMPanelView: View {
 
     @StateObject var chatHistory = ChatHistoryService.shared
     @StateObject var sessionInspector = HarnSessionInspector.shared
-    @StateObject var mentionManager = MentionAutocompleteManager()
     @State var attachedImages: [Data] = []   // images to send (PNG data)
     @State var isProcessingAttachment = false
     @State var isTurnRewindPickerPresented = false
     @State var showDelegatedTaskExplorer = false
     @State var isConfirmingClearConversation = false
+    @State var isRenamingChat = false
+    @State var chatTitleDraft = ""
     @State var dismissedScopeAlertIDs: Set<String> = []
     @State var isPersonasExpanded = false
     @AppStorage("burin_showAgentTestbench") var showAgentTestbench = false
@@ -176,6 +146,15 @@ struct LLMPanelView: View {
         self.openDispatcherSessionDrawer = openDispatcherSessionDrawer
         self.onCreateTaskFromChat = onCreateTaskFromChat
     }
+
+    /// The draft. Reading it here does not make the pane redraw as it changes;
+    /// `ComposerScope` does that for the views that show it.
+    var inputText: String {
+        get { composer.draft.text }
+        nonmutating set { composer.draft.text = newValue }
+    }
+
+    var mentionManager: MentionAutocompleteManager { composer.mentions }
 
     var hasAnyKey: Bool {
         secrets.hasAnthropicKey || secrets.hasOpenAIKey
@@ -281,23 +260,7 @@ struct LLMPanelView: View {
     var panelBody: some View {
         VStack(spacing: 0) {
             panelHeader
-
-            if showsConversationTabs {
-                // Keep conversation navigation adjacent to the assistant title,
-                // before the row that changes how the assistant responds.
-                conversationTabStrip
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .frame(height: 46)
-                    .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
-                    // The conversation tabs are their own strip: a hairline closes it
-                    // so the mode control below reads as a separate control.
-                    .overlay(alignment: .bottom) {
-                        Rectangle().fill(BurinColors.borderSubtle).frame(height: BurinControlTokens.hairlineWidth)
-                    }
-            }
-
-            modePicker
+                .countingEvaluations(.panel)
 
             if conversation.chatMode == .agent {
                 if showsTestbenchRunModeBar {
@@ -320,23 +283,7 @@ struct LLMPanelView: View {
             // Status/error banner
             if !sessionReadiness.report.blockers.contains(where: { $0.check == .modelAccess }),
                let banner = statusBanner {
-                HStack(spacing: 8) {
-                    Image(systemName: banner.icon)
-                        .font(.burin(BurinFontSize.body, weight: .medium))
-                        .foregroundColor(banner.color)
-                    Text(banner.message)
-                        .font(AgentTypography.font(11, minimum: 10))
-                        .foregroundColor(banner.color)
-                        .lineLimit(2)
-                    Spacer()
-                    if let action = banner.action {
-                        BurinActionButton(title: action.title, isCompact: true, action: action.perform)
-                            .accessibilityHint(banner.message)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(banner.color.opacity(0.08))
+                AssistantStatusBanner(banner: banner)
             }
 
             if let goal = conversation.activeSessionGoal {
@@ -353,11 +300,10 @@ struct LLMPanelView: View {
                 toolCallExpansion: conversation.runtimeState.toolCallExpansion,
                 includeEntry: includePanelTranscriptEntry,
                 onTurnCompleted: {
-                    if showsConversationTabs || dispatcherMode {
-                        saveCurrentConversation()
-                    }
+                    saveCurrentConversation()
                     refreshDispatcherSummaryIfNeeded()
                 },
+                streamingMessage: conversation.tree.streamingMessage(for:),
                 welcomeContent: {
                     WelcomeView(accentColor: conversation.chatMode.accentColor) { prompt, mode in
                         switchMode(to: mode)
@@ -413,10 +359,53 @@ struct LLMPanelView: View {
                 }
             )
 
-            Divider()
-
             dispatcherChoiceBar
 
+            ComposerScope(composer) { composerArea }
+        }
+        .onAppear {
+            sessionInspector.prefetch(
+                conversations: chatHistory.conversations,
+                projectRoot: conversation.projectRoot
+            )
+            restoreActiveConversationIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .scopeAlertResolved)) { notification in
+            if let reminderID = ScopeAlertReminderContext.resolvedReminderID(from: notification, for: conversation) {
+                dismissedScopeAlertIDs.insert(reminderID)
+            }
+        }
+        .onChange(of: chatHistory.conversations.count) {
+            sessionInspector.prefetch(
+                conversations: chatHistory.conversations,
+                projectRoot: conversation.projectRoot
+            )
+            restoreActiveConversationIfNeeded()
+        }
+        .onChange(of: chatHistory.activeConversationId) {
+            if !dispatcherMode {
+                restoreActiveConversationIfNeeded(force: true)
+            }
+            conversation.refreshSessionGoalBanner()
+        }
+        .onChange(of: runtime.isProcessing) { _, isProcessing in
+            if !isProcessing { applySelectionHeldDuringTurn() }
+        }
+        .onChange(of: conversation.projectRoot) {
+            hostedProviderNotice = PrivacyProfileStore.shared.noteConfiguredProviders(projectRoot: conversation.projectRoot)
+            testbenchRunSettings.configure(projectRoot: conversation.projectRoot)
+            agentFollowState.updateProjectRoot(conversation.projectRoot)
+            restoreActiveConversationIfNeeded(force: true)
+            conversation.refreshSessionGoalBanner()
+        }
+    }
+
+    private var composerShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: BurinCornerRadius.lg, style: .continuous)
+    }
+
+    private var composerArea: some View {
+        VStack(spacing: 0) {
             // @ mention autocomplete popup
             MentionPopupView(manager: mentionManager) { idx in
                 mentionManager.selectResult(at: idx, inputText: &inputText)
@@ -427,13 +416,13 @@ struct LLMPanelView: View {
             mcpResourceChip
             ActiveSkillChipRow(runtime: runtime)
 
-            // Composer: the draft on top, then one row of controls ordered by
-            // how often a turn needs them. Attach sits leading; dictation and
-            // the primary send/stop action sit trailing, all in one box size.
+            // Composer: the draft on top, then who answers and how, then one row
+            // of controls. Attach and access sit leading; dictation and the
+            // primary send/stop action sit trailing, all in one box size.
             VStack(alignment: .leading, spacing: 8) {
                 TextField(
                     inputPlaceholder,
-                    text: $inputText,
+                    text: composer.textBinding,
                     axis: .vertical
                 )
                     .font(AgentTypography.font(12, minimum: 11))
@@ -462,8 +451,17 @@ struct LLMPanelView: View {
                     .onDisappear { mentionManager.deactivate() }
                     .background(ComposerEscapeMonitor(context: composerEscapeContext).allowsHitTesting(false))
 
+                HStack(spacing: BurinSpacing.xs) {
+                    ChatModePicker(mode: conversation.chatMode, onSelect: switchMode(to:))
+                    composerModelPicker
+                    Spacer(minLength: 0)
+                }
+                // The chips' own insets line their text up with the draft.
+                .padding(.horizontal, -BurinSpacing.xsm)
+
                 HStack(spacing: ComposerSendControls.spacing) {
                     composerAttachMenu
+                    AssistantAccessPicker(conversation: conversation)
 
                     if isProcessingAttachment {
                         ProgressView()
@@ -478,8 +476,16 @@ struct LLMPanelView: View {
                     composerSendActions
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(BurinSpacing.sm)
+            .background(composerShape.fill(BurinColors.surfaceSubtle))
+            .overlay(composerShape.stroke(
+                isInputFocused ? BurinColors.borderFocused : BurinColors.border,
+                lineWidth: BurinControlTokens.borderWidth
+            ))
+            .contentShape(composerShape)
+            .onTapGesture { isInputFocused = true }
+            .padding(.horizontal, BurinSpacing.sm)
+            .padding(.vertical, BurinSpacing.xsm)
 
             voiceDictationStatusRow
 
@@ -487,66 +493,6 @@ struct LLMPanelView: View {
 
             slashCommandHints
         }
-        .onAppear {
-            sessionInspector.prefetch(
-                conversations: chatHistory.conversations,
-                projectRoot: conversation.projectRoot
-            )
-            restoreActiveConversationIfNeeded()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .scopeAlertResolved)) { notification in
-            if let reminderID = ScopeAlertReminderContext.resolvedReminderID(from: notification, for: conversation) {
-                dismissedScopeAlertIDs.insert(reminderID)
-            }
-        }
-        .onChange(of: chatHistory.conversations.count) {
-            sessionInspector.prefetch(
-                conversations: chatHistory.conversations,
-                projectRoot: conversation.projectRoot
-            )
-            restoreActiveConversationIfNeeded()
-        }
-        .onChange(of: chatHistory.activeConversationId) {
-            if !dispatcherMode {
-                restoreActiveConversationIfNeeded(force: true)
-            }
-            conversation.refreshSessionGoalBanner()
-        }
-        .onChange(of: conversation.projectRoot) {
-            hostedProviderNotice = PrivacyProfileStore.shared.noteConfiguredProviders(projectRoot: conversation.projectRoot)
-            testbenchRunSettings.configure(projectRoot: conversation.projectRoot)
-            agentFollowState.updateProjectRoot(conversation.projectRoot)
-            restoreActiveConversationIfNeeded(force: true)
-            conversation.refreshSessionGoalBanner()
-        }
-    }
-
-    private var modePicker: some View {
-        // One outlined segmented control: how the assistant responds, as opposed
-        // to the conversation tab strip above it.
-        HStack(spacing: 0) {
-            HStack(spacing: 2) {
-                ForEach(ChatMode.visibleCases, id: \.self) { mode in
-                    LLMPanelModeChipButton(
-                        mode: mode,
-                        isSelected: isSelectedMode(mode),
-                        action: { switchMode(to: mode) }
-                    )
-                }
-            }
-            .padding(2)
-            .overlay(
-                RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous)
-                    .stroke(BurinColors.border, lineWidth: BurinControlTokens.hairlineWidth)
-            )
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-    }
-
-    private func isSelectedMode(_ mode: ChatMode) -> Bool {
-        conversation.chatMode == mode || (mode == .ask && conversation.chatMode == .research)
     }
 
     private func includePanelTranscriptEntry(_ entry: ChatEntry) -> Bool {

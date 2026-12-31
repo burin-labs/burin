@@ -121,11 +121,11 @@ struct GuardModelSettingsPanel: View {
     private var runtimeState: (label: String, color: Color) {
         switch availability.neuralRuntime {
         case .featureFlagOff:
-            return (String(localized: "Model checking is turned off"), .gray)
+            return (String(localized: "Model checking is turned off"), BurinColors.textMuted)
         case .companionMissing:
-            return (String(localized: "Model checking isn't included in this build"), .orange)
+            return (String(localized: "Model checking isn't included in this build"), BurinColors.warning)
         case .available:
-            return (String(localized: "Model checking is ready"), .green)
+            return (String(localized: "Model checking is ready"), BurinColors.success)
         }
     }
 
@@ -154,7 +154,7 @@ struct GuardModelSettingsPanel: View {
                         .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
                     Text(SettingsRow.protectionModels.help)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(BurinColors.accent.opacity(0.7))
+                        .foregroundColor(BurinColors.textMuted)
                 }
 
                 Spacer()
@@ -174,7 +174,7 @@ struct GuardModelSettingsPanel: View {
                 if let stateDirectory = store.snapshot?.stateDirectory {
                     Text(stateDirectory)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -188,7 +188,7 @@ struct GuardModelSettingsPanel: View {
 
             Text(NSLocalizedString(availability.fallbackProtectionSummary, comment: "Guard runtime availability"))
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.accent.opacity(0.7))
+                .foregroundColor(BurinColors.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
 
             if store.isLoading {
@@ -197,7 +197,7 @@ struct GuardModelSettingsPanel: View {
                         .controlSize(.small)
                     Text("Loading guard catalog")
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 8) {
@@ -210,7 +210,7 @@ struct GuardModelSettingsPanel: View {
             if let message = store.message, !message.isEmpty {
                 Text(message)
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(message.localizedCaseInsensitiveContains("exited with status") ? .red : .gray)
+                    .foregroundColor(message.localizedCaseInsensitiveContains("exited with status") ? BurinColors.danger : BurinColors.textMuted)
                     .textSelection(.enabled)
                     .lineLimit(6)
             }
@@ -249,7 +249,7 @@ struct GuardModelSettingsPanel: View {
                 .font(.burin(BurinFontSize.label, weight: .medium))
 
             if activeModelPickerEnabled {
-                Picker("", selection: activePickerSelection) {
+                Picker("Active model", selection: activePickerSelection) {
                     if availability.effectiveActiveModelID == nil {
                         Text("None").tag(Self.noneActiveModelTag)
                     }
@@ -258,12 +258,11 @@ struct GuardModelSettingsPanel: View {
                     }
                 }
                 .pickerStyle(.menu)
-                .frame(maxWidth: 360, alignment: .leading)
-                .labelsHidden()
+                .settingsPicker()
             } else {
                 Text("None")
                     .font(.burin(BurinFontSize.label, weight: .medium))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
             }
         }
     }
@@ -274,7 +273,7 @@ struct GuardModelSettingsPanel: View {
             Text("Preferred model after installation")
                 .font(.burin(BurinFontSize.label, weight: .medium))
 
-            Picker("", selection: $selectedGuardModelID) {
+            Picker("Preferred model after installation", selection: $selectedGuardModelID) {
                 ForEach(models) { model in
                     Text(preferredPickerLabel(model)).tag(model.id)
                 }
@@ -283,8 +282,7 @@ struct GuardModelSettingsPanel: View {
                 }
             }
             .pickerStyle(.menu)
-            .frame(maxWidth: 360, alignment: .leading)
-            .labelsHidden()
+            .settingsPicker()
         }
     }
 
@@ -308,18 +306,18 @@ struct GuardModelSettingsPanel: View {
                     if model.isDefault {
                         Text("default")
                             .font(.burin(BurinFontSize.caption, weight: .medium))
-                            .foregroundColor(.gray)
+                            .foregroundColor(BurinColors.textMuted)
                     }
                     if model.isGated {
                         Text("gated")
                             .font(.burin(BurinFontSize.caption, weight: .medium))
-                            .foregroundColor(.orange)
+                            .foregroundColor(BurinColors.warning)
                     }
                 }
 
                 Text(model.id)
-                    .font(.system(size: BurinFontSize.body, design: .monospaced))
-                    .foregroundColor(.gray)
+                    .font(.burin(BurinFontSize.body, design: .monospaced))
+                    .foregroundColor(BurinColors.textMuted)
 
                 HStack(spacing: 8) {
                     Text(model.licenseId)
@@ -330,12 +328,12 @@ struct GuardModelSettingsPanel: View {
                         .foregroundColor(statusColor(model))
                 }
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
                 if let detail = model.detail, !detail.isEmpty {
                     Text(CatalogCopyL10n.text(detail))
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(BurinColors.accent.opacity(0.7))
+                        .foregroundColor(BurinColors.textMuted)
                         .lineLimit(2)
                 }
             }
@@ -400,13 +398,13 @@ struct GuardModelSettingsPanel: View {
     private func statusColor(_ model: HarnGuardModelInfo) -> Color {
         switch model.integrity {
         case .ok:
-            return .green
+            return BurinColors.success
         case .failed:
-            return .red
+            return BurinColors.danger
         case .unknown:
-            return model.isInstalled ? .orange : .gray
+            return model.isInstalled ? BurinColors.warning : BurinColors.textMuted
         case .notInstalled:
-            return .gray
+            return BurinColors.textMuted
         }
     }
 

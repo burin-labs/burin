@@ -74,6 +74,7 @@ extension ConversationManager {
         clearSessionGoalForCurrentConversation()
         representedSessionID = nil
         draftConversationID = UUID()
+        savedConversationID = nil
         conversationLogID = nil
         companionStoreRoot = nil
 

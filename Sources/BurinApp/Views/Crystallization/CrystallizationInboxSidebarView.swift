@@ -15,7 +15,6 @@ import BurinCore
 
 struct CrystallizationInboxSidebarView: View {
     @ObservedObject var store: CrystallizationInboxStore
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     var body: some View {
         VStack(spacing: 0) {
@@ -24,12 +23,11 @@ struct CrystallizationInboxSidebarView: View {
             if store.items.isEmpty {
                 emptyState
             } else {
-                NavigationSplitView(columnVisibility: $columnVisibility) {
+                SidebarListDetail {
                     candidateList
                 } detail: {
                     detailColumn
                 }
-                .navigationSplitViewStyle(.balanced)
             }
         }
         .alert(
@@ -53,11 +51,9 @@ struct CrystallizationInboxSidebarView: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: BurinSpacing.sm) {
+        FlowLayout(spacing: BurinSpacing.sm) {
             Text(L10n.CrystallizationReview.header)
                 .font(.burin(BurinFontSize.headline, weight: .semibold))
-
-            Spacer()
 
             Toggle(L10n.CrystallizationReview.showHiddenToggle, isOn: hiddenToggleBinding)
                 .toggleStyle(.burinSwitch)
@@ -131,8 +127,10 @@ struct CrystallizationInboxSidebarView: View {
         List(store.items, selection: selectionBinding) { item in
             CrystallizationInboxRow(item: item, decision: store.decision(for: item))
                 .tag(item.id)
+                .sidebarRow(isSelected: store.selectedID == item.id)
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
     }
 
     private var selectionBinding: Binding<String?> {

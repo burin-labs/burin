@@ -29,9 +29,11 @@ enum SettingsSearchCorpus {
     }
 
     static func breadcrumb(for hit: SettingsSearchHit) -> String {
-        let category = CatalogCopyL10n.text(hit.item.category.displayName)
+        let page = SettingsView.SettingsTab(rowID: hit.rowID, category: hit.item.category).title
+        // A row without a heading carries its category's name, which the page name covers.
+        guard hit.item.section != hit.item.category.displayName else { return page }
         let section = CatalogCopyL10n.text(hit.item.section)
-        return category == section ? category : "\(category) › \(section)"
+        return section.isEmpty || section == page ? page : "\(page) › \(section)"
     }
 
     private static func enrich(_ descriptor: SettingDescriptor) -> SettingDescriptor {
@@ -94,7 +96,8 @@ enum SettingsSearchCorpus {
                 synonyms: [
                     SettingsL10n.Model.provider,
                     SettingsL10n.Model.modelProvider,
-                    String(localized: "model")
+                    String(localized: "model"),
+                    "LLM"
                 ]
             )
         default:

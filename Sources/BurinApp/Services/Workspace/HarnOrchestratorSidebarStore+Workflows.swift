@@ -83,6 +83,23 @@ extension HarnOrchestratorSidebarStore {
         workflowNotifications.removeAll { $0.id == id }
     }
 
+    /// Requests that need an answer.
+    var waitingRequestCount: Int { hitlRequests.count + pendingHandoffCount }
+
+    /// Every request also raises a notification. The Inbox lists the request
+    /// itself, so it leaves that copy out.
+    var inboxNotifications: [WorkflowNotificationPayload] {
+        let listed = Set(hitlRequests.map { WorkflowNotificationPayload.hitl($0).id }
+            + handoffRequests.map { WorkflowNotificationPayload.handoff($0).id })
+        return workflowNotifications.filter { !listed.contains($0.id) }
+    }
+
+    var inboxCount: Int { waitingRequestCount + inboxNotifications.count }
+
+    var inboxAccessibilityLabel: String {
+        String(localized: "Inbox, requests: \(waitingRequestCount), notifications: \(inboxNotifications.count)")
+    }
+
     func replay(notification: WorkflowNotificationPayload) async {
         guard let eventID = notification.eventID else { return }
         await replay(eventID: eventID)

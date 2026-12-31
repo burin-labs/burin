@@ -45,7 +45,6 @@ struct BurinCodeApp: App {
                 }
         }
         .defaultSize(width: 1280, height: 800)
-        .windowStyle(.hiddenTitleBar)
 
         Window(L10n.LocalAgentAttach.windowTitle, id: LocalAgentAttachWindow.id) {
             LocalAgentAttachView()
@@ -57,19 +56,13 @@ struct BurinCodeApp: App {
         .defaultSize(width: 920, height: 620)
 
         .commands {
-            // NOTE: Menu bar shortcuts use SwiftUI's static .keyboardShortcut() which
-            // cannot be dynamically remapped at runtime. These should be migrated to a
-            // dynamic NSMenu in a future pass so they can also be driven by
-            // KeybindingsManager. For now, editor shortcuts (in handleKeyDown) are the
-            // configurable ones — those are the shortcuts power users most want to remap.
-
             // File menu
             CommandGroup(after: .newItem) {
                 menuItem(notification: .openFolder, shortcut: "o")
-                Button("Add Root...") {
+                Button(L10n.Worktrees.addWorkspaceRoot) {
                     NotificationCenter.default.post(name: .addRootToWorkspace, object: nil)
                 }
-                Button("Re-anchor Workspace...") {
+                Button(L10n.Worktrees.reanchorWorkspace) {
                     NotificationCenter.default.post(name: .reanchorWorkspace, object: nil)
                 }
                 Button(L10n.Menu.openRepoWithHandoff) {
@@ -79,7 +72,7 @@ struct BurinCodeApp: App {
                 Menu(L10n.Menu.recentProjects) {
                     if recentProjects.recentProjects.isEmpty {
                         Text(L10n.Menu.noRecentProjects)
-                            .foregroundColor(.gray)
+                            .foregroundColor(.secondary)
                     } else {
                         ForEach(recentProjects.recentProjects.prefix(10)) { project in
                             Button(action: {
@@ -114,6 +107,9 @@ struct BurinCodeApp: App {
 
                 menuItem(notification: .saveFile, shortcut: "s")
                 menuItem(notification: .saveAllFiles, shortcut: "s", modifiers: [.command, .shift])
+                Button(L10n.Menu.revealProjectInFinder) {
+                    NotificationCenter.default.post(name: .revealProjectInFinder, object: nil)
+                }
 
                 Divider()
 
@@ -128,35 +124,15 @@ struct BurinCodeApp: App {
 
             // Edit menu additions
             CommandGroup(after: .pasteboard) {
-                Divider()
-
-                menuItem(notification: .findInFile, shortcut: "f")
-                menuItem(notification: .openProjectSearch, shortcut: "f", modifiers: [.command, .shift])
-                menuItem(notification: .goToLine, shortcut: "g")
-                menuItem(notification: .symbolSearch, shortcut: "t")
-
-                Divider()
-
-                menuItem(notification: .triggerSuggestions, shortcut: " ", modifiers: .control)
+                EditMenuItems()
             }
 
             // Go menu
-            CommandMenu("Go") {
-                Button(L10n.Menu.burinHome) {
-                    NotificationCenter.default.post(name: .openHomeDashboard, object: nil)
-                }
-                if FeatureFlags.shared.isVisible(.workbenchPortal) {
-                    Button("Open Workbench Portal") {
-                        BurinWorkbenchPortalLauncher.openInBrowser()
-                    }
-                    .keyboardShortcut("p", modifiers: [.command, .control])
-                }
-                menuItem(notification: .commandPalette, shortcut: "p")
-                menuItem(notification: .actionPalette, shortcut: "p", modifiers: [.command, .shift])
-            }
+            CommandMenu("Go") { GoMenuItems() }
 
             // View menu
             CommandGroup(after: .toolbar) {
+                menuItem(notification: .toggleFileSidebar, shortcut: "s", modifiers: [.command, .control])
                 menuItem(notification: .toggleTerminal, shortcut: "`")
                 menuItem(notification: .newTerminalTab, shortcut: "t", modifiers: [.command, .shift])
                 menuItem(notification: .toggleSidebar, shortcut: "b")
@@ -186,17 +162,6 @@ struct BurinCodeApp: App {
                 menuItem(notification: .splitEditorDown, shortcut: "\\", modifiers: [.command, .shift])
             }
 
-            // Navigate menu
-            CommandMenu("Navigate") {
-                menuItem(notification: .navigateBack, shortcut: "-", modifiers: .control)
-                menuItem(notification: .navigateForward, shortcut: "-", modifiers: [.control, .shift])
-
-                Divider()
-
-                menuItem(notification: .previousTab, shortcut: "[", modifiers: [.command, .shift])
-                menuItem(notification: .nextTab, shortcut: "]", modifiers: [.command, .shift])
-            }
-
             // Source Control menu
             CommandMenu("Source Control") {
                 menuItem(notification: .gitCommit, shortcut: "c", modifiers: [.command, .shift])
@@ -211,18 +176,14 @@ struct BurinCodeApp: App {
                 // Cmd+Shift+D belongs to View > Toggle diff view, for the same
                 // reason as Send selection to AI above (#6246).
                 menuItem(notification: .projectDiff, shortcut: "d", modifiers: [.command, .shift, .option])
+                Button(L10n.Menu.reviewAgentChanges) {
+                    NotificationCenter.default.post(name: .openAgentReview, object: nil)
+                }
 
                 Divider()
 
                 Button(L10n.Menu.manageWorktrees) {
                     NotificationCenter.default.post(name: .manageWorktrees, object: nil)
-                }
-            }
-
-            // Extensions menu
-            CommandMenu("Extensions") {
-                Button(L10n.Menu.browseExtensions) {
-                    NotificationCenter.default.post(name: .extensionBrowser, object: nil)
                 }
             }
 
@@ -245,7 +206,9 @@ struct BurinCodeApp: App {
 
                 Divider()
 
-                menuItem(notification: .runLastBuildCommand, shortcut: "b", modifiers: [.command, .shift])
+                Button(L10n.Menu.analyzeProjectConventions) {
+                    NotificationCenter.default.post(name: .analyzeProjectConventions, object: nil)
+                }
 
                 Button(L10n.Menu.planMode) {
                     NotificationCenter.default.post(name: .startPlanMode, object: nil)
@@ -259,23 +222,21 @@ struct BurinCodeApp: App {
                 }
             }
 
-            // Debug menu (hidden features)
-            if FeatureFlags.shared.isVisible(.debugMenu) {
-                CommandMenu("Debug") {
-                    menuItem(notification: .openHarnNotebook, shortcut: "h", modifiers: [.command, .shift])
-                    Button(L10n.Menu.showEngineVersion) {
-                        NotificationCenter.default.post(name: .showEngineVersion, object: nil)
-                    }
-                }
-            }
+            CommandMenu("Debug") { DebugMenuItems() }
 
             // Settings
             CommandGroup(replacing: .appSettings) {
                 menuItem(notification: .openSettings, shortcut: ",")
+                Button(L10n.Menu.browseExtensions) {
+                    NotificationCenter.default.post(name: .extensionBrowser, object: nil)
+                }
             }
         }
         .commands {
-            CommandGroup(after: .appInfo) {
+            CommandGroup(replacing: .appInfo) {
+                Button(L10n.StatusBar.about) {
+                    NotificationCenter.default.post(name: .showAbout, object: nil)
+                }
                 if appUpdater.isConfigured {
                     Button(L10n.Menu.checkForUpdates, action: appUpdater.checkForUpdates)
                         .disabled(!appUpdater.canCheckForUpdates)
@@ -284,6 +245,7 @@ struct BurinCodeApp: App {
 
             CommandMenu("Run") {
                 menuItem(notification: .runSelectedConfiguration, shortcut: "r")
+                menuItem(notification: .runLastBuildCommand, shortcut: "b", modifiers: [.command, .shift])
                 Button(L10n.Menu.editRunConfigurations) {
                     NotificationCenter.default.post(name: .editRunConfigurations, object: nil)
                 }
@@ -296,30 +258,6 @@ struct BurinCodeApp: App {
                     NotificationCenter.default.post(name: .reportProblem, object: nil)
                 }
             }
-        }
-    }
-
-    /// Dispatches a `NotificationCenter` post on tap and binds the keyboard shortcut.
-    /// Use this for pure notification-dispatch menu items — leave inline Buttons for items
-    /// that contain conditional logic or async Tasks.
-    /// The label is deliberately not a parameter. It comes from
-    /// `spec/keybinding-catalog.json` via `CommandLabel`, the same table the
-    /// command palette, the Settings keybinding list, and the help center read,
-    /// so a menu item cannot fork a command's name (#6365). The `rawValue`
-    /// fallback is unreachable while the documentation-contract gate passes: it
-    /// fails on any menu site the catalog does not name.
-    @ViewBuilder
-    private func menuItem(
-        notification name: Notification.Name,
-        shortcut key: KeyEquivalent,
-        modifiers: EventModifiers = .command
-    ) -> some View {
-        if FeatureFlags.shared.isNotificationVisible(name) {
-            Button(CommandLabel.menuLabel(name) ?? name.rawValue) {
-                guard FeatureFlags.shared.isNotificationVisible(name) else { return }
-                NotificationCenter.default.post(name: name, object: nil)
-            }
-            .keyboardShortcut(key, modifiers: modifiers)
         }
     }
 
@@ -402,6 +340,128 @@ struct BurinCodeApp: App {
     }
 }
 
+/// A menu item for a command in `spec/keybinding-catalog.json`.
+///
+/// The label is not a parameter: it comes from the catalog, like the palette's
+/// and the shortcut list's (#6365). The documentation check reads these call
+/// sites, so the key stays a literal. `CommandMenuItem` shows the person's own
+/// key when they have remapped the command.
+@MainActor
+func menuItem(
+    notification name: Notification.Name,
+    shortcut key: String,
+    modifiers: EventModifiers = .command
+) -> CommandMenuItem {
+    CommandMenuItem(name: name, defaultKey: CommandKey(key: key, modifiers: modifiers))
+}
+
+/// Burin's part of the Edit menu, below Paste.
+struct EditMenuItems: View {
+    var body: some View {
+        Divider()
+
+        Menu(L10n.FindReplace.find) {
+            menuItem(notification: .findInFile, shortcut: "f")
+            menuItem(notification: .findNext, shortcut: "g")
+            menuItem(notification: .findPrevious, shortcut: "g", modifiers: [.command, .shift])
+            Divider()
+            menuItem(notification: .openProjectSearch, shortcut: "f", modifiers: [.command, .shift])
+        }
+
+        Divider()
+
+        menuItem(notification: .toggleLineComment, shortcut: "/")
+        menuItem(notification: .renameSymbol, shortcut: "f2", modifiers: [])
+        menuItem(notification: .triggerSuggestions, shortcut: " ", modifiers: .control)
+
+        Divider()
+
+        menuItem(notification: .foldAtCursor, shortcut: "]", modifiers: [.command, .option])
+        menuItem(notification: .unfoldAtCursor, shortcut: "[", modifiers: [.command, .option])
+    }
+}
+
+/// Everything that moves you somewhere else.
+struct GoMenuItems: View {
+    var body: some View {
+        menuItem(notification: .navigateBack, shortcut: "-", modifiers: .control)
+        menuItem(notification: .navigateForward, shortcut: "-", modifiers: [.control, .shift])
+
+        Divider()
+
+        menuItem(notification: .commandPalette, shortcut: "p")
+        menuItem(notification: .actionPalette, shortcut: "p", modifiers: [.command, .shift])
+        menuItem(notification: .symbolSearch, shortcut: "t")
+        // Command-G is Find Next in every Mac app, so this takes Control-G,
+        // as in VS Code for the Mac. Xcode's Command-L focuses the chat here.
+        menuItem(notification: .goToLine, shortcut: "g", modifiers: .control)
+
+        Divider()
+
+        menuItem(notification: .gotoDefinition, shortcut: "f12", modifiers: [])
+        menuItem(notification: .peekDefinition, shortcut: "f12", modifiers: .option)
+        menuItem(notification: .findReferences, shortcut: "f12", modifiers: .shift)
+
+        Divider()
+
+        menuItem(notification: .previousTab, shortcut: "[", modifiers: [.command, .shift])
+        menuItem(notification: .nextTab, shortcut: "]", modifiers: [.command, .shift])
+
+        Divider()
+
+        Button(L10n.Menu.burinHome) {
+            NotificationCenter.default.post(name: .openHomeDashboard, object: nil)
+        }
+        if FeatureFlags.shared.isVisible(.workbenchPortal) {
+            Button("Open Workbench Portal") {
+                BurinWorkbenchPortalLauncher.openInBrowser()
+            }
+            .keyboardShortcut("p", modifiers: [.command, .control])
+        }
+    }
+}
+
+/// Starts, steps and stops the debugger. Items the session cannot use are dim.
+struct DebugMenuItems: View {
+    @ObservedObject var debugger: DebugManager = .shared
+
+    var body: some View {
+        Button(L10n.Menu.debugCurrentFile) {
+            NotificationCenter.default.post(name: .debugPlayCurrent, object: nil)
+        }
+        .disabled(debugger.isDebugging)
+
+        Divider()
+
+        menuItem(notification: .debugContinue, shortcut: "f5", modifiers: [])
+            .disabled(!DebugCommand.resume.isAvailable(in: debugger))
+        menuItem(notification: .debugPause, shortcut: "y", modifiers: [.command, .control])
+            .disabled(!DebugCommand.pause.isAvailable(in: debugger))
+        menuItem(notification: .debugStepOver, shortcut: "f6", modifiers: [])
+            .disabled(!DebugCommand.stepOver.isAvailable(in: debugger))
+        menuItem(notification: .debugStepIn, shortcut: "f7", modifiers: [])
+            .disabled(!DebugCommand.stepIn.isAvailable(in: debugger))
+        menuItem(notification: .debugStepOut, shortcut: "f8", modifiers: [])
+            .disabled(!DebugCommand.stepOut.isAvailable(in: debugger))
+        Button(L10n.Debug.restart) { Task { await debugger.restart() } }
+            .disabled(!debugger.isDebugging)
+        menuItem(notification: .debugStop, shortcut: "f5", modifiers: .shift)
+            .disabled(!DebugCommand.stop.isAvailable(in: debugger))
+
+        Divider()
+
+        menuItem(notification: .toggleBreakpoint, shortcut: "f9", modifiers: [])
+
+        if FeatureFlags.shared.isVisible(.debugMenu) {
+            Divider()
+            menuItem(notification: .openHarnNotebook, shortcut: "h", modifiers: [.command, .shift])
+            Button(L10n.Menu.showEngineVersion) {
+                NotificationCenter.default.post(name: .showEngineVersion, object: nil)
+            }
+        }
+    }
+}
+
 /// Bridge for opening the singleton native attach window. Holds the
 /// SwiftUI `OpenWindowAction` registered by `LocalAgentAttachWindowBootstrap`
 /// so non-View call sites (the burin:// URL handler, AppDelegate hooks)
@@ -468,6 +528,7 @@ extension Notification.Name {
     /// need the live project context — e.g. the feature-flag refresher — observe
     /// this to re-evaluate against the new project.
     static let projectDidOpen = Notification.Name("burin.projectDidOpen")
+    static let revealProjectInFinder = Notification.Name("burin.revealProjectInFinder")
     static let openRecentProject = Notification.Name("burin.openRecentProject")
     static let newProject = Notification.Name("burin.newProject")
     static let newFile = Notification.Name("burin.newFile")
@@ -508,7 +569,9 @@ extension Notification.Name {
     // MARK: - View & Layout
     static let toggleTerminal = Notification.Name("burin.toggleTerminal")
     static let newTerminalTab = Notification.Name("burin.newTerminalTab")
+    /// The assistant panel. `toggleFileSidebar` is the sidebar with the files.
     static let toggleSidebar = Notification.Name("burin.toggleSidebar")
+    static let toggleFileSidebar = Notification.Name("burin.toggleFileSidebar")
     static let toggleBlame = Notification.Name("burin.toggleBlame")
     static let toggleDiffView = Notification.Name("burin.toggleDiffView")
     static let cycleTranscriptDensity = Notification.Name("burin.cycleTranscriptDensity")
@@ -522,6 +585,8 @@ extension Notification.Name {
 
     // MARK: - Editor
     static let findInFile = Notification.Name("burin.findInFile")
+    static let findNext = Notification.Name("burin.findNext")
+    static let findPrevious = Notification.Name("burin.findPrevious")
     static let triggerSuggestions = Notification.Name("burin.triggerSuggestions")
     static let scrollToFindMatch = Notification.Name("burin.scrollToFindMatch")
     static let setEditorSelections = Notification.Name("burin.setEditorSelections")
@@ -542,6 +607,7 @@ extension Notification.Name {
     static let loadSkillFromPalette = Notification.Name("burin.loadSkillFromPalette")
     static let openAgentContextWorkbench = Notification.Name("burin.openAgentContextWorkbench")
     static let insertPromptLibrarianFragment = Notification.Name("burin.insertPromptLibrarianFragment")
+    static let analyzeProjectConventions = Notification.Name("burin.analyzeProjectConventions")
     static let captureHumanHypothesis = Notification.Name("burin.captureHumanHypothesis")
     static let cycleOutputStyle = Notification.Name("burin.cycleOutputStyle")
     static let commandPalette = Notification.Name("burin.commandPalette")
@@ -555,7 +621,7 @@ extension Notification.Name {
     static let agentFilesChanged = Notification.Name("burin.agentFilesChanged")
     static let agentTurnCompleted = Notification.Name("burin.agentTurnCompleted")
     /// Open the unified agent-edit review surface for the whole pending
-    /// changeset. Posted by the status-bar pending-edits indicator and the
+    /// changeset. Posted by Source Control > Review Agent Changes and the
     /// in-editor pending-edits banner so every entry point lands on one sheet.
     static let openAgentReview = Notification.Name("burin.openAgentReview")
     static let focusAIChatInput = Notification.Name("burin.focusAIChatInput")
@@ -572,6 +638,24 @@ extension Notification.Name {
     static let editorSelectionForInlineEdit = Notification.Name("burin.editorSelectionForInlineEdit")
     static let applyInlineEdit = Notification.Name("burin.applyInlineEdit")
     static let reviewWithAI = Notification.Name("burin.reviewWithAI")
+
+    // MARK: - Menu names for editor and debugger commands
+    // `MenuCommand` sends these to the focused editor or the debugger. Nothing
+    // posts them.
+    static let gotoDefinition = Notification.Name("burin.gotoDefinition")
+    static let peekDefinition = Notification.Name("burin.peekDefinition")
+    static let findReferences = Notification.Name("burin.findReferences")
+    static let renameSymbol = Notification.Name("burin.renameSymbol")
+    static let toggleLineComment = Notification.Name("burin.editor.toggleLineComment")
+    static let foldAtCursor = Notification.Name("burin.editor.fold")
+    static let unfoldAtCursor = Notification.Name("burin.editor.unfold")
+    static let toggleBreakpoint = Notification.Name("burin.toggleBreakpoint")
+    static let debugContinue = Notification.Name("burin.debugContinue")
+    static let debugPause = Notification.Name("burin.debugPause")
+    static let debugStepOver = Notification.Name("burin.debugStepOver")
+    static let debugStepIn = Notification.Name("burin.debugStepIn")
+    static let debugStepOut = Notification.Name("burin.debugStepOut")
+    static let debugStop = Notification.Name("burin.debugStop")
 
     // MARK: - Code Application
     static let applyCodeReplaceSelection = Notification.Name("burin.applyCodeReplaceSelection")
@@ -617,6 +701,7 @@ extension Notification.Name {
     static let previewTabPromote = Notification.Name("burin.previewTabPromote")
 
     // MARK: - App
+    static let showAbout = Notification.Name("burin.showAbout")
     static let extensionBrowser = Notification.Name("burin.extensionBrowser")
     static let extensionCommandExecute = Notification.Name("burin.extensionCommandExecute")
     static let openWorkflowNotification = Notification.Name("burin.openWorkflowNotification")
@@ -625,7 +710,6 @@ extension Notification.Name {
 // MARK: - App Delegate
 
 class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
-    private var doubleClickMonitor: Any?
     private var logSinkToken: BurinLogSinkToken?
     /// Whether the IDE is currently the foreground app. Kept in sync by the
     /// activate/resign delegate callbacks. Notifiers read
@@ -643,6 +727,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         // exactly once when bundles resolve their first localized string,
         // so anything later than this runs against the wrong catalog.
         ConversationLanguagePreference.applyAtLaunch()
+
+        // Choose the theme before any window reads a color.
+        _ = ThemeManager.shared
 
         // Bootstrap structured crash reporting before anything else can
         // throw. Reads the consent flag from UserDefaults / env, installs
@@ -706,38 +793,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         DispatchQueue.main.async {
             if let window = NSApplication.shared.windows.first {
                 window.makeKeyAndOrderFront(nil)
-                window.title = "Burin Code"
                 // Preserve valid saved geometry while repairing any edges invalidated
                 // by display, scaling, menu-bar, or Dock changes.
                 MainWindowFramePolicy.restoreAndClamp(window)
-                // Don't allow dragging from arbitrary background areas — only the title/tab bar
+                // Don't allow dragging from arbitrary background areas — only the title bar
                 window.isMovableByWindowBackground = false
             }
-        }
-
-        // Monitor double-clicks in the title bar / tab bar area to zoom window
-        doubleClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
-            guard event.clickCount == 2,
-                  let window = event.window else { return event }
-
-            // Convert click location to window coordinates
-            let locationInWindow = event.locationInWindow
-            let windowHeight = window.frame.height
-            // Top 32pt strip is the tab bar / title bar area
-            let titleBarHeight: CGFloat = 32
-            let distanceFromTop = windowHeight - locationInWindow.y
-
-            if distanceFromTop <= titleBarHeight {
-                // Check the user's system preference for double-click behavior
-                let action = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") ?? "Maximize"
-                if action == "Minimize" {
-                    window.miniaturize(nil)
-                } else {
-                    window.zoom(nil)
-                }
-                return nil // Consume the event
-            }
-            return event
         }
 
         // Wire the on-disk session registry cache before rehydrating, so
@@ -810,10 +871,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         // Graceful shutdown should not create a new recovery session.
         UnsavedChangesManager.shared.clearCache()
-
-        if let monitor = doubleClickMonitor {
-            NSEvent.removeMonitor(monitor)
-        }
 
         logSinkToken?.unregister()
         logSinkToken = nil

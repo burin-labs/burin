@@ -14,6 +14,10 @@ enum PanelPosition: String, CaseIterable, Codable {
     case left, right, bottom
 }
 
+extension Notification.Name {
+    static let layoutPreferenceDidSave = Notification.Name("burin.layoutPreferenceDidSave")
+}
+
 struct LayoutPreference: Codable {
     var fileTreePosition: PanelPosition = .left
     var llmPanelPosition: PanelPosition = .right
@@ -22,17 +26,27 @@ struct LayoutPreference: Codable {
     var fileTreeWidth: CGFloat = 240
     var llmPanelWidth: CGFloat = 320
     var terminalHeight: CGFloat = 180
-    var showTerminal: Bool = true
+    /// Off until a command, a run, or the person opens it.
+    var showTerminal: Bool = false
     var showLLMPanel: Bool = true
+    var showFileSidebar: Bool = true
     var lastFileTreeWidth: CGFloat = 240
     var lastLLMPanelWidth: CGFloat = 320
     var lastTerminalHeight: CGFloat = 180
-    var showDebugBar: Bool = true
+    /// Keeps the debug bar on screen between sessions. It always shows while debugging.
+    var keepDebugBarVisible: Bool = false
     var showSessionPane: Bool = false
     var sessionPaneWidth: CGFloat = 360
     var bottomPanelSelectedTab: String = "terminal"
 
     static let defaultLayout = LayoutPreference()
+
+    func hasSamePanePositions(as other: LayoutPreference) -> Bool {
+        fileTreePosition == other.fileTreePosition
+            && llmPanelPosition == other.llmPanelPosition
+            && terminalPosition == other.terminalPosition
+            && debugSidebarPosition == other.debugSidebarPosition
+    }
 
     private static let storageKey = "burin_layoutPreference"
 
@@ -50,10 +64,11 @@ struct LayoutPreference: Codable {
         terminalHeight = try container.decodeIfPresent(CGFloat.self, forKey: .terminalHeight) ?? terminalHeight
         showTerminal = try container.decodeIfPresent(Bool.self, forKey: .showTerminal) ?? showTerminal
         showLLMPanel = try container.decodeIfPresent(Bool.self, forKey: .showLLMPanel) ?? showLLMPanel
+        showFileSidebar = try container.decodeIfPresent(Bool.self, forKey: .showFileSidebar) ?? showFileSidebar
         lastFileTreeWidth = try container.decodeIfPresent(CGFloat.self, forKey: .lastFileTreeWidth) ?? lastFileTreeWidth
         lastLLMPanelWidth = try container.decodeIfPresent(CGFloat.self, forKey: .lastLLMPanelWidth) ?? lastLLMPanelWidth
         lastTerminalHeight = try container.decodeIfPresent(CGFloat.self, forKey: .lastTerminalHeight) ?? lastTerminalHeight
-        showDebugBar = try container.decodeIfPresent(Bool.self, forKey: .showDebugBar) ?? showDebugBar
+        keepDebugBarVisible = try container.decodeIfPresent(Bool.self, forKey: .keepDebugBarVisible) ?? keepDebugBarVisible
         showSessionPane = try container.decodeIfPresent(Bool.self, forKey: .showSessionPane) ?? showSessionPane
         sessionPaneWidth = try container.decodeIfPresent(CGFloat.self, forKey: .sessionPaneWidth) ?? sessionPaneWidth
         bottomPanelSelectedTab = try container.decodeIfPresent(String.self, forKey: .bottomPanelSelectedTab)
@@ -76,6 +91,7 @@ struct LayoutPreference: Codable {
         do {
             let data = try JSONEncoder().encode(self)
             defaults.set(data, forKey: Self.storageKey)
+            NotificationCenter.default.post(name: .layoutPreferenceDidSave, object: nil)
         } catch {
             layoutPreferenceLogger.error("Failed to encode layout preference: \(error.localizedDescription)")
         }

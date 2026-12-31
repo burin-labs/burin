@@ -13,21 +13,18 @@ struct UserProfileEditorView: View {
 
     let projectRoot: String
 
+    @ViewBuilder
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            preferenceCard
-            ProtectedProfileEditorView()
-        }
+        preferenceCard
+        ProtectedProfileEditorView()
     }
 
     private var preferenceCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-
+        Section {
             if let errorMessage = store.errorMessage {
                 Text(errorMessage)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.red.opacity(0.85))
+                    .foregroundColor(BurinColors.danger.opacity(0.85))
             }
 
             lessonsRow
@@ -35,7 +32,7 @@ struct UserProfileEditorView: View {
             if store.layers.flatMap(\.bullets).isEmpty {
                 Text(SettingsL10n.UserProfile.noPreferences)
                     .font(.burin(BurinFontSize.body))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
             } else {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(store.layers) { layer in
@@ -45,30 +42,16 @@ struct UserProfileEditorView: View {
                     }
                 }
             }
-        }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.learnedPreferences)
-        .onAppear { store.refresh(projectRoot: projectRoot) }
-        .onChange(of: projectRoot) { _, newValue in
-            store.refresh(projectRoot: newValue)
-        }
-    }
-
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(SettingsRow.learnedPreferences.title)
-                    .font(.system(.headline))
-                    .foregroundColor(BurinColors.accent)
-                Text(SettingsRow.learnedPreferences.help)
-                    .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.gray)
+        } header: {
+            SettingsSectionHeader(SettingsRow.learnedPreferences.title, help: SettingsRow.learnedPreferences.help, anchor: .row(.learnedPreferences)) {
+                Button(SettingsL10n.UserProfile.refresh) {
+                    store.refresh(projectRoot: projectRoot)
+                }
             }
-            Spacer()
-            Button(SettingsL10n.UserProfile.refresh) {
-                store.refresh(projectRoot: projectRoot)
+            .onAppear { store.refresh(projectRoot: projectRoot) }
+            .onChange(of: projectRoot) { _, newValue in
+                store.refresh(projectRoot: newValue)
             }
-            .font(.burin(BurinFontSize.label))
         }
     }
 
@@ -86,7 +69,7 @@ struct UserProfileEditorView: View {
                         lessons.memories.filter { $0.status == .pending }.count
                     ))
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                 }
             }
             Spacer(minLength: 12)
@@ -104,7 +87,7 @@ struct UserProfileEditorView: View {
                     .font(.burin(BurinFontSize.body, weight: .semibold))
                 Text(layer.path)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -112,7 +95,7 @@ struct UserProfileEditorView: View {
             ForEach(layer.bullets) { bullet in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("•")
-                        .foregroundColor(BurinColors.accent)
+                        .foregroundColor(BurinColors.textMuted)
                     Text(bullet.text)
                         .font(.burin(BurinFontSize.body))
                         .textSelection(.enabled)

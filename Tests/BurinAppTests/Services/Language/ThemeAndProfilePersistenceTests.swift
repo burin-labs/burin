@@ -58,13 +58,14 @@ final class ThemeAndProfilePersistenceTests: XCTestCase {
         XCTAssertEqual(ThemeManager.colorToHex(manager.colors.panelAccent), "#B794F6")
     }
 
-    func testAppChromeColorsFollowPersistedThemeSelection() {
+    func testSavedThemeIsActiveAtLaunch() {
         defaults.set(BurinThemePack.heritageViolet.rawValue, forKey: ThemePreferenceKeys.pack)
         defaults.set(BurinColorScheme.dark.rawValue, forKey: ThemePreferenceKeys.colorScheme)
+        let store = ActiveThemeStore()
 
-        let roles = BurinColors.semanticRoles(defaults: defaults)
+        _ = ThemeManager(defaults: defaults, store: store, importedThemesDirectory: importedThemesDir)
 
-        XCTAssertEqual(roles.accent, BurinThemePack.heritageViolet.colors(for: .dark).roles.accent)
+        XCTAssertEqual(store.theme, ActiveTheme(pack: .heritageViolet, scheme: .dark))
     }
 
     func testThemeManagerLoadsValidExtensionThemeFile() throws {
@@ -300,15 +301,16 @@ final class ThemeAndProfilePersistenceTests: XCTestCase {
         XCTAssertNil(ThemeManager.sanitizedThemeID("///"))
     }
 
-    func testEditorProfileManagerPersistsOverrides() {
-        let manager = EditorProfileManager(defaults: defaults)
-        manager.resetToProfileDefaults()
-        manager.setOverride(.showMinimap, value: true)
-        manager.setOverride(.showRunConfigurations, value: false)
+    func testEditorFeatureSettingsPersistChoicesAndDefaults() {
+        let settings = EditorFeatureSettings(defaults: defaults)
+        XCTAssertFalse(settings.isEnabled(.minimap))
+        XCTAssertTrue(settings.isEnabled(.runConfigurations))
+        settings.setEnabled(.minimap, true)
+        settings.setEnabled(.runConfigurations, false)
 
-        let reloaded = EditorProfileManager(defaults: defaults)
-        XCTAssertEqual(reloaded.featureOverrides[.showMinimap], true)
-        XCTAssertEqual(reloaded.featureOverrides[.showRunConfigurations], false)
+        let reloaded = EditorFeatureSettings(defaults: defaults)
+        XCTAssertTrue(reloaded.isEnabled(.minimap))
+        XCTAssertFalse(reloaded.isEnabled(.runConfigurations))
     }
 
     func testLayoutPreferenceSaveAndLoadPersistsValues() {

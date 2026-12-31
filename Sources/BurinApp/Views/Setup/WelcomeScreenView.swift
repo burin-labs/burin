@@ -177,17 +177,7 @@ private struct WelcomeRecentProjectRow: View {
                 .fill(isHovered ? BurinColors.surfaceSubtle.opacity(0.7) : .clear)
         )
         .continuousCornerRadius(BurinCornerRadius.md)
-        .shadow(
-            color: isHovered ? BurinColors.accent.opacity(0.12) : .clear,
-            radius: 10,
-            y: 4
-        )
-        .shadow(
-            color: isHovered ? .black.opacity(0.08) : .clear,
-            radius: 5,
-            y: 2
-        )
-        .animation(.easeOut(duration: 0.14), value: isHovered)
+        .animation(BurinMotion.quick, value: isHovered)
         .contentShape(Rectangle())
         .onTapGesture {
             onOpenProject(project.path)

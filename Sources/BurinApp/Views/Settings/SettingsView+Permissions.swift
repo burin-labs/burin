@@ -19,80 +19,66 @@ struct PermissionsAllowlistView: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            descriptionSection
-            section(
+        Section {
+            layerRow(
                 title: L10n.Permissions.userLayerTitle,
                 subtitle: PermissionPolicyStore.userPolicyPath(),
-                rules: userRules,
-                layer: .user
+                rules: userRules
             )
-            section(
+            ForEach(userRules, id: \.id) { ruleRow(rule: $0, layer: .user) }
+            layerRow(
                 title: L10n.Permissions.workspaceLayerTitle,
                 subtitle: projectRoot.isEmpty
                     ? L10n.Permissions.noWorkspace
                     : PermissionPolicyStore.workspacePolicyPath(projectRoot: projectRoot),
-                rules: workspaceRules,
-                layer: .workspace
+                rules: workspaceRules
             )
+            ForEach(workspaceRules, id: \.id) { ruleRow(rule: $0, layer: .workspace) }
+            LabeledContent {
+                Button("Show in sidebar") {
+                    NotificationCenter.default.post(name: .openTrustRecords, object: nil)
+                }
+                .buttonStyle(.burinStandard)
+                .disabled(projectRoot.isEmpty)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Permission records")
+                        .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
+                    Text("See what agents were allowed to do in this project.")
+                        .font(.burin(BurinFontSize.label))
+                        .foregroundStyle(BurinColors.textMuted)
+                }
+            }
             if let errorMessage {
                 Text(errorMessage)
-                    .font(.caption)
-                    .foregroundColor(.red)
+                    .font(.burin(BurinFontSize.label))
+                    .foregroundColor(BurinColors.danger)
             }
-        }
-        .settingsSearchAnchor(SettingsRow.permissionRules)
-        .onAppear(perform: reload)
-    }
-
-    // MARK: - Sections
-
-    private var descriptionSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(SettingsRow.permissionRules.title)
-                .font(.headline)
-            Text(SettingsRow.permissionRules.help)
-                .font(.callout)
-                .foregroundColor(.secondary)
+        } header: {
+            SettingsSectionHeader(
+                SettingsRow.permissionRules.title,
+                help: SettingsRow.permissionRules.help,
+                anchor: .row(.permissionRules)
+            )
+            .onAppear(perform: reload)
         }
     }
 
-    @ViewBuilder
-    private func section(
-        title: String,
-        subtitle: String,
-        rules: [PermissionPolicyRule],
-        layer: PermissionPolicyLayer
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+    private func layerRow(title: String, subtitle: String, rules: [PermissionPolicyRule]) -> some View {
+        LabeledContent {
+            Text(rules.isEmpty ? L10n.Permissions.empty : String(localized: "Rules: \(rules.count)"))
+                .font(.burin(BurinFontSize.label))
+                .foregroundStyle(BurinColors.textMuted)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text("Rules: \(rules.count)")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-            Text(subtitle)
-                .font(.caption.monospaced())
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            if rules.isEmpty {
-                Text(L10n.Permissions.empty)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 8)
-            } else {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(rules, id: \.id) { rule in
-                        ruleRow(rule: rule, layer: layer)
-                        Divider()
-                    }
-                }
-                .background(Color(NSColor.controlBackgroundColor).opacity(0.4))
-                .clipShape(RoundedRectangle(cornerRadius: BurinCornerRadius.md))
+                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
+                Text(subtitle)
+                    .font(.burin(BurinFontSize.label, design: .monospaced))
+                    .foregroundStyle(BurinColors.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(subtitle)
             }
         }
     }
@@ -119,16 +105,14 @@ struct PermissionsAllowlistView: View {
             .buttonStyle(.borderless)
             .help(L10n.Permissions.deleteHelp)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
     }
 
     private func actionBadge(_ action: PermissionPolicyAction) -> some View {
         let (label, color): (String, Color) = {
             switch action {
-            case .allow: return (L10n.Permissions.allow, .green)
-            case .deny: return (L10n.Permissions.deny, .red)
-            case .ask: return (L10n.Permissions.ask, .orange)
+            case .allow: return (L10n.Permissions.allow, BurinColors.success)
+            case .deny: return (L10n.Permissions.deny, BurinColors.danger)
+            case .ask: return (L10n.Permissions.ask, BurinColors.warning)
             }
         }()
         return Text(label)

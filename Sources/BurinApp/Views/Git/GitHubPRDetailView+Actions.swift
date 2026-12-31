@@ -45,7 +45,7 @@ extension GitHubPRDetailView {
             HStack(spacing: 4) {
                 Image(systemName: "doc.text")
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.orange)
+                    .foregroundColor(BurinColors.warning)
                 Text(path)
                     .font(.burin(BurinFontSize.label, weight: .medium))
                     .foregroundColor(.primary)
@@ -107,7 +107,7 @@ extension GitHubPRDetailView {
                         draftComments.removeAll()
                     }
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.red)
+                    .foregroundColor(BurinColors.danger)
                     .buttonStyle(.plain)
                     .plainButtonHover()
                 }
@@ -188,7 +188,7 @@ extension GitHubPRDetailView {
                     Text("Submit")
                         .font(.burin(BurinFontSize.label, weight: .semibold))
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 7))
+                        .font(.burin(BurinFontSize.micro))
                 }
                 .foregroundColor(.white)
                 .padding(.horizontal, 10)
@@ -229,7 +229,7 @@ extension GitHubPRDetailView {
                 .font(.burin(BurinFontSize.body))
                 .frame(minHeight: 60, maxHeight: 120)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous)
                         .stroke(BurinColors.accent.opacity(0.15), lineWidth: 1)
                 )
                 .continuousCornerRadius(BurinCornerRadius.md)

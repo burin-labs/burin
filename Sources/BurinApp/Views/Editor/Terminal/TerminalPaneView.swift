@@ -229,14 +229,11 @@ struct TerminalPaneView: View {
                 }
                 .padding(.trailing, 6)
             }
-            .background(Color(nsColor: .controlBackgroundColor))
+            .background(BurinColors.surfaceChrome)
             .borderBottom()
 
             // Terminal content
             terminalContent
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .newTerminalTab)) { _ in
-            tabManager.addSession()
         }
         .onAppear {
             updateProjectRoot()

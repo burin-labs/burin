@@ -26,7 +26,6 @@ extension LLMPanelView {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) {
                 conversationTabs
-                newChatButton
                 Spacer(minLength: 0)
             }
             HStack(spacing: 4) {
@@ -49,11 +48,10 @@ extension LLMPanelView {
                     }
                     .onChange(of: chatHistory.activeConversationId) { _, id in
                         guard let id else { return }
-                        withAnimation { proxy.scrollTo(id) }
+                        withAnimation(BurinMotion.standard) { proxy.scrollTo(id) }
                     }
                 }
                 conversationMenu
-                newChatButton
             }
         }
     }
@@ -85,10 +83,10 @@ extension LLMPanelView {
                 Image(systemName: "chevron.down")
                     .font(.burin(BurinFontSize.caption, weight: .medium))
             }
-            .font(.burin(BurinFontSize.subheadline, weight: .medium))
-            .foregroundColor(.secondary)
-            .padding(.horizontal, 6)
-            .frame(height: 30)
+            .font(.burin(BurinFontSize.body, weight: .medium))
+            .foregroundStyle(BurinColors.textMuted)
+            .padding(.horizontal, BurinSpacing.xs)
+            .frame(height: BurinTabChrome.height)
             .contentShape(Rectangle())
         }
         .chromeIconMenu()
@@ -96,24 +94,21 @@ extension LLMPanelView {
         .accessibilityLabel(L10n.LLMPanel.switchConversation)
     }
 
-    /// Stays visible when the last tab closes.
-    private var newChatButton: some View {
-        Button(action: { newChat() }, label: {
-            if chatHistory.conversations.isEmpty {
-                Label(L10n.LLMPanel.newChat, systemImage: "plus")
-                    .padding(.horizontal, 8)
-            } else {
-                Image(systemName: "plus")
-                    .frame(width: 30)
-            }
-        })
-        .font(.burin(BurinFontSize.subheadline, weight: .medium))
-        .foregroundColor(.gray)
-        .frame(height: 30)
+    var newChatButton: some View {
+        Button(action: newChat) {
+            Image(systemName: "plus")
+                .chromeIcon()
+        }
         .buttonStyle(.plain)
         .plainButtonHover()
         .help(L10n.LLMPanel.newChat)
         .accessibilityLabel(L10n.LLMPanel.newChat)
+    }
+
+    func renameActiveChat() {
+        let title = chatTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, let id = chatHistory.activeConversationId else { return }
+        chatHistory.renameConversation(id: id, title: title)
     }
 
     func chatTab(_ conv: SavedConversation, sessionMetadata: HarnSessionMetadata?) -> some View {
@@ -147,9 +142,10 @@ extension LLMPanelView {
     }
 
     func newChat() {
-        saveCurrentConversationImmediately()
-
-        chatHistory.createConversation()
+        if conversation.usesChatHistorySessionGoal {
+            saveCurrentConversationImmediately()
+            chatHistory.createConversation()
+        }
         conversation.clearConversation()
         conversation.currentRunRecordPath = nil
         conversation.taskState.clear()
@@ -210,8 +206,8 @@ extension LLMPanelView {
     }
 
     private func activeChatTaskRequest() -> DashboardChatTaskRequest? {
-        let activeConversationID = chatHistory.activeConversationId
-        let savedConversation = activeConversationID.flatMap { chatHistory.conversation(id: $0) }
+        let savedChatID = conversation.savedChatID
+        let savedConversation = savedChatID.flatMap { chatHistory.conversation(id: $0) }
         let title = taskTitle(savedConversation: savedConversation)
         guard !title.isEmpty else { return nil }
 
@@ -226,7 +222,7 @@ extension LLMPanelView {
         return DashboardChatTaskRequest(
             title: title,
             summary: taskSummary(),
-            conversationID: activeConversationID?.uuidString,
+            conversationID: savedChatID?.uuidString,
             workflowID: runtime.pipelineTrace?.runRecord?.workflow.trimmedNonEmpty,
             runIDs: runIDs
         )
@@ -276,7 +272,7 @@ extension LLMPanelView {
 
     /// Save current conversation with debounce (called after agent turns)
     func saveCurrentConversation() {
-        guard let id = chatHistory.activeConversationId else { return }
+        guard let id = conversation.savedChatID else { return }
         let lastRunRecordPath = runtime.pipelineTrace?.runRecord?.absolutePath
             ?? conversation.currentRunRecordPath
         conversation.currentRunRecordPath = lastRunRecordPath
@@ -299,7 +295,7 @@ extension LLMPanelView {
 
     /// Save current conversation immediately without debounce (for app quit, conversation switch)
     func saveCurrentConversationImmediately() {
-        guard let id = chatHistory.activeConversationId else { return }
+        guard let id = conversation.savedChatID else { return }
         let lastRunRecordPath = runtime.pipelineTrace?.runRecord?.absolutePath
             ?? conversation.currentRunRecordPath
         conversation.currentRunRecordPath = lastRunRecordPath
@@ -320,16 +316,22 @@ extension LLMPanelView {
         }
     }
 
+    /// Show the selected chat. `force` means the selection itself moved; other
+    /// callers may only fill an empty pane.
     func restoreActiveConversationIfNeeded(force: Bool = false) {
-        guard !conversation.admittingTurn, !runtime.isProcessing else { return }
+        // Side chats keep their own transcript whatever chat is selected, and
+        // the history may still list the previous or another window's project.
+        guard conversation.usesChatHistorySessionGoal,
+              conversation.projectRoot == chatHistory.projectRoot ?? "",
+              !conversation.admittingTurn, !runtime.isProcessing else { return }
+        let hasTranscript = !conversation.entries.isEmpty
+        if !force && hasTranscript { return }
         guard let activeId = chatHistory.activeConversationId else {
-            // All conversations deleted — reset to empty state
+            // The last chat was deleted, or nothing is loaded yet.
             conversation.clearConversation()
             return
         }
-        if !force && (!conversation.entries.isEmpty || runtime.isProcessing) {
-            return
-        }
+        if hasTranscript && conversation.savedConversationID == activeId { return }
         conversation.currentRunRecordPath = chatHistory.restoreRunRecordPath(for: activeId)
         conversation.taskState.restore(
             trace: runtime.pipelineTrace,
@@ -337,6 +339,15 @@ extension LLMPanelView {
             projectRoot: conversation.projectRoot
         )
         restoreConversation(activeId)
+    }
+
+    /// A selection that moved during a turn was held back. Apply it once the
+    /// turn ends, after its reply is saved to its own chat.
+    func applySelectionHeldDuringTurn() {
+        guard !dispatcherMode, let shown = conversation.savedConversationID,
+              let selected = chatHistory.activeConversationId, shown != selected else { return }
+        saveCurrentConversationImmediately()
+        restoreActiveConversationIfNeeded(force: true)
     }
 
     private func restoreConversation(_ id: UUID) {
@@ -401,7 +412,7 @@ extension LLMPanelView {
         if let runRecordPath = conversation.currentRunRecordPath, !runRecordPath.isEmpty {
             return sessionInspector.metadataByPath[runRecordPath]
         }
-        guard let activeId = chatHistory.activeConversationId,
+        guard let activeId = conversation.savedChatID,
               let conversation = chatHistory.conversations.first(where: { $0.id == activeId }),
               let runRecordPath = conversation.lastRunRecordPath
         else {
@@ -414,7 +425,7 @@ extension LLMPanelView {
         if let runRecordPath = conversation.currentRunRecordPath, !runRecordPath.isEmpty {
             return runRecordPath
         }
-        guard let activeId = chatHistory.activeConversationId else { return nil }
+        guard let activeId = conversation.savedChatID else { return nil }
         return chatHistory.restoreRunRecordPath(for: activeId)
     }
 

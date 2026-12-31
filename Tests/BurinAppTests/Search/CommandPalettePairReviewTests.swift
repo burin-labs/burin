@@ -30,6 +30,81 @@ final class CommandPalettePairReviewTests: XCTestCase {
         }
     }
 
+    /// The menu bar declares its keys in `burinApp.swift`, which nothing can
+    /// read at run time, so this compares the palette with that source.
+    func testShortcutsMatchTheMenuBar() throws {
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Sources/BurinApp/burinApp.swift"),
+            encoding: .utf8
+        )
+        let item = /menuItem\(notification: \.(\w+), shortcut: "(f\d+|\\?.)"(?:, modifiers: ([^)]*))?\)/
+        var menu: [String: Set<Character>] = [:]
+        for match in source.matches(of: item) {
+            let modifiers = match.3 ?? ".command"
+            var keys = Set(match.2.uppercased())
+            for (name, symbol) in [("control", "⌃"), ("option", "⌥"), ("shift", "⇧"), ("command", "⌘")]
+            where modifiers.contains(".\(name)") {
+                keys.formUnion(symbol)
+            }
+            menu["burin.\(match.1)"] = keys
+        }
+        XCTAssertGreaterThan(menu.count, 30)
+
+        // Bound by the view that performs them, or remappable without a menu item.
+        let boundElsewhere: Set = ["quickSteer", "cycleOutputStyle", "restartCurrentLSP"]
+        var compared = 0
+        for action in PaletteAction.allActions {
+            if let keys = menu[action.notification.rawValue] {
+                XCTAssertEqual(Set(action.shortcut ?? ""), keys, "\(action.id) shows a key the menu does not use")
+                compared += 1
+            } else if !boundElsewhere.contains(action.id) {
+                XCTAssertNil(action.shortcut, "\(action.id) shows a key that nothing binds")
+            }
+        }
+        XCTAssertGreaterThan(compared, 20)
+    }
+
+    @MainActor
+    func testARemappedCommandShowsItsNewKey() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let manager = KeybindingsManager(
+            fileStore: KeybindingFileStore(filePath: directory.appendingPathComponent("keybindings.json").path)
+        )
+        let actions = Dictionary(uniqueKeysWithValues: PaletteAction.allActions.map { ($0.id, $0) })
+        let save = try XCTUnwrap(actions["saveFile"])
+        let stepOver = try XCTUnwrap(actions["debugStepOver"])
+        XCTAssertEqual(save.currentShortcut(in: manager), "⌘S")
+        XCTAssertEqual(stepOver.currentShortcut(in: manager), "F6")
+        XCTAssertEqual(actions["goToLine"]?.currentShortcut(in: manager), "⌃G")
+
+        manager.updateBinding(action: .save, key: "s", modifiers: [.command, .control])
+        XCTAssertEqual(save.currentShortcut(in: manager), "⌃⌘S")
+        // The one-handed preset gives F6 to the palette.
+        manager.applySingleHandProfile()
+        XCTAssertNil(stepOver.currentShortcut(in: manager))
+    }
+
+    @MainActor
+    func testDebuggerCommandsAppearOnlyWhenTheyWork() {
+        let debugger = DebugManager.shared
+        let before = (debugger.isDebugging, debugger.isPaused)
+        defer { (debugger.isDebugging, debugger.isPaused) = before }
+        func shown() -> Set<String> {
+            let commands = PaletteAction.availableDebugCommands(in: debugger)
+            return Set(buildCommandPaletteActions(debugCommands: commands).map(\.id).filter { $0.hasPrefix("debug") })
+        }
+        (debugger.isDebugging, debugger.isPaused) = (false, false)
+        XCTAssertEqual(shown(), [])
+        (debugger.isDebugging, debugger.isPaused) = (true, false)
+        XCTAssertEqual(shown(), ["debugPause", "debugStop"])
+        (debugger.isDebugging, debugger.isPaused) = (true, true)
+        XCTAssertEqual(shown(), ["debugContinue", "debugStepOver", "debugStepIn", "debugStepOut", "debugStop"])
+    }
+
     func testPairReviewActionExists() {
         let actions = PaletteAction.allActions
         let pairReview = actions.first { $0.id == "pairReview" }

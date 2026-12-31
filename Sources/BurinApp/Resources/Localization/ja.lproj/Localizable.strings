@@ -1,10 +1,21 @@
+"Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "エージェントからの質問、承認、および完了、失敗、未実施のワークフローセッションがここに表示されます。";
+"Back to Workflows" = "ワークフローに戻る";
 "Burin could not save your key. Try again." = "キーを保存できませんでした。もう一度お試しください。";
 /* App interface translations. Keys retain compiler interpolation types. */
+"Failed work" = "失敗した作業";
 "Folder (project root if empty)" = "フォルダー（空欄ならプロジェクトのルート）";
 "" = "";
 " " = " ";
 "  • %@" = "  • %1$@";
 " vs " = " vs ";
+"Inbox, requests: %lld, notifications: %lld" = "受信トレイ、リクエスト: %1$lld、通知: %2$lld";
+"Learned from your sessions" = "セッションから学習した内容";
+"More tabs. Current view: %@" = "その他のタブ。現在の表示: %1$@";
+"Permission records" = "権限の記録";
+"Proposed workflow changes" = "ワークフローの変更案";
+"Recorded changes" = "記録された変更";
+"See what agents were allowed to do in this project." = "このプロジェクトでエージェントに許可された操作を確認します。";
+"Show in sidebar" = "サイドバーに表示";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "巻き戻しで復元されるファイルを表示して先に確認するか、すぐに巻き戻します。ファイルが残る場合や元に戻せない操作がある場合は、引き続き確認します。";
 "When you rewind to a message" = "メッセージまで巻き戻すとき";
 "\"Hello, \\(name)!\"" = "\"こんにちは、\\(name)！\"";
@@ -308,7 +319,6 @@
 "Add Hook" = "フックを追加";
 "Add Kubernetes manifests" = "Kubernetes マニフェストを追加";
 "Add Root" = "ルートを追加";
-"Add Root..." = "ルートを追加...";
 "Add Workspace Root" = "ワークスペースのルートを追加";
 "Add a comment before requesting changes." = "変更をリクエストする前にコメントを追加してください。";
 "Add a cursor above" = "上にカーソルを追加";
@@ -353,10 +363,8 @@
 "Agent activity: %@" = "エージェントのアクティビティ: %1$@";
 "Agent model picker" = "エージェントモデルピッカー";
 "Agent pane layout" = "エージェントペインのレイアウト";
-"Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "Agent の質問、承認、エスカレーションは、Harn セッションで入力が必要になったときにここに表示されます。";
 "Agent response complete." = "エージェントの応答が完了しました。";
 "Agent run mode" = "エージェント実行モード";
-"Agent session notebook" = "エージェントセッションノートブック";
 "Agent sessions" = "エージェントセッション";
 "Agent testbench controls" = "エージェントテストベンチのコントロール";
 "Agent timeline" = "Agent タイムライン";
@@ -440,7 +448,6 @@
 "Approval needed" = "承認が必要";
 "Approval policy" = "承認ポリシー";
 "Approvals" = "承認";
-"Approvals, permissions, workflow history, and recovery tools. Current view: %@" = "承認、権限、ワークフロー履歴、復旧ツール。現在の表示: %1$@";
 "Approve" = "承認";
 "Approve & execute" = "承認して実行";
 "Approved" = "承認済み";
@@ -502,8 +509,6 @@
 "Auto-Review" = "自動レビュー";
 "Auto-close brackets and quotes" = "括弧と引用符を自動で閉じる";
 "Auto-detect indentation" = "インデントを自動検出";
-"Auto-generate conversation titles" = "会話タイトルを自動生成";
-"Auto-learned preferences" = "自動学習された設定";
 "Auto-redeploy" = "自動再デプロイ";
 "Auto-redeploy on save" = "保存時に自動再デプロイ";
 "Auto-redeploying" = "自動再デプロイ中";
@@ -682,7 +687,7 @@
 "Choose which optional diagnostics Burin may send or export. Each option is off by default." = "Burin が送信またはエクスポートできる任意の診断情報を選択してください。各オプションは既定でオフです。";
 "Choose which pending requests are included when allowing or denying" = "許可または拒否する際に、どの保留中のリクエストを含めるか選択してください";
 "Choose which run configuration is active" = "有効な実行構成を選択してください";
-"Choose who names your sessions. \"Name sessions from the work\" picks a short name once a session gets going and keeps names different from each other. \"Name sessions on this device\" keeps names on your Mac. \"Use my first line\" generates nothing." = "セッション名の付け方を選択します。\"Name sessions from the work\" は、セッションが進んだ時点で短い名前を一度だけ生成し、名前が互いに重ならないようにします。\"Name sessions on this device\" は、名前を Mac 上に保存します。\"Use my first line\" は何も生成しません。";
+"Choose who names your sessions. \"Name sessions from the work\" picks a short name once a session gets going and keeps names different from each other. \"Name sessions on this device\" keeps names on your Mac. \"Use my first line\" generates nothing." = "セッション名の付け方を選択します。\"作業内容からセッション名を付ける\" は、セッションが進んだ時点で短い名前を一度だけ生成し、名前が互いに重ならないようにします。\"このデバイスでセッション名を付ける\" は、名前を Mac 上に保存します。\"最初の行を使用\" は何も生成しません。";
 "Choose your experience" = "経験レベルを選択してください";
 "Choose..." = "選択...";
 "Clarification" = "明確化";
@@ -785,7 +790,6 @@
 "Compare conflict" = "競合を比較";
 "Compatibility: %@" = "互換性: %1$@";
 "Completed" = "完了";
-"Completed, failed, blocked, and missed workflow sessions will appear here." = "完了、失敗、ブロック、未実施のワークフローセッションがここに表示されます。";
 "Composing day plan..." = "日次プランを作成中...";
 "Composition" = "作成";
 "Composition %@ %@, %@, %lld child operations" = "Composition %1$@ %2$@, %3$@, %4$lld child operations";
@@ -830,7 +834,6 @@
 "Context window:" = "コンテキストウィンドウ:";
 "Continue" = "続行";
 "Continue %@" = "%1$@を続行";
-"Continue (F5)" = "続行 (F5)";
 "Continue child transcript" = "子トランスクリプトを続行";
 "Continue to privacy choices" = "プライバシーの選択に進む";
 "Continue to the demo step" = "デモ手順に進む";
@@ -850,6 +853,7 @@
 "Copied %@." = "%1$@ をコピーしました。";
 "Copied profile bulletin JSON." = "プロフィール掲示 JSON をコピーしました。";
 "Copy" = "コピー";
+"Copy command" = "コマンドをコピー";
 "Copy Block" = "ブロックをコピー";
 "Copy File Name" = "ファイル名をコピー";
 "Copy Filtered as JSON" = "フィルター済みを JSON としてコピー";
@@ -935,8 +939,6 @@
 "Current mode: actions" = "現在のモード: アクション";
 "Current mode: files" = "現在のモード: ファイル";
 "Current model" = "現在のモデル";
-"Current model: %@" = "現在のモデル: %1$@";
-"Current model: %@ — Click to open AI panel (⌘B)" = "現在のモデル: %1$@ — AI パネルを開くにはクリック (⌘B)";
 "Current structure" = "現在の構造";
 "Custom instructions injected into the system prompt. One rule per line works best." = "システムプロンプトに挿入されるカスタム指示です。1 行につき 1 ルールが最適です。";
 "Custom servers" = "カスタムサーバー";
@@ -1123,7 +1125,6 @@
 "Edit Run Configurations..." = "実行構成を編集...";
 "Edit all" = "すべて編集";
 "Edit all results in a multibuffer" = "マルチバッファーで全結果を編集";
-"Edit checkpoints" = "チェックポイントを編集";
 "Edit configurations..." = "構成を編集...";
 "Edit file" = "ファイルを編集";
 "Edit files yourself with AI guidance and review" = "AI のガイダンスとレビューで自分でファイルを編集";
@@ -1388,7 +1389,6 @@
 "General" = "一般";
 "Generate" = "生成";
 "Generated" = "生成済み";
-"Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise." = "Apple Intelligence が利用可能な場合は、端末上で簡潔なタイトルを生成します — 無料でプライベート — それ以外の場合は最も安価なクラウドモデルにフォールバックします。";
 "Generating edit..." = "編集を生成中...";
 "Generator" = "ジェネレータ";
 "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor." = "一般的な、ユーザー設定の OpenAI 互換エンドポイントです。これが採用するワイヤー上の契約では store 以外の保持制御について文書化されており、ローカルサーバーにそれを遵守することは求められていません。";
@@ -1580,6 +1580,8 @@
 "Job" = "ジョブ";
 "Join" = "参加";
 "Join the lines" = "行を結合";
+"Jump to latest" = "最新へ移動";
+"Scroll to the newest message and keep following" = "最新のメッセージまでスクロールして表示を追従します";
 "Jump to symbol %@" = "記号 %1$@ に移動";
 "Jump to the next cursor or file location" = "次のカーソルまたはファイル位置へ移動";
 "Jump to the next search result (Enter)" = "次の検索結果へ移動（Enter）";
@@ -1610,9 +1612,9 @@
 "LLM Model" = "LLMモデル";
 "LLM call" = "LLM 呼び出し";
 "LLM metadata" = "LLMメタデータ";
-"LLM model" = "LLMモデル";
 "LSP servers" = "LSP サーバー";
 "Label" = "ラベル";
+"Language and tips" = "言語とヒント";
 "Language formatters" = "言語フォーマッタ";
 "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch." = "エージェントが返信で使用する言語。コード、ファイルパス、コマンド名、ツール出力は元の形式のまま保持されます。これを変更すると、次回起動時にIDEのインターフェース言語も更新されます。";
 "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns." = "大きなコンテキストほどVRAMを多く使用します。コード編集には32Kが推奨されます。動作が遅くなる場合は減らしてください。";
@@ -1701,7 +1703,6 @@
 "Manage Worktrees" = "ワークツリーを管理";
 "Manage Worktrees..." = "ワークツリーを管理...";
 "Manage personas..." = "ペルソナを管理...";
-"Manage recovery copies" = "復旧コピーを管理";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Web ページや MCP ツールの結果に、エージェントに向けた指示が含まれていないかを確認するオプションのオンデバイスモデルです。プロンプトインジェクション防御がローカルMLのときに使用されます。";
 "Manifest" = "マニフェスト";
 "Manifest default (%@)" = "マニフェストのデフォルト (%1$@)";
@@ -1808,9 +1809,11 @@
 "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON." = "マルチリポジトリPRキューの管理者。オーケストレーションはHarnが担当し、この画面は最新のスイープ + ライフサイクルJSONを反映します。";
 "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses." = "Muse WonderはModel APIの標準モードでのみ提供され、リクエストや応答で学習しません。";
 "Name" = "名前";
+"Name sessions from the work" = "作業内容からセッション名を付ける";
+"Name sessions on this device" = "このデバイスでセッション名を付ける";
+"Use my first line" = "最初の行を使用";
 "Name is required" = "名前は必須です";
 "Name:" = "名前:";
-"Navigate" = "ナビゲート";
 "Navigate to this code scope" = "このコードスコープへ移動";
 "Needs attention" = "対応が必要";
 "Needs review" = "要確認";
@@ -2096,7 +2099,6 @@
 "Open all search results in a multibuffer for batch editing" = "検索結果をすべてマルチバッファで開いて一括編集する";
 "Open another terminal tab" = "別のターミナルタブを開く";
 "Open as draft" = "下書きとして開く";
-"Open background tasks" = "バックグラウンドタスクを開く";
 "Open child run" = "子実行を開く";
 "Open delegated task explorer (%lld)" = "委任タスクエクスプローラーを開く (%1$lld)";
 "Open dispatcher sessions" = "ディスパッチャーセッションを開く";
@@ -2136,12 +2138,8 @@
 "Open tabs" = "タブを開く";
 "Open task canvas" = "タスクキャンバスを開く";
 "Open the %@ persona in the manager" = "マネージャーで %1$@ ペルソナを開く";
-"Open the AI chat panel" = "AI チャットパネルを開く";
-"Open the about window" = "情報ウィンドウを開く";
-"Open the background task panel" = "バックグラウンドタスクパネルを開く";
 "Open the bundled Burin demo project and start the guided agent task." = "付属のBurinデモプロジェクトを開き、ガイド付きエージェントタスクを開始します。";
 "Open the bundled demo project and start the agent prompt" = "同梱のデモプロジェクトを開いて、エージェントプロンプトを開始する";
-"Open the edit checkpoints popover" = "編集チェックポイントのポップオーバーを開く";
 "Open the file in the editor to review the full diff" = "完全な差分を確認するために、そのファイルをエディタで開く";
 "Open the file search and command palette, including %@…" = "ファイル検索とコマンドパレットを開く。%1$@… を含む";
 "Open the file search and command palette, including Load skill…" = "Load skill… を含むファイル検索とコマンドパレットを開く";
@@ -2149,9 +2147,7 @@
 "Open the notebook" = "ノートブックを開く";
 "Open the notifications center" = "通知センターを開く";
 "Open the package repository (one-click install is a follow-up)." = "パッケージリポジトリを開く（ワンクリックインストールは後続の操作です）。";
-"Open the pending edits popover" = "保留中の編集ポップオーバーを開く";
 "Open the project diff view" = "プロジェクト差分ビューを開く";
-"Open the session notebook for the running agent" = "実行中のエージェントのセッションノートブックを開く";
 "Open the setup wizard to customize your editor" = "セットアップウィザードを開いて、エディタをカスタマイズする";
 "Open the unified review surface for all pending changes" = "すべての保留中の変更の統合レビュ―画面を開く";
 "Open this assistant response as a markdown file in the editor" = "このアシスタントの応答を Markdown ファイルとしてエディタで開く";
@@ -2252,8 +2248,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "パッチが行 %1$lld と一致しなくなりました: 期待値 %2$@、実際の値 %3$@";
 "Path:" = "パス:";
 "Pause" = "一時停止";
-"Pause (F6)" = "一時停止 (F6)";
-"Pause (⌘⌃Y)" = "一時停止 (⌘⌃Y)";
 "Pause all panes" = "すべてのペインを一時停止";
 "Pause teaching replay" = "ティーチング再生を一時停止";
 "Pause to evaluate" = "評価のために一時停止";
@@ -2272,7 +2266,6 @@
 "Pending approval requests" = "承認リクエスト保留中";
 "Pending changes: %lld" = "保留中の変更: %1$lld";
 "Pending comments: %lld" = "保留中のコメント: %1$lld";
-"Pending edits awaiting approval" = "承認待ちの編集";
 "Pending permission requests" = "権限リクエスト保留中";
 "Pending review" = "レビュー待ち";
 "Per-model breakdown" = "モデル別内訳";
@@ -2360,7 +2353,6 @@
 "Project diff" = "プロジェクト差分";
 "Project name" = "プロジェクト名";
 "Project root" = "プロジェクトルート";
-"Project root %@" = "プロジェクトルート %1$@";
 "Promoted: %@" = "昇格済み: %1$@";
 "Promotion / rollback" = "プロモーション / ロールバック";
 "Prompt" = "プロンプト";
@@ -2416,7 +2408,6 @@
 "Raw record" = "生のレコード";
 "Re-anchor" = "再アンカー";
 "Re-anchor Workspace" = "Workspaceを再アンカー";
-"Re-anchor Workspace..." = "Workspaceを再アンカー...";
 "Re-check" = "再確認";
 "Reachable" = "到達可能";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "/.well-known/mcp.jsonを読み取り、MCPエンドポイントを入力してください。";
@@ -2449,9 +2440,7 @@
 "Recording" = "記録中";
 "Records: %lld" = "レコード: %1$lld";
 "Recover unsaved changes?" = "保存されていない変更を復元しますか？";
-"Recovery" = "復元";
 "Recovery copies" = "復元コピー";
-"Recovery copies enabled" = "復元コピーが有効です";
 "Redacted paths:" = "伏せ字のパス:";
 "Redaction" = "伏せ字";
 "Redo" = "やり直し";
@@ -2517,6 +2506,8 @@
 "Remove worktree at %@?\nBranch: %@" = "%1$@ の worktree を削除しますか?\nブランチ: %2$@";
 "Removed" = "削除済み";
 "Rename" = "名前を変更";
+"Rename chat" = "チャット名を変更";
+"Rename chat..." = "チャット名を変更...";
 "Rename %@" = "%1$@ の名前を変更";
 "Rename Symbol" = "シンボルの名前を変更";
 "Rename everywhere" = "すべての箇所で名前を変更";
@@ -2606,7 +2597,6 @@
 "Reset to Auto-Detect" = "自動検出にリセット";
 "Reset to default" = "デフォルトに戻す";
 "Reset to defaults" = "デフォルトに戻す";
-"Reset to profile defaults" = "プロファイルのデフォルトに戻す";
 "Residual risk: %@" = "残留リスク: %1$@";
 "Resolve" = "解決";
 "Resolve conflicts manually, then save" = "競合を手動で解決してから保存";
@@ -2662,12 +2652,10 @@
 "Reuse last: %@%@" = "前回を再利用: %1$@%2$@";
 "Reveal Current Root" = "現在のルートを表示";
 "Reveal in Finder" = "Finderで表示";
-"Reveal project root in Finder" = "プロジェクトのルートをFinderで表示";
 "Reveal receipt in Finder" = "Finder でレシートを表示";
 "Reveal run" = "実行を表示";
 "Reveal run log" = "実行ログを表示";
 "Reveal snapshot" = "スナップショットを表示";
-"Reveal the project root in Finder" = "プロジェクトのルートをFinderで表示";
 "Reveal the recording in Finder" = "録画をFinderで表示";
 "Review" = "レビュー";
 "Review & create" = "確認して作成";
@@ -2942,7 +2930,6 @@
 "Show more or less of the transcript" = "トランスクリプトをもっと表示／折りたたむ";
 "Show omitted lines" = "省略された行を表示";
 "Show or hide agent sessions" = "エージェントセッションを表示または非表示";
-"Show or hide nested symbols" = "ネストされたシンボルを表示または非表示";
 "Show or hide replace controls" = "置換コントロールを表示または非表示";
 "Show or hide replace options" = "置換オプションを表示または非表示";
 "Show or hide the assistant" = "アシスタントを表示または非表示";
@@ -2950,6 +2937,7 @@
 "Show or hide the diff" = "差分を表示または非表示";
 "Show or hide the document symbol outline" = "ドキュメントのシンボルアウトラインを表示または非表示";
 "Show or hide the performance overlay" = "パフォーマンスオーバーレイを表示または非表示";
+"Show or hide the file sidebar" = "ファイルサイドバーを表示または非表示";
 "Show or hide the terminal" = "ターミナルを表示または非表示";
 "Show or hide this file patch" = "このファイルパッチを表示または非表示";
 "Show or hide who changed each line" = "各行を誰が変更したかを表示または非表示";
@@ -2971,7 +2959,6 @@
 "Shown" = "表示済み";
 "Shows at most one confidence-gated tip from grounded editor and project-context signals." = "編集済みエディタとプロジェクトコンテキストのシグナルに基づく、信頼度しきい値付きのヒントを最大1件だけ表示します。";
 "Shows cursor ghost text and next-edit predictions. Press Tab to accept or jump through predicted edits." = "カーソルのゴーストテキストと次の編集予測を表示します。Tabキーを押すと、予測された編集を承認するか順に移動できます。";
-"Shows delegated worker activity, task timelines, and results" = "委任されたワーカーのアクティビティ、タスクのタイムライン、結果を表示します";
 "Shows development tools detected on your system. Install missing tools to unlock project templates that require them." = "システムで検出された開発ツールを表示します。不足しているツールをインストールすると、それらを必要とするプロジェクトテンプレートを利用できるようになります。";
 "Shows fix suggestions when opening projects with missing tools. No token cost." = "必要なツールが不足しているプロジェクトを開いたときに修正案を表示します。トークンコストはかかりません。";
 "Shows internal pipeline steps, LLM calls, and builtin invocations in the agent sidebar." = "エージェントのサイドバーに内部パイプラインの手順、LLM 呼び出し、組み込み呼び出しを表示します。";
@@ -3082,12 +3069,6 @@
 "Steer the agent" = "エージェントを誘導する";
 "Step %lld" = "ステップ %1$lld";
 "Step %lld of %lld" = "ステップ %1$lld / %2$lld";
-"Step Into (F11)" = "ステップイン (F11)";
-"Step Out (Shift+F11)" = "ステップアウト (Shift+F11)";
-"Step Over (F10)" = "ステップオーバー (F10)";
-"Step in (F7)" = "ステップイン (F7)";
-"Step out (F8)" = "ステップアウト (F8)";
-"Step over (F6)" = "ステップオーバー (F6)";
 "Stepping in..." = "ステップイン中...";
 "Stepping out..." = "ステップアウト中...";
 "Stepping..." = "ステップ実行中...";
@@ -3095,14 +3076,12 @@
 "Steps: %lld" = "ステップ数: %1$lld";
 "Stop" = "停止";
 "Stop %@. Active sessions will be terminated." = "%1$@ を停止します。アクティブなセッションは終了されます。";
-"Stop (Shift+F5)" = "停止 (Shift+F5)";
 "Stop Generation" = "生成を停止";
 "Stop highlighting this failure" = "この失敗のハイライトを停止";
 "Stop local server" = "ローカルサーバーを停止";
 "Stop on entry" = "エントリで停止";
 "Stop on-device dictation" = "デバイス上の音声入力を停止";
 "Stop the current agent operation" = "現在のエージェント操作を停止";
-"Stop the current debugging session" = "現在のデバッグセッションを停止";
 "Stopped" = "停止済み";
 "Stops what the agent is doing so it reads this first." = "エージェントの処理を停止し、先にこれを読みます。";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "保存済みの完了結果は store が true の場合を除きオフです。別個の不正使用監視用ストアは、リクエスト項目ではなくアカウントレベルの申請です。";
@@ -3306,6 +3285,7 @@
 "Toggle Diff View" = "差分ビューを切り替え";
 "Toggle Git Blame" = "Git Blame を切り替え";
 "Toggle Markdown Preview" = "Markdown プレビューを切り替え";
+"Toggle File Sidebar" = "ファイルサイドバーを切り替え";
 "Toggle Terminal" = "ターミナルを切り替え";
 "Toggle between file search and command palette" = "ファイル検索とコマンドパレットを切り替える";
 "Toggle include and exclude search filters" = "検索の含める・除外フィルターを切り替える";
@@ -3471,7 +3451,6 @@
 "When on, Burin spawns Harn with the OTLP exporter configured to use the endpoint below. The current session-redaction policy still scrubs auth headers and OAuth tokens before they leave the process." = "有効にすると、Burin は下のエンドポイントを使用するよう設定された OTLP エクスポーター付きで Harn を起動します。現在のセッション赤線除去ポリシーでは、auth ヘッダーと OAuth トークンはプロセスを離れる前に引き続き除去されます。";
 "When the Ship Captain proposes a candidate slice, it will appear here for ≤1-minute review." = "Ship Captain が候補スライスを提案すると、ここに表示され、最大 1 分間レビューできます。";
 "When the agent sees this" = "エージェントがこれを見ると";
-"Where Burin can send model requests" = "Burin がモデル要求を送信できる場所";
 "Where model requests may go" = "モデル要求を送信できる先";
 "Whether the terminal follows the editor appearance or stays dark/light." = "ターミナルがエディタの外観に従うか、ダーク/ライトのままにするかを指定します。";
 "Whole word" = "完全一致";
@@ -3487,9 +3466,6 @@
 "Worker branch and base ref are required for review actions." = "レビュー操作には worker ブランチと base ref が必要です。";
 "Workflow" = "ワークフロー";
 "Workflow %@" = "ワークフロー %1$@";
-"Workflow Center" = "ワークフローセンター";
-"Workflow Proposals" = "ワークフロー提案";
-"Workflow crystallization" = "ワークフローの結晶化";
 "Workflow inbox" = "ワークフロー受信箱";
 "Workflow notifications: %lld" = "ワークフロー通知: %1$lld";
 "Workflows" = "ワークフロー";
@@ -3914,6 +3890,7 @@
 "Wait for the recording to finish." = "記録が終わるまでお待ちください。";
 "Wait for the replay to finish." = "再実行が終わるまでお待ちください。";
 "Wall time" = "経過時間";
+"Working with the agent" = "エージェントとの作業";
 "Record a run" = "実行を記録";
 "Record" = "記録";
 "Check" = "チェック";
@@ -3937,6 +3914,7 @@
 "This check already passes before the agent works, so it can't show the task was done." = "このチェックはエージェントが作業する前から合格しているため、タスクが完了したことを示せません。";
 "Type a check for this task, such as a test that fails today." = "このタスク用のチェックを入力してください（例: 現在失敗するテスト）。";
 "Passed before the agent worked" = "エージェントの作業前から合格";
+"Permissions & privacy" = "権限とプライバシー";
 "Calls" = "呼び出し";
 "Teaching" = "学習";
 "Model call" = "モデル呼び出し";
@@ -3953,7 +3931,10 @@
 "%lld prompt files" = "%lld 個のプロンプトファイル";
 "Removed lines are the original's; added lines are the replay's." = "削除行は元の実行、追加行は再実行のものです。";
 "Check command" = "チェックコマンド";
+"Code suggestions" = "コードの提案";
+"Commands and debugging" = "コマンドとデバッグ";
 "The run passes when this command, such as make test, exits 0 in the agent's copy of the project." = "このコマンド（例: make test）がエージェントのプロジェクトのコピーで 0 で終了すると、実行は合格です。";
+"Tools & skills" = "ツールとスキル";
 "%lld tool calls" = "%lld 件のツール呼び出し";
 "%@ · %@" = "%@ · %@";
 "Added by the runtime, not editable" = "ランタイムが追加、編集不可";
@@ -3963,6 +3944,7 @@
 "(commands not recorded)" = "（コマンドは記録されていません）";
 "(command not recorded)" = "（コマンドは記録されていません）";
 "(not recorded)" = "（記録されていません）";
+"Add Folder to Project..." = "プロジェクトにフォルダを追加...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "このワークスペースに別のフォルダーを追加するときに最初に選択されます。フォルダーごとに変更できます。どの操作に承認が必要かは承認モードで設定します。";
 "Show end-of-turn summary" = "ターン終了時の概要を表示";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "エージェントのターンが終わるたびに、現在の状況、完了した作業、次にすることを短いカードで表示します。";
@@ -3987,3 +3969,26 @@
 "Using the key from %@" = "%@ のキーを使用中";
 "Built-in prompts can't be kept yet. Copy the edited text to use it elsewhere." = "組み込みプロンプトはまだ保持できません。編集したテキストをコピーして別の場所で使ってください。";
 "Kept: %lld. Not kept yet: %lld." = "保持済み: %lld。まだ保持していません: %lld。";
+"Reveal Project in Finder" = "プロジェクトをFinderで表示";
+"Review Agent Changes" = "エージェントの変更を確認";
+"Debug Current File" = "現在のファイルをデバッグ";
+"Analyze Project Conventions..." = "プロジェクトの規約を分析...";
+"Appearance & accessibility" = "外観とアクセシビリティ";
+"Approvals and safety" = "承認と安全性";
+"Change Project Folder..." = "プロジェクトのフォルダを変更...";
+"Continue debugging" = "デバッグを続行";
+"Find Next" = "次を検索";
+"Find Previous" = "前を検索";
+"Pause debugging" = "デバッグを一時停止";
+"Rename Symbol..." = "シンボルの名前を変更...";
+"Step Into" = "ステップイン";
+"Step Out" = "ステップアウト";
+"Step Over" = "ステップオーバー";
+"Step into" = "ステップイン";
+"Step out" = "ステップアウト";
+"Step over" = "ステップオーバー";
+"Stop debugging" = "デバッグを停止";
+"Toggle Breakpoint" = "ブレークポイントの切り替え";
+"Toggle Comment" = "コメントの切り替え";
+"Could not refresh your chats" = "チャットを更新できませんでした";
+"Some chats may be missing or out of date. The chat you have open is not affected." = "一部のチャットが表示されないか、古い可能性があります。開いているチャットには影響しません。";

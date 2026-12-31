@@ -2,26 +2,26 @@
 import CoreGraphics
 
 enum BurinCornerRadius {
-    static let `base`: CGFloat = 5
+    static let `base`: CGFloat = 6
     static let `lg`: CGFloat = 8
     static let `md`: CGFloat = 6
     static let `sm`: CGFloat = 4
     static let `xl`: CGFloat = 12
-    static let `xlg`: CGFloat = 10
-    static let `xs`: CGFloat = 3
-    static let `xxs`: CGFloat = 2
+    static let `xlg`: CGFloat = 12
+    static let `xs`: CGFloat = 4
+    static let `xxs`: CGFloat = 4
 }
 
 enum BurinFontSize {
-    static let `body`: CGFloat = 11
+    static let `body`: CGFloat = 12
     static let `bodyLarge`: CGFloat = 12
-    static let `caption`: CGFloat = 9
+    static let `caption`: CGFloat = 10
     static let `headline`: CGFloat = 14
     static let `iconAction`: CGFloat = 18
     static let `iconHero`: CGFloat = 32
     static let `iconPrimary`: CGFloat = 22
-    static let `label`: CGFloat = 10
-    static let `micro`: CGFloat = 8
+    static let `label`: CGFloat = 11
+    static let `micro`: CGFloat = 10
     static let `subheadline`: CGFloat = 13
     static let `title`: CGFloat = 16
 }
@@ -42,6 +42,7 @@ enum BurinControlTokens {
     static let `buttonCompactHorizontalInset`: CGFloat = 10
     static let `buttonCompactVerticalInset`: CGFloat = BurinSpacing.`xs`
     static let `buttonHorizontalInset`: CGFloat = 14
+    static let `buttonHoverOpacity`: Double = 0.9
     static let `buttonPressedOpacity`: Double = 0.8
     static let `buttonVerticalInset`: CGFloat = BurinSpacing.`xsm`
     static let `checkboxCompactSide`: CGFloat = 13
@@ -54,14 +55,19 @@ enum BurinControlTokens {
     static let `chipSelectedBorderOpacity`: Double = 0.5
     static let `destructiveBorderOpacity`: Double = 0.5
     static let `destructiveFillOpacity`: Double = 0.12
+    static let `destructiveHoverOpacity`: Double = 0.18
     static let `destructivePressedOpacity`: Double = 0.24
     static let `disabledOpacity`: Double = 0.45
     static let `entryCompactVerticalInset`: CGFloat = 3
     static let `entryVerticalInset`: CGFloat = 5
     static let `fieldCompactHorizontalInset`: CGFloat = BurinSpacing.`xsm`
     static let `fieldHorizontalInset`: CGFloat = BurinSpacing.`sm`
+    static let `focusRingGap`: CGFloat = 1
+    static let `focusRingWidth`: CGFloat = 2
     static let `hairlineWidth`: CGFloat = 0.5
     static let `iconMinimumSide`: CGFloat = 14
+    static let `motionQuickDuration`: Double = 0.12
+    static let `motionStandardDuration`: Double = 0.2
     static let `quietDisabledOpacity`: Double = 0.4
     static let `quietInset`: CGFloat = BurinSpacing.`xs`
     static let `standardFillOpacity`: Double = 0.5
@@ -73,5 +79,4 @@ enum BurinControlTokens {
     static let `switchThumbShadowOffset`: CGFloat = 0.5
     static let `switchThumbShadowRadius`: CGFloat = 0.5
     static let `switchWidth`: CGFloat = 32
-    static let `toggleDuration`: Double = 0.12
 }

@@ -11,10 +11,7 @@ import AppKit
 import SwiftUI
 
 extension NativeCodeEditorView.Coordinator {
-    func invalidateHighlighting(resetTokens: Bool = false) {
-        if resetTokens {
-            cachedLineStarts = nil
-        }
+    func invalidateHighlighting() {
         highlightGeneration &+= 1
         lastAppliedHighlightGeneration = -1
         lastHighlightedWorkRange = nil
@@ -39,6 +36,26 @@ extension NativeCodeEditorView.Coordinator {
         }
     }
 
+    /// Colors text that scrolling is about to show. Runs during the scroll, at
+    /// most once per frame; a pending pass is never pushed back by more scrolling.
+    func scheduleViewportHighlighting() {
+        guard !isViewportHighlightScheduled else { return }
+        isViewportHighlightScheduled = true
+        let work: @MainActor @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            self.isViewportHighlightScheduled = false
+            self.lastViewportHighlight = ProcessInfo.processInfo.systemUptime
+            self.applyHighlighting()
+        }
+        let frame = 1 / Double(max(60, scrollView?.window?.screen?.maximumFramesPerSecond ?? 60))
+        let wait = lastViewportHighlight + frame - ProcessInfo.processInfo.systemUptime
+        if wait > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+
     func applyHighlighting() {
         let signpostState = EditorPerfSignposts.begin("ApplyHighlighting")
         defer { EditorPerfSignposts.end("ApplyHighlighting", signpostState) }
@@ -47,14 +64,17 @@ extension NativeCodeEditorView.Coordinator {
               let layoutManager = textView.layoutManager
         else { return }
 
-        let fullText = textView.string
-        let nsText = fullText as NSString
-        let textLength = nsText.length
-        let workRange = visibleCharacterRange(in: textView) ?? NSRange(location: 0, length: textLength)
-        let viewportNeedsRefresh = !highlightedRangeCoversViewport(workRange)
+        let textLength = textView.textStorage?.length ?? 0
+        let everything = NSRange(location: 0, length: textLength)
+        // The colored range is padded; compare what is on screen against it, or
+        // every scrolled line would count as uncovered.
+        let visibleRange = visibleCharacterRange(in: textView) ?? everything
         guard highlightGeneration != lastAppliedHighlightGeneration
-                || viewportNeedsRefresh
+                || !highlightedRangeCoversViewport(visibleRange)
         else { return }
+        let workRange = Self.padded(visibleRange, by: 3000, textLength: textLength)
+        let fullText = currentText
+        let nsText = fullText as NSString
         lastAppliedHighlightGeneration = highlightGeneration
         lastHighlightedWorkRange = workRange
 
@@ -63,7 +83,7 @@ extension NativeCodeEditorView.Coordinator {
 
         clearTemporaryAttributes(layoutManager: layoutManager, range: workRange)
         let hiddenRanges = hiddenCharacterRanges(in: nsText)
-        let lineStarts = lineStarts(for: fullText)
+        let lineStarts = currentLineStarts
         applySyntaxColoring(
             fullText: fullText,
             workRange: workRange,
@@ -170,18 +190,20 @@ extension NativeCodeEditorView.Coordinator {
         }
     }
 
-    func visibleCharacterRange(in textView: NSTextView, buffer: Int = 3000) -> NSRange? {
+    func visibleCharacterRange(in textView: NSTextView) -> NSRange? {
         guard let layoutManager = textView.layoutManager,
               let textContainer = textView.textContainer,
               let scrollView = textView.enclosingScrollView else { return nil }
 
         let visibleRect = scrollView.contentView.bounds
         let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
-        let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-        let textLength = (textView.string as NSString).length
-        let expandedStart = max(0, charRange.location - buffer)
-        let expandedEnd = min(textLength, charRange.location + charRange.length + buffer)
-        return NSRange(location: expandedStart, length: expandedEnd - expandedStart)
+        return layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+    }
+
+    private static func padded(_ range: NSRange, by padding: Int, textLength: Int) -> NSRange {
+        let start = max(0, range.location - padding)
+        let end = min(textLength, NSMaxRange(range) + padding)
+        return NSRange(location: start, length: max(0, end - start))
     }
 
     func highlightedRangeCoversViewport(_ viewportRange: NSRange) -> Bool {
@@ -206,6 +228,14 @@ extension NativeCodeEditorView.Coordinator {
             guard let fold = foldRanges.first(where: { $0.startLine == startLine }) else { return nil }
             return hiddenCharacterRange(for: fold, in: nsString)
         }
+    }
+
+    /// The lines collapsed folds hide in the current layout.
+    var foldedLineRanges: FoldedLineRanges {
+        guard !cachedHiddenRanges.isEmpty else { return FoldedLineRanges([]) }
+        return FoldedLineRanges(cachedHiddenRanges.map {
+            lineIndex.lineCount(startingBefore: $0.location)..<lineIndex.lineCount(startingBefore: NSMaxRange($0))
+        })
     }
 
     func hiddenFoldBodyLines() -> Set<Int> {
@@ -352,12 +382,5 @@ extension NativeCodeEditorView.Coordinator {
 
     private func intersectsHiddenFold(_ range: NSRange, hiddenRanges: [NSRange]) -> Bool {
         hiddenRanges.contains { NSIntersectionRange($0, range).length > 0 }
-    }
-
-    private func lineStarts(for text: String) -> [Int] {
-        if cachedLineStarts == nil {
-            cachedLineStarts = NativeEditorSelectionEngine.lineStarts(in: text as NSString)
-        }
-        return cachedLineStarts ?? [0]
     }
 }

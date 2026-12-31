@@ -137,7 +137,13 @@ enum GitConflictResolver {
 
     /// Check whether content contains git conflict markers.
     static func hasConflictMarkers(_ content: String) -> Bool {
-        ["<<<<<<<", "=======", ">>>>>>>"].allSatisfy { content.range(of: $0, options: .literal) != nil }
+        var text = content
+        return text.withUTF8 { bytes in
+            guard let base = bytes.baseAddress else { return false }
+            return ["<<<<<<<", "=======", ">>>>>>>"].allSatisfy { (marker: String) in
+                memmem(base, bytes.count, marker, marker.utf8.count) != nil
+            }
+        }
     }
 }
 
@@ -202,10 +208,15 @@ struct FileConflict: Identifiable {
 class DocumentModel: ObservableObject {
     @Published var filePath: String
     @Published var content: String = "" {
-        didSet { hasMergeConflictMarkers = GitConflictResolver.hasConflictMarkers(content) }
+        didSet {
+            hasMergeConflictMarkers = GitConflictResolver.hasConflictMarkers(content)
+            differsFromDisk = content != savedContent
+        }
     }
     private(set) var hasMergeConflictMarkers = false
-    var hasUnsavedChanges: Bool { isUntitledDraft || content != savedContent }
+    var hasUnsavedChanges: Bool { isUntitledDraft || differsFromDisk }
+    /// Compared once per change to either side, not on every read.
+    private var differsFromDisk = false
     @Published var isUntitledDraft: Bool = false
     @Published var isSaving: Bool = false
     @Published var lastError: String?
@@ -216,7 +227,9 @@ class DocumentModel: ObservableObject {
     /// Whether the file was deleted externally
     @Published var isDeletedOnDisk: Bool = false
 
-    @Published private var savedContent: String = ""
+    @Published private var savedContent: String = "" {
+        didSet { differsFromDisk = content != savedContent }
+    }
     private var fileWatcher: DispatchSourceFileSystemObject?
     private var fileDescriptor: Int32 = -1
     private var debounceWorkItem: DispatchWorkItem?
@@ -237,6 +250,7 @@ class DocumentModel: ObservableObject {
             } else { diskReadFailed = false }
         }
         hasMergeConflictMarkers = GitConflictResolver.hasConflictMarkers(content)
+        differsFromDisk = content != savedContent
         if !diskReadFailed { startWatching() }
     }
 

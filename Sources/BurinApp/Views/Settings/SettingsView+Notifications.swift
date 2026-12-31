@@ -23,15 +23,7 @@ struct NotificationsSettingsView: View {
     @State private var desktopAvailability: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsL10n.Notifications.sectionTitle)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
-            Text(SettingsL10n.Notifications.sectionHelp)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
-
+        Section {
             SettingsToggle(
                 SettingsRegistry.notificationsEnabled,
                 title: SettingsL10n.Notifications.enabled,
@@ -39,22 +31,18 @@ struct NotificationsSettingsView: View {
                 isOn: boolBinding(\.enabled)
             )
 
-            Divider()
-
             Group {
                 Text(SettingsRow.notifyTurnComplete.section)
                     .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
 
                 SettingsToggle(.notifyTurnComplete, isOn: boolBinding(\.events.turnComplete))
                 SettingsToggle(.notifyNeedsInput, isOn: boolBinding(\.events.needsInput))
                 SettingsToggle(.notifyFailed, isOn: boolBinding(\.events.failed))
 
-                Divider()
-
                 Text(SettingsRow.notifyDesktop.section)
                     .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
 
                 SettingsToggle(.notifyDesktop, isOn: boolBinding(\.channels.desktop))
                 if let desktopAvailability {
@@ -63,8 +51,6 @@ struct NotificationsSettingsView: View {
                         .foregroundColor(.secondary)
                 }
                 SettingsToggle(.notifySound, isOn: boolBinding(\.channels.sound))
-
-                Divider()
 
                 SettingsToggle(
                     SettingsRegistry.notificationsOnlyWhenUnfocused,
@@ -75,12 +61,13 @@ struct NotificationsSettingsView: View {
             }
             .disabled(!settings.enabled)
             .opacity(settings.enabled ? 1 : 0.5)
-        }
-        .settingsSectionCard()
-        .onAppear { settings = NotificationSettings.load() }
-        .task { await refreshDesktopAvailability() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await refreshDesktopAvailability() }
+        } header: {
+            SettingsSectionHeader(SettingsL10n.Notifications.sectionTitle, help: SettingsL10n.Notifications.sectionHelp)
+            .onAppear { settings = NotificationSettings.load() }
+            .task { await refreshDesktopAvailability() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                Task { await refreshDesktopAvailability() }
+            }
         }
     }
 

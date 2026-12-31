@@ -7,7 +7,7 @@ import Foundation
 
 enum SettingsL10n {
     enum Model {
-        static let llmModel = String(localized: "LLM model")
+        static let llmModel = String(localized: "Model")
         static let provider = String(localized: "Provider")
         static let modelProvider = String(localized: "Model provider")
         static func unavailableForProvider(_ provider: String) -> String {
@@ -90,7 +90,6 @@ enum SettingsL10n {
         static let editorProfile = String(localized: "Editor profile")
         static let editorProfileHelp = String(localized: "Choose a preset that controls which editor features are visible by default. You can override individual features below.")
         static let editorFeatures = String(localized: "Editor features")
-        static let resetToProfileDefaults = String(localized: "Reset to profile defaults")
         static let editorFeaturesHelp = String(localized: "Toggle individual features on or off. Changes override the selected profile.")
         static let custom = String(localized: "custom")
         static let recoveryCopies = String(localized: "Recovery copies")

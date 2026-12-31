@@ -33,7 +33,7 @@ struct CodeEditorView: View {
     @State var hoveredDiagnosticLine: Int?
     @State var find = FindState()
     @State var goToLine = GoToLineState()
-    @State var showMinimap = EditorProfileManager.shared.isEnabled(.showMinimap)
+    @State var showMinimap = EditorFeatureSettings.shared.isEnabled(.minimap)
     @State var showReferencesPanel = false
     @State var referencesResults: [LSPLocation] = []
     @StateObject var foldingState = CodeFoldingState()
@@ -45,6 +45,8 @@ struct CodeEditorView: View {
     /// One highlighter per open document: the editor and its minimap share its
     /// incrementally edited parse tree.
     @State var highlighter = MultiLanguageHighlighter()
+    /// Line starts of the open text, maintained by the editor's coordinator.
+    @State var lineIndex = EditorLineIndex()
     @ObservedObject var pendingEditsManager = PendingEditsManager.shared
     @FocusState var isEditorFocused: Bool
     @FocusState var isRenameFieldFocused: Bool
@@ -260,11 +262,12 @@ struct CodeEditorView: View {
 
                     // Only show minimap when editor is wide enough and file isn't too large
                     if showMinimap && lineCount > 10 && geo.size.width > 400
-                        && document.content.count < 500_000 {
+                        && document.content.utf8.count < 500_000 {
                         Divider()
                         EditorMinimapSidebar(
                             viewportState: viewportState,
                             content: document.content,
+                            lineStarts: lineIndex.starts(for: document.content),
                             selections: editorSelections,
                             themeColors: colors,
                             language: language,
@@ -285,7 +288,7 @@ struct CodeEditorView: View {
                 handleContentChange(newValue: newValue)
             }
             .onAppear {
-                lineCount = document.content.split(separator: "\n", omittingEmptySubsequences: false).count
+                lineCount = lineIndex.starts(for: document.content).count
 
                 // Open document in LSP
                 Task {
@@ -382,6 +385,7 @@ private struct StickyScrollOverlay: View {
 private struct EditorMinimapSidebar: View {
     @ObservedObject var viewportState: EditorViewportState
     let content: String
+    let lineStarts: [Int]
     let selections: [EditorSelection]
     let themeColors: ThemeColors
     let language: String
@@ -392,6 +396,7 @@ private struct EditorMinimapSidebar: View {
     var body: some View {
         MinimapView(
             content: content,
+            lineStarts: lineStarts,
             selections: selections,
             themeColors: themeColors,
             language: language,

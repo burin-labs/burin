@@ -37,7 +37,7 @@ extension ConversationManager {
     }
 
     private var canonicalRewindSessionId: String? {
-        guard let id = ChatHistoryService.shared.activeConversationId,
+        guard let id = savedChatID,
               let history = ChatHistoryService.shared.conversation(id: id)?.history,
               history.source == .harnProjection else { return nil }
         return history.harnSessionId
@@ -203,7 +203,7 @@ extension ConversationManager {
         ChatHistoryService.shared.activeConversationId = forkId
         operation.adopt(forkId)
         entries = ChatHistoryService.shared.restoreEntries(for: forkId)
-        restoreCanonicalTranscript(entries, sessionID: ChatHistoryService.shared.conversation(id: forkId)?.history.harnSessionId)
+        restoreCanonicalTranscript(entries, sessionID: ChatHistoryService.shared.conversation(id: forkId)?.history.harnSessionId, conversationID: forkId)
         rebuildMessageHistory()
         lastEditBatch = []
         undoneEditBatch = []
@@ -262,7 +262,7 @@ extension ConversationManager {
     }
 
     private func turnRewindTarget(entryId: UUID) -> TurnRewindTarget? {
-        guard let conversationId = ChatHistoryService.shared.activeConversationId,
+        guard let conversationId = savedChatID,
               let sessionId = canonicalRewindSessionId,
               let entry = tree.nodes[entryId]?.entry,
               entry.kind == .userMessage,

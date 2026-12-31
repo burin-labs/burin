@@ -25,35 +25,25 @@ struct HarnSkillsSection: View {
     let projectRoot: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
+        Section {
             installRow
             if let installError {
                 errorBanner(installError)
             }
             skillsList
-        }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.harnSkills)
-        .onAppear { store.refresh(projectRoot: projectRoot, includeShadowed: showShadowed) }
-        .onChange(of: showShadowed) { _, newValue in
-            store.refresh(projectRoot: projectRoot, includeShadowed: newValue)
-        }
-    }
-
-    private var header: some View {
-        HStack {
-            Text(SettingsRow.harnSkills.title)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-            Spacer()
-            Toggle(SettingsL10n.Skills.showShadowed, isOn: $showShadowed)
-                .toggleStyle(.burinCheckbox)
-                .font(.burin(BurinFontSize.label))
-            Button(SettingsL10n.Skills.refresh) {
-                store.refresh(projectRoot: projectRoot, includeShadowed: showShadowed)
+        } header: {
+            SettingsSectionHeader(SettingsRow.harnSkills.title, anchor: .row(.harnSkills)) {
+                Toggle(SettingsL10n.Skills.showShadowed, isOn: $showShadowed)
+                    .toggleStyle(.burinCheckbox)
+                    .font(.burin(BurinFontSize.label))
+                Button(SettingsL10n.Skills.refresh) {
+                    store.refresh(projectRoot: projectRoot, includeShadowed: showShadowed)
+                }
             }
-            .font(.burin(BurinFontSize.label))
+            .onAppear { store.refresh(projectRoot: projectRoot, includeShadowed: showShadowed) }
+            .onChange(of: showShadowed) { _, newValue in
+                store.refresh(projectRoot: projectRoot, includeShadowed: newValue)
+            }
         }
     }
 
@@ -61,15 +51,24 @@ struct HarnSkillsSection: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(SettingsL10n.Skills.installSkillBundle)
                 .font(.burin(BurinFontSize.body, weight: .semibold))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
             HStack(spacing: 6) {
-                TextField(SettingsL10n.Skills.installSpecPlaceholder, text: $installSpec)
+                TextField(
+                    SettingsL10n.Skills.installSpecPlaceholder, text: $installSpec,
+                    prompt: Text(SettingsL10n.Skills.installSpecPlaceholder).foregroundStyle(.secondary)
+                )
                     .textFieldStyle(.burin)
                     .font(.burin(BurinFontSize.body))
-                TextField(SettingsL10n.Skills.namePlaceholder, text: $installName)
+                TextField(
+                    SettingsL10n.Skills.namePlaceholder, text: $installName,
+                    prompt: Text(SettingsL10n.Skills.namePlaceholder).foregroundStyle(.secondary)
+                )
                     .textFieldStyle(.burin)
                     .frame(maxWidth: 110)
-                TextField(SettingsL10n.Skills.tagPlaceholder, text: $installTag)
+                TextField(
+                    SettingsL10n.Skills.tagPlaceholder, text: $installTag,
+                    prompt: Text(SettingsL10n.Skills.tagPlaceholder).foregroundStyle(.secondary)
+                )
                     .textFieldStyle(.burin)
                     .frame(maxWidth: 90)
                 Button(isInstalling ? SettingsL10n.Skills.installing : SettingsL10n.Skills.install) { install() }
@@ -77,16 +76,16 @@ struct HarnSkillsSection: View {
             }
             Text(SettingsL10n.Skills.installCacheHelp)
                 .font(.burin(BurinFontSize.caption))
-                .foregroundColor(.gray.opacity(0.7))
+                .foregroundColor(BurinColors.textMuted)
         }
     }
 
     private func errorBanner(_ message: String) -> some View {
         Text(message)
             .font(.burin(BurinFontSize.caption))
-            .foregroundColor(.red.opacity(0.85))
+            .foregroundColor(BurinColors.danger.opacity(0.85))
             .padding(6)
-            .background(Color.red.opacity(0.08))
+            .background(BurinColors.danger.opacity(0.08))
             .continuousCornerRadius(BurinCornerRadius.sm)
     }
 
@@ -97,12 +96,10 @@ struct HarnSkillsSection: View {
         } else if store.skills.isEmpty {
             Text(SettingsL10n.Skills.noSkillsResolved)
                 .font(.burin(BurinFontSize.body))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
         } else {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(store.skills) { skill in
-                    HarnSkillRow(skill: skill)
-                }
+            ForEach(store.skills) { skill in
+                HarnSkillRow(skill: skill)
             }
         }
     }
@@ -165,21 +162,21 @@ private struct HarnSkillRow: View {
                         .font(.burin(BurinFontSize.caption))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background(Color.orange.opacity(0.12))
+                        .background(BurinColors.warning.opacity(0.12))
                         .continuousCornerRadius(BurinCornerRadius.sm)
-                        .foregroundColor(.orange)
+                        .foregroundColor(BurinColors.warning)
                 }
                 Spacer()
             }
             if !skill.description.isEmpty {
                 Text(skill.description)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                     .lineLimit(2)
             }
             Text(skill.origin)
                 .font(.burin(BurinFontSize.caption))
-                .foregroundColor(.gray.opacity(0.6))
+                .foregroundColor(BurinColors.textMuted.opacity(0.6))
                 .lineLimit(1)
                 .truncationMode(.middle)
         }

@@ -2,6 +2,7 @@ import { with_temp_dir } from "std/testing"
 import {
   check_chrome_colors,
   chrome_color_finding,
+  design_literal_finding,
   design_token_findings,
   strip_comment,
 } from "../check-chrome-colors"
@@ -261,52 +262,112 @@ pipeline test_flags_later_named_metrics_once(harness: Harness) {
   }
 }
 
-pipeline test_default_scan_enforces_settings_metrics(harness: Harness) {
+pipeline test_flags_system_backgrounds_and_animation_literals() {
+  const cases = [
+    [
+      ".background(Color(nsColor: .controlBackgroundColor).opacity(0.5))",
+      "system background color",
+    ],
+    ["Color(NSColor.windowBackgroundColor)", "system background color"],
+    [".background(.windowBackground)", "system background color"],
+    [".animation(.easeOut(duration: 0.14), value: isHovered)", "animation literal"],
+    [".animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: on)", "animation literal"],
+    ["withAnimation { isOpen.toggle() }", "animation literal"],
+    ["withAnimation(.default) { isOpen.toggle() }", "animation literal"],
+    [".animation(BurinMotion.quick, value: isHovered)", ""],
+    ["withAnimation(BurinMotion.standard) { isOpen.toggle() }", ""],
+    [".background(BurinColors.surfaceChrome)", ""],
+    ["// was Color(nsColor: .separatorColor)", ""],
+    ["window.windowBackgroundColorName", ""],
+  ]
+  for row in cases {
+    const actual = design_literal_finding(strip_comment(row[0]))
+    if actual != row[1] {
+      throw "expected \"${row[1]}\", saw \"${actual}\" for: ${row[0]}"
+    }
+  }
+}
+
+/**
+ * A new literal fails wherever it lands, a recorded one passes until it grows,
+ * and the design system itself is exempt.
+ */
+pipeline test_design_literals_may_only_shrink(harness: Harness) {
   with_temp_dir(
     harness.fs,
     { dir ->
-      const views = path_join(dir, "Sources/BurinApp/Views")
-      harness.fs.mkdir(path_join(views, "Settings"), true)
+      const app = path_join(dir, "Sources/BurinApp")
+      harness.fs.mkdir(path_join(app, "Views"), true)
+      harness.fs.mkdir(path_join(app, "Config/DesignSystem"), true)
+      harness.fs.mkdir(path_join(dir, "scripts/config"), true)
       harness.fs.write_text(
-        path_join(views, "Settings/NewControl.swift"),
-        "Text(\"Setting\").font(.system(size: 11)).cornerRadius(6)",
+        path_join(app, "Config/DesignSystem/BurinMotion.swift"),
+        "let quick = Animation.easeOut(duration: 0.12)",
       )
+      const old = "Text(\"Old\").font(.system(size: 11)).cornerRadius(6)"
+      harness.fs.write_text(path_join(app, "Views/Old.swift"), old)
       harness.fs.write_text(
-        path_join(views, "Settings/NewControl.generated.swift"),
-        "Text(\"Generated\").font(.system(size: 13))",
+        path_join(dir, "scripts/config/design-literal-baseline.json"),
+        json_stringify(
+          {
+            schemaVersion: 1,
+            cap: 0,
+            existing: {
+              "Sources/BurinApp/Views/Old.swift#font size literal": 1,
+              "Sources/BurinApp/Views/Old.swift#radius literal": 1,
+            },
+          },
+        ),
       )
-      harness.fs.write_text(
-        path_join(views, "Other.swift"),
-        "Text(\"Unmigrated\").font(.system(size: 11))",
-      )
-      const report = check_chrome_colors(harness.fs, harness.rules, dir)
-      if report.scanned_files != 2 || report.settings_token_files != 1
-        || report.violation_count != 2 {
-        throw "ordinary chrome CI must reject both Settings literals without counting generated or unmigrated files: ${json_stringify(report)}"
+      const recorded = check_chrome_colors(harness.fs, harness.rules, dir)
+      if recorded.violation_count != 0 || recorded.literal_count != 2 {
+        throw "recorded literals must be counted and pass: ${json_stringify(recorded)}"
       }
-      const kinds = report.violations.map({ row -> row.kind }).sorted()
-      if kinds != ["font size literal", "radius literal"] {
-        throw "Settings enforcement lost a metric class: ${json_stringify(report.violations)}"
+      harness.fs.write_text(
+        path_join(app, "Views/Old.swift"),
+        old + "\nlet fill = Color(nsColor: .controlBackgroundColor)",
+      )
+      const other_kind = check_chrome_colors(harness.fs, harness.rules, dir)
+      if other_kind.violation_count != 1
+        || other_kind.violations[0].kind != "system background color" {
+        throw "a recorded file must not absorb another kind: ${json_stringify(other_kind.violations)}"
+      }
+      harness.fs.write_text(path_join(app, "Views/Old.swift"), old + "\nview.cornerRadius(9)")
+      const grown = check_chrome_colors(harness.fs, harness.rules, dir)
+      if grown.violation_count != 2 || grown.violations[0].kind != "radius literal" {
+        throw "growth past the record must name that kind's lines: ${json_stringify(grown.violations)}"
+      }
+      harness.fs.write_text(path_join(app, "Views/Old.swift"), "let value = 1")
+      harness.fs.write_text(path_join(app, "Views/New.swift"), "withAnimation { open() }")
+      const fresh = check_chrome_colors(harness.fs, harness.rules, dir)
+      if fresh.violation_count != 1 || fresh.violations[0].kind != "animation literal" {
+        throw "an unrecorded file may carry no literal: ${json_stringify(fresh.violations)}"
+      }
+      if len(fresh.advisories) != 2 {
+        throw "removed literals must be reported as shrinkable, not as failures"
       }
     },
   )
 }
 
-pipeline test_default_scan_refuses_an_empty_settings_census(harness: Harness) {
+pipeline test_default_scan_refuses_an_empty_literal_census(harness: Harness) {
   with_temp_dir(
     harness.fs,
     { dir ->
-      harness.fs.mkdir(path_join(dir, "Sources/BurinApp"), true)
-      harness.fs.write_text(path_join(dir, "Sources/BurinApp/Other.swift"), "let value = 1")
+      harness.fs.mkdir(path_join(dir, "Sources/BurinApp/Config/DesignSystem"), true)
+      harness.fs.write_text(
+        path_join(dir, "Sources/BurinApp/Config/DesignSystem/Only.swift"),
+        "let value = 1",
+      )
       let refused = false
       try {
         check_chrome_colors(harness.fs, harness.rules, dir)
       } catch (error) {
         const message = to_string(error)
-        refused = message.contains("Settings design tokens") && message.contains("measured nothing")
+        refused = message.contains("design literals") && message.contains("measured nothing")
       }
       if !refused {
-        throw "ordinary chrome CI must refuse an empty Settings census while other Swift files remain"
+        throw "the gate must refuse a tree with no Swift file outside the design system"
       }
     },
   )

@@ -11,22 +11,15 @@ import SwiftUI
 extension SettingsView {
     @ViewBuilder
     var accessibilitySection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(SettingsRow.reduceMotion.section)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
+        Section {
             SettingsToggle(.reduceMotion, isOn: $accessibilityPreferences.reduceMotionEnabled)
             SettingsToggle(.screenReaderAgentOutput, isOn: $accessibilityPreferences.screenReaderAgentOutputEnabled)
             SettingsToggle(.singleHandInput, isOn: singleHandInputBinding)
+        } header: {
+            SettingsSectionHeader(SettingsRow.reduceMotion.section)
         }
-        .settingsSectionCard()
 
-        VStack(alignment: .leading, spacing: 14) {
-            Text(SettingsRow.fontScaling.title)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
+        Section {
             fontScaleControl(
                 title: String(localized: "UI chrome"),
                 value: Binding(
@@ -53,23 +46,19 @@ extension SettingsView {
                 themeManager.resetAllFontScales()
             }
             .buttonStyle(.burinStandard)
+        } header: {
+            SettingsSectionHeader(SettingsRow.fontScaling.title, anchor: .row(.fontScaling))
         }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.fontScaling)
 
-        VStack(alignment: .leading, spacing: 10) {
-            Text(SettingsRow.assistiveCommands.title)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
+        Section {
             Text(assistiveCommandHelp)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
+        } header: {
+            SettingsSectionHeader(SettingsRow.assistiveCommands.title, anchor: .row(.assistiveCommands))
         }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.assistiveCommands)
     }
 
     private var singleHandInputBinding: Binding<Bool> {
@@ -93,11 +82,7 @@ extension SettingsView {
     }
 
     private func fontScaleControl(title: String, value: Binding<Int>) -> some View {
-        HStack(spacing: 14) {
-            Text(title)
-                .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                .frame(width: 140, alignment: .leading)
-
+        SettingsControlRow(title) {
             Stepper(
                 value: value,
                 in: -4...10,

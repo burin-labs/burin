@@ -1,10 +1,21 @@
+"Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "에이전트 질문, 승인, 완료되거나 실패하거나 놓친 워크플로 세션이 여기에 표시됩니다.";
+"Back to Workflows" = "워크플로로 돌아가기";
 "Burin could not save your key. Try again." = "Burin이 키를 저장하지 못했습니다. 다시 시도하세요.";
 /* App interface translations. Keys retain compiler interpolation types. */
+"Failed work" = "실패한 작업";
 "Folder (project root if empty)" = "폴더(비워 두면 프로젝트 루트)";
 "" = "";
 " " = " ";
 "  • %@" = "  • %1$@";
 " vs " = " 대 ";
+"Inbox, requests: %lld, notifications: %lld" = "받은 편지함, 요청: %1$lld, 알림: %2$lld";
+"Learned from your sessions" = "세션에서 학습한 내용";
+"More tabs. Current view: %@" = "탭 더 보기. 현재 보기: %1$@";
+"Permission records" = "권한 기록";
+"Proposed workflow changes" = "제안된 워크플로 변경 사항";
+"Recorded changes" = "기록된 변경 사항";
+"See what agents were allowed to do in this project." = "이 프로젝트에서 에이전트에 허용된 작업을 확인하세요.";
+"Show in sidebar" = "사이드바에 표시";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "되감기로 복원되는 파일을 보여 주고 먼저 확인하거나, 바로 되감습니다. 파일이 그대로 남거나 되돌릴 수 없는 작업이 있으면 계속 확인합니다.";
 "When you rewind to a message" = "메시지로 되감을 때";
 "\"Hello, \\(name)!\"" = "\"Hello, \\(name)!\"";
@@ -308,7 +319,6 @@
 "Add Hook" = "훅 추가";
 "Add Kubernetes manifests" = "Kubernetes 매니페스트 추가";
 "Add Root" = "루트 추가";
-"Add Root..." = "루트 추가...";
 "Add Workspace Root" = "워크스페이스 루트 추가";
 "Add a comment before requesting changes." = "변경을 요청하기 전에 댓글을 추가하세요.";
 "Add a cursor above" = "위에 커서 추가";
@@ -353,10 +363,8 @@
 "Agent activity: %@" = "에이전트 활동: %1$@";
 "Agent model picker" = "에이전트 모델 선택기";
 "Agent pane layout" = "에이전트 패널 레이아웃";
-"Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "Harn 세션에서 입력이 필요할 때 에이전트의 질문, 승인, 그리고 에스컬레이션이 여기에 표시됩니다.";
 "Agent response complete." = "에이전트 응답이 완료되었습니다.";
 "Agent run mode" = "에이전트 실행 모드";
-"Agent session notebook" = "에이전트 세션 노트북";
 "Agent sessions" = "에이전트 세션";
 "Agent testbench controls" = "에이전트 테스트벤치 컨트롤";
 "Agent timeline" = "에이전트 타임라인";
@@ -440,7 +448,6 @@
 "Approval needed" = "승인이 필요함";
 "Approval policy" = "승인 정책";
 "Approvals" = "승인";
-"Approvals, permissions, workflow history, and recovery tools. Current view: %@" = "승인, 권한, 워크플로 기록, 복구 도구. 현재 보기: %1$@";
 "Approve" = "승인";
 "Approve & execute" = "승인 및 실행";
 "Approved" = "승인됨";
@@ -502,8 +509,6 @@
 "Auto-Review" = "자동 검토";
 "Auto-close brackets and quotes" = "대괄호와 따옴표 자동 닫기";
 "Auto-detect indentation" = "들여쓰기 자동 감지";
-"Auto-generate conversation titles" = "대화 제목 자동 생성";
-"Auto-learned preferences" = "자동 학습된 환경설정";
 "Auto-redeploy" = "자동 재배포";
 "Auto-redeploy on save" = "저장 시 자동 재배포";
 "Auto-redeploying" = "자동 재배포 중";
@@ -785,7 +790,6 @@
 "Compare conflict" = "충돌 비교";
 "Compatibility: %@" = "호환성: %1$@";
 "Completed" = "완료됨";
-"Completed, failed, blocked, and missed workflow sessions will appear here." = "완료됨, 실패함, 차단됨, 놓침 워크플로 세션이 여기에 표시됩니다.";
 "Composing day plan..." = "하루 계획을 구성하는 중...";
 "Composition" = "구성";
 "Composition %@ %@, %@, %lld child operations" = "구성 %1$@ %2$@, %3$@, %4$lld 하위 작업";
@@ -830,7 +834,6 @@
 "Context window:" = "컨텍스트 창:";
 "Continue" = "계속";
 "Continue %@" = "%1$@ 계속";
-"Continue (F5)" = "계속 (F5)";
 "Continue child transcript" = "하위 대화 기록 계속";
 "Continue to privacy choices" = "개인정보 보호 선택으로 계속";
 "Continue to the demo step" = "데모 단계로 계속";
@@ -850,6 +853,7 @@
 "Copied %@." = "%1$@을(를) 복사했습니다.";
 "Copied profile bulletin JSON." = "프로필 게시판 JSON을 복사했습니다.";
 "Copy" = "복사";
+"Copy command" = "명령어 복사";
 "Copy Block" = "블록 복사";
 "Copy File Name" = "파일 이름 복사";
 "Copy Filtered as JSON" = "필터링된 항목을 JSON으로 복사";
@@ -935,8 +939,6 @@
 "Current mode: actions" = "현재 모드: 작업";
 "Current mode: files" = "현재 모드: 파일";
 "Current model" = "현재 모델";
-"Current model: %@" = "현재 모델: %1$@";
-"Current model: %@ — Click to open AI panel (⌘B)" = "현재 모델: %1$@ — AI 패널을 열려면 클릭 (⌘B)";
 "Current structure" = "현재 구조";
 "Custom instructions injected into the system prompt. One rule per line works best." = "시스템 프롬프트에 주입되는 사용자 지정 지침입니다. 한 줄에 하나의 규칙을 두는 것이 가장 좋습니다.";
 "Custom servers" = "사용자 지정 서버";
@@ -1123,7 +1125,6 @@
 "Edit Run Configurations..." = "실행 구성 편집...";
 "Edit all" = "모두 편집";
 "Edit all results in a multibuffer" = "멀티버퍼에서 모든 결과 편집";
-"Edit checkpoints" = "체크포인트 편집";
 "Edit configurations..." = "구성 편집...";
 "Edit file" = "파일 편집";
 "Edit files yourself with AI guidance and review" = "AI의 안내와 검토를 받으며 직접 파일을 편집하세요";
@@ -1388,7 +1389,6 @@
 "General" = "일반";
 "Generate" = "생성";
 "Generated" = "생성됨";
-"Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise." = "Apple Intelligence를 사용할 수 있을 때는 기기에서 간결한 제목을 생성합니다 — 무료이며 개인 정보가 보호됩니다 — 그렇지 않으면 가장 저렴한 클라우드 모델로 대체됩니다.";
 "Generating edit..." = "편집 생성 중...";
 "Generator" = "생성기";
 "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor." = "일반 사용자가 구성한 OpenAI 호환 엔드포인트입니다. 이 엔드포인트가 사용하는 와이어 계약은 저장(store) 외에 추가 보존 제어를 문서화하지 않으며, 로컬 서버는 이를 준수할 필요가 없습니다.";
@@ -1580,6 +1580,8 @@
 "Job" = "작업";
 "Join" = "조인";
 "Join the lines" = "줄 이어 붙이기";
+"Jump to latest" = "최신으로 이동";
+"Scroll to the newest message and keep following" = "최신 메시지로 스크롤하고 계속 따라갑니다";
 "Jump to symbol %@" = "기호 %1$@로 이동";
 "Jump to the next cursor or file location" = "다음 커서 또는 파일 위치로 이동";
 "Jump to the next search result (Enter)" = "다음 검색 결과로 이동(Enter)";
@@ -1610,9 +1612,9 @@
 "LLM Model" = "LLM 모델";
 "LLM call" = "LLM 호출";
 "LLM metadata" = "LLM 메타데이터";
-"LLM model" = "LLM 모델";
 "LSP servers" = "LSP 서버";
 "Label" = "레이블";
+"Language and tips" = "언어 및 팁";
 "Language formatters" = "언어 포맷터";
 "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch." = "에이전트가 응답에 사용하는 언어입니다. 코드, 파일 경로, 명령 이름, 도구 출력은 원래 형식을 유지합니다. 이 설정을 변경하면 다음 실행 시 IDE의 인터페이스 언어도 함께 업데이트됩니다.";
 "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns." = "더 큰 컨텍스트는 더 많은 VRAM을 사용합니다. 코드 편집에는 32K를 권장합니다. 속도 저하가 보이면 줄이세요.";
@@ -1701,7 +1703,6 @@
 "Manage Worktrees" = "작업 트리 관리";
 "Manage Worktrees..." = "작업 트리 관리...";
 "Manage personas..." = "페르소나 관리...";
-"Manage recovery copies" = "복구 복사본 관리";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "웹 페이지와 MCP 도구 결과에 에이전트를 겨냥한 지시가 있는지 확인하는 선택형 온디바이스 모델입니다. 프롬프트 주입 방어가 로컬 ML로 설정되어 있을 때 사용됩니다.";
 "Manifest" = "매니페스트";
 "Manifest default (%@)" = "매니페스트 기본값 (%1$@)";
@@ -1808,9 +1809,11 @@
 "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON." = "멀티 리포 PR 대기열 캡틴. Harn이 오케스트레이션을 담당하며, 이 화면은 최신 스윕 + 라이프사이클 JSON을 반영합니다.";
 "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses." = "Muse Wonder는 Model API의 표준 모드에서만 제공되며, 요청이나 응답으로 학습하지 않습니다.";
 "Name" = "이름";
+"Name sessions from the work" = "작업에서 세션 이름 지정";
+"Name sessions on this device" = "이 기기에서 세션 이름 지정";
+"Use my first line" = "내 첫 줄 사용";
 "Name is required" = "이름이 필요합니다";
 "Name:" = "이름:";
-"Navigate" = "이동";
 "Navigate to this code scope" = "이 코드 범위로 이동";
 "Needs attention" = "확인이 필요합니다";
 "Needs review" = "검토 필요";
@@ -2096,7 +2099,6 @@
 "Open all search results in a multibuffer for batch editing" = "모든 검색 결과를 다중 버퍼로 열어 일괄 편집하기";
 "Open another terminal tab" = "다른 터미널 탭 열기";
 "Open as draft" = "초안으로 열기";
-"Open background tasks" = "백그라운드 작업 열기";
 "Open child run" = "하위 실행 열기";
 "Open delegated task explorer (%lld)" = "위임된 작업 탐색기 열기 (%1$lld)";
 "Open dispatcher sessions" = "디스패처 세션 열기";
@@ -2136,12 +2138,8 @@
 "Open tabs" = "탭 열기";
 "Open task canvas" = "작업 캔버스 열기";
 "Open the %@ persona in the manager" = "관리자에서 %1$@ persona를 엽니다.";
-"Open the AI chat panel" = "AI 채팅 패널 열기";
-"Open the about window" = "정보 창 열기";
-"Open the background task panel" = "백그라운드 작업 패널 열기";
 "Open the bundled Burin demo project and start the guided agent task." = "번들된 Burin 데모 프로젝트를 열고 안내된 에이전트 작업을 시작하세요.";
 "Open the bundled demo project and start the agent prompt" = "번들 데모 프로젝트를 열고 에이전트 프롬프트를 시작하기";
-"Open the edit checkpoints popover" = "편집 체크포인트 팝오버 열기";
 "Open the file in the editor to review the full diff" = "전체 diff를 검토하려면 편집기에서 파일 열기";
 "Open the file search and command palette, including %@…" = "파일 검색 및 명령 팔레트를 엽니다, 포함하여 %1$@…";
 "Open the file search and command palette, including Load skill…" = "Load skill…을 포함한 파일 검색 및 명령 팔레트 열기";
@@ -2149,9 +2147,7 @@
 "Open the notebook" = "노트북 열기";
 "Open the notifications center" = "알림 센터 열기";
 "Open the package repository (one-click install is a follow-up)." = "패키지 저장소 열기(원클릭 설치는 후속 단계입니다).";
-"Open the pending edits popover" = "보류 중인 편집 팝오버 열기";
 "Open the project diff view" = "프로젝트 diff 보기 열기";
-"Open the session notebook for the running agent" = "실행 중인 에이전트의 세션 노트북 열기";
 "Open the setup wizard to customize your editor" = "편집기를 사용자 지정하려면 설정 마법사 열기";
 "Open the unified review surface for all pending changes" = "모든 보류 중인 변경 사항에 대한 통합 검토 화면 열기";
 "Open this assistant response as a markdown file in the editor" = "이 어시스턴트 응답을 편집기에서 마크다운 파일로 열기";
@@ -2252,8 +2248,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "패치가 더 이상 %1$lld행과 일치하지 않습니다: 예상값 %2$@, 발견값 %3$@";
 "Path:" = "경로:";
 "Pause" = "일시 중지";
-"Pause (F6)" = "일시 중지 (F6)";
-"Pause (⌘⌃Y)" = "일시중지 (⌘⌃Y)";
 "Pause all panes" = "모든 창 일시 중지";
 "Pause teaching replay" = "teaching replay 일시 중지";
 "Pause to evaluate" = "평가를 위해 일시 중지";
@@ -2272,7 +2266,6 @@
 "Pending approval requests" = "승인 요청 대기 중";
 "Pending changes: %lld" = "보류 중인 변경 사항: %1$lld";
 "Pending comments: %lld" = "보류 중인 댓글: %1$lld";
-"Pending edits awaiting approval" = "승인 대기 중인 편집";
 "Pending permission requests" = "권한 요청 대기 중";
 "Pending review" = "검토 대기 중";
 "Per-model breakdown" = "모델별 세부 내역";
@@ -2360,7 +2353,6 @@
 "Project diff" = "프로젝트 차이";
 "Project name" = "프로젝트 이름";
 "Project root" = "프로젝트 루트";
-"Project root %@" = "프로젝트 루트 %1$@";
 "Promoted: %@" = "승격됨: %1$@";
 "Promotion / rollback" = "승격 / 롤백";
 "Prompt" = "프롬프트";
@@ -2416,7 +2408,6 @@
 "Raw record" = "원본 레코드";
 "Re-anchor" = "다시 고정";
 "Re-anchor Workspace" = "작업 공간 다시 고정";
-"Re-anchor Workspace..." = "작업 공간 다시 고정...";
 "Re-check" = "다시 확인";
 "Reachable" = "도달 가능";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "/.well-known/mcp.json을 읽고 MCP 엔드포인트를 입력하세요.";
@@ -2449,9 +2440,7 @@
 "Recording" = "녹화 중";
 "Records: %lld" = "기록: %1$lld";
 "Recover unsaved changes?" = "저장하지 않은 변경 사항을 복구하시겠습니까?";
-"Recovery" = "복구";
 "Recovery copies" = "복구 복사본";
-"Recovery copies enabled" = "복구 복사본 사용 설정됨";
 "Redacted paths:" = "가려진 경로:";
 "Redaction" = "가림 처리";
 "Redo" = "다시 실행";
@@ -2517,6 +2506,8 @@
 "Remove worktree at %@?\nBranch: %@" = "%1$@에서 작업트리를 제거하시겠습니까?\n브랜치: %2$@";
 "Removed" = "제거됨";
 "Rename" = "이름 변경";
+"Rename chat" = "채팅 이름 변경";
+"Rename chat..." = "채팅 이름 변경...";
 "Rename %@" = "%1$@ 이름 변경";
 "Rename Symbol" = "심볼 이름 바꾸기";
 "Rename everywhere" = "모든 곳에서 이름 바꾸기";
@@ -2606,7 +2597,6 @@
 "Reset to Auto-Detect" = "자동 감지로 재설정";
 "Reset to default" = "기본값으로 재설정";
 "Reset to defaults" = "기본값으로 재설정";
-"Reset to profile defaults" = "프로필 기본값으로 재설정";
 "Residual risk: %@" = "잔여 위험: %1$@";
 "Resolve" = "해결";
 "Resolve conflicts manually, then save" = "충돌을 수동으로 해결한 다음 저장하세요";
@@ -2662,12 +2652,10 @@
 "Reuse last: %@%@" = "마지막 항목 재사용: %1$@%2$@";
 "Reveal Current Root" = "현재 루트 표시";
 "Reveal in Finder" = "Finder에서 보기";
-"Reveal project root in Finder" = "Finder에서 프로젝트 루트 보기";
 "Reveal receipt in Finder" = "Finder에서 영수증 보기";
 "Reveal run" = "실행 표시";
 "Reveal run log" = "실행 로그 표시";
 "Reveal snapshot" = "스냅샷 표시";
-"Reveal the project root in Finder" = "Finder에서 프로젝트 루트 표시";
 "Reveal the recording in Finder" = "Finder에서 녹화 파일 보기";
 "Review" = "검토";
 "Review & create" = "검토 및 생성";
@@ -2942,7 +2930,6 @@
 "Show more or less of the transcript" = "대화 기록을 더 많이 또는 덜 보기";
 "Show omitted lines" = "생략된 줄 보기";
 "Show or hide agent sessions" = "에이전트 세션 표시 또는 숨기기";
-"Show or hide nested symbols" = "중첩 심볼 표시 또는 숨기기";
 "Show or hide replace controls" = "바꾸기 컨트롤 표시 또는 숨기기";
 "Show or hide replace options" = "바꾸기 옵션 표시 또는 숨기기";
 "Show or hide the assistant" = "어시스턴트 표시 또는 숨기기";
@@ -2950,6 +2937,7 @@
 "Show or hide the diff" = "diff 표시 또는 숨기기";
 "Show or hide the document symbol outline" = "문서 심볼 개요 표시 또는 숨기기";
 "Show or hide the performance overlay" = "성능 오버레이 표시 또는 숨기기";
+"Show or hide the file sidebar" = "파일 사이드바 표시 또는 숨기기";
 "Show or hide the terminal" = "터미널 표시 또는 숨기기";
 "Show or hide this file patch" = "이 파일 패치 표시 또는 숨기기";
 "Show or hide who changed each line" = "각 줄을 누가 변경했는지 표시 또는 숨기기";
@@ -2971,7 +2959,6 @@
 "Shown" = "표시됨";
 "Shows at most one confidence-gated tip from grounded editor and project-context signals." = "근거가 있는 편집기 및 프로젝트 컨텍스트 신호에서 신뢰도 기준을 충족하는 팁을 최대 하나 표시합니다.";
 "Shows cursor ghost text and next-edit predictions. Press Tab to accept or jump through predicted edits." = "커서 고스트 텍스트와 다음 편집 예측을 표시합니다. Tab을 눌러 수락하거나 예측된 편집 사이를 이동하세요.";
-"Shows delegated worker activity, task timelines, and results" = "위임된 워커 활동, 작업 타임라인, 결과를 표시합니다.";
 "Shows development tools detected on your system. Install missing tools to unlock project templates that require them." = "시스템에서 감지된 개발 도구를 표시합니다. 필요한 도구가 누락된 경우 설치하여 해당 도구를 요구하는 프로젝트 템플릿의 잠금을 해제하세요.";
 "Shows fix suggestions when opening projects with missing tools. No token cost." = "필요한 도구가 없는 프로젝트를 열 때 수정 제안을 표시합니다. 토큰 비용 없음.";
 "Shows internal pipeline steps, LLM calls, and builtin invocations in the agent sidebar." = "에이전트 사이드바에 내부 파이프라인 단계, LLM 호출, 내장 함수 호출을 표시합니다.";
@@ -3082,12 +3069,6 @@
 "Steer the agent" = "에이전트를 제어";
 "Step %lld" = "단계 %1$lld";
 "Step %lld of %lld" = "단계 %1$lld/%2$lld";
-"Step Into (F11)" = "들어가기(F11)";
-"Step Out (Shift+F11)" = "나가기(Shift+F11)";
-"Step Over (F10)" = "다음 줄로(F10)";
-"Step in (F7)" = "한 단계 들어가기(F7)";
-"Step out (F8)" = "한 단계 나가기(F8)";
-"Step over (F6)" = "한 단계씩 넘기기(F6)";
 "Stepping in..." = "함수 안으로 실행 중...";
 "Stepping out..." = "함수 밖으로 실행 중...";
 "Stepping..." = "단계 실행 중...";
@@ -3095,14 +3076,12 @@
 "Steps: %lld" = "단계: %1$lld";
 "Stop" = "중지";
 "Stop %@. Active sessions will be terminated." = "%1$@ 중지. 활성 세션이 종료됩니다.";
-"Stop (Shift+F5)" = "중지(Shift+F5)";
 "Stop Generation" = "생성 중지";
 "Stop highlighting this failure" = "이 실패 강조 표시 중지";
 "Stop local server" = "로컬 서버 중지";
 "Stop on entry" = "진입 시 중지";
 "Stop on-device dictation" = "기기 내 받아쓰기 중지";
 "Stop the current agent operation" = "현재 에이전트 작업 중지";
-"Stop the current debugging session" = "현재 디버깅 세션 중지";
 "Stopped" = "중지됨";
 "Stops what the agent is doing so it reads this first." = "에이전트가 하던 작업을 멈추고 먼저 이것을 읽도록 합니다.";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "저장된 완료 결과는 store가 true가 아닌 한 꺼져 있습니다. 별도의 남용 모니터링 저장소는 계정 수준의 애플리케이션이며 요청 필드가 아닙니다.";
@@ -3306,6 +3285,7 @@
 "Toggle Diff View" = "Diff 보기 전환";
 "Toggle Git Blame" = "Git Blame 전환";
 "Toggle Markdown Preview" = "Markdown 미리보기 전환";
+"Toggle File Sidebar" = "파일 사이드바 전환";
 "Toggle Terminal" = "터미널 전환";
 "Toggle between file search and command palette" = "파일 검색과 명령 팔레트 간 전환";
 "Toggle include and exclude search filters" = "포함 및 제외 검색 필터 전환";
@@ -3471,7 +3451,6 @@
 "When on, Burin spawns Harn with the OTLP exporter configured to use the endpoint below. The current session-redaction policy still scrubs auth headers and OAuth tokens before they leave the process." = "켜져 있으면 Burin은 아래 엔드포인트를 사용하도록 구성된 OTLP exporter와 함께 Harn을 실행합니다. 현재 세션 마스킹 정책은 auth headers와 OAuth tokens가 프로세스를 떠나기 전에 계속 삭제합니다.";
 "When the Ship Captain proposes a candidate slice, it will appear here for ≤1-minute review." = "Ship Captain이 후보 slice를 제안하면, 여기에 표시되어 최대 1분 동안 검토할 수 있습니다.";
 "When the agent sees this" = "agent가 이것을 볼 때";
-"Where Burin can send model requests" = "Burin이 model requests를 보낼 수 있는 위치";
 "Where model requests may go" = "model requests가 갈 수 있는 위치";
 "Whether the terminal follows the editor appearance or stays dark/light." = "터미널이 편집기 모양을 따를지, 아니면 어둡게/밝게 유지될지를 결정합니다.";
 "Whole word" = "전체 단어";
@@ -3487,9 +3466,6 @@
 "Worker branch and base ref are required for review actions." = "review actions에는 worker branch와 base ref가 필요합니다.";
 "Workflow" = "워크플로";
 "Workflow %@" = "워크플로 %1$@";
-"Workflow Center" = "워크플로 센터";
-"Workflow Proposals" = "워크플로 제안";
-"Workflow crystallization" = "워크플로 구체화";
 "Workflow inbox" = "워크플로 수신함";
 "Workflow notifications: %lld" = "워크플로 알림: %1$lld";
 "Workflows" = "워크플로";
@@ -3914,6 +3890,7 @@
 "Wait for the recording to finish." = "기록이 끝날 때까지 기다리세요.";
 "Wait for the replay to finish." = "다시 실행이 끝날 때까지 기다리세요.";
 "Wall time" = "경과 시간";
+"Working with the agent" = "에이전트와 작업";
 "Record a run" = "실행 기록";
 "Record" = "기록";
 "Check" = "검사";
@@ -3937,6 +3914,7 @@
 "This check already passes before the agent works, so it can't show the task was done." = "이 검사는 에이전트가 작업하기 전에 이미 통과하므로 작업이 완료되었음을 보여줄 수 없습니다.";
 "Type a check for this task, such as a test that fails today." = "이 작업에 맞는 검사를 입력하세요. 예: 지금은 실패하는 테스트.";
 "Passed before the agent worked" = "에이전트 작업 전부터 통과";
+"Permissions & privacy" = "권한 및 개인정보 보호";
 "Calls" = "호출";
 "Teaching" = "학습";
 "Model call" = "모델 호출";
@@ -3953,7 +3931,10 @@
 "%lld prompt files" = "프롬프트 파일 %lld개";
 "Removed lines are the original's; added lines are the replay's." = "삭제된 줄은 원본, 추가된 줄은 다시 실행한 결과입니다.";
 "Check command" = "검사 명령";
+"Code suggestions" = "코드 제안";
+"Commands and debugging" = "명령 및 디버깅";
 "The run passes when this command, such as make test, exits 0 in the agent's copy of the project." = "이 명령(예: make test)이 에이전트의 프로젝트 사본에서 0으로 종료되면 실행이 통과합니다.";
+"Tools & skills" = "도구 및 스킬";
 "%lld tool calls" = "도구 호출 %lld회";
 "%@ · %@" = "%@ · %@";
 "Added by the runtime, not editable" = "런타임이 추가함, 편집 불가";
@@ -3963,6 +3944,7 @@
 "(commands not recorded)" = "(명령이 기록되지 않음)";
 "(command not recorded)" = "(명령이 기록되지 않음)";
 "(not recorded)" = "(기록되지 않음)";
+"Add Folder to Project..." = "프로젝트에 폴더 추가...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "이 작업 공간에 다른 폴더를 추가할 때 미리 선택됩니다. 폴더마다 변경할 수 있습니다. 어떤 작업에 승인이 필요한지는 승인 모드에서 정합니다.";
 "Show end-of-turn summary" = "턴 종료 요약 표시";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "에이전트 턴이 끝날 때마다 현재 상황, 완료한 작업, 다음 할 일을 짧은 카드로 보여 줍니다.";
@@ -3987,3 +3969,26 @@
 "Using the key from %@" = "%@의 키 사용 중";
 "Built-in prompts can't be kept yet. Copy the edited text to use it elsewhere." = "기본 제공 프롬프트는 아직 유지할 수 없습니다. 편집한 텍스트를 복사해 다른 곳에서 사용하세요.";
 "Kept: %lld. Not kept yet: %lld." = "유지함: %lld. 아직 유지 안 함: %lld.";
+"Reveal Project in Finder" = "Finder에서 프로젝트 보기";
+"Review Agent Changes" = "에이전트 변경 사항 검토";
+"Debug Current File" = "현재 파일 디버그";
+"Analyze Project Conventions..." = "프로젝트 규칙 분석...";
+"Appearance & accessibility" = "모양 및 손쉬운 사용";
+"Approvals and safety" = "승인 및 안전";
+"Change Project Folder..." = "프로젝트 폴더 변경...";
+"Continue debugging" = "디버깅 계속";
+"Find Next" = "다음 찾기";
+"Find Previous" = "이전 찾기";
+"Pause debugging" = "디버깅 일시 정지";
+"Rename Symbol..." = "심볼 이름 바꾸기...";
+"Step Into" = "들어가기";
+"Step Out" = "나가기";
+"Step Over" = "다음 줄로";
+"Step into" = "들어가기";
+"Step out" = "나가기";
+"Step over" = "다음 줄로";
+"Stop debugging" = "디버깅 중지";
+"Toggle Breakpoint" = "중단점 전환";
+"Toggle Comment" = "주석 전환";
+"Could not refresh your chats" = "채팅을 새로 고칠 수 없습니다";
+"Some chats may be missing or out of date. The chat you have open is not affected." = "일부 채팅이 누락되었거나 오래되었을 수 있습니다. 열려 있는 채팅에는 영향이 없습니다.";

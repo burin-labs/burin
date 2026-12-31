@@ -22,25 +22,19 @@ struct ProjectChecksSection: View {
     private var client: ProjectMemoryClient { ProjectMemoryClient(projectRoot: projectRoot) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsRow.projectChecks.title)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-            Text(SettingsRow.projectChecks.help)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+        Section {
             if let loadError {
                 Text(loadError)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.red.opacity(0.85))
+                    .foregroundColor(BurinColors.danger.opacity(0.85))
             }
             ForEach(rows) { row in
                 checkRow(row)
             }
+        } header: {
+            SettingsSectionHeader(SettingsRow.projectChecks.title, help: SettingsRow.projectChecks.help, anchor: .row(.projectChecks))
+            .task(id: projectRoot) { await perform { try await client.checks() } }
         }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.projectChecks)
-        .task(id: projectRoot) { await perform { try await client.checks() } }
     }
 
     @ViewBuilder
@@ -48,18 +42,18 @@ struct ProjectChecksSection: View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(SettingsL10n.ProjectChecks.label(row.intent))
                 .font(.burin(BurinFontSize.body, weight: .semibold))
-                .frame(width: 64, alignment: .leading)
+                .frame(minWidth: 64, alignment: .leading)
             if editing?.intent == row.intent {
                 VStack(alignment: .leading, spacing: 6) {
                     TextField(SettingsL10n.ProjectChecks.command, text: Binding(
                         get: { editing?.command ?? "" }, set: { editing?.command = $0 }
-                    ))
+                    ), prompt: Text(SettingsL10n.ProjectChecks.command).foregroundStyle(.secondary))
                     .textFieldStyle(.burin)
                     .font(.burin(BurinFontSize.body).monospaced())
                     .onSubmit { save() }
                     TextField(SettingsL10n.ProjectChecks.folder, text: Binding(
                         get: { editing?.cwd ?? "" }, set: { editing?.cwd = $0 }
-                    ))
+                    ), prompt: Text(SettingsL10n.ProjectChecks.folder).foregroundStyle(.secondary))
                     .textFieldStyle(.burin)
                     .font(.burin(BurinFontSize.caption).monospaced())
                     .onSubmit { save() }
@@ -78,7 +72,7 @@ struct ProjectChecksSection: View {
                     }
                     Text(row.originText)
                         .font(.burin(BurinFontSize.caption))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                 }
                 Spacer()
                 Button(row.command.isEmpty ? SettingsL10n.ProjectChecks.setCommand : SettingsL10n.ProjectChecks.edit) {

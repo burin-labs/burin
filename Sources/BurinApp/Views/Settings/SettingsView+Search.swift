@@ -15,28 +15,24 @@ extension SettingsView {
             settingsSearchEmptyDetail
         } else {
             ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: BurinSpacing.lg) {
-                        Text(selectedSettingsTab.pageTitle)
-                            .font(.burin(BurinFontSize.title, weight: .semibold))
-                            .accessibilityAddTraits(.isHeader)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(selectedSettingsTab.title)
+                        .font(.burin(BurinFontSize.title, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.horizontal, BurinSpacing.xl)
+                        .padding(.top, BurinSpacing.lg)
 
-                        settingsContent
-
-                        Spacer(minLength: 0)
+                    Form {
+                        settingsContent(for: selectedSettingsTab)
                     }
-                    .padding(BurinSpacing.xl)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .formStyle(.grouped)
+                    .scrollContentBackground(.hidden)
+                    // A new page is a new form, so it opens at its top.
                     .id(selectedSettingsTab)
                     .environment(
                         \.settingsHighlightedRowID,
                         settingsSearchSelection.highlightedRowID
                     )
-                }
-                .onChange(of: selectedSettingsTab) { _, tab in
-                    if !settingsSearchSelection.isSearching {
-                        proxy.scrollTo(tab, anchor: .top)
-                    }
                 }
                 .onChange(of: settingsSearchSelection.highlightedRowID) { _, rowID in
                     scrollSettingsSearch(proxy: proxy, to: rowID)
@@ -64,7 +60,12 @@ extension SettingsView {
         VStack(alignment: .leading, spacing: 8) {
             settingsSearchField
             if settingsSearchSelection.isSearching {
-                settingsSearchResultsList
+                ScrollViewReader { proxy in
+                    ScrollView { settingsSearchResultsList }
+                        .onChange(of: settingsSearchSelection.selectedHit?.rowID) { _, rowID in
+                            if let rowID { proxy.scrollTo(rowID) }
+                        }
+                }
             } else {
                 ForEach(SettingsTab.allCases, id: \.self) { tab in
                     settingsSidebarButton(tab)
@@ -102,7 +103,7 @@ extension SettingsView {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(BurinColors.surfaceSubtle)
         .continuousCornerRadius(BurinCornerRadius.sm)
     }
 
@@ -172,7 +173,7 @@ extension SettingsView {
             previousSelectedRowID: previous
         )
         if let hit = settingsSearchSelection.selectedHit {
-            selectedSettingsTab = SettingsTab(category: hit.item.category)
+            selectedSettingsTab = SettingsTab(rowID: hit.rowID, category: hit.item.category)
             settingsHighlightToken += 1
         }
     }
@@ -184,7 +185,7 @@ extension SettingsView {
 
     func activateSettingsSearchHit(announce: Bool) {
         guard let hit = settingsSearchSelection.selectedHit else { return }
-        selectedSettingsTab = SettingsTab(category: hit.item.category)
+        selectedSettingsTab = SettingsTab(rowID: hit.rowID, category: hit.item.category)
         settingsSearchSelection.highlightedRowID = hit.rowID
         settingsHighlightToken += 1
         if announce {
@@ -220,8 +221,7 @@ extension SettingsView {
                 Image(systemName: tab.icon)
                     .font(.burin(BurinFontSize.body))
                     .frame(width: SettingsSidebarLabelMetrics.iconColumnWidth)
-                // Deliberate single-line truncation: long localizations keep an
-                // identifiable short label, while help/VoiceOver use accessibleName.
+                // One line; a localization that overflows still has its full tooltip.
                 Text(tab.title)
                     .font(.burin(BurinFontSize.body, weight: .medium))
                     .lineLimit(1)
@@ -243,9 +243,8 @@ extension SettingsView {
                 hoveredSidebarTab = nil
             }
         }
-        .animation(.easeOut(duration: 0.12), value: hovered)
-        .help(tab.accessibleName)
-        .accessibilityLabel(tab.accessibleName)
+        .animation(BurinMotion.quick, value: hovered)
+        .help(tab.title)
         .accessibilityAddTraits(selectedTrait)
     }
 
@@ -266,7 +265,7 @@ extension SettingsView {
     private func scrollSettingsSearch(proxy: ScrollViewProxy, to rowID: String?) {
         guard let rowID else { return }
         DispatchQueue.main.async {
-            withAnimation(.easeInOut(duration: 0.2)) {
+            withAnimation(BurinMotion.standard) {
                 proxy.scrollTo(rowID, anchor: .center)
             }
         }

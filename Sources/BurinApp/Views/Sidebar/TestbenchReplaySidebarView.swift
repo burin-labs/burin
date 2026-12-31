@@ -136,12 +136,10 @@ struct TestbenchReplaySidebarView: View {
             tapeSummary(tape)
             scrubber(tape)
             Divider()
-            // Stacked, not side by side: the sidebar is too narrow for two readable columns.
-            VSplitView {
+            SidebarListDetail {
                 eventList(tape)
-                    .frame(minHeight: 160, idealHeight: 260)
+            } detail: {
                 inspector(tape)
-                    .frame(minHeight: 200)
             }
         }
     }
@@ -253,6 +251,7 @@ struct TestbenchReplaySidebarView: View {
             .tag(record.seq)
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
     }
 
     private func inspector(_ tape: TestbenchTape) -> some View {

@@ -35,7 +35,8 @@ extension L10n {
         static let toggleHint = String(localized: "Show or hide the document symbol outline")
         static let collapseSymbol = String(localized: "Collapse symbol")
         static let expandSymbol = String(localized: "Expand symbol")
-        static let toggleSymbolHint = String(localized: "Show or hide nested symbols")
+        static let expandedState = String(localized: "Expanded")
+        static let collapsedState = String(localized: "Collapsed")
         static func jumpToSymbol(_ name: String) -> String { String(localized: "Jump to symbol \(name)") }
     }
 }

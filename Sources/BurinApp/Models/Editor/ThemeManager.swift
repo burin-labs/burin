@@ -60,21 +60,34 @@ class ThemeManager: ObservableObject {
     /// Singleton used by slash commands and views that don't have a parent
     /// owning a `ThemeManager`. Each top-level window observes this shared
     /// instance so `/theme <name>` applies everywhere.
-    static let shared = ThemeManager()
+    static let shared = ThemeManager(store: .shared)
 
     /// The UserDefaults instance used for persistence. Tests inject an
     /// isolated suite so parallel runs don't stomp on each other.
     private let userDefaults: UserDefaults
 
+    /// Where `BurinColors` reads the theme chosen here.
+    private let store: ActiveThemeStore
+
+    /// What macOS is set to, for the System setting.
+    @Published private(set) var systemScheme: BurinResolvedColorScheme {
+        didSet { updateActiveTheme() }
+    }
+
+    private var systemAppearance: NSKeyValueObservation?
+
     @Published var colorScheme: BurinColorScheme {
         didSet {
             userDefaults.set(colorScheme.rawValue, forKey: ThemePreferenceKeys.colorScheme)
+            updateActiveTheme()
+            logAppearance("setting changed")
         }
     }
 
     @Published var themePack: BurinThemePack {
         didSet {
             userDefaults.set(themePack.rawValue, forKey: ThemePreferenceKeys.pack)
+            updateActiveTheme()
         }
     }
 
@@ -139,11 +152,14 @@ class ThemeManager: ObservableObject {
     @Published var selectedExtensionThemeId: String? {
         didSet {
             userDefaults.set(selectedExtensionThemeId, forKey: "burin_extensionThemeId")
+            updateActiveTheme()
         }
     }
 
     /// Loaded themes (extension- or import-sourced) keyed by ID.
-    private var loadedThemes: [String: LoadedThemeRecord] = [:]
+    private var loadedThemes: [String: LoadedThemeRecord] = [:] {
+        didSet { updateActiveTheme() }
+    }
 
     /// Override the default `~/.burin/themes` directory used for persisted imported themes.
     /// Tests inject a per-suite temporary directory.
@@ -155,18 +171,47 @@ class ThemeManager: ObservableObject {
     }
 
     var colors: ThemeColors {
-        // Check for selected user/extension theme first
-        if let themeId = selectedExtensionThemeId,
-           let record = loadedThemes[themeId] {
-            return record.colors
+        selectedCustomTheme?.colors ?? builtInColors()
+    }
+
+    private var selectedCustomTheme: LoadedThemeRecord? {
+        selectedExtensionThemeId.flatMap { loadedThemes[$0] }
+    }
+
+    /// Light or dark, decided once for every surface and window. A custom theme
+    /// is one or the other, whatever the appearance setting says.
+    var activeScheme: BurinResolvedColorScheme {
+        if let custom = selectedCustomTheme { return custom.isDark ? .dark : .light }
+        return resolve(colorScheme)
+    }
+
+    func resolve(_ setting: BurinColorScheme) -> BurinResolvedColorScheme {
+        switch setting {
+        case .light: .light
+        case .dark: .dark
+        case .system: systemScheme
         }
-        return builtInColors()
+    }
+
+    /// `systemScheme` is right only while nothing sets the app's own appearance,
+    /// so "own" must always read "none".
+    private func logAppearance(_ event: String) {
+        let own = NSApplication.shared.appearance?.name.rawValue ?? "none"
+        themeManagerLogger.notice("""
+        Theme: \(event, privacy: .public); setting=\(self.colorScheme.rawValue, privacy: .public) \
+        system=\(self.systemScheme.rawValue, privacy: .public) active=\(self.activeScheme.rawValue, privacy: .public) \
+        own=\(own, privacy: .public)
+        """)
+    }
+
+    private func updateActiveTheme() {
+        store.theme = ActiveTheme(pack: themePack, scheme: activeScheme)
     }
 
     func builtInColors(for scheme: BurinResolvedColorScheme? = nil) -> ThemeColors {
         ThemeColors.builtIn(
             pack: themePack,
-            scheme: scheme ?? colorScheme.resolved()
+            scheme: scheme ?? activeScheme
         )
     }
 
@@ -334,7 +379,7 @@ class ThemeManager: ObservableObject {
                 activeIsDark = true
                 inferredName = "\(themePack.displayName) Dark"
             case .system:
-                let resolvedDark = NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                let resolvedDark = activeScheme == .dark
                 activeIsDark = resolvedDark
                 inferredName = "\(themePack.displayName) \(resolvedDark ? "Dark" : "Light")"
             }
@@ -562,10 +607,13 @@ class ThemeManager: ObservableObject {
 
     init(
         defaults: UserDefaults = .standard,
+        store: ActiveThemeStore = ActiveThemeStore(),
         importedThemesDirectory: String? = nil,
         loadBundledThemesOnInit: Bool = true
     ) {
         self.userDefaults = defaults
+        self.store = store
+        self.systemScheme = BurinResolvedColorScheme(NSApplication.shared.effectiveAppearance)
         self.importedThemesDirectoryOverride = importedThemesDirectory
         self.colorScheme = defaults.string(forKey: ThemePreferenceKeys.colorScheme)
             .flatMap(BurinColorScheme.init(rawValue:)) ?? .defaultScheme
@@ -585,6 +633,13 @@ class ThemeManager: ObservableObject {
         }
         // Pull persisted user-imported themes back into memory.
         reloadImportedThemes()
+        updateActiveTheme()
+        systemAppearance = NSApplication.shared.observe(\.effectiveAppearance) { [weak self] app, _ in
+            MainActor.assumeIsolated {
+                self?.systemScheme = BurinResolvedColorScheme(app.effectiveAppearance)
+                self?.logAppearance("app appearance changed")
+            }
+        }
     }
 }
 

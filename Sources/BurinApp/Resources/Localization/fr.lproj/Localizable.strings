@@ -1,10 +1,21 @@
+"Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Les questions des agents, les approbations et les sessions de workflow terminées, échouées ou manquées apparaîtront ici.";
+"Back to Workflows" = "Retour aux workflows";
 "Burin could not save your key. Try again." = "Burin n’a pas pu enregistrer votre clé. Réessayez.";
 /* App interface translations. Keys retain compiler interpolation types. */
+"Failed work" = "Travail échoué";
 "Folder (project root if empty)" = "Dossier (racine du projet si vide)";
 "" = "";
 " " = " ";
 "  • %@" = "  • %1$@";
 " vs " = " vs ";
+"Inbox, requests: %lld, notifications: %lld" = "Boîte de réception, demandes : %1$lld, notifications : %2$lld";
+"Learned from your sessions" = "Appris de vos sessions";
+"More tabs. Current view: %@" = "Plus d’onglets. Vue actuelle : %1$@";
+"Permission records" = "Historique des autorisations";
+"Proposed workflow changes" = "Modifications de workflow proposées";
+"Recorded changes" = "Modifications enregistrées";
+"See what agents were allowed to do in this project." = "Consultez ce que les agents ont été autorisés à faire dans ce projet.";
+"Show in sidebar" = "Afficher dans la barre latérale";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Affiche les fichiers que le rembobinage restaure et demande d’abord, ou rembobine directement. Un rembobinage qui conserverait un fichier ou ne peut pas annuler une action demande toujours.";
 "When you rewind to a message" = "Lorsque vous rembobinez jusqu’à un message";
 "\"Hello, \\(name)!\"" = "\"Bonjour, \\(name)!\"";
@@ -308,7 +319,6 @@
 "Add Hook" = "Ajouter un hook";
 "Add Kubernetes manifests" = "Ajouter des manifestes Kubernetes";
 "Add Root" = "Ajouter une racine";
-"Add Root..." = "Ajouter la racine...";
 "Add Workspace Root" = "Ajouter la racine de l’espace de travail";
 "Add a comment before requesting changes." = "Ajoutez un commentaire avant de demander des modifications.";
 "Add a cursor above" = "Ajouter un curseur au-dessus";
@@ -353,10 +363,8 @@
 "Agent activity: %@" = "Activité de l’agent : %1$@";
 "Agent model picker" = "Sélecteur de modèle de l’agent";
 "Agent pane layout" = "Disposition du panneau de l’agent";
-"Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "Les questions de l'agent, les approbations et les escalades apparaîtront ici lorsqu'une session Harn nécessitera votre intervention.";
 "Agent response complete." = "Réponse de l’agent terminée.";
 "Agent run mode" = "Mode d’exécution de l’agent";
-"Agent session notebook" = "Carnet de session de l’agent";
 "Agent sessions" = "Sessions de l’agent";
 "Agent testbench controls" = "Commandes du banc de test de l’agent";
 "Agent timeline" = "Chronologie de l'agent";
@@ -440,7 +448,6 @@
 "Approval needed" = "Approbation requise";
 "Approval policy" = "Politique d'approbation";
 "Approvals" = "Approbations";
-"Approvals, permissions, workflow history, and recovery tools. Current view: %@" = "Approbations, autorisations, historique du flux de travail et outils de récupération. Vue actuelle : %1$@";
 "Approve" = "Approuver";
 "Approve & execute" = "Approuver et exécuter";
 "Approved" = "Approuvé";
@@ -502,8 +509,6 @@
 "Auto-Review" = "Auto-révision";
 "Auto-close brackets and quotes" = "Fermer automatiquement les crochets et les guillemets";
 "Auto-detect indentation" = "Détecter automatiquement l'indentation";
-"Auto-generate conversation titles" = "Générer automatiquement les titres des conversations";
-"Auto-learned preferences" = "Préférences apprises automatiquement";
 "Auto-redeploy" = "Redéploiement automatique";
 "Auto-redeploy on save" = "Redéployer automatiquement à l'enregistrement";
 "Auto-redeploying" = "Redéploiement automatique";
@@ -785,7 +790,6 @@
 "Compare conflict" = "Conflit de comparaison";
 "Compatibility: %@" = "Compatibilité : %1$@";
 "Completed" = "Terminé";
-"Completed, failed, blocked, and missed workflow sessions will appear here." = "Les sessions de workflow terminées, échouées, bloquées et manquées apparaîtront ici.";
 "Composing day plan..." = "Composition du plan de la journée...";
 "Composition" = "Composition";
 "Composition %@ %@, %@, %lld child operations" = "Composition %1$@ %2$@, %3$@, %4$lld opérations enfants";
@@ -830,7 +834,6 @@
 "Context window:" = "Fenêtre de contexte :";
 "Continue" = "Continuer";
 "Continue %@" = "Continuer %1$@";
-"Continue (F5)" = "Continuer (F5)";
 "Continue child transcript" = "Continuer la transcription enfant";
 "Continue to privacy choices" = "Continuer vers les choix de confidentialité";
 "Continue to the demo step" = "Continuer vers l’étape de démonstration";
@@ -850,6 +853,7 @@
 "Copied %@." = "%1$@ copié.";
 "Copied profile bulletin JSON." = "Bulletin JSON du profil copié.";
 "Copy" = "Copier";
+"Copy command" = "Copier la commande";
 "Copy Block" = "Copier le bloc";
 "Copy File Name" = "Copier le nom du fichier";
 "Copy Filtered as JSON" = "Copier le filtré en JSON";
@@ -935,8 +939,6 @@
 "Current mode: actions" = "Mode actuel : actions";
 "Current mode: files" = "Mode actuel : fichiers";
 "Current model" = "Modèle actuel";
-"Current model: %@" = "Modèle actuel : %1$@";
-"Current model: %@ — Click to open AI panel (⌘B)" = "Modèle actuel : %1$@ — cliquez pour ouvrir le panneau IA (⌘B)";
 "Current structure" = "Structure actuelle";
 "Custom instructions injected into the system prompt. One rule per line works best." = "Instructions personnalisées injectées dans l’invite système. Une règle par ligne fonctionne le mieux.";
 "Custom servers" = "Serveurs personnalisés";
@@ -1123,7 +1125,6 @@
 "Edit Run Configurations..." = "Modifier les configurations d’exécution...";
 "Edit all" = "Tout modifier";
 "Edit all results in a multibuffer" = "Modifier tous les résultats dans un multibuffer";
-"Edit checkpoints" = "Modifier les points de contrôle";
 "Edit configurations..." = "Modifier les configurations...";
 "Edit file" = "Modifier le fichier";
 "Edit files yourself with AI guidance and review" = "Modifiez les fichiers vous-même avec l’assistance et la relecture de l’IA";
@@ -1388,7 +1389,6 @@
 "General" = "Général";
 "Generate" = "Générer";
 "Generated" = "Généré";
-"Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise." = "Génère des titres concis sur l’appareil — gratuit et privé — lorsque Apple Intelligence est disponible, en se repliant sinon sur le modèle cloud le moins cher.";
 "Generating edit..." = "Génération de la modification...";
 "Generator" = "Générateur";
 "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor." = "Point de terminaison générique compatible avec OpenAI configuré par l'utilisateur. Le contrat réseau qu'il utilise ne documente aucun contrôle de rétention au-delà de store, qu'un serveur local n'est pas tenu de respecter.";
@@ -1580,6 +1580,8 @@
 "Job" = "Tâche";
 "Join" = "Joindre";
 "Join the lines" = "Joindre les lignes";
+"Jump to latest" = "Aller au plus récent";
+"Scroll to the newest message and keep following" = "Faire défiler jusqu’au message le plus récent et suivre la réponse";
 "Jump to symbol %@" = "Aller au symbole %1$@";
 "Jump to the next cursor or file location" = "Aller au curseur suivant ou à l’emplacement du fichier";
 "Jump to the next search result (Enter)" = "Aller au résultat de recherche suivant (Entrée)";
@@ -1610,9 +1612,9 @@
 "LLM Model" = "Modèle LLM";
 "LLM call" = "Appel LLM";
 "LLM metadata" = "Métadonnées du LLM";
-"LLM model" = "Modèle LLM";
 "LSP servers" = "Serveurs LSP";
 "Label" = "Libellé";
+"Language and tips" = "Langue et astuces";
 "Language formatters" = "Formateurs de langue";
 "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch." = "La langue que l’agent utilise dans ses réponses. Le code, les chemins de fichiers, les noms de commandes et la sortie des outils restent dans leur forme d’origine. Modifier cela met également à jour la langue de l’interface de l’IDE au prochain lancement.";
 "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns." = "Les contextes plus grands utilisent davantage de VRAM. 32K est recommandé pour l’édition de code. Réduisez cette valeur si vous constatez des ralentissements.";
@@ -1701,7 +1703,6 @@
 "Manage Worktrees" = "Gérer les worktrees";
 "Manage Worktrees..." = "Gérer les worktrees...";
 "Manage personas..." = "Gérer les personas...";
-"Manage recovery copies" = "Gérer les copies de récupération";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Modèles facultatifs sur l’appareil qui vérifient les pages web et les résultats des outils MCP à la recherche d’instructions destinées à l’agent. Utilisés lorsque Défense contre l’injection de prompt est réglée sur ML locale.";
 "Manifest" = "Manifeste";
 "Manifest default (%@)" = "Valeur par défaut du manifeste (%1$@)";
@@ -1808,9 +1809,11 @@
 "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON." = "Capitaine de la file d’attente des PR multi-dépôts. Harn gère l’orchestration ; cette interface reflète le dernier balayage et le JSON du cycle de vie.";
 "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses." = "Muse Wonder est proposé uniquement en mode standard sur le Model API, qui n’entraîne pas sur les requêtes ni sur les réponses.";
 "Name" = "Nom";
+"Name sessions from the work" = "Nommer les sessions à partir du travail";
+"Name sessions on this device" = "Nommer les sessions sur cet appareil";
+"Use my first line" = "Utiliser ma première ligne";
 "Name is required" = "Le nom est requis";
 "Name:" = "Nom :";
-"Navigate" = "Naviguer";
 "Navigate to this code scope" = "Naviguer vers cette portée de code";
 "Needs attention" = "Nécessite une attention";
 "Needs review" = "Nécessite une révision";
@@ -2096,7 +2099,6 @@
 "Open all search results in a multibuffer for batch editing" = "Ouvrir tous les résultats de recherche dans un multibuffer pour l'édition par lots";
 "Open another terminal tab" = "Ouvrir un autre onglet de terminal";
 "Open as draft" = "Ouvrir comme brouillon";
-"Open background tasks" = "Ouvrir les tâches en arrière-plan";
 "Open child run" = "Ouvrir l'exécution enfant";
 "Open delegated task explorer (%lld)" = "Ouvrir l'explorateur des tâches déléguées (%1$lld)";
 "Open dispatcher sessions" = "Ouvrir les sessions du répartiteur";
@@ -2136,12 +2138,8 @@
 "Open tabs" = "Ouvrir les onglets";
 "Open task canvas" = "Ouvrir le canevas des tâches";
 "Open the %@ persona in the manager" = "Ouvrir la persona %1$@ dans le gestionnaire";
-"Open the AI chat panel" = "Ouvrir le panneau de discussion IA";
-"Open the about window" = "Ouvrir la fenêtre À propos";
-"Open the background task panel" = "Ouvrir le panneau des tâches en arrière-plan";
 "Open the bundled Burin demo project and start the guided agent task." = "Ouvrez le projet de démonstration Burin intégré et lancez la tâche d’agent guidée.";
 "Open the bundled demo project and start the agent prompt" = "Ouvrez le projet de démonstration inclus et lancez l’invite de l’agent";
-"Open the edit checkpoints popover" = "Ouvrir le popover des points de contrôle de modification";
 "Open the file in the editor to review the full diff" = "Ouvrir le fichier dans l’éditeur pour examiner le diff complet";
 "Open the file search and command palette, including %@…" = "Ouvrir la recherche de fichiers et la palette de commandes, y compris %1$@…";
 "Open the file search and command palette, including Load skill…" = "Ouvrir la recherche de fichiers et la palette de commandes, y compris Charger la compétence…";
@@ -2149,9 +2147,7 @@
 "Open the notebook" = "Ouvrir le notebook";
 "Open the notifications center" = "Ouvrir le centre de notifications";
 "Open the package repository (one-click install is a follow-up)." = "Ouvrir le dépôt de paquets (l’installation en un clic est une étape suivante).";
-"Open the pending edits popover" = "Ouvrir le popover des modifications en attente";
 "Open the project diff view" = "Ouvrir la vue des différences du projet";
-"Open the session notebook for the running agent" = "Ouvrir le notebook de session de l’agent en cours d’exécution";
 "Open the setup wizard to customize your editor" = "Ouvrir l’assistant de configuration pour personnaliser votre éditeur";
 "Open the unified review surface for all pending changes" = "Ouvrir la surface de revue unifiée pour toutes les modifications en attente";
 "Open this assistant response as a markdown file in the editor" = "Ouvrir cette réponse de l’assistant comme fichier Markdown dans l’éditeur";
@@ -2252,8 +2248,6 @@
 "Patch no longer matches line %lld: expected %@, found %@" = "Le patch ne correspond plus à la ligne %1$lld : attendu %2$@, trouvé %3$@";
 "Path:" = "Chemin :";
 "Pause" = "Pause";
-"Pause (F6)" = "Pause (F6)";
-"Pause (⌘⌃Y)" = "Pause (⌘⌃Y)";
 "Pause all panes" = "Mettre tous les volets en pause";
 "Pause teaching replay" = "Mettre en pause la relecture pédagogique";
 "Pause to evaluate" = "Mettre en pause pour évaluer";
@@ -2272,7 +2266,6 @@
 "Pending approval requests" = "Demandes d’approbation en attente";
 "Pending changes: %lld" = "Modifications en attente : %1$lld";
 "Pending comments: %lld" = "Commentaires en attente : %1$lld";
-"Pending edits awaiting approval" = "Modifications en attente d’approbation";
 "Pending permission requests" = "Demandes d’autorisation en attente";
 "Pending review" = "En attente de révision";
 "Per-model breakdown" = "Répartition par modèle";
@@ -2360,7 +2353,6 @@
 "Project diff" = "Diff du projet";
 "Project name" = "Nom du projet";
 "Project root" = "Racine du projet";
-"Project root %@" = "Racine du projet %1$@";
 "Promoted: %@" = "Promu : %1$@";
 "Promotion / rollback" = "Promotion / annulation";
 "Prompt" = "Invite";
@@ -2416,7 +2408,6 @@
 "Raw record" = "Enregistrement brut";
 "Re-anchor" = "Réancrer";
 "Re-anchor Workspace" = "Réancrer l’espace de travail";
-"Re-anchor Workspace..." = "Réancrer l’espace de travail...";
 "Re-check" = "Revérifier";
 "Reachable" = "Atteignable";
 "Read /.well-known/mcp.json and fill the MCP endpoint." = "Lisez /.well-known/mcp.json et renseignez le point de terminaison MCP.";
@@ -2449,9 +2440,7 @@
 "Recording" = "Enregistrement";
 "Records: %lld" = "Enregistrements : %1$lld";
 "Recover unsaved changes?" = "Récupérer les modifications non enregistrées ?";
-"Recovery" = "Récupération";
 "Recovery copies" = "Copies de récupération";
-"Recovery copies enabled" = "Copies de récupération activées";
 "Redacted paths:" = "Chemins expurgés :";
 "Redaction" = "Expurgation";
 "Redo" = "Rétablir";
@@ -2517,6 +2506,8 @@
 "Remove worktree at %@?\nBranch: %@" = "Supprimer l’arbre de travail à %1$@ ?\nBranche : %2$@";
 "Removed" = "Supprimé";
 "Rename" = "Renommer";
+"Rename chat" = "Renommer la discussion";
+"Rename chat..." = "Renommer la discussion...";
 "Rename %@" = "Renommer %1$@";
 "Rename Symbol" = "Renommer le symbole";
 "Rename everywhere" = "Renommer partout";
@@ -2606,7 +2597,6 @@
 "Reset to Auto-Detect" = "Réinitialiser sur Détection automatique";
 "Reset to default" = "Réinitialiser par défaut";
 "Reset to defaults" = "Réinitialiser les valeurs par défaut";
-"Reset to profile defaults" = "Réinitialiser les valeurs par défaut du profil";
 "Residual risk: %@" = "Risque résiduel : %1$@";
 "Resolve" = "Résoudre";
 "Resolve conflicts manually, then save" = "Résolvez les conflits manuellement, puis enregistrez";
@@ -2662,12 +2652,10 @@
 "Reuse last: %@%@" = "Réutiliser le dernier : %1$@%2$@";
 "Reveal Current Root" = "Afficher la racine actuelle";
 "Reveal in Finder" = "Afficher dans le Finder";
-"Reveal project root in Finder" = "Afficher la racine du projet dans le Finder";
 "Reveal receipt in Finder" = "Afficher le reçu dans le Finder";
 "Reveal run" = "Afficher l'exécution";
 "Reveal run log" = "Afficher le journal d'exécution";
 "Reveal snapshot" = "Afficher l'instantané";
-"Reveal the project root in Finder" = "Afficher la racine du projet dans le Finder";
 "Reveal the recording in Finder" = "Afficher l'enregistrement dans le Finder";
 "Review" = "Révision";
 "Review & create" = "Réviser et créer";
@@ -2942,7 +2930,6 @@
 "Show more or less of the transcript" = "Afficher plus ou moins de la transcription";
 "Show omitted lines" = "Afficher les lignes omises";
 "Show or hide agent sessions" = "Afficher ou masquer les sessions de l’agent";
-"Show or hide nested symbols" = "Afficher ou masquer les symboles imbriqués";
 "Show or hide replace controls" = "Afficher ou masquer les contrôles de remplacement";
 "Show or hide replace options" = "Afficher ou masquer les options de remplacement";
 "Show or hide the assistant" = "Afficher ou masquer l’assistant";
@@ -2950,6 +2937,7 @@
 "Show or hide the diff" = "Afficher ou masquer le diff";
 "Show or hide the document symbol outline" = "Afficher ou masquer le plan des symboles du document";
 "Show or hide the performance overlay" = "Afficher ou masquer la superposition de performances";
+"Show or hide the file sidebar" = "Afficher ou masquer la barre latérale des fichiers";
 "Show or hide the terminal" = "Afficher ou masquer le terminal";
 "Show or hide this file patch" = "Afficher ou masquer ce patch de fichier";
 "Show or hide who changed each line" = "Afficher ou masquer qui a modifié chaque ligne";
@@ -2971,7 +2959,6 @@
 "Shown" = "Affiché";
 "Shows at most one confidence-gated tip from grounded editor and project-context signals." = "Affiche au plus une astuce avec garde de confiance à partir de signaux d’éditeur ancré et de contexte de projet.";
 "Shows cursor ghost text and next-edit predictions. Press Tab to accept or jump through predicted edits." = "Affiche le texte fantôme du curseur et les prédictions de la prochaine modification. Appuyez sur Tab pour accepter ou parcourir les modifications prédites.";
-"Shows delegated worker activity, task timelines, and results" = "Affiche l’activité des workers délégués, les chronologies des tâches et les résultats";
 "Shows development tools detected on your system. Install missing tools to unlock project templates that require them." = "Affiche les outils de développement détectés sur votre système. Installez les outils manquants pour déverrouiller les modèles de projet qui en ont besoin.";
 "Shows fix suggestions when opening projects with missing tools. No token cost." = "Affiche des suggestions de correction lors de l’ouverture de projets dont les outils sont manquants. Aucun coût en jetons.";
 "Shows internal pipeline steps, LLM calls, and builtin invocations in the agent sidebar." = "Affiche les étapes internes du pipeline, les appels LLM et les invocations intégrées dans la barre latérale de l’agent.";
@@ -3082,12 +3069,6 @@
 "Steer the agent" = "Diriger l’agent";
 "Step %lld" = "Étape %1$lld";
 "Step %lld of %lld" = "Étape %1$lld sur %2$lld";
-"Step Into (F11)" = "Entrer dans (F11)";
-"Step Out (Shift+F11)" = "Sortir (Shift+F11)";
-"Step Over (F10)" = "Passer (F10)";
-"Step in (F7)" = "Passer à l’étape suivante (F7)";
-"Step out (F8)" = "Revenir en arrière (F8)";
-"Step over (F6)" = "Passer au-dessus (F6)";
 "Stepping in..." = "Entrée dans la fonction...";
 "Stepping out..." = "Sortie de la fonction...";
 "Stepping..." = "Exécution pas à pas...";
@@ -3095,14 +3076,12 @@
 "Steps: %lld" = "Étapes : %1$lld";
 "Stop" = "Arrêter";
 "Stop %@. Active sessions will be terminated." = "Arrêter %1$@. Les sessions actives seront terminées.";
-"Stop (Shift+F5)" = "Arrêter (Shift+F5)";
 "Stop Generation" = "Arrêter la génération";
 "Stop highlighting this failure" = "Arrêter la mise en surbrillance de cet échec";
 "Stop local server" = "Arrêter le serveur local";
 "Stop on entry" = "Arrêter à l’entrée";
 "Stop on-device dictation" = "Arrêter la dictée sur l’appareil";
 "Stop the current agent operation" = "Arrêter l’opération en cours de l’agent";
-"Stop the current debugging session" = "Arrêter la session de débogage en cours";
 "Stopped" = "Arrêté";
 "Stops what the agent is doing so it reads this first." = "Arrête ce que fait l’agent afin qu’il lise ceci en premier.";
 "Stored completions are off unless store is true; the separate abuse-monitoring store is an account-level application, not a request field." = "Les complétions stockées sont désactivées sauf si store est true ; le stockage séparé de surveillance des abus est une application au niveau du compte, pas un champ de requête.";
@@ -3306,6 +3285,7 @@
 "Toggle Diff View" = "Basculer la vue des différences";
 "Toggle Git Blame" = "Basculer Git Blame";
 "Toggle Markdown Preview" = "Basculer l’aperçu Markdown";
+"Toggle File Sidebar" = "Afficher/masquer la barre latérale des fichiers";
 "Toggle Terminal" = "Basculer le terminal";
 "Toggle between file search and command palette" = "Basculer entre la recherche de fichiers et la palette de commandes";
 "Toggle include and exclude search filters" = "Basculer les filtres de recherche d’inclusion et d’exclusion";
@@ -3471,7 +3451,6 @@
 "When on, Burin spawns Harn with the OTLP exporter configured to use the endpoint below. The current session-redaction policy still scrubs auth headers and OAuth tokens before they leave the process." = "Lorsqu’il est activé, Burin lance Harn avec l’exportateur OTLP configuré pour utiliser le point de terminaison ci-dessous. La politique actuelle de masquage de session continue de nettoyer les en-têtes d’authentification et les jetons OAuth avant qu’ils ne quittent le processus.";
 "When the Ship Captain proposes a candidate slice, it will appear here for ≤1-minute review." = "Lorsque le Ship Captain propose une tranche candidate, elle apparaîtra ici pour une révision de ≤1 minute.";
 "When the agent sees this" = "Lorsque l’agent voit ceci";
-"Where Burin can send model requests" = "Où Burin peut envoyer les requêtes de modèle";
 "Where model requests may go" = "Où les requêtes de modèle peuvent aller";
 "Whether the terminal follows the editor appearance or stays dark/light." = "Indique si le terminal suit l’apparence de l’éditeur ou reste sombre/clair.";
 "Whole word" = "Mot entier";
@@ -3487,9 +3466,6 @@
 "Worker branch and base ref are required for review actions." = "La branche de travail et la référence de base sont requises pour les actions de révision.";
 "Workflow" = "Flux de travail";
 "Workflow %@" = "Flux de travail %1$@";
-"Workflow Center" = "Centre de workflow";
-"Workflow Proposals" = "Propositions de flux de travail";
-"Workflow crystallization" = "Cristallisation du flux de travail";
 "Workflow inbox" = "Boîte de réception du flux de travail";
 "Workflow notifications: %lld" = "Notifications de workflow : %1$lld";
 "Workflows" = "Flux de travail";
@@ -3914,6 +3890,7 @@
 "Wait for the recording to finish." = "Attendez la fin de l'enregistrement.";
 "Wait for the replay to finish." = "Attendez la fin de la relance.";
 "Wall time" = "Durée réelle";
+"Working with the agent" = "Travailler avec l'agent";
 "Record a run" = "Enregistrer une exécution";
 "Record" = "Enregistrer";
 "Check" = "Vérification";
@@ -3937,6 +3914,7 @@
 "This check already passes before the agent works, so it can't show the task was done." = "Cette vérification réussit déjà avant que l'agent ne travaille : elle ne peut donc pas montrer que la tâche est faite.";
 "Type a check for this task, such as a test that fails today." = "Saisissez une vérification propre à cette tâche, par exemple un test qui échoue aujourd'hui.";
 "Passed before the agent worked" = "Réussie avant le travail de l'agent";
+"Permissions & privacy" = "Autorisations et confidentialité";
 "Calls" = "Appels";
 "Teaching" = "Apprentissage";
 "Model call" = "Appel au modèle";
@@ -3953,7 +3931,10 @@
 "%lld prompt files" = "%lld fichiers de prompt";
 "Removed lines are the original's; added lines are the replay's." = "Les lignes supprimées sont celles de l'original ; les lignes ajoutées sont celles de la relance.";
 "Check command" = "Commande de vérification";
+"Code suggestions" = "Suggestions de code";
+"Commands and debugging" = "Commandes et débogage";
 "The run passes when this command, such as make test, exits 0 in the agent's copy of the project." = "L'exécution réussit lorsque cette commande, par exemple make test, se termine avec 0 dans la copie du projet de l'agent.";
+"Tools & skills" = "Outils et compétences";
 "%lld tool calls" = "%lld appels d'outils";
 "%@ · %@" = "%@ · %@";
 "Added by the runtime, not editable" = "Ajouté par l'environnement d'exécution, non modifiable";
@@ -3963,6 +3944,7 @@
 "(commands not recorded)" = "(commandes non enregistrées)";
 "(command not recorded)" = "(commande non enregistrée)";
 "(not recorded)" = "(non enregistré)";
+"Add Folder to Project..." = "Ajouter un dossier au projet...";
 "Preselected when you add another folder to this workspace. You can change it for each folder. Approval mode sets which actions need your OK." = "Présélectionné lorsque vous ajoutez un autre dossier à cet espace de travail. Vous pouvez le modifier pour chaque dossier. Le mode d’approbation définit les actions qui nécessitent votre accord.";
 "Show end-of-turn summary" = "Afficher un résumé en fin de tour";
 "After each agent turn, show a short card with where things stand, what was done, and what comes next." = "Après chaque tour de l’agent, affiche une courte carte indiquant où en sont les choses, ce qui a été fait et la suite.";
@@ -3987,3 +3969,26 @@
 "Using the key from %@" = "Utilisation de la clé de %@";
 "Built-in prompts can't be kept yet. Copy the edited text to use it elsewhere." = "Les prompts intégrés ne peuvent pas encore être conservés. Copiez le texte modifié pour l'utiliser ailleurs.";
 "Kept: %lld. Not kept yet: %lld." = "Conservées : %lld. Pas encore conservées : %lld.";
+"Reveal Project in Finder" = "Afficher le projet dans le Finder";
+"Review Agent Changes" = "Examiner les modifications de l’agent";
+"Debug Current File" = "Déboguer le fichier actuel";
+"Analyze Project Conventions..." = "Analyser les conventions du projet...";
+"Appearance & accessibility" = "Apparence et accessibilité";
+"Approvals and safety" = "Approbations et sécurité";
+"Change Project Folder..." = "Changer le dossier du projet...";
+"Continue debugging" = "Continuer le débogage";
+"Find Next" = "Rechercher le suivant";
+"Find Previous" = "Rechercher le précédent";
+"Pause debugging" = "Suspendre le débogage";
+"Rename Symbol..." = "Renommer le symbole...";
+"Step Into" = "Entrer dans";
+"Step Out" = "Sortir";
+"Step Over" = "Passer";
+"Step into" = "Entrer dans";
+"Step out" = "Sortir";
+"Step over" = "Passer";
+"Stop debugging" = "Arrêter le débogage";
+"Toggle Breakpoint" = "Activer/désactiver le point d’arrêt";
+"Toggle Comment" = "Commenter/décommenter";
+"Could not refresh your chats" = "Impossible d’actualiser vos discussions";
+"Some chats may be missing or out of date. The chat you have open is not affected." = "Certaines discussions peuvent manquer ou ne pas être à jour. La discussion ouverte n’est pas affectée.";

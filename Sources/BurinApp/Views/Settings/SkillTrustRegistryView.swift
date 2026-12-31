@@ -17,35 +17,44 @@ struct SkillTrustRegistryView: View {
     @State private var selectedSkill: SkillTrustRegistrySkillRecord?
 
     var body: some View {
-        SkillTrustRegistryContent(
-            snapshot: SkillTrustRegistrySnapshot(
-                trustedSigners: store.trustedSigners,
-                skills: store.skills,
-                loadError: store.loadError,
-                isRefreshing: store.isRefreshing
-            ),
-            onRefresh: { store.refresh(projectRoot: projectRoot) },
-            onAddSigner: { showAddSignerSheet = true },
-            onRemoveSigner: { fingerprint in
-                Task {
-                    await store.removeSigner(fingerprint: fingerprint, projectRoot: projectRoot)
-                }
-            },
-            onSelectSkill: { skill in selectedSkill = skill }
-        )
-        .onAppear { store.refresh(projectRoot: projectRoot) }
-        .sheet(isPresented: $showAddSignerSheet) {
-            AddSignerSheet(projectRoot: projectRoot, store: store)
-        }
-        .sheet(item: $selectedSkill) { skill in
-            SkillTrustDetailSheet(skill: skill)
+        Section {
+            SkillTrustRegistryContent(
+                snapshot: SkillTrustRegistrySnapshot(
+                    trustedSigners: store.trustedSigners,
+                    skills: store.skills,
+                    loadError: store.loadError,
+                    isRefreshing: store.isRefreshing
+                ),
+                onAddSigner: { showAddSignerSheet = true },
+                onRemoveSigner: { fingerprint in
+                    Task {
+                        await store.removeSigner(fingerprint: fingerprint, projectRoot: projectRoot)
+                    }
+                },
+                onSelectSkill: { skill in selectedSkill = skill }
+            )
+            .onAppear { store.refresh(projectRoot: projectRoot) }
+            .sheet(isPresented: $showAddSignerSheet) {
+                AddSignerSheet(projectRoot: projectRoot, store: store)
+            }
+            .sheet(item: $selectedSkill) { skill in
+                SkillTrustDetailSheet(skill: skill)
+            }
+        } header: {
+            SettingsSectionHeader(
+                SettingsRow.skillTrust.title,
+                help: SettingsRow.skillTrust.help,
+                anchor: .row(.skillTrust)
+            ) {
+                if store.isRefreshing { ProgressView() }
+                Button(SettingsL10n.Skills.refresh) { store.refresh(projectRoot: projectRoot) }
+            }
         }
     }
 }
 
 private struct SkillTrustRegistryContent: View {
     let snapshot: SkillTrustRegistrySnapshot
-    let onRefresh: () -> Void
     let onAddSigner: () -> Void
     let onRemoveSigner: (String) -> Void
     let onSelectSkill: (SkillTrustRegistrySkillRecord) -> Void
@@ -60,43 +69,21 @@ private struct SkillTrustRegistryContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            header
             if let loadError = snapshot.loadError {
                 errorBanner(loadError)
             }
             trustedSignersSection
             discoveredSkillsSection
         }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.skillTrust)
-    }
-
-    private var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(SettingsRow.skillTrust.title)
-                    .font(.burin(BurinFontSize.title, weight: .semibold))
-                Text(SettingsRow.skillTrust.help)
-                    .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.gray)
-            }
-            Spacer()
-            if snapshot.isRefreshing {
-                ProgressView()
-                    .controlSize(.small)
-            }
-            Button(SettingsL10n.Skills.refresh, action: onRefresh)
-                .font(.burin(BurinFontSize.label))
-        }
     }
 
     private func errorBanner(_ message: String) -> some View {
         Text(message)
             .font(.burin(BurinFontSize.caption))
-            .foregroundColor(.red.opacity(0.9))
+            .foregroundColor(BurinColors.danger.opacity(0.9))
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.red.opacity(0.08))
+            .background(BurinColors.danger.opacity(0.08))
             .continuousCornerRadius(BurinCornerRadius.sm)
     }
 
@@ -139,16 +126,16 @@ private struct SkillTrustRegistryContent: View {
                 .frame(width: signerColumns[0], alignment: .leading)
             Text(signer.label?.isEmpty == false ? signer.label ?? "" : "—")
                 .font(.burin(BurinFontSize.caption))
-                .foregroundColor(signer.label?.isEmpty == false ? .primary : .gray)
+                .foregroundColor(signer.label?.isEmpty == false ? .primary : BurinColors.textMuted)
                 .lineLimit(1)
                 .frame(width: signerColumns[1], alignment: .leading)
             Text(signer.formattedAddedAt)
                 .font(.burin(BurinFontSize.caption))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
                 .frame(width: signerColumns[2], alignment: .leading)
             Button(action: { onRemoveSigner(signer.fingerprint) }, label: {
                 Image(systemName: "trash")
-                    .foregroundColor(.red.opacity(0.85))
+                    .foregroundColor(BurinColors.danger.opacity(0.85))
             })
             .buttonStyle(.plain)
             .plainButtonHover()
@@ -201,24 +188,24 @@ private struct SkillTrustRegistryContent: View {
                 if !skill.description.isEmpty {
                     Text(skill.description)
                         .font(.burin(BurinFontSize.caption))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                         .lineLimit(1)
                 }
             }
             .frame(width: skillColumns[0], alignment: .leading)
             Text(skill.versionDisplay)
                 .font(.system(.caption, design: .monospaced))
-                .foregroundColor(skill.version == nil ? .gray : .primary)
+                .foregroundColor(skill.version == nil ? BurinColors.textMuted : .primary)
                 .frame(width: skillColumns[1], alignment: .leading)
             Text(skill.sourceLayer)
                 .font(.burin(BurinFontSize.caption))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
                 .frame(width: skillColumns[2], alignment: .leading)
             provenanceBadge(skill.provenance)
                 .frame(width: skillColumns[3], alignment: .leading)
             Text(skill.signerFingerprint ?? "—")
                 .font(.system(.caption, design: .monospaced))
-                .foregroundColor(skill.signerFingerprint == nil ? .gray : .primary)
+                .foregroundColor(skill.signerFingerprint == nil ? BurinColors.textMuted : .primary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(width: skillColumns[4], alignment: .leading)
@@ -254,7 +241,7 @@ private struct SkillTrustRegistryContent: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(BurinColors.surfaceSubtle)
         .continuousCornerRadius(BurinCornerRadius.md)
     }
 
@@ -263,7 +250,7 @@ private struct SkillTrustRegistryContent: View {
             ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
                 Text(title)
                     .font(.burin(BurinFontSize.caption, weight: .semibold))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                     .frame(width: columns[index], alignment: .leading)
             }
         }
@@ -274,7 +261,7 @@ private struct SkillTrustRegistryContent: View {
     private func emptyRow(_ message: String) -> some View {
         Text(message)
             .font(.burin(BurinFontSize.body))
-            .foregroundColor(.gray)
+            .foregroundColor(BurinColors.textMuted)
             .padding(.horizontal, 12)
             .padding(.vertical, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -299,7 +286,7 @@ private struct AddSignerSheet: View {
                 .font(.burin(BurinFontSize.title, weight: .semibold))
             Text(SettingsL10n.SkillTrust.addTrustedSignerHelp)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
             TextField(SettingsL10n.SkillTrust.signerSourcePlaceholder, text: $sourceInput)
                 .textFieldStyle(.burin)
             TextField(SettingsL10n.SkillTrust.optionalLabel, text: $labelInput)
@@ -307,7 +294,7 @@ private struct AddSignerSheet: View {
             if let submitError {
                 Text(submitError)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.red.opacity(0.9))
+                    .foregroundColor(BurinColors.danger.opacity(0.9))
             }
             Spacer()
             HStack {
@@ -356,7 +343,7 @@ private struct SkillTrustDetailSheet: View {
                         .font(.burin(BurinFontSize.title, weight: .semibold))
                     Text(skill.origin)
                         .font(.burin(BurinFontSize.caption))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                         .textSelection(.enabled)
                 }
                 Spacer()
@@ -370,7 +357,7 @@ private struct SkillTrustDetailSheet: View {
                 Button(action: { dismiss() }, label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.burin(BurinFontSize.title))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                 })
                 .buttonStyle(.plain)
                 .plainButtonHover()
@@ -384,7 +371,7 @@ private struct SkillTrustDetailSheet: View {
                     .textSelection(.enabled)
             }
             .padding(12)
-            .background(Color(nsColor: .textBackgroundColor))
+            .background(BurinColors.surfaceSubtle)
             .continuousCornerRadius(BurinCornerRadius.sm)
             Text(SettingsL10n.SkillTrust.rawFrontmatterJSON)
                 .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
@@ -395,7 +382,7 @@ private struct SkillTrustDetailSheet: View {
                     .textSelection(.enabled)
             }
             .padding(12)
-            .background(Color(nsColor: .textBackgroundColor))
+            .background(BurinColors.surfaceSubtle)
             .continuousCornerRadius(BurinCornerRadius.sm)
         }
         .padding(20)
@@ -531,22 +518,22 @@ enum SkillTrustRegistryProvenance: Equatable {
     var foregroundColor: Color {
         switch self {
         case .trusted:
-            return .green
+            return BurinColors.success
         case .signedUnknownSigner:
-            return .orange
+            return BurinColors.warning
         case .unsigned:
-            return .gray
+            return BurinColors.textMuted
         }
     }
 
     var backgroundColor: Color {
         switch self {
         case .trusted:
-            return Color.green.opacity(0.14)
+            return BurinColors.success.opacity(0.14)
         case .signedUnknownSigner:
-            return Color.orange.opacity(0.14)
+            return BurinColors.warning.opacity(0.14)
         case .unsigned:
-            return Color.gray.opacity(0.14)
+            return BurinColors.textMuted.opacity(0.14)
         }
     }
 }
@@ -861,7 +848,6 @@ private struct SkillTrustRegistryError: LocalizedError {
             loadError: nil,
             isRefreshing: false
         ),
-        onRefresh: {},
         onAddSigner: {},
         onRemoveSigner: { _ in },
         onSelectSkill: { _ in }

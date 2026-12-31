@@ -17,8 +17,11 @@ struct PanelBoundaryDivider: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        // A color fills a safe area it touches, which here is the title bar:
+        // the line under the tabs would cover them.
         Divider().overlay(
-            BurinColors.boundary(.panel, increasedContrast: contrast == .increased)
+            BurinColors.boundary(.panel, increasedContrast: contrast == .increased),
+            ignoresSafeAreaEdges: []
         )
     }
 }
@@ -45,7 +48,6 @@ struct DraggableDivider: View {
 
     @State private var isHovering = false
     @State private var dragStartSize: CGFloat?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
     /// Hit area width/height. It overhangs the neighboring panes instead of
@@ -97,6 +99,8 @@ struct DraggableDivider: View {
                 height: direction == .horizontal ? Self.hitArea : nil
             )
             .contentShape(Rectangle())
+            // The top of a vertical divider is in the title bar.
+            .background { if direction == .vertical { WindowDragArea() } }
             .onHover { hovering in
                 isHovering = hovering
                 updateCursor(hovering: hovering)
@@ -124,7 +128,7 @@ struct DraggableDivider: View {
                 height: direction == .horizontal ? lineThickness : nil
             )
             .shadow(color: isHovering ? BurinColors.accent.opacity(0.3) : .clear, radius: 4)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isHovering)
+            .animation(BurinMotion.quick, value: isHovering)
     }
 
     // MARK: - Gesture

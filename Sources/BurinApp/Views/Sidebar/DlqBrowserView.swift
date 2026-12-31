@@ -88,8 +88,9 @@ struct DlqBrowserView: View {
 
             Divider().padding(.top, BurinSpacing.sm)
 
-            HSplitView {
+            SidebarListDetail {
                 listColumn
+            } detail: {
                 detailColumn
             }
         }
@@ -153,14 +154,12 @@ struct DlqBrowserView: View {
         let entries = store.filteredDlqEntries
         if entries.isEmpty {
             DlqEmptyState(isFiltered: store.dlqFilter.isActive)
-                .frame(minWidth: 280)
         } else {
             DlqEntryList(
                 entries: entries,
                 selectedID: $store.selectedDlqEntryID,
                 multiSelection: $store.dlqMultiSelection
             )
-            .frame(minWidth: 280)
         }
     }
 
@@ -183,10 +182,8 @@ struct DlqBrowserView: View {
                 exportFailureMessage: exportFailureMessage,
                 onClearExportError: { exportFailureMessage = nil }
             )
-            .frame(minWidth: 360)
         } else {
             DlqDetailPlaceholder()
-                .frame(minWidth: 360)
         }
     }
 }
@@ -266,7 +263,7 @@ private struct DlqFilterBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: BurinSpacing.sm) {
+            FlowLayout(spacing: BurinSpacing.sm) {
                 filterMenu(
                     label: String(localized: "Trigger"),
                     selection: $trigger,
@@ -292,8 +289,7 @@ private struct DlqFilterBar: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
-                .frame(maxWidth: 130)
-                Spacer()
+                .fixedSize()
                 if isActive {
                     Button("Clear", action: onClear)
                         .buttonStyle(.borderless)
@@ -346,11 +342,10 @@ private struct DlqBulkActionBar: View {
     let onClear: () -> Void
 
     var body: some View {
-        HStack(spacing: BurinSpacing.sm) {
+        FlowLayout(spacing: BurinSpacing.sm) {
             Text(selectedCount == 0 ? "Select rows to enable bulk actions." : "\(selectedCount) selected")
                 .font(.burin(BurinFontSize.micro))
                 .foregroundColor(.secondary)
-            Spacer()
             Button("Replay all", action: onReplay)
                 .buttonStyle(.burinPrimary)
                 .controlSize(.small)
@@ -433,9 +428,11 @@ private struct DlqEntryList: View {
                     }
                 )
                 .tag(entry.id)
+                .sidebarRow(isSelected: selectedID == entry.id)
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
     }
 }
 
