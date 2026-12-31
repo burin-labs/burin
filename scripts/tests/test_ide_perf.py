@@ -127,6 +127,22 @@ class FrontFileTests(unittest.TestCase):
                 self.front(text, title)
 
 
+class VisibleLineTests(unittest.TestCase):
+    def shown(self, first, last, length=20):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "a.c").write_text("abc\n" * 5)
+            seen = {"first": first, "last": last, "caret": 0, "length": length}
+            trial = types.SimpleNamespace(project=Path(folder), keys={"editor_at": [0.5, 0.5]}, driver=lambda *_, **__: seen)
+            return ide_perf.Trial.lines(trial, "a.c")
+
+    def test_the_end_of_the_file_is_told_from_the_line_before_it(self):
+        self.assertEqual([self.shown(8, last)[key] for last in (20, 16) for key in ("first", "last", "count")], [3, 5, 5, 3, 4, 5])
+
+    def test_an_editor_holding_other_text_is_invalid(self):
+        with self.assertRaises(ide_perf.Invalid):
+            self.shown(0, 4, length=8)
+
+
 class LibraryTests(unittest.TestCase):
     def test_a_changed_or_unrecorded_library_is_reported(self):
         old, new = ({"app": {"libraries": {"swift-tree-sitter": sha}}} for sha in ("08ef81e", "abc1234"))

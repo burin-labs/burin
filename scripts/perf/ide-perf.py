@@ -333,7 +333,7 @@ class Trial:
 
     def launch(self, **extra):
         self.record.unlink(missing_ok=True)
-        args = list(self.options.arg)
+        args = self.options.arg + extra.pop("args", [])
         if self.options.keymap not in ("vscode", "zed", "sublime"):
             # Those three read their own arguments: Sublime opens a file named YES.
             args = ["-ApplePersistenceIgnoreState", "YES"] + args
@@ -665,6 +665,106 @@ class Trial:
         finally:
             self.stop_model()
 
+    def relaunch(self, *args):
+        """A fresh start with first-run state, for a closer look by name. The
+        arguments hold for this launch only and change no saved setting."""
+        self.driver("quit")
+        prepare_burin_home(self.work / "home", self.project)
+        self.launch(args=["-AppleShowScrollBars", "Always", *args])
+        self.driver("frame", size=WINDOW)
+        self.open_project()
+        self.driver("frame", size=WINDOW)
+        self.background()
+
+    def lines(self, name):
+        """What the editor shows, as line numbers counted from 1."""
+        text = (self.project / name).read_text()
+        seen = self.driver("view", at=self.keys["editor_at"])
+        if seen["length"] != len(text):
+            raise Invalid(f"the editor holds {seen['length']} characters and {name} has {len(text)}")
+        # `last` is one past the last character shown, often a line's newline.
+        line = {key: text.count("\n", 0, max(0, seen[key] - (key == "last"))) + 1 for key in ("first", "last", "caret")}
+        return {**seen, **line, "count": text.count("\n")}
+
+    def large_scroll(self):
+        """Opens the 50,000-line file and drags to its end at once, then to the
+        middle, then to the end again once the app is calm."""
+        found, at = {}, self.keys["editor_at"]
+        self.driver("act", key=self.keys["quick_open"], min_area=0.02)
+        self.driver("act", text="large.c", measure=False)
+        self.driver("record", path=str(self.options.out / f"{self.label}-{self.index}-large_scroll.mp4"))
+        try:
+            opened = self.driver("act", key="return", min_area=0.05, timeout_ms=30_000, settle=False)
+            for step, to in (("end", 1), ("middle", 0.5), ("end_again", 1)):
+                if step == "end_again":
+                    self.background()
+                moved = self.driver("drag_bar", at=at, to=to, watch_ms=3_000)
+                then = self.lines("large.c")
+                self.picture(f"large_scroll-{step}")
+                time.sleep(5)
+                now = self.lines("large.c")
+                print(f"    {step}: {moved}, lines {then['first']}-{then['last']} then {now['first']}-{now['last']} of {now['count']}, "
+                      f"scroll bar at {then['bar']:.4f} then {now['bar']:.4f}", file=sys.stderr)
+                found.update({f"{step}_blank_ms": moved["blank_ms"], f"{step}_last_repaint_ms": moved["last_repaint_ms"],
+                              f"{step}_drift_lines": abs(now["first"] - then["first"])})
+                if to == 1:
+                    found[f"{step}_missing_lines"] = max(0, now["count"] - now["last"])
+        finally:
+            self.driver("record")
+        return {"first_ms": opened["first_ms"], **found}
+
+    def resize_anchor(self):
+        """Resizes with the caret near line 17 and the view near line 25,000."""
+        self.open_file("large.c")
+        self.place_caret(self.keys["editor_at"])
+        self.driver("drag_bar", at=self.keys["editor_at"], to=0.5, watch_ms=1_000)
+        self.background()
+        start, found = self.lines("large.c"), {}
+        if start["first"] - start["caret"] < 1_000:
+            raise Invalid(f"the caret (line {start['caret']}) is not far from the view (line {start['first']})")
+
+        def moved(step):
+            time.sleep(2)
+            now = self.lines("large.c")
+            print(f"    {step}: top line {start['first']} then {now['first']}, caret line {now['caret']}", file=sys.stderr)
+            self.picture(f"resize_anchor-{step}")
+            found[f"{step}_top_moved_lines"] = abs(now["first"] - start["first"])
+        self.driver("record", path=str(self.options.out / f"{self.label}-{self.index}-resize_anchor.mp4"))
+        try:
+            self.driver("motion", resize=True, points_per_s=600, duration_ms=3_000)
+            moved("dragged")
+            for step, size in (("narrow", [1_000, 900]), ("short", [1_440, 600]), ("restored", WINDOW)):
+                self.driver("frame", size=size)
+                moved(step)
+        finally:
+            self.driver("record")
+        return found
+
+    def gutter_looks(self, scheme):
+        """Full-resolution pictures for a person to judge, with the scroll bar shown."""
+        self.open_file("small.c")
+        for _ in range(2):
+            self.driver("act", click=self.keys["editor_at"], measure=False)
+            time.sleep(0.7)
+        seen = self.lines("small.c")
+        away, gutter = self.keys["chat_at"], [seen["left"] + 0.012, self.keys["editor_at"][1]]
+
+        def picture(name):
+            self.driver("sharp", path=str(self.options.out / f"{self.label}-gutter-{scheme}-{name}.png"))
+        self.driver("hover", at=away)
+        picture("away")
+        self.driver("hover", at=gutter)
+        picture("over")
+        # Folding acts on a function's first line, and they start at 4, 12, 20...
+        for _ in range((seen["caret"] - 4) % 8):
+            self.driver("act", key="up", measure=False)
+        self.driver("hover", at=away)
+        self.driver("act", key="cmd+option+]", min_area=0.01)
+        picture("folded-away")
+        self.driver("hover", at=gutter)
+        picture("folded-over")
+        return {}
+
     def scrolling(self, name, **options):
         if self.front != name:
             self.open_file(name)
@@ -846,6 +946,13 @@ class Trial:
             self.measure("large_tracked_edit", self.large_edit)
         if self.options.scenarios and "first_click" in self.options.scenarios:
             self.measure("first_click", self.first_click)
+        # Closer looks, by name only, each in an app of its own.
+        looks = {"large_scroll": ([], self.large_scroll), "resize_anchor": ([], self.resize_anchor),
+                 **{f"gutter_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.gutter_looks(scheme)) for scheme in ("light", "dark")}}
+        for name, (args, body) in looks.items():
+            if name in (self.options.scenarios or []):
+                self.relaunch(*args)
+                self.measure(name, body)
 
     def skips(self, name):
         if name == "launch_cold" and self.options.in_place:

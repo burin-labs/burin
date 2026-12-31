@@ -50,7 +50,7 @@ struct Change {
 /// Captures every window that belongs to an app started after `start()`.
 /// Excluding apps instead of including one means the launch itself, and any
 /// helper process that draws a panel, is seen from its first frame.
-final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
+final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordingOutputDelegate {
     private var stream: SCStream?
     private let queue = DispatchQueue(label: "perf.frames", qos: .userInteractive)
     private let lock = NSCondition()
@@ -59,6 +59,42 @@ final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate {
     private var previous: CVPixelBuffer?
     private(set) var frames = 0
     private var textArea: CGRect?
+    private var recording: SCRecordingOutput?
+
+    /// Records the screen to a movie at `path`, or stops when it is nil.
+    func record(to path: String?) throws {
+        if let recording { try stream?.removeRecordingOutput(recording) }
+        recording = nil
+        guard let path else { return }
+        try? FileManager.default.removeItem(atPath: path)
+        let options = SCRecordingOutputConfiguration()
+        options.outputURL = URL(fileURLWithPath: path)
+        let output = SCRecordingOutput(configuration: options, delegate: self)
+        try stream?.addRecordingOutput(output)
+        recording = output
+    }
+
+    /// The display in full resolution. The stream itself runs at 1x.
+    func saveSharp(_ path: String) throws {
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var result: Result<CGImage, Error>?
+        Task {
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else { throw Failure("no main display") }
+                let config = SCStreamConfiguration()
+                config.width = CGDisplayCopyDisplayMode(display.displayID)?.pixelWidth ?? display.width
+                config.height = CGDisplayCopyDisplayMode(display.displayID)?.pixelHeight ?? display.height
+                config.showsCursor = true
+                result = .success(try await SCScreenshotManager.captureImage(
+                    contentFilter: SCContentFilter(display: display, excludingWindows: []), configuration: config))
+            } catch { result = .failure(error) }
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + 10) == .success, let result else { throw Failure("no screenshot in 10 s") }
+        guard let data = NSBitmapImageRep(cgImage: try result.get()).representation(using: .png, properties: [:]) else { throw Failure("no PNG") }
+        try data.write(to: URL(fileURLWithPath: path))
+    }
 
     /// From now on, note whether each change filled `area` with text.
     func watchText(in area: CGRect?) { queue.sync { textArea = area } }
@@ -728,24 +764,106 @@ final class Session {
         return ["gaps_ms": zip(times, times.dropFirst()).map { ms($0, $1) }, "duration_ms": ms(start, end), "answer_ms": answers]
     }
 
-    /// The start of the text a click at `at` would land in, and that view's
-    /// label. Empty when the app does not say.
-    func textAt(_ command: [String: Any]) throws -> [String: Any] {
+    private func read(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+    }
+
+    private func readFrame(_ element: AXUIElement) -> CGRect? {
+        var origin = CGPoint.zero, size = CGSize.zero
+        guard let at = read(element, kAXPositionAttribute), let extent = read(element, kAXSizeAttribute),
+              AXValueGetValue(at as! AXValue, .cgPoint, &origin), AXValueGetValue(extent as! AXValue, .cgSize, &size) else { return nil }
+        return CGRect(origin: origin, size: size)
+    }
+
+    private func readRange(_ element: AXUIElement, _ name: String) -> CFRange? {
+        var range = CFRange()
+        guard let value = read(element, name), AXValueGetValue(value as! AXValue, .cfRange, &range) else { return nil }
+        return range
+    }
+
+    /// The text view a click at `at` would land in, or nil when the app does not say.
+    private func textView(at command: [String: Any]) throws -> AXUIElement? {
         let at = try point(command["at"], in: checkedWindow())
         var element: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(pid), Float(at.x), Float(at.y), &element) == .success else { return [:] }
-        while let one = element {
-            var value: CFTypeRef?
-            if AXUIElementCopyAttributeValue(one, kAXNumberOfCharactersAttribute as CFString, &value) == .success, let length = value as? Int {
-                var range = CFRange(location: 0, length: min(length, 200)), text: CFTypeRef?, label: CFTypeRef?
-                AXUIElementCopyParameterizedAttributeValue(one, kAXStringForRangeParameterizedAttribute as CFString, AXValueCreate(.cfRange, &range)!, &text)
-                AXUIElementCopyAttributeValue(one, kAXDescriptionAttribute as CFString, &label)
-                return ["text": text as? String ?? "", "label": label as? String ?? ""]
-            }
-            var parent: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(one, kAXParentAttribute as CFString, &parent) == .success, let parent else { return [:] }
-            element = (parent as! AXUIElement)
+        AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(pid), Float(at.x), Float(at.y), &element)
+        while let one = element, !(read(one, kAXNumberOfCharactersAttribute) is Int) {
+            element = read(one, kAXParentAttribute).map { $0 as! AXUIElement }
         }
+        return element
+    }
+
+    /// The start of that view's text, and its label.
+    func textAt(_ command: [String: Any]) throws -> [String: Any] {
+        guard let view = try textView(at: command), let length = read(view, kAXNumberOfCharactersAttribute) as? Int else { return [:] }
+        var range = CFRange(location: 0, length: min(length, 200)), text: CFTypeRef?
+        AXUIElementCopyParameterizedAttributeValue(view, kAXStringForRangeParameterizedAttribute as CFString, AXValueCreate(.cfRange, &range)!, &text)
+        return ["text": text as? String ?? "", "label": read(view, kAXDescriptionAttribute) as? String ?? ""]
+    }
+
+    private func scroller(of view: AXUIElement) -> (area: AXUIElement, bar: AXUIElement)? {
+        var element: AXUIElement? = view
+        while let one = element {
+            if let bar = read(one, kAXVerticalScrollBarAttribute) { return (one, bar as! AXUIElement) }
+            element = read(one, kAXParentAttribute).map { $0 as! AXUIElement }
+        }
+        return nil
+    }
+
+    /// Which characters of the text are on screen, and where the scroll bar is.
+    func view(_ command: [String: Any]) throws -> [String: Any] {
+        guard let view = try textView(at: command), let shown = readRange(view, kAXVisibleCharacterRangeAttribute),
+              let length = read(view, kAXNumberOfCharactersAttribute) as? Int, let scroller = scroller(of: view),
+              let area = readFrame(scroller.area) else { throw Failure("the app does not say which text is on screen") }
+        let window = try checkedWindow()
+        return ["first": shown.location, "last": shown.location + shown.length, "length": length,
+                "caret": readRange(view, kAXSelectedTextRangeAttribute)?.location ?? -1,
+                "bar": read(scroller.bar, kAXValueAttribute) as? Double ?? -1,
+                "left": (area.minX - window.minX) / window.width, "top": (area.minY - window.minY) / window.height]
+    }
+
+    /// Drags the scroll bar's knob to `to`, from 0 at the top to 1 at the end,
+    /// then watches the text for `watch_ms`. Needs bars that are always shown.
+    func dragBar(_ command: [String: Any]) throws -> [String: Any] {
+        let watcher = try live()
+        guard let view = try textView(at: command), let scroller = scroller(of: view), let track = readFrame(scroller.bar),
+              let knob = (read(scroller.bar, kAXChildrenAttribute) as? [AXUIElement])?
+                  .first(where: { read($0, kAXRoleAttribute) as? String == kAXValueIndicatorRole }).flatMap(readFrame),
+              track.width > 5, let area = readFrame(scroller.area) else { throw Failure("no scroll bar knob to drag") }
+        let to = command["to"] as? Double ?? 1
+        let from = CGPoint(x: knob.midX, y: knob.midY)
+        // Past the end when asked for the end, as a person would drag.
+        let target = to >= 1 ? track.maxY + 40 : track.minY + knob.height / 2 + to * (track.height - knob.height)
+        watcher.watchText(in: area.insetBy(dx: area.width * 0.2, dy: area.height * 0.15))
+        defer { watcher.watchText(in: nil) }
+        mouse(.mouseMoved, from)
+        usleep(50_000)
+        let start = nowNs()
+        mouse(.leftMouseDown, from)
+        let steps = 48
+        for step in 1...steps {
+            sleepUntil(start + UInt64(step) * 1_000_000_000 / 120)
+            mouse(.leftMouseDragged, CGPoint(x: from.x, y: from.y + (target - from.y) * Double(step) / Double(steps)))
+        }
+        mouse(.leftMouseUp, CGPoint(x: from.x, y: target))
+        let released = nowNs(), end = released + UInt64((command["watch_ms"] as? Double ?? 3_000) * 1_000_000)
+        sleepUntil(end)
+        _ = try checkedWindow()
+        // Only frames that repainted a good part of the text say whether it was blank.
+        let shown = watcher.contentChanges(since: start).filter { $0.ns <= end && $0.text != nil }
+        guard !shown.isEmpty else { throw Failure("dragging the scroll bar changed no text") }
+        var blank = 0.0
+        for (index, change) in shown.enumerated() where change.text! < 300 {
+            blank += ms(change.ns, index + 1 < shown.count ? shown[index + 1].ns : end)
+        }
+        return ["first_ms": ms(start, shown[0].ns), "blank_ms": blank, "last_repaint_ms": max(0, ms(released, shown.last!.ns)),
+                "repaints_after": shown.filter { ms(released, $0.ns) > 100 }.count]
+    }
+
+    func hover(_ command: [String: Any]) throws -> [String: Any] {
+        mouse(.mouseMoved, try point(command["at"], in: checkedWindow()))
+        usleep(500_000)
+        _ = try live().settle(after: nowNs() - 1, quietMs: 400, timeoutMs: 15_000)
         return [:]
     }
 
@@ -812,6 +930,11 @@ final class Session {
         case "title": return title()
         case "watch": return try watch(command)
         case "text_at": return try textAt(command)
+        case "view": return try view(command)
+        case "drag_bar": return try dragBar(command)
+        case "hover": return try hover(command)
+        case "record": try live().record(to: command["path"] as? String); return [:]
+        case "sharp": try live().saveSharp(command["path"] as? String ?? ""); return [:]
         case "hues":
             let frame = try checkedWindow()
             return ["hues": try live().hues(in: CGRect(x: frame.minX + frame.width * 0.3, y: frame.minY + frame.height * 0.2,
