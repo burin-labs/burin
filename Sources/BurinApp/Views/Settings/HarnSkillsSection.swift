@@ -53,13 +53,22 @@ struct HarnSkillsSection: View {
                 .font(.burin(BurinFontSize.body, weight: .semibold))
                 .foregroundColor(BurinColors.textMuted)
             HStack(spacing: 6) {
-                TextField(SettingsL10n.Skills.installSpecPlaceholder, text: $installSpec, prompt: Text(SettingsL10n.Skills.installSpecPlaceholder))
+                TextField(
+                    SettingsL10n.Skills.installSpecPlaceholder, text: $installSpec,
+                    prompt: Text(SettingsL10n.Skills.installSpecPlaceholder).foregroundStyle(.secondary)
+                )
                     .textFieldStyle(.burin)
                     .font(.burin(BurinFontSize.body))
-                TextField(SettingsL10n.Skills.namePlaceholder, text: $installName, prompt: Text(SettingsL10n.Skills.namePlaceholder))
+                TextField(
+                    SettingsL10n.Skills.namePlaceholder, text: $installName,
+                    prompt: Text(SettingsL10n.Skills.namePlaceholder).foregroundStyle(.secondary)
+                )
                     .textFieldStyle(.burin)
                     .frame(maxWidth: 110)
-                TextField(SettingsL10n.Skills.tagPlaceholder, text: $installTag, prompt: Text(SettingsL10n.Skills.tagPlaceholder))
+                TextField(
+                    SettingsL10n.Skills.tagPlaceholder, text: $installTag,
+                    prompt: Text(SettingsL10n.Skills.tagPlaceholder).foregroundStyle(.secondary)
+                )
                     .textFieldStyle(.burin)
                     .frame(maxWidth: 90)
                 Button(isInstalling ? SettingsL10n.Skills.installing : SettingsL10n.Skills.install) { install() }

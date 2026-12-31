@@ -47,13 +47,13 @@ struct ProjectChecksSection: View {
                 VStack(alignment: .leading, spacing: 6) {
                     TextField(SettingsL10n.ProjectChecks.command, text: Binding(
                         get: { editing?.command ?? "" }, set: { editing?.command = $0 }
-                    ), prompt: Text(SettingsL10n.ProjectChecks.command))
+                    ), prompt: Text(SettingsL10n.ProjectChecks.command).foregroundStyle(.secondary))
                     .textFieldStyle(.burin)
                     .font(.burin(BurinFontSize.body).monospaced())
                     .onSubmit { save() }
                     TextField(SettingsL10n.ProjectChecks.folder, text: Binding(
                         get: { editing?.cwd ?? "" }, set: { editing?.cwd = $0 }
-                    ), prompt: Text(SettingsL10n.ProjectChecks.folder))
+                    ), prompt: Text(SettingsL10n.ProjectChecks.folder).foregroundStyle(.secondary))
                     .textFieldStyle(.burin)
                     .font(.burin(BurinFontSize.caption).monospaced())
                     .onSubmit { save() }

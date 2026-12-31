@@ -363,7 +363,7 @@ extension SettingsView {
 
             if setup?.needsCredential == true {
                 HStack(spacing: 8) {
-                    SecureField("\(row.name) key", text: credentialInput, prompt: Text("\(row.name) key"))
+                    SecureField("\(row.name) key", text: credentialInput, prompt: Text("\(row.name) key").foregroundStyle(.secondary))
                         .textFieldStyle(.burin)
                     Button("Save securely") {
                         let credential = connectorCredentialInputs.removeValue(forKey: row.id) ?? ""

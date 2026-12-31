@@ -148,7 +148,7 @@ extension SettingsView {
                     updated.command = newValue
                     formatterService.formatterConfigs[lang] = updated
                 }
-            ), prompt: Text("command"))
+            ), prompt: Text("command").foregroundStyle(.secondary))
             .textFieldStyle(.burin)
             .font(.burin(BurinFontSize.body, design: .monospaced))
             .frame(minWidth: 80, maxWidth: 160)
@@ -160,7 +160,7 @@ extension SettingsView {
                     updated.arguments = newValue.split(separator: " ").map(String.init)
                     formatterService.formatterConfigs[lang] = updated
                 }
-            ), prompt: Text("args"))
+            ), prompt: Text("args").foregroundStyle(.secondary))
             .textFieldStyle(.burin)
             .font(.burin(BurinFontSize.body, design: .monospaced))
             .frame(minWidth: 80, maxWidth: 160)

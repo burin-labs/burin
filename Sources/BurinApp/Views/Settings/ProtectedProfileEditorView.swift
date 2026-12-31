@@ -110,7 +110,7 @@ struct ProtectedProfileEditorView: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 GridRow {
                     Text(row.0).font(.burin(BurinFontSize.label))
-                    TextField(row.0, text: row.1, prompt: Text(row.0))
+                    TextField(row.0, text: row.1, prompt: Text(row.0).foregroundStyle(.secondary))
                         .textFieldStyle(.burin)
                 }
             }

@@ -211,7 +211,10 @@ extension SettingsView {
                 }
 
                 SettingsControlRow(SettingsL10n.Agent.ghostTextModel) {
-                    TextField(CompletionModelSettings.defaultModel, text: $ghostTextModel, prompt: Text(CompletionModelSettings.defaultModel))
+                    TextField(
+                        CompletionModelSettings.defaultModel, text: $ghostTextModel,
+                        prompt: Text(CompletionModelSettings.defaultModel).foregroundStyle(.secondary)
+                    )
                         .textFieldStyle(.burin)
                         .onSubmit {
                             UserDefaults.standard.set(
@@ -231,7 +234,7 @@ extension SettingsView {
                     SettingsL10n.Agent.ghostTextDisabledLanguages,
                     help: SettingsL10n.Agent.ghostTextDisabledLanguagesHelp
                 ) {
-                    TextField("markdown, json", text: $ghostTextDisabledLanguages, prompt: Text("markdown, json"))
+                    TextField("markdown, json", text: $ghostTextDisabledLanguages, prompt: Text("markdown, json").foregroundStyle(.secondary))
                         .textFieldStyle(.burin)
                         .onSubmit {
                             CompletionModelSettings.saveDisabledLanguagesText(ghostTextDisabledLanguages)
@@ -458,7 +461,7 @@ extension SettingsView {
                         set: { InlineCompletionPolicy.setCostCapPer1kUSD($0) }
                     ),
                     format: .number.precision(.fractionLength(0...4)),
-                    prompt: Text("0 (no cap)")
+                    prompt: Text("0 (no cap)").foregroundStyle(.secondary)
                 )
                 .textFieldStyle(.burin)
                 .frame(maxWidth: 120)

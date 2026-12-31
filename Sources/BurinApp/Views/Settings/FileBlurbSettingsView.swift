@@ -16,7 +16,7 @@ struct FileBlurbSettingsView: View {
                 HStack {
                     Text("Model")
                     Spacer()
-                    TextField("auto", text: $modelDraft, prompt: Text("auto"))
+                    TextField("auto", text: $modelDraft, prompt: Text("auto").foregroundStyle(.secondary))
                         .textFieldStyle(.burin)
                         .frame(width: 220)
                         .accessibilityLabel("Caption model")

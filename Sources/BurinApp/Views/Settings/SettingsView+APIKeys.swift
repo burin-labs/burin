@@ -212,11 +212,11 @@ extension SettingsView {
 
             HStack(spacing: 8) {
                 if revealed {
-                    TextField(placeholder, text: input, prompt: Text(placeholder))
+                    TextField(placeholder, text: input, prompt: Text(placeholder).foregroundStyle(.secondary))
                         .textFieldStyle(.burin)
                         .font(.burin(BurinFontSize.body))
                 } else {
-                    SecureField(placeholder, text: input, prompt: Text(placeholder))
+                    SecureField(placeholder, text: input, prompt: Text(placeholder).foregroundStyle(.secondary))
                         .textFieldStyle(.burin)
                         .font(.burin(BurinFontSize.body))
                 }
@@ -352,7 +352,10 @@ extension SettingsView {
                     .font(.burin(BurinFontSize.label))
                     .frame(width: 90, alignment: .leading)
 
-                TextField("http://127.0.0.1:8000", text: $localLLMBaseURLInput, prompt: Text("http://127.0.0.1:8000"))
+                TextField(
+                    "http://127.0.0.1:8000", text: $localLLMBaseURLInput,
+                    prompt: Text(verbatim: "http://127.0.0.1:8000").foregroundStyle(.secondary)
+                )
                     .textFieldStyle(.burin)
                     .font(.burin(BurinFontSize.body))
             }
@@ -362,7 +365,7 @@ extension SettingsView {
                     .font(.burin(BurinFontSize.label))
                     .frame(width: 90, alignment: .leading)
 
-                TextField("qwen2.5-coder-32b", text: $localLLMModelInput, prompt: Text("qwen2.5-coder-32b"))
+                TextField("qwen2.5-coder-32b", text: $localLLMModelInput, prompt: Text("qwen2.5-coder-32b").foregroundStyle(.secondary))
                     .textFieldStyle(.burin)
                     .font(.burin(BurinFontSize.body))
 

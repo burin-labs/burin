@@ -38,7 +38,7 @@ extension SettingsView {
                             persistOtelSettings()
                         }
                     ),
-                    prompt: Text(SettingsL10n.Telemetry.endpointPlaceholder)
+                    prompt: Text(SettingsL10n.Telemetry.endpointPlaceholder).foregroundStyle(.secondary)
                 )
                 .textFieldStyle(.burin)
                 .disabled(!otelEnabled)
@@ -55,7 +55,7 @@ extension SettingsView {
                             persistOtelSettings()
                         }
                     ),
-                    prompt: Text(BurinOTelSettings.defaultServiceName)
+                    prompt: Text(BurinOTelSettings.defaultServiceName).foregroundStyle(.secondary)
                 )
                 .textFieldStyle(.burin)
                 .disabled(!otelEnabled)
