@@ -345,7 +345,8 @@ final class ChatHistoryService: ObservableObject {
 
     static let shared = ChatHistoryService()
 
-    let canonicalSessionLoader: CanonicalSessionLoader
+    /// Replaceable so a test can hold or fail one read of the shared history.
+    var canonicalSessionLoader: CanonicalSessionLoader
     let retentionSweeper: RetentionSweeper
 
     @Published var conversations: [SavedConversation] = []
@@ -497,6 +498,9 @@ final class ChatHistoryService: ObservableObject {
         guard self.projectRoot == projectRoot else {
             throw NativeHistoryRetentionError.operationSuperseded
         }
+        // A reload keeps chats the store does not list, and these were deleted.
+        conversations = []
+        activeConversationId = nil
         await loadConversations()
         guard self.projectRoot == projectRoot else {
             throw NativeHistoryRetentionError.operationSuperseded

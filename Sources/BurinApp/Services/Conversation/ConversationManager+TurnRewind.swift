@@ -203,7 +203,7 @@ extension ConversationManager {
         ChatHistoryService.shared.activeConversationId = forkId
         operation.adopt(forkId)
         entries = ChatHistoryService.shared.restoreEntries(for: forkId)
-        restoreCanonicalTranscript(entries, sessionID: ChatHistoryService.shared.conversation(id: forkId)?.history.harnSessionId)
+        restoreCanonicalTranscript(entries, sessionID: ChatHistoryService.shared.conversation(id: forkId)?.history.harnSessionId, conversationID: forkId)
         rebuildMessageHistory()
         lastEditBatch = []
         undoneEditBatch = []
