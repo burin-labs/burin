@@ -15,7 +15,7 @@ struct ChatModePicker: View {
 
     var body: some View {
         Menu {
-            Picker("Mode", selection: Binding(get: { shownMode }, set: onSelect)) {
+            Picker("Mode", selection: Binding(get: { shownMode }, set: { onSelect($0) })) {
                 ForEach(ChatMode.visibleCases, id: \.self) { mode in
                     Label(mode.displayName, systemImage: mode.icon)
                         .help(mode.description)
