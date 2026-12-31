@@ -110,7 +110,7 @@ extension AgentModeView {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+        .background(BurinColors.surfaceSubtle)
     }
 
     /// Toggle button + popover for the per-session audit-trail panel.

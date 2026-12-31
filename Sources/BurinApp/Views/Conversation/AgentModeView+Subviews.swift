@@ -115,52 +115,52 @@ struct AgentModeView: View {
                         onCancelCommand: { conversation.cancelToolCall(toolCallId: $0, handleID: $1) }
                     )
                         .padding(.horizontal, 20)
-                        .transition(.opacity.animation(.easeIn(duration: 0.15)))
+                        .transition(.opacity.animation(BurinMotion.standard))
                 },
                 compositionRunContent: { run in
                     CompositionRunView(run: run)
                         .padding(.horizontal, 20)
-                        .transition(.opacity.animation(.easeIn(duration: 0.15)))
+                        .transition(.opacity.animation(BurinMotion.standard))
                 },
                 supervisionEventContent: { event in
                     SupervisionEventView(event: event)
                         .padding(.horizontal, 20)
-                        .transition(.opacity.animation(.easeIn(duration: 0.15)))
+                        .transition(.opacity.animation(BurinMotion.standard))
                 },
                 handoffEventContent: { event in
                     HandoffEventView(event: event)
                         .padding(.horizontal, 20)
-                        .transition(.opacity.animation(.easeIn(duration: 0.15)))
+                        .transition(.opacity.animation(BurinMotion.standard))
                 },
                 subagentSuspensionContent: { entry in
                     SubagentSuspensionView(entry: entry)
                         .padding(.horizontal, 20)
-                        .transition(.opacity.animation(.easeIn(duration: 0.15)))
+                        .transition(.opacity.animation(BurinMotion.standard))
                 },
                 channelEmitContent: { entry in
                     ChannelEmitCardView(entry: entry)
                         .padding(.horizontal, 20)
-                        .transition(.opacity.animation(.easeIn(duration: 0.15)))
+                        .transition(.opacity.animation(BurinMotion.standard))
                 },
                 channelMatchContent: { entry in
                     ChannelMatchCardView(entry: entry)
                         .padding(.horizontal, 20)
-                        .transition(.opacity.animation(.easeIn(duration: 0.15)))
+                        .transition(.opacity.animation(BurinMotion.standard))
                 },
                 drainDecisionContent: { entry in
                     DrainDecisionCardView(entry: entry)
                         .padding(.horizontal, 20)
-                        .transition(.opacity.animation(.easeIn(duration: 0.15)))
+                        .transition(.opacity.animation(BurinMotion.standard))
                 },
                 projectionContent: { entry in
                     TranscriptProjectionCardView(entry: entry)
                         .padding(.horizontal, 20)
-                        .transition(.opacity.animation(.easeIn(duration: 0.15)))
+                        .transition(.opacity.animation(BurinMotion.standard))
                 },
                 compactionContent: { entry in
                     TranscriptCompactionCardView(entry: entry)
                         .padding(.horizontal, 20)
-                        .transition(.opacity.animation(.easeIn(duration: 0.15)))
+                        .transition(.opacity.animation(BurinMotion.standard))
                 },
                 reminderContent: { reminder in
                     if dismissedScopeAlertIDs.contains(reminder.id) {
@@ -177,11 +177,11 @@ struct AgentModeView: View {
                             onIgnore: { dismissedScopeAlertIDs.insert(reminder.id) }
                         )
                         .padding(.horizontal, 20)
-                        .transition(.opacity.animation(.easeIn(duration: 0.15)))
+                        .transition(.opacity.animation(BurinMotion.standard))
                     } else {
                         ReminderChipView(reminder: reminder)
                             .padding(.horizontal, 20)
-                            .transition(.opacity.animation(.easeIn(duration: 0.15)))
+                            .transition(.opacity.animation(BurinMotion.standard))
                     }
                 },
                 progressContent: {
@@ -200,7 +200,7 @@ struct AgentModeView: View {
                 SitrepCardView(card: card)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 12)
-                    .transition(.opacity.animation(.easeIn(duration: 0.18)))
+                    .transition(.opacity.animation(BurinMotion.standard))
             }
 
             // Pinned artifact dock at the bottom (only visible when artifacts exist)
@@ -223,7 +223,7 @@ struct AgentModeView: View {
             // Input area
             ComposerScope(composer) { agentInputArea }
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(BurinColors.sectionBackground)
         .onAppear {
             isInputFocused = true
             deliverReadyProjectPrompt()
@@ -400,7 +400,7 @@ struct AgentModeView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+            .background(BurinColors.surfaceSubtle)
 
             // Artifact cards side-by-side
             HStack(spacing: 6) {
@@ -425,7 +425,7 @@ struct AgentModeView: View {
             .padding(.vertical, 4)
         }
         .frame(height: artifactDockHeight)
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(BurinColors.sectionBackground)
     }
 
     // MARK: - Input Area
@@ -522,7 +522,7 @@ struct AgentModeView: View {
             // an unfinished region of the panel.
             .background(
                 RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous)
-                    .fill(Color(nsColor: .textBackgroundColor))
+                    .fill(BurinColors.sectionBackground)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous)
@@ -531,7 +531,7 @@ struct AgentModeView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
+        .background(BurinColors.surfaceSubtle)
     }
 
     private var imagePreviewStrip: some View {

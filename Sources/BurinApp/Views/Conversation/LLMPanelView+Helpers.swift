@@ -26,7 +26,6 @@ extension LLMPanelView {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) {
                 conversationTabs
-                newChatButton
                 Spacer(minLength: 0)
             }
             HStack(spacing: 4) {
@@ -49,11 +48,10 @@ extension LLMPanelView {
                     }
                     .onChange(of: chatHistory.activeConversationId) { _, id in
                         guard let id else { return }
-                        withAnimation { proxy.scrollTo(id) }
+                        withAnimation(BurinMotion.standard) { proxy.scrollTo(id) }
                     }
                 }
                 conversationMenu
-                newChatButton
             }
         }
     }
@@ -85,10 +83,10 @@ extension LLMPanelView {
                 Image(systemName: "chevron.down")
                     .font(.burin(BurinFontSize.caption, weight: .medium))
             }
-            .font(.burin(BurinFontSize.subheadline, weight: .medium))
-            .foregroundColor(.secondary)
-            .padding(.horizontal, 6)
-            .frame(height: 30)
+            .font(.burin(BurinFontSize.body, weight: .medium))
+            .foregroundStyle(BurinColors.textMuted)
+            .padding(.horizontal, BurinSpacing.xs)
+            .frame(height: BurinTabChrome.height)
             .contentShape(Rectangle())
         }
         .chromeIconMenu()
@@ -96,24 +94,21 @@ extension LLMPanelView {
         .accessibilityLabel(L10n.LLMPanel.switchConversation)
     }
 
-    /// Stays visible when the last tab closes.
-    private var newChatButton: some View {
-        Button(action: { newChat() }, label: {
-            if chatHistory.conversations.isEmpty {
-                Label(L10n.LLMPanel.newChat, systemImage: "plus")
-                    .padding(.horizontal, 8)
-            } else {
-                Image(systemName: "plus")
-                    .frame(width: 30)
-            }
-        })
-        .font(.burin(BurinFontSize.subheadline, weight: .medium))
-        .foregroundColor(.gray)
-        .frame(height: 30)
+    var newChatButton: some View {
+        Button(action: newChat) {
+            Image(systemName: "plus")
+                .chromeIcon()
+        }
         .buttonStyle(.plain)
         .plainButtonHover()
         .help(L10n.LLMPanel.newChat)
         .accessibilityLabel(L10n.LLMPanel.newChat)
+    }
+
+    func renameActiveChat() {
+        let title = chatTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, let id = chatHistory.activeConversationId else { return }
+        chatHistory.renameConversation(id: id, title: title)
     }
 
     func chatTab(_ conv: SavedConversation, sessionMetadata: HarnSessionMetadata?) -> some View {

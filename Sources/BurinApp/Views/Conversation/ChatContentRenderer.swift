@@ -183,7 +183,7 @@ struct TableBlockView: View {
                     }
                 }
             }
-            .background(Color(nsColor: .controlBackgroundColor))
+            .background(BurinColors.surfaceSubtle)
 
             Divider()
 
@@ -205,7 +205,7 @@ struct TableBlockView: View {
                 }
             }
         }
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
+        .background(BurinColors.sectionBackground)
         .continuousCornerRadius(BurinCornerRadius.md)
         .overlay(
             RoundedRectangle(cornerRadius: 6)

@@ -849,6 +849,7 @@
 "Copied %@." = "%1$@ copié.";
 "Copied profile bulletin JSON." = "Bulletin JSON du profil copié.";
 "Copy" = "Copier";
+"Copy command" = "Copier la commande";
 "Copy Block" = "Copier le bloc";
 "Copy File Name" = "Copier le nom du fichier";
 "Copy Filtered as JSON" = "Copier le filtré en JSON";
@@ -2503,6 +2504,8 @@
 "Remove worktree at %@?\nBranch: %@" = "Supprimer l’arbre de travail à %1$@ ?\nBranche : %2$@";
 "Removed" = "Supprimé";
 "Rename" = "Renommer";
+"Rename chat" = "Renommer la discussion";
+"Rename chat..." = "Renommer la discussion...";
 "Rename %@" = "Renommer %1$@";
 "Rename Symbol" = "Renommer le symbole";
 "Rename everywhere" = "Renommer partout";

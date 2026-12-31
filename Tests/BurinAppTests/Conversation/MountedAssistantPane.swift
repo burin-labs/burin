@@ -69,6 +69,8 @@ final class MountedAssistantPane {
         host = NSHostingView(rootView: AnyView(
             LLMPanelView(conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore())
                 .frame(width: size.width, height: size.height)
+                // The editor window puts the pane on this surface.
+                .background(ThemeManager.shared.builtInColors(for: dark ? .dark : .light).panelBackground)
         ))
         host.frame = CGRect(origin: .zero, size: size)
         window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -161,9 +163,9 @@ final class MountedAssistantPane {
 
     // MARK: Images
 
-    func transcriptImage() throws -> Data { try image(of: scrollView()) }
+    func transcriptImage() throws -> Data { try Self.image(of: scrollView()) }
 
-    func image(of view: NSView) throws -> Data {
+    static func image(of view: NSView) throws -> Data {
         let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: bitmap)
         return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))

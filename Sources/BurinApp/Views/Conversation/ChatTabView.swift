@@ -84,7 +84,7 @@ struct ChatTabView: View {
         }
     }
 
-    private var tabHelp: String {
+    static func help(for conv: SavedConversation, sessionMetadata: HarnSessionMetadata?) -> String {
         sessionMetadata.map {
             let summary = ($0.recipeSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if summary.isEmpty {
@@ -98,10 +98,9 @@ struct ChatTabView: View {
         Text(conv.title)
             .lineLimit(1)
             .truncationMode(.tail)
-            .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: false)
-            .frame(maxWidth: Self.maxLabelWidth, alignment: .center)
-            .help(tabHelp)
+            .frame(maxWidth: Self.maxLabelWidth, alignment: .leading)
+            .help(Self.help(for: conv, sessionMetadata: sessionMetadata))
     }
 
 }

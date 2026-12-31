@@ -849,6 +849,7 @@
 "Copied %@." = "已复制 %1$@。";
 "Copied profile bulletin JSON." = "已复制资料简报 JSON。";
 "Copy" = "复制";
+"Copy command" = "复制命令";
 "Copy Block" = "复制块";
 "Copy File Name" = "复制文件名";
 "Copy Filtered as JSON" = "复制筛选结果为 JSON";
@@ -2503,6 +2504,8 @@
 "Remove worktree at %@?\nBranch: %@" = "要删除 %1$@ 处的 worktree 吗？\n分支：%2$@";
 "Removed" = "已移除";
 "Rename" = "重命名";
+"Rename chat" = "重命名聊天";
+"Rename chat..." = "重命名聊天...";
 "Rename %@" = "重命名 %1$@";
 "Rename Symbol" = "重命名符号";
 "Rename everywhere" = "在所有位置重命名";

@@ -91,7 +91,7 @@ extension LLMPanelView {
         }
         .padding(.horizontal, 10)
         .workbenchHeader()
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.38))
+        .borderBottom()
     }
 
     @ViewBuilder
@@ -171,7 +171,7 @@ extension LLMPanelView {
         .padding(.vertical, 6)
         .background(paneWorkspace.focusedPaneID == pane.id
                     ? BurinColors.accentWash
-                    : Color(nsColor: .controlBackgroundColor).opacity(0.45))
+                    : Color.clear)
     }
 
     @ViewBuilder

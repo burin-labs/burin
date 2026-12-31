@@ -43,7 +43,7 @@ struct CodeBlockView: View {
             }
             .padding(.horizontal, BurinSpacing.sm)
             .padding(.vertical, BurinSpacing.xs)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.8))
+            .background(BurinColors.surfaceSubtle)
 
             // Syntax-highlighted code content
             ScrollView(.horizontal, showsIndicators: false) {
@@ -51,7 +51,7 @@ struct CodeBlockView: View {
                     .padding(BurinSpacing.sm)
             }
         }
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
+        .background(BurinColors.sectionBackground)
         .continuousCornerRadius(BurinCornerRadius.md)
         .overlay(
             RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous)

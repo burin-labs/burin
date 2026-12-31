@@ -151,7 +151,7 @@ struct TranscriptView<
                             .padding(.top, index == 0 ? 0 : gap(after: items[index - 1], before: item))
                             .id(item.id)
                             .accessibilityRotorEntry(id: item.id, in: accessibilityRotorNamespace)
-                            .transition(reduceMotionEnabled ? .identity : .opacity.animation(.easeInOut(duration: 0.2)))
+                            .transition(reduceMotionEnabled ? .identity : .opacity.animation(BurinMotion.standard))
                     }
                 }
                 .padding(contentPadding)

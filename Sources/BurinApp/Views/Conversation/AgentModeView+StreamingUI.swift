@@ -57,7 +57,7 @@ struct AgentMessageBubble: View {
         case .toolCall:
             SyntheticToolCallView(entry: entry)
                 .padding(.horizontal, 20)
-                .transition(.opacity.animation(.easeIn(duration: 0.15)))
+                .transition(.opacity.animation(BurinMotion.standard))
 
         case .thinkingStep:
             // Only show thinking steps that have meaningful content (>10 chars)

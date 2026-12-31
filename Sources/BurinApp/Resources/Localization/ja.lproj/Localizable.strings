@@ -849,6 +849,7 @@
 "Copied %@." = "%1$@ をコピーしました。";
 "Copied profile bulletin JSON." = "プロフィール掲示 JSON をコピーしました。";
 "Copy" = "コピー";
+"Copy command" = "コマンドをコピー";
 "Copy Block" = "ブロックをコピー";
 "Copy File Name" = "ファイル名をコピー";
 "Copy Filtered as JSON" = "フィルター済みを JSON としてコピー";
@@ -2503,6 +2504,8 @@
 "Remove worktree at %@?\nBranch: %@" = "%1$@ の worktree を削除しますか?\nブランチ: %2$@";
 "Removed" = "削除済み";
 "Rename" = "名前を変更";
+"Rename chat" = "チャット名を変更";
+"Rename chat..." = "チャット名を変更...";
 "Rename %@" = "%1$@ の名前を変更";
 "Rename Symbol" = "シンボルの名前を変更";
 "Rename everywhere" = "すべての箇所で名前を変更";

@@ -161,7 +161,7 @@ struct JumpToLatestButton: View {
             }
             .buttonStyle(.burinStandard)
             .controlSize(.small)
-            .background(BurinColors.appBackground, in: Capsule())
+            .background(BurinColors.appBackground, in: RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous))
             .help("Scroll to the newest message and keep following")
             .padding(.bottom, BurinSpacing.sm)
         }
