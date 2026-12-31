@@ -29,6 +29,9 @@ class FileSystemModel: ObservableObject {
     @Published var projectName: String = String(localized: "No Project")
     @Published private(set) var expandedDirectoryPaths: Set<String> = []
 
+    /// The quick-open file list for this window's project.
+    let commandPaletteFiles = CommandPaletteFileStore()
+
     private let fm = FileManager.default
     private let workspaceTrustStore: WorkspaceTrustStore
     private let workspaceTrustPrompt: WorkspaceTrustPrompting
@@ -228,27 +231,7 @@ class FileSystemModel: ObservableObject {
             focusWorkspaceRoot(path: containingRoot)
         }
         guard let rootPath = fileTreeRootPath else { return }
-        let resolved = path.hasPrefix("/") ? path : (rootPath as NSString).appendingPathComponent(path)
-        let relative: String
-        if resolved == rootPath {
-            return  // Already at root, nothing to expand
-        } else if resolved.hasPrefix(rootPath + "/") {
-            relative = String(resolved.dropFirst(rootPath.count + 1))
-        } else {
-            relative = resolved
-        }
-        let components = relative.components(separatedBy: "/")
-
-        scanGeneration += 1
-        var nodes = rootNodes
-        var currentPath = rootPath
-        // Expand each directory component including the target itself
-        for component in components where !component.isEmpty {
-            currentPath = (currentPath as NSString).appendingPathComponent(component)
-            expandedDirectoryPaths.insert(currentPath)
-            expandNodeAtPath(currentPath, in: &nodes)
-        }
-        rootNodes = nodes
+        expandDirectories(leadingTo: path, includingLast: true, root: rootPath)
     }
 
     /// Expand all parent directories to reveal a file in the sidebar tree.
@@ -258,38 +241,43 @@ class FileSystemModel: ObservableObject {
             focusWorkspaceRoot(path: containingRoot)
         }
         guard let rootPath = fileTreeRootPath else { return }
-        // Build list of ancestor directory paths from root to the file's parent
-        let relative = path.hasPrefix(rootPath) ? String(path.dropFirst(rootPath.count + 1)) : path
-        let components = relative.components(separatedBy: "/")
-        guard components.count > 1 else { return } // File is at root level, already visible
-
-        scanGeneration += 1
-        var nodes = rootNodes
-        var currentPath = rootPath
-        // Expand each directory in the path (except the file itself)
-        for component in components.dropLast() {
-            currentPath = (currentPath as NSString).appendingPathComponent(component)
-            expandedDirectoryPaths.insert(currentPath)
-            expandNodeAtPath(currentPath, in: &nodes)
-        }
-        rootNodes = nodes
+        expandDirectories(leadingTo: path, includingLast: false, root: rootPath)
     }
 
-    private func expandNodeAtPath(_ path: String, in nodes: inout [FileNode]) {
-        for i in nodes.indices {
-            if nodes[i].path == path && nodes[i].isDirectory {
-                if !nodes[i].isExpanded {
-                    nodes[i].isExpanded = true
-                    if nodes[i].children == nil {
-                        nodes[i].children = scanDirectory(nodes[i].path, depth: 0)
-                    }
-                }
-                return
-            }
-            if nodes[i].children != nil {
-                expandNodeAtPath(path, in: &nodes[i].children!)
-            }
+    /// Expand each directory from the root down to `path`. Runs on every file
+    /// selection, so it publishes only when something was collapsed.
+    private func expandDirectories(leadingTo path: String, includingLast: Bool, root: String) {
+        guard let relative = path.hasPrefix("/") ? FileTreePath.relative(path, to: root) : path else { return }
+        var directories: [String] = []
+        for component in relative.split(separator: "/") {
+            directories.append(((directories.last ?? root) as NSString).appendingPathComponent(String(component)))
         }
+        if !includingLast { directories = directories.dropLast() }
+
+        // Nodes that have not loaded yet expand when the scan reaches them.
+        let isNewExpansion = !expandedDirectoryPaths.isSuperset(of: directories)
+        if isNewExpansion { expandedDirectoryPaths.formUnion(directories) }
+        var nodes = rootNodes
+        let didExpandNode = expandNodes(at: directories[...], in: &nodes)
+        guard isNewExpansion || didExpandNode else { return }
+        scanGeneration += 1
+        if didExpandNode { rootNodes = nodes }
+    }
+
+    /// `directories` lists one path per level. Returns whether a node changed.
+    private func expandNodes(at directories: ArraySlice<String>, in nodes: inout [FileNode]) -> Bool {
+        guard let path = directories.first,
+              let index = nodes.firstIndex(where: { $0.path == path && $0.isDirectory }) else { return false }
+        var didExpand = false
+        if !nodes[index].isExpanded {
+            nodes[index].isExpanded = true
+            if nodes[index].children == nil {
+                nodes[index].children = scanDirectory(path, depth: 0)
+            }
+            didExpand = true
+        }
+        guard nodes[index].children != nil else { return didExpand }
+        return expandNodes(at: directories.dropFirst(), in: &nodes[index].children!) || didExpand
     }
 
     func toggleExpanded(node: FileNode) {
