@@ -739,7 +739,7 @@ final class Session {
         let at = try point(command["at"], in: frame)
         // The line has to grow or shrink by a letter. Any change at all is not
         // enough: an app may repaint the line again, late, for the key before.
-        let line = CGRect(x: at.x - frame.width * 0.25, y: at.y - 5, width: frame.width * 0.52, height: 10)
+        let line = CGRect(x: frame.minX, y: at.y - 5, width: at.x + frame.width * 0.27 - frame.minX, height: 10)
         guard var end = watcher.watchLine(in: line) else { throw Failure("no frame to read the line from") }
         defer { _ = watcher.watchLine(in: nil) }
         var samples: [Double] = [], early = 0
