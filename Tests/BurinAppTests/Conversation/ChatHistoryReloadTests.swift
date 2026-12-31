@@ -203,6 +203,7 @@ final class ChatHistoryReloadTests: XCTestCase {
             let sessions = try store.listSessions()
             began.fulfill()
             _ = gate.wait(timeout: .now() + 60)
+            gate.signal()
             if fails { throw CocoaError(.fileReadCorruptFile) }
             return sessions
         }
@@ -240,11 +241,20 @@ final class ChatHistoryReloadTests: XCTestCase {
         XCTAssertEqual(history.activeCanonicalSessionID(), session, label, line: line)
 
         // One row per chat, now and in the list a relaunch reads.
-        XCTAssertEqual(history.conversations.map(\.history.harnSessionId), [session], label, line: line)
+        await history.loadConversations()
+        XCTAssertEqual(rows(of: session, prompt: prompt, in: history), 1, label, line: line)
+        XCTAssertEqual(history.activeConversationId, selected, label, line: line)
         let relaunched = ChatHistoryService()
         relaunched.projectRoot = project.path
         await relaunched.loadConversations()
-        XCTAssertEqual(relaunched.conversations.map(\.history.harnSessionId), [session], "\(label): relaunch", line: line)
+        XCTAssertEqual(rows(of: session, prompt: prompt, in: relaunched), 1, "\(label): relaunch", line: line)
+    }
+
+    /// Rows for this chat: its session, or a leftover draft holding its messages.
+    private func rows(of session: String, prompt: String, in history: ChatHistoryService) -> Int {
+        history.conversations.count { row in
+            row.history.harnSessionId == session || row.messages.contains { $0.text == prompt }
+        }
     }
 
     private var shown: String { manager.entries.map(\.text).joined(separator: "\n") }
