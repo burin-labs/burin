@@ -58,10 +58,13 @@ KEYMAPS = {
     "vscode": {**COMMON, "sidebar": "cmd+b", "terminal": "ctrl+`"},
     "zed": {**COMMON, "sidebar": "cmd+option+b", "terminal": "ctrl+`", "trust": "ctrl+cmd+s"},
     "sublime": COMMON,
+    # `welcome`: it starts with a small fixed window, so its launch time is the
+    # time to that, and only the project's window takes the common size.
     # Its quick open ignores typed text, so files are opened through macOS.
-    "codeedit": {**COMMON, "quick_open": None, "sidebar": "cmd+0", "terminal": "cmd+shift+y", "open_by_path": True},
+    "codeedit": {**COMMON, "quick_open": None, "sidebar": "cmd+0", "terminal": "cmd+shift+y", "open_by_path": True,
+                 "welcome": True},
     "xcode": {**COMMON, "palette": "cmd+shift+a", "quick_open": "cmd+shift+o", "sidebar": "cmd+0",
-              "terminal": "cmd+shift+y", "pin_tab": "cmd+shift+p"},
+              "terminal": "cmd+shift+y", "pin_tab": "cmd+shift+p", "welcome": True},
     # A plain system text view, as the floor. Needs --in-place, and only the
     # launch, open, typing and scrolling scenarios mean anything for it.
     "textedit": {"save": "cmd+s", "editor_at": [0.45, 0.4], "no_project": True},
@@ -463,6 +466,10 @@ class Trial:
         self.front = name
         if self.keys.get("no_project") or self.keys.get("open_by_path"):
             shown = self.driver("act", open=str(self.project / name), min_area=0.05, timeout_ms=30_000, **options)
+            if self.keys.get("no_project"):
+                # Each file has a window of its own, which starts out small.
+                self.driver("single", keep="front")
+                self.driver("frame", size=WINDOW)
         else:
             self.driver("act", key=self.keys["quick_open"], min_area=0.02)
             self.driver("act", text=search or name, measure=False)
@@ -783,7 +790,8 @@ class Trial:
         self.measure("launch_warm", self.launch)
         if "launch_warm" not in self.scenarios:
             self.launch()
-        self.driver("frame", size=WINDOW)
+        if not self.keys.get("welcome"):
+            self.driver("frame", size=WINDOW)
         self.measure("idle_empty", self.idle)
         if self.keys.get("no_project"):
             self.options.scenarios = [name for name in self.options.scenarios or TEXT_SCENARIOS if name in TEXT_SCENARIOS]
@@ -922,7 +930,7 @@ def command_run(options):
         paths[label] = options.out / f"{label}.json"
         paths[label].write_text(json.dumps({
             "schema": 1, "app": app_identity(Path(app).expanduser()), "host": {"name": platform.node(), **state},
-            "keymap": options.keymap, "project": str(options.project), "stall_ms": options.stall_ms, "input": not options.no_input,
+            "keymap": options.keymap, "in_place": options.in_place, "project": str(options.project), "stall_ms": options.stall_ms, "input": not options.no_input,
             "highlighted": highlighted(trials[label]),
             "summary": summarize(trials[label]), "trials": trials[label]}, indent=1))
         print_summary(label, json.loads(paths[label].read_text()))
@@ -942,7 +950,7 @@ HEADLINES = ("first_p50", "first_p95", "settle_p50", "key_to_screen_p50", "key_t
 
 
 def print_summary(label, result):
-    print(f"\n{label}: {result['app']['path']}")
+    print(f"\n{label}: {result['app']['path']}" + (" (run in place, so never launched cold)" if result.get("in_place") else ""))
     for name, entry in result["summary"].items():
         print(f"  {name}: {entry['valid']} valid, {entry['invalid']} invalid" +
               (f" ({'; '.join(entry['reasons'])})" if entry["reasons"] else ""))
