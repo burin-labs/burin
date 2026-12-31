@@ -7,23 +7,9 @@ import Foundation
 
 extension L10n {
     enum StatusBarExt {
-        static let revealProjectRoot = String(localized: "Reveal project root in Finder")
-        static let revealProjectRootHint = String(localized: "Reveal the project root in Finder")
-        static let acpNotebook = String(localized: "Agent session notebook")
-        static let acpNotebookHint = String(localized: "Open the session notebook for the running agent")
         static let previousLocationHint = String(localized: "Jump to the previous cursor or file location")
         static let nextLocationHint = String(localized: "Jump to the next cursor or file location")
-        static let recoveryCopiesSettingsHint = String(localized: "Manage recovery copies")
-        static let openAIPanelHint = String(localized: "Open the AI chat panel")
-        static let pendingEditsHint = String(localized: "Open the pending edits popover")
-        static let checkpointsHint = String(localized: "Open the edit checkpoints popover")
         static let notificationsHint = String(localized: "Open the notifications center")
-        static let aboutHint = String(localized: "Open the about window")
-        static func projectRoot(_ name: String) -> String { String(localized: "Project root \(name)") }
-        static func currentModel(_ name: String) -> String { String(localized: "Current model: \(name)") }
-        static func currentModelHelp(_ name: String) -> String {
-            String(localized: "Current model: \(name) — Click to open AI panel (⌘B)")
-        }
         static func notifications(_ unreadCount: Int) -> String {
             String(localized: "Notifications, \(unreadCount) unread")
         }

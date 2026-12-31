@@ -22,12 +22,14 @@ struct LayoutPreference: Codable {
     var fileTreeWidth: CGFloat = 240
     var llmPanelWidth: CGFloat = 320
     var terminalHeight: CGFloat = 180
-    var showTerminal: Bool = true
+    /// Off until a command, a run, or the person opens it.
+    var showTerminal: Bool = false
     var showLLMPanel: Bool = true
     var lastFileTreeWidth: CGFloat = 240
     var lastLLMPanelWidth: CGFloat = 320
     var lastTerminalHeight: CGFloat = 180
-    var showDebugBar: Bool = true
+    /// Keeps the debug bar on screen between sessions. It always shows while debugging.
+    var keepDebugBarVisible: Bool = false
     var showSessionPane: Bool = false
     var sessionPaneWidth: CGFloat = 360
     var bottomPanelSelectedTab: String = "terminal"
@@ -53,7 +55,7 @@ struct LayoutPreference: Codable {
         lastFileTreeWidth = try container.decodeIfPresent(CGFloat.self, forKey: .lastFileTreeWidth) ?? lastFileTreeWidth
         lastLLMPanelWidth = try container.decodeIfPresent(CGFloat.self, forKey: .lastLLMPanelWidth) ?? lastLLMPanelWidth
         lastTerminalHeight = try container.decodeIfPresent(CGFloat.self, forKey: .lastTerminalHeight) ?? lastTerminalHeight
-        showDebugBar = try container.decodeIfPresent(Bool.self, forKey: .showDebugBar) ?? showDebugBar
+        keepDebugBarVisible = try container.decodeIfPresent(Bool.self, forKey: .keepDebugBarVisible) ?? keepDebugBarVisible
         showSessionPane = try container.decodeIfPresent(Bool.self, forKey: .showSessionPane) ?? showSessionPane
         sessionPaneWidth = try container.decodeIfPresent(CGFloat.self, forKey: .sessionPaneWidth) ?? sessionPaneWidth
         bottomPanelSelectedTab = try container.decodeIfPresent(String.self, forKey: .bottomPanelSelectedTab)

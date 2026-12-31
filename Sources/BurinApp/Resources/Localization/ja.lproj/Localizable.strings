@@ -356,7 +356,6 @@
 "Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "Agent の質問、承認、エスカレーションは、Harn セッションで入力が必要になったときにここに表示されます。";
 "Agent response complete." = "エージェントの応答が完了しました。";
 "Agent run mode" = "エージェント実行モード";
-"Agent session notebook" = "エージェントセッションノートブック";
 "Agent sessions" = "エージェントセッション";
 "Agent testbench controls" = "エージェントテストベンチのコントロール";
 "Agent timeline" = "Agent タイムライン";
@@ -935,8 +934,6 @@
 "Current mode: actions" = "現在のモード: アクション";
 "Current mode: files" = "現在のモード: ファイル";
 "Current model" = "現在のモデル";
-"Current model: %@" = "現在のモデル: %1$@";
-"Current model: %@ — Click to open AI panel (⌘B)" = "現在のモデル: %1$@ — AI パネルを開くにはクリック (⌘B)";
 "Current structure" = "現在の構造";
 "Custom instructions injected into the system prompt. One rule per line works best." = "システムプロンプトに挿入されるカスタム指示です。1 行につき 1 ルールが最適です。";
 "Custom servers" = "カスタムサーバー";
@@ -1123,7 +1120,6 @@
 "Edit Run Configurations..." = "実行構成を編集...";
 "Edit all" = "すべて編集";
 "Edit all results in a multibuffer" = "マルチバッファーで全結果を編集";
-"Edit checkpoints" = "チェックポイントを編集";
 "Edit configurations..." = "構成を編集...";
 "Edit file" = "ファイルを編集";
 "Edit files yourself with AI guidance and review" = "AI のガイダンスとレビューで自分でファイルを編集";
@@ -1701,7 +1697,6 @@
 "Manage Worktrees" = "ワークツリーを管理";
 "Manage Worktrees..." = "ワークツリーを管理...";
 "Manage personas..." = "ペルソナを管理...";
-"Manage recovery copies" = "復旧コピーを管理";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Web ページや MCP ツールの結果に、エージェントに向けた指示が含まれていないかを確認するオプションのオンデバイスモデルです。プロンプトインジェクション防御がローカルMLのときに使用されます。";
 "Manifest" = "マニフェスト";
 "Manifest default (%@)" = "マニフェストのデフォルト (%1$@)";
@@ -2096,7 +2091,6 @@
 "Open all search results in a multibuffer for batch editing" = "検索結果をすべてマルチバッファで開いて一括編集する";
 "Open another terminal tab" = "別のターミナルタブを開く";
 "Open as draft" = "下書きとして開く";
-"Open background tasks" = "バックグラウンドタスクを開く";
 "Open child run" = "子実行を開く";
 "Open delegated task explorer (%lld)" = "委任タスクエクスプローラーを開く (%1$lld)";
 "Open dispatcher sessions" = "ディスパッチャーセッションを開く";
@@ -2136,12 +2130,8 @@
 "Open tabs" = "タブを開く";
 "Open task canvas" = "タスクキャンバスを開く";
 "Open the %@ persona in the manager" = "マネージャーで %1$@ ペルソナを開く";
-"Open the AI chat panel" = "AI チャットパネルを開く";
-"Open the about window" = "情報ウィンドウを開く";
-"Open the background task panel" = "バックグラウンドタスクパネルを開く";
 "Open the bundled Burin demo project and start the guided agent task." = "付属のBurinデモプロジェクトを開き、ガイド付きエージェントタスクを開始します。";
 "Open the bundled demo project and start the agent prompt" = "同梱のデモプロジェクトを開いて、エージェントプロンプトを開始する";
-"Open the edit checkpoints popover" = "編集チェックポイントのポップオーバーを開く";
 "Open the file in the editor to review the full diff" = "完全な差分を確認するために、そのファイルをエディタで開く";
 "Open the file search and command palette, including %@…" = "ファイル検索とコマンドパレットを開く。%1$@… を含む";
 "Open the file search and command palette, including Load skill…" = "Load skill… を含むファイル検索とコマンドパレットを開く";
@@ -2149,9 +2139,7 @@
 "Open the notebook" = "ノートブックを開く";
 "Open the notifications center" = "通知センターを開く";
 "Open the package repository (one-click install is a follow-up)." = "パッケージリポジトリを開く（ワンクリックインストールは後続の操作です）。";
-"Open the pending edits popover" = "保留中の編集ポップオーバーを開く";
 "Open the project diff view" = "プロジェクト差分ビューを開く";
-"Open the session notebook for the running agent" = "実行中のエージェントのセッションノートブックを開く";
 "Open the setup wizard to customize your editor" = "セットアップウィザードを開いて、エディタをカスタマイズする";
 "Open the unified review surface for all pending changes" = "すべての保留中の変更の統合レビュ―画面を開く";
 "Open this assistant response as a markdown file in the editor" = "このアシスタントの応答を Markdown ファイルとしてエディタで開く";
@@ -2272,7 +2260,6 @@
 "Pending approval requests" = "承認リクエスト保留中";
 "Pending changes: %lld" = "保留中の変更: %1$lld";
 "Pending comments: %lld" = "保留中のコメント: %1$lld";
-"Pending edits awaiting approval" = "承認待ちの編集";
 "Pending permission requests" = "権限リクエスト保留中";
 "Pending review" = "レビュー待ち";
 "Per-model breakdown" = "モデル別内訳";
@@ -2360,7 +2347,6 @@
 "Project diff" = "プロジェクト差分";
 "Project name" = "プロジェクト名";
 "Project root" = "プロジェクトルート";
-"Project root %@" = "プロジェクトルート %1$@";
 "Promoted: %@" = "昇格済み: %1$@";
 "Promotion / rollback" = "プロモーション / ロールバック";
 "Prompt" = "プロンプト";
@@ -2449,9 +2435,7 @@
 "Recording" = "記録中";
 "Records: %lld" = "レコード: %1$lld";
 "Recover unsaved changes?" = "保存されていない変更を復元しますか？";
-"Recovery" = "復元";
 "Recovery copies" = "復元コピー";
-"Recovery copies enabled" = "復元コピーが有効です";
 "Redacted paths:" = "伏せ字のパス:";
 "Redaction" = "伏せ字";
 "Redo" = "やり直し";
@@ -2662,12 +2646,10 @@
 "Reuse last: %@%@" = "前回を再利用: %1$@%2$@";
 "Reveal Current Root" = "現在のルートを表示";
 "Reveal in Finder" = "Finderで表示";
-"Reveal project root in Finder" = "プロジェクトのルートをFinderで表示";
 "Reveal receipt in Finder" = "Finder でレシートを表示";
 "Reveal run" = "実行を表示";
 "Reveal run log" = "実行ログを表示";
 "Reveal snapshot" = "スナップショットを表示";
-"Reveal the project root in Finder" = "プロジェクトのルートをFinderで表示";
 "Reveal the recording in Finder" = "録画をFinderで表示";
 "Review" = "レビュー";
 "Review & create" = "確認して作成";
@@ -2971,7 +2953,6 @@
 "Shown" = "表示済み";
 "Shows at most one confidence-gated tip from grounded editor and project-context signals." = "編集済みエディタとプロジェクトコンテキストのシグナルに基づく、信頼度しきい値付きのヒントを最大1件だけ表示します。";
 "Shows cursor ghost text and next-edit predictions. Press Tab to accept or jump through predicted edits." = "カーソルのゴーストテキストと次の編集予測を表示します。Tabキーを押すと、予測された編集を承認するか順に移動できます。";
-"Shows delegated worker activity, task timelines, and results" = "委任されたワーカーのアクティビティ、タスクのタイムライン、結果を表示します";
 "Shows development tools detected on your system. Install missing tools to unlock project templates that require them." = "システムで検出された開発ツールを表示します。不足しているツールをインストールすると、それらを必要とするプロジェクトテンプレートを利用できるようになります。";
 "Shows fix suggestions when opening projects with missing tools. No token cost." = "必要なツールが不足しているプロジェクトを開いたときに修正案を表示します。トークンコストはかかりません。";
 "Shows internal pipeline steps, LLM calls, and builtin invocations in the agent sidebar." = "エージェントのサイドバーに内部パイプラインの手順、LLM 呼び出し、組み込み呼び出しを表示します。";
@@ -3987,3 +3968,7 @@
 "Using the key from %@" = "%@ のキーを使用中";
 "Built-in prompts can't be kept yet. Copy the edited text to use it elsewhere." = "組み込みプロンプトはまだ保持できません。編集したテキストをコピーして別の場所で使ってください。";
 "Kept: %lld. Not kept yet: %lld." = "保持済み: %lld。まだ保持していません: %lld。";
+"Reveal Project in Finder" = "プロジェクトをFinderで表示";
+"Review Agent Changes" = "エージェントの変更を確認";
+"Debug Current File" = "現在のファイルをデバッグ";
+"Analyze Project Conventions..." = "プロジェクトの規約を分析...";

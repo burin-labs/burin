@@ -99,16 +99,9 @@ final class StringsTests: XCTestCase {
     }
 
     func testStatusBarExtendedStringsNotEmpty() {
-        XCTAssertFalse(L10n.StatusBarExt.revealProjectRootHint.isEmpty)
-        XCTAssertFalse(L10n.StatusBarExt.acpNotebookHint.isEmpty)
         XCTAssertFalse(L10n.StatusBarExt.previousLocationHint.isEmpty)
         XCTAssertFalse(L10n.StatusBarExt.nextLocationHint.isEmpty)
-        XCTAssertFalse(L10n.StatusBarExt.openAIPanelHint.isEmpty)
-        XCTAssertFalse(L10n.StatusBarExt.pendingEditsHint.isEmpty)
-        XCTAssertFalse(L10n.StatusBarExt.checkpointsHint.isEmpty)
         XCTAssertFalse(L10n.StatusBarExt.notificationsHint.isEmpty)
-        XCTAssertFalse(L10n.StatusBarExt.aboutHint.isEmpty)
-        XCTAssertTrue(L10n.StatusBarExt.currentModelHelp("Claude").contains("Claude"))
         XCTAssertTrue(L10n.StatusBarExt.notificationsHelp(4).contains("4"))
     }
 

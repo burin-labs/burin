@@ -39,14 +39,9 @@ extension L10n {
     }
 
     enum StatusBar {
-        static let recovery = String(localized: "Recovery")
-        static let recoveryCopiesEnabled = String(localized: "Recovery copies enabled")
         static let goBack = String(localized: "Go Back")
         static let goForward = String(localized: "Go Forward")
         static let about = String(localized: "About Burin Code")
-        static let appName = String(localized: "BURIN")
-        static let pendingEdits = String(localized: "Pending edits awaiting approval")
-        static let editCheckpoints = String(localized: "Edit checkpoints")
         static func cursorPosition(line: Int, col: Int) -> String {
             String(localized: "Ln \(line), Col \(col)")
         }

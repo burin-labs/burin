@@ -13,7 +13,8 @@ final class LayoutPreferenceTests: XCTestCase {
         XCTAssertEqual(pref.fileTreeWidth, 240)
         XCTAssertEqual(pref.llmPanelWidth, 320)
         XCTAssertEqual(pref.terminalHeight, 180)
-        XCTAssertTrue(pref.showTerminal)
+        XCTAssertFalse(pref.showTerminal)
+        XCTAssertFalse(pref.keepDebugBarVisible)
         XCTAssertTrue(pref.showLLMPanel)
     }
 
@@ -24,7 +25,8 @@ final class LayoutPreferenceTests: XCTestCase {
         pref.fileTreeWidth = 300
         pref.llmPanelWidth = 400
         pref.terminalHeight = 200
-        pref.showTerminal = false
+        pref.showTerminal = true
+        pref.keepDebugBarVisible = true
         pref.showLLMPanel = false
         pref.debugSidebarPosition = .left
 
@@ -36,7 +38,8 @@ final class LayoutPreferenceTests: XCTestCase {
         XCTAssertEqual(decoded.fileTreeWidth, 300)
         XCTAssertEqual(decoded.llmPanelWidth, 400)
         XCTAssertEqual(decoded.terminalHeight, 200)
-        XCTAssertFalse(decoded.showTerminal)
+        XCTAssertTrue(decoded.showTerminal)
+        XCTAssertTrue(decoded.keepDebugBarVisible)
         XCTAssertFalse(decoded.showLLMPanel)
         XCTAssertEqual(decoded.debugSidebarPosition, .left)
     }
@@ -51,7 +54,7 @@ final class LayoutPreferenceTests: XCTestCase {
 
         XCTAssertEqual(decoded.fileTreePosition, .left)
         XCTAssertEqual(decoded.llmPanelWidth, 320)
-        XCTAssertTrue(decoded.showTerminal)
+        XCTAssertFalse(decoded.showTerminal)
         XCTAssertTrue(decoded.showLLMPanel)
         XCTAssertEqual(decoded.debugSidebarPosition, .right)
     }

@@ -375,6 +375,15 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .toggleTerminal)) { _ in
             showTerminal.toggle()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .newTerminalTab)) { _ in
+            openTerminalTab()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .analyzeProjectConventions)) { _ in
+            reviewConventionAnalysis()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .revealProjectInFinder)) { _ in
+            revealProjectRootInFinder()
+        }
         .modifier(RunConfigurationObserverModifier(
             isEditorPresented: $showRunConfigurationEditor,
             runSelectedConfiguration: launchPreferredRunConfiguration
@@ -383,7 +392,8 @@ extension EditorView {
             showLLMPanel.toggle()
         }
         .modifier(DebugObserversModifier(
-            showDebugBar: $showDebugBar,
+            debugBar: $debugBar,
+            isDebugging: debugManager.isDebugging,
             showSessionPane: $showSessionPane,
             showTerminal: $showTerminal,
             bottomPanelTab: $bottomPanelTab,
@@ -419,6 +429,28 @@ extension EditorView {
         }
         .onReceive(NotificationCenter.default.publisher(for: .createCanvas)) { note in
             openOrCreateCanvas(from: note.userInfo?["path"] as? String, createIfMissing: true)
+        }
+    }
+
+    /// The panel opens on the terminal it already has; only a visible terminal
+    /// gets another tab.
+    func openTerminalTab() {
+        if showTerminal, bottomPanelTab == .terminal {
+            terminalTabManager.addSession()
+        } else {
+            showTerminal = true
+            bottomPanelTab = .terminal
+        }
+    }
+
+    /// Asks before spending tokens. With nothing left to analyze, the
+    /// workbench shows what the assistant already knows.
+    func reviewConventionAnalysis() {
+        guard fileSystem.rootPath != nil else { return }
+        if enrichmentEstimate != nil, !isEnriching {
+            activeEditorAlert = .enrichment
+        } else {
+            showAgentContextWorkbench = true
         }
     }
 

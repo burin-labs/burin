@@ -63,7 +63,7 @@ struct HarnNotebookView: View {
         }
         .frame(minWidth: 640, idealWidth: 760, maxWidth: .infinity, minHeight: 520, maxHeight: .infinity)
         .clipped()
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(BurinColors.appBackground)
     }
 
     // MARK: - Toolbar
@@ -183,7 +183,7 @@ struct NotebookCellView: View {
                 text: $cell.source,
                 font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular),
                 textColor: swuiColorToNSColor(resolvedColors.editorForeground),
-                backgroundColor: NSColor.textBackgroundColor.withAlphaComponent(0.82),
+                backgroundColor: swuiColorToNSColor(resolvedColors.editorBackground),
                 language: "harn",
                 themeColors: resolvedColors,
                 filePath: nil,
@@ -202,7 +202,7 @@ struct NotebookCellView: View {
                 gutterData: gutterData
             )
             .frame(minHeight: 112)
-            .background(Color(nsColor: .textBackgroundColor).opacity(0.74))
+            .background(resolvedColors.editorBackground)
             .clipShape(RoundedRectangle(cornerRadius: BurinCornerRadius.xl, style: .continuous))
             .cornerRadius(BurinCornerRadius.xl, corners: cell.output.isEmpty ? [.bottomLeft, .bottomRight] : .allCorners)
 
@@ -213,13 +213,13 @@ struct NotebookCellView: View {
                 ScrollView {
                     Text(cell.output)
                         .font(.burin(BurinFontSize.bodyLarge, design: .monospaced))
-                        .foregroundColor(cell.status == .error ? .red : .secondary)
+                        .foregroundColor(cell.status == .error ? BurinColors.danger : .secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(10)
                         .textSelection(.enabled)
                 }
                 .frame(maxHeight: 200)
-                .background(Color(nsColor: .controlBackgroundColor).opacity(0.4))
+                .background(BurinColors.surfaceSubtle)
                 .cornerRadius(BurinCornerRadius.xl, corners: [.bottomLeft, .bottomRight])
             }
         }
@@ -275,7 +275,7 @@ struct NotebookCellView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.34))
+        .background(BurinColors.surfaceSubtle)
         .cornerRadius(BurinCornerRadius.xl, corners: [.topLeft, .topRight])
     }
 
@@ -294,27 +294,27 @@ struct NotebookCellView: View {
         case .idle:
             Image(systemName: "circle")
                 .font(.burin(BurinFontSize.bodyLarge))
-                .foregroundColor(.gray.opacity(0.5))
+                .foregroundColor(BurinColors.textDimmed)
         case .running:
             ProgressView()
                 .controlSize(.mini)
         case .success:
             Image(systemName: "checkmark.circle.fill")
                 .font(.burin(BurinFontSize.bodyLarge))
-                .foregroundColor(.green)
+                .foregroundColor(BurinColors.success)
         case .error:
             Image(systemName: "xmark.circle.fill")
                 .font(.burin(BurinFontSize.bodyLarge))
-                .foregroundColor(.red)
+                .foregroundColor(BurinColors.danger)
         }
     }
 
     private var borderColor: Color {
         switch cell.status {
-        case .idle: return .gray.opacity(0.2)
+        case .idle: return BurinColors.borderSubtle
         case .running: return BurinColors.info.opacity(0.4)
-        case .success: return .green.opacity(0.3)
-        case .error: return .red.opacity(0.3)
+        case .success: return BurinColors.success.opacity(0.3)
+        case .error: return BurinColors.danger.opacity(0.3)
         }
     }
 }

@@ -356,7 +356,6 @@
 "Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "Agent questions, approvals, and escalations will appear here when a Harn session needs your input.";
 "Agent response complete." = "Agent response complete.";
 "Agent run mode" = "Agent run mode";
-"Agent session notebook" = "Agent session notebook";
 "Agent sessions" = "Agent sessions";
 "Agent testbench controls" = "Agent testbench controls";
 "Agent timeline" = "Agent timeline";
@@ -935,8 +934,6 @@
 "Current mode: actions" = "Current mode: actions";
 "Current mode: files" = "Current mode: files";
 "Current model" = "Current model";
-"Current model: %@" = "Current model: %1$@";
-"Current model: %@ — Click to open AI panel (⌘B)" = "Current model: %1$@ — Click to open AI panel (⌘B)";
 "Current structure" = "Current structure";
 "Custom instructions injected into the system prompt. One rule per line works best." = "Custom instructions injected into the system prompt. One rule per line works best.";
 "Custom servers" = "Custom servers";
@@ -1123,7 +1120,6 @@
 "Edit Run Configurations..." = "Edit Run Configurations...";
 "Edit all" = "Edit all";
 "Edit all results in a multibuffer" = "Edit all results in a multibuffer";
-"Edit checkpoints" = "Edit checkpoints";
 "Edit configurations..." = "Edit configurations...";
 "Edit file" = "Edit file";
 "Edit files yourself with AI guidance and review" = "Edit files yourself with AI guidance and review";
@@ -1701,7 +1697,6 @@
 "Manage Worktrees" = "Manage Worktrees";
 "Manage Worktrees..." = "Manage Worktrees...";
 "Manage personas..." = "Manage personas...";
-"Manage recovery copies" = "Manage recovery copies";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML.";
 "Manifest" = "Manifest";
 "Manifest default (%@)" = "Manifest default (%1$@)";
@@ -2096,7 +2091,6 @@
 "Open all search results in a multibuffer for batch editing" = "Open all search results in a multibuffer for batch editing";
 "Open another terminal tab" = "Open another terminal tab";
 "Open as draft" = "Open as draft";
-"Open background tasks" = "Open background tasks";
 "Open child run" = "Open child run";
 "Open delegated task explorer (%lld)" = "Open delegated task explorer (%1$lld)";
 "Open dispatcher sessions" = "Open dispatcher sessions";
@@ -2136,12 +2130,8 @@
 "Open tabs" = "Open tabs";
 "Open task canvas" = "Open task canvas";
 "Open the %@ persona in the manager" = "Open the %1$@ persona in the manager";
-"Open the AI chat panel" = "Open the AI chat panel";
-"Open the about window" = "Open the about window";
-"Open the background task panel" = "Open the background task panel";
 "Open the bundled Burin demo project and start the guided agent task." = "Open the bundled Burin demo project and start the guided agent task.";
 "Open the bundled demo project and start the agent prompt" = "Open the bundled demo project and start the agent prompt";
-"Open the edit checkpoints popover" = "Open the edit checkpoints popover";
 "Open the file in the editor to review the full diff" = "Open the file in the editor to review the full diff";
 "Open the file search and command palette, including %@…" = "Open the file search and command palette, including %1$@…";
 "Open the file search and command palette, including Load skill…" = "Open the file search and command palette, including Load skill…";
@@ -2149,9 +2139,7 @@
 "Open the notebook" = "Open the notebook";
 "Open the notifications center" = "Open the notifications center";
 "Open the package repository (one-click install is a follow-up)." = "Open the package repository (one-click install is a follow-up).";
-"Open the pending edits popover" = "Open the pending edits popover";
 "Open the project diff view" = "Open the project diff view";
-"Open the session notebook for the running agent" = "Open the session notebook for the running agent";
 "Open the setup wizard to customize your editor" = "Open the setup wizard to customize your editor";
 "Open the unified review surface for all pending changes" = "Open the unified review surface for all pending changes";
 "Open this assistant response as a markdown file in the editor" = "Open this assistant response as a markdown file in the editor";
@@ -2272,7 +2260,6 @@
 "Pending approval requests" = "Pending approval requests";
 "Pending changes: %lld" = "Pending changes: %1$lld";
 "Pending comments: %lld" = "Pending comments: %1$lld";
-"Pending edits awaiting approval" = "Pending edits awaiting approval";
 "Pending permission requests" = "Pending permission requests";
 "Pending review" = "Pending review";
 "Per-model breakdown" = "Per-model breakdown";
@@ -2360,7 +2347,6 @@
 "Project diff" = "Project diff";
 "Project name" = "Project name";
 "Project root" = "Project root";
-"Project root %@" = "Project root %1$@";
 "Promoted: %@" = "Promoted: %1$@";
 "Promotion / rollback" = "Promotion / rollback";
 "Prompt" = "Prompt";
@@ -2449,9 +2435,7 @@
 "Recording" = "Recording";
 "Records: %lld" = "Records: %1$lld";
 "Recover unsaved changes?" = "Recover unsaved changes?";
-"Recovery" = "Recovery";
 "Recovery copies" = "Recovery copies";
-"Recovery copies enabled" = "Recovery copies enabled";
 "Redacted paths:" = "Redacted paths:";
 "Redaction" = "Redaction";
 "Redo" = "Redo";
@@ -2662,12 +2646,10 @@
 "Reuse last: %@%@" = "Reuse last: %1$@%2$@";
 "Reveal Current Root" = "Reveal Current Root";
 "Reveal in Finder" = "Reveal in Finder";
-"Reveal project root in Finder" = "Reveal project root in Finder";
 "Reveal receipt in Finder" = "Reveal receipt in Finder";
 "Reveal run" = "Reveal run";
 "Reveal run log" = "Reveal run log";
 "Reveal snapshot" = "Reveal snapshot";
-"Reveal the project root in Finder" = "Reveal the project root in Finder";
 "Reveal the recording in Finder" = "Reveal the recording in Finder";
 "Review" = "Review";
 "Review & create" = "Review & create";
@@ -2971,7 +2953,6 @@
 "Shown" = "Shown";
 "Shows at most one confidence-gated tip from grounded editor and project-context signals." = "Shows at most one confidence-gated tip from grounded editor and project-context signals.";
 "Shows cursor ghost text and next-edit predictions. Press Tab to accept or jump through predicted edits." = "Shows cursor ghost text and next-edit predictions. Press Tab to accept or jump through predicted edits.";
-"Shows delegated worker activity, task timelines, and results" = "Shows delegated worker activity, task timelines, and results";
 "Shows development tools detected on your system. Install missing tools to unlock project templates that require them." = "Shows development tools detected on your system. Install missing tools to unlock project templates that require them.";
 "Shows fix suggestions when opening projects with missing tools. No token cost." = "Shows fix suggestions when opening projects with missing tools. No token cost.";
 "Shows internal pipeline steps, LLM calls, and builtin invocations in the agent sidebar." = "Shows internal pipeline steps, LLM calls, and builtin invocations in the agent sidebar.";
@@ -3987,3 +3968,7 @@
 "Using the key from %@" = "Using the key from %@";
 "Built-in prompts can't be kept yet. Copy the edited text to use it elsewhere." = "Built-in prompts can't be kept yet. Copy the edited text to use it elsewhere.";
 "Kept: %lld. Not kept yet: %lld." = "Kept: %lld. Not kept yet: %lld.";
+"Reveal Project in Finder" = "Reveal Project in Finder";
+"Review Agent Changes" = "Review Agent Changes";
+"Debug Current File" = "Debug Current File";
+"Analyze Project Conventions..." = "Analyze Project Conventions...";

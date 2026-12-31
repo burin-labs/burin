@@ -132,7 +132,7 @@ extension EditorView {
                     Spacer()
                 }
                 .workbenchHeader()
-                .background(Color.gray.opacity(0.06))
+                .background(BurinColors.surfaceSubtle)
                 Divider()
             }
 
@@ -210,6 +210,13 @@ extension EditorView {
                             // Breadcrumbs
                             if let path = selectedFilePath {
                                 HStack(spacing: 0) {
+                                    NavigationHistoryControls(
+                                        history: navigationHistory,
+                                        onNavigateBack: navigateBack,
+                                        onNavigateForward: navigateForward
+                                    )
+                                    .padding(.leading, 6)
+
                                     BreadcrumbsView(
                                         projectName: fileSystem.projectName,
                                         filePath: path,
@@ -227,13 +234,13 @@ extension EditorView {
                                     // Split controls
                                     HStack(spacing: 4) {
                                         BurinIconButton(title: L10n.Accessibility.splitEditorRight,
-                                                        systemImage: "rectangle.split.1x2",
+                                                        systemImage: "rectangle.split.2x1",
                                                         help: L10n.SplitEditor.splitRightHint) {
                                             splitState.split(direction: .horizontal)
                                         }
 
                                         BurinIconButton(title: L10n.Accessibility.splitEditorDown,
-                                                        systemImage: "rectangle.split.2x1",
+                                                        systemImage: "rectangle.split.1x2",
                                                         help: L10n.SplitEditor.splitDownHint) {
                                             splitState.split(direction: .vertical)
                                         }
@@ -252,6 +259,8 @@ extension EditorView {
                                         .padding(.trailing, 8)
                                     }
                                 }
+                                .background(BurinColors.surfaceChrome)
+                                Divider()
                             }
 
                             if let path = selectedFilePath, let doc = openDocuments[path] {
@@ -270,7 +279,7 @@ extension EditorView {
                                 if doc.isDeletedOnDisk {
                                     HStack(spacing: 6) {
                                         Image(systemName: "exclamationmark.triangle.fill")
-                                            .foregroundColor(.orange)
+                                            .foregroundColor(BurinColors.warning)
                                         Text(L10n.Editor.deletedOnDisk)
                                             .font(.burin(BurinFontSize.body))
                                         Spacer()
@@ -279,7 +288,7 @@ extension EditorView {
                                     }
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
-                                    .background(Color.orange.opacity(0.1))
+                                    .background(BurinColors.warningSubtle)
                                 }
 
                                 if doc.hasMergeConflictMarkers {
@@ -372,7 +381,7 @@ extension EditorView {
                                 emptyState
                             }
 
-                            if showDebugBar {
+                            if debugBar.isVisible(isDebugging: debugManager.isDebugging) {
                                 DebugBarView(
                                     debugManager: debugManager,
                                     showSessionPane: $showSessionPane,
@@ -381,51 +390,6 @@ extension EditorView {
                                     onRerun: { rerunLastDebug() },
                                     canPlay: isActiveFileDebuggable
                                 )
-                                .sheet(isPresented: $showDebugPromptSheet) {
-                                    DebugTaskPromptSheet(
-                                        lastPrompt: debugManager.lastDebugPrompt.isEmpty
-                                            ? nil
-                                            : debugManager.lastDebugPrompt,
-                                        onRun: { prompt in
-                                            showDebugPromptSheet = false
-                                            launchHarnDebug(task: prompt)
-                                        },
-                                        onUseChat: {
-                                            showDebugPromptSheet = false
-                                            handDebugPromptToChat()
-                                        },
-                                        onCancel: { showDebugPromptSheet = false }
-                                    )
-                                }
-                                .sheet(item: $pendingInstallConfig) { config in
-                                    DebugAdapterInstallSheet(
-                                        config: config,
-                                        host: .current,
-                                        onFinished: { onAdapterInstallFinished($0) }
-                                    )
-                                }
-                                .sheet(item: $pendingLaunchEditorConfig) { config in
-                                    let activePath = selectedFilePath ?? ""
-                                    let root = ProjectStateManager.shared.projectRoot
-                                        ?? URL(fileURLWithPath: activePath)
-                                            .deletingLastPathComponent().path
-                                    DebugLaunchConfigEditor(
-                                        config: config,
-                                        initialProgram: activePath,
-                                        initialCwd: root,
-                                        onLaunch: { program, args, cwd, extra in
-                                            pendingLaunchEditorConfig = nil
-                                            launchForLanguage(
-                                                config: config,
-                                                program: program,
-                                                args: args,
-                                                extra: extra,
-                                                cwdOverride: cwd
-                                            )
-                                        },
-                                        onCancel: { pendingLaunchEditorConfig = nil }
-                                    )
-                                }
                             }
 
                             if showTerminal {
@@ -455,7 +419,7 @@ extension EditorView {
                                         Spacer()
                                     }
                                     .frame(height: 24)
-                                    .background(colors.panelBackground.opacity(0.6))
+                                    .background(BurinColors.surfaceChrome)
 
                                     Divider()
 

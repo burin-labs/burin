@@ -254,7 +254,7 @@ extension EditorView {
     }
 
     private var withDebugCommandHandlers: some View {
-        withAICommandHandlers
+        withDebugSheets(withAICommandHandlers)
         .onReceive(NotificationCenter.default.publisher(for: .debugNavigateToLine)) { notification in
             if let filePath = notification.userInfo?["filePath"] as? String,
                let line = notification.userInfo?["line"] as? Int {

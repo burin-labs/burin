@@ -22,12 +22,32 @@
 import SwiftUI
 import BurinCore
 
+/// When the debug bar is on screen: always during a session unless the person
+/// hides it for that session, and between sessions only if they asked for it.
+struct DebugBarVisibility: Equatable {
+    private(set) var staysVisible: Bool
+    private var hiddenForSession = false
+
+    init(staysVisible: Bool) { self.staysVisible = staysVisible }
+
+    func isVisible(isDebugging: Bool) -> Bool {
+        isDebugging ? !hiddenForSession : staysVisible
+    }
+
+    mutating func toggle(isDebugging: Bool) {
+        if isDebugging { hiddenForSession.toggle() } else { staysVisible.toggle() }
+    }
+
+    mutating func sessionChanged() { hiddenForSession = false }
+}
+
 /// Bundles all debug-related notification observers into a single
 /// modifier so the main editor body stays under the Swift type-checker
 /// ceiling. Formerly `HarnDebugObserversModifier` — generalized now
 /// that play dispatches by language, not only to Harn.
 struct DebugObserversModifier: ViewModifier {
-    @Binding var showDebugBar: Bool
+    @Binding var debugBar: DebugBarVisibility
+    let isDebugging: Bool
     @Binding var showSessionPane: Bool
     @Binding var showTerminal: Bool
     @Binding var bottomPanelTab: EditorView.BottomPanelTab
@@ -37,10 +57,11 @@ struct DebugObserversModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onReceive(NotificationCenter.default.publisher(for: .toggleDebugBar)) { _ in
-                showDebugBar.toggle()
-                layoutPreference.showDebugBar = showDebugBar
+                debugBar.toggle(isDebugging: isDebugging)
+                layoutPreference.keepDebugBarVisible = debugBar.staysVisible
                 layoutPreference.save()
             }
+            .onChange(of: isDebugging) { debugBar.sessionChanged() }
             .onReceive(NotificationCenter.default.publisher(for: .toggleSessionPane)) { _ in
                 showSessionPane.toggle()
                 layoutPreference.showSessionPane = showSessionPane
@@ -57,6 +78,59 @@ struct DebugObserversModifier: ViewModifier {
 }
 
 extension EditorView {
+
+    // MARK: - Sheets
+
+    /// The debug sheets hang off the window, not the debug bar, so Debug
+    /// Current File works while the bar is hidden.
+    func withDebugSheets(_ content: some View) -> some View {
+        content
+        .sheet(isPresented: $showDebugPromptSheet) {
+            DebugTaskPromptSheet(
+                lastPrompt: debugManager.lastDebugPrompt.isEmpty
+                    ? nil
+                    : debugManager.lastDebugPrompt,
+                onRun: { prompt in
+                    showDebugPromptSheet = false
+                    launchHarnDebug(task: prompt)
+                },
+                onUseChat: {
+                    showDebugPromptSheet = false
+                    handDebugPromptToChat()
+                },
+                onCancel: { showDebugPromptSheet = false }
+            )
+        }
+        .sheet(item: $pendingInstallConfig) { config in
+            DebugAdapterInstallSheet(
+                config: config,
+                host: .current,
+                onFinished: { onAdapterInstallFinished($0) }
+            )
+        }
+        .sheet(item: $pendingLaunchEditorConfig) { config in
+            let activePath = selectedFilePath ?? ""
+            let root = ProjectStateManager.shared.projectRoot
+                ?? URL(fileURLWithPath: activePath)
+                    .deletingLastPathComponent().path
+            DebugLaunchConfigEditor(
+                config: config,
+                initialProgram: activePath,
+                initialCwd: root,
+                onLaunch: { program, args, cwd, extra in
+                    pendingLaunchEditorConfig = nil
+                    launchForLanguage(
+                        config: config,
+                        program: program,
+                        args: args,
+                        extra: extra,
+                        cwdOverride: cwd
+                    )
+                },
+                onCancel: { pendingLaunchEditorConfig = nil }
+            )
+        }
+    }
 
     // MARK: - Runnable gating
 

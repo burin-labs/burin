@@ -356,7 +356,6 @@
 "Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "Le domande dell'agente, le approvazioni e le escalation appariranno qui quando una sessione Harn richiede il tuo input.";
 "Agent response complete." = "Risposta dell'agente completata.";
 "Agent run mode" = "Modalità di esecuzione dell'agente";
-"Agent session notebook" = "Notebook della sessione dell'agente";
 "Agent sessions" = "Sessioni dell'agente";
 "Agent testbench controls" = "Controlli del banco di test dell'agente";
 "Agent timeline" = "Cronologia dell'agente";
@@ -935,8 +934,6 @@
 "Current mode: actions" = "Modalità corrente: azioni";
 "Current mode: files" = "Modalità corrente: file";
 "Current model" = "Modello corrente";
-"Current model: %@" = "Modello corrente: %1$@";
-"Current model: %@ — Click to open AI panel (⌘B)" = "Modello corrente: %1$@ — Fai clic per aprire il pannello IA (⌘B)";
 "Current structure" = "Struttura corrente";
 "Custom instructions injected into the system prompt. One rule per line works best." = "Istruzioni personalizzate inserite nel prompt di sistema. Una regola per riga funziona meglio.";
 "Custom servers" = "Server personalizzati";
@@ -1123,7 +1120,6 @@
 "Edit Run Configurations..." = "Modifica configurazioni di esecuzione...";
 "Edit all" = "Modifica tutto";
 "Edit all results in a multibuffer" = "Modifica tutti i risultati in un multibuffer";
-"Edit checkpoints" = "Modifica i checkpoint";
 "Edit configurations..." = "Modifica configurazioni...";
 "Edit file" = "Modifica file";
 "Edit files yourself with AI guidance and review" = "Modifica i file da solo con guida e revisione dell'IA";
@@ -1701,7 +1697,6 @@
 "Manage Worktrees" = "Gestisci worktree";
 "Manage Worktrees..." = "Gestisci worktree...";
 "Manage personas..." = "Gestisci personaggi...";
-"Manage recovery copies" = "Gestisci copie di ripristino";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Modelli facoltativi sul dispositivo che controllano pagine web e risultati degli strumenti MCP alla ricerca di istruzioni rivolte all'agente. Usati quando Difesa contro le prompt injection è impostata su ML locale.";
 "Manifest" = "Manifesto";
 "Manifest default (%@)" = "Predefinito del manifest (%1$@)";
@@ -2096,7 +2091,6 @@
 "Open all search results in a multibuffer for batch editing" = "Apri tutti i risultati della ricerca in un multibuffer per la modifica in batch";
 "Open another terminal tab" = "Apri un'altra scheda del terminale";
 "Open as draft" = "Apri come bozza";
-"Open background tasks" = "Apri attività in background";
 "Open child run" = "Apri esecuzione figlia";
 "Open delegated task explorer (%lld)" = "Apri l'esploratore delle attività delegate (%1$lld)";
 "Open dispatcher sessions" = "Apri sessioni del dispatcher";
@@ -2136,12 +2130,8 @@
 "Open tabs" = "Apri schede";
 "Open task canvas" = "Apri la tela delle attività";
 "Open the %@ persona in the manager" = "Apri la persona %1$@ nel gestore";
-"Open the AI chat panel" = "Apri il pannello chat dell'AI";
-"Open the about window" = "Apri la finestra Informazioni";
-"Open the background task panel" = "Apri il pannello delle attività in background";
 "Open the bundled Burin demo project and start the guided agent task." = "Apri il progetto demo Burin incluso e avvia l’attività guidata dell’agente.";
 "Open the bundled demo project and start the agent prompt" = "Apri il progetto demo incluso e avvia il prompt dell'agente";
-"Open the edit checkpoints popover" = "Apri il popover dei punti di controllo di modifica";
 "Open the file in the editor to review the full diff" = "Apri il file nell'editor per rivedere il diff completo";
 "Open the file search and command palette, including %@…" = "Apri la ricerca file e la tavolozza comandi, incluso %1$@…";
 "Open the file search and command palette, including Load skill…" = "Apri la ricerca file e la tavolozza comandi, inclusi Carica skill…";
@@ -2149,9 +2139,7 @@
 "Open the notebook" = "Apri il notebook";
 "Open the notifications center" = "Apri il centro notifiche";
 "Open the package repository (one-click install is a follow-up)." = "Apri il repository dei pacchetti (l'installazione con un clic è un passaggio successivo).";
-"Open the pending edits popover" = "Apri il popover delle modifiche in sospeso";
 "Open the project diff view" = "Apri la vista diff del progetto";
-"Open the session notebook for the running agent" = "Apri il notebook della sessione per l'agente in esecuzione";
 "Open the setup wizard to customize your editor" = "Apri la procedura guidata di configurazione per personalizzare il tuo editor";
 "Open the unified review surface for all pending changes" = "Apri l'interfaccia di revisione unificata per tutte le modifiche in sospeso";
 "Open this assistant response as a markdown file in the editor" = "Apri questa risposta dell'assistente come file markdown nell'editor";
@@ -2272,7 +2260,6 @@
 "Pending approval requests" = "Richieste di approvazione in sospeso";
 "Pending changes: %lld" = "Modifiche in sospeso: %1$lld";
 "Pending comments: %lld" = "Commenti in sospeso: %1$lld";
-"Pending edits awaiting approval" = "Modifiche in sospeso in attesa di approvazione";
 "Pending permission requests" = "Richieste di autorizzazione in sospeso";
 "Pending review" = "In attesa di revisione";
 "Per-model breakdown" = "Ripartizione per modello";
@@ -2360,7 +2347,6 @@
 "Project diff" = "Diff del progetto";
 "Project name" = "Nome del progetto";
 "Project root" = "Root del progetto";
-"Project root %@" = "Root del progetto %1$@";
 "Promoted: %@" = "Promosso: %1$@";
 "Promotion / rollback" = "Promozione / rollback";
 "Prompt" = "Prompt";
@@ -2449,9 +2435,7 @@
 "Recording" = "Registrazione";
 "Records: %lld" = "Record: %1$lld";
 "Recover unsaved changes?" = "Recuperare le modifiche non salvate?";
-"Recovery" = "Recupero";
 "Recovery copies" = "Copie di recupero";
-"Recovery copies enabled" = "Copie di recupero abilitate";
 "Redacted paths:" = "Percorsi oscurati:";
 "Redaction" = "Oscuramento";
 "Redo" = "Ripeti";
@@ -2662,12 +2646,10 @@
 "Reuse last: %@%@" = "Riusa ultimo: %1$@%2$@";
 "Reveal Current Root" = "Mostra root corrente";
 "Reveal in Finder" = "Mostra in Finder";
-"Reveal project root in Finder" = "Mostra root del progetto in Finder";
 "Reveal receipt in Finder" = "Mostra la ricevuta in Finder";
 "Reveal run" = "Mostra esecuzione";
 "Reveal run log" = "Mostra log dell'esecuzione";
 "Reveal snapshot" = "Mostra snapshot";
-"Reveal the project root in Finder" = "Mostra la root del progetto in Finder";
 "Reveal the recording in Finder" = "Mostra la registrazione in Finder";
 "Review" = "Revisione";
 "Review & create" = "Rivedi e crea";
@@ -2971,7 +2953,6 @@
 "Shown" = "Mostrato";
 "Shows at most one confidence-gated tip from grounded editor and project-context signals." = "Mostra al massimo un suggerimento con filtro di confidenza da segnali di editor contestualizzati e di contesto del progetto.";
 "Shows cursor ghost text and next-edit predictions. Press Tab to accept or jump through predicted edits." = "Mostra il testo fantasma del cursore e le previsioni della modifica successiva. Premi Tab per accettare o passare tra le modifiche previste.";
-"Shows delegated worker activity, task timelines, and results" = "Mostra l'attività dei worker delegati, le timeline delle attività e i risultati";
 "Shows development tools detected on your system. Install missing tools to unlock project templates that require them." = "Mostra gli strumenti di sviluppo rilevati sul tuo sistema. Installa gli strumenti mancanti per sbloccare i modelli di progetto che li richiedono.";
 "Shows fix suggestions when opening projects with missing tools. No token cost." = "Mostra suggerimenti di correzione quando apri progetti con strumenti mancanti. Nessun costo in token.";
 "Shows internal pipeline steps, LLM calls, and builtin invocations in the agent sidebar." = "Mostra i passaggi interni della pipeline, le chiamate LLM e le invocazioni integrate nella barra laterale dell'agente.";
@@ -3987,3 +3968,7 @@
 "Using the key from %@" = "Uso della chiave da %@";
 "Built-in prompts can't be kept yet. Copy the edited text to use it elsewhere." = "I prompt integrati non si possono ancora conservare. Copia il testo modificato per usarlo altrove.";
 "Kept: %lld. Not kept yet: %lld." = "Mantenute: %lld. Non ancora mantenute: %lld.";
+"Reveal Project in Finder" = "Mostra il progetto nel Finder";
+"Review Agent Changes" = "Rivedi le modifiche dell'agente";
+"Debug Current File" = "Esegui il debug del file corrente";
+"Analyze Project Conventions..." = "Analizza le convenzioni del progetto...";

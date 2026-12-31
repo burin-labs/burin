@@ -156,7 +156,7 @@ extension EditorView {
                     HStack(spacing: BurinSpacing.xs) {
                         Image(systemName: "magnifyingglass")
                         Text(L10n.shortcut(for: .commandPalette))
-                            .foregroundColor(.gray)
+                            .foregroundColor(BurinColors.textMuted)
                     }
                 })
                 .burinControl(.compact)
@@ -571,7 +571,7 @@ extension EditorView {
 
         return EditorTabLabel(
             systemImage: "rectangle.on.rectangle.angled",
-            iconColor: .orange,
+            iconColor: BurinColors.warning,
             title: canvas.title,
             isActive: isActive,
             closeHelp: "Close this canvas tab"
@@ -635,7 +635,7 @@ private struct BottomPanelTabButtonView: View {
             }
             .foregroundColor(isSelected ? BurinColors.accent : .secondary)
             .padding(.horizontal, 10)
-            .frame(height: 28)
+            .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .background(
                 RoundedRectangle(cornerRadius: BurinCornerRadius.sm, style: .continuous)

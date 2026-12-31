@@ -103,13 +103,13 @@ struct SplitEditorView: View {
 
             Spacer()
 
-            BurinIconButton(title: L10n.SplitEditor.splitRight, systemImage: "rectangle.split.1x2",
+            BurinIconButton(title: L10n.SplitEditor.splitRight, systemImage: "rectangle.split.2x1",
                             help: L10n.SplitEditor.splitRightHint) {
                 splitState.focusedPane = paneID
                 splitState.split(direction: .horizontal)
             }
 
-            BurinIconButton(title: L10n.SplitEditor.splitDown, systemImage: "rectangle.split.2x1",
+            BurinIconButton(title: L10n.SplitEditor.splitDown, systemImage: "rectangle.split.1x2",
                             help: L10n.SplitEditor.splitDownHint) {
                 splitState.focusedPane = paneID
                 splitState.split(direction: .vertical)

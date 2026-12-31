@@ -89,7 +89,6 @@ struct EditorView: View {
     @StateObject var ambientAdvisor = AmbientAdvisorController()
     @State var ambientAdvisorQuietRefreshTask: Task<Void, Never>?
     @State var showNotifications = false
-    @State var showHitlInbox = false
     @State var showGitCommit = false
     @State var showDiffView = false
     @State var cursorLine = 1
@@ -106,7 +105,7 @@ struct EditorView: View {
     @StateObject var workflowProposalStore = WorkflowProposalSidebarStore()
     @StateObject var crystallizationInboxStore = CrystallizationInboxStore()
     @StateObject var sliceService = FlowSliceService()
-    // History changes only drive the status-bar back/forward controls. Keep
+    // History changes only drive the breadcrumb bar's back/forward controls. Keep
     // the reference in State so pushes do not invalidate the full editor tree.
     @State var navigationHistory = NavigationHistory()
     @State var suppressSelectionHistoryTracking = false
@@ -117,7 +116,7 @@ struct EditorView: View {
     @StateObject var debugManager = DebugManager.shared
     @State var showDebugSidebar = false
     @State var showDebugLaunch = false
-    @State var showDebugBar: Bool = EditorView.initialLayout.showDebugBar
+    @State var debugBar = DebugBarVisibility(staysVisible: EditorView.initialLayout.keepDebugBarVisible)
     @State var showSessionPane: Bool = EditorView.initialLayout.showSessionPane
     @State var sessionPaneWidth: CGFloat = EditorView.initialLayout.sessionPaneWidth
     /// When true, DebugTaskPromptSheet is presented over the editor.
@@ -207,6 +206,15 @@ struct EditorView: View {
         return DispatcherModeSettings.isEnabled()
     }
 
+    /// Names the project first, so the Window menu and Mission Control tell
+    /// two projects apart before they tell two files apart.
+    var windowTitle: String {
+        MainWindowTitle.text(
+            projectName: fileSystem.rootPath == nil ? nil : fileSystem.projectName,
+            filePath: selectedFilePath
+        )
+    }
+
     var unsavedAlertPath: String? { tabCloseRequest?.paths.first }
 
     var body: some View {
@@ -254,6 +262,14 @@ struct EditorView: View {
             editorModeContent
         }
         .approvalSheet(observer: conversation.approvalObserver)
+        .navigationTitle(windowTitle)
+        .background(MainWindowChrome(
+            representedPath: selectedFilePath ?? fileSystem.rootPath,
+            backgroundColor: colors.panelBackground
+        ))
+        .onReceive(NotificationCenter.default.publisher(for: .showAbout)) { _ in
+            showAbout = true
+        }
     }
 
     @ViewBuilder
