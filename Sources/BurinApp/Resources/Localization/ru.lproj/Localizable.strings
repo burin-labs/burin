@@ -355,7 +355,6 @@
 "Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "Вопросы, подтверждения и эскалации агента появятся здесь, когда сеансу Harn потребуется ваше участие.";
 "Agent response complete." = "Ответ агента завершён.";
 "Agent run mode" = "Режим запуска агента";
-"Agent session notebook" = "Блокнот сеанса агента";
 "Agent sessions" = "Сеансы агента";
 "Agent testbench controls" = "Элементы управления тестовым стендом агента";
 "Agent timeline" = "Временная шкала агента";
@@ -934,8 +933,6 @@
 "Current mode: actions" = "Текущий режим: действия";
 "Current mode: files" = "Текущий режим: файлы";
 "Current model" = "Текущая модель";
-"Current model: %@" = "Текущая модель: %1$@";
-"Current model: %@ — Click to open AI panel (⌘B)" = "Текущая модель: %1$@ — щелкните, чтобы открыть панель ИИ (⌘B)";
 "Current structure" = "Текущая структура";
 "Custom instructions injected into the system prompt. One rule per line works best." = "Пользовательские инструкции, внедряемые в системный запрос. Лучше всего — одна инструкция на строку.";
 "Custom servers" = "Пользовательские серверы";
@@ -1122,7 +1119,6 @@
 "Edit Run Configurations..." = "Изменить конфигурации запуска...";
 "Edit all" = "Изменить всё";
 "Edit all results in a multibuffer" = "Изменить все результаты в мультбуфере";
-"Edit checkpoints" = "Изменить контрольные точки";
 "Edit configurations..." = "Изменить конфигурации...";
 "Edit file" = "Изменить файл";
 "Edit files yourself with AI guidance and review" = "Редактируйте файлы самостоятельно с помощью ИИ-подсказок и проверки";
@@ -1703,7 +1699,6 @@
 "Manage Worktrees" = "Управление рабочими деревьями";
 "Manage Worktrees..." = "Управление рабочими деревьями...";
 "Manage personas..." = "Управление персонами...";
-"Manage recovery copies" = "Управление резервными копиями";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Необязательные модели на устройстве, которые проверяют веб-страницы и результаты инструментов MCP на инструкции, адресованные агенту. Используются, когда для защиты от внедрения промптов выбран Локальный ML.";
 "Manifest" = "Манифест";
 "Manifest default (%@)" = "Манифест по умолчанию (%1$@)";
@@ -2098,7 +2093,6 @@
 "Open all search results in a multibuffer for batch editing" = "Открыть все результаты поиска в мультибуфере для пакетного редактирования";
 "Open another terminal tab" = "Открыть ещё одну вкладку терминала";
 "Open as draft" = "Открыть как черновик";
-"Open background tasks" = "Открыть фоновые задачи";
 "Open child run" = "Открыть дочерний запуск";
 "Open delegated task explorer (%lld)" = "Открыть проводник делегированных задач (%1$lld)";
 "Open dispatcher sessions" = "Открыть сеансы диспетчера";
@@ -2138,12 +2132,8 @@
 "Open tabs" = "Открытые вкладки";
 "Open task canvas" = "Открыть рабочее полотно задачи";
 "Open the %@ persona in the manager" = "Откройте персонажа %1$@ в менеджере";
-"Open the AI chat panel" = "Открыть панель чата с ИИ";
-"Open the about window" = "Открыть окно «О программе»";
-"Open the background task panel" = "Открыть панель фоновых задач";
 "Open the bundled Burin demo project and start the guided agent task." = "Откройте встроенный демонстрационный проект Burin и запустите пошаговую задачу агента.";
 "Open the bundled demo project and start the agent prompt" = "Откройте встроенный демонстрационный проект и запустите запрос агента";
-"Open the edit checkpoints popover" = "Открыть всплывающее окно редактирования контрольных точек";
 "Open the file in the editor to review the full diff" = "Откройте файл в редакторе, чтобы просмотреть полный diff";
 "Open the file search and command palette, including %@…" = "Откройте поиск по файлам и командную палитру, включая %1$@…";
 "Open the file search and command palette, including Load skill…" = "Откройте поиск по файлам и командную палитру, включая «Загрузить навык»…";
@@ -2151,9 +2141,7 @@
 "Open the notebook" = "Откройте блокнот";
 "Open the notifications center" = "Откройте центр уведомлений";
 "Open the package repository (one-click install is a follow-up)." = "Откройте репозиторий пакетов (установка в один клик — следующий шаг).";
-"Open the pending edits popover" = "Откройте всплывающее окно ожидающих правок";
 "Open the project diff view" = "Откройте представление diff проекта";
-"Open the session notebook for the running agent" = "Откройте сеансовый блокнот для запущенного агента";
 "Open the setup wizard to customize your editor" = "Откройте мастер настройки, чтобы настроить редактор";
 "Open the unified review surface for all pending changes" = "Откройте единый экран проверки всех ожидающих изменений";
 "Open this assistant response as a markdown file in the editor" = "Откройте этот ответ ассистента как markdown-файл в редакторе";
@@ -2274,7 +2262,6 @@
 "Pending approval requests" = "Ожидающие запросы на утверждение";
 "Pending changes: %lld" = "Ожидающие изменения: %1$lld";
 "Pending comments: %lld" = "Ожидающие комментарии: %1$lld";
-"Pending edits awaiting approval" = "Правки, ожидающие утверждения";
 "Pending permission requests" = "Ожидающие запросы разрешений";
 "Pending review" = "Ожидание проверки";
 "Per-model breakdown" = "Разбивка по моделям";
@@ -2362,7 +2349,6 @@
 "Project diff" = "Различия проекта";
 "Project name" = "Имя проекта";
 "Project root" = "Корень проекта";
-"Project root %@" = "Корень проекта %1$@";
 "Promoted: %@" = "Повышено: %1$@";
 "Promotion / rollback" = "Публикация / откат";
 "Prompt" = "Промпт";
@@ -2451,9 +2437,7 @@
 "Recording" = "Запись";
 "Records: %lld" = "Записей: %1$lld";
 "Recover unsaved changes?" = "Восстановить несохранённые изменения?";
-"Recovery" = "Восстановление";
 "Recovery copies" = "Резервные копии";
-"Recovery copies enabled" = "Резервные копии включены";
 "Redacted paths:" = "Пути, скрытые из вывода:";
 "Redaction" = "Скрытие";
 "Redo" = "Повторить";
@@ -2664,12 +2648,10 @@
 "Reuse last: %@%@" = "Использовать последний: %1$@%2$@";
 "Reveal Current Root" = "Показать текущий корень";
 "Reveal in Finder" = "Показать в Finder";
-"Reveal project root in Finder" = "Показать корень проекта в Finder";
 "Reveal receipt in Finder" = "Показать квитанцию в Finder";
 "Reveal run" = "Показать запуск";
 "Reveal run log" = "Показать журнал запуска";
 "Reveal snapshot" = "Показать снимок";
-"Reveal the project root in Finder" = "Показать корень проекта в Finder";
 "Reveal the recording in Finder" = "Показать запись в Finder";
 "Review" = "Проверить";
 "Review & create" = "Проверить и создать";
@@ -2952,6 +2934,7 @@
 "Show or hide the diff" = "Показывать или скрывать различия";
 "Show or hide the document symbol outline" = "Показывать или скрывать оглавление символов документа";
 "Show or hide the performance overlay" = "Показывать или скрывать оверлей производительности";
+"Show or hide the file sidebar" = "Показать или скрыть боковую панель файлов";
 "Show or hide the terminal" = "Показывать или скрывать терминал";
 "Show or hide this file patch" = "Показывать или скрывать этот патч файла";
 "Show or hide who changed each line" = "Показывать или скрывать, кто изменил каждую строку";
@@ -2973,7 +2956,6 @@
 "Shown" = "Показано";
 "Shows at most one confidence-gated tip from grounded editor and project-context signals." = "Показывает не более одной подсказки с ограничением по уверенности на основе сигналов из редактора и контекста проекта.";
 "Shows cursor ghost text and next-edit predictions. Press Tab to accept or jump through predicted edits." = "Показывает призрачный текст курсора и прогнозы следующего редактирования. Нажмите Tab, чтобы принять или перейти к предсказанным изменениям.";
-"Shows delegated worker activity, task timelines, and results" = "Показывает активность делегированных рабочих, временные шкалы задач и результаты";
 "Shows development tools detected on your system. Install missing tools to unlock project templates that require them." = "Показывает инструменты разработки, обнаруженные в вашей системе. Установите отсутствующие инструменты, чтобы разблокировать шаблоны проектов, которым они нужны.";
 "Shows fix suggestions when opening projects with missing tools. No token cost." = "Показывает предложения по исправлению при открытии проектов с отсутствующими инструментами. Без расхода токенов.";
 "Shows internal pipeline steps, LLM calls, and builtin invocations in the agent sidebar." = "Показывает внутренние шаги конвейера, вызовы LLM и встроенные вызовы на боковой панели агента.";
@@ -3308,6 +3290,7 @@
 "Toggle Diff View" = "Переключить просмотр diff";
 "Toggle Git Blame" = "Переключить Git Blame";
 "Toggle Markdown Preview" = "Переключить предпросмотр Markdown";
+"Toggle File Sidebar" = "Переключить боковую панель файлов";
 "Toggle Terminal" = "Переключить терминал";
 "Toggle between file search and command palette" = "Переключаться между поиском файлов и палитрой команд";
 "Toggle include and exclude search filters" = "Переключать фильтры поиска: включать и исключать";
@@ -3988,3 +3971,7 @@
 "Using the key from %@" = "Используется ключ из %@";
 "Built-in prompts can't be kept yet. Copy the edited text to use it elsewhere." = "Встроенные промпты пока нельзя сохранить. Скопируйте отредактированный текст, чтобы использовать его в другом месте.";
 "Kept: %lld. Not kept yet: %lld." = "Сохранено: %lld. Ещё не сохранено: %lld.";
+"Reveal Project in Finder" = "Показать проект в Finder";
+"Review Agent Changes" = "Просмотреть изменения агента";
+"Debug Current File" = "Отладить текущий файл";
+"Analyze Project Conventions..." = "Проанализировать соглашения проекта...";

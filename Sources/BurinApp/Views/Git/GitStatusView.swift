@@ -31,7 +31,7 @@ struct GitStatusView: View {
                         if gitService.worktreeContext.isWorktree {
                             Image(systemName: "arrow.triangle.branch")
                                 .font(.burin(BurinFontSize.label))
-                                .foregroundColor(.cyan)
+                                .foregroundColor(BurinColors.info)
                         } else {
                             Image(systemName: "arrow.triangle.branch")
                                 .font(.burin(BurinFontSize.label))
@@ -79,7 +79,7 @@ struct GitStatusView: View {
                             Text("\(gitService.aheadBehind.ahead)")
                                 .font(.burin(BurinFontSize.label))
                         }
-                        .foregroundColor(.green)
+                        .foregroundColor(BurinColors.success)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(L10n.GitStatus.ahead(gitService.aheadBehind.ahead))
                     }
@@ -92,7 +92,7 @@ struct GitStatusView: View {
                             Text("\(gitService.aheadBehind.behind)")
                                 .font(.burin(BurinFontSize.label))
                         }
-                        .foregroundColor(.orange)
+                        .foregroundColor(BurinColors.warning)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(L10n.GitStatus.behind(gitService.aheadBehind.behind))
                     }

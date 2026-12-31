@@ -347,8 +347,8 @@ struct GitDiffView: View {
     private func errorView(_ message: String) -> some View {
         VStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 24))
-                .foregroundColor(.orange)
+                .font(.burin(BurinFontSize.iconPrimary))
+                .foregroundColor(BurinColors.warning)
             Text(message)
                 .font(.burin(BurinFontSize.bodyLarge, design: .monospaced))
                 .foregroundColor(colors.editorLineNumber)
@@ -360,8 +360,8 @@ struct GitDiffView: View {
     private var noChangesView: some View {
         VStack(spacing: 8) {
             Image(systemName: "checkmark.circle")
-                .font(.system(size: 24))
-                .foregroundColor(.green)
+                .font(.burin(BurinFontSize.iconPrimary))
+                .foregroundColor(BurinColors.success)
             Text("No changes detected")
                 .font(.burin(BurinFontSize.bodyLarge, design: .monospaced))
                 .foregroundColor(colors.editorLineNumber)

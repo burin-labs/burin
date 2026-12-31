@@ -55,7 +55,7 @@ struct BreadcrumbsView: View {
                     kind: .folder,
                     label: folder,
                     icon: "folder",
-                    iconColor: .gray,
+                    iconColor: BurinColors.textMuted,
                     fullPath: currentPath
                 ))
             }
@@ -126,9 +126,6 @@ struct BreadcrumbsView: View {
         }
         .frame(height: 24)
         .background(BurinColors.surfaceChrome)
-        .overlay(alignment: .bottom) {
-            Divider()
-        }
     }
 
     // MARK: - Sibling directory entries
@@ -360,7 +357,7 @@ private struct SiblingListView: View {
                                     .frame(width: 14)
                                 Text(entry.name)
                                     .font(.burin(BurinFontSize.body))
-                                    .foregroundColor(entry.isCurrent ? BurinColors.accent : Color(nsColor: .labelColor))
+                                    .foregroundColor(entry.isCurrent ? BurinColors.accent : .primary)
                                     .lineLimit(1)
                                 Spacer()
                                 if entry.isCurrent {

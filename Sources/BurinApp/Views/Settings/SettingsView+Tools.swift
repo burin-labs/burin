@@ -30,12 +30,12 @@ extension SettingsView {
             }
 
             if let error = keybindingsManager.errorMessage {
-                Text(error).foregroundColor(.orange)
+                Text(error).foregroundColor(BurinColors.warning)
             }
             ForEach(Array(keybindingsManager.inactiveEntries.enumerated()), id: \.offset) { _, inactive in
                 Text(SettingsL10n.Keybindings.inactiveEntry(inactive))
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.orange)
+                    .foregroundColor(BurinColors.warning)
             }
 
             let categories = Dictionary(grouping: KeybindingAction.allCases, by: \.category)
@@ -44,7 +44,7 @@ extension SettingsView {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(category)
                             .font(.burin(BurinFontSize.body, weight: .semibold))
-                            .foregroundColor(.gray)
+                            .foregroundColor(BurinColors.textMuted)
                             .padding(.top, 4)
 
                         ForEach(actions, id: \.self) { action in
@@ -58,14 +58,14 @@ extension SettingsView {
                                 if recordingAction == action {
                                     Text(SettingsL10n.Keybindings.pressAKey)
                                         .font(.burin(BurinFontSize.body, weight: .medium))
-                                        .foregroundColor(.orange)
+                                        .foregroundColor(BurinColors.warning)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 2)
-                                        .background(Color.orange.opacity(0.12))
+                                        .background(BurinColors.warning.opacity(0.12))
                                         .continuousCornerRadius(BurinCornerRadius.sm)
                                         .overlay(
                                             RoundedRectangle(cornerRadius: BurinCornerRadius.sm)
-                                                .stroke(Color.orange.opacity(0.4), lineWidth: 1)
+                                                .stroke(BurinColors.warning.opacity(0.4), lineWidth: 1)
                                         )
 
                                                                         Button(action: { stopRecording() }, label: {
@@ -96,7 +96,7 @@ extension SettingsView {
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 4)
                                             .contentShape(Rectangle())
-                                            .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+                                            .background(BurinColors.surfaceSubtle)
                                             .continuousCornerRadius(BurinCornerRadius.sm)
                                     })
                                     .buttonStyle(.plain)
@@ -177,7 +177,7 @@ extension SettingsView {
 
             Text(SettingsRow.mcpServers.help)
                 .font(.burin(BurinFontSize.body))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             mcpCatalogDashboard
 
@@ -189,7 +189,7 @@ extension SettingsView {
             VStack(alignment: .leading, spacing: 6) {
                 Text(SettingsL10n.MCP.cloudIntegrations)
                     .font(.burin(BurinFontSize.label, weight: .semibold))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                     .padding(.top, 4)
 
                 ForEach(mcpStore.preconfiguredServers) { server in
@@ -202,7 +202,7 @@ extension SettingsView {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(SettingsL10n.MCP.customServers)
                         .font(.burin(BurinFontSize.label, weight: .semibold))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                         .padding(.top, 4)
 
                     ForEach(mcpStore.servers) { server in
@@ -242,30 +242,30 @@ extension SettingsView {
             HStack(spacing: 8) {
                 Text(SettingsL10n.MCP.mcpCatalog)
                     .font(.burin(BurinFontSize.label, weight: .semibold))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                 Text(
                     mcpConnections.catalog.defaultEnabled
                     ? SettingsL10n.MCP.catalogDefaultOn
                     : SettingsL10n.MCP.catalogDefaultOff
                 )
                 .font(.burin(BurinFontSize.micro, weight: .bold))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 2)
-                .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+                .background(BurinColors.surfaceSubtle)
                 .continuousCornerRadius(BurinCornerRadius.xs)
                 Spacer()
                 if mcpConnections.catalogIsLoading {
                     Text(SettingsL10n.MCP.catalogLoading)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                 }
             }
 
             if let error = mcpConnections.catalogError {
                 Text(error)
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.orange)
+                    .foregroundColor(BurinColors.warning)
                     .lineLimit(2)
             }
 
@@ -275,7 +275,7 @@ extension SettingsView {
                         .font(.burin(BurinFontSize.body, weight: .medium))
                     Text(SettingsL10n.MCP.noCatalogItemsHelp)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                 }
                 .padding(.vertical, 6)
             } else {
@@ -285,7 +285,7 @@ extension SettingsView {
                     }
                 }
                 .pickerStyle(.menu)
-                .frame(maxWidth: 260, alignment: .leading)
+                .settingsPicker()
 
                 if let server = selectedMCPCatalogServer {
                     ForEach(MCPItemKind.allCases, id: \.self) { kind in
@@ -299,7 +299,7 @@ extension SettingsView {
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 10)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
+        .background(BurinColors.surfaceSubtle)
         .continuousCornerRadius(BurinCornerRadius.md)
     }
 
@@ -326,10 +326,10 @@ extension SettingsView {
             HStack(spacing: 6) {
                 Image(systemName: kind.iconName)
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                 Text(kind.title)
                     .font(.burin(BurinFontSize.label, weight: .semibold))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
             }
             ForEach(items) { item in
                 mcpCatalogItemRow(server: server, item: item)
@@ -359,12 +359,12 @@ extension SettingsView {
                 if let description = item.description?.mcpNilIfBlank {
                     Text(description)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                         .lineLimit(2)
                 } else if item.displayTitle != item.name {
                     Text(item.name)
                         .font(.burin(BurinFontSize.label, design: .monospaced))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                         .lineLimit(1)
                 }
             }
@@ -376,12 +376,12 @@ extension SettingsView {
         VStack(alignment: .leading, spacing: 8) {
             Text(SettingsL10n.MCP.oauthRedirectURIs)
                 .font(.burin(BurinFontSize.label, weight: .semibold))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
                 .padding(.top, 4)
 
             Text(SettingsL10n.MCP.redirectURIHelp)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             redirectURIRow(
                 title: SettingsL10n.MCP.localRedirectURI,
@@ -398,7 +398,7 @@ extension SettingsView {
             Text(value)
                 .font(.burin(BurinFontSize.label, design: .monospaced))
                 .textSelection(.enabled)
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
             Spacer()
             Button(SettingsL10n.MCP.copy) {
                 NSPasteboard.general.clearContents()
@@ -410,7 +410,7 @@ extension SettingsView {
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 8)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
+        .background(BurinColors.surfaceSubtle)
         .continuousCornerRadius(BurinCornerRadius.md)
     }
 
@@ -421,7 +421,7 @@ extension SettingsView {
                 HStack {
                     Text(SettingsL10n.MCP.connectorHealth)
                         .font(.burin(BurinFontSize.label, weight: .semibold))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                     Spacer()
                     Button(SettingsL10n.MCP.refresh) {
                         Task {
@@ -436,7 +436,7 @@ extension SettingsView {
                 if let error = mcpConnections.connectorRecoveryError {
                     Text(error)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.orange)
+                        .foregroundColor(BurinColors.warning)
                 }
 
                 ForEach(mcpConnections.connectorRecoveryRows) { row in
@@ -445,7 +445,7 @@ extension SettingsView {
             }
             .padding(.vertical, 8)
             .padding(.horizontal, 10)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
+            .background(BurinColors.surfaceSubtle)
             .continuousCornerRadius(BurinCornerRadius.md)
         }
     }
@@ -459,7 +459,7 @@ extension SettingsView {
         return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Circle()
-                    .fill(row.isUsable ? Color.green : Color.orange)
+                    .fill(row.isUsable ? BurinColors.success : BurinColors.warning)
                     .frame(width: 7, height: 7)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -467,11 +467,11 @@ extension SettingsView {
                             .font(.burin(BurinFontSize.body, weight: .medium))
                         Text(row.statusLabel.uppercased())
                             .font(.burin(BurinFontSize.micro, weight: .bold))
-                            .foregroundColor(row.isUsable ? .green : .orange)
+                            .foregroundColor(row.isUsable ? BurinColors.success : BurinColors.warning)
                     }
                     Text(row.detail)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                         .lineLimit(2)
                     if let description = row.description, !description.isEmpty {
                         Text(description)
@@ -493,14 +493,14 @@ extension SettingsView {
                 .font(.burin(BurinFontSize.label, weight: .semibold))
                 .buttonStyle(.plain)
                 .plainButtonHover()
-                .foregroundColor(row.isUsable ? .gray : BurinColors.accent)
+                .foregroundColor(row.isUsable ? BurinColors.textMuted : BurinColors.accent)
                 .disabled(setup?.isBusy == true)
             }
 
             if let setup {
                 Text(setup.message)
                     .font(.burin(BurinFontSize.micro))
-                    .foregroundColor(setup.phase == .failed ? .orange : .secondary)
+                    .foregroundColor(setup.phase == .failed ? BurinColors.warning : .secondary)
                     .accessibilityLabel("\(row.name) setup: \(setup.message)")
             }
 
@@ -536,7 +536,7 @@ extension SettingsView {
         if let identity, !identity.isEmpty {
             Text(SettingsL10n.MCP.connectedAs(identity))
                 .font(.burin(BurinFontSize.micro))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
                 .lineLimit(1)
         }
     }
@@ -555,7 +555,7 @@ extension SettingsView {
             VStack(alignment: .leading, spacing: 2) {
                 Text(server.name).font(.burin(BurinFontSize.bodyLarge, weight: .medium))
                 Text(server.description)
-                    .font(.burin(BurinFontSize.label)).foregroundColor(.gray)
+                    .font(.burin(BurinFontSize.label)).foregroundColor(BurinColors.textMuted)
             }
 
             Spacer()
@@ -613,7 +613,7 @@ extension SettingsView {
                         }, label: {
                             Text(SettingsL10n.MCP.disconnect)
                                 .font(.burin(BurinFontSize.body, weight: .medium))
-                                .foregroundColor(.red.opacity(0.85))
+                                .foregroundColor(BurinColors.danger.opacity(0.85))
                                 .padding(.horizontal, 8).padding(.vertical, 4)
                                 .background(BurinColors.diffRemoved).continuousCornerRadius(BurinCornerRadius.base)
                         })
@@ -625,7 +625,7 @@ extension SettingsView {
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 8)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
+        .background(BurinColors.surfaceSubtle)
         .continuousCornerRadius(BurinCornerRadius.md)
     }
 
@@ -641,18 +641,18 @@ extension SettingsView {
                     Text(server.effectiveDisplayName).font(.burin(BurinFontSize.bodyLarge, weight: .medium))
                     Text(server.transport == .http ? SettingsL10n.MCP.http : SettingsL10n.MCP.stdio)
                         .font(.burin(BurinFontSize.micro, weight: .bold))
-                        .foregroundColor(server.transport == .http ? BurinColors.info : .gray)
+                        .foregroundColor(server.transport == .http ? BurinColors.info : BurinColors.textMuted)
                         .padding(.horizontal, 4).padding(.vertical, 1)
-                        .background((server.transport == .http ? BurinColors.info : Color.gray).opacity(0.1))
+                        .background((server.transport == .http ? BurinColors.info : BurinColors.textMuted).opacity(0.1))
                         .continuousCornerRadius(BurinCornerRadius.xs)
                 }
                 if server.transport == .stdio {
                     Text(server.command + " " + server.arguments.joined(separator: " "))
-                        .font(.burin(BurinFontSize.label)).foregroundColor(.gray).lineLimit(1)
+                        .font(.burin(BurinFontSize.label)).foregroundColor(BurinColors.textMuted).lineLimit(1)
                 } else {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(server.url)
-                            .font(.burin(BurinFontSize.label)).foregroundColor(.gray).lineLimit(1)
+                            .font(.burin(BurinFontSize.label)).foregroundColor(BurinColors.textMuted).lineLimit(1)
                         if !server.statusMessage.isEmpty {
                             Text(server.statusMessage)
                                 .font(.burin(BurinFontSize.label))
@@ -667,7 +667,7 @@ extension SettingsView {
 
             if server.transport == .stdio, userConfigured {
                 Button(action: { editingMCPServer = server; showMCPEditor = true }, label: {
-                    Image(systemName: "pencil").font(.burin(BurinFontSize.label)).foregroundColor(.gray)
+                    Image(systemName: "pencil").font(.burin(BurinFontSize.label)).foregroundColor(BurinColors.textMuted)
                 }).buttonStyle(.plain)
                   .plainButtonHover()
             } else {
@@ -681,21 +681,21 @@ extension SettingsView {
 
             if server.transport == .http {
                 Button(action: { Task { await mcpConnections.disconnect(server) } }, label: {
-                    Image(systemName: "power").font(.burin(BurinFontSize.label)).foregroundColor(.orange)
+                    Image(systemName: "power").font(.burin(BurinFontSize.label)).foregroundColor(BurinColors.warning)
                 }).buttonStyle(.plain)
                   .plainButtonHover()
             }
 
             if userConfigured {
                 Button(action: { mcpStore.removeServer(id: server.id) }, label: {
-                    Image(systemName: "trash").font(.burin(BurinFontSize.label)).foregroundColor(.red.opacity(0.6))
+                    Image(systemName: "trash").font(.burin(BurinFontSize.label)).foregroundColor(BurinColors.danger.opacity(0.6))
                 }).buttonStyle(.plain)
                   .plainButtonHover()
             }
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 8)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
+        .background(BurinColors.surfaceSubtle)
         .continuousCornerRadius(BurinCornerRadius.md)
     }
 
@@ -710,7 +710,7 @@ extension SettingsView {
                 Text(SettingsL10n.MCP.version)
                     .frame(width: 120, alignment: .leading)
                 Text(SettingsL10n.MCP.versionValue)
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                 Spacer()
             }
         }
@@ -741,11 +741,11 @@ extension SettingsView {
 
     private func color(for state: MCPConnectionState) -> Color {
         switch state {
-        case .connected: return .green
+        case .connected: return BurinColors.success
         case .connecting: return BurinColors.info
-        case .needsAuth: return .orange
-        case .error: return .red
-        case .disconnected: return .gray
+        case .needsAuth: return BurinColors.warning
+        case .error: return BurinColors.danger
+        case .disconnected: return BurinColors.textMuted
         }
     }
 

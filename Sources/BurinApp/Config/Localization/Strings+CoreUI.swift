@@ -42,6 +42,10 @@ extension L10n {
         static let browseExtensions = String(localized: "Browse Extensions...")
         static let planMode = String(localized: "Plan Mode...")
         static let showEngineVersion = String(localized: "Show Engine Version\u{2026}")
+        static let revealProjectInFinder = String(localized: "Reveal Project in Finder")
+        static let reviewAgentChanges = String(localized: "Review Agent Changes")
+        static let analyzeProjectConventions = String(localized: "Analyze Project Conventions...")
+        static let debugCurrentFile = String(localized: "Debug Current File")
         static let importPack = String(localized: "Import Pack\u{2026}")
     }
 

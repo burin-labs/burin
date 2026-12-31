@@ -82,7 +82,7 @@ struct PrivacyInferenceChoicesView: View {
             if let error = store.persistenceError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.burin(BurinFontSize.label))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(BurinColors.danger)
                     .accessibilityIdentifier("privacy-profile-save-error")
             }
         }

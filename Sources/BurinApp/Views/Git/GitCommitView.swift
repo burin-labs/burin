@@ -14,7 +14,7 @@ struct GitCommitView: View {
 
     @State var fileChanges: [GitFileChange] = []
     @State var commitMessage = ""
-    @State var selectedFilePath: String?
+    @State var selection: GitCommitSelection?
     @State var diffText = ""
     @State var isLoading = false
     @State var isPushing = false
@@ -29,7 +29,7 @@ struct GitCommitView: View {
             // Header with branch name
             header
 
-            Divider()
+            Divider().overlay(BurinColors.border)
 
             // Main content: file list + diff preview
             HSplitView {
@@ -40,7 +40,7 @@ struct GitCommitView: View {
                     .frame(minWidth: 250)
             }
 
-            Divider()
+            Divider().overlay(BurinColors.border)
 
             // Commit message + action buttons
             commitArea
@@ -48,6 +48,9 @@ struct GitCommitView: View {
         .frame(width: 700, height: 550)
         .onAppear {
             loadData()
+        }
+        .onChange(of: fileChanges) { _, changes in
+            followSelection(into: changes)
         }
     }
 
@@ -95,7 +98,7 @@ struct GitCommitView: View {
         }
         .padding(.horizontal, BurinSpacing.lg)
         .padding(.vertical, BurinSpacing.sm)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+        .background(BurinColors.surfaceChrome)
     }
 
     // MARK: - File List
@@ -114,7 +117,7 @@ struct GitCommitView: View {
                 }
                 .buttonStyle(.plain)
                 .plainButtonHover()
-                .foregroundColor(.green)
+                .foregroundColor(.primary)
                 .accessibilityHint("Stage every unstaged file")
 
                 Button(action: unstageAll) {
@@ -127,7 +130,7 @@ struct GitCommitView: View {
                 }
                 .buttonStyle(.plain)
                 .plainButtonHover()
-                .foregroundColor(.orange)
+                .foregroundColor(.primary)
                 .accessibilityHint("Remove every staged file from the index")
 
                 Spacer()
@@ -135,7 +138,7 @@ struct GitCommitView: View {
             .padding(.horizontal, BurinSpacing.sm)
             .padding(.vertical, BurinSpacing.xsm)
 
-            Divider()
+            Divider().overlay(BurinColors.border)
 
             let staged = fileChanges.filter { $0.isStaged }
             let unstaged = fileChanges.filter { !$0.isStaged }
@@ -144,7 +147,7 @@ struct GitCommitView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     // Staged section
                     if !staged.isEmpty {
-                        sectionHeader(String(localized: "STAGED CHANGES"), count: staged.count, color: .green)
+                        sectionHeader(String(localized: "STAGED CHANGES"), count: staged.count)
                         ForEach(staged) { change in
                             fileRow(change)
                         }
@@ -152,7 +155,7 @@ struct GitCommitView: View {
 
                     // Unstaged section
                     if !unstaged.isEmpty {
-                        sectionHeader(String(localized: "CHANGES"), count: unstaged.count, color: .orange)
+                        sectionHeader(String(localized: "CHANGES"), count: unstaged.count)
                         ForEach(unstaged) { change in
                             fileRow(change)
                         }
@@ -161,8 +164,8 @@ struct GitCommitView: View {
                     if fileChanges.isEmpty && !isLoading {
                         VStack(spacing: 8) {
                             Image(systemName: "checkmark.circle")
-                                .font(.system(size: 24))
-                                .foregroundColor(.green)
+                                .font(.burin(BurinFontSize.iconPrimary))
+                                .foregroundColor(BurinColors.success)
                             Text("No changes")
                                 .font(.burin(BurinFontSize.bodyLarge))
                                 .foregroundColor(.secondary)
@@ -173,26 +176,26 @@ struct GitCommitView: View {
                 }
             }
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
+        .background(BurinColors.surfaceChrome)
     }
 
-    private func sectionHeader(_ title: String, count: Int, color: Color) -> some View {
+    private func sectionHeader(_ title: String, count: Int) -> some View {
         HStack(spacing: 6) {
             Text(title)
                 .font(.burin(BurinFontSize.caption, weight: .bold))
                 .foregroundColor(.secondary)
             Text("\(count)")
                 .font(.burin(BurinFontSize.caption, weight: .bold))
-                .foregroundColor(color)
+                .foregroundColor(.secondary)
             Spacer()
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(Color(nsColor: .separatorColor).opacity(0.1))
+        .padding(.top, 8)
+        .padding(.bottom, 4)
     }
 
     private func fileRow(_ change: GitFileChange) -> some View {
-        let isSelected = selectedFilePath == change.path && change.isStaged == (selectedFilePath != nil)
+        let isSelected = selection == GitCommitSelection(change)
 
         return HStack(spacing: 6) {
             // Stage/unstage button
@@ -205,7 +208,7 @@ struct GitCommitView: View {
                         }, label: {
                 Image(systemName: change.isStaged ? "checkmark.circle.fill" : "circle")
                     .font(.burin(BurinFontSize.bodyLarge))
-                    .foregroundColor(change.isStaged ? .green : .secondary)
+                    .foregroundColor(change.isStaged ? BurinColors.accent : .secondary)
             })
             .buttonStyle(.plain)
             .plainButtonHover()
@@ -213,10 +216,11 @@ struct GitCommitView: View {
             .accessibilityHint("Toggle whether this file is included in the next commit")
 
             // Status badge
-            Text(change.status.rawValue)
+            Text(change.status.shortBadge)
                 .font(.burin(BurinFontSize.caption, weight: .bold))
                 .foregroundColor(change.status.iconColor)
-                .frame(width: 18)
+                .frame(width: 26)
+                .accessibilityLabel(change.status.label)
 
             // File name
             Text(URL(fileURLWithPath: change.path).lastPathComponent)
@@ -238,11 +242,11 @@ struct GitCommitView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
-        .background(isSelected ? BurinColors.accentSubtle : Color.clear)
+        .background(isSelected ? BurinColors.accent.opacity(0.18) : Color.clear)
         .contentShape(Rectangle())
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onTapGesture {
-            selectedFilePath = change.path
-            loadDiff(for: change)
+            select(change)
         }
     }
 
@@ -250,7 +254,7 @@ struct GitCommitView: View {
 
     private var diffPreview: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let path = selectedFilePath {
+            if let path = selection?.path {
                 HStack(spacing: 6) {
                     Image(systemName: "doc.text")
                         .font(.burin(BurinFontSize.label))
@@ -264,15 +268,15 @@ struct GitCommitView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(Color(nsColor: .separatorColor).opacity(0.1))
+                .background(BurinColors.surfaceSubtle)
 
-                Divider()
+                Divider().overlay(BurinColors.border)
             }
 
             if diffText.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "arrow.left.and.right.text.vertical")
-                        .font(.system(size: 24))
+                        .font(.burin(BurinFontSize.iconPrimary))
                         .foregroundColor(.secondary.opacity(0.5))
                     Text("Select a file to preview diff")
                         .font(.burin(BurinFontSize.subheadline))
@@ -289,7 +293,7 @@ struct GitCommitView: View {
                 }
             }
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(BurinColors.appBackground)
     }
 
     // MARK: - Commit Area
@@ -315,8 +319,8 @@ struct GitCommitView: View {
             }
             .frame(height: 60)
             .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(Color.secondary.opacity(0.3), lineWidth: 1)
+                RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous)
+                    .stroke(BurinColors.border, lineWidth: 1)
             )
             .padding(.horizontal, 12)
 
@@ -329,7 +333,7 @@ struct GitCommitView: View {
                 if stagedCount > 0 {
                     Text("Staged files: \(stagedCount)")
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.green)
+                        .foregroundColor(.secondary)
                 }
 
                 Spacer()
@@ -337,16 +341,16 @@ struct GitCommitView: View {
                 Button("Cancel") {
                     dismiss()
                 }
+                .buttonStyle(.burinStandard)
                 .keyboardShortcut(.cancelAction)
 
                 Button(action: performCommit) {
                     HStack(spacing: 4) {
                         Image(systemName: "checkmark.circle")
-                            .font(.burin(BurinFontSize.body))
                         Text("Commit")
-                            .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
                     }
                 }
+                .buttonStyle(.burinPrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || stagedCount == 0)
 
@@ -358,20 +362,18 @@ struct GitCommitView: View {
                                 .frame(width: 12, height: 12)
                         } else {
                             Image(systemName: "arrow.up.circle")
-                                .font(.burin(BurinFontSize.body))
                         }
                         Text("Commit & Push")
-                            .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
                     }
                 }
+                .buttonStyle(.burinStandard)
                 .disabled(commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || stagedCount == 0 || isPushing)
-                .tint(BurinColors.accent)
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
         }
         .padding(.top, 8)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+        .background(BurinColors.surfaceChrome)
     }
 
     // MARK: - Author Mode
@@ -391,6 +393,7 @@ struct GitCommitView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+                .fixedSize()
                 .onChange(of: authorMode) { _, newMode in
                     persistAuthorMode(newMode)
                 }
@@ -404,6 +407,7 @@ struct GitCommitView: View {
                 .help(authorByline)
                 .accessibilityLabel("Authorship: \(authorByline)")
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
     }
 
@@ -421,4 +425,23 @@ struct GitCommitView: View {
         }
     }
 
+}
+
+/// The highlighted row. A file with staged and unstaged edits has two rows, so a
+/// path alone does not name one.
+struct GitCommitSelection: Equatable {
+    let path: String
+    let isStaged: Bool
+
+    init(_ change: GitFileChange) {
+        path = change.path
+        isStaged = change.isStaged
+    }
+
+    /// The row to highlight once the list reloads: the same row, else the same file
+    /// on the other side of the index, else nothing.
+    func following(_ changes: [GitFileChange]) -> GitCommitSelection? {
+        let rows = changes.filter { $0.path == path }.map(GitCommitSelection.init)
+        return rows.contains(self) ? self : rows.first
+    }
 }

@@ -102,7 +102,7 @@ struct ExtensionMarketplaceView: View {
                         badge(L10n.Extensions.connectorBadge)
                     }
                     if isRecommended(entry) {
-                        badge(L10n.Extensions.recommendedBadge, color: .green)
+                        badge(L10n.Extensions.recommendedBadge, color: BurinColors.success)
                     }
                 }
                 if let description = entry.description {
@@ -128,7 +128,7 @@ struct ExtensionMarketplaceView: View {
             if isInstalled(entry) {
                 Label(L10n.Extensions.installedBadge, systemImage: "checkmark.circle.fill")
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.green)
+                    .foregroundColor(BurinColors.success)
             } else if let repo = entry.repository, let url = URL(string: repo) {
                 Link(L10n.Extensions.get, destination: url)
                     .font(.burin(BurinFontSize.label, weight: .medium))
@@ -154,7 +154,7 @@ struct ExtensionMarketplaceView: View {
     private func failedState(_ message: String) -> some View {
         VStack(spacing: 8) {
             Image(systemName: "wifi.exclamationmark")
-                .font(.system(size: 30))
+                .font(.burin(BurinFontSize.iconHero))
                 .foregroundColor(colors.editorLineNumber)
             Text(L10n.Extensions.marketplaceFailedTitle)
                 .font(.burin(BurinFontSize.subheadline))

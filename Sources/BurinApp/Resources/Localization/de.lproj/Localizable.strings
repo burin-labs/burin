@@ -356,7 +356,6 @@
 "Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "Agentenfragen, Freigaben und Eskalationen werden hier angezeigt, wenn eine Harn-Sitzung Ihre Eingabe benötigt.";
 "Agent response complete." = "Agentenantwort abgeschlossen.";
 "Agent run mode" = "Agenten-Ausführungsmodus";
-"Agent session notebook" = "Agenten-Sitzungsnotizbuch";
 "Agent sessions" = "Agenten-Sitzungen";
 "Agent testbench controls" = "Agenten-Testumgebungssteuerung";
 "Agent timeline" = "Agenten-Zeitachse";
@@ -935,8 +934,6 @@
 "Current mode: actions" = "Aktueller Modus: Aktionen";
 "Current mode: files" = "Aktueller Modus: Dateien";
 "Current model" = "Aktuelles Modell";
-"Current model: %@" = "Aktuelles Modell: %1$@";
-"Current model: %@ — Click to open AI panel (⌘B)" = "Aktuelles Modell: %1$@ — Klicken, um das KI-Panel zu öffnen (⌘B)";
 "Current structure" = "Aktuelle Struktur";
 "Custom instructions injected into the system prompt. One rule per line works best." = "Benutzerdefinierte Anweisungen, die in den System-Prompt eingefügt werden. Am besten funktioniert eine Regel pro Zeile.";
 "Custom servers" = "Benutzerdefinierte Server";
@@ -1123,7 +1120,6 @@
 "Edit Run Configurations..." = "Ausführungskonfigurationen bearbeiten...";
 "Edit all" = "Alle bearbeiten";
 "Edit all results in a multibuffer" = "Alle Ergebnisse in einem Multibuffer bearbeiten";
-"Edit checkpoints" = "Checkpoints bearbeiten";
 "Edit configurations..." = "Konfigurationen bearbeiten...";
 "Edit file" = "Datei bearbeiten";
 "Edit files yourself with AI guidance and review" = "Dateien selbst mit KI-Anleitung und Prüfung bearbeiten";
@@ -1703,7 +1699,6 @@
 "Manage Worktrees" = "Worktrees verwalten";
 "Manage Worktrees..." = "Worktrees verwalten...";
 "Manage personas..." = "Personas verwalten...";
-"Manage recovery copies" = "Wiederherungskopien verwalten";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Optionale Modelle auf diesem Gerät, die Webseiten und Ergebnisse von MCP-Tools auf Anweisungen an den Agenten prüfen. Werden verwendet, wenn Schutz vor Prompt-Injektion auf Lokales ML steht.";
 "Manifest" = "Manifest";
 "Manifest default (%@)" = "Manifest-Standard (%1$@)";
@@ -2098,7 +2093,6 @@
 "Open all search results in a multibuffer for batch editing" = "Alle Suchergebnisse in einem Multibuffer für die Stapelbearbeitung öffnen";
 "Open another terminal tab" = "Ein weiteres Terminal-Tab öffnen";
 "Open as draft" = "Als Entwurf öffnen";
-"Open background tasks" = "Hintergrundaufgaben öffnen";
 "Open child run" = "Unterlauf öffnen";
 "Open delegated task explorer (%lld)" = "Delegierten Aufgaben-Explorer öffnen (%1$lld)";
 "Open dispatcher sessions" = "Dispatcher-Sitzungen öffnen";
@@ -2138,12 +2132,8 @@
 "Open tabs" = "Tabs öffnen";
 "Open task canvas" = "Task-Canvas öffnen";
 "Open the %@ persona in the manager" = "Öffne die %1$@ Persona im Manager";
-"Open the AI chat panel" = "Das KI-Chat-Panel öffnen";
-"Open the about window" = "Das Info-Fenster öffnen";
-"Open the background task panel" = "Das Hintergrundaufgaben-Panel öffnen";
 "Open the bundled Burin demo project and start the guided agent task." = "Öffnen Sie das enthaltene Burin-Demoprojekt und starten Sie die geführte Agentenaufgabe.";
 "Open the bundled demo project and start the agent prompt" = "Das mitgelieferte Demo-Projekt öffnen und den Agenten-Prompt starten";
-"Open the edit checkpoints popover" = "Das Popover für Bearbeitungs-Checkpoints öffnen";
 "Open the file in the editor to review the full diff" = "Die Datei im Editor öffnen, um den vollständigen Diff zu überprüfen";
 "Open the file search and command palette, including %@…" = "Die Dateisuche und die Befehls-Palette öffnen, einschließlich %1$@…";
 "Open the file search and command palette, including Load skill…" = "Die Dateisuche und Befehlspalette öffnen, einschließlich Skill laden…";
@@ -2151,9 +2141,7 @@
 "Open the notebook" = "Das Notebook öffnen";
 "Open the notifications center" = "Das Benachrichtigungscenter öffnen";
 "Open the package repository (one-click install is a follow-up)." = "Das Paket-Repository öffnen (Ein-Klick-Installation folgt anschließend).";
-"Open the pending edits popover" = "Das Popover für ausstehende Bearbeitungen öffnen";
 "Open the project diff view" = "Die Projekt-Diff-Ansicht öffnen";
-"Open the session notebook for the running agent" = "Das Sitzungs-Notebook für den laufenden Agenten öffnen";
 "Open the setup wizard to customize your editor" = "Den Einrichtungsassistenten öffnen, um Ihren Editor anzupassen";
 "Open the unified review surface for all pending changes" = "Die vereinheitlichte Prüfoberfläche für alle ausstehenden Änderungen öffnen";
 "Open this assistant response as a markdown file in the editor" = "Diese Assistentenantwort als Markdown-Datei im Editor öffnen";
@@ -2274,7 +2262,6 @@
 "Pending approval requests" = "Ausstehende Genehmigungsanfragen";
 "Pending changes: %lld" = "Ausstehende Änderungen: %1$lld";
 "Pending comments: %lld" = "Ausstehende Kommentare: %1$lld";
-"Pending edits awaiting approval" = "Ausstehende Bearbeitungen, die auf Genehmigung warten";
 "Pending permission requests" = "Ausstehende Berechtigungsanfragen";
 "Pending review" = "Ausstehende Prüfung";
 "Per-model breakdown" = "Aufschlüsselung pro Modell";
@@ -2362,7 +2349,6 @@
 "Project diff" = "Projekt-Diff";
 "Project name" = "Projektname";
 "Project root" = "Projektstammverzeichnis";
-"Project root %@" = "Projektstammverzeichnis %1$@";
 "Promoted: %@" = "Befördert: %1$@";
 "Promotion / rollback" = "Promovierung / Rollback";
 "Prompt" = "Aufforderung";
@@ -2451,9 +2437,7 @@
 "Recording" = "Aufzeichnung";
 "Records: %lld" = "Datensätze: %1$lld";
 "Recover unsaved changes?" = "Nicht gespeicherte Änderungen wiederherstellen?";
-"Recovery" = "Wiederherstellung";
 "Recovery copies" = "Wiederherstellungskopien";
-"Recovery copies enabled" = "Wiederherstellungskopien aktiviert";
 "Redacted paths:" = "Geschwärzte Pfade:";
 "Redaction" = "Schwärzung";
 "Redo" = "Wiederholen";
@@ -2664,12 +2648,10 @@
 "Reuse last: %@%@" = "Letzten wiederverwenden: %1$@%2$@";
 "Reveal Current Root" = "Aktuellen Root anzeigen";
 "Reveal in Finder" = "Im Finder anzeigen";
-"Reveal project root in Finder" = "Projekt-Root im Finder anzeigen";
 "Reveal receipt in Finder" = "Beleg im Finder anzeigen";
 "Reveal run" = "Ausführung anzeigen";
 "Reveal run log" = "Ausführungsprotokoll anzeigen";
 "Reveal snapshot" = "Snapshot anzeigen";
-"Reveal the project root in Finder" = "Projekt-Root im Finder anzeigen";
 "Reveal the recording in Finder" = "Aufzeichnung im Finder anzeigen";
 "Review" = "Überprüfen";
 "Review & create" = "Prüfen & erstellen";
@@ -2952,6 +2934,7 @@
 "Show or hide the diff" = "Diff ein- oder ausblenden";
 "Show or hide the document symbol outline" = "Dokumentsymbol-Gliederung ein- oder ausblenden";
 "Show or hide the performance overlay" = "Performance-Overlay ein- oder ausblenden";
+"Show or hide the file sidebar" = "Dateiseitenleiste ein- oder ausblenden";
 "Show or hide the terminal" = "Terminal ein- oder ausblenden";
 "Show or hide this file patch" = "Diesen Dateipatch ein- oder ausblenden";
 "Show or hide who changed each line" = "Anzeigen oder verbergen, wer jede Zeile geändert hat";
@@ -2973,7 +2956,6 @@
 "Shown" = "Angezeigt";
 "Shows at most one confidence-gated tip from grounded editor and project-context signals." = "Zeigt höchstens einen vertrauensschwellen-gesteuerten Hinweis aus den Signalen des fundierten Editors und des Projektkontexts an.";
 "Shows cursor ghost text and next-edit predictions. Press Tab to accept or jump through predicted edits." = "Zeigt Cursor-Geistertext und Vorhersagen für die nächste Bearbeitung. Drücke Tab, um zu übernehmen oder durch vorhergesagte Bearbeitungen zu springen.";
-"Shows delegated worker activity, task timelines, and results" = "Zeigt delegierte Worker-Aktivität, Zeitachsen der Aufgaben und Ergebnisse";
 "Shows development tools detected on your system. Install missing tools to unlock project templates that require them." = "Zeigt auf deinem System erkannte Entwicklungstools an. Installiere fehlende Tools, um Projektvorlagen freizuschalten, die sie benötigen.";
 "Shows fix suggestions when opening projects with missing tools. No token cost." = "Zeigt beim Öffnen von Projekten mit fehlenden Tools Korrekturvorschläge an. Keine Token-Kosten.";
 "Shows internal pipeline steps, LLM calls, and builtin invocations in the agent sidebar." = "Zeigt interne Pipeline-Schritte, LLM-Aufrufe und Builtin-Aufrufe in der Agenten-Seitenleiste an.";
@@ -3308,6 +3290,7 @@
 "Toggle Diff View" = "Diff-Ansicht umschalten";
 "Toggle Git Blame" = "Git-Blame umschalten";
 "Toggle Markdown Preview" = "Markdown-Vorschau umschalten";
+"Toggle File Sidebar" = "Dateiseitenleiste ein-/ausblenden";
 "Toggle Terminal" = "Terminal umschalten";
 "Toggle between file search and command palette" = "Zwischen Dateisuche und Befehls-Palette umschalten";
 "Toggle include and exclude search filters" = "Ein- und Ausschluss-Suchfilter umschalten";
@@ -3989,3 +3972,7 @@
 "Using the key from %@" = "Schlüssel aus %@ wird verwendet";
 "Built-in prompts can't be kept yet. Copy the edited text to use it elsewhere." = "Integrierte Prompts können noch nicht behalten werden. Kopiere den bearbeiteten Text, um ihn anderswo zu verwenden.";
 "Kept: %lld. Not kept yet: %lld." = "Behalten: %lld. Noch nicht behalten: %lld.";
+"Reveal Project in Finder" = "Projekt im Finder anzeigen";
+"Review Agent Changes" = "Agentenänderungen prüfen";
+"Debug Current File" = "Aktuelle Datei debuggen";
+"Analyze Project Conventions..." = "Projektkonventionen analysieren...";

@@ -21,7 +21,7 @@ extension SettingsView {
 
             Text(SettingsL10n.Costs.developerHelp)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             SettingsToggle(
                 .debugMode,
@@ -62,7 +62,7 @@ extension SettingsView {
 
             Text(SettingsRow.runtimeEnvironment.help)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             // Default Shell
             runtimeRow(
@@ -86,12 +86,11 @@ extension SettingsView {
 
             Text(SettingsL10n.Costs.ollamaPerformance)
                 .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsL10n.Costs.contextWindow)
-                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    .frame(width: 130, alignment: .trailing)
+                    .settingsRowLabel()
 
                 Picker("", selection: Binding(
                     get: {
@@ -110,19 +109,18 @@ extension SettingsView {
                     Text("256K").tag(262144)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 280)
+                .settingsPicker()
                 Spacer()
             }
             .settingsSearchAnchor(SettingsRegistry.ollamaNumCtx)
 
             Text(SettingsL10n.Costs.contextWindowHelp)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
-            HStack {
+            HStack(spacing: BurinSpacing.sm) {
                 Text(SettingsL10n.Costs.keepAlive)
-                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    .frame(width: 130, alignment: .trailing)
+                    .settingsRowLabel()
 
                 Picker("", selection: Binding(
                     get: {
@@ -139,24 +137,23 @@ extension SettingsView {
                     Text(SettingsL10n.Costs.forever).tag("-1")
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 240)
+                .settingsPicker()
                 Spacer()
             }
             .settingsSearchAnchor(SettingsRegistry.ollamaKeepAlive)
 
             Text(SettingsL10n.Costs.keepAliveHelp)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
         }
         .settingsSectionCard()
         .settingsSearchAnchor(SettingsRow.runtimeEnvironment)
     }
 
     private func runtimeRow(label: String, value: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: BurinSpacing.sm) {
             Text(label)
-                .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                .frame(width: 130, alignment: .trailing)
+                .settingsRowLabel()
             Text(value)
                 .font(.burin(BurinFontSize.body))
                 .foregroundColor(.secondary)
@@ -197,7 +194,7 @@ extension SettingsView {
         case .available:
             onDeviceTitleBadge(
                 systemImage: "lock.shield",
-                color: .green,
+                color: BurinColors.success,
                 text: SettingsL10n.Costs.onDeviceTitlesActive
             )
         case .unavailable(.modelNotReady):
@@ -218,7 +215,7 @@ extension SettingsView {
         case .unavailable(.intelligenceNotEnabled):
             HStack(spacing: 8) {
                 Image(systemName: "sparkles")
-                    .foregroundColor(.orange)
+                    .foregroundColor(BurinColors.warning)
                 Text(SettingsL10n.Costs.onDeviceTitlesNudge)
                     .font(.burin(BurinFontSize.label))
                     .foregroundColor(.secondary)
@@ -304,7 +301,7 @@ extension SettingsView {
                             .frame(width: 80, alignment: .trailing)
                     }
                     .font(.burin(BurinFontSize.label, weight: .medium))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
 
                     ForEach(costTracker.perModelUsage.sorted(by: { $0.value.totalCostUSD > $1.value.totalCostUSD }), id: \.key) { modelId, stats in
                         HStack(spacing: 0) {
@@ -351,7 +348,7 @@ extension SettingsView {
 
                 Button(SettingsL10n.Costs.resetAllTime) { showResetAllTimeConfirm = true }
                     .font(.burin(BurinFontSize.body))
-                    .foregroundColor(.red)
+                    .foregroundColor(BurinColors.danger)
                     .alert(SettingsL10n.Costs.resetAllTimeConfirm, isPresented: $showResetAllTimeConfirm) {
                         Button(L10n.Common.cancel, role: .cancel) { }
                         Button(SettingsL10n.Costs.resetEverything, role: .destructive) { costTracker.resetAllTime() }
@@ -413,7 +410,7 @@ private struct UsageStatView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
             Text(value)
                 .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
         }

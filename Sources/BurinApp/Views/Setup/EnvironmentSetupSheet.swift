@@ -114,13 +114,13 @@ struct EnvironmentSetupSheet: View {
     }
 
     private func statusColor(for prereq: SkillPrerequisite) -> Color {
-        guard let status = checkResults[prereq.name] else { return .gray }
+        guard let status = checkResults[prereq.name] else { return BurinColors.textMuted }
         switch status {
-        case .found: return .green
-        case .notFound: return prereq.optional ? .yellow : .red
+        case .found: return BurinColors.success
+        case .notFound: return prereq.optional ? BurinColors.warning : BurinColors.danger
         // Nothing was measured, so neither green nor red is honest here.
-        case .neverAnswered: return .gray
-        case .versionMismatch: return .orange
+        case .neverAnswered: return BurinColors.textMuted
+        case .versionMismatch: return BurinColors.warning
         }
     }
 

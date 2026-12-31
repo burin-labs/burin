@@ -103,7 +103,7 @@ extension EditorView {
         .onChange(of: fileSystem.workspace) { oldWorkspace, newWorkspace in
             Task { await handleWorkspaceChanged(oldWorkspace: oldWorkspace, newWorkspace: newWorkspace) }
         }
-        .onChange(of: gitService.worktrees) { _, worktrees in
+        .onChange(in: gitService, of: \.worktrees) { worktrees in
             syncWorkspaceWorktreesFromGitService(worktrees)
         }
         .onChange(of: fileSystem.workspaceTrustLevel) { _, _ in
@@ -130,8 +130,8 @@ extension EditorView {
         .onChange(of: fileSystem.expandedDirectoryPaths) { _, newValue in
             handleExpandedDirectoriesChanged(newValue)
         }
-        .onChange(of: secrets.anthropicAPIKey) { Task { await configureConversation() } }
-        .onChange(of: modelRegistry.selectedModelId) { Task { await configureConversation() } }
+        .onChange(in: secrets, of: \.anthropicAPIKey) { _ in Task { await configureConversation() } }
+        .onChange(in: modelRegistry, of: \.selectedModelId) { _ in Task { await configureConversation() } }
         .task { await handleContentAppear() }
     }
 

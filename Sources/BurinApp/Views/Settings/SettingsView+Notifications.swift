@@ -30,7 +30,7 @@ struct NotificationsSettingsView: View {
 
             Text(SettingsL10n.Notifications.sectionHelp)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
 
             SettingsToggle(
                 SettingsRegistry.notificationsEnabled,
@@ -44,7 +44,7 @@ struct NotificationsSettingsView: View {
             Group {
                 Text(SettingsRow.notifyTurnComplete.section)
                     .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
 
                 SettingsToggle(.notifyTurnComplete, isOn: boolBinding(\.events.turnComplete))
                 SettingsToggle(.notifyNeedsInput, isOn: boolBinding(\.events.needsInput))
@@ -54,7 +54,7 @@ struct NotificationsSettingsView: View {
 
                 Text(SettingsRow.notifyDesktop.section)
                     .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
 
                 SettingsToggle(.notifyDesktop, isOn: boolBinding(\.channels.desktop))
                 if let desktopAvailability {

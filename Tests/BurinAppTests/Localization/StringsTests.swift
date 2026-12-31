@@ -70,11 +70,9 @@ final class StringsTests: XCTestCase {
         XCTAssertFalse(L10n.Onboarding.skipSetup.isEmpty)
         XCTAssertFalse(L10n.Onboarding.welcomeTitle.isEmpty)
         XCTAssertFalse(L10n.Onboarding.importTitle.isEmpty)
-        XCTAssertFalse(L10n.Onboarding.profileTitle.isEmpty)
         XCTAssertFalse(L10n.Onboarding.appearanceTitle.isEmpty)
         XCTAssertFalse(L10n.Onboarding.readyTitle.isEmpty)
         XCTAssertTrue(L10n.Onboarding.size(14).contains("14"))
-        XCTAssertFalse(L10n.Onboarding.featureTooltip(.showMinimap).isEmpty)
     }
 
     func testFindReplaceChromeStringsNotEmpty() {
@@ -99,16 +97,9 @@ final class StringsTests: XCTestCase {
     }
 
     func testStatusBarExtendedStringsNotEmpty() {
-        XCTAssertFalse(L10n.StatusBarExt.revealProjectRootHint.isEmpty)
-        XCTAssertFalse(L10n.StatusBarExt.acpNotebookHint.isEmpty)
         XCTAssertFalse(L10n.StatusBarExt.previousLocationHint.isEmpty)
         XCTAssertFalse(L10n.StatusBarExt.nextLocationHint.isEmpty)
-        XCTAssertFalse(L10n.StatusBarExt.openAIPanelHint.isEmpty)
-        XCTAssertFalse(L10n.StatusBarExt.pendingEditsHint.isEmpty)
-        XCTAssertFalse(L10n.StatusBarExt.checkpointsHint.isEmpty)
         XCTAssertFalse(L10n.StatusBarExt.notificationsHint.isEmpty)
-        XCTAssertFalse(L10n.StatusBarExt.aboutHint.isEmpty)
-        XCTAssertTrue(L10n.StatusBarExt.currentModelHelp("Claude").contains("Claude"))
         XCTAssertTrue(L10n.StatusBarExt.notificationsHelp(4).contains("4"))
     }
 

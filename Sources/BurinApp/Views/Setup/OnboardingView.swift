@@ -2,7 +2,7 @@
 //  OnboardingView.swift
 //  burin
 //
-//  First-run guided setup: import settings, pick experience profile, choose theme.
+//  First-run guided setup: import settings, choose theme.
 //  Dismissible at any step via "Quick Start".
 //
 //  Steps and preview are in OnboardingView+Steps.swift and OnboardingView+Preview.swift.
@@ -19,7 +19,6 @@ struct OnboardingView: View {
     @State var detectedEditors: [DetectedEditor] = []
     @State var selectedEditorId: String?
     @State var importedSettings: ImportedSettings?
-    @State var selectedProfile: EditorProfile = .essential
     @State var previewColorScheme: BurinColorScheme = .defaultScheme
     @State var previewThemePack: BurinThemePack = .defaultPack
     @State var previewFontSize: Int = 13
@@ -30,9 +29,8 @@ struct OnboardingView: View {
     enum OnboardingStep: Int, CaseIterable {
         case welcome = 0
         case importSettings = 1
-        case experienceLevel = 2
-        case appearance = 3
-        case ready = 4
+        case appearance = 2
+        case ready = 3
     }
 
     var body: some View {
@@ -45,18 +43,17 @@ struct OnboardingView: View {
                 switch step {
                 case .welcome: welcomeStep
                 case .importSettings: importStep
-                case .experienceLevel: profileStep
                 case .appearance: appearanceStep
                 case .ready: readyStep
                 }
             }
             .fillFrame()
-            .animation(.easeInOut(duration: 0.25), value: step)
+            .animation(BurinMotion.standard, value: step)
 
             navigationBar
         }
         .frame(width: 680, height: 520)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(BurinColors.appBackground)
         .onAppear {
             detectedEditors = importer.detectInstalledEditors()
             previewColorScheme = themeManager.colorScheme
@@ -74,7 +71,7 @@ struct OnboardingView: View {
                 Circle()
                     .fill(s == step ? BurinColors.accent : BurinColors.borderSubtle)
                     .frame(width: s == step ? 10 : 7, height: s == step ? 10 : 7)
-                    .animation(.easeInOut(duration: 0.2), value: step)
+                    .animation(BurinMotion.standard, value: step)
             }
         }
     }
@@ -141,8 +138,6 @@ struct OnboardingView: View {
     // MARK: - Actions
 
     func applyAndComplete() {
-        EditorProfileManager.shared.profile = selectedProfile
-
         themeManager.colorScheme = previewColorScheme
         themeManager.themePack = previewThemePack
         themeManager.setAllFontScales(to: previewFontSize - 13)

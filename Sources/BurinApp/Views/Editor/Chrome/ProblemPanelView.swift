@@ -86,17 +86,17 @@ struct ProblemPanelView: View {
             Divider()
             footerView
         }
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(BurinColors.appBackground)
     }
 
     // MARK: - Toolbar
 
     private var toolbarView: some View {
         HStack(spacing: 8) {
-            filterButton(label: L10n.ProblemPanel.errors, count: errorCount, isOn: $showErrors, color: .red)
-            filterButton(label: L10n.ProblemPanel.warnings, count: warningCount, isOn: $showWarnings, color: .orange)
+            filterButton(label: L10n.ProblemPanel.errors, count: errorCount, isOn: $showErrors, color: BurinColors.danger)
+            filterButton(label: L10n.ProblemPanel.warnings, count: warningCount, isOn: $showWarnings, color: BurinColors.warning)
             filterButton(label: L10n.ProblemPanel.info, count: infoCount, isOn: $showInfo, color: BurinColors.info)
-            filterButton(label: L10n.ProblemPanel.hints, count: hintCount, isOn: $showHints, color: .gray)
+            filterButton(label: L10n.ProblemPanel.hints, count: hintCount, isOn: $showHints, color: BurinColors.textMuted)
 
             Spacer()
 
@@ -115,7 +115,7 @@ struct ProblemPanelView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(BurinColors.surfaceChrome)
     }
 
     private func filterButton(label: String, count: Int, isOn: Binding<Bool>, color: Color) -> some View {
@@ -172,7 +172,7 @@ struct ProblemPanelView: View {
             Spacer()
             Image(systemName: "checkmark.circle")
                 .font(.system(size: 28))
-                .foregroundColor(.green)
+                .foregroundColor(BurinColors.success)
             Text(L10n.EmptyState.noProblemsFound)
                 .font(.burin(BurinFontSize.subheadline))
                 .foregroundColor(.secondary)
@@ -234,7 +234,7 @@ struct ProblemPanelView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
-                .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
+                .background(BurinColors.surfaceSubtle)
             })
             .buttonStyle(.plain)
             .plainButtonHover()
@@ -283,7 +283,7 @@ struct ProblemPanelView: View {
                     .foregroundColor(.secondary)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                    .background(Color(nsColor: .separatorColor).opacity(0.3))
+                    .background(BurinColors.surfaceSubtle)
                     .continuousCornerRadius(BurinCornerRadius.xs)
             }
             .padding(.horizontal, 8)
@@ -314,7 +314,7 @@ struct ProblemPanelView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(BurinColors.surfaceChrome)
     }
 
     // MARK: - Helpers

@@ -356,7 +356,6 @@
 "Agent questions, approvals, and escalations will appear here when a Harn session needs your input." = "Harn 세션에서 입력이 필요할 때 에이전트의 질문, 승인, 그리고 에스컬레이션이 여기에 표시됩니다.";
 "Agent response complete." = "에이전트 응답이 완료되었습니다.";
 "Agent run mode" = "에이전트 실행 모드";
-"Agent session notebook" = "에이전트 세션 노트북";
 "Agent sessions" = "에이전트 세션";
 "Agent testbench controls" = "에이전트 테스트벤치 컨트롤";
 "Agent timeline" = "에이전트 타임라인";
@@ -935,8 +934,6 @@
 "Current mode: actions" = "현재 모드: 작업";
 "Current mode: files" = "현재 모드: 파일";
 "Current model" = "현재 모델";
-"Current model: %@" = "현재 모델: %1$@";
-"Current model: %@ — Click to open AI panel (⌘B)" = "현재 모델: %1$@ — AI 패널을 열려면 클릭 (⌘B)";
 "Current structure" = "현재 구조";
 "Custom instructions injected into the system prompt. One rule per line works best." = "시스템 프롬프트에 주입되는 사용자 지정 지침입니다. 한 줄에 하나의 규칙을 두는 것이 가장 좋습니다.";
 "Custom servers" = "사용자 지정 서버";
@@ -1123,7 +1120,6 @@
 "Edit Run Configurations..." = "실행 구성 편집...";
 "Edit all" = "모두 편집";
 "Edit all results in a multibuffer" = "멀티버퍼에서 모든 결과 편집";
-"Edit checkpoints" = "체크포인트 편집";
 "Edit configurations..." = "구성 편집...";
 "Edit file" = "파일 편집";
 "Edit files yourself with AI guidance and review" = "AI의 안내와 검토를 받으며 직접 파일을 편집하세요";
@@ -1703,7 +1699,6 @@
 "Manage Worktrees" = "작업 트리 관리";
 "Manage Worktrees..." = "작업 트리 관리...";
 "Manage personas..." = "페르소나 관리...";
-"Manage recovery copies" = "복구 복사본 관리";
 "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "웹 페이지와 MCP 도구 결과에 에이전트를 겨냥한 지시가 있는지 확인하는 선택형 온디바이스 모델입니다. 프롬프트 주입 방어가 로컬 ML로 설정되어 있을 때 사용됩니다.";
 "Manifest" = "매니페스트";
 "Manifest default (%@)" = "매니페스트 기본값 (%1$@)";
@@ -2098,7 +2093,6 @@
 "Open all search results in a multibuffer for batch editing" = "모든 검색 결과를 다중 버퍼로 열어 일괄 편집하기";
 "Open another terminal tab" = "다른 터미널 탭 열기";
 "Open as draft" = "초안으로 열기";
-"Open background tasks" = "백그라운드 작업 열기";
 "Open child run" = "하위 실행 열기";
 "Open delegated task explorer (%lld)" = "위임된 작업 탐색기 열기 (%1$lld)";
 "Open dispatcher sessions" = "디스패처 세션 열기";
@@ -2138,12 +2132,8 @@
 "Open tabs" = "탭 열기";
 "Open task canvas" = "작업 캔버스 열기";
 "Open the %@ persona in the manager" = "관리자에서 %1$@ persona를 엽니다.";
-"Open the AI chat panel" = "AI 채팅 패널 열기";
-"Open the about window" = "정보 창 열기";
-"Open the background task panel" = "백그라운드 작업 패널 열기";
 "Open the bundled Burin demo project and start the guided agent task." = "번들된 Burin 데모 프로젝트를 열고 안내된 에이전트 작업을 시작하세요.";
 "Open the bundled demo project and start the agent prompt" = "번들 데모 프로젝트를 열고 에이전트 프롬프트를 시작하기";
-"Open the edit checkpoints popover" = "편집 체크포인트 팝오버 열기";
 "Open the file in the editor to review the full diff" = "전체 diff를 검토하려면 편집기에서 파일 열기";
 "Open the file search and command palette, including %@…" = "파일 검색 및 명령 팔레트를 엽니다, 포함하여 %1$@…";
 "Open the file search and command palette, including Load skill…" = "Load skill…을 포함한 파일 검색 및 명령 팔레트 열기";
@@ -2151,9 +2141,7 @@
 "Open the notebook" = "노트북 열기";
 "Open the notifications center" = "알림 센터 열기";
 "Open the package repository (one-click install is a follow-up)." = "패키지 저장소 열기(원클릭 설치는 후속 단계입니다).";
-"Open the pending edits popover" = "보류 중인 편집 팝오버 열기";
 "Open the project diff view" = "프로젝트 diff 보기 열기";
-"Open the session notebook for the running agent" = "실행 중인 에이전트의 세션 노트북 열기";
 "Open the setup wizard to customize your editor" = "편집기를 사용자 지정하려면 설정 마법사 열기";
 "Open the unified review surface for all pending changes" = "모든 보류 중인 변경 사항에 대한 통합 검토 화면 열기";
 "Open this assistant response as a markdown file in the editor" = "이 어시스턴트 응답을 편집기에서 마크다운 파일로 열기";
@@ -2274,7 +2262,6 @@
 "Pending approval requests" = "승인 요청 대기 중";
 "Pending changes: %lld" = "보류 중인 변경 사항: %1$lld";
 "Pending comments: %lld" = "보류 중인 댓글: %1$lld";
-"Pending edits awaiting approval" = "승인 대기 중인 편집";
 "Pending permission requests" = "권한 요청 대기 중";
 "Pending review" = "검토 대기 중";
 "Per-model breakdown" = "모델별 세부 내역";
@@ -2362,7 +2349,6 @@
 "Project diff" = "프로젝트 차이";
 "Project name" = "프로젝트 이름";
 "Project root" = "프로젝트 루트";
-"Project root %@" = "프로젝트 루트 %1$@";
 "Promoted: %@" = "승격됨: %1$@";
 "Promotion / rollback" = "승격 / 롤백";
 "Prompt" = "프롬프트";
@@ -2451,9 +2437,7 @@
 "Recording" = "녹화 중";
 "Records: %lld" = "기록: %1$lld";
 "Recover unsaved changes?" = "저장하지 않은 변경 사항을 복구하시겠습니까?";
-"Recovery" = "복구";
 "Recovery copies" = "복구 복사본";
-"Recovery copies enabled" = "복구 복사본 사용 설정됨";
 "Redacted paths:" = "가려진 경로:";
 "Redaction" = "가림 처리";
 "Redo" = "다시 실행";
@@ -2664,12 +2648,10 @@
 "Reuse last: %@%@" = "마지막 항목 재사용: %1$@%2$@";
 "Reveal Current Root" = "현재 루트 표시";
 "Reveal in Finder" = "Finder에서 보기";
-"Reveal project root in Finder" = "Finder에서 프로젝트 루트 보기";
 "Reveal receipt in Finder" = "Finder에서 영수증 보기";
 "Reveal run" = "실행 표시";
 "Reveal run log" = "실행 로그 표시";
 "Reveal snapshot" = "스냅샷 표시";
-"Reveal the project root in Finder" = "Finder에서 프로젝트 루트 표시";
 "Reveal the recording in Finder" = "Finder에서 녹화 파일 보기";
 "Review" = "검토";
 "Review & create" = "검토 및 생성";
@@ -2952,6 +2934,7 @@
 "Show or hide the diff" = "diff 표시 또는 숨기기";
 "Show or hide the document symbol outline" = "문서 심볼 개요 표시 또는 숨기기";
 "Show or hide the performance overlay" = "성능 오버레이 표시 또는 숨기기";
+"Show or hide the file sidebar" = "파일 사이드바 표시 또는 숨기기";
 "Show or hide the terminal" = "터미널 표시 또는 숨기기";
 "Show or hide this file patch" = "이 파일 패치 표시 또는 숨기기";
 "Show or hide who changed each line" = "각 줄을 누가 변경했는지 표시 또는 숨기기";
@@ -2973,7 +2956,6 @@
 "Shown" = "표시됨";
 "Shows at most one confidence-gated tip from grounded editor and project-context signals." = "근거가 있는 편집기 및 프로젝트 컨텍스트 신호에서 신뢰도 기준을 충족하는 팁을 최대 하나 표시합니다.";
 "Shows cursor ghost text and next-edit predictions. Press Tab to accept or jump through predicted edits." = "커서 고스트 텍스트와 다음 편집 예측을 표시합니다. Tab을 눌러 수락하거나 예측된 편집 사이를 이동하세요.";
-"Shows delegated worker activity, task timelines, and results" = "위임된 워커 활동, 작업 타임라인, 결과를 표시합니다.";
 "Shows development tools detected on your system. Install missing tools to unlock project templates that require them." = "시스템에서 감지된 개발 도구를 표시합니다. 필요한 도구가 누락된 경우 설치하여 해당 도구를 요구하는 프로젝트 템플릿의 잠금을 해제하세요.";
 "Shows fix suggestions when opening projects with missing tools. No token cost." = "필요한 도구가 없는 프로젝트를 열 때 수정 제안을 표시합니다. 토큰 비용 없음.";
 "Shows internal pipeline steps, LLM calls, and builtin invocations in the agent sidebar." = "에이전트 사이드바에 내부 파이프라인 단계, LLM 호출, 내장 함수 호출을 표시합니다.";
@@ -3308,6 +3290,7 @@
 "Toggle Diff View" = "Diff 보기 전환";
 "Toggle Git Blame" = "Git Blame 전환";
 "Toggle Markdown Preview" = "Markdown 미리보기 전환";
+"Toggle File Sidebar" = "파일 사이드바 전환";
 "Toggle Terminal" = "터미널 전환";
 "Toggle between file search and command palette" = "파일 검색과 명령 팔레트 간 전환";
 "Toggle include and exclude search filters" = "포함 및 제외 검색 필터 전환";
@@ -3989,3 +3972,7 @@
 "Using the key from %@" = "%@의 키 사용 중";
 "Built-in prompts can't be kept yet. Copy the edited text to use it elsewhere." = "기본 제공 프롬프트는 아직 유지할 수 없습니다. 편집한 텍스트를 복사해 다른 곳에서 사용하세요.";
 "Kept: %lld. Not kept yet: %lld." = "유지함: %lld. 아직 유지 안 함: %lld.";
+"Reveal Project in Finder" = "Finder에서 프로젝트 보기";
+"Review Agent Changes" = "에이전트 변경 사항 검토";
+"Debug Current File" = "현재 파일 디버그";
+"Analyze Project Conventions..." = "프로젝트 규칙 분석...";

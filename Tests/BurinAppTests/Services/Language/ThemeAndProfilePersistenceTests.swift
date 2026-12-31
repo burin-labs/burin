@@ -300,15 +300,16 @@ final class ThemeAndProfilePersistenceTests: XCTestCase {
         XCTAssertNil(ThemeManager.sanitizedThemeID("///"))
     }
 
-    func testEditorProfileManagerPersistsOverrides() {
-        let manager = EditorProfileManager(defaults: defaults)
-        manager.resetToProfileDefaults()
-        manager.setOverride(.showMinimap, value: true)
-        manager.setOverride(.showRunConfigurations, value: false)
+    func testEditorFeatureSettingsPersistChoicesAndDefaults() {
+        let settings = EditorFeatureSettings(defaults: defaults)
+        XCTAssertFalse(settings.isEnabled(.minimap))
+        XCTAssertTrue(settings.isEnabled(.runConfigurations))
+        settings.setEnabled(.minimap, true)
+        settings.setEnabled(.runConfigurations, false)
 
-        let reloaded = EditorProfileManager(defaults: defaults)
-        XCTAssertEqual(reloaded.featureOverrides[.showMinimap], true)
-        XCTAssertEqual(reloaded.featureOverrides[.showRunConfigurations], false)
+        let reloaded = EditorFeatureSettings(defaults: defaults)
+        XCTAssertTrue(reloaded.isEnabled(.minimap))
+        XCTAssertFalse(reloaded.isEnabled(.runConfigurations))
     }
 
     func testLayoutPreferenceSaveAndLoadPersistsValues() {

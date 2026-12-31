@@ -227,7 +227,7 @@ final class RepoScannerTests: XCTestCase {
     }
 
     @MainActor
-    func testLoadCachedReturnsNilForInvalidCachedJSON() throws {
+    func testInvalidSavedScanIsIgnored() async throws {
         let root = (NSTemporaryDirectory() as NSString).appendingPathComponent("BurinRepoScannerTests-\(UUID().uuidString)")
         tempDir = root
         let indexDir = (root as NSString).appendingPathComponent(".burin/index")
@@ -238,7 +238,8 @@ final class RepoScannerTests: XCTestCase {
         let scanner = RepoScanner()
         scanner.configure(projectRoot: root)
 
-        XCTAssertNil(scanner.loadCached())
+        let result = await scanner.resultAfterLoadingCache()
+        XCTAssertNil(result)
     }
 
     @MainActor
@@ -302,6 +303,32 @@ final class RepoScannerTests: XCTestCase {
         XCTAssertFalse(scanner.isScanning)
     }
 
+    /// The first project's saved scan finishes loading after the window has
+    /// moved to a second project. It must not land there.
+    @MainActor
+    func testSavedScanOfAProjectThatWasLeftIsDiscarded() async {
+        let gate = DispatchSemaphore(value: 0)
+        let scanner = RepoScanner(cacheLoader: { root in
+            XCTAssertFalse(Thread.isMainThread)
+            guard root == "/first" else { return nil }
+            gate.wait()
+            return ScanResult.empty(projectRoot: root)
+        })
+        scanner.configure(projectRoot: "/first")
+        let first = Task { await scanner.resultAfterLoadingCache() }
+        await Task.yield()
+        scanner.configure(projectRoot: "/second")
+        gate.signal()
+        _ = await first.value
+        let second = await scanner.resultAfterLoadingCache()
+        XCTAssertNil(second)
+
+        gate.signal()
+        scanner.configure(projectRoot: "/first")
+        let returned = await scanner.resultAfterLoadingCache()
+        XCTAssertNotNil(returned)
+    }
+
     @MainActor
     func testFailedRefreshKeepsCachedFilesAfterTreeChanges() async throws {
         let root = (NSTemporaryDirectory() as NSString)
@@ -333,7 +360,8 @@ final class RepoScannerTests: XCTestCase {
 
         let scanner = RepoScanner(startupScanDelayNanoseconds: 0, scanProvider: { _, _ in nil })
         scanner.configure(projectRoot: root)
-        XCTAssertEqual(scanner.scanResult?.scanCoverage, .stale)
+        let restored = await scanner.resultAfterLoadingCache()
+        XCTAssertEqual(restored?.scanCoverage, .stale)
         scanner.scan()
 
         // Once the file list matches again, a new process must not mistake

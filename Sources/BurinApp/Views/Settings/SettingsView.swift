@@ -126,7 +126,7 @@ struct SettingsView: View {
     @State var siblingProjectDetectionEnabled: Bool = SiblingProjectDetectionSettings.load().enabled
     @State var siblingProjectDetectionThreshold: Int = SiblingProjectDetectionSettings.load().minimumNameLength
     @State var inputSubmitMode: InputSubmitMode = InputSubmitMode.current
-    @StateObject var editorProfileManager = EditorProfileManager.shared
+    @StateObject var editorFeatures = EditorFeatureSettings.shared
     @StateObject var ruleEngineSettings = RuleEngineSettingsStore.shared
     @StateObject var scanner = EnvironmentScanner.shared
     @StateObject var accessibilityPreferences = AccessibilityPreferences()
@@ -240,10 +240,10 @@ struct SettingsView: View {
                 Text(L10n.Settings.title)
                     .font(.headline)
                 Spacer()
-                                Button(action: { dismiss() }, label: {
+                Button(action: { dismiss() }, label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.burin(BurinFontSize.title))
-                        .foregroundColor(.gray)
+                        .foregroundColor(BurinColors.textMuted)
                 })
                 .buttonStyle(PlainButtonStyle())
                 .plainButtonHover()
@@ -252,14 +252,14 @@ struct SettingsView: View {
                 .accessibilityLabel(L10n.Settings.close)
             }
             .padding()
-            .background(Color(nsColor: .controlBackgroundColor))
+            .background(BurinColors.surfaceChrome)
 
             PanelBoundaryDivider()
 
             HStack(spacing: 0) {
                 settingsSidebar
                     .frame(width: max(SettingsSidebarLabelMetrics.sidebarWidth, 260))
-                    .background(Color(nsColor: .controlBackgroundColor).opacity(0.72))
+                    .background(BurinColors.surfaceChrome)
 
                 PanelBoundaryDivider()
 
@@ -267,7 +267,7 @@ struct SettingsView: View {
             }
         }
         .frame(width: 1040, height: 720)
-        .background(.ultraThinMaterial)
+        .background(BurinColors.appBackground)
         .tint(BurinColors.accent)
         .onExitCommand {
             if settingsSearchSelection.isSearching {
@@ -335,7 +335,6 @@ struct SettingsView: View {
             modelSection
             apiKeysSection
         case .editor:
-            editorProfileSection
             editorFeaturesSection
             FileBlurbSettingsView()
             ruleEngineSection
@@ -417,7 +416,7 @@ struct SettingsLabeledSegmentedPicker<SelectionValue: Hashable, Content: View, F
             if let help {
                 Text(help)
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
             }
 
             Picker(title, selection: $selection) {

@@ -49,7 +49,7 @@ struct FileBlurbSettingsView: View {
             }
 
             if let saveProblem {
-                Text(saveProblem).font(.caption).foregroundColor(.orange)
+                Text(saveProblem).font(.caption).foregroundColor(BurinColors.warning)
             }
             if let runReason, let explanation = Self.explanation(for: runReason) {
                 Text(explanation).font(.caption).foregroundColor(.secondary)

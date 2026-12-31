@@ -61,7 +61,7 @@ struct HarnSkillsSection: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(SettingsL10n.Skills.installSkillBundle)
                 .font(.burin(BurinFontSize.body, weight: .semibold))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
             HStack(spacing: 6) {
                 TextField(SettingsL10n.Skills.installSpecPlaceholder, text: $installSpec)
                     .textFieldStyle(.burin)
@@ -77,16 +77,16 @@ struct HarnSkillsSection: View {
             }
             Text(SettingsL10n.Skills.installCacheHelp)
                 .font(.burin(BurinFontSize.caption))
-                .foregroundColor(.gray.opacity(0.7))
+                .foregroundColor(BurinColors.textMuted.opacity(0.7))
         }
     }
 
     private func errorBanner(_ message: String) -> some View {
         Text(message)
             .font(.burin(BurinFontSize.caption))
-            .foregroundColor(.red.opacity(0.85))
+            .foregroundColor(BurinColors.danger.opacity(0.85))
             .padding(6)
-            .background(Color.red.opacity(0.08))
+            .background(BurinColors.danger.opacity(0.08))
             .continuousCornerRadius(BurinCornerRadius.sm)
     }
 
@@ -97,7 +97,7 @@ struct HarnSkillsSection: View {
         } else if store.skills.isEmpty {
             Text(SettingsL10n.Skills.noSkillsResolved)
                 .font(.burin(BurinFontSize.body))
-                .foregroundColor(.gray)
+                .foregroundColor(BurinColors.textMuted)
         } else {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(store.skills) { skill in
@@ -165,21 +165,21 @@ private struct HarnSkillRow: View {
                         .font(.burin(BurinFontSize.caption))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background(Color.orange.opacity(0.12))
+                        .background(BurinColors.warning.opacity(0.12))
                         .continuousCornerRadius(BurinCornerRadius.sm)
-                        .foregroundColor(.orange)
+                        .foregroundColor(BurinColors.warning)
                 }
                 Spacer()
             }
             if !skill.description.isEmpty {
                 Text(skill.description)
                     .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.gray)
+                    .foregroundColor(BurinColors.textMuted)
                     .lineLimit(2)
             }
             Text(skill.origin)
                 .font(.burin(BurinFontSize.caption))
-                .foregroundColor(.gray.opacity(0.6))
+                .foregroundColor(BurinColors.textMuted.opacity(0.6))
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
