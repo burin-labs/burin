@@ -53,13 +53,23 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(row["verdict"], "worse")
         self.assertAlmostEqual(row["delta"], 8, delta=2)
 
+    def test_a_shift_inside_the_same_build_noise_is_not_a_verdict(self):
+        base = [30.0, 31.0, 30.5, 30.2, 30.8]
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+            result_file(folder, "base.json", base)
+            result_file(folder, "head.json", [33.0, 28.0, 34.0, 27.5, 31.0])
+            head = result_file(folder, "new.json", [value + 1 for value in base])
+            old = Path(folder) / "base.json"
+            self.assertEqual(ide_perf.compare(old, head)["rows"][0]["verdict"], "worse")
+            self.assertEqual(ide_perf.compare(old, head, folder)["rows"][0]["verdict"], "within noise")
+
     def test_identical_builds_are_rarely_flagged(self):
         rng, flagged = random.Random(4), 0
-        for _ in range(60):
-            low, high = ide_perf.bootstrap([rng.gauss(0, 3) for _ in range(10)], rounds=1_000)
+        for _ in range(400):
+            low, high = ide_perf.bootstrap([rng.gauss(0, 3) for _ in range(5)], rounds=1_000)
             flagged += low > 0 or high < 0
-        # 5% nominal; ten pairs make a percentile bootstrap somewhat optimistic.
-        self.assertLess(flagged / 60, 0.2)
+        # 5% nominal, at the fewest pairs `compare` accepts.
+        self.assertLess(flagged / 400, 0.09)
 
 
 class FrameTests(unittest.TestCase):

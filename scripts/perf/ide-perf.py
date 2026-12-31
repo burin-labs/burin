@@ -60,6 +60,9 @@ KEYMAPS = {
     # launch, open, typing and scrolling scenarios mean anything for it.
     "textedit": {"save": "cmd+s", "editor_at": [0.45, 0.4], "no_project": True},
 }
+# A large file can repaint some 3 seconds after it first looks finished, so a
+# shorter wait would record either time by chance.
+OPEN_QUIET_MS = 4_000
 NO_REPLY = "the agent's reply never reached the conversation log"
 TEXT_SCENARIOS = ["launch_warm", "idle_empty", "open_small", "open_large", "type_small", "type_large", "scroll_editor", "idle_loaded"]
 
@@ -75,6 +78,8 @@ def percentile(values, q):
 
 
 def spread(name, values):
+    if len(values) == 1:
+        return {f"{name}_p50": values[0]}  # Three names for one reading would count it three times.
     return {f"{name}_p50": percentile(values, 0.5), f"{name}_p95": percentile(values, 0.95), f"{name}_worst": max(values)}
 
 
@@ -92,7 +97,15 @@ def frame_metrics(gaps, duration_ms):
 def bootstrap(deltas, rounds=10_000):
     rng = random.Random(1)
     means = sorted(statistics.fmean(rng.choices(deltas, k=len(deltas))) for _ in range(rounds))
-    return means[int(rounds * 0.025)], means[int(rounds * 0.975)]
+    low, high = means[int(rounds * 0.025)], means[int(rounds * 0.975)]
+    # A plain bootstrap interval is too narrow for a few pairs: comparing a build
+    # with itself at 5 pairs flagged 19% of metrics, not 5%. Widen it by the
+    # usual small-sample factor, Student's t over the normal, times n/(n-1).
+    n, z = len(deltas), 1.96
+    v = n - 1
+    t = z + (z**3 + z) / (4 * v) + (5 * z**5 + 16 * z**3 + 3 * z) / (96 * v**2)
+    center, wider = statistics.fmean(deltas), t / z * (n / v) ** 0.5
+    return center + (low - center) * wider, center + (high - center) * wider
 
 
 # ------------------------------------------------------------------- driver
@@ -318,7 +331,9 @@ class Trial:
         if self.is_burin:
             args += ["-burin_hasCompletedOnboarding", "YES"]
         env = {**self.env, **extra.pop("env", {})}
-        return self.driver("launch", app=str(self.app), args=args, env=env, **extra)
+        launched = self.driver("launch", app=str(self.app), args=args, env=env, **extra)
+        self.pid = launched["pid"]
+        return launched
 
     def measure(self, name, body):
         """Run one scenario. Whatever goes wrong becomes its reason, not a gap."""
@@ -369,7 +384,7 @@ class Trial:
                 continue
             if key.endswith("_ms"):
                 metrics.update(spread(key[:-3], value if isinstance(value, list) else [value]))
-            elif key in ("idle_cpu_percent", "idle_wakeups_per_s", "stuck_git_calls", "agent_replied") or key.endswith(("_line", "_lines")):
+            elif key in ("idle_cpu_percent", "idle_wakeups_per_s", "stuck_git_calls", "agent_replied", "footprint_closed_mb", "footprint_after_60s_mb") or key.endswith(("_line", "_lines")):
                 metrics[key] = value
         if "gaps_ms" in result:
             metrics.update(frame_metrics(result["gaps_ms"], result["duration_ms"]))
@@ -480,7 +495,24 @@ class Trial:
             raise Invalid("the text went to the end of the file, not to the line that was clicked")
         samples += self.driver("type", keys=["delete"] * len(letters), at=at)["samples_ms"]
         self.driver("act", key="escape", measure=False)
+        # Saved again, so closing the tab later does not raise a question.
+        self.driver("act", key=self.keys["save"], measure=False)
         return {"key_to_screen_ms": samples}
+
+    def evidence(self, tool, *command):
+        """Keeps a system tool's report beside the results. Not a measurement."""
+        done = subprocess.run(command, capture_output=True, text=True)
+        path = self.options.out / f"{self.label}-{self.index}-{tool}.txt"
+        path.write_text(done.stdout + done.stderr)
+        if done.returncode:
+            print(f"    {tool} failed; see {path}", file=sys.stderr)
+
+    def close_tabs(self):
+        for _ in range(3):  # small.c, large.c and longlines.json
+            self.driver("act", key="cmd+w", min_area=0.005)
+        closed = self.driver("usage")["footprint_mb"]
+        time.sleep(60)
+        return {"footprint_closed_mb": closed, "footprint_after_60s_mb": self.driver("usage")["footprint_mb"]}
 
     def place_caret(self, at):
         """Clicks until the caret is on the clicked line. In Burin the first click
@@ -498,27 +530,25 @@ class Trial:
         raise Invalid(f"4 clicks did not put the caret on the clicked line (it is at y {caret:.0f}, not {target:.0f})")
 
     def first_click(self):
-        """Where text goes in a newly opened file: untouched, and after one click."""
-        def save_and_find(name, letters):
+        """Where text goes in newly opened files after one click on line 17."""
+        found = {}
+        files = ["small.c", *(f"Sources/Module{n // 50:03d}/File{n:05d}.swift" for n in (99, 120, 140, 150)), "small.c"]
+        for index, name in enumerate(files, 1):
+            letters = "qzx" + "jkvwbn"[index - 1]
+            self.open_file(name, search=name.rsplit("/")[-1].lower())
+            caret = self.driver("caret").get("caret_y")
+            self.driver("act", click=self.keys["editor_at"], measure=False)
+            self.driver("act", text=letters, measure=False)
             self.driver("act", key="escape", measure=False)
             self.driver("act", key=self.keys["save"], measure=False)
             time.sleep(1)
             lines = (self.project / name).read_text().rstrip("\n").split("\n")
-            found = [number for number, line in enumerate(lines, 1) if letters in line]
-            return found[0] if found else 0, len(lines)
-
-        self.open_file("small.c")
-        self.driver("act", click=self.keys["editor_at"], measure=False)
-        self.driver("act", text="qzxjk", measure=False)
-        clicked, length = save_and_find("small.c", "qzxjk")
-        self.picture("first_click_typed")
-        other = "Sources/Module000/File00003.swift"
-        self.open_file(other, search="file00003.swift")
-        self.driver("act", text="qzxjk", measure=False)
-        untouched, other_length = save_and_find(other, "qzxjk")
-        # Line numbers from 1. Zero means the text never reached the file.
-        return {"clicked_text_line": clicked, "clicked_file_lines": length,
-                "untouched_text_line": untouched, "untouched_file_lines": other_length}
+            at = [number for number, line in enumerate(lines, 1) if letters in line]
+            # Line 0 means the text never reached the file.
+            found[f"{index}_text_line"], found[f"{index}_file_lines"] = at[0] if at else 0, len(lines)
+            print(f"    {name}: caret before the click at y {caret}, text on line {at} of {len(lines)}", file=sys.stderr)
+            self.picture(f"first_click-{index}")
+        return found
 
     def large_edit(self):
         """Edits a large file that is in Git, then asks the agent something. Git
@@ -622,7 +652,7 @@ class Trial:
         self.measure("project_background", self.background)
         # Small file first, then everything the large files could slow down,
         # so a large-file problem shows in the scenarios named for it.
-        self.measure("open_small", lambda: self.open_file("small.c"))
+        self.measure("open_small", lambda: self.open_file("small.c", quiet_ms=OPEN_QUIET_MS))
         if self.front:
             self.hues, self.title = self.driver("hues")["hues"], self.driver("title")
         if self.keys.get("pin_tab"):
@@ -638,15 +668,21 @@ class Trial:
         if self.is_burin:
             self.measure("stream_reply", self.stream)
             self.measure("scroll_conversation", self.scroll_conversation)
-        self.measure("open_large", lambda: self.open_file("large.c"))
+        self.measure("open_large", lambda: self.open_file("large.c", quiet_ms=OPEN_QUIET_MS))
         self.measure("type_large", lambda: self.typing("large.c", 12))
         self.measure("scroll_editor", lambda: self.scrolling("large.c"))
         self.measure("switch_tabs", lambda: self.repeat(8, "next_tab", close=None, min_area=0.02))
         self.front = None
         self.measure("toggle_sidebar_large", lambda: self.repeat(6, "sidebar", close=None, min_area=0.05))
         self.measure("idle_loaded", self.idle)
-        self.measure("open_longlines", lambda: self.open_file("longlines.json"))
+        if self.is_burin and not self.skips("idle_loaded"):
+            self.evidence("idle-sample", "sample", str(self.pid), "10")
+        self.measure("open_longlines", lambda: self.open_file("longlines.json", quiet_ms=OPEN_QUIET_MS))
         self.measure("scroll_longlines", lambda: self.scrolling("longlines.json", swing=1_500))
+        if self.is_burin and not self.skips("close_all_tabs"):
+            self.measure("close_all_tabs", self.close_tabs)
+            self.evidence("footprint", "footprint", "-p", str(self.pid))
+            self.evidence("heap", "heap", "-s", str(self.pid))
         if self.options.scenarios and "large_tracked_edit" in self.options.scenarios:
             # Only by name: it can leave the app broken, and it wants a fresh launch.
             self.measure("large_tracked_edit", self.large_edit)
@@ -750,8 +786,7 @@ def command_run(options):
 HEADLINES = ("first_p50", "first_p95", "settle_p50", "key_to_screen_p50", "key_to_screen_p95", "key_to_screen_worst",
              "window_p50", "interactive", "until_calm_p50", "reply_p50", "hitch_ms_per_s", "dropped_frames", "main_stalls_16ms",
              "main_stalls_100ms", "main_busy_worst", "cpu_s", "footprint_mb", "idle_cpu_percent", "idle_wakeups_per_s",
-             "stuck_git_calls", "agent_replied", "clicked_text_line", "clicked_file_lines",
-             "untouched_text_line", "untouched_file_lines")
+             "stuck_git_calls", "agent_replied")
 
 
 def print_summary(label, result):
@@ -775,18 +810,21 @@ def highlighted(trials):
 CONDITIONS = ("name", "display_points", "display_pixels", "refresh_hz")
 
 
-def compare(base_path, head_path):
-    base, head = (json.loads(Path(path).read_text()) for path in (base_path, head_path))
-    conditions = [{**{key: result["host"][key] for key in CONDITIONS},
-                   **{key: result[key] for key in ("project", "input", "highlighted")}} for result in (base, head)]
-    differing = [f"{key}: {conditions[0][key]} and {conditions[1][key]}" for key in conditions[0]
-                 if conditions[0][key] != conditions[1][key]]
-    if differing:
-        print("REFUSED: the runs were taken under different conditions.\n  " + "\n  ".join(differing))
-        return {"rows": [], "unmeasured": differing}
-    warnings = library_warnings(base, head)
-    for warning in warnings:
-        print(f"WARNING: {warning}")
+# Named before looking at results: the figures a verdict is given on. The rest
+# are printed only with --all, to explain a primary metric that moved.
+PRIMARY = {
+    **dict.fromkeys(("launch_cold", "launch_warm", "command_palette", "quick_open", "project_search", "settings"), ("first_p50",)),
+    **dict.fromkeys(("toggle_sidebar", "toggle_terminal", "toggle_sidebar_large", "switch_tabs"), ("first_p50",)),
+    **dict.fromkeys(("open_project", "open_small", "open_large", "open_longlines"), ("settle_p50",)),
+    **dict.fromkeys(("type_small", "type_large"), ("key_to_screen_p50", "key_to_screen_p95")),
+    **dict.fromkeys(("scroll_editor", "scroll_longlines", "scroll_conversation", "resize_window"), ("hitch_ms_per_s",)),
+    "project_background": ("until_calm_p50",), "stream_reply": ("reply_p50",),
+    "idle_empty": ("idle_cpu_percent", "footprint_mb"), "idle_loaded": ("idle_cpu_percent", "footprint_mb"),
+    "close_all_tabs": ("footprint_after_60s_mb",),
+}
+
+
+def paired_rows(base, head):
     by_trial = [{trial["trial"]: trial["scenarios"] for trial in result["trials"]} for result in (base, head)]
     rows, unmeasured = [], []
     for name in dict.fromkeys([*base["summary"], *head["summary"]]):
@@ -802,24 +840,59 @@ def compare(base_path, head_path):
                 unmeasured.append(f"{name} {key}: {len(both)} valid pairs, 5 needed")
                 continue
             low, high = bootstrap([h - b for b, h in both])
-            rows.append({"scenario": name, "metric": key, "pairs": len(both),
+            rows.append({"scenario": name, "metric": key, "pairs": len(both), "primary": key in PRIMARY.get(name, ()),
                          "base": statistics.fmean(b for b, _ in both), "delta": statistics.fmean(h - b for b, h in both),
                          "ci95": [low, high], "verdict": "worse" if low > 0 else "better" if high < 0 else "no clear change"})
+    return rows, unmeasured
+
+
+def compare(base_path, head_path, noise=None, show_all=False):
+    """`noise` is the output folder of a run with the same bundle on both sides."""
+    base, head = (json.loads(Path(path).read_text()) for path in (base_path, head_path))
+    conditions = [{**{key: result["host"][key] for key in CONDITIONS},
+                   **{key: result[key] for key in ("project", "input", "highlighted")}} for result in (base, head)]
+    differing = [f"{key}: {conditions[0][key]} and {conditions[1][key]}" for key in conditions[0]
+                 if conditions[0][key] != conditions[1][key]]
+    if differing:
+        print("REFUSED: the runs were taken under different conditions.\n  " + "\n  ".join(differing))
+        return {"rows": [], "unmeasured": differing}
+    warnings = library_warnings(base, head)
+    rows, unmeasured = paired_rows(base, head)
+    same_app = base["app"].get("executable_sha256") == head["app"].get("executable_sha256")
+    if noise:
+        same = [json.loads((Path(noise) / f"{side}.json").read_text()) for side in ("base", "head")]
+        if same[0]["app"].get("executable_sha256") != same[1]["app"].get("executable_sha256"):
+            raise SystemExit("REFUSED: --noise needs a run with the same bundle on both sides")
+        quiet = paired_rows(*same)[0]
+        flagged = sum(row["verdict"] != "no clear change" for row in quiet)
+        warnings.append(f"the same bundle against itself flagged {flagged} of {len(quiet)} metrics; about {len(quiet) // 20} is chance")
+        # The most two identical builds plausibly differ by on this metric.
+        floor = {(row["scenario"], row["metric"]): max(map(abs, row["ci95"])) for row in quiet}
+        for row in rows:
+            row["noise"] = floor.get((row["scenario"], row["metric"]))
+            if row["verdict"] != "no clear change" and (row["noise"] is None or abs(row["delta"]) <= row["noise"]):
+                row["verdict"] = "within noise" if row["noise"] is not None else "noise not measured"
+    elif not same_app:
+        warnings.append("no --noise run given, so a small shift between builds may be ordinary variation")
+    for warning in warnings:
+        print(f"WARNING: {warning}")
     print("\nhead minus base, paired by trial; every metric is lower-is-better")
-    print(f"{'scenario':<20}{'metric':<24}{'base':>10}{'delta':>10}   95% interval")
+    print(f"{'scenario':<22}{'metric':<24}{'base':>10}{'delta':>10}   95% interval")
     for row in rows:
-        if row["metric"] in HEADLINES or row["verdict"] != "no clear change":
-            print(f"{row['scenario']:<20}{row['metric']:<24}{row['base']:>10.2f}{row['delta']:>+10.2f}   "
-                  f"[{row['ci95'][0]:+.2f}, {row['ci95'][1]:+.2f}]  {row['verdict']}  n={row['pairs']}")
+        if show_all or row["primary"]:
+            beyond = f"  noise {row['noise']:.2f}" if row.get("noise") is not None else ""
+            print(f"{row['scenario']:<22}{row['metric']:<24}{row['base']:>10.2f}{row['delta']:>+10.2f}   "
+                  f"[{row['ci95'][0]:+.2f}, {row['ci95'][1]:+.2f}]{beyond}  {row['verdict']}  n={row['pairs']}")
     # About 1 metric in 20 is flagged by chance alone, so say how many were read.
-    print(f"{len(rows)} metrics compared, {sum(r['verdict'] != 'no clear change' for r in rows)} flagged")
+    for label, group in (("primary", [row for row in rows if row["primary"]]), ("in all", rows)):
+        print(f"{len(group)} metrics {label}, {sum(row['verdict'] in ('worse', 'better') for row in group)} flagged")
     if unmeasured:
         print("NOT MEASURED:\n  " + "\n  ".join(unmeasured))
     return {"rows": rows, "unmeasured": unmeasured, "warnings": warnings}
 
 
 def command_compare(options):
-    result = compare(options.base, options.head)
+    result = compare(options.base, options.head, options.noise, options.all)
     if options.json:
         Path(options.json).write_text(json.dumps(result, indent=1))
     return 1 if result["unmeasured"] or not result["rows"] else 0
@@ -961,6 +1034,8 @@ def main():
     compare_parser.add_argument("base")
     compare_parser.add_argument("head")
     compare_parser.add_argument("--json")
+    compare_parser.add_argument("--noise", help="output folder of a run with the same bundle as --app and --baseline")
+    compare_parser.add_argument("--all", action="store_true", help="also print the metrics that are not primary")
     options = parser.parse_args()
     if options.host and options.command != "compare":
         argv = sys.argv[1:]
