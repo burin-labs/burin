@@ -17,8 +17,8 @@ like, and how contributions are licensed.
 
 ## Build and test
 
-Run `make setup` once. It installs the pinned Harn runtime and the Node
-workspace. Then:
+Run `make setup` once. It installs the pinned Harn runtime and, if pnpm is
+installed, the Node tools that lint the documentation. Then:
 
 | Task | Command |
 | --- | --- |
@@ -31,8 +31,9 @@ workspace. Then:
 
 Pass focused arguments with `ARGS`, for example `make test ARGS='-p burin-tui-util'`.
 Prerequisites are the Rust toolchain pinned in
-`crates/burin-tui/rust-toolchain.toml`, the Node version in `.node-version`,
-and, for the macOS IDE, Xcode with Swift 6.
+`crates/burin-tui/rust-toolchain.toml` and, for the macOS IDE, Xcode with
+Swift 6.2 or later. The `pnpm` commands also need pnpm and the Node version in
+`.node-version`.
 
 ## Open a pull request
 

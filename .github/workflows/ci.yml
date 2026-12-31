@@ -163,8 +163,6 @@ jobs:
         with:
           persist-credentials: false
       - *select-xcode
-      - name: Fetch SSH-addressed package submodules over HTTPS
-        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
       - name: Install the pinned Harn runtime
         run: ./scripts/fetch-harn.sh
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -186,7 +184,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/rust/host-core.tar.gz"
           tar -xzf "$RUNNER_TEMP/rust/tui-binary.tar.gz"
       - name: Download the Swift packages
-        run: swift package resolve
+        run: make swift-packages
       - name: Check that the committed package versions resolve unchanged
         run: git diff --exit-code Package.resolved
       # Saved before the compile, so a compile error does not cost the next run
@@ -202,16 +200,22 @@ jobs:
         # A CI runner has no login keychain to unlock; window-driving UI tests
         # need an interactive session. Hosted macOS runners also run with System
         # Integrity Protection off, so Burin refuses to start its agent sandbox
-        # there by design; the suites that start a real agent run are skipped.
+        # there by design; the tests that start a real agent run are skipped.
+        # Four of ChatHistoryReloadTests are among them, so only a full local run
+        # covers those. Verbose output names the tests that skip themselves.
         # The run timeline's wall-clock budgets measure dedicated hardware, not a
         # shared hosted runner.
         env:
           BURIN_SKIP_KEYCHAIN: "1"
         run: >-
-          make -o host-core -o tui-binary swift-test ARGS='--skip-build --parallel --skip UITests
+          make -o host-core -o tui-binary swift-test ARGS='--skip-build --parallel --verbose --skip UITests
           --skip NativeNotebookAcceptanceTests --skip ModelAccessReadinessTests
           --skip ProviderTurnGateTests --skip LocalModelTurnReadinessTests
           --skip AssistantModelRecoveryTests --skip ComposerAdmissionDraftTests
+          --skip ChatHistoryReloadTests/testReplySurvivesAReloadWithASavedChat
+          --skip ChatHistoryReloadTests/testReplySurvivesAReloadWithNoChatSelected
+          --skip ChatHistoryReloadTests/testReplySurvivesAFailedReload
+          --skip ChatHistoryReloadTests/testChatPickedDuringATurnIsShownWhenTheTurnEnds
           --skip testThePaneDetectorFindsGitThroughTheHarnAnswer
           --skip testLargeRunPaintsFirstCallWithin300ms
           --skip testManySpanCallBuildsItsFragmentsOnceAndQuickly'

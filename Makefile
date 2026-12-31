@@ -1,4 +1,4 @@
-.PHONY: setup build run check test lint fmt host-core tui-binary swift-build swift-test
+.PHONY: setup build run check test lint fmt host-core tui-binary swift-packages swift-build swift-test
 
 # Plain commands for the Rust TUI and headless app, and for the Swift package.
 # Pass focused arguments with ARGS, for example:
@@ -8,10 +8,20 @@
 
 TUI := crates/burin-tui
 
-# Install the pinned Harn runtime and the Node workspace.
+# tree-sitter-dart names its tree-sitter submodule by SSH address, which fails
+# without a GitHub key. This maps that one address to HTTPS, only for commands
+# started from here, and writes no Git settings.
+GIT_CONFIG_NEXT := $(or $(GIT_CONFIG_COUNT),0)
+export GIT_CONFIG_KEY_$(GIT_CONFIG_NEXT) := url.https://github.com/tree-sitter/tree-sitter.insteadOf
+export GIT_CONFIG_VALUE_$(GIT_CONFIG_NEXT) := git@github.com:tree-sitter/tree-sitter
+export GIT_CONFIG_COUNT := $(shell expr $(GIT_CONFIG_NEXT) + 1)
+
+# Install the pinned Harn runtime, and the Node workspace where pnpm exists.
+# The Node tools lint the documentation; no build needs them.
 setup:
 	./scripts/fetch-harn.sh
-	pnpm install --frozen-lockfile
+	@if command -v pnpm >/dev/null; then pnpm install --frozen-lockfile; \
+	else echo "pnpm not found: skipped the Node tools. Building Burin does not need them."; fi
 
 build:
 	cd $(TUI) && cargo build $(ARGS)
@@ -48,6 +58,9 @@ host-core:
 	cargo build --locked --target-dir $(HOST_CORE_TARGET) -p burin-host-core-ffi
 	mkdir -p $(HOST_CORE)
 	bash ./scripts/host-core/publish-library.sh $(HOST_CORE_TARGET)/debug/libburin_host_core_ffi.dylib $(HOST_CORE)/libburin_host_core_ffi.dylib
+
+swift-packages:
+	swift package resolve
 
 swift-build: host-core
 	swift build $(SWIFT_LINK) $(ARGS)
