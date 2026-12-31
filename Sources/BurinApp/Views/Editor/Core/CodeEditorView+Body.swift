@@ -93,6 +93,13 @@ extension CodeEditorView {
 
     var notificationHandlers: some View {
         EmptyView()
+            .onReceive(document.willSave) { _ in
+                Task { [lspManager, filePath] in await lspManager.sendWaitingText(of: filePath) }
+                // Only the pane the text came from may correct it; another one
+                // can be behind.
+                guard document.textSource === lineIndex else { return }
+                if let text = lineIndex.correction(of: document.content) { document.take(text, from: lineIndex) }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .findInFile)) { _ in
                 find.isVisible = true
                 find.focusRequestToken = UUID()
@@ -125,7 +132,7 @@ extension CodeEditorView {
             .onReceive(NotificationCenter.default.publisher(for: .agentFilesChanged)) { notification in
                 if let files = notification.userInfo?["files"] as? [String],
                    files.contains(filePath) || files.contains(where: { filePath.hasSuffix($0) }) {
-                    Task { await document.loadFile() }
+                    document.readDiskChange()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .inlineAIEdit)) { _ in
@@ -157,6 +164,20 @@ extension CodeEditorView {
 
     // MARK: - Content Change Handler
 
+    /// One post for each change, from the pane it was made in, also when others
+    /// show the same file.
+    private func postContentChange() {
+        let change = lineIndex.takeLineChange()
+        let isOwnEdit = document.textSource === lineIndex
+        guard isOwnEdit || document.textSource == nil else { return }
+        var info: [String: Any] = ["filePath": filePath]
+        if isOwnEdit, let change {
+            info["line"] = change.line
+            info["lineDelta"] = change.delta
+        }
+        NotificationCenter.default.post(name: .editorContentDidChange, object: nil, userInfo: info)
+    }
+
     func handleContentChange(newValue: String) {
         let signpostState = EditorPerfSignposts.begin("HandleContentChange")
         defer { EditorPerfSignposts.end("HandleContentChange", signpostState) }
@@ -169,15 +190,13 @@ extension CodeEditorView {
                 userInfo: ["filePath": filePath]
             )
         }
-        NotificationCenter.default.post(
-            name: .editorContentDidChange,
-            object: nil,
-            userInfo: ["filePath": filePath]
-        )
+        postContentChange()
 
         documentVersion += 1
-        Task {
-            await lspManager.updateDocument(path: filePath, content: newValue, version: documentVersion)
+        // In a task, so it follows the one that opened the file. It captures
+        // only what it needs: `self` would keep the document alive.
+        Task { [lspManager, filePath] in
+            lspManager.updateDocument(path: filePath, content: newValue)
         }
 
         gitGutter.updateGutter(forFile: filePath, currentContent: newValue)

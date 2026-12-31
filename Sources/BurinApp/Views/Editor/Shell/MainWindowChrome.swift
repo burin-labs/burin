@@ -70,6 +70,7 @@ struct MainWindowChrome: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            documents?.isInWindow = window != nil
             apply()
             showEdited()
             observeWindow()
@@ -96,6 +97,7 @@ struct MainWindowChrome: NSViewRepresentable {
         func follow(_ documents: OpenDocuments) {
             guard documents !== self.documents else { return }
             self.documents = documents
+            if window != nil { documents.isInWindow = true }
             openings = documents.changes.sink { [weak self] in self?.followEdits() }
             followEdits()
         }

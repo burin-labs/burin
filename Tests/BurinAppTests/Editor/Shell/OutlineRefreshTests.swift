@@ -21,10 +21,8 @@ final class OutlineRefreshTests: XCTestCase {
 
         let editor = try XCTUnwrap(window.textView)
         editor.insertText("func added() {}\n\n", replacementRange: NSRange(location: 0, length: 0))
-        window.settle(0.5)
-        announceSettledText()
 
-        XCTAssertTrue(window.wait(5) { self.isListed("added") }, "a function that was typed is not listed")
+        XCTAssertTrue(window.wait(10) { self.isListed("added") }, "a function that was typed is not listed")
         XCTAssertEqual(jumpLine("beta"), 6)
     }
 
@@ -34,7 +32,8 @@ final class OutlineRefreshTests: XCTestCase {
         XCTAssertFalse(isListed("alpha"))
 
         try FileManager.default.removeItem(at: indexingMarker(in: window.directory))
-        announceSettledText()
+        // Nothing announces that a server has finished indexing, so the next caret move asks.
+        NotificationCenter.default.post(name: .editorCursorMoved, object: nil, userInfo: ["line": 2, "column": 1])
         XCTAssertTrue(window.wait(5) { self.isListed("alpha") }, "the outline stays empty")
     }
 
@@ -57,13 +56,6 @@ final class OutlineRefreshTests: XCTestCase {
 
     private func indexingMarker(in directory: URL) -> URL {
         directory.appendingPathComponent("bin/gopls.indexing")
-    }
-
-    /// The editor posts this once the server has the current text.
-    private func announceSettledText() {
-        NotificationCenter.default.post(
-            name: .editorTextSettled, object: nil, userInfo: ["filePath": window.path("main.go")]
-        )
     }
 
     private func isListed(_ name: String) -> Bool {

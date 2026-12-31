@@ -77,6 +77,22 @@ final class OpenDocumentLifetimeTests: XCTestCase {
         XCTAssertNil(OpenDocuments.document(at: path("a.txt")))
     }
 
+    func testAClosedWindowsFilesAreNoLongerOpen() throws {
+        window = try MountedEditorWindow(files: ["saved.txt": "saved\n", "edited.txt": "edited\n"], opensProject: false)
+        window.settle(1)
+        window.open("saved.txt")
+        window.open("edited.txt")
+        let documents = window.services.documents
+        let (saved, edited) = (window.path("saved.txt"), window.path("edited.txt"))
+        documents.all[edited]?.content = "unsaved"
+        XCTAssertNotNil(OpenDocuments.document(at: saved))
+        window.close()
+        XCTAssertNil(OpenDocuments.document(at: saved))
+        XCTAssertNotNil(OpenDocuments.document(at: edited))
+        documents.all[edited]?.reloadFromDiskSync()
+        documents.closeAll()
+    }
+
     func testAViewFollowsOnlyThePathItReads() throws {
         let documents = OpenDocuments()
         let redrawn = expectation(description: "the view that reads the path redraws")

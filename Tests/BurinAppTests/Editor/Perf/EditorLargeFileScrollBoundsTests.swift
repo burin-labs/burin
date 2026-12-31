@@ -82,6 +82,136 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         }
     }
 
+    /// An agent edits above the screen while the rest of the file is laid out.
+    func testAnEditAboveTheScreenDoesNotMoveTheTextOnScreen() {
+        let content = (1...50_000).map { "    let value\($0) = compute(\($0))" }.joined(separator: "\n")
+        let harness = EditorLargeFileHarness(content: content)
+        harness.renderFirstScreen()
+        harness.setScrollOffsetY(harness.maxScrollOffsetY / 2)
+        let topLine = harness.firstVisibleText
+        XCTAssertNotNil(harness.unlaidCharacter)
+
+        harness.insert("// a longer note than one line of code\n// and another\n// and a third\n", at: 0)
+        XCTAssertNotNil(harness.unlaidCharacter)
+        XCTAssertEqual(harness.firstVisibleText, topLine, "right after the edit")
+        RunLoop.main.run(until: Date().addingTimeInterval(3))
+        XCTAssertNil(harness.unlaidCharacter, "the file was never fully laid out")
+        XCTAssertEqual(harness.firstVisibleText, topLine, "after layout")
+    }
+
+    func testTypingOffScreenBringsTheCaretIntoViewWhileLayoutIsUnfinished() {
+        let content = (1...50_000).map { "    let value\($0) = compute(\($0))" }.joined(separator: "\n")
+        let harness = EditorLargeFileHarness(content: content)
+        harness.renderFirstScreen()
+        harness.setScrollOffsetY(harness.maxScrollOffsetY / 2)
+        harness.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertNotNil(harness.unlaidCharacter)
+        harness.textView.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(harness.visibleLines.lowerBound, 1)
+    }
+
+    /// A busy Mac can spend a jump's whole time allowance at once, and the steps
+    /// of a scroll bar drag get only 2 ms.
+    func testAJumpShowsTheRightLinesHoweverLittleItCanLayOut() {
+        let count = 50_000
+        let content = (1...count).map { "    let value\($0) = compute(\($0))" }.joined(separator: "\n")
+        for budget in [0, 0.002, 0.025] {
+            for fraction in [0.3, 0.5, 0.9, 1] {
+                let harness = EditorLargeFileHarness(content: content)
+                harness.documentView.longestJump = budget
+                harness.renderFirstScreen()
+                harness.setScrollOffsetY(harness.maxScrollOffsetY * fraction)
+                let jump = "\(budget * 1000) ms, to \(fraction)"
+                let lines = harness.visibleLines
+                // The screen is about 56 lines tall.
+                XCTAssertEqual(lines.upperBound, Int(Double(count - 56) * fraction) + 56, accuracy: 30, jump)
+                harness.waitForLayout()
+                XCTAssertNil(harness.unlaidCharacter)
+                XCTAssertEqual(harness.visibleLines.upperBound, lines.upperBound, accuracy: 1, "after layout, \(jump)")
+            }
+        }
+    }
+
+    /// Requests to show some text can come just after an edit, while the text
+    /// below it still waits for layout. None may be lost.
+    func testShowingTextJustAfterAnEditIsNeverLost() throws {
+        let content = (1...50_000).map { "    let value\($0) = compute(\($0))" }.joined(separator: "\n")
+        let actions: [(String, (EditorLargeFileHarness) -> Int)] = [
+            ("typing above", { harness in
+                harness.textView.setSelectedRange(NSRange(location: 10, length: 0))
+                harness.textView.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+                return 10
+            }),
+            ("typing several lines below", { harness in
+                harness.textView.setSelectedRange(NSRange(location: 1_500_000, length: 0))
+                harness.textView.insertText("x\ny\nz", replacementRange: NSRange(location: NSNotFound, length: 0))
+                return 1_500_005
+            }),
+            ("a find match after a replacement", { harness in
+                harness.insert("replaced", at: 0)
+                NotificationCenter.default.post(name: .scrollToFindMatch, object: nil, userInfo: [
+                    "range": NSRange(location: 1_200_000, length: 5), "allRanges": [NSRange(location: 1_200_000, length: 5)]
+                ])
+                return 1_200_000
+            }),
+            ("a selection set in the middle of an edit", { harness in
+                harness.textView.replaceCharacters(in: NSRange(location: 0, length: 0), with: "replaced")
+                harness.textView.scrollRangeToVisible(NSRange(location: 1_200_000, length: 0))
+                harness.textView.didChangeText()
+                return 1_200_000
+            }),
+            ("a cursor added after typing", { harness in
+                harness.textView.setSelectedRange(NSRange(location: 700_000, length: 0))
+                harness.textView.insertText("a needle here", replacementRange: NSRange(location: NSNotFound, length: 0))
+                harness.textView.textStorage?.replaceCharacters(in: NSRange(location: 1_300_000, length: 0), with: "needle")
+                harness.textView.setBurinSelectedRanges([NSRange(location: 700_002, length: 6)])
+                harness.coordinator.addNextOccurrence(in: harness.textView)
+                return 1_300_000
+            }),
+            ("undo", { harness in
+                harness.textView.setSelectedRange(NSRange(location: 40, length: 0))
+                harness.textView.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+                harness.textView.breakUndoCoalescing()
+                harness.setScrollOffsetY(harness.maxScrollOffsetY / 2)
+                XCTAssertNotNil(harness.textView.undoManager)
+                harness.textView.undoManager?.undo()
+                return 40
+            })
+        ]
+        for (name, act) in actions {
+            let harness = EditorLargeFileHarness(content: content)
+            let window = NSWindow(contentRect: harness.scrollView.frame, styleMask: .titled, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = harness.scrollView
+            harness.documentView.longestJump = 0
+            harness.renderFirstScreen()
+            harness.setScrollOffsetY(harness.maxScrollOffsetY / 2)
+            XCTAssertNotNil(harness.unlaidCharacter)
+            let target = act(harness)
+            XCTAssertTrue(harness.isOnScreen(target), "\(name): right away")
+            harness.waitForLayout()
+            XCTAssertNil(harness.unlaidCharacter)
+            XCTAssertTrue(harness.isOnScreen(target), "\(name): after layout")
+            window.contentView = nil
+        }
+    }
+
+    /// Layout finished outside the queued slices, and the reader moved on.
+    func testAQueuedLayoutSliceDoesNotPullTheReaderBack() {
+        let content = (1...20_000).map { "    let value\($0) = compute(\($0))" }.joined(separator: "\n")
+        let harness = EditorLargeFileHarness(content: content)
+        harness.renderFirstScreen()
+        harness.setScrollOffsetY(harness.maxScrollOffsetY / 2)
+        XCTAssertNotNil(harness.unlaidCharacter)
+        harness.finishLayout()
+        XCTAssertNil(harness.unlaidCharacter)
+
+        harness.setScrollOffsetY(1000)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(harness.currentScrollOffsetY, 1000, accuracy: 1)
+    }
+
     /// Wrapped lines and folds make position and line number drift apart.
     func testDraggingThroughWrappedAndFoldedTextNeverShowsABlankScreen() {
         let count = 50_000
@@ -311,6 +441,9 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
             "Responder transition guard should reject non-user scroll jumps while focus is transitioning"
         )
 
+        // Positions in text without layout are estimates; a jump there lands on
+        // the row the estimate stands for, not on the exact point.
+        harness.finishLayout()
         harness.setSystemScrollOffsetY(bottomOffset * 0.5)
 
         XCTAssertEqual(

@@ -569,6 +569,21 @@ extension ModelRegistryTests {
         XCTAssertEqual(model?.name, "qwen2.5-coder-32b")
     }
 
+    /// The model list is cached, so a save has to show on the caller's next line.
+    func testASavedLocalModelIsListedAtOnce() {
+        let registry = ModelRegistry(defaults: defaults, providerRegistry: .bundledCatalogRegistry())
+        XCTAssertFalse(registry.allModels.contains { $0.id == "qwen-saved-later" })
+        var redraws = 0
+        let observer = registry.objectWillChange.sink { redraws += 1 }
+        defer { observer.cancel() }
+
+        LocalLLMSettings.saveConfiguration(
+            baseURL: "http://127.0.0.1:8000", modelID: "qwen-saved-later", userDefaults: defaults
+        )
+        XCTAssertTrue(registry.allModels.contains { $0.id == "qwen-saved-later" })
+        XCTAssertGreaterThan(redraws, 0)
+    }
+
     func testSwitchingProviderRepairsToAvailableModel() {
         let registry = ModelRegistry(defaults: defaults, providerRegistry: .bundledCatalogRegistry())
         let source = registry.modelsForProvider(.ollama).first!

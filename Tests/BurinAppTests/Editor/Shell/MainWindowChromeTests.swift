@@ -29,7 +29,7 @@ final class MainWindowChromeTests: XCTestCase {
         XCTAssertFalse(window.isDocumentEdited)
 
         document.content = "changed"
-        wait { window.isDocumentEdited }
+        wait(until: { window.isDocumentEdited })
         XCTAssertTrue(window.isDocumentEdited)
 
         hosting.rootView = chrome("/missing/draft.txt", .blue, headersFillTitleBar: false)
@@ -159,6 +159,13 @@ final class MainWindowChromeTests: XCTestCase {
     }
 
     private let conversation = ConversationManager()
+
+    /// Runs the main loop until the change arrives. After five seconds it gives
+    /// up, and the caller's assertion fails.
+    private func wait(until arrived: () -> Bool) {
+        let end = Date().addingTimeInterval(5)
+        while !arrived(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    }
 
     private func settle(_ seconds: TimeInterval) {
         // One call returns early when the loop has nothing to wait on.

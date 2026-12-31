@@ -1,3 +1,4 @@
+#if DEBUG // uses hooks that release builds leave out
 import AppKit
 import SwiftUI
 import XCTest
@@ -125,3 +126,4 @@ final class ProjectSidebarWidthTests: XCTestCase {
         XCTAssertEqual(sidebarBadgeText(100), "99+")
     }
 }
+#endif

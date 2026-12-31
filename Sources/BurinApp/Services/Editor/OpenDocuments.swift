@@ -27,6 +27,12 @@ final class OpenDocuments {
     /// Sent after a document is opened, closed or renamed.
     let changes = PassthroughSubject<Void, Never>()
 
+    /// False once the window has closed. App-wide handlers may keep this object
+    /// longer, but only its unsaved edits still count as open.
+    var isInWindow = true {
+        didSet { if isInWindow != oldValue { Self.record(self) } }
+    }
+
     /// One per path a view has asked about.
     private var entries: [String: Entry] = [:]
     private let id = UUID()
@@ -89,7 +95,8 @@ final class OpenDocuments {
     private static var windows: [UUID: Window] = [:]
 
     private static func record(_ owner: OpenDocuments) {
-        windows[owner.id] = Window(owner: owner, documents: owner.all)
+        windows[owner.id] = Window(owner: owner.isInWindow ? owner : nil, documents: owner.all)
+        guard owner.isInWindow else { return }
         // Unsaved edits left by a closed window belong to the window that opens the file again.
         for (id, window) in windows where window.owner == nil {
             windows[id]?.documents = window.documents.filter { path, _ in owner.all[path] == nil }

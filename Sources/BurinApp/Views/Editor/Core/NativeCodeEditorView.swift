@@ -146,6 +146,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         scrollView.documentView = documentView
 
         context.coordinator.textView = textView
+        context.coordinator.documentText = text
         context.coordinator.scrollView = scrollView
         context.coordinator.documentView = documentView
         context.coordinator.gutterView = gutterView
@@ -218,7 +219,10 @@ struct NativeCodeEditorView: NSViewRepresentable {
 
         // Each of these restyles the whole document, even when nothing changed.
         if didFontChange { documentView.keepingPlace { textView.font = font } }
-        if didTextColorChange { textView.textColor = textColor }
+        if didTextColorChange {
+            textView.textColor = textColor
+            context.coordinator.gutterView?.currentLineColor = textColor
+        }
         textView.backgroundColor = backgroundColor
         textView.insertionPointColor = textColor
         textView.typingAttributes = [
@@ -258,17 +262,9 @@ struct NativeCodeEditorView: NSViewRepresentable {
             context.coordinator.lastAppliedFoldedLines = foldedLines
         }
 
-        let didModelTextChange = !context.coordinator.isUpdatingFromTextView && context.coordinator.currentText != text
+        let didModelTextChange = !context.coordinator.isUpdatingFromTextView && !context.coordinator.documentText.isSameText(as: text)
         if didModelTextChange {
-            let selectedRanges = textView.burinSelectedRanges
-            documentView.keepingPlace { textView.string = text }
-            let textLength = (textView.string as NSString).length
-            let clampedSelections = selectedRanges.map { range -> NSRange in
-                let safeLocation = min(range.location, textLength)
-                let safeLength = min(range.length, max(0, textLength - safeLocation))
-                return NSRange(location: safeLocation, length: safeLength)
-            }
-            textView.setBurinSelectedRanges(clampedSelections)
+            documentView.keepingPlace { context.coordinator.takeOutsideChange(text) }
             context.coordinator.invalidateHighlighting()
 
             if !foldedLines.isEmpty {
@@ -637,8 +633,9 @@ final class NativeEditorDocumentView: NSView {
         var character: Int
         /// How far the line is scrolled past the top edge.
         var offset: CGFloat
-        /// Where the line was in the text when it was last put in place.
-        var position: CGFloat
+        /// Where the line was in the text when it was last put in place, or nil
+        /// when an edit above has moved it since.
+        var position: CGFloat?
     }
 
     init(scrollView: NSScrollView, textView: NativeEditorTextView, gutterView: GutterView) {
@@ -736,6 +733,12 @@ final class NativeEditorDocumentView: NSView {
     }
 
     private func layOutSlice() {
+        guard hasTextWithoutLayout else {
+            // Something else finished the layout; the reader may have moved on.
+            isFillingLayout = false
+            heldLine = nil
+            return applyContentHeight(measuredTextContentHeight())
+        }
         var isAdvancing = false
         placeText {
             isAdvancing = layOutText(within: 0.003)
@@ -748,6 +751,14 @@ final class NativeEditorDocumentView: NSView {
             applyContentHeight(measuredTextContentHeight())
             heldLine = nil
         }
+    }
+
+    /// Keeps the held line on the same text when an edit moves that text.
+    func textDidChange(in editedRange: NSRange, changeInLength delta: Int) {
+        guard let character = heldLine?.character, editedRange.location <= character else { return }
+        let isBelowEdit = character >= NSMaxRange(editedRange) - delta
+        heldLine?.character = isBelowEdit ? character + delta : editedRange.location
+        heldLine?.position = nil
     }
 
     /// Runs a change that leaves the document without layout, such as new text
@@ -764,7 +775,7 @@ final class NativeEditorDocumentView: NSView {
             let start = starts[min(line, starts.count - 1)]
             let end = line + 1 < starts.count ? starts[line + 1] : textLength
             let character = min(start + column, max(start, end - 1), textLength - 1)
-            heldLine = HeldLine(character: character, offset: top.offset, position: 0)
+            heldLine = HeldLine(character: character, offset: top.offset, position: nil)
             putHeldLineAtTop()
         }
     }
@@ -799,6 +810,10 @@ final class NativeEditorDocumentView: NSView {
     /// Runs a scroll aimed at a character rather than a position: TextKit
     /// brings the right text on screen wherever it thinks that text is.
     func scrollToText(_ scroll: () -> Void) {
+        // While the storage is still reporting an edit this is TextKit following
+        // its guess of where the text went, not a request to show something. The
+        // held line goes back once the edit is done.
+        if hasTextWithoutLayout, textView.textStorage?.editedMask.isEmpty == false { return }
         let wasPlacingText = isPlacingText
         isPlacingText = true
         scroll()
@@ -817,10 +832,14 @@ final class NativeEditorDocumentView: NSView {
     /// How long a jump may lay out text to reach its final place. One jump gets
     /// about a frame and a half, enough for roughly 4,000 lines; the steps of a
     /// scroll bar drag follow each other and get a fraction of a frame.
+    var longestJump: TimeInterval = 0.025
+    /// Each correction lays out more of the screen, so two or three are enough.
+    private static let maxCorrections = 6
+
     private func jumpBudget() -> TimeInterval {
         let now = ProcessInfo.processInfo.systemUptime
         defer { lastJump = now }
-        return now - lastJump < 0.25 ? 0.002 : 0.025
+        return now - lastJump < 0.25 ? 0.002 : longestJump
     }
 
     /// Puts real text on screen after the view was scrolled to a position whose
@@ -836,11 +855,13 @@ final class NativeEditorDocumentView: NSView {
             let origin = scrollView.contentView.bounds.origin.y
             let position = heldLinePosition
             isNear = isHeldLineNearScreen
-            if isNear, let heldLine {
-                // Either nothing scrolled, or TextKit found out where the text
-                // on screen really is and scrolled after it, to the nearest row.
-                let expected = heldLine.position + heldLine.offset + textView.textContainerInset.height
-                isInPlace = position != heldLine.position || abs(origin - expected) < 0.5
+            if let heldLine {
+                // Either an edit moved the line, or nothing scrolled, or TextKit
+                // found out where the text on screen really is and scrolled
+                // after it, to the nearest row.
+                let expected = (heldLine.position ?? 0) + heldLine.offset + textView.textContainerInset.height
+                isInPlace = heldLine.position == nil
+                    || isNear && (position != heldLine.position || abs(origin - expected) < 0.5)
             }
             if isInPlace { putHeldLineAtTop() }
         }
@@ -885,11 +906,12 @@ final class NativeEditorDocumentView: NSView {
         let last = max(0, end - 1)
         let clipView = scrollView.contentView
         // Laying out the screen above the line can move the line itself.
-        for _ in 0..<2 {
+        for _ in 0..<Self.maxCorrections {
             layoutManager.ensureLayout(forCharacterRange: NSRange(location: last, length: 1))
             let rect = layoutManager.lineFragmentRect(forGlyphAt: layoutManager.glyphIndexForCharacter(at: last), effectiveRange: nil)
-            let bottom = rect.maxY + textView.textContainerInset.height + 8
-            clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: max(0, bottom - clipView.bounds.height)))
+            let top = max(0, rect.maxY + textView.textContainerInset.height + 8 - clipView.bounds.height)
+            if abs(top - clipView.bounds.origin.y) < 0.5 { break }
+            clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: top))
             layOutVisibleText()
         }
     }
@@ -973,18 +995,27 @@ final class NativeEditorDocumentView: NSView {
               let textContainer = textView.textContainer,
               textLength > 0
         else { return nil }
-        guard scrollView.contentView.bounds.origin.y > 0 else { return nil }
-        // Finding a line lays it out, and that can move the view.
-        placeText { layOutVisibleText() }
-        let top = scrollView.contentView.bounds.origin.y
+        let clipView = scrollView.contentView
         let inset = textView.textContainerInset.height
-        let glyph = layoutManager.glyphIndex(for: NSPoint(x: 0, y: top - inset), in: textContainer)
-        let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        return HeldLine(
-            character: layoutManager.characterIndexForGlyph(at: glyph),
-            offset: top - inset - line.minY,
-            position: line.minY
-        )
+        var held: HeldLine?
+        placeText {
+            // Finding a line lays it out, and that can move the text and the
+            // view, so read both again until they stay put.
+            for _ in 0..<Self.maxCorrections {
+                layOutVisibleText()
+                let top = clipView.bounds.origin.y
+                guard top > 0 else { return held = nil }
+                let glyph = layoutManager.glyphIndex(for: NSPoint(x: 0, y: top - inset), in: textContainer)
+                let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                held = HeldLine(
+                    character: layoutManager.characterIndexForGlyph(at: glyph),
+                    offset: top - inset - line.minY,
+                    position: line.minY
+                )
+                if clipView.bounds.origin.y == top { return }
+            }
+        }
+        return held
     }
 
     private func putHeldLineAtTop() {
@@ -993,7 +1024,7 @@ final class NativeEditorDocumentView: NSView {
         else { return }
         let clipView = scrollView.contentView
         // Laying out the rest of the screen can move the line itself.
-        for _ in 0..<2 {
+        for _ in 0..<Self.maxCorrections {
             layoutManager.ensureLayout(forCharacterRange: NSRange(location: heldLine.character, length: 1))
             let glyph = layoutManager.glyphIndexForCharacter(at: heldLine.character)
             let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
@@ -1003,6 +1034,7 @@ final class NativeEditorDocumentView: NSView {
                 clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: top))
             }
             layOutVisibleText()
+            if clipView.bounds.origin.y == top, heldLinePosition == line.minY { break }
         }
         let position = heldLinePosition ?? 0
         self.heldLine?.position = position

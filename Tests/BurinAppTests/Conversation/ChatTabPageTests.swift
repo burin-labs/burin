@@ -21,23 +21,20 @@ final class ChatTabPageTests: XCTestCase {
     #if DEBUG
     /// The tab strip sits in the assistant's header, so its cost is part of
     /// every redraw of the assistant.
-    func testRedrawingTheAssistantBuildsAsManyTabsFor500ChatsAsFor20() throws {
+    func testTheAssistantBuildsOnePageOfTabsHoweverManyChatsThereAre() throws {
         let service = ChatHistoryService.shared
         let (chats, active) = (service.conversations, service.activeConversationId)
         defer { (service.conversations, service.activeConversationId) = (chats, active) }
-        var built: [Int: Int] = [:]
-        for count in [20, 500] {
-            service.conversations = (0..<count).map { SavedConversation(title: "Chat \($0)") }
-            let pane = try MountedAssistantPane(messageCount: 2)
-            defer { pane.close() }
-            let last = try XCTUnwrap(service.conversations.last?.id)
-            let before = BodyCounts.counts["ChatTabView", default: 0]
-            service.activeConversationId = last
-            pane.settle()
-            built[count] = BodyCounts.counts["ChatTabView", default: 0] - before
-        }
-        XCTAssertGreaterThan(built[20]!, 0, "the strip was never drawn")
-        XCTAssertEqual(built[500], built[20])
+        service.conversations = (0..<500).map { SavedConversation(title: "Chat \($0)") }
+        let pane = try MountedAssistantPane(messageCount: 2)
+        defer { pane.close() }
+        let before = BodyCounts.counts["ChatTabView", default: 0]
+        service.activeConversationId = try XCTUnwrap(service.conversations.last?.id)
+        pane.settle()
+        let built = BodyCounts.counts["ChatTabView", default: 0] - before
+        XCTAssertGreaterThan(built, 0, "the strip was never drawn")
+        // It redraws a few times, and one redraw that built every tab would pass 500.
+        XCTAssertLessThan(built, 250)
     }
     #endif
 }

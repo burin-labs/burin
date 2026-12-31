@@ -14,14 +14,14 @@ final class FileSwitchRedrawTests: XCTestCase {
     ]
 
     private var window: MountedEditorWindow!
-    private var savedTextSize: Any?
+    private var savedArguments: [String: Any] = [:]
 
     override func setUp() async throws {
-        savedTextSize = UserDefaults.standard.object(forKey: BurinFontScaleArea.ui.defaultsKey)
+        savedArguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
     }
 
     override func tearDown() async throws {
-        UserDefaults.standard.set(savedTextSize, forKey: BurinFontScaleArea.ui.defaultsKey)
+        UserDefaults.standard.setVolatileDomain(savedArguments, forName: UserDefaults.argumentDomain)
         window?.close()
         window = nil
     }
@@ -52,7 +52,10 @@ final class FileSwitchRedrawTests: XCTestCase {
     func testAChangedTextSizeStillReachesTheAssistantAndRunMenu() throws {
         try openWindow()
         let redraws = redraws {
-            UserDefaults.standard.set(3, forKey: BurinFontScaleArea.ui.defaultsKey)
+            // Only this process sees the argument domain; saved settings are shared by every test process.
+            UserDefaults.standard.setVolatileDomain(
+                savedArguments.merging([BurinFontScaleArea.ui.defaultsKey: 3]) { $1 }, forName: UserDefaults.argumentDomain
+            )
             ThemeManager.shared.objectWillChange.send()
             window.settle(1)
         }
@@ -61,11 +64,26 @@ final class FileSwitchRedrawTests: XCTestCase {
         }
     }
 
+    /// The picker reads the model from a cache, so whatever changes the model
+    /// has to clear it and redraw the picker.
+    func testChangedModelSettingsStillReachTheModelPicker() throws {
+        try openWindow()
+        for (change, object) in [
+            (LocalLLMSettings.didChange, UserDefaults.standard as AnyObject),
+            (WatchedEnvFile.didChange, LocalLLMSettings.environmentFile)
+        ] {
+            let redraws = redraws {
+                NotificationCenter.default.post(name: change, object: object)
+                window.settle(1)
+            }
+            XCTAssertGreaterThan(redraws["CatalogModelPickerButton", default: 0], 0, change.rawValue)
+        }
+    }
+
     private func redraws(during change: () -> Void) -> [String: Int] {
         let before = BodyCounts.counts
         change()
-        let redraws = BodyCounts.counts.reduce(into: [:]) { $0[$1.key] = $1.value - before[$1.key, default: 0] }
-        return redraws
+        return BodyCounts.counts.reduce(into: [:]) { $0[$1.key] = $1.value - before[$1.key, default: 0] }
     }
 
     /// Launch work, such as model probes, redraws the panes on its own.
