@@ -65,7 +65,6 @@ final class FileSwitchRedrawTests: XCTestCase {
         let before = BodyCounts.counts
         change()
         let redraws = BodyCounts.counts.reduce(into: [:]) { $0[$1.key] = $1.value - before[$1.key, default: 0] }
-        print("REDRAWS", redraws.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" })
         return redraws
     }
 

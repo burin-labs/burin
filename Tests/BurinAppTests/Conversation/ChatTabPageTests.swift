@@ -35,15 +35,6 @@ final class ChatTabPageTests: XCTestCase {
             service.activeConversationId = last
             pane.settle()
             built[count] = BodyCounts.counts["ChatTabView", default: 0] - before
-            var times: [Double] = []
-            for _ in 0..<12 {
-                service.conversations[count - 1].title += "."
-                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-                pane.host.layoutSubtreeIfNeeded()
-                times.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
-                pane.settle()
-            }
-            print("TABS", count, "built", built[count]!, "redraw ms", times.sorted()[6])
         }
         XCTAssertGreaterThan(built[20]!, 0, "the strip was never drawn")
         XCTAssertEqual(built[500], built[20])

@@ -34,7 +34,7 @@ struct CatalogModelPickerButton: View {
     }
 
     var body: some View {
-        let _ = BodyCounts.note(Self.self)
+        let _: Void = BodyCounts.note(Self.self)
         let route = modelRegistry.selectedRoute
         Button(action: { isPresented.toggle() }, label: {
             HStack(spacing: 4) {

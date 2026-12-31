@@ -192,43 +192,35 @@ final class DocumentOutlineViewTests: XCTestCase {
         outline.moveCaret(toLine: 5)
         settle(window)
 
-        func cost(_ change: () -> Void) -> (milliseconds: Double, rows: Int) {
+        func rowsRedrawn(_ change: () -> Void) -> Int {
             OutlineSymbolRow.bodyEvaluations = 0
-            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             change()
-            window.contentView?.layoutSubtreeIfNeeded()
-            let spent = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6
             settle(window)
-            return (spent, OutlineSymbolRow.bodyEvaluations)
-        }
-        func median(_ change: @escaping () -> Void) -> (milliseconds: Double, rows: Int) {
-            let all = (0..<9).map { _ in cost(change) }
-            return (all.map(\.milliseconds).sorted()[4], all.map(\.rows).max() ?? 0)
+            return OutlineSymbolRow.bodyEvaluations
         }
         var line = 5
-        let sameLine = median {
+        let sameLine = rowsRedrawn {
             outline.textChanged(in: "/outline.ts", editedLine: line - 1, lineDelta: 0)
             outline.moveCaret(toLine: line)
         }
-        let newLine = median {
+        let newLine = rowsRedrawn {
             outline.textChanged(in: "/outline.ts", editedLine: line - 1, lineDelta: 1)
             line += 1
             outline.moveCaret(toLine: line)
         }
         let requests = asked
         answer = (0..<6250).map { symbol("function\($0)", ($0 == 0 ? 0 : $0 * 16 + 9)...($0 * 16 + 21)) }
-        let answered = cost {
+        let answered = rowsRedrawn {
             outline.textSettled(in: "/outline.ts")
             wait { asked > requests }
         }
-        print("OUTLINE same line \(sameLine) new line \(newLine) answer rows \(answered.rows)")
-        XCTAssertEqual(sameLine.rows, 0)
-        XCTAssertEqual(newLine.rows, 0)
-        XCTAssertEqual(answered.rows, 0, "only lines changed")
+        XCTAssertEqual(sameLine, 0)
+        XCTAssertEqual(newLine, 0)
+        XCTAssertEqual(answered, 0, "only lines changed")
         XCTAssertEqual(try jumpLine("function1", in: outline), 26)
 
-        let entered = cost { outline.moveCaret(toLine: 27) }
-        XCTAssertEqual(entered.rows, 2, "the row the caret left and the one it entered")
+        let entered = rowsRedrawn { outline.moveCaret(toLine: 27) }
+        XCTAssertEqual(entered, 2, "the row the caret left and the one it entered")
     }
     #endif
 

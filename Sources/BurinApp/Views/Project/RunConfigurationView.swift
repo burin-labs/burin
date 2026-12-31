@@ -22,7 +22,7 @@ struct RunConfigDropdown: View {
     }
 
     var body: some View {
-        let _ = BodyCounts.note(Self.self)
+        let _: Void = BodyCounts.note(Self.self)
         HStack(spacing: 4) {
             // Run button
             Button(action: { runSelected() }, label: {

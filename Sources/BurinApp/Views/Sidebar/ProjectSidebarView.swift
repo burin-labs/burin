@@ -117,7 +117,7 @@ struct ProjectSidebarView: View {
     @StateObject private var testbenchReplayStore = TestbenchReplayStore()
 
     var body: some View {
-        let _ = BodyCounts.note(Self.self)
+        let _: Void = BodyCounts.note(Self.self)
         VStack(spacing: 0) {
             tabBar
             Divider()

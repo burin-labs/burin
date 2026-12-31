@@ -38,7 +38,7 @@ struct ChatTabView: View {
     private static let maxLabelWidth: CGFloat = 160
 
     var body: some View {
-        let _ = BodyCounts.note(Self.self)
+        let _: Void = BodyCounts.note(Self.self)
         HStack(spacing: 6) {
             if isEditing {
                 TextField("", text: $editText, onCommit: {

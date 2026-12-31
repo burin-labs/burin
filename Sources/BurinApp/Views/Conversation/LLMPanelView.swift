@@ -188,7 +188,7 @@ struct LLMPanelView: View {
     }
 
     var body: some View {
-        let _ = BodyCounts.note(Self.self)
+        let _: Void = BodyCounts.note(Self.self)
         Group {
             if showsSideChatWorkspace && paneWorkspace.visiblePanes.count > 1 {
                 paneWorkspaceBody

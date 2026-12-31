@@ -125,7 +125,7 @@ struct FileTreeView: View {
     }
 
     var body: some View {
-        let _ = BodyCounts.note(Self.self)
+        let _: Void = BodyCounts.note(Self.self)
         VStack(alignment: .leading, spacing: 0) {
             // Header with focused file-tree root and open folder button
             HStack(spacing: 8) {
@@ -567,7 +567,7 @@ struct FileNodeView: View {
     }
 
     var body: some View {
-        let _ = BodyCounts.note(Self.self)
+        let _: Void = BodyCounts.note(Self.self)
         VStack(alignment: .leading, spacing: 0) {
             // This node
             HStack(spacing: 4) {
