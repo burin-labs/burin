@@ -139,7 +139,7 @@ extension EditorView {
         bodyWithPersistenceObservers
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             // Save conversation state on app quit
-            if let id = conversation.savedConversationID ?? ChatHistoryService.shared.activeConversationId {
+            if let id = conversation.savedChatID {
                 ChatHistoryService.shared.flushPendingSave()
                 let children = SubagentCheckpointBuilder.checkpointChildren(
                     trace: conversation.runtimeState.pipelineTrace,

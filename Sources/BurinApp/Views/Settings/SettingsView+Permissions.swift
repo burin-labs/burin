@@ -34,6 +34,21 @@ struct PermissionsAllowlistView: View {
                 rules: workspaceRules
             )
             ForEach(workspaceRules, id: \.id) { ruleRow(rule: $0, layer: .workspace) }
+            LabeledContent {
+                Button("Show in sidebar") {
+                    NotificationCenter.default.post(name: .openTrustRecords, object: nil)
+                }
+                .buttonStyle(.burinStandard)
+                .disabled(projectRoot.isEmpty)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Permission records")
+                        .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
+                    Text("See what agents were allowed to do in this project.")
+                        .font(.burin(BurinFontSize.label))
+                        .foregroundStyle(BurinColors.textMuted)
+                }
+            }
             if let errorMessage {
                 Text(errorMessage)
                     .font(.burin(BurinFontSize.label))

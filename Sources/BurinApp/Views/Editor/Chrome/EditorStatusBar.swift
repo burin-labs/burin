@@ -78,7 +78,7 @@ extension EditorView {
                 manager: notificationManager,
                 requestStore: harnSidebarStore,
                 isPresented: $showNotifications,
-                onOpenRequests: { openSidebar(.hitl) }
+                onOpenRequests: { openSidebar(.inbox) }
             )
         }
         .padding(.horizontal, 12)

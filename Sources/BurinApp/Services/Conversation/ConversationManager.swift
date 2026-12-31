@@ -139,8 +139,8 @@ class ConversationManager: ObservableObject {
     /// history picker and of whether its VM is currently running.
     var representedSessionID: String?
     var draftConversationID = UUID()
-    /// The saved chat this transcript belongs to. The history selection can move
-    /// without this pane, so a save follows this and not the selection.
+    /// The saved chat last restored here or created for a message. Read
+    /// `savedChatID` instead, which also covers side chats.
     var savedConversationID: UUID?
     var conversationLogID: String?
     /// Canonical journal ownership survives an explicit working-directory reanchor.

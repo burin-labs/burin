@@ -58,9 +58,7 @@ final class SettingsScrollLifetimeTests: XCTestCase {
     // MARK: - Driving the page
 
     private func mount(_ category: SettingCategory) {
-        // SwiftUI builds its accessibility tree only once an assistive client asks for it.
-        _ = NSApplication.shared.perform(
-            NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: true, with: "AXEnhancedUserInterface")
+        AccessibilityProbe.enable()
         let page = SettingDescriptor(
             key: "", category: category, title: "", valueType: .bool, defaultValue: .bool(false))
         window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 480),
@@ -107,15 +105,7 @@ final class SettingsScrollLifetimeTests: XCTestCase {
     }
 
     private func element(_ label: String, last: Bool = false) -> NSAccessibilityProtocol? {
-        func search(_ node: Any) -> [NSAccessibilityProtocol] {
-            guard let node = node as? NSObject, node.responds(to: #selector(NSView.accessibilityChildren)) else { return [] }
-            let children = node.perform(#selector(NSView.accessibilityChildren))?.takeUnretainedValue() as? [Any] ?? []
-            let name = node.responds(to: #selector(NSView.accessibilityLabel))
-                ? node.perform(#selector(NSView.accessibilityLabel))?.takeUnretainedValue() as? String : nil
-            let own = name == label ? [unsafeBitCast(node, to: NSAccessibilityProtocol.self)] : []
-            return own + children.flatMap(search)
-        }
-        let found = window.contentView.map(search) ?? []
+        let found = window.contentView.map { AccessibilityProbe.elements(label, in: $0) } ?? []
         return last ? found.last : found.first
     }
 

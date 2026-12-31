@@ -17,7 +17,7 @@ extension LLMPanelView {
     var activeRunRecordPathForSessionPortability: String? {
         let path = runtime.pipelineTrace?.runRecord?.absolutePath
             ?? conversation.currentRunRecordPath
-            ?? chatHistory.activeConversationId.flatMap { chatHistory.restoreRunRecordPath(for: $0) }
+            ?? conversation.savedChatID.flatMap { chatHistory.restoreRunRecordPath(for: $0) }
         guard let path, !path.isEmpty else { return nil }
         return path
     }
@@ -147,7 +147,7 @@ extension LLMPanelView {
                             conversation.restoreMessageHistory(history)
                             conversation.updateContextUsage()
                         }
-                        if let activeId = chatHistory.activeConversationId {
+                        if let activeId = conversation.savedChatID {
                             let children = SubagentCheckpointBuilder.checkpointChildren(
                                 trace: runtime.pipelineTrace,
                                 transcriptStore: transcriptStore,
@@ -245,7 +245,7 @@ extension LLMPanelView {
 
     private func activeConversationTitleSlug() -> String {
         let title = chatHistory.conversations
-            .first(where: { $0.id == chatHistory.activeConversationId })?
+            .first(where: { $0.id == conversation.savedChatID })?
             .title ?? "conversation"
         let lowered = title.lowercased()
         let slug = lowered.map { char -> Character in

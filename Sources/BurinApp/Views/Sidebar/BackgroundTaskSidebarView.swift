@@ -86,8 +86,10 @@ struct BackgroundTaskSidebarView: View {
         List(store.tasks, selection: selectionBinding) { task in
             BackgroundTaskRow(task: task)
                 .tag(task.id)
+                .sidebarRow(isSelected: store.selectedTask?.id == task.id)
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
     }
 
     private var taskDetail: some View {

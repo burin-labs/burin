@@ -142,9 +142,10 @@ extension LLMPanelView {
     }
 
     func newChat() {
-        saveCurrentConversationImmediately()
-
-        chatHistory.createConversation()
+        if conversation.usesChatHistorySessionGoal {
+            saveCurrentConversationImmediately()
+            chatHistory.createConversation()
+        }
         conversation.clearConversation()
         conversation.currentRunRecordPath = nil
         conversation.taskState.clear()
@@ -205,8 +206,8 @@ extension LLMPanelView {
     }
 
     private func activeChatTaskRequest() -> DashboardChatTaskRequest? {
-        let activeConversationID = chatHistory.activeConversationId
-        let savedConversation = activeConversationID.flatMap { chatHistory.conversation(id: $0) }
+        let savedChatID = conversation.savedChatID
+        let savedConversation = savedChatID.flatMap { chatHistory.conversation(id: $0) }
         let title = taskTitle(savedConversation: savedConversation)
         guard !title.isEmpty else { return nil }
 
@@ -221,7 +222,7 @@ extension LLMPanelView {
         return DashboardChatTaskRequest(
             title: title,
             summary: taskSummary(),
-            conversationID: activeConversationID?.uuidString,
+            conversationID: savedChatID?.uuidString,
             workflowID: runtime.pipelineTrace?.runRecord?.workflow.trimmedNonEmpty,
             runIDs: runIDs
         )
@@ -271,7 +272,7 @@ extension LLMPanelView {
 
     /// Save current conversation with debounce (called after agent turns)
     func saveCurrentConversation() {
-        guard let id = conversation.savedConversationID ?? chatHistory.activeConversationId else { return }
+        guard let id = conversation.savedChatID else { return }
         let lastRunRecordPath = runtime.pipelineTrace?.runRecord?.absolutePath
             ?? conversation.currentRunRecordPath
         conversation.currentRunRecordPath = lastRunRecordPath
@@ -294,7 +295,7 @@ extension LLMPanelView {
 
     /// Save current conversation immediately without debounce (for app quit, conversation switch)
     func saveCurrentConversationImmediately() {
-        guard let id = conversation.savedConversationID ?? chatHistory.activeConversationId else { return }
+        guard let id = conversation.savedChatID else { return }
         let lastRunRecordPath = runtime.pipelineTrace?.runRecord?.absolutePath
             ?? conversation.currentRunRecordPath
         conversation.currentRunRecordPath = lastRunRecordPath
@@ -411,7 +412,7 @@ extension LLMPanelView {
         if let runRecordPath = conversation.currentRunRecordPath, !runRecordPath.isEmpty {
             return sessionInspector.metadataByPath[runRecordPath]
         }
-        guard let activeId = chatHistory.activeConversationId,
+        guard let activeId = conversation.savedChatID,
               let conversation = chatHistory.conversations.first(where: { $0.id == activeId }),
               let runRecordPath = conversation.lastRunRecordPath
         else {
@@ -424,7 +425,7 @@ extension LLMPanelView {
         if let runRecordPath = conversation.currentRunRecordPath, !runRecordPath.isEmpty {
             return runRecordPath
         }
-        guard let activeId = chatHistory.activeConversationId else { return nil }
+        guard let activeId = conversation.savedChatID else { return nil }
         return chatHistory.restoreRunRecordPath(for: activeId)
     }
 
