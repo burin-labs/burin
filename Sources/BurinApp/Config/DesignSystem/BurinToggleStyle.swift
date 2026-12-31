@@ -12,6 +12,9 @@ struct BurinToggleStyle: ToggleStyle {
         case chip
     }
 
+    static let offTrackOpacity = 0.22
+    static let offEdgeOpacity = 0.55
+
     let shape: Shape
     @Environment(\.controlSize) private var controlSize
     @Environment(\.isEnabled) private var isEnabled
@@ -49,8 +52,13 @@ struct BurinToggleStyle: ToggleStyle {
         let width = isCompact ? BurinControlTokens.switchCompactWidth : BurinControlTokens.switchWidth
         let height = isCompact ? BurinControlTokens.switchCompactHeight : BurinControlTokens.switchHeight
         return ZStack(alignment: isOn ? .trailing : .leading) {
-            Capsule().fill(isOn ? BurinColors.accent : BurinColors.surfaceSelected)
-            Capsule().stroke(isOn ? Color.clear : BurinColors.border, lineWidth: BurinControlTokens.borderWidth)
+            // Off is neutral, never a tint of the accent. The edge alone has to
+            // stand out from the page, so it is stronger than a hairline border.
+            Capsule().fill(isOn ? BurinColors.accent : Color.primary.opacity(BurinToggleStyle.offTrackOpacity))
+            Capsule().strokeBorder(
+                isOn ? Color.clear : Color.primary.opacity(BurinToggleStyle.offEdgeOpacity),
+                lineWidth: BurinControlTokens.borderWidth
+            )
             Circle().fill(Color.white)
                 .padding(BurinControlTokens.switchThumbInset)
                 .shadow(radius: BurinControlTokens.switchThumbShadowRadius, y: BurinControlTokens.switchThumbShadowOffset)

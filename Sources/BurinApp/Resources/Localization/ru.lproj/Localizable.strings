@@ -499,8 +499,6 @@
 "Auto-Review" = "Автопроверка";
 "Auto-close brackets and quotes" = "Автоматически закрывать скобки и кавычки";
 "Auto-detect indentation" = "Автоопределение отступов";
-"Auto-generate conversation titles" = "Автоматически генерировать заголовки бесед";
-"Auto-learned preferences" = "Автоизученные предпочтения";
 "Auto-redeploy" = "Автоповторное развёртывание";
 "Auto-redeploy on save" = "Автоповторное развёртывание при сохранении";
 "Auto-redeploying" = "Выполняется автоповторное развёртывание";
@@ -1382,7 +1380,6 @@
 "General" = "Общее";
 "Generate" = "Сгенерировать";
 "Generated" = "Сгенерировано";
-"Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise." = "Создаёт краткие заголовки на устройстве — бесплатно и конфиденциально — когда доступен Apple Intelligence, иначе использует самый дешёвый облачный модельный вариант.";
 "Generating edit..." = "Создание правки...";
 "Generator" = "Генератор";
 "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor." = "Универсальная настраиваемая конечная точка, совместимая с OpenAI. Протокол, который она использует, не предусматривает контроля хранения данных, кроме store, и локальный сервер не обязан его соблюдать.";
@@ -1610,6 +1607,7 @@
 "LLM model" = "Модель LLM";
 "LSP servers" = "Серверы LSP";
 "Label" = "Метка";
+"Language and tips" = "Язык и подсказки";
 "Language formatters" = "Форматтеры языков";
 "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch." = "Язык, на котором агент отвечает. Код, пути к файлам, имена команд и вывод инструментов остаются в исходном виде. Изменение этого параметра также обновит язык интерфейса IDE при следующем запуске.";
 "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns." = "Более большие контексты используют больше VRAM. Для редактирования кода рекомендуется 32K. Уменьшите значение, если заметите замедление.";
@@ -1804,6 +1802,9 @@
 "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON." = "Капитан очереди PR для нескольких репозиториев. Harn отвечает за оркестрацию; этот экран отражает последний проход и JSON жизненного цикла.";
 "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses." = "Muse Wonder доступен только в стандартном режиме в Model API, который не обучается на запросах или ответах.";
 "Name" = "Имя";
+"Name sessions from the work" = "Называть сессии по работе";
+"Name sessions on this device" = "Называть сессии на этом устройстве";
+"Use my first line" = "Использовать мою первую строку";
 "Name is required" = "Имя обязательно";
 "Name:" = "Имя:";
 "Navigate to this code scope" = "Перейти к этой области кода";
@@ -3887,6 +3888,7 @@
 "Wait for the recording to finish." = "Дождитесь окончания записи.";
 "Wait for the replay to finish." = "Дождитесь окончания повтора.";
 "Wall time" = "Время выполнения";
+"Working with the agent" = "Работа с агентом";
 "Record a run" = "Записать запуск";
 "Record" = "Записать";
 "Check" = "Проверка";
@@ -3910,6 +3912,7 @@
 "This check already passes before the agent works, so it can't show the task was done." = "Эта проверка проходит ещё до работы агента, поэтому не может показать, что задача выполнена.";
 "Type a check for this task, such as a test that fails today." = "Введите проверку для этой задачи, например тест, который сейчас не проходит.";
 "Passed before the agent worked" = "Проходила до работы агента";
+"Permissions & privacy" = "Разрешения и конфиденциальность";
 "Calls" = "Вызовы";
 "Teaching" = "Обучение";
 "Model call" = "Вызов модели";
@@ -3926,7 +3929,10 @@
 "%lld prompt files" = "Файлов промптов: %lld";
 "Removed lines are the original's; added lines are the replay's." = "Удалённые строки взяты из оригинала, добавленные — из повтора.";
 "Check command" = "Команда проверки";
+"Code suggestions" = "Подсказки кода";
+"Commands and debugging" = "Команды и отладка";
 "The run passes when this command, such as make test, exits 0 in the agent's copy of the project." = "Запуск проходит, если эта команда, например make test, завершается с кодом 0 в копии проекта агента.";
+"Tools & skills" = "Инструменты и навыки";
 "%lld tool calls" = "Вызовов инструментов: %lld";
 "%@ · %@" = "%@ · %@";
 "Added by the runtime, not editable" = "Добавлено средой выполнения, не редактируется";
@@ -3965,6 +3971,8 @@
 "Review Agent Changes" = "Просмотреть изменения агента";
 "Debug Current File" = "Отладить текущий файл";
 "Analyze Project Conventions..." = "Проанализировать соглашения проекта...";
+"Appearance & accessibility" = "Внешний вид и доступность";
+"Approvals and safety" = "Подтверждения и безопасность";
 "Change Project Folder..." = "Изменить папку проекта...";
 "Continue debugging" = "Продолжить отладку";
 "Find Next" = "Найти далее";

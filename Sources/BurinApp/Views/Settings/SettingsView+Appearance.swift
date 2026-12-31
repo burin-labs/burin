@@ -14,15 +14,10 @@ extension SettingsView {
 
     // MARK: - Appearance
 
+    @ViewBuilder
     var appearanceSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsL10n.AppearanceSettings.appearance)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsL10n.AppearanceSettings.appearanceMode)
-                    .settingsRowLabel()
+        Section {
+            SettingsControlRow(SettingsL10n.AppearanceSettings.appearanceMode) {
                 Picker("Appearance mode", selection: $themeManager.colorScheme) {
                     ForEach(BurinColorScheme.allCases, id: \.self) { mode in
                         Text(mode.displayName).tag(mode)
@@ -30,13 +25,10 @@ extension SettingsView {
                 }
                 .pickerStyle(.segmented)
                 .settingsPicker()
-                Spacer()
             }
             .settingsSearchAnchor(SettingsRegistry.colorScheme)
 
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsL10n.AppearanceSettings.colorTheme)
-                    .settingsRowLabel()
+            SettingsControlRow(SettingsL10n.AppearanceSettings.colorTheme) {
                 Picker("Color theme", selection: $themeManager.themePack) {
                     ForEach(BurinThemePack.allCases, id: \.self) { pack in
                         Text(pack.displayName).tag(pack)
@@ -44,13 +36,10 @@ extension SettingsView {
                 }
                 .pickerStyle(.menu)
                 .settingsPicker()
-                Spacer()
             }
             .settingsSearchAnchor(SettingsRegistry.themePack)
 
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsL10n.AppearanceSettings.terminalTheme)
-                    .settingsRowLabel()
+            SettingsControlRow(SettingsL10n.AppearanceSettings.terminalTheme) {
                 Picker("Terminal theme", selection: Binding(
                     get: { UserDefaults.standard.string(forKey: "burin_terminalTheme") ?? "followEditor" },
                     set: { UserDefaults.standard.set($0, forKey: "burin_terminalTheme") }
@@ -61,13 +50,10 @@ extension SettingsView {
                 }
                 .pickerStyle(.segmented)
                 .settingsPicker()
-                Spacer()
             }
             .settingsSearchAnchor(SettingsRegistry.terminalTheme)
 
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsL10n.AppearanceSettings.sessionTranscriptFormat)
-                    .settingsRowLabel()
+            SettingsControlRow(SettingsL10n.AppearanceSettings.sessionTranscriptFormat) {
                 Picker(L10n.AgentSessions.renderModeLabel, selection: $sessionTranscriptFormat) {
                     ForEach(AgentSessionsPane.RenderMode.allCases, id: \.self) { format in
                         Text(format.title).tag(format)
@@ -76,83 +62,53 @@ extension SettingsView {
                 .pickerStyle(.segmented)
                 .settingsPicker()
                 .help(L10n.AgentSessions.renderModeHelp)
-                Spacer()
             }
             .settingsSearchAnchor(SettingsRegistry.sessionTranscriptFormat)
 
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsRow.statusLineDetail.title)
-                    .settingsRowLabel()
+            SettingsControlRow(SettingsRow.statusLineDetail.title) {
                 StatusLineDetailPicker(store: StatusLineDetailStore.shared)
                     .settingsPicker()
-                Spacer()
             }
             .settingsSearchAnchor(SettingsRow.statusLineDetail)
+        } header: {
+            SettingsSectionHeader(SettingsL10n.AppearanceSettings.appearance)
+        }
 
-            Divider()
-
-            Text(SettingsRow.fileTreePosition.section)
-                .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsRow.fileTreePosition.title)
-                    .settingsRowLabel()
+        Section {
+            SettingsControlRow(SettingsRow.fileTreePosition.title) {
                 Picker(SettingsRow.fileTreePosition.title, selection: $layoutPreference.fileTreePosition) {
                     Text(SettingsL10n.AppearanceSettings.left).tag(PanelPosition.left)
                     Text(SettingsL10n.AppearanceSettings.right).tag(PanelPosition.right)
                 }
                 .pickerStyle(.segmented)
                 .settingsPicker()
-                Spacer()
             }
             .settingsSearchAnchor(SettingsRow.fileTreePosition)
             .onChange(of: layoutPreference.fileTreePosition) {
                 layoutPreference.save()
             }
 
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsRow.aiPanelPosition.title)
-                    .settingsRowLabel()
+            SettingsControlRow(SettingsRow.aiPanelPosition.title) {
                 Picker(SettingsRow.aiPanelPosition.title, selection: $layoutPreference.llmPanelPosition) {
                     Text(SettingsL10n.AppearanceSettings.left).tag(PanelPosition.left)
                     Text(SettingsL10n.AppearanceSettings.right).tag(PanelPosition.right)
                 }
                 .pickerStyle(.segmented)
                 .settingsPicker()
-                Spacer()
             }
             .settingsSearchAnchor(SettingsRow.aiPanelPosition)
             .onChange(of: layoutPreference.llmPanelPosition) {
                 layoutPreference.save()
             }
+        } header: {
+            SettingsSectionHeader(SettingsRow.fileTreePosition.section)
         }
-        .settingsSectionCard()
     }
 
     // MARK: - Custom themes (import / export / community)
 
     var customThemesSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(SettingsRow.customThemes.title)
-                    .font(.system(.headline))
-                    .foregroundColor(BurinColors.accent)
-                Spacer()
-                Button(SettingsL10n.AppearanceSettings.importTheme) {
-                    presentImportThemePanel()
-                }
-                .buttonStyle(.burinStandard)
-
-                Button(SettingsL10n.AppearanceSettings.exportTheme) {
-                    presentExportThemePanel()
-                }
-                .buttonStyle(.burinStandard)
-            }
-
-            Text(SettingsRow.customThemes.help)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.textMuted)
-
+        Section {
             if let error = themeIOErrorMessage {
                 Text(error)
                     .font(.burin(BurinFontSize.label))
@@ -166,21 +122,16 @@ extension SettingsView {
                     .foregroundColor(BurinColors.textMuted)
                     .padding(.vertical, 6)
             } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(records, id: \.id) { record in
-                        importedThemeRow(record)
-                        if record.id != records.last?.id {
-                            Divider()
-                        }
-                    }
+                ForEach(records, id: \.id) { record in
+                    importedThemeRow(record)
                 }
-                .padding(8)
-                .background(BurinColors.surfaceSubtle)
-                .continuousCornerRadius(BurinCornerRadius.sm)
+            }
+        } header: {
+            SettingsSectionHeader(SettingsRow.customThemes.title, help: SettingsRow.customThemes.help, anchor: .row(.customThemes)) {
+                Button(SettingsL10n.AppearanceSettings.importTheme) { presentImportThemePanel() }
+                Button(SettingsL10n.AppearanceSettings.exportTheme) { presentExportThemePanel() }
             }
         }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.customThemes)
     }
 
     @ViewBuilder
@@ -295,16 +246,9 @@ extension SettingsView {
     // MARK: - Font
 
     var fontSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsL10n.AppearanceSettings.font)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
+        Section {
             // Editor font family
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsL10n.AppearanceSettings.editorFont)
-                    .settingsRowLabel()
-
+            SettingsControlRow(SettingsL10n.AppearanceSettings.editorFont) {
                 Picker(SettingsL10n.AppearanceSettings.editorFont, selection: $themeManager.editorFontFamily) {
                     Text(SettingsL10n.AppearanceSettings.systemMonospaced).tag("System Monospaced")
                     if FontManager.shared.isNerdFontAvailable {
@@ -317,16 +261,11 @@ extension SettingsView {
                 }
                 .pickerStyle(.menu)
                 .settingsPicker()
-
-                Spacer()
             }
             .settingsSearchAnchor(SettingsRegistry.font)
 
             // UI font family
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsL10n.AppearanceSettings.uiFont)
-                    .settingsRowLabel()
-
+            SettingsControlRow(SettingsL10n.AppearanceSettings.uiFont) {
                 Picker(SettingsL10n.AppearanceSettings.uiFont, selection: $themeManager.uiFontFamily) {
                     Text(SettingsL10n.AppearanceSettings.systemMonospaced).tag("System Monospaced")
                     if FontManager.shared.isNerdFontAvailable {
@@ -339,14 +278,10 @@ extension SettingsView {
                 }
                 .pickerStyle(.menu)
                 .settingsPicker()
-
-                Spacer()
             }
 
             // Editor font size
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsRow.editorFontSize.title)
-                    .settingsRowLabel()
+            SettingsControlRow(SettingsRow.editorFontSize.title) {
                 Button(action: { themeManager.editorFontSizeAdjustment -= 1 }, label: {
                     Image(systemName: "minus.circle.fill").font(.burin(BurinFontSize.title))
                 })
@@ -360,7 +295,6 @@ extension SettingsView {
                     Image(systemName: "plus.circle.fill").font(.burin(BurinFontSize.title))
                 })
                 .buttonStyle(PlainButtonStyle())
-                Spacer()
             }
             .settingsSearchAnchor(SettingsRow.editorFontSize)
 
@@ -371,8 +305,9 @@ extension SettingsView {
                 .padding(8)
                 .background(BurinColors.surfaceSubtle)
                 .continuousCornerRadius(BurinCornerRadius.sm)
+        } header: {
+            SettingsSectionHeader(SettingsL10n.AppearanceSettings.font)
         }
-        .settingsSectionCard()
     }
 
 }

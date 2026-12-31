@@ -500,8 +500,6 @@
 "Auto-Review" = "Auto-Review";
 "Auto-close brackets and quotes" = "Auto-close brackets and quotes";
 "Auto-detect indentation" = "Auto-detect indentation";
-"Auto-generate conversation titles" = "Auto-generate conversation titles";
-"Auto-learned preferences" = "Auto-learned preferences";
 "Auto-redeploy" = "Auto-redeploy";
 "Auto-redeploy on save" = "Auto-redeploy on save";
 "Auto-redeploying" = "Auto-redeploying";
@@ -1383,7 +1381,6 @@
 "General" = "General";
 "Generate" = "Generate";
 "Generated" = "Generated";
-"Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise." = "Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise.";
 "Generating edit..." = "Generating edit...";
 "Generator" = "Generator";
 "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor." = "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor.";
@@ -1610,6 +1607,7 @@
 "LLM model" = "LLM model";
 "LSP servers" = "LSP servers";
 "Label" = "Label";
+"Language and tips" = "Language and tips";
 "Language formatters" = "Language formatters";
 "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch." = "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch.";
 "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns." = "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns.";
@@ -1804,6 +1802,9 @@
 "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON." = "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON.";
 "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses." = "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses.";
 "Name" = "Name";
+"Name sessions from the work" = "Name sessions from the work";
+"Name sessions on this device" = "Name sessions on this device";
+"Use my first line" = "Use my first line";
 "Name is required" = "Name is required";
 "Name:" = "Name:";
 "Navigate to this code scope" = "Navigate to this code scope";
@@ -3888,6 +3889,7 @@
 "Wait for the recording to finish." = "Wait for the recording to finish.";
 "Wait for the replay to finish." = "Wait for the replay to finish.";
 "Wall time" = "Wall time";
+"Working with the agent" = "Working with the agent";
 "Record a run" = "Record a run";
 "Record" = "Record";
 "Check" = "Check";
@@ -3911,6 +3913,7 @@
 "This check already passes before the agent works, so it can't show the task was done." = "This check already passes before the agent works, so it can't show the task was done.";
 "Type a check for this task, such as a test that fails today." = "Type a check for this task, such as a test that fails today.";
 "Passed before the agent worked" = "Passed before the agent worked";
+"Permissions & privacy" = "Permissions & privacy";
 "Calls" = "Calls";
 "Teaching" = "Teaching";
 "Model call" = "Model call";
@@ -3927,7 +3930,10 @@
 "%lld prompt files" = "%lld prompt files";
 "Removed lines are the original's; added lines are the replay's." = "Removed lines are the original's; added lines are the replay's.";
 "Check command" = "Check command";
+"Code suggestions" = "Code suggestions";
+"Commands and debugging" = "Commands and debugging";
 "The run passes when this command, such as make test, exits 0 in the agent's copy of the project." = "The run passes when this command, such as make test, exits 0 in the agent's copy of the project.";
+"Tools & skills" = "Tools & skills";
 "%lld tool calls" = "%lld tool calls";
 "%@ · %@" = "%@ · %@";
 "Added by the runtime, not editable" = "Added by the runtime, not editable";
@@ -3966,6 +3972,8 @@
 "Review Agent Changes" = "Review Agent Changes";
 "Debug Current File" = "Debug Current File";
 "Analyze Project Conventions..." = "Analyze Project Conventions...";
+"Appearance & accessibility" = "Appearance & accessibility";
+"Approvals and safety" = "Approvals and safety";
 "Change Project Folder..." = "Change Project Folder...";
 "Continue debugging" = "Continue debugging";
 "Find Next" = "Find Next";

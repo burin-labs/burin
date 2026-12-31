@@ -10,16 +10,10 @@ import SwiftUI
 
 extension SettingsView {
     var modelSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsL10n.Model.llmModel)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
+        Section {
             providerPicker
             mlxSetupHelp
             dataHandlingNotice
-
-            Divider()
 
             CatalogModelPickerContent(
                 modelRegistry: modelRegistry,
@@ -44,9 +38,9 @@ extension SettingsView {
                 .foregroundColor(BurinColors.warning)
                 .accessibilityIdentifier("model-selection-save-error")
             }
+        } header: {
+            SettingsSectionHeader(SettingsL10n.Model.llmModel, anchor: .setting(SettingsRegistry.llmModel))
         }
-        .settingsSearchAnchor(SettingsRegistry.llmModel)
-        .settingsSectionCard()
     }
 
     private var providerPicker: some View {

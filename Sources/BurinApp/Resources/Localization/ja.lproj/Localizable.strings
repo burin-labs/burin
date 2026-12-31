@@ -500,8 +500,6 @@
 "Auto-Review" = "自動レビュー";
 "Auto-close brackets and quotes" = "括弧と引用符を自動で閉じる";
 "Auto-detect indentation" = "インデントを自動検出";
-"Auto-generate conversation titles" = "会話タイトルを自動生成";
-"Auto-learned preferences" = "自動学習された設定";
 "Auto-redeploy" = "自動再デプロイ";
 "Auto-redeploy on save" = "保存時に自動再デプロイ";
 "Auto-redeploying" = "自動再デプロイ中";
@@ -680,7 +678,7 @@
 "Choose which optional diagnostics Burin may send or export. Each option is off by default." = "Burin が送信またはエクスポートできる任意の診断情報を選択してください。各オプションは既定でオフです。";
 "Choose which pending requests are included when allowing or denying" = "許可または拒否する際に、どの保留中のリクエストを含めるか選択してください";
 "Choose which run configuration is active" = "有効な実行構成を選択してください";
-"Choose who names your sessions. \"Name sessions from the work\" picks a short name once a session gets going and keeps names different from each other. \"Name sessions on this device\" keeps names on your Mac. \"Use my first line\" generates nothing." = "セッション名の付け方を選択します。\"Name sessions from the work\" は、セッションが進んだ時点で短い名前を一度だけ生成し、名前が互いに重ならないようにします。\"Name sessions on this device\" は、名前を Mac 上に保存します。\"Use my first line\" は何も生成しません。";
+"Choose who names your sessions. \"Name sessions from the work\" picks a short name once a session gets going and keeps names different from each other. \"Name sessions on this device\" keeps names on your Mac. \"Use my first line\" generates nothing." = "セッション名の付け方を選択します。\"作業内容からセッション名を付ける\" は、セッションが進んだ時点で短い名前を一度だけ生成し、名前が互いに重ならないようにします。\"このデバイスでセッション名を付ける\" は、名前を Mac 上に保存します。\"最初の行を使用\" は何も生成しません。";
 "Choose your experience" = "経験レベルを選択してください";
 "Choose..." = "選択...";
 "Clarification" = "明確化";
@@ -1383,7 +1381,6 @@
 "General" = "一般";
 "Generate" = "生成";
 "Generated" = "生成済み";
-"Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise." = "Apple Intelligence が利用可能な場合は、端末上で簡潔なタイトルを生成します — 無料でプライベート — それ以外の場合は最も安価なクラウドモデルにフォールバックします。";
 "Generating edit..." = "編集を生成中...";
 "Generator" = "ジェネレータ";
 "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor." = "一般的な、ユーザー設定の OpenAI 互換エンドポイントです。これが採用するワイヤー上の契約では store 以外の保持制御について文書化されており、ローカルサーバーにそれを遵守することは求められていません。";
@@ -1610,6 +1607,7 @@
 "LLM model" = "LLMモデル";
 "LSP servers" = "LSP サーバー";
 "Label" = "ラベル";
+"Language and tips" = "言語とヒント";
 "Language formatters" = "言語フォーマッタ";
 "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch." = "エージェントが返信で使用する言語。コード、ファイルパス、コマンド名、ツール出力は元の形式のまま保持されます。これを変更すると、次回起動時にIDEのインターフェース言語も更新されます。";
 "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns." = "大きなコンテキストほどVRAMを多く使用します。コード編集には32Kが推奨されます。動作が遅くなる場合は減らしてください。";
@@ -1804,6 +1802,9 @@
 "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON." = "マルチリポジトリPRキューの管理者。オーケストレーションはHarnが担当し、この画面は最新のスイープ + ライフサイクルJSONを反映します。";
 "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses." = "Muse WonderはModel APIの標準モードでのみ提供され、リクエストや応答で学習しません。";
 "Name" = "名前";
+"Name sessions from the work" = "作業内容からセッション名を付ける";
+"Name sessions on this device" = "このデバイスでセッション名を付ける";
+"Use my first line" = "最初の行を使用";
 "Name is required" = "名前は必須です";
 "Name:" = "名前:";
 "Navigate to this code scope" = "このコードスコープへ移動";
@@ -3888,6 +3889,7 @@
 "Wait for the recording to finish." = "記録が終わるまでお待ちください。";
 "Wait for the replay to finish." = "再実行が終わるまでお待ちください。";
 "Wall time" = "経過時間";
+"Working with the agent" = "エージェントとの作業";
 "Record a run" = "実行を記録";
 "Record" = "記録";
 "Check" = "チェック";
@@ -3911,6 +3913,7 @@
 "This check already passes before the agent works, so it can't show the task was done." = "このチェックはエージェントが作業する前から合格しているため、タスクが完了したことを示せません。";
 "Type a check for this task, such as a test that fails today." = "このタスク用のチェックを入力してください（例: 現在失敗するテスト）。";
 "Passed before the agent worked" = "エージェントの作業前から合格";
+"Permissions & privacy" = "権限とプライバシー";
 "Calls" = "呼び出し";
 "Teaching" = "学習";
 "Model call" = "モデル呼び出し";
@@ -3927,7 +3930,10 @@
 "%lld prompt files" = "%lld 個のプロンプトファイル";
 "Removed lines are the original's; added lines are the replay's." = "削除行は元の実行、追加行は再実行のものです。";
 "Check command" = "チェックコマンド";
+"Code suggestions" = "コードの提案";
+"Commands and debugging" = "コマンドとデバッグ";
 "The run passes when this command, such as make test, exits 0 in the agent's copy of the project." = "このコマンド（例: make test）がエージェントのプロジェクトのコピーで 0 で終了すると、実行は合格です。";
+"Tools & skills" = "ツールとスキル";
 "%lld tool calls" = "%lld 件のツール呼び出し";
 "%@ · %@" = "%@ · %@";
 "Added by the runtime, not editable" = "ランタイムが追加、編集不可";
@@ -3966,6 +3972,8 @@
 "Review Agent Changes" = "エージェントの変更を確認";
 "Debug Current File" = "現在のファイルをデバッグ";
 "Analyze Project Conventions..." = "プロジェクトの規約を分析...";
+"Appearance & accessibility" = "外観とアクセシビリティ";
+"Approvals and safety" = "承認と安全性";
 "Change Project Folder..." = "プロジェクトのフォルダを変更...";
 "Continue debugging" = "デバッグを続行";
 "Find Next" = "次を検索";

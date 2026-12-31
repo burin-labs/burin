@@ -154,7 +154,7 @@ struct GuardModelSettingsPanel: View {
                         .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
                     Text(SettingsRow.protectionModels.help)
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(BurinColors.accent.opacity(0.7))
+                        .foregroundColor(BurinColors.textMuted)
                 }
 
                 Spacer()
@@ -188,7 +188,7 @@ struct GuardModelSettingsPanel: View {
 
             Text(NSLocalizedString(availability.fallbackProtectionSummary, comment: "Guard runtime availability"))
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.accent.opacity(0.7))
+                .foregroundColor(BurinColors.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
 
             if store.isLoading {
@@ -333,7 +333,7 @@ struct GuardModelSettingsPanel: View {
                 if let detail = model.detail, !detail.isEmpty {
                     Text(CatalogCopyL10n.text(detail))
                         .font(.burin(BurinFontSize.label))
-                        .foregroundColor(BurinColors.accent.opacity(0.7))
+                        .foregroundColor(BurinColors.textMuted)
                         .lineLimit(2)
                 }
             }
