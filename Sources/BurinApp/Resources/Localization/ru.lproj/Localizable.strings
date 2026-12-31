@@ -3985,3 +3985,5 @@
 "Stop debugging" = "Остановить отладку";
 "Toggle Breakpoint" = "Переключить точку останова";
 "Toggle Comment" = "Переключить комментарий";
+"Could not refresh your chats" = "Не удалось обновить чаты";
+"Some chats may be missing or out of date. The chat you have open is not affected." = "Некоторые чаты могут отсутствовать или быть устаревшими. Открытый чат не затронут.";
