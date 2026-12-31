@@ -64,6 +64,14 @@ final class EditorViewportTests: XCTestCase {
         }
     }
 
+    func testChangingTheThemeRecolorsTheCurrentLineNumber() throws {
+        let gutter = try XCTUnwrap(textView.superview?.subviews.lazy.compactMap { $0 as? GutterView }.first)
+        XCTAssertEqual(gutter.currentLineColor, .black)
+        source.textColor = .white
+        settle()
+        XCTAssertEqual(gutter.currentLineColor, .white)
+    }
+
     /// TextKit guesses the height of text it has not laid out, far too low.
     func testANewlyOpenedFileScrollsToItsLastLine() throws {
         let documentView = try XCTUnwrap(textView.superview)
@@ -92,6 +100,7 @@ final class EditorViewportTests: XCTestCase {
     }
 
     private final class Source: ObservableObject {
+        @Published var textColor = NSColor.black
         @Published var text = (1...4000).map { "line \($0) with enough words after it to wrap once" }.joined(separator: "\n")
     }
 
@@ -102,7 +111,7 @@ final class EditorViewportTests: XCTestCase {
             NativeCodeEditorView(
                 text: $source.text,
                 font: .monospacedSystemFont(ofSize: 13, weight: .regular),
-                textColor: .labelColor,
+                textColor: source.textColor,
                 backgroundColor: .textBackgroundColor,
                 language: "txt",
                 diagnostics: [],

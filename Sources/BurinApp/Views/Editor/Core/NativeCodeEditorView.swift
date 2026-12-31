@@ -218,7 +218,10 @@ struct NativeCodeEditorView: NSViewRepresentable {
 
         // Each of these restyles the whole document, even when nothing changed.
         if didFontChange { documentView.keepingPlace { textView.font = font } }
-        if didTextColorChange { textView.textColor = textColor }
+        if didTextColorChange {
+            textView.textColor = textColor
+            context.coordinator.gutterView?.currentLineColor = textColor
+        }
         textView.backgroundColor = backgroundColor
         textView.insertionPointColor = textColor
         textView.typingAttributes = [
