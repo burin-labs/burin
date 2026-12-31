@@ -209,7 +209,7 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .commitDetected)) { _ in
             let branch = gitService.currentBranch
             if branch != "main" && branch != "master" && branch != "HEAD" && !branch.isEmpty {
-                withAnimation(.easeInOut(duration: 0.3)) {
+                withAnimation(BurinMotion.standard) {
                     codeReviewService.showReviewBanner = true
                 }
             }

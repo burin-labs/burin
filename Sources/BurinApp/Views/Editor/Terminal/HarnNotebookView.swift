@@ -40,20 +40,10 @@ struct HarnNotebookView: View {
                     Button {
                         notebook.addCell()
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "plus")
-                                .font(.burin(BurinFontSize.bodyLarge))
-                            Text(L10n.Notebook.addCell)
-                                .font(.burin(BurinFontSize.bodyLarge))
-                        }
-                        .foregroundColor(.secondary)
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 12)
-                        .background(Color.secondary.opacity(0.08))
-                        .continuousCornerRadius(BurinCornerRadius.md)
+                        Label(L10n.Notebook.addCell, systemImage: "plus")
                     }
-                    .buttonStyle(.plain)
-                    .plainButtonHover()
+                    .buttonStyle(.burinStandard)
+                    .controlSize(.small)
                     .padding(.top, 6)
                     .padding(.bottom, 4)
                 }
@@ -325,7 +315,7 @@ private struct NotebookHoverLiftModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .shadow(color: .black.opacity(isHovered ? 0.16 : 0), radius: isHovered ? 8 : 0, y: isHovered ? 2 : 0)
-            .animation(.easeOut(duration: 0.14), value: isHovered)
+            .animation(BurinMotion.quick, value: isHovered)
             .onHover { isHovered = $0 }
     }
 }

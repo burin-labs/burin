@@ -839,7 +839,7 @@ private struct ProjectLandingFileButton: View {
         .shadow(color: isHovered ? BurinColors.accent.opacity(0.16) : .clear, radius: 12, y: 5)
         .shadow(color: isHovered ? .black.opacity(0.08) : .clear, radius: 6, y: 3)
         .scaleEffect(isHovered ? 1.015 : 1)
-        .animation(.easeOut(duration: 0.14), value: isHovered)
+        .animation(BurinMotion.quick, value: isHovered)
         .onHover { isHovered = $0 }
         .accessibilityLabel("Open \(fileName)")
         .accessibilityHint(relativePath)

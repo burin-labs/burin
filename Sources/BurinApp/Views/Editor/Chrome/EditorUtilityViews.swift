@@ -209,7 +209,7 @@ struct TabDropDelegate: DropDelegate {
                 let targetIsPinned = pinnedTabPaths.contains(targetPath)
                 guard draggedIsPinned == targetIsPinned else { return }
 
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(BurinMotion.standard) {
                     openTabPaths.move(fromOffsets: IndexSet(integer: fromIndex), toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex)
                 }
             }

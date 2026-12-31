@@ -179,7 +179,7 @@ extension EditorView {
                                 codeReviewService.startReview(gitService: gitService)
                             },
                             onDismiss: {
-                                withAnimation(.easeOut(duration: 0.2)) {
+                                withAnimation(BurinMotion.standard) {
                                     codeReviewService.dismissBanner()
                                 }
                             }
@@ -190,7 +190,7 @@ extension EditorView {
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
-            .animation(.easeInOut(duration: 0.3), value: codeReviewService.showReviewBanner)
+            .animation(BurinMotion.standard, value: codeReviewService.showReviewBanner)
             .overlay(alignment: .bottom) {
                 if codeReviewService.isReviewing {
                     reviewProgressPill
@@ -200,8 +200,8 @@ extension EditorView {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(.easeInOut(duration: 0.3), value: codeReviewService.isReviewing)
-            .animation(.easeInOut(duration: 0.3), value: pairReviewService.isReviewing)
+            .animation(BurinMotion.standard, value: codeReviewService.isReviewing)
+            .animation(BurinMotion.standard, value: pairReviewService.isReviewing)
 
             if showCommandPalette {
                 Observing(conversation) { conversation in
@@ -330,7 +330,7 @@ extension EditorView {
     }
 
     private func setPerformanceOverlay(_ visible: Bool) {
-        withAnimation(.easeInOut(duration: 0.2)) {
+        withAnimation(BurinMotion.standard) {
             showPerformanceOverlay = visible
         }
     }
@@ -357,10 +357,10 @@ extension EditorView {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: BurinCornerRadius.lg)
                     .fill(.ultraThinMaterial)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 8)
+                        RoundedRectangle(cornerRadius: BurinCornerRadius.lg)
                             .stroke(BurinColors.info.opacity(0.3), lineWidth: 1)
                     )
             )
@@ -370,7 +370,7 @@ extension EditorView {
         }
         .allowsHitTesting(false)
         .transition(.opacity.combined(with: .move(edge: .bottom)))
-        .animation(.easeInOut(duration: 0.3), value: isEnriching)
+        .animation(BurinMotion.standard, value: isEnriching)
     }
 
 }

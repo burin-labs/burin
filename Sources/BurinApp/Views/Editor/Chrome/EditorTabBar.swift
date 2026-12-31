@@ -94,7 +94,7 @@ extension EditorView {
                     .horizontalStripScroll()
                     .onChange(of: selectedFilePath) { _, newPath in
                         if let path = newPath {
-                            withAnimation(.easeInOut(duration: 0.2)) {
+                            withAnimation(BurinMotion.standard) {
                                 proxy.scrollTo(path, anchor: .center)
                             }
                         }
@@ -660,7 +660,7 @@ private struct BottomPanelTabButtonView: View {
                           : isHovered ? BurinColors.hoverFill
                           : Color.clear)
             )
-            .animation(.easeInOut(duration: 0.1), value: isHovered)
+            .animation(BurinMotion.quick, value: isHovered)
         })
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
