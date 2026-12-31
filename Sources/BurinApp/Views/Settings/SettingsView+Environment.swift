@@ -22,39 +22,12 @@ struct EnvironmentSettingsPane: View {
     @ObservedObject var scanner: EnvironmentScanner
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(SettingsRow.developmentEnvironment.title)
-                    .font(.system(.headline))
-                    .foregroundColor(BurinColors.accent)
-
-                Spacer()
-
-                if scanner.isScanning {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                                        Button(action: { Task { await scanner.scanAll() } }, label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.burin(BurinFontSize.label))
-                            Text(L10n.Common.refresh)
-                                .font(.burin(BurinFontSize.body))
-                        }
-                    })
-                    .buttonStyle(.borderless)
-                }
-            }
-
+        Section {
             if let lastScan = scanner.lastScanDate {
                 Text(SettingsL10n.Environment.lastScanned(relativeTime(lastScan)))
                     .font(.burin(BurinFontSize.label))
                     .foregroundColor(BurinColors.textMuted)
             }
-
-            Text(SettingsRow.developmentEnvironment.help)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.textMuted)
 
             // A detector that could not run must not read as a machine with
             // nothing installed (bc#8991).
@@ -70,12 +43,22 @@ struct EnvironmentSettingsPane: View {
                     environmentCategorySection(category: category, tools: categoryTools)
                 }
             }
-        }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.developmentEnvironment)
-        .onAppear {
-            if scanner.tools.isEmpty {
-                Task { await scanner.scanAll() }
+        } header: {
+            SettingsSectionHeader(
+                SettingsRow.developmentEnvironment.title,
+                help: SettingsRow.developmentEnvironment.help,
+                anchor: .row(.developmentEnvironment)
+            ) {
+                if scanner.isScanning {
+                    ProgressView()
+                } else {
+                    Button(L10n.Common.refresh) { Task { await scanner.scanAll() } }
+                }
+            }
+            .onAppear {
+                if scanner.tools.isEmpty {
+                    Task { await scanner.scanAll() }
+                }
             }
         }
     }
@@ -103,7 +86,7 @@ struct EnvironmentSettingsPane: View {
             // Tool name
             Text(tool.displayName)
                 .font(.burin(BurinFontSize.body, weight: .medium))
-                .frame(width: 130, alignment: .leading)
+                .frame(width: 110, alignment: .leading)
 
             // Version / status text
             switch tool.status {

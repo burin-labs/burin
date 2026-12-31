@@ -501,8 +501,6 @@
 "Auto-Review" = "Auto-revisión";
 "Auto-close brackets and quotes" = "Cierra automáticamente paréntesis y comillas";
 "Auto-detect indentation" = "Detectar automáticamente la sangría";
-"Auto-generate conversation titles" = "Generar automáticamente títulos de conversación";
-"Auto-learned preferences" = "Preferencias aprendidas automáticamente";
 "Auto-redeploy" = "Despliegue automático";
 "Auto-redeploy on save" = "Redesplegar automáticamente al guardar";
 "Auto-redeploying" = "Redesplegando automáticamente";
@@ -681,7 +679,7 @@
 "Choose which optional diagnostics Burin may send or export. Each option is off by default." = "Elige qué diagnósticos opcionales puede enviar o exportar Burin. Cada opción está desactivada por defecto.";
 "Choose which pending requests are included when allowing or denying" = "Elige qué solicitudes pendientes se incluyen al permitir o denegar";
 "Choose which run configuration is active" = "Elige qué configuración de ejecución está activa";
-"Choose who names your sessions. \"Name sessions from the work\" picks a short name once a session gets going and keeps names different from each other. \"Name sessions on this device\" keeps names on your Mac. \"Use my first line\" generates nothing." = "Elige quién nombra tus sesiones. \"Name sessions from the work\" elige un nombre breve una vez que una sesión avanza y mantiene los nombres distintos entre sí. \"Name sessions on this device\" guarda los nombres en tu Mac. \"Use my first line\" no genera nada.";
+"Choose who names your sessions. \"Name sessions from the work\" picks a short name once a session gets going and keeps names different from each other. \"Name sessions on this device\" keeps names on your Mac. \"Use my first line\" generates nothing." = "Elige quién nombra tus sesiones. \"Nombrar sesiones según el trabajo\" elige un nombre breve una vez que una sesión avanza y mantiene los nombres distintos entre sí. \"Nombrar sesiones en este dispositivo\" guarda los nombres en tu Mac. \"Usar mi primera línea\" no genera nada.";
 "Choose your experience" = "Elige tu experiencia";
 "Choose..." = "Elige...";
 "Clarification" = "Aclaración";
@@ -1384,7 +1382,6 @@
 "General" = "General";
 "Generate" = "Generar";
 "Generated" = "Generado";
-"Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise." = "Genera títulos concisos en el dispositivo — gratis y privado — cuando Apple Intelligence está disponible; de lo contrario, recurre al modelo en la nube más barato.";
 "Generating edit..." = "Generando edición...";
 "Generator" = "Generador";
 "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor." = "Extremo compatible con OpenAI configurado por el usuario de forma genérica. El contrato de red que usa documenta que no hay control de retención más allá de store, algo que un servidor local no está obligado a respetar.";
@@ -1609,6 +1606,7 @@
 "LLM model" = "Modelo LLM";
 "LSP servers" = "Servidores LSP";
 "Label" = "Etiqueta";
+"Language and tips" = "Idioma y consejos";
 "Language formatters" = "Formatadores de idioma";
 "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch." = "Idioma que el agente usa en sus respuestas. El código, las rutas de archivos, los nombres de comandos y la salida de herramientas permanecen en su forma original. Cambiar esto también actualiza el idioma de la interfaz del IDE en el próximo inicio.";
 "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns." = "Los contextos más grandes usan más VRAM. Se recomienda 32K para edición de código. Redúcelo si notas lentitud.";
@@ -1803,6 +1801,9 @@
 "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON." = "Capitán de la cola de PR de múltiples repositorios. Harn se encarga de la orquestación; esta vista refleja el último JSON de barrido + ciclo de vida.";
 "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses." = "Muse Wonder solo se ofrece en modo estándar en la Model API, que no entrena con solicitudes ni respuestas.";
 "Name" = "Nombre";
+"Name sessions from the work" = "Nombrar sesiones según el trabajo";
+"Name sessions on this device" = "Nombrar sesiones en este dispositivo";
+"Use my first line" = "Usar mi primera línea";
 "Name is required" = "El nombre es obligatorio";
 "Name:" = "Nombre:";
 "Navigate" = "Navegar";
@@ -3897,6 +3898,7 @@
 "Wait for the recording to finish." = "Espera a que termine la grabación.";
 "Wait for the replay to finish." = "Espera a que termine la repetición.";
 "Wall time" = "Tiempo real";
+"Working with the agent" = "Trabajar con el agente";
 "Record a run" = "Grabar una ejecución";
 "Record" = "Grabar";
 "Check" = "Comprobación";
@@ -3920,6 +3922,7 @@
 "This check already passes before the agent works, so it can't show the task was done." = "Esta comprobación ya pasa antes de que el agente trabaje, así que no puede mostrar que la tarea se completó.";
 "Type a check for this task, such as a test that fails today." = "Escribe una comprobación para esta tarea, como una prueba que hoy falla.";
 "Passed before the agent worked" = "Pasaba antes del agente";
+"Permissions & privacy" = "Permisos y privacidad";
 "Calls" = "Llamadas";
 "Teaching" = "Enseñanza";
 "Model call" = "Llamada al modelo";
@@ -3936,7 +3939,10 @@
 "%lld prompt files" = "%lld archivos de prompt";
 "Removed lines are the original's; added lines are the replay's." = "Las líneas eliminadas son del original; las añadidas, de la repetición.";
 "Check command" = "Comando de comprobación";
+"Code suggestions" = "Sugerencias de código";
+"Commands and debugging" = "Comandos y depuración";
 "The run passes when this command, such as make test, exits 0 in the agent's copy of the project." = "La ejecución pasa cuando este comando, como make test, termina con 0 en la copia del proyecto del agente.";
+"Tools & skills" = "Herramientas y habilidades";
 "%lld tool calls" = "%lld llamadas a herramientas";
 "%@ · %@" = "%@ · %@";
 "Added by the runtime, not editable" = "Añadido por el entorno de ejecución, no editable";
@@ -3974,3 +3980,5 @@
 "Review Agent Changes" = "Revisar los cambios del agente";
 "Debug Current File" = "Depurar el archivo actual";
 "Analyze Project Conventions..." = "Analizar las convenciones del proyecto...";
+"Appearance & accessibility" = "Apariencia y accesibilidad";
+"Approvals and safety" = "Aprobaciones y seguridad";

@@ -501,8 +501,6 @@
 "Auto-Review" = "자동 검토";
 "Auto-close brackets and quotes" = "대괄호와 따옴표 자동 닫기";
 "Auto-detect indentation" = "들여쓰기 자동 감지";
-"Auto-generate conversation titles" = "대화 제목 자동 생성";
-"Auto-learned preferences" = "자동 학습된 환경설정";
 "Auto-redeploy" = "자동 재배포";
 "Auto-redeploy on save" = "저장 시 자동 재배포";
 "Auto-redeploying" = "자동 재배포 중";
@@ -1384,7 +1382,6 @@
 "General" = "일반";
 "Generate" = "생성";
 "Generated" = "생성됨";
-"Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise." = "Apple Intelligence를 사용할 수 있을 때는 기기에서 간결한 제목을 생성합니다 — 무료이며 개인 정보가 보호됩니다 — 그렇지 않으면 가장 저렴한 클라우드 모델로 대체됩니다.";
 "Generating edit..." = "편집 생성 중...";
 "Generator" = "생성기";
 "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor." = "일반 사용자가 구성한 OpenAI 호환 엔드포인트입니다. 이 엔드포인트가 사용하는 와이어 계약은 저장(store) 외에 추가 보존 제어를 문서화하지 않으며, 로컬 서버는 이를 준수할 필요가 없습니다.";
@@ -1609,6 +1606,7 @@
 "LLM model" = "LLM 모델";
 "LSP servers" = "LSP 서버";
 "Label" = "레이블";
+"Language and tips" = "언어 및 팁";
 "Language formatters" = "언어 포맷터";
 "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch." = "에이전트가 응답에 사용하는 언어입니다. 코드, 파일 경로, 명령 이름, 도구 출력은 원래 형식을 유지합니다. 이 설정을 변경하면 다음 실행 시 IDE의 인터페이스 언어도 함께 업데이트됩니다.";
 "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns." = "더 큰 컨텍스트는 더 많은 VRAM을 사용합니다. 코드 편집에는 32K를 권장합니다. 속도 저하가 보이면 줄이세요.";
@@ -1803,6 +1801,9 @@
 "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON." = "멀티 리포 PR 대기열 캡틴. Harn이 오케스트레이션을 담당하며, 이 화면은 최신 스윕 + 라이프사이클 JSON을 반영합니다.";
 "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses." = "Muse Wonder는 Model API의 표준 모드에서만 제공되며, 요청이나 응답으로 학습하지 않습니다.";
 "Name" = "이름";
+"Name sessions from the work" = "작업에서 세션 이름 지정";
+"Name sessions on this device" = "이 기기에서 세션 이름 지정";
+"Use my first line" = "내 첫 줄 사용";
 "Name is required" = "이름이 필요합니다";
 "Name:" = "이름:";
 "Navigate" = "이동";
@@ -3897,6 +3898,7 @@
 "Wait for the recording to finish." = "기록이 끝날 때까지 기다리세요.";
 "Wait for the replay to finish." = "다시 실행이 끝날 때까지 기다리세요.";
 "Wall time" = "경과 시간";
+"Working with the agent" = "에이전트와 작업";
 "Record a run" = "실행 기록";
 "Record" = "기록";
 "Check" = "검사";
@@ -3920,6 +3922,7 @@
 "This check already passes before the agent works, so it can't show the task was done." = "이 검사는 에이전트가 작업하기 전에 이미 통과하므로 작업이 완료되었음을 보여줄 수 없습니다.";
 "Type a check for this task, such as a test that fails today." = "이 작업에 맞는 검사를 입력하세요. 예: 지금은 실패하는 테스트.";
 "Passed before the agent worked" = "에이전트 작업 전부터 통과";
+"Permissions & privacy" = "권한 및 개인정보 보호";
 "Calls" = "호출";
 "Teaching" = "학습";
 "Model call" = "모델 호출";
@@ -3936,7 +3939,10 @@
 "%lld prompt files" = "프롬프트 파일 %lld개";
 "Removed lines are the original's; added lines are the replay's." = "삭제된 줄은 원본, 추가된 줄은 다시 실행한 결과입니다.";
 "Check command" = "검사 명령";
+"Code suggestions" = "코드 제안";
+"Commands and debugging" = "명령 및 디버깅";
 "The run passes when this command, such as make test, exits 0 in the agent's copy of the project." = "이 명령(예: make test)이 에이전트의 프로젝트 사본에서 0으로 종료되면 실행이 통과합니다.";
+"Tools & skills" = "도구 및 스킬";
 "%lld tool calls" = "도구 호출 %lld회";
 "%@ · %@" = "%@ · %@";
 "Added by the runtime, not editable" = "런타임이 추가함, 편집 불가";
@@ -3974,3 +3980,5 @@
 "Review Agent Changes" = "에이전트 변경 사항 검토";
 "Debug Current File" = "현재 파일 디버그";
 "Analyze Project Conventions..." = "프로젝트 규칙 분석...";
+"Appearance & accessibility" = "모양 및 손쉬운 사용";
+"Approvals and safety" = "승인 및 안전";

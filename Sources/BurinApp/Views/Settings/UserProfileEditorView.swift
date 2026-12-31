@@ -13,17 +13,14 @@ struct UserProfileEditorView: View {
 
     let projectRoot: String
 
+    @ViewBuilder
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            preferenceCard
-            ProtectedProfileEditorView()
-        }
+        preferenceCard
+        ProtectedProfileEditorView()
     }
 
     private var preferenceCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-
+        Section {
             if let errorMessage = store.errorMessage {
                 Text(errorMessage)
                     .font(.burin(BurinFontSize.caption))
@@ -45,30 +42,16 @@ struct UserProfileEditorView: View {
                     }
                 }
             }
-        }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.learnedPreferences)
-        .onAppear { store.refresh(projectRoot: projectRoot) }
-        .onChange(of: projectRoot) { _, newValue in
-            store.refresh(projectRoot: newValue)
-        }
-    }
-
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(SettingsRow.learnedPreferences.title)
-                    .font(.system(.headline))
-                    .foregroundColor(BurinColors.accent)
-                Text(SettingsRow.learnedPreferences.help)
-                    .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(BurinColors.textMuted)
+        } header: {
+            SettingsSectionHeader(SettingsRow.learnedPreferences.title, help: SettingsRow.learnedPreferences.help, anchor: .row(.learnedPreferences)) {
+                Button(SettingsL10n.UserProfile.refresh) {
+                    store.refresh(projectRoot: projectRoot)
+                }
             }
-            Spacer()
-            Button(SettingsL10n.UserProfile.refresh) {
-                store.refresh(projectRoot: projectRoot)
+            .onAppear { store.refresh(projectRoot: projectRoot) }
+            .onChange(of: projectRoot) { _, newValue in
+                store.refresh(projectRoot: newValue)
             }
-            .font(.burin(BurinFontSize.label))
         }
     }
 
@@ -112,7 +95,7 @@ struct UserProfileEditorView: View {
             ForEach(layer.bullets) { bullet in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("•")
-                        .foregroundColor(BurinColors.accent)
+                        .foregroundColor(BurinColors.textMuted)
                     Text(bullet.text)
                         .font(.burin(BurinFontSize.body))
                         .textSelection(.enabled)

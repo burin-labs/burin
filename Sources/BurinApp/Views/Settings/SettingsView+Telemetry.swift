@@ -14,15 +14,7 @@ import BurinCore
 
 extension SettingsView {
     var telemetrySection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsL10n.Telemetry.title)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
-            Text(SettingsL10n.Telemetry.help)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.textMuted)
-
+        Section {
             SettingsToggle(
                 SettingsRegistry.otelEnabled,
                 title: SettingsL10n.Telemetry.enableExport,
@@ -36,10 +28,7 @@ extension SettingsView {
                 )
             )
 
-            HStack(alignment: .center, spacing: BurinSpacing.sm) {
-                Text(SettingsL10n.Telemetry.endpointLabel)
-                    .settingsRowLabel()
-
+            SettingsControlRow(SettingsL10n.Telemetry.endpointLabel) {
                 TextField(
                     SettingsL10n.Telemetry.endpointPlaceholder,
                     text: Binding(
@@ -48,17 +37,15 @@ extension SettingsView {
                             otelEndpoint = newValue
                             persistOtelSettings()
                         }
-                    )
+                    ),
+                    prompt: Text(SettingsL10n.Telemetry.endpointPlaceholder)
                 )
                 .textFieldStyle(.burin)
                 .disabled(!otelEnabled)
             }
             .settingsSearchAnchor(SettingsRegistry.otelEndpoint)
 
-            HStack(alignment: .center, spacing: BurinSpacing.sm) {
-                Text(SettingsL10n.Telemetry.serviceNameLabel)
-                    .settingsRowLabel()
-
+            SettingsControlRow(SettingsL10n.Telemetry.serviceNameLabel) {
                 TextField(
                     BurinOTelSettings.defaultServiceName,
                     text: Binding(
@@ -67,7 +54,8 @@ extension SettingsView {
                             otelServiceName = newValue
                             persistOtelSettings()
                         }
-                    )
+                    ),
+                    prompt: Text(BurinOTelSettings.defaultServiceName)
                 )
                 .textFieldStyle(.burin)
                 .disabled(!otelEnabled)
@@ -81,8 +69,6 @@ extension SettingsView {
             Text(SettingsL10n.Telemetry.docsHint)
                 .font(.burin(BurinFontSize.label))
                 .foregroundColor(BurinColors.textMuted)
-
-            Divider()
 
             SettingsToggle(
                 SettingsRegistry.crashReporting,
@@ -107,8 +93,9 @@ extension SettingsView {
                 }
                 .controlSize(.small)
             }
+        } header: {
+            SettingsSectionHeader(SettingsL10n.Telemetry.title, help: SettingsL10n.Telemetry.help)
         }
-        .settingsSectionCard()
     }
 
     private func persistOtelSettings() {

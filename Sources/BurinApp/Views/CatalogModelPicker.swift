@@ -203,8 +203,9 @@ struct CatalogModelPickerContent: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField("Search by name, provider, or what it needs…", text: $searchText)
+            TextField("Search by name, provider, or what it needs…", text: $searchText, prompt: Text("Search by name, provider, or what it needs…"))
                 .textFieldStyle(.plain)
+                .labelsHidden()
                 .font(.burin(BurinFontSize.body))
                 .accessibilityIdentifier("catalog-model-picker-search")
             if !searchText.isEmpty {

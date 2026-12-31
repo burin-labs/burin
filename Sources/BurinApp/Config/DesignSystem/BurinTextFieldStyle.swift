@@ -10,6 +10,8 @@ struct BurinTextFieldStyle: TextFieldStyle {
     func _body(configuration: TextField<_Label>) -> some View {
         configuration
             .textFieldStyle(.plain)
+            // A grouped form would print the prompt as a second label inside the box.
+            .labelsHidden()
             .modifier(BurinTextFieldChrome())
     }
 }

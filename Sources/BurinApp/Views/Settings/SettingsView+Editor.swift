@@ -13,15 +13,12 @@ extension SettingsView {
     // MARK: - Editor features
 
     var editorFeaturesSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsRow.showMinimap.section)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
+        Section {
             SettingsToggle(.showMinimap, isOn: editorFeatureBinding(.minimap))
             SettingsToggle(.showRunConfigurations, isOn: editorFeatureBinding(.runConfigurations))
+        } header: {
+            SettingsSectionHeader(SettingsRow.showMinimap.section)
         }
-        .settingsSectionCard()
     }
 
     private func editorFeatureBinding(_ feature: EditorFeature) -> Binding<Bool> {
@@ -34,11 +31,7 @@ extension SettingsView {
     // MARK: - Rule engine
 
     var ruleEngineSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsRow.liveRuleDiagnostics.section)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
+        Section {
             SettingsToggle(.liveRuleDiagnostics, isOn: $ruleEngineEnabled)
 
             HStack(alignment: .top, spacing: 14) {
@@ -69,8 +62,9 @@ extension SettingsView {
 
                 Spacer()
             }
+        } header: {
+            SettingsSectionHeader(SettingsRow.liveRuleDiagnostics.section)
         }
-        .settingsSectionCard()
     }
 
     private func ruleEngineTextEditor(title: String, text: Binding<String>) -> some View {
@@ -109,23 +103,10 @@ extension SettingsView {
     // MARK: - Auto save
 
     var autoSaveSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsL10n.EditorSettings.recoveryCopies)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
-            Text(SettingsL10n.EditorSettings.recoveryCopiesHelp)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.textMuted)
-
+        Section {
             SettingsToggle(.keepRecoveryCopies, isOn: $autoSaveService.isEnabled)
 
-            Divider()
-
-            HStack {
-                Text(SettingsL10n.EditorSettings.saveTrigger)
-                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                Spacer()
+            SettingsControlRow(SettingsL10n.EditorSettings.saveTrigger) {
                 Picker(SettingsL10n.EditorSettings.saveTrigger, selection: $autoSaveService.saveMode) {
                     ForEach(AutoSaveService.SaveMode.allCases) { mode in
                         Text(mode.label).tag(mode)
@@ -137,10 +118,7 @@ extension SettingsView {
             .disabled(!autoSaveService.isEnabled)
 
             if autoSaveService.saveMode != .focusLoss {
-                HStack {
-                    Text(SettingsL10n.EditorSettings.interval)
-                        .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    Spacer()
+                SettingsControlRow(SettingsL10n.EditorSettings.interval) {
                     Picker(SettingsL10n.EditorSettings.interval, selection: $autoSaveService.interval) {
                         ForEach(AutoSaveService.Interval.allCases) { preset in
                             Text(preset.label).tag(preset)
@@ -150,8 +128,12 @@ extension SettingsView {
                 }
                 .disabled(!autoSaveService.isEnabled)
             }
+        } header: {
+            SettingsSectionHeader(
+                SettingsL10n.EditorSettings.recoveryCopies,
+                help: SettingsL10n.EditorSettings.recoveryCopiesHelp,
+                anchor: .setting(SettingsRegistry.recoveryCopies)
+            )
         }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRegistry.recoveryCopies)
     }
 }

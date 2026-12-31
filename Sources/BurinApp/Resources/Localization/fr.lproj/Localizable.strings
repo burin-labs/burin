@@ -501,8 +501,6 @@
 "Auto-Review" = "Auto-révision";
 "Auto-close brackets and quotes" = "Fermer automatiquement les crochets et les guillemets";
 "Auto-detect indentation" = "Détecter automatiquement l'indentation";
-"Auto-generate conversation titles" = "Générer automatiquement les titres des conversations";
-"Auto-learned preferences" = "Préférences apprises automatiquement";
 "Auto-redeploy" = "Redéploiement automatique";
 "Auto-redeploy on save" = "Redéployer automatiquement à l'enregistrement";
 "Auto-redeploying" = "Redéploiement automatique";
@@ -1384,7 +1382,6 @@
 "General" = "Général";
 "Generate" = "Générer";
 "Generated" = "Généré";
-"Generates concise titles on-device — free and private — when Apple Intelligence is available, falling back to the cheapest cloud model otherwise." = "Génère des titres concis sur l’appareil — gratuit et privé — lorsque Apple Intelligence est disponible, en se repliant sinon sur le modèle cloud le moins cher.";
 "Generating edit..." = "Génération de la modification...";
 "Generator" = "Générateur";
 "Generic user-configured OpenAI-compatible endpoint. The wire contract it speaks documents no retention control beyond store, which a local server is not required to honor." = "Point de terminaison générique compatible avec OpenAI configuré par l'utilisateur. Le contrat réseau qu'il utilise ne documente aucun contrôle de rétention au-delà de store, qu'un serveur local n'est pas tenu de respecter.";
@@ -1609,6 +1606,7 @@
 "LLM model" = "Modèle LLM";
 "LSP servers" = "Serveurs LSP";
 "Label" = "Libellé";
+"Language and tips" = "Langue et astuces";
 "Language formatters" = "Formateurs de langue";
 "Language the agent uses in its replies. Code, file paths, command names, and tool output stay in their original form. Changing this also updates the IDE's interface language at next launch." = "La langue que l’agent utilise dans ses réponses. Le code, les chemins de fichiers, les noms de commandes et la sortie des outils restent dans leur forme d’origine. Modifier cela met également à jour la langue de l’interface de l’IDE au prochain lancement.";
 "Larger contexts use more VRAM. 32K is recommended for code editing. Reduce if you see slowdowns." = "Les contextes plus grands utilisent davantage de VRAM. 32K est recommandé pour l’édition de code. Réduisez cette valeur si vous constatez des ralentissements.";
@@ -1803,6 +1801,9 @@
 "Multi-repo PR queue captain. Harn owns orchestration; this surface mirrors the latest sweep + lifecycle JSON." = "Capitaine de la file d’attente des PR multi-dépôts. Harn gère l’orchestration ; cette interface reflète le dernier balayage et le JSON du cycle de vie.";
 "Muse Wonder is offered only in standard mode on the Model API, which does not train on requests or responses." = "Muse Wonder est proposé uniquement en mode standard sur le Model API, qui n’entraîne pas sur les requêtes ni sur les réponses.";
 "Name" = "Nom";
+"Name sessions from the work" = "Nommer les sessions à partir du travail";
+"Name sessions on this device" = "Nommer les sessions sur cet appareil";
+"Use my first line" = "Utiliser ma première ligne";
 "Name is required" = "Le nom est requis";
 "Name:" = "Nom :";
 "Navigate" = "Naviguer";
@@ -3897,6 +3898,7 @@
 "Wait for the recording to finish." = "Attendez la fin de l'enregistrement.";
 "Wait for the replay to finish." = "Attendez la fin de la relance.";
 "Wall time" = "Durée réelle";
+"Working with the agent" = "Travailler avec l'agent";
 "Record a run" = "Enregistrer une exécution";
 "Record" = "Enregistrer";
 "Check" = "Vérification";
@@ -3920,6 +3922,7 @@
 "This check already passes before the agent works, so it can't show the task was done." = "Cette vérification réussit déjà avant que l'agent ne travaille : elle ne peut donc pas montrer que la tâche est faite.";
 "Type a check for this task, such as a test that fails today." = "Saisissez une vérification propre à cette tâche, par exemple un test qui échoue aujourd'hui.";
 "Passed before the agent worked" = "Réussie avant le travail de l'agent";
+"Permissions & privacy" = "Autorisations et confidentialité";
 "Calls" = "Appels";
 "Teaching" = "Apprentissage";
 "Model call" = "Appel au modèle";
@@ -3936,7 +3939,10 @@
 "%lld prompt files" = "%lld fichiers de prompt";
 "Removed lines are the original's; added lines are the replay's." = "Les lignes supprimées sont celles de l'original ; les lignes ajoutées sont celles de la relance.";
 "Check command" = "Commande de vérification";
+"Code suggestions" = "Suggestions de code";
+"Commands and debugging" = "Commandes et débogage";
 "The run passes when this command, such as make test, exits 0 in the agent's copy of the project." = "L'exécution réussit lorsque cette commande, par exemple make test, se termine avec 0 dans la copie du projet de l'agent.";
+"Tools & skills" = "Outils et compétences";
 "%lld tool calls" = "%lld appels d'outils";
 "%@ · %@" = "%@ · %@";
 "Added by the runtime, not editable" = "Ajouté par l'environnement d'exécution, non modifiable";
@@ -3974,3 +3980,5 @@
 "Review Agent Changes" = "Examiner les modifications de l’agent";
 "Debug Current File" = "Déboguer le fichier actuel";
 "Analyze Project Conventions..." = "Analyser les conventions du projet...";
+"Appearance & accessibility" = "Apparence et accessibilité";
+"Approvals and safety" = "Approbations et sécurité";

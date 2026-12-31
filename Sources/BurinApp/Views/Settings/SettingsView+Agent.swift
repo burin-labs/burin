@@ -12,15 +12,10 @@ extension SettingsView {
 
     // MARK: - Agent Settings
 
-    var agentSettingsSection: some View {
-        VStack(alignment: .leading, spacing: BurinSpacing.md) {
-            defaultWorkspaceMountModePicker
-
-            Divider()
-
-            RewindSettingsRow()
-
-            Divider()
+    /// Language and tips: about the app, not the agent, so they sit in General.
+    var appSection: some View {
+        Section {
+            conversationLanguagePicker
 
             SettingsToggle(
                 .showWelcomeTips,
@@ -29,8 +24,130 @@ extension SettingsView {
                     set: { UserDefaults.standard.set($0, forKey: "burin_showWelcomeTips") }
                 )
             )
+        } header: {
+            SettingsSectionHeader(L10n.Settings.appSection)
+        }
+    }
 
-            Divider()
+    @ViewBuilder
+    var agentSettingsSection: some View {
+        Section {
+            defaultWorkspaceMountModePicker
+
+            SettingsLabeledSegmentedPicker(
+                title: SettingsRow.approvalMode.title,
+                selection: $approvalMode
+            ) {
+                ForEach(ApprovalMode.allCases, id: \.self) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            } footer: {
+                Text(approvalMode.description)
+                    .font(.burin(BurinFontSize.label))
+                    .foregroundColor(BurinColors.textMuted)
+            }
+            .onChange(of: approvalMode) { _, newValue in
+                UserDefaults.standard.set(newValue.rawValue, forKey: "burin_approvalMode")
+                switch newValue {
+                case .suggest:
+                    autoToolUse = false
+                case .autoEdit, .autoReview:
+                    autoToolUse = true
+                case .fullAuto:
+                    autoToolUse = true
+                }
+                UserDefaults.standard.set(autoToolUse, forKey: "burin_autoToolUse")
+            }
+            .settingsSearchAnchor(SettingsRow.approvalMode)
+
+            // Prompt-injection defense posture
+            SecurityModePicker()
+                .settingsSearchAnchor(SettingsRow.promptInjectionDefense)
+
+            GuardModelSettingsPanel(store: guardModelSettings, projectRoot: conversation.projectRoot)
+                .settingsSearchAnchor(SettingsRow.protectionModels)
+
+            SettingsToggle(
+                SettingsRegistry.enableWebTools,
+                title: SettingsL10n.Agent.enableWebTools,
+                subtitle: SettingsL10n.Agent.enableWebToolsHelp,
+                isOn: Binding(
+                    get: { SettingsRegistry.bool(for: SettingsRegistry.enableWebTools) },
+                    set: { UserDefaults.standard.set($0, forKey: SettingsRegistry.enableWebTools.key) }
+                )
+            )
+
+            siblingProjectDetectionRows
+        } header: {
+            SettingsSectionHeader(SettingsL10n.Agent.approvalsAndSafety)
+        }
+
+        Section {
+            SettingsToggle(
+                SettingsRegistry.agentModeEnabled,
+                title: SettingsL10n.Agent.agentFirstMode,
+                subtitle: SettingsL10n.Agent.agentFirstModeHelp,
+                isOn: $agentModeEnabled
+            )
+            .onChange(of: agentModeEnabled) { _, newValue in
+                UserDefaults.standard.set(newValue, forKey: SettingsRegistry.agentModeEnabled.key)
+                NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
+            }
+
+            SettingsLabeledSegmentedPicker(
+                title: SettingsRow.sendShortcut.title,
+                selection: $inputSubmitMode
+            ) {
+                ForEach(InputSubmitMode.allCases, id: \.self) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            } footer: {
+                Text(inputSubmitMode.description)
+                    .font(.burin(BurinFontSize.label))
+                    .foregroundColor(BurinColors.textMuted)
+            }
+            .onChange(of: inputSubmitMode) { _, newValue in
+                UserDefaults.standard.set(newValue.rawValue, forKey: "burin_inputSubmitMode")
+            }
+            .settingsSearchAnchor(SettingsRow.sendShortcut)
+
+            RewindSettingsRow()
+
+            SettingsControlRow(
+                CatalogCopyL10n.text(SettingsRegistry.sessionNames.title),
+                help: CatalogCopyL10n.text(SettingsRegistry.sessionNames.help)
+            ) {
+                Picker(CatalogCopyL10n.text(SettingsRegistry.sessionNames.title), selection: $sessionTitleMode) {
+                    Text(SettingsL10n.Agent.nameSessionsFromWork).tag(SessionTitleMode.smart)
+                    Text(SettingsL10n.Agent.nameSessionsOnDevice).tag(SessionTitleMode.instant)
+                    Text(SettingsL10n.Agent.useFirstLine).tag(SessionTitleMode.off)
+                }
+                .pickerStyle(.menu)
+                .settingsPicker()
+                .onChange(of: sessionTitleMode) { _, mode in
+                    _ = try? SessionTitleSettings.update { $0.mode = mode }
+                }
+            }
+            .settingsSearchAnchor(SettingsRegistry.sessionNames)
+
+            if sessionTitleMode == .instant {
+                onDeviceTitleStatus
+                    .onAppear { onDeviceText.refreshAvailability() }
+            }
+
+            SettingsLabeledSegmentedPicker(
+                title: SettingsRow.diffReviewStyle.title,
+                help: SettingsRow.diffReviewStyle.help,
+                selection: $diffReviewStyle
+            ) {
+                ForEach(DiffReviewStyle.allCases, id: \.self) { style in
+                    Text(style.label).tag(style.rawValue)
+                }
+            }
+            .onChange(of: diffReviewStyle) { _, newValue in
+                PendingEditsManager.shared.diffReviewStyle = DiffReviewStyle.persisted(newValue)
+            }
+            .settingsSearchAnchor(SettingsRow.diffReviewStyle)
 
             SettingsToggle(
                 SettingsRegistry.ambientAdvisor,
@@ -50,243 +167,7 @@ extension SettingsView {
                 ambientAdvisorTelemetryRow
             }
 
-            Divider()
-
-            SettingsToggle(
-                .reuseLastDebugPrompt,
-                isOn: Binding(
-                    get: { UserDefaults.standard.bool(forKey: "burin_debugReuseLastPrompt") },
-                    set: { UserDefaults.standard.set($0, forKey: "burin_debugReuseLastPrompt") }
-                )
-            )
-
-            Divider()
-
-            SettingsToggle(
-                .allowBreakpointsInAnyFile,
-                isOn: Binding(
-                    get: { UserDefaults.standard.bool(forKey: BreakpointSupportPolicy.allowAnyFileDefaultsKey) },
-                    set: { UserDefaults.standard.set($0, forKey: BreakpointSupportPolicy.allowAnyFileDefaultsKey) }
-                )
-            )
-
-            Divider()
-
-            SettingsToggle(
-                SettingsRegistry.agentModeEnabled,
-                title: SettingsL10n.Agent.agentFirstMode,
-                subtitle: SettingsL10n.Agent.agentFirstModeHelp,
-                isOn: $agentModeEnabled
-            )
-            .onChange(of: agentModeEnabled) { _, newValue in
-                UserDefaults.standard.set(newValue, forKey: SettingsRegistry.agentModeEnabled.key)
-                NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
-            }
-
-            Divider()
-
-            SettingsLabeledSegmentedPicker(
-                title: SettingsRow.approvalMode.title,
-                selection: $approvalMode
-            ) {
-                ForEach(ApprovalMode.allCases, id: \.self) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            } footer: {
-                Text(approvalMode.description)
-                    .font(.burin(BurinFontSize.label))
-                    .foregroundColor(BurinColors.accent.opacity(0.7))
-            }
-            .onChange(of: approvalMode) { _, newValue in
-                UserDefaults.standard.set(newValue.rawValue, forKey: "burin_approvalMode")
-                switch newValue {
-                case .suggest:
-                    autoToolUse = false
-                case .autoEdit, .autoReview:
-                    autoToolUse = true
-                case .fullAuto:
-                    autoToolUse = true
-                }
-                UserDefaults.standard.set(autoToolUse, forKey: "burin_autoToolUse")
-            }
-            .settingsSearchAnchor(SettingsRow.approvalMode)
-
-            Divider()
-
-            // Prompt-injection defense posture
-            SecurityModePicker()
-                .settingsSearchAnchor(SettingsRow.promptInjectionDefense)
-
-            GuardModelSettingsPanel(store: guardModelSettings, projectRoot: conversation.projectRoot)
-                .settingsSearchAnchor(SettingsRow.protectionModels)
-
-            Divider()
-
-            SettingsLabeledSegmentedPicker(
-                title: SettingsRow.diffReviewStyle.title,
-                help: SettingsRow.diffReviewStyle.help,
-                selection: $diffReviewStyle
-            ) {
-                ForEach(DiffReviewStyle.allCases, id: \.self) { style in
-                    Text(style.label).tag(style.rawValue)
-                }
-            }
-            .onChange(of: diffReviewStyle) { _, newValue in
-                PendingEditsManager.shared.diffReviewStyle = DiffReviewStyle.persisted(newValue)
-            }
-            .settingsSearchAnchor(SettingsRow.diffReviewStyle)
-
-            Divider()
-
-            SettingsLabeledSegmentedPicker(
-                title: SettingsRow.sendShortcut.title,
-                selection: $inputSubmitMode
-            ) {
-                ForEach(InputSubmitMode.allCases, id: \.self) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            } footer: {
-                Text(inputSubmitMode.description)
-                    .font(.burin(BurinFontSize.label))
-                    .foregroundColor(BurinColors.accent.opacity(0.7))
-            }
-            .onChange(of: inputSubmitMode) { _, newValue in
-                UserDefaults.standard.set(newValue.rawValue, forKey: "burin_inputSubmitMode")
-            }
-            .settingsSearchAnchor(SettingsRow.sendShortcut)
-
-            // Web tools (search + fetch)
-            Divider()
-
-            SettingsToggle(
-                SettingsRegistry.enableWebTools,
-                title: SettingsL10n.Agent.enableWebTools,
-                subtitle: SettingsL10n.Agent.enableWebToolsHelp,
-                isOn: Binding(
-                    get: { SettingsRegistry.bool(for: SettingsRegistry.enableWebTools) },
-                    set: { UserDefaults.standard.set($0, forKey: SettingsRegistry.enableWebTools.key) }
-                )
-            )
-
-            Divider()
-
-            siblingProjectDetectionRows
-
-            Divider()
-
-            conversationLanguagePicker
-
-            Divider()
-
-            SettingsToggle(.inlineSuggestions, isOn: $enableGhostText)
-            .onChange(of: enableGhostText) { _, newValue in
-                UserDefaults.standard.set(newValue, forKey: "enableGhostText")
-            }
-
-            // Ghost text provider picker (only shown when ghost text is enabled)
-            if enableGhostText {
-                HStack(spacing: BurinSpacing.sm) {
-                    Text(SettingsL10n.Agent.ghostTextProvider)
-                        .settingsRowLabel()
-
-                    Picker(SettingsL10n.Agent.ghostTextProvider, selection: $ghostTextProvider) {
-                        ForEach(LLMProviderType.allCases, id: \.rawValue) { provider in
-                            Text(provider.rawValue).tag(provider)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .settingsPicker()
-                    .onChange(of: ghostTextProvider) { _, newValue in
-                        UserDefaults.standard.set(newValue.rawValue, forKey: CompletionModelSettings.providerDefaultsKey)
-                    }
-
-                    Spacer()
-                }
-
-                HStack(spacing: BurinSpacing.sm) {
-                    Text(SettingsL10n.Agent.ghostTextModel)
-                        .settingsRowLabel()
-
-                    TextField(CompletionModelSettings.defaultModel, text: $ghostTextModel)
-                        .textFieldStyle(.burin)
-                        .onSubmit {
-                            UserDefaults.standard.set(
-                                ghostTextModel.trimmingCharacters(in: .whitespacesAndNewlines),
-                                forKey: CompletionModelSettings.modelDefaultsKey
-                            )
-                        }
-                        .onChange(of: ghostTextModel) { _, newValue in
-                            UserDefaults.standard.set(
-                                newValue.trimmingCharacters(in: .whitespacesAndNewlines),
-                                forKey: CompletionModelSettings.modelDefaultsKey
-                            )
-                        }
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: BurinSpacing.sm) {
-                        Text(SettingsL10n.Agent.ghostTextDisabledLanguages)
-                            .settingsRowLabel()
-
-                        TextField("markdown, json", text: $ghostTextDisabledLanguages)
-                            .textFieldStyle(.burin)
-                            .onSubmit {
-                                CompletionModelSettings.saveDisabledLanguagesText(ghostTextDisabledLanguages)
-                            }
-                            .onChange(of: ghostTextDisabledLanguages) { _, newValue in
-                                CompletionModelSettings.saveDisabledLanguagesText(newValue)
-                            }
-                    }
-
-                    Text(SettingsL10n.Agent.ghostTextDisabledLanguagesHelp)
-                        .font(.burin(BurinFontSize.label))
-                        .foregroundColor(BurinColors.textMuted)
-                        .padding(.leading, SettingsRowMetrics.controlLeading)
-                }
-
-                inlineCompletionPolicyRows
-                inlineCompletionPrivacyBadge
-                ghostTextTelemetryRow
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: BurinSpacing.sm) {
-                    Text(SettingsRow.defaultShell.title)
-                        .settingsRowLabel()
-
-                    Picker("Shell", selection: Binding(
-                        get: { ShellPathResolver.preferredShell() },
-                        set: { UserDefaults.standard.set($0, forKey: ShellPathResolver.userDefaultsKey) }
-                    )) {
-                        ForEach(shellCatalog.shells, id: \.path) { shell in
-                            Text("\(shell.label) (\(shell.path))")
-                                .tag(shell.path)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .settingsPicker()
-
-                    Spacer()
-                }
-
-                if let unavailable = shellCatalog.unavailableConfiguredShell {
-                    Text("Configured shell unavailable: \(unavailable.path). Burin will use \(ShellPathResolver.preferredShell()).")
-                        .font(.burin(BurinFontSize.label))
-                        .foregroundColor(BurinColors.warning)
-                        .padding(.leading, SettingsRowMetrics.controlLeading)
-                }
-            }
-            .settingsSearchAnchor(SettingsRow.defaultShell)
-
-            Divider()
-
-            // Max agent iterations
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsRow.maxAgentSteps.title)
-                    .settingsRowLabel()
-
+            SettingsControlRow(SettingsRow.maxAgentSteps.title, help: SettingsRow.maxAgentSteps.help) {
                 Picker(SettingsRow.maxAgentSteps.title, selection: Binding(
                     get: {
                         let val = UserDefaults.standard.integer(forKey: "burin_maxIterations")
@@ -302,22 +183,125 @@ extension SettingsView {
                 }
                 .pickerStyle(.segmented)
                 .settingsPicker()
-
-                Spacer()
             }
             .settingsSearchAnchor(SettingsRow.maxAgentSteps)
+        } header: {
+            SettingsSectionHeader(SettingsL10n.Agent.workingWithTheAgent)
+        }
 
-            Text(SettingsRow.maxAgentSteps.help)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.textMuted)
+        Section {
+            SettingsToggle(.inlineSuggestions, isOn: $enableGhostText)
+            .onChange(of: enableGhostText) { _, newValue in
+                UserDefaults.standard.set(newValue, forKey: "enableGhostText")
+            }
 
-            Divider()
+            // Ghost text provider picker (only shown when ghost text is enabled)
+            if enableGhostText {
+                SettingsControlRow(SettingsL10n.Agent.ghostTextProvider) {
+                    Picker(SettingsL10n.Agent.ghostTextProvider, selection: $ghostTextProvider) {
+                        ForEach(LLMProviderType.allCases, id: \.rawValue) { provider in
+                            Text(provider.rawValue).tag(provider)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .settingsPicker()
+                    .onChange(of: ghostTextProvider) { _, newValue in
+                        UserDefaults.standard.set(newValue.rawValue, forKey: CompletionModelSettings.providerDefaultsKey)
+                    }
+                }
 
-            // New project & environment toggles
-            Text(SettingsRow.aiProjectCreation.section)
-                .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
-                .foregroundColor(BurinColors.textMuted)
+                SettingsControlRow(SettingsL10n.Agent.ghostTextModel) {
+                    TextField(CompletionModelSettings.defaultModel, text: $ghostTextModel, prompt: Text(CompletionModelSettings.defaultModel))
+                        .textFieldStyle(.burin)
+                        .onSubmit {
+                            UserDefaults.standard.set(
+                                ghostTextModel.trimmingCharacters(in: .whitespacesAndNewlines),
+                                forKey: CompletionModelSettings.modelDefaultsKey
+                            )
+                        }
+                        .onChange(of: ghostTextModel) { _, newValue in
+                            UserDefaults.standard.set(
+                                newValue.trimmingCharacters(in: .whitespacesAndNewlines),
+                                forKey: CompletionModelSettings.modelDefaultsKey
+                            )
+                        }
+                }
 
+                SettingsControlRow(
+                    SettingsL10n.Agent.ghostTextDisabledLanguages,
+                    help: SettingsL10n.Agent.ghostTextDisabledLanguagesHelp
+                ) {
+                    TextField("markdown, json", text: $ghostTextDisabledLanguages, prompt: Text("markdown, json"))
+                        .textFieldStyle(.burin)
+                        .onSubmit {
+                            CompletionModelSettings.saveDisabledLanguagesText(ghostTextDisabledLanguages)
+                        }
+                        .onChange(of: ghostTextDisabledLanguages) { _, newValue in
+                            CompletionModelSettings.saveDisabledLanguagesText(newValue)
+                        }
+                }
+
+                inlineCompletionPolicyRows
+                inlineCompletionPrivacyBadge
+                ghostTextTelemetryRow
+            }
+
+            SettingsToggle(
+                .inlineSuggestionHistory,
+                isOn: Binding(
+                    get: { InlineCompletionPolicy.trustEmitEnabled() },
+                    set: { InlineCompletionPolicy.setTrustEmitEnabled($0) }
+                )
+            )
+            .disabled(!enableGhostText)
+        } header: {
+            SettingsSectionHeader(SettingsL10n.Agent.codeSuggestions)
+        }
+
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                SettingsControlRow(SettingsRow.defaultShell.title) {
+                    Picker("Shell", selection: Binding(
+                        get: { ShellPathResolver.preferredShell() },
+                        set: { UserDefaults.standard.set($0, forKey: ShellPathResolver.userDefaultsKey) }
+                    )) {
+                        ForEach(shellCatalog.shells, id: \.path) { shell in
+                            Text("\(shell.label) (\(shell.path))")
+                                .tag(shell.path)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .settingsPicker()
+                }
+
+                if let unavailable = shellCatalog.unavailableConfiguredShell {
+                    Text("Configured shell unavailable: \(unavailable.path). Burin will use \(ShellPathResolver.preferredShell()).")
+                        .font(.burin(BurinFontSize.label))
+                        .foregroundColor(BurinColors.warning)
+                }
+            }
+            .settingsSearchAnchor(SettingsRow.defaultShell)
+
+            SettingsToggle(
+                .reuseLastDebugPrompt,
+                isOn: Binding(
+                    get: { UserDefaults.standard.bool(forKey: "burin_debugReuseLastPrompt") },
+                    set: { UserDefaults.standard.set($0, forKey: "burin_debugReuseLastPrompt") }
+                )
+            )
+
+            SettingsToggle(
+                .allowBreakpointsInAnyFile,
+                isOn: Binding(
+                    get: { UserDefaults.standard.bool(forKey: BreakpointSupportPolicy.allowAnyFileDefaultsKey) },
+                    set: { UserDefaults.standard.set($0, forKey: BreakpointSupportPolicy.allowAnyFileDefaultsKey) }
+                )
+            )
+        } header: {
+            SettingsSectionHeader(SettingsL10n.Agent.commandsAndDebugging)
+        }
+
+        Section {
             SettingsToggle(
                 .aiProjectCreation,
                 isOn: Binding(
@@ -345,28 +329,21 @@ extension SettingsView {
             SettingsToggle(.showEstimatedTokenCost, isOn: $costTracker.showCostEstimates)
 
             SettingsToggle(.showExactUSD, isOn: $costTracker.showExactUSD)
+        } header: {
+            SettingsSectionHeader(SettingsRow.aiProjectCreation.section)
         }
-        .settingsSectionCard()
     }
 
     // MARK: - Command Preapprovals
 
     var commandAllowlistSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsRow.commandPreapprovals.title)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
-            Text(SettingsRow.commandPreapprovals.help)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.textMuted)
-
+        Section {
             // Allowlist editor
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(SettingsL10n.Agent.allowedCommandExecutables)
                         .font(.burin(BurinFontSize.body, weight: .semibold))
-                        .foregroundColor(BurinColors.accent.opacity(0.7))
+                        .foregroundColor(BurinColors.textMuted)
                     Spacer()
                     Button(L10n.Settings.resetToDefaults) {
                         commandAllowlist.resetToDefaults()
@@ -394,13 +371,18 @@ extension SettingsView {
                         commandAllowlist.allowedCommands = commands
                     }
             }
+        } header: {
+            SettingsSectionHeader(
+                SettingsRow.commandPreapprovals.title,
+                help: SettingsRow.commandPreapprovals.help,
+                anchor: .row(.commandPreapprovals)
+            )
         }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.commandPreapprovals)
     }
 
+    @ViewBuilder
     private var siblingProjectDetectionRows: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        Group {
             SettingsToggle(
                 .siblingProjectDetection,
                 isOn: Binding(
@@ -412,9 +394,7 @@ extension SettingsView {
                 )
             )
 
-            HStack(spacing: BurinSpacing.sm) {
-                Text("Minimum name length")
-                    .settingsRowLabel()
+            SettingsControlRow(String(localized: "Minimum name length")) {
                 Stepper(
                     "\(siblingProjectDetectionThreshold) characters",
                     value: Binding(
@@ -444,7 +424,7 @@ extension SettingsView {
         } footer: {
             Text(defaultWorkspaceMountMode.permissionSummary)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.accent.opacity(0.7))
+                .foregroundColor(BurinColors.textMuted)
         }
         .onChange(of: defaultWorkspaceMountMode) { _, newValue in
             DefaultWorkspaceMountModeSettings.set(newValue)
@@ -452,11 +432,10 @@ extension SettingsView {
         .settingsSearchAnchor(SettingsRegistry.defaultWorkspaceMountMode)
     }
 
+    @ViewBuilder
     private var inlineCompletionPolicyRows: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsL10n.Agent.inlineCompletionLatencyBudget)
-                    .settingsRowLabel()
+        Group {
+            SettingsControlRow(SettingsL10n.Agent.inlineCompletionLatencyBudget) {
                 Slider(
                     value: Binding(
                         get: { Double(InlineCompletionPolicy.latencyBudgetMs()) },
@@ -471,28 +450,24 @@ extension SettingsView {
                     .frame(width: 60, alignment: .trailing)
             }
 
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsL10n.Agent.inlineCompletionCostCap)
-                    .settingsRowLabel()
+            SettingsControlRow(SettingsL10n.Agent.inlineCompletionCostCap) {
                 TextField(
                     "0 (no cap)",
                     value: Binding(
                         get: { InlineCompletionPolicy.costCapPer1kUSD() },
                         set: { InlineCompletionPolicy.setCostCapPer1kUSD($0) }
                     ),
-                    format: .number.precision(.fractionLength(0...4))
+                    format: .number.precision(.fractionLength(0...4)),
+                    prompt: Text("0 (no cap)")
                 )
                 .textFieldStyle(.burin)
                 .frame(maxWidth: 120)
                 Text("USD / 1,000 suggestions")
                     .font(.burin(BurinFontSize.label))
                     .foregroundColor(.secondary)
-                Spacer()
             }
 
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsL10n.Agent.inlineCompletionReplayMode)
-                    .settingsRowLabel()
+            SettingsControlRow(SettingsL10n.Agent.inlineCompletionReplayMode) {
                 Picker(
                     SettingsL10n.Agent.inlineCompletionReplayMode,
                     selection: Binding(
@@ -506,21 +481,11 @@ extension SettingsView {
                 }
                 .pickerStyle(.segmented)
                 .settingsPicker()
-                Spacer()
             }
-
-            SettingsToggle(
-                .inlineSuggestionHistory,
-                isOn: Binding(
-                    get: { InlineCompletionPolicy.trustEmitEnabled() },
-                    set: { InlineCompletionPolicy.setTrustEmitEnabled($0) }
-                )
-            )
 
             Text(SettingsL10n.Agent.inlineCompletionPolicyHelp)
                 .font(.burin(BurinFontSize.label))
                 .foregroundColor(.secondary)
-                .padding(.leading, SettingsRowMetrics.controlLeading)
         }
     }
 
@@ -537,7 +502,6 @@ extension SettingsView {
                 .font(.burin(BurinFontSize.label))
                 .foregroundColor(isLocal ? .secondary : BurinColors.warning)
         }
-        .padding(.leading, SettingsRowMetrics.controlLeading)
     }
 
     private var ghostTextTelemetryRow: some View {
@@ -545,7 +509,7 @@ extension SettingsView {
         return VStack(alignment: .leading, spacing: 6) {
             Text(SettingsL10n.Agent.ghostTextTelemetry)
                 .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-            HStack(spacing: 14) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), alignment: .leading)], alignment: .leading, spacing: BurinSpacing.sm) {
                 telemetryPill(String(localized: "Suggested"), "\(stats.shownCount)")
                 telemetryPill(String(localized: "Accepted"), "\(stats.acceptedCount)")
                 telemetryPill(String(localized: "Accepted %"), percent(stats.acceptanceRate))
@@ -570,7 +534,7 @@ extension SettingsView {
         return VStack(alignment: .leading, spacing: 6) {
             Text(SettingsL10n.Agent.ambientAdvisorActivity)
                 .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-            HStack(spacing: 14) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), alignment: .leading)], alignment: .leading, spacing: BurinSpacing.sm) {
                 telemetryPill(String(localized: "Shown"), "\(stats.shownCount)")
                 telemetryPill(String(localized: "Accepted"), percent(stats.acceptRate))
                 telemetryPill(String(localized: "Dismissed"), percent(stats.dismissRate))
@@ -594,10 +558,6 @@ extension SettingsView {
                 .font(.burin(BurinFontSize.label, weight: .semibold))
                 .monospacedDigit()
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(BurinColors.surfaceChrome)
-        .continuousCornerRadius(BurinCornerRadius.sm)
     }
 
     private func percent(_ value: Double) -> String {
@@ -612,28 +572,24 @@ extension SettingsView {
 
     var conversationLanguagePicker: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(SettingsRow.conversationLanguage.title)
-                .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-            Text(SettingsRow.conversationLanguage.help)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.textMuted)
-
-            Picker(SettingsRow.conversationLanguage.title, selection: $conversationLanguage) {
-                ForEach(ConversationLanguage.allCases, id: \.self) { lang in
-                    Text(conversationLanguageRowLabel(lang)).tag(lang)
+            SettingsControlRow(SettingsRow.conversationLanguage.title, help: SettingsRow.conversationLanguage.help) {
+                Picker(SettingsRow.conversationLanguage.title, selection: $conversationLanguage) {
+                    ForEach(ConversationLanguage.allCases, id: \.self) { lang in
+                        Text(conversationLanguageRowLabel(lang)).tag(lang)
+                    }
                 }
-            }
-            .pickerStyle(.menu)
-            .settingsPicker()
-            .onChange(of: conversationLanguage) { _, newValue in
-                let needsRestart = ConversationLanguagePreference.save(newValue)
-                conversationLanguageRestartHintVisible = needsRestart && newValue != .system
+                .pickerStyle(.menu)
+                .settingsPicker()
+                .onChange(of: conversationLanguage) { _, newValue in
+                    let needsRestart = ConversationLanguagePreference.save(newValue)
+                    conversationLanguageRestartHintVisible = needsRestart && newValue != .system
+                }
             }
 
             if conversationLanguageRestartHintVisible {
                 Text(SettingsL10n.Agent.restartRequiredForUI)
                     .font(.burin(BurinFontSize.label))
-                    .foregroundColor(BurinColors.accent.opacity(0.85))
+                    .foregroundColor(BurinColors.textMuted)
             }
         }
         .settingsSearchAnchor(SettingsRow.conversationLanguage)
