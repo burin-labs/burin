@@ -108,7 +108,6 @@ enum SettingsRow: String, CaseIterable {
     case runtimeEnvironment = "advanced.runtime-environment"
     case showCostInChat = "advanced.show-cost-in-chat"
     case showUsageInComposer = "advanced.show-usage-in-composer"
-    case autoGenerateTitles = "advanced.auto-generate-titles"
     case endOfTurnSummary = "advanced.end-of-turn-summary"
     case about = "advanced.about"
 
@@ -124,16 +123,16 @@ enum SettingsRow: String, CaseIterable {
         return SettingsSearchItem(
             rowID: rawValue,
             category: copy.category,
-            section: Self.searchText(copy.section ?? copy.category.displayName),
-            title: Self.searchText(copy.title),
+            section: Self.plainTitle(copy.section ?? copy.category.displayName),
+            title: Self.plainTitle(copy.title),
             help: copy.help,
-            synonyms: copy.synonyms.map(Self.searchText),
+            synonyms: copy.synonyms.map(Self.plainTitle),
             valueLabels: copy.valueLabels
         )
     }
 
-    /// Column labels such as "Default shell:" render with a colon; results do not.
-    private static func searchText(_ text: String) -> String {
+    /// Some catalog titles, such as "Default shell:", still end in a colon.
+    static func plainTitle(_ text: String) -> String {
         text.trimmingCharacters(in: CharacterSet(charactersIn: ":").union(.whitespaces))
     }
 }
@@ -151,34 +150,36 @@ private extension SettingsRow {
         case .showWelcomeTips:
             return SettingsRowCopy(category: .agent, title: SettingsL10n.Agent.showTipsOnWelcome)
         case .reuseLastDebugPrompt:
-            return SettingsRowCopy(category: .agent, title: SettingsL10n.Agent.reuseLastDebugPrompt,
+            return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.commandsAndDebugging, title: SettingsL10n.Agent.reuseLastDebugPrompt,
                                    help: SettingsL10n.Agent.reuseLastDebugPromptHelp)
         case .allowBreakpointsInAnyFile:
-            return SettingsRowCopy(category: .agent, title: SettingsL10n.Agent.allowBreakpointsInAnyFile,
+            return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.commandsAndDebugging, title: SettingsL10n.Agent.allowBreakpointsInAnyFile,
                                    help: SettingsL10n.Agent.allowBreakpointsInAnyFileHelp)
         case .approvalMode:
-            return SettingsRowCopy(category: .agent, title: SettingsL10n.Agent.approvalMode,
+            return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.approvalsAndSafety, title: SettingsL10n.Agent.approvalMode,
                                    valueLabels: ApprovalMode.allCases.map(\.displayName))
         case .promptInjectionDefense:
-            return SettingsRowCopy(category: .agent, title: String(localized: "Prompt-injection defense"),
+            return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.approvalsAndSafety, title: String(localized: "Prompt-injection defense"),
                                    valueLabels: SecurityDetectionMode.allCases.map(SecurityModePicker.label(for:)))
         case .protectionModels:
             return SettingsRowCopy(
                 category: .agent,
+                section: SettingsL10n.Agent.approvalsAndSafety,
                 title: String(localized: "Prompt-injection protection models"),
                 help: String(localized: "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML."),
                 synonyms: ["guard"]
             )
         case .diffReviewStyle:
-            return SettingsRowCopy(category: .agent, title: SettingsL10n.Agent.diffReviewStyle,
+            return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.workingWithTheAgent, title: SettingsL10n.Agent.diffReviewStyle,
                                    help: SettingsL10n.Agent.diffReviewStyleHelp,
                                    valueLabels: DiffReviewStyle.allCases.map(\.label))
         case .sendShortcut:
-            return SettingsRowCopy(category: .agent, title: SettingsL10n.Agent.sendShortcut,
+            return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.workingWithTheAgent, title: SettingsL10n.Agent.sendShortcut,
                                    valueLabels: InputSubmitMode.allCases.map(\.displayName))
         case .siblingProjectDetection:
             return SettingsRowCopy(
                 category: .agent,
+                section: SettingsL10n.Agent.approvalsAndSafety,
                 title: String(localized: "Sibling-project detection"),
                 help: String(localized: "Emit a scope reminder when a prompt names a sibling folder outside the current workspace."),
                 synonyms: [String(localized: "Minimum name length")]
@@ -189,6 +190,7 @@ private extension SettingsRow {
         case .inlineSuggestions:
             return SettingsRowCopy(
                 category: .agent,
+                section: SettingsL10n.Agent.codeSuggestions,
                 title: SettingsL10n.Agent.enableGhostText,
                 help: SettingsL10n.Agent.enableGhostTextHelp,
                 synonyms: [
@@ -202,12 +204,12 @@ private extension SettingsRow {
                 ]
             )
         case .inlineSuggestionHistory:
-            return SettingsRowCopy(category: .agent, title: SettingsL10n.Agent.inlineCompletionTrustEmit,
+            return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.codeSuggestions, title: SettingsL10n.Agent.inlineCompletionTrustEmit,
                                    help: SettingsL10n.Agent.inlineCompletionTrustEmitHelp)
         case .defaultShell:
-            return SettingsRowCopy(category: .agent, title: SettingsL10n.Agent.defaultShell)
+            return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.commandsAndDebugging, title: SettingsL10n.Agent.defaultShell)
         case .maxAgentSteps:
-            return SettingsRowCopy(category: .agent, title: SettingsL10n.Agent.maxAgentSteps,
+            return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.workingWithTheAgent, title: SettingsL10n.Agent.maxAgentSteps,
                                    help: SettingsL10n.Agent.maxAgentStepsHelp)
         case .aiProjectCreation:
             return SettingsRowCopy(category: .agent, section: projectAndCost, title: SettingsL10n.Agent.aiProjectCreation,
@@ -423,10 +425,6 @@ private extension SettingsRow {
             return SettingsRowCopy(category: .advanced, section: SettingsL10n.Costs.usageAndCosts,
                                    title: SettingsL10n.Costs.showUsageInComposer,
                                    help: SettingsL10n.Costs.showUsageInComposerHelp)
-        case .autoGenerateTitles:
-            return SettingsRowCopy(category: .advanced, section: SettingsL10n.Costs.usageAndCosts,
-                                   title: SettingsL10n.Costs.autoGenerateTitles,
-                                   help: SettingsL10n.Costs.autoGenerateTitlesHelp)
         case .endOfTurnSummary:
             return SettingsRowCopy(
                 category: .advanced,

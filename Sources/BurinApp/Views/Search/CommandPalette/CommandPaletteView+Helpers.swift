@@ -47,7 +47,7 @@ extension CommandPaletteView {
         }
         // Post after a short delay to allow the palette to close first
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            NotificationCenter.default.post(name: action.notification, object: nil)
+            MenuCommand.perform(action.notification)
         }
     }
 

@@ -17,35 +17,44 @@ struct SkillTrustRegistryView: View {
     @State private var selectedSkill: SkillTrustRegistrySkillRecord?
 
     var body: some View {
-        SkillTrustRegistryContent(
-            snapshot: SkillTrustRegistrySnapshot(
-                trustedSigners: store.trustedSigners,
-                skills: store.skills,
-                loadError: store.loadError,
-                isRefreshing: store.isRefreshing
-            ),
-            onRefresh: { store.refresh(projectRoot: projectRoot) },
-            onAddSigner: { showAddSignerSheet = true },
-            onRemoveSigner: { fingerprint in
-                Task {
-                    await store.removeSigner(fingerprint: fingerprint, projectRoot: projectRoot)
-                }
-            },
-            onSelectSkill: { skill in selectedSkill = skill }
-        )
-        .onAppear { store.refresh(projectRoot: projectRoot) }
-        .sheet(isPresented: $showAddSignerSheet) {
-            AddSignerSheet(projectRoot: projectRoot, store: store)
-        }
-        .sheet(item: $selectedSkill) { skill in
-            SkillTrustDetailSheet(skill: skill)
+        Section {
+            SkillTrustRegistryContent(
+                snapshot: SkillTrustRegistrySnapshot(
+                    trustedSigners: store.trustedSigners,
+                    skills: store.skills,
+                    loadError: store.loadError,
+                    isRefreshing: store.isRefreshing
+                ),
+                onAddSigner: { showAddSignerSheet = true },
+                onRemoveSigner: { fingerprint in
+                    Task {
+                        await store.removeSigner(fingerprint: fingerprint, projectRoot: projectRoot)
+                    }
+                },
+                onSelectSkill: { skill in selectedSkill = skill }
+            )
+            .onAppear { store.refresh(projectRoot: projectRoot) }
+            .sheet(isPresented: $showAddSignerSheet) {
+                AddSignerSheet(projectRoot: projectRoot, store: store)
+            }
+            .sheet(item: $selectedSkill) { skill in
+                SkillTrustDetailSheet(skill: skill)
+            }
+        } header: {
+            SettingsSectionHeader(
+                SettingsRow.skillTrust.title,
+                help: SettingsRow.skillTrust.help,
+                anchor: .row(.skillTrust)
+            ) {
+                if store.isRefreshing { ProgressView() }
+                Button(SettingsL10n.Skills.refresh) { store.refresh(projectRoot: projectRoot) }
+            }
         }
     }
 }
 
 private struct SkillTrustRegistryContent: View {
     let snapshot: SkillTrustRegistrySnapshot
-    let onRefresh: () -> Void
     let onAddSigner: () -> Void
     let onRemoveSigner: (String) -> Void
     let onSelectSkill: (SkillTrustRegistrySkillRecord) -> Void
@@ -60,33 +69,11 @@ private struct SkillTrustRegistryContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            header
             if let loadError = snapshot.loadError {
                 errorBanner(loadError)
             }
             trustedSignersSection
             discoveredSkillsSection
-        }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.skillTrust)
-    }
-
-    private var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(SettingsRow.skillTrust.title)
-                    .font(.burin(BurinFontSize.title, weight: .semibold))
-                Text(SettingsRow.skillTrust.help)
-                    .font(.burin(BurinFontSize.label))
-                    .foregroundColor(BurinColors.textMuted)
-            }
-            Spacer()
-            if snapshot.isRefreshing {
-                ProgressView()
-                    .controlSize(.small)
-            }
-            Button(SettingsL10n.Skills.refresh, action: onRefresh)
-                .font(.burin(BurinFontSize.label))
         }
     }
 
@@ -861,7 +848,6 @@ private struct SkillTrustRegistryError: LocalizedError {
             loadError: nil,
             isRefreshing: false
         ),
-        onRefresh: {},
         onAddSigner: {},
         onRemoveSigner: { _ in },
         onSelectSkill: { _ in }

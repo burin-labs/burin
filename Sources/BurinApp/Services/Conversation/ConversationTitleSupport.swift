@@ -17,17 +17,6 @@ enum ConversationTitleSupport {
         SessionTitleSettings.load(path: path).mode != .off
     }
 
-    /// Turn titling on (keeping a chosen mode) or off in the shared setting.
-    static func setAutoGenerateTitles(_ enabled: Bool, path: String = SessionTitleSettings.configPath()) {
-        _ = try? SessionTitleSettings.update(path: path) { settings in
-            if !enabled {
-                settings.mode = .off
-            } else if settings.mode == .off {
-                settings.mode = SessionTitleSettings().mode
-            }
-        }
-    }
-
     static func promptSeed(from firstUserMessage: String) -> String {
         guard firstUserMessage.hasPrefix("[") else {
             return firstUserMessage

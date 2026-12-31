@@ -14,15 +14,7 @@ extension SettingsView {
     // MARK: - Developer
 
     var developerSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsL10n.Costs.developer)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
-            Text(SettingsL10n.Costs.developerHelp)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.textMuted)
-
+        Section {
             SettingsToggle(
                 .debugMode,
                 isOn: Binding(
@@ -48,50 +40,39 @@ extension SettingsView {
                     set: { UserDefaults.standard.set($0, forKey: "burin_showPersonas") }
                 )
             )
+        } header: {
+            SettingsSectionHeader(SettingsL10n.Costs.developer, help: SettingsL10n.Costs.developerHelp)
         }
-        .settingsSectionCard()
     }
 
     // MARK: - Runtime Environment
 
     var runtimeEnvironmentSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsRow.runtimeEnvironment.title)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
-            Text(SettingsRow.runtimeEnvironment.help)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.textMuted)
-
-            // Default Shell
+        Section {
             runtimeRow(
                 label: SettingsL10n.Costs.defaultShell,
                 value: ProcessInfo.processInfo.environment["SHELL"] ?? "Unknown"
             )
 
-            // Node.js
             runtimeRow(
                 label: SettingsL10n.Costs.nodeJs,
                 value: formatterService.cachedResolvedCommand("node") ?? SettingsL10n.Costs.notFound
             )
 
-            // Project package manager
             runtimeRow(
                 label: SettingsL10n.Costs.packageManager,
                 value: detectedPackageManager()
             )
+        } header: {
+            SettingsSectionHeader(SettingsRow.runtimeEnvironment.title, help: SettingsRow.runtimeEnvironment.help, anchor: .row(.runtimeEnvironment))
+        }
+    }
 
-            Divider()
+    // MARK: - Ollama
 
-            Text(SettingsL10n.Costs.ollamaPerformance)
-                .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
-                .foregroundColor(BurinColors.textMuted)
-
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsL10n.Costs.contextWindow)
-                    .settingsRowLabel()
-
+    var ollamaSection: some View {
+        Section {
+            SettingsControlRow(SettingsL10n.Costs.contextWindow, help: SettingsL10n.Costs.contextWindowHelp) {
                 Picker("", selection: Binding(
                     get: {
                         OllamaRuntimeSettings.resolvedNumCtx(
@@ -110,18 +91,10 @@ extension SettingsView {
                 }
                 .pickerStyle(.segmented)
                 .settingsPicker()
-                Spacer()
             }
             .settingsSearchAnchor(SettingsRegistry.ollamaNumCtx)
 
-            Text(SettingsL10n.Costs.contextWindowHelp)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.textMuted)
-
-            HStack(spacing: BurinSpacing.sm) {
-                Text(SettingsL10n.Costs.keepAlive)
-                    .settingsRowLabel()
-
+            SettingsControlRow(SettingsL10n.Costs.keepAlive, help: SettingsL10n.Costs.keepAliveHelp) {
                 Picker("", selection: Binding(
                     get: {
                         OllamaRuntimeSettings.resolvedKeepAliveValue(
@@ -138,27 +111,19 @@ extension SettingsView {
                 }
                 .pickerStyle(.segmented)
                 .settingsPicker()
-                Spacer()
             }
             .settingsSearchAnchor(SettingsRegistry.ollamaKeepAlive)
-
-            Text(SettingsL10n.Costs.keepAliveHelp)
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.textMuted)
+        } header: {
+            SettingsSectionHeader(SettingsL10n.Costs.ollamaPerformance)
         }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.runtimeEnvironment)
     }
 
     private func runtimeRow(label: String, value: String) -> some View {
-        HStack(alignment: .top, spacing: BurinSpacing.sm) {
-            Text(label)
-                .settingsRowLabel()
+        SettingsControlRow(label) {
             Text(value)
                 .font(.burin(BurinFontSize.body))
-                .foregroundColor(.secondary)
+                .foregroundStyle(BurinColors.textMuted)
                 .textSelection(.enabled)
-            Spacer()
         }
     }
 
@@ -249,40 +214,17 @@ extension SettingsView {
     // MARK: - Usage & Costs
 
     var usageCostsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(SettingsL10n.Costs.usageAndCosts)
-                .font(.system(.headline))
-                .foregroundColor(BurinColors.accent)
-
+        Section {
             SettingsToggle(.showCostInChat, isOn: $costTracker.showCostInChat)
 
             SettingsToggle(.showUsageInComposer, isOn: $costTracker.showUsageInComposer)
 
-            SettingsToggle(
-                .autoGenerateTitles,
-                isOn: Binding(
-                    get: { autoGenerateTitles },
-                    set: { enabled in
-                        autoGenerateTitles = enabled
-                        ConversationTitleSupport.setAutoGenerateTitles(enabled)
-                    }
-                )
-            )
-
-            if autoGenerateTitles {
-                onDeviceTitleStatus
-                    .onAppear { onDeviceText.refreshAvailability() }
-            }
-
             SettingsToggle(.endOfTurnSummary, isOn: $sitrepEnabled)
-
-            Divider()
 
             UsageSessionSummary(tracker: costTracker)
 
             // Per-model breakdown
             if !costTracker.perModelUsage.isEmpty {
-                Divider()
                 VStack(alignment: .leading, spacing: 6) {
                     Text(SettingsL10n.Costs.perModelBreakdown)
                         .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
@@ -290,7 +232,7 @@ extension SettingsView {
                     // Header row
                     HStack(spacing: 0) {
                         Text(SettingsL10n.Costs.model)
-                            .frame(width: 180, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         Text(SettingsL10n.Costs.reqs)
                             .frame(width: 50, alignment: .trailing)
                         Text(SettingsL10n.Costs.inTokens)
@@ -306,7 +248,7 @@ extension SettingsView {
                     ForEach(costTracker.perModelUsage.sorted(by: { $0.value.totalCostUSD > $1.value.totalCostUSD }), id: \.key) { modelId, stats in
                         HStack(spacing: 0) {
                             Text(modelDisplayName(modelId))
-                                .frame(width: 180, alignment: .leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .lineLimit(1)
                             Text("\(stats.requestCount)")
                                 .frame(width: 50, alignment: .trailing)
@@ -321,8 +263,6 @@ extension SettingsView {
                     }
                 }
             }
-
-            Divider()
 
             // All-time cost
             VStack(alignment: .leading, spacing: 8) {
@@ -356,6 +296,8 @@ extension SettingsView {
                         Text(SettingsL10n.Costs.resetAllTimeHelp)
                     }
             }
+        } header: {
+            SettingsSectionHeader(SettingsL10n.Costs.usageAndCosts)
         }
     }
 

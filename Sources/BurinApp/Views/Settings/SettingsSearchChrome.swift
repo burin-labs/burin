@@ -2,52 +2,108 @@
 //  SettingsSearchChrome.swift
 //  burin
 //
-//  Shared settings card styling, toggles, and search deep-link anchors.
+//  Shared settings headings, rows, toggles, and search deep-link anchors.
 //
 
 import BurinCore
 import SwiftUI
 
-struct SettingsSectionCard: ViewModifier {
-    @Environment(\.colorSchemeContrast) private var contrast
+/// Heading of one grouped-form section. Work a section starts (loading, sheets, alerts)
+/// hangs off this view, because a modifier on `Section` repeats for every row.
+struct SettingsSectionHeader<Accessory: View>: View {
+    let title: String
+    let help: String?
+    let anchor: SettingsAnchor?
+    @ViewBuilder let accessory: () -> Accessory
 
-    func body(content: Content) -> some View {
-        content
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(BurinColors.surfaceChrome)
-            .continuousCornerRadius(BurinCornerRadius.lg)
-            .overlay {
-                RoundedRectangle(cornerRadius: BurinCornerRadius.lg, style: .continuous)
-                    .strokeBorder(
-                        BurinColors.boundary(.panel, increasedContrast: contrast == .increased),
-                        lineWidth: 1
-                    )
+    init(
+        _ title: String, help: String? = nil, anchor: SettingsAnchor? = nil,
+        @ViewBuilder accessory: @escaping () -> Accessory
+    ) {
+        self.title = title
+        self.help = help
+        self.anchor = anchor
+        self.accessory = accessory
+    }
+
+    var body: some View {
+        if let anchor {
+            content.settingsSearchAnchor(anchor)
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
+        HStack(alignment: .firstTextBaseline, spacing: BurinSpacing.sm) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.burin(BurinFontSize.subheadline, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .accessibilityAddTraits(.isHeader)
+                if let help, !help.isEmpty {
+                    Text(help)
+                        .font(.burin(BurinFontSize.label))
+                        .foregroundStyle(BurinColors.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            Spacer(minLength: 0)
+            accessory()
+                .buttonStyle(.burinStandard)
+                .controlSize(.small)
+        }
+    }
+}
+
+extension SettingsSectionHeader where Accessory == EmptyView {
+    init(_ title: String, help: String? = nil, anchor: SettingsAnchor? = nil) {
+        self.init(title, help: help, anchor: anchor) { EmptyView() }
+    }
+}
+
+/// Title and help on the leading edge of a settings row.
+struct SettingsRowLabel: View {
+    let title: String
+    var help: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
+            if let help, !help.isEmpty {
+                Text(help)
+                    .font(.burin(BurinFontSize.label))
+                    .foregroundStyle(BurinColors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// A label with its control on the trailing edge.
+struct SettingsControlRow<Control: View>: View {
+    let title: String
+    let help: String?
+    @ViewBuilder let control: () -> Control
+
+    init(_ title: String, help: String? = nil, @ViewBuilder control: @escaping () -> Control) {
+        self.title = SettingsRow.plainTitle(title)
+        self.help = help
+        self.control = control
+    }
+
+    var body: some View {
+        LabeledContent {
+            HStack(spacing: BurinSpacing.sm) { control() }
+        } label: {
+            SettingsRowLabel(title: title, help: help)
+        }
     }
 }
 
 extension View {
-    func settingsSectionCard() -> some View {
-        modifier(SettingsSectionCard())
-    }
-}
-
-/// One left edge for every "label, then control" settings row.
-enum SettingsRowMetrics {
-    static let labelWidth: CGFloat = 170
-    /// Lines a note up with the controls above it.
-    static let controlLeading: CGFloat = labelWidth + BurinSpacing.sm
-}
-
-extension View {
-    func settingsRowLabel() -> some View {
-        font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-            .frame(width: SettingsRowMetrics.labelWidth, alignment: .leading)
-    }
-
-    /// Keeps a picker at its natural width. A wider frame centers it, and an unhidden
-    /// empty label indents it, so either one moves it off the shared edge.
+    /// Keeps a picker at its natural width; the row already shows its name.
     func settingsPicker() -> some View {
         labelsHidden().fixedSize()
     }
@@ -78,20 +134,13 @@ struct SettingsToggle: View {
 
     var body: some View {
         HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.burin(BurinFontSize.label))
-                        .foregroundColor(BurinColors.textMuted)
-                }
-            }
-            Spacer()
+            SettingsRowLabel(title: title, help: subtitle)
+                .frame(maxWidth: .infinity, alignment: .leading)
             // The row draws the title; the custom toggle style would draw a second copy.
             Toggle("", isOn: $isOn)
                 .toggleStyle(.burinSwitch)
                 .labelsHidden()
+                .fixedSize()
                 .accessibilityLabel(title)
                 .accessibilityHint(subtitle ?? "")
         }

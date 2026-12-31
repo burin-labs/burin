@@ -16,23 +16,24 @@ enum SettingsDestination: Equatable {
 
     var tab: SettingsView.SettingsTab {
         switch self {
-        case .defaultSettings: .agent
+        case .defaultSettings: .general
         case .apiKeys: .models
-        case .privacy: .privacy
-        case .setting(let descriptor): .init(category: descriptor.category)
+        case .privacy: .permissions
+        case .setting(let descriptor): .init(rowID: descriptor.rowID, category: descriptor.category)
         }
     }
 
     var rowID: String? {
         switch self {
-        case .defaultSettings, .privacy: nil
+        case .defaultSettings: nil
+        case .privacy: SettingsRow.modelRequestDestinations.rawValue
         case .apiKeys: SettingsRow.apiKeys.rawValue
         case .setting(let descriptor): descriptor.rowID
         }
     }
 
     var anchor: UnitPoint {
-        self == .apiKeys ? .top : .center
+        self == .apiKeys || self == .privacy ? .top : .center
     }
 }
 
@@ -41,7 +42,6 @@ struct SettingsView: View {
     @ObservedObject var secrets: SecretsManager
     @ObservedObject var modelRegistry: ModelRegistry
     @ObservedObject var conversation: ConversationManager
-    @Environment(\.dismiss) var dismiss
 
     @State var anthropicKeyInput: String = ""
     @State var openAIKeyInput: String = ""
@@ -103,7 +103,7 @@ struct SettingsView: View {
     @StateObject var costTracker = CostTracker.shared
     @StateObject var onDeviceText = OnDeviceTextService.shared
     @AppStorage(SettingsRegistry.sessionTranscriptFormat.key) var sessionTranscriptFormat: AgentSessionsPane.RenderMode = .markdown
-    @State var autoGenerateTitles: Bool = ConversationTitleSupport.autoGenerateTitlesEnabled()
+    @State var sessionTitleMode = SessionTitleSettings.load().mode
     @AppStorage(SitrepSettings.enabledDefaultsKey) var sitrepEnabled: Bool = true
     @AppStorage(BurinOTelSettings.enabledDefaultsKey) var otelEnabled: Bool = false
     @AppStorage(BurinOTelSettings.endpointDefaultsKey) var otelEndpoint: String = ""
@@ -151,129 +151,84 @@ struct SettingsView: View {
         _selectedSettingsTab = State(initialValue: destination.tab)
     }
 
+    /// Pages of the window. A setting keeps its registry category; this decides which
+    /// page shows it.
     enum SettingsTab: String, CaseIterable {
+        case general
         case agent
         case models
         case editor
         case appearance
-        case accessibility
         case tools
         case permissions
-        case skillTrust
-        case userProfile
-        case keyboard
-        case environment
-        case notifications
-        case privacy
-        case telemetry
         case advanced
 
-        /// Compact single-line label shown in the settings sidebar.
         var title: String {
             switch self {
+            case .general: return L10n.Settings.general
             case .agent: return L10n.Settings.agent
             case .models: return L10n.Settings.modelsAndKeys
             case .editor: return L10n.Settings.editor
-            case .appearance: return L10n.Settings.appearance
-            case .accessibility: return String(localized: "Accessibility")
-            case .tools: return L10n.Settings.tools
-            case .permissions: return L10n.Settings.permissions
-            case .skillTrust: return L10n.Settings.skillTrust
-            case .userProfile: return SettingsL10n.UserProfile.sidebarTitle
-            case .keyboard: return L10n.Settings.keyboardShortcuts
-            case .environment: return L10n.Settings.environment
-            case .notifications: return SettingsL10n.Notifications.tabTitle
-            case .privacy: return SettingsL10n.Privacy.tabTitle
-            case .telemetry: return L10n.Settings.telemetry
+            case .appearance: return L10n.Settings.appearanceAndAccessibility
+            case .tools: return L10n.Settings.toolsAndSkills
+            case .permissions: return L10n.Settings.permissionsAndPrivacy
             case .advanced: return L10n.Settings.advanced
-            }
-        }
-
-        /// Title rendered above the destination's page content.
-        var pageTitle: String {
-            switch self {
-            case .userProfile: return SettingsL10n.UserProfile.pageTitle
-            default: return title
-            }
-        }
-
-        /// Full name for VoiceOver and tooltips when the sidebar label truncates.
-        var accessibleName: String {
-            switch self {
-            case .userProfile: return SettingsL10n.UserProfile.accessibleName
-            default: return title
             }
         }
 
         var icon: String {
             switch self {
+            case .general: return "gearshape"
             case .agent: return "hammer"
-            case .editor: return "doc.text"
             case .models: return "cpu"
+            case .editor: return "doc.text"
+            case .appearance: return "paintbrush"
             case .tools: return "wrench.and.screwdriver"
             case .permissions: return "lock.shield"
-            case .skillTrust: return "checkmark.shield"
-            case .userProfile: return "brain.head.profile"
-            case .keyboard: return "keyboard"
-            case .appearance: return "paintbrush"
-            case .accessibility: return "accessibility"
-            case .environment: return "square.grid.2x2"
-            case .notifications: return "bell.badge"
-            case .privacy: return "hand.raised"
-            case .telemetry: return "waveform.path.ecg"
             case .advanced: return "slider.horizontal.3"
             }
         }
 
         init(category: SettingCategory) {
-            guard let tab = Self(rawValue: category.rawValue) else {
-                preconditionFailure("Setting category \(category.rawValue) has no settings tab")
+            switch category {
+            case .notifications, .keyboard: self = .general
+            case .agent, .userProfile: self = .agent
+            case .models: self = .models
+            case .editor: self = .editor
+            case .appearance, .accessibility: self = .appearance
+            case .tools, .skillTrust: self = .tools
+            case .permissions, .privacy, .telemetry: self = .permissions
+            case .environment, .advanced: self = .advanced
             }
-            self = tab
+        }
+
+        /// The page that shows one row. A few rows sit apart from their category.
+        init(rowID: String, category: SettingCategory) {
+            switch SettingsRow(rawValue: rowID) {
+            case .conversationLanguage, .showWelcomeTips, .about: self = .general
+            default: self.init(category: category)
+            }
         }
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Header
-            HStack {
-                Text(L10n.Settings.title)
-                    .font(.headline)
-                Spacer()
-                Button(action: { dismiss() }, label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.burin(BurinFontSize.title))
-                        .foregroundColor(BurinColors.textMuted)
-                })
-                .buttonStyle(PlainButtonStyle())
-                .plainButtonHover()
-                .keyboardShortcut(.cancelAction)
-                .help(L10n.Settings.close)
-                .accessibilityLabel(L10n.Settings.close)
-            }
-            .padding()
-            .background(BurinColors.surfaceChrome)
+        HStack(spacing: 0) {
+            settingsSidebar
+                .frame(width: SettingsSidebarLabelMetrics.sidebarWidth)
+                .background(BurinColors.surfaceChrome)
 
             PanelBoundaryDivider()
 
-            HStack(spacing: 0) {
-                settingsSidebar
-                    .frame(width: max(SettingsSidebarLabelMetrics.sidebarWidth, 260))
-                    .background(BurinColors.surfaceChrome)
-
-                PanelBoundaryDivider()
-
-                settingsDetailPane
-            }
+            settingsDetailPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 1040, height: 720)
+        .frame(minWidth: 720, idealWidth: 900, minHeight: 480, idealHeight: 640)
         .background(BurinColors.appBackground)
         .tint(BurinColors.accent)
         .onExitCommand {
+            // The window closes with its own controls; Escape only leaves a search.
             if settingsSearchSelection.isSearching {
                 clearSettingsSearch(restoreFocus: true)
-            } else {
-                dismiss()
             }
         }
         .onAppear {
@@ -324,16 +279,23 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
-    var settingsContent: some View {
-        switch selectedSettingsTab {
+    func settingsContent(for tab: SettingsTab) -> some View {
+        switch tab {
+        case .general:
+            appSection
+            notificationsSection
+            keybindingsSection
+            aboutSection
         case .agent:
             agentSettingsSection
             commandAllowlistSection
             ProjectChecksSection(projectRoot: conversation.projectRoot)
             userRulesSection
+            UserProfileEditorView(projectRoot: conversation.projectRoot)
         case .models:
             modelSection
             apiKeysSection
+            ollamaSection
         case .editor:
             editorFeaturesSection
             FileBlurbSettingsView()
@@ -344,41 +306,29 @@ struct SettingsView: View {
             appearanceSection
             customThemesSection
             fontSection
-        case .accessibility:
             accessibilitySection
         case .tools:
             mcpServersSection
             HarnSkillsSection(projectRoot: conversation.projectRoot)
+            SkillTrustRegistryView(projectRoot: conversation.projectRoot)
         case .permissions:
             PermissionsAllowlistView(projectRoot: conversation.projectRoot)
-            ActivityHistoryView()
-        case .skillTrust:
-            SkillTrustRegistryView(projectRoot: conversation.projectRoot)
-        case .userProfile:
-            UserProfileEditorView(projectRoot: conversation.projectRoot)
-        case .keyboard:
-            keybindingsSection
-        case .environment:
-            environmentSection
-        case .notifications:
-            notificationsSection
-        case .privacy:
-            VStack(alignment: .leading, spacing: 12) {
-                Text(SettingsRow.modelRequestDestinations.title)
-                    .font(.system(.headline))
-                    .foregroundColor(BurinColors.accent)
+            Section {
                 PrivacyInferenceChoicesView(store: .shared)
+            } header: {
+                SettingsSectionHeader(
+                    SettingsRow.modelRequestDestinations.title,
+                    anchor: .row(.modelRequestDestinations)
+                )
             }
-            .settingsSectionCard()
-            .settingsSearchAnchor(SettingsRow.modelRequestDestinations)
             LocalHistoryPrivacySettingsView(conversation: conversation)
-        case .telemetry:
             telemetrySection
+            ActivityHistoryView()
         case .advanced:
             developerSection
             runtimeEnvironmentSection
+            environmentSection
             usageCostsSection
-            aboutSection
         }
     }
 }

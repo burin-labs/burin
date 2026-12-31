@@ -125,7 +125,7 @@ final class ConversationStreamingTests: XCTestCase {
         XCTAssertLessThan(try pane.distanceFromEnd(), 1, "a conversation opens at its end")
         pane.beginReply()
         let before = try pane.offset()
-        for chunk in AssistantPaneFixture.chunks(of: AssistantPaneFixture.longReply, count: 30) {
+        for chunk in AssistantPaneFixture.chunks(of: AssistantPaneFixture.longReply(), count: 30) {
             pane.stream(chunk)
             pane.settle(passes: 2)
             XCTAssertLessThan(try pane.distanceFromEnd(), 1)
@@ -140,14 +140,14 @@ final class ConversationStreamingTests: XCTestCase {
         let pane = try MountedAssistantPane(messageCount: 60)
         defer { pane.close() }
         pane.beginReply()
-        pane.stream(String(AssistantPaneFixture.longReply.prefix(2_000)))
+        pane.stream(String(AssistantPaneFixture.longReply().prefix(2_000)))
         pane.settle()
         try pane.scrollUp(by: 600)
         pane.settle()
         XCTAssertFalse(try pane.follower().isFollowing)
         let reading = try pane.offset()
 
-        for chunk in AssistantPaneFixture.chunks(of: AssistantPaneFixture.longReply, count: 20) {
+        for chunk in AssistantPaneFixture.chunks(of: AssistantPaneFixture.longReply(), count: 20) {
             pane.stream(chunk)
             pane.settle(passes: 2)
         }

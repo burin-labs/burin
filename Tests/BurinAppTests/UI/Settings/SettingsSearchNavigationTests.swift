@@ -23,8 +23,8 @@ final class SettingsSearchNavigationTests: XCTestCase {
     func testRowsWithoutARegistrySettingAreFoundAndOpenTheirTab() {
         let index = SettingsSearchCorpus.makeIndex()
         let samples: [String: (row: SettingsRow, tab: SettingsView.SettingsTab)] = [
-            "Reduce motion": (.reduceMotion, .accessibility),
-            "A turn finishes": (.notifyTurnComplete, .notifications),
+            "Reduce motion": (.reduceMotion, .appearance),
+            "A turn finishes": (.notifyTurnComplete, .general),
             "Show cost in chat": (.showCostInChat, .advanced),
             "Live rule diagnostics": (.liveRuleDiagnostics, .editor),
             "Approval mode": (.approvalMode, .agent),
@@ -35,7 +35,7 @@ final class SettingsSearchNavigationTests: XCTestCase {
             let hit = selection.selectedHit
             XCTAssertEqual(hit?.rowID, expected.row.rawValue, query)
             XCTAssertEqual(selection.highlightedRowID, expected.row.rawValue, query)
-            XCTAssertEqual(hit.map { SettingsView.SettingsTab(category: $0.item.category) }, expected.tab, query)
+            XCTAssertEqual(hit.map { SettingsView.SettingsTab(rowID: $0.rowID, category: $0.item.category) }, expected.tab, query)
         }
 
         let registryRowIDs = Set(SettingsRegistry.all.map(\.rowID))

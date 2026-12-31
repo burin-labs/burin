@@ -47,7 +47,7 @@ struct SyntaxHighlightedText: View {
             VStack(alignment: .trailing, spacing: 0) {
                 ForEach(1...max(1, lines.count), id: \.self) { num in
                     Text("\(num)")
-                        .font(AgentTypography.font(10, minimum: 9))
+                        .font(AgentTypography.font(BurinFontSize.caption))
                         .foregroundColor(.gray.opacity(0.35))
                         .frame(width: CGFloat(lineNumWidth * 8 + 12), alignment: .trailing)
                         .frame(height: 15)
@@ -57,7 +57,7 @@ struct SyntaxHighlightedText: View {
 
             // Syntax highlighted content
             Text(highlighted)
-                .font(AgentTypography.font(11, minimum: 10))
+                .font(AgentTypography.font(BurinFontSize.label))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
         }

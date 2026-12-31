@@ -20,7 +20,7 @@ struct AssistantStatusBanner: View {
             VStack(alignment: .leading, spacing: BurinSpacing.sm) {
                 Text(styledMessage)
                     .font(.burin(BurinFontSize.body))
-                    .foregroundStyle(banner.color)
+                    .foregroundStyle(.primary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 if banner.action != nil || command != nil {

@@ -52,9 +52,3 @@ final class EditorFeatureSettings: ObservableObject {
         defaults.set(isEnabled, forKey: feature.rawValue)
     }
 }
-
-// CodeEditorView still uses the old names; this goes when it switches.
-typealias EditorProfileManager = EditorFeatureSettings
-extension EditorFeature {
-    static let showMinimap = EditorFeature.minimap
-}

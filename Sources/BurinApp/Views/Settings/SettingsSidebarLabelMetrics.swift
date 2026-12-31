@@ -10,7 +10,7 @@ import AppKit
 import Foundation
 
 enum SettingsSidebarLabelMetrics {
-    static let sidebarWidth: CGFloat = 220
+    static let sidebarWidth: CGFloat = 256
     static let sidebarHorizontalPadding: CGFloat = 10
     static let buttonHorizontalPadding: CGFloat = 10
     static let iconColumnWidth: CGFloat = 18

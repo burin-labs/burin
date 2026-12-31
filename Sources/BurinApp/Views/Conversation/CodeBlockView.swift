@@ -15,6 +15,7 @@ import AppKit
 struct CodeBlockView: View {
     let language: String
     let code: String
+    var isStreaming = false
     @State private var isCopied = false
     @State private var isApplied = false
     @Environment(\.colorScheme) private var colorScheme
@@ -47,7 +48,7 @@ struct CodeBlockView: View {
 
             // Syntax-highlighted code content
             ScrollView(.horizontal, showsIndicators: false) {
-                HighlightedCodeText(code: code, language: language, colorScheme: colorScheme)
+                HighlightedCodeText(code: code, language: language, colorScheme: colorScheme, isStreaming: isStreaming)
                     .padding(BurinSpacing.sm)
             }
         }
@@ -156,6 +157,7 @@ private struct HighlightedCodeText: View {
     let code: String
     let language: String
     let colorScheme: ColorScheme
+    let isStreaming: Bool
 
     private struct MemoKey: Hashable {
         let code: String
@@ -170,7 +172,7 @@ private struct HighlightedCodeText: View {
         let key = MemoKey(code: code, language: language, isDark: isDark)
         Text(Self.memo.value(for: key, cost: code.utf8.count, compute: highlightedString))
             .font(.burin(BurinFontSize.body, design: .monospaced))
-            .textSelection(.enabled)
+            .textSelectionOnceWritten(isStreaming: isStreaming)
     }
 
     private func highlightedString() -> AttributedString {

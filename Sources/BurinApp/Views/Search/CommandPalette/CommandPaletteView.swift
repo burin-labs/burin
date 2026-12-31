@@ -24,6 +24,9 @@ struct CommandPaletteView: View {
     var onAgentManifest: ((PersonaManifest) -> Void)?
 
     @StateObject var state = CommandPaletteState()
+    /// Read once per opening, so a debugger that pauses meanwhile cannot move
+    /// another command under the selection.
+    @State private var debugCommands = PaletteAction.availableDebugCommands()
 
     private var maxResults: Int { state.maxResults }
 
@@ -37,7 +40,11 @@ struct CommandPaletteView: View {
     }
 
     private func buildAllActions() -> [PaletteAction] {
-        buildCommandPaletteActions(extensionCommands: extensionCommands, agentManifests: agentManifests)
+        buildCommandPaletteActions(
+            extensionCommands: extensionCommands,
+            agentManifests: agentManifests,
+            debugCommands: debugCommands
+        )
     }
 
     var currentResultCount: Int {
@@ -323,7 +330,7 @@ struct CommandPaletteView: View {
 
             Spacer()
 
-            if let shortcut = action.shortcut {
+            if let shortcut = action.currentShortcut() {
                 Text(shortcut)
                     .font(.burin(BurinFontSize.label, weight: .medium))
                     .foregroundColor(.secondary)

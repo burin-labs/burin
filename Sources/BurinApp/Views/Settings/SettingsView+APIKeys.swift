@@ -13,7 +13,7 @@ extension SettingsView {
     // MARK: - API Keys
 
     var apiKeysSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        Section {
             if secrets.credentialStoreReadUnavailable {
                 HStack(alignment: .top, spacing: 8) {
                     Label(SettingsL10n.APIKeys.savedKeysUnavailable, systemImage: "exclamationmark.triangle")
@@ -29,30 +29,6 @@ extension SettingsView {
                 .accessibilityElement(children: .combine)
             }
 
-            HStack {
-                Text(SettingsRow.apiKeys.title)
-                    .font(.system(.headline))
-                    .foregroundColor(BurinColors.accent)
-                Spacer()
-                                Button(action: { runAllHealthchecks() }, label: {
-                    HStack(spacing: 4) {
-                        if healthcheckRunning {
-                            ProgressView()
-                                .scaleEffect(0.5)
-                                .frame(width: 12, height: 12)
-                        }
-                        Text(SettingsL10n.APIKeys.verifyAll)
-                            .font(.burin(BurinFontSize.label))
-                    }
-                })
-                .disabled(healthcheckRunning)
-                .buttonStyle(.plain)
-                .plainButtonHover()
-                .foregroundColor(BurinColors.accent)
-            }
-            .settingsSearchAnchor(SettingsRow.apiKeys)
-
-            // Anthropic
             apiKeyField(config: APIKeyFieldConfig(
                 label: SettingsL10n.APIKeys.anthropicAPIKey,
                 placeholder: "sk-ant-...",
@@ -72,9 +48,6 @@ extension SettingsView {
                 }
             ))
 
-            Divider()
-
-            // OpenAI
             apiKeyField(config: APIKeyFieldConfig(
                 label: SettingsL10n.APIKeys.openAIAPIKey,
                 placeholder: "sk-...",
@@ -94,9 +67,6 @@ extension SettingsView {
                 }
             ))
 
-            Divider()
-
-            // OpenRouter
             apiKeyField(config: APIKeyFieldConfig(
                 label: SettingsL10n.APIKeys.openRouterAPIKey,
                 placeholder: "sk-or-v1-...",
@@ -116,9 +86,6 @@ extension SettingsView {
                 }
             ))
 
-            Divider()
-
-            // Vercel AI Gateway
             apiKeyField(config: APIKeyFieldConfig(
                 label: SettingsL10n.APIKeys.vercelAIGatewayAPIKey,
                 placeholder: String(localized: "AI Gateway key"),
@@ -141,9 +108,6 @@ extension SettingsView {
                 }
             ))
 
-            Divider()
-
-            // Hugging Face
             apiKeyField(config: APIKeyFieldConfig(
                 label: SettingsL10n.APIKeys.huggingFaceAPIKey,
                 placeholder: "hf_...",
@@ -163,9 +127,6 @@ extension SettingsView {
                 }
             ))
 
-            Divider()
-
-            // Together AI
             apiKeyField(config: APIKeyFieldConfig(
                 label: String(localized: "Together AI API Key"),
                 placeholder: "tgp_v1_...",
@@ -185,9 +146,6 @@ extension SettingsView {
                 }
             ))
 
-            Divider()
-
-            // GitHub
             apiKeyField(config: APIKeyFieldConfig(
                 label: SettingsL10n.APIKeys.githubPAT,
                 placeholder: "ghp_...",
@@ -205,18 +163,22 @@ extension SettingsView {
                 }
             ))
 
-            Divider()
-
             localLLMSection
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(SettingsL10n.APIKeys.apiKeysHelp)
-                Text(SettingsL10n.APIKeys.keysAreSharedNote)
+        } header: {
+            SettingsSectionHeader(
+                SettingsRow.apiKeys.title,
+                help: SettingsL10n.APIKeys.apiKeysHelp + " " + SettingsL10n.APIKeys.keysAreSharedNote,
+                anchor: .row(.apiKeys)
+            ) {
+                Button(action: { runAllHealthchecks() }, label: {
+                    HStack(spacing: BurinSpacing.xs) {
+                        if healthcheckRunning { ProgressView().controlSize(.mini) }
+                        Text(SettingsL10n.APIKeys.verifyAll)
+                    }
+                })
+                .disabled(healthcheckRunning)
             }
-            .font(.burin(BurinFontSize.label))
-            .foregroundColor(BurinColors.textMuted)
         }
-        .settingsSectionCard()
     }
 
     private struct APIKeyFieldConfig {
@@ -250,11 +212,11 @@ extension SettingsView {
 
             HStack(spacing: 8) {
                 if revealed {
-                    TextField(placeholder, text: input)
+                    TextField(placeholder, text: input, prompt: Text(placeholder).foregroundStyle(.secondary))
                         .textFieldStyle(.burin)
                         .font(.burin(BurinFontSize.body))
                 } else {
-                    SecureField(placeholder, text: input)
+                    SecureField(placeholder, text: input, prompt: Text(placeholder).foregroundStyle(.secondary))
                         .textFieldStyle(.burin)
                         .font(.burin(BurinFontSize.body))
                 }
@@ -390,7 +352,10 @@ extension SettingsView {
                     .font(.burin(BurinFontSize.label))
                     .frame(width: 90, alignment: .leading)
 
-                TextField("http://127.0.0.1:8000", text: $localLLMBaseURLInput)
+                TextField(
+                    "http://127.0.0.1:8000", text: $localLLMBaseURLInput,
+                    prompt: Text(verbatim: "http://127.0.0.1:8000").foregroundStyle(.secondary)
+                )
                     .textFieldStyle(.burin)
                     .font(.burin(BurinFontSize.body))
             }
@@ -400,7 +365,7 @@ extension SettingsView {
                     .font(.burin(BurinFontSize.label))
                     .frame(width: 90, alignment: .leading)
 
-                TextField("qwen2.5-coder-32b", text: $localLLMModelInput)
+                TextField("qwen2.5-coder-32b", text: $localLLMModelInput, prompt: Text("qwen2.5-coder-32b").foregroundStyle(.secondary))
                     .textFieldStyle(.burin)
                     .font(.burin(BurinFontSize.body))
 
@@ -555,23 +520,7 @@ extension SettingsView {
     // MARK: - User Rules
 
     var userRulesSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(SettingsRow.userRules.title)
-                    .font(.system(.headline))
-                    .foregroundColor(BurinColors.accent)
-                Spacer()
-                if !rulesText.isEmpty {
-                    Text(SettingsL10n.APIKeys.ruleCount(rulesText.split(separator: "\n").count))
-                        .font(.burin(BurinFontSize.label))
-                        .foregroundColor(BurinColors.textMuted)
-                }
-            }
-
-            Text(SettingsRow.userRules.help)
-                .font(.burin(BurinFontSize.body))
-                .foregroundColor(BurinColors.textMuted)
-
+        Section {
             TextEditor(text: $rulesText)
                 .font(.burin(BurinFontSize.body))
                 .frame(minHeight: 80, maxHeight: 160)
@@ -587,10 +536,15 @@ extension SettingsView {
 
             Text(SettingsL10n.APIKeys.userRulesExample)
                 .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.textMuted.opacity(0.6))
-                .italic()
+                .foregroundColor(BurinColors.textMuted)
+        } header: {
+            SettingsSectionHeader(SettingsRow.userRules.title, help: SettingsRow.userRules.help, anchor: .row(.userRules)) {
+                if !rulesText.isEmpty {
+                    Text(SettingsL10n.APIKeys.ruleCount(rulesText.split(separator: "\n").count))
+                        .font(.burin(BurinFontSize.label))
+                        .foregroundColor(BurinColors.textMuted)
+                }
+            }
         }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.userRules)
     }
 }

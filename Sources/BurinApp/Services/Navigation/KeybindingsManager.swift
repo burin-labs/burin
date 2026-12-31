@@ -79,10 +79,20 @@ enum KeybindingAction: String, CaseIterable, Codable, Sendable {
         CommandLabel.name(commandId: rawValue) ?? rawValue
     }
 
-    var category: String {
+    /// Groups in the Settings shortcut list, in the order it shows them.
+    enum Category: String, CaseIterable {
+        case editor = "Editor"
+        case navigation = "Navigation"
+        case debugging = "Debugging"
+        case files = "Files"
+        case system = "System"
+        case ai = "AI"
+    }
+
+    var category: Category {
         switch self {
         case .gotoDefinition, .peekDefinition, .findReferences, .renameSymbol, .quickInfo:
-            return "Editor"
+            return .editor
         case .toggleLineComment, .deleteLine, .duplicateLine, .moveLineUp, .moveLineDown,
              .selectLine, .selectNextOccurrence, .selectAllOccurrences,
              .foldAtCursor, .unfoldAtCursor, .indentLines, .outdentLines,
@@ -90,17 +100,17 @@ enum KeybindingAction: String, CaseIterable, Codable, Sendable {
              .insertLineAbove, .insertLineBelow,
              .skipNextOccurrence, .addCursorAbove, .addCursorBelow,
              .columnSelectAbove, .columnSelectBelow:
-            return "Editor"
+            return .editor
         case .commandPalette, .projectSearch, .openFolder, .settings:
-            return "Navigation"
+            return .navigation
         case .toggleBreakpoint, .debugContinue, .debugPause, .debugStepOver, .debugStepIn, .debugStepOut, .debugStop:
-            return "Debugging"
+            return .debugging
         case .save, .closeTab, .nextTab, .previousTab:
-            return "Files"
+            return .files
         case .toggleTerminal, .restartLSP:
-            return "System"
+            return .system
         case .focusAIChat, .sendSelectionToAI, .inlineAIEdit, .runLastBuild:
-            return "AI"
+            return .ai
         }
     }
 }

@@ -32,8 +32,8 @@ struct TruncatedContentView: View {
     private var fullContent: some View {
         let blocks = ChatContentBlockParser.parse(text + (isStreaming ? "\u{2588}" : ""))
         return VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                ContentBlockRendererView(block: block, isStreaming: isStreaming)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                ContentBlockRendererView(block: block, isStreaming: isStreaming && index == blocks.count - 1)
             }
         }
     }

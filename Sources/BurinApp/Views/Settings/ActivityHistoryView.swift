@@ -14,8 +14,7 @@ struct ActivityHistoryView: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
+        Section {
             spendSummary
             if let errorMessage {
                 Text(errorMessage)
@@ -26,31 +25,15 @@ struct ActivityHistoryView: View {
                     .font(.burin(BurinFontSize.body))
                     .foregroundColor(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
-                        ActivityHistoryRow(entry: entry)
-                    }
+                ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                    ActivityHistoryRow(entry: entry)
                 }
             }
-        }
-        .settingsSectionCard()
-        .settingsSearchAnchor(SettingsRow.activityHistory)
-        .onAppear(perform: refresh)
-    }
-
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(SettingsRow.activityHistory.title)
-                    .font(.system(.headline))
-                    .foregroundColor(BurinColors.accent)
-                Text(SettingsRow.activityHistory.help)
-                    .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(BurinColors.textMuted)
+        } header: {
+            SettingsSectionHeader(SettingsRow.activityHistory.title, help: SettingsRow.activityHistory.help, anchor: .row(.activityHistory)) {
+                Button("Refresh", action: refresh)
             }
-            Spacer()
-            Button("Refresh", action: refresh)
-                .font(.burin(BurinFontSize.label))
+            .onAppear(perform: refresh)
         }
     }
 
@@ -105,10 +88,7 @@ private struct ActivityHistoryRow: View {
                     .textSelection(.enabled)
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(BurinColors.surfaceSubtle)
-        .continuousCornerRadius(BurinCornerRadius.sm)
         .accessibilityElement(children: .combine)
     }
 
