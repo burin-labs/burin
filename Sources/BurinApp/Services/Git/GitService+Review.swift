@@ -367,13 +367,13 @@ extension GitService {
         return nil
     }
 
-    /// Git in a project folder. Until the folder is trusted this only reads.
     private nonisolated static func mayChange(_ directory: String, openedFolder: String?) async -> Bool {
         await Task.detached(priority: .userInitiated) {
             [directory, openedFolder].compactMap { $0 }.contains(where: WorkspaceTrustStore.shared.allowsProjectPrograms(in:))
         }.value
     }
 
+    /// Git in a project folder. Until the folder is trusted this only reads.
     nonisolated static func runGit(
         _ arguments: [String], at directory: String, openedFolder: String? = nil, trusted: Bool? = nil
     ) async -> GitProcessResult {
