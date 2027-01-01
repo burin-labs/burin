@@ -39,6 +39,7 @@ mod misc;
 mod parse_feedback;
 mod plan_document_workspace;
 mod prompt_checkpoint;
+mod question;
 mod review_recovery;
 mod session_control;
 mod session_inputs;

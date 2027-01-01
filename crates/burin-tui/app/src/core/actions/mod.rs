@@ -290,6 +290,12 @@ pub fn resolve_key(app: &App, resolver: &mut ChordResolver<'_>, key: KeyEvent) -
         return Action::Ignore;
     }
 
+    let stops = key.code == KeyCode::Esc
+        || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL));
+    if !stops && app.approval_ignores_keys() {
+        return Action::Ignore;
+    }
+
     // A mounted modal/overlay owns the keyboard: arrows navigate, Enter
     // confirms, Esc dismisses, and (for the pickers) printable chars + backspace
     // edit the filter query. Ctrl+C still quits everywhere.
