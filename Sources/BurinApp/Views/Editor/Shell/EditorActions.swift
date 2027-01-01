@@ -633,13 +633,33 @@ extension EditorView {
         UnsavedChangesManager.shared.cacheUnsavedContent()
     }
 
-    func restoreWorkspaceState() -> Bool {
+    /// Keeps a project's tabs for next time and closes them.
+    func leaveProjectTabs(of workspace: Workspace?) {
+        if let workspace {
+            if restoredRoot == workspace.primary.path {
+                workspaceManager.save(state: currentWorkspaceState(), for: workspace)
+            }
+            resetEditorStateForWorkspaceSwitch()
+        }
+        restoredRoot = nil
+    }
+
+    /// Brings a project's last tabs back, once, however often and from whichever
+    /// mode it is opened. They come back behind what the user opened meanwhile.
+    func bringBackProjectTabs(of root: String) {
+        guard restoredRoot != root else { return }
+        restoreWorkspaceState()
+        restoredRoot = root
+        saveWorkspaceState()
+    }
+
+    private func restoreWorkspaceState() {
         guard let workspace = fileSystem.workspace,
-              let state = workspaceManager.load(for: workspace) else { return false }
+              let state = workspaceManager.load(for: workspace) else { return }
         let root = workspace.primary.path
-        // Opening a project takes a while. What the user opened meanwhile stays
-        // in front, and the last tabs come back behind it.
-        let canSelect = hasNothingOpen
+        // A file asked for from outside Burin opens right after this.
+        let isFileComing = conversation.pendingSystemIntegrationAction?.action.opensSpecificFile(inProject: root) == true
+        let canSelect = hasNothingOpen && !isFileComing
 
         paneSizes.fileTree = CGFloat(state.fileTreeWidth)
         paneSizes.assistant = CGFloat(state.llmPanelWidth)
@@ -689,7 +709,6 @@ extension EditorView {
                 activateHomeDashboard()
             }
         }
-        return true
     }
 
     func openInitialProjectLandingIfNeeded() async {

@@ -28,16 +28,8 @@ extension EditorView {
             return
         }
 
-        if let oldWorkspace {
-            if restoredRoot == oldRoot { workspaceManager.save(state: currentWorkspaceState(), for: oldWorkspace) }
-            ChatHistoryService.shared.flushPendingSave()
-        }
-
-        if oldRoot != nil {
-            resetEditorStateForWorkspaceSwitch()
-        }
-
-        restoredRoot = nil
+        if oldWorkspace != nil { ChatHistoryService.shared.flushPendingSave() }
+        leaveProjectTabs(of: oldWorkspace)
         isOpeningProject = newRoot != nil
         defer { isOpeningProject = false }
 
@@ -49,22 +41,12 @@ extension EditorView {
             seedPendingHandoffIfNeeded(for: workspace)
         }
 
-        let shouldOpenTargetFileOnly = newRoot.map { root in
+        let isFileComing = newRoot.map { root in
             conversation.pendingSystemIntegrationAction?.action.opensSpecificFile(inProject: root) == true
         } ?? false
-        let restoredWorkspace = shouldOpenTargetFileOnly ? false : restoreWorkspaceState()
-        restoredRoot = newRoot
-        saveWorkspaceState() // with the tabs opened meanwhile
+        if let newRoot { bringBackProjectTabs(of: newRoot) }
         applyAutomationBootstrapIfNeeded()
-        if !shouldOpenTargetFileOnly && (!restoredWorkspace || (
-            selectedFilePath == nil &&
-            openTabPaths.isEmpty &&
-            activeCanvasId == nil &&
-            activeMultibufferId == nil &&
-            !isHomeTabActive
-        )) {
-            await openInitialProjectLandingIfNeeded()
-        }
+        if !isFileComing { await openInitialProjectLandingIfNeeded() }
 
         if CrashDetectionService.shared.previousSessionCrashed {
             let files = CrashDetectionService.shared.recoverableFiles()

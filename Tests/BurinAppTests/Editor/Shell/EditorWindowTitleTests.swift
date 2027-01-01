@@ -38,6 +38,7 @@ final class EditorWindowTitleTests: XCTestCase {
     override func tearDown() async throws {
         for window in windows { window.contentView = nil }
         windows = []
+        UnsavedChangesManager.shared.openDocuments = [:]
         unsetenv("BURIN_UI_AUTOMATION")
         unsetenv("BURIN_UI_TEST_PROJECT_PATH")
         UserDefaults.standard.setVolatileDomain(savedArguments, forName: UserDefaults.argumentDomain)
@@ -88,39 +89,101 @@ final class EditorWindowTitleTests: XCTestCase {
     /// A project takes a while to open, and its last tabs come back at the end.
     func testAFileOpenedMeanwhileStaysInFrontOfTheRestoredTabs() throws {
         let name = project.lastPathComponent
-        saveTabs()
+        saveTabs(["one.txt", "two.txt"], of: project)
         try "three.txt".write(to: project.appendingPathComponent("three.txt"), atomically: true, encoding: .utf8)
         let services = EditorServices()
         let window = openWindow(services)
         XCTAssertTrue(wait { window.title == name })
         XCTAssertEqual(openFiles(), [], "the tabs were back before the file was opened")
         open("three.txt")
-        // The app says when it is done, which takes as long as its helper
-        // processes need on this machine. The limit only ends a hang.
-        XCTAssertTrue(wait(600) { services.conversation.openingWorkspace == nil }, "the project never finished opening")
+        waitUntilOpened(project, services)
         XCTAssertEqual(openFiles(), ["one.txt", "three.txt", "two.txt"])
         expectTitle("\(name) \u{2014} three.txt", in: window, "after the tabs are back")
     }
 
     func testLeavingAgentModeBringsBackTheLastTabs() throws {
-        let name = project.lastPathComponent
-        saveTabs()
+        saveTabs(["one.txt", "two.txt"], of: project)
+        saveAgentMode(true)
+        let services = EditorServices()
+        let window = openWindow(services)
+        waitUntilOpened(project, services)
+        setAgentMode(false)
+        expectTitle("\(project.lastPathComponent) \u{2014} two.txt", in: window, "leaving agent mode")
+        XCTAssertEqual(openFiles(), ["one.txt", "two.txt"])
+    }
+
+    /// Opening a file leaves agent mode, here while the project is still opening.
+    func testAFileOpenedFromAgentModeKeepsTheLastTabs() throws {
+        saveTabs(["one.txt", "two.txt"], of: project)
+        try "three.txt".write(to: project.appendingPathComponent("three.txt"), atomically: true, encoding: .utf8)
         saveAgentMode(true)
         let services = EditorServices()
         let window = openWindow(services)
         XCTAssertTrue(wait { services.conversation.openingWorkspace != nil })
-        XCTAssertTrue(wait(600) { services.conversation.openingWorkspace == nil }, "the project never finished opening")
-        setAgentMode(false)
-        expectTitle("\(name) \u{2014} two.txt", in: window, "leaving agent mode")
-        XCTAssertEqual(openFiles(), ["one.txt", "two.txt"])
+        open("three.txt")
+        waitUntilOpened(project, services)
+        expectTitle("\(project.lastPathComponent) \u{2014} three.txt", in: window, "after the tabs are back")
+        XCTAssertEqual(openFiles(), ["one.txt", "three.txt", "two.txt"])
     }
 
-    /// The tabs that were open when the project was last closed, two.txt in front.
-    private func saveTabs() {
+    func testAnotherProjectInAgentModeGetsItsOwnTabs() throws {
+        let other = try makeOtherProject()
+        saveTabs(["one.txt", "two.txt"], of: project)
+        saveTabs(["four.txt"], of: other)
+        saveAgentMode(true)
+        let services = EditorServices()
+        let window = openWindow(services)
+        waitUntilOpened(project, services)
+        XCTAssertTrue(SystemIntegrationActionHandler.shared.handle(.openProject(path: other.path)))
+        waitUntilOpened(other, services)
+        setAgentMode(false)
+        expectTitle("\(other.lastPathComponent) \u{2014} four.txt", in: window, "the other project")
+        XCTAssertEqual(openFiles(), ["four.txt"])
+        XCTAssertEqual(savedTabs(of: project), ["one.txt", "two.txt"])
+    }
+
+    /// As from Finder, for a project that is not open yet.
+    func testAFileOpenedWithItsProjectKeepsTheLastTabs() throws {
+        let other = try makeOtherProject()
+        saveTabs(["four.txt"], of: other)
+        let services = EditorServices()
+        let window = openWindow(services)
+        waitUntilOpened(project, services)
+        let file = other.appendingPathComponent("five.txt").path
+        XCTAssertTrue(SystemIntegrationActionHandler.shared.handle(.openFile(path: file, projectPath: other.path)))
+        waitUntilOpened(other, services)
+        expectTitle("\(other.lastPathComponent) \u{2014} five.txt", in: window, "the file asked for")
+        XCTAssertEqual(openFiles(), ["five.txt", "four.txt"])
+    }
+
+    private func makeOtherProject() throws -> URL {
+        let other = project.appendingPathComponent("Other-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        for name in ["four.txt", "five.txt"] {
+            try name.write(to: other.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        return other
+    }
+
+    /// The tabs that were open when a project was last closed, the last one in front.
+    private func saveTabs(_ names: [String], of project: URL) {
         var saved = WorkspaceState.empty
-        saved.openTabPaths = ["one.txt", "two.txt"].map { project.appendingPathComponent($0).path }
-        saved.selectedFilePath = saved.openTabPaths[1]
+        saved.openTabPaths = names.map { project.appendingPathComponent($0).path }
+        saved.selectedFilePath = saved.openTabPaths.last
         WorkspaceStateManager.shared.saveImmediately(state: saved, for: Workspace(primaryPath: project.path))
+    }
+
+    private func savedTabs(of project: URL) -> [String] {
+        let saved = WorkspaceStateManager.shared.load(for: Workspace(primaryPath: project.path))
+        return (saved?.openTabPaths ?? []).map { ($0 as NSString).lastPathComponent }
+    }
+
+    /// The app says when it is done, which takes as long as its helper processes
+    /// need on this machine. The limit only ends a hang.
+    private func waitUntilOpened(_ project: URL, _ services: EditorServices) {
+        XCTAssertTrue(wait(600) {
+            services.conversation.projectRoot == project.path && services.conversation.openingWorkspace == nil
+        }, "the project never finished opening")
     }
 
     private func openFiles() -> [String] {
