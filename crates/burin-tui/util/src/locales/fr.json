@@ -4,7 +4,7 @@
   "Prompt edits for `--branch-from`: a JSON array of Harn source edits": "Modifications du prompt pour `--branch-from` : un tableau JSON de modifications du code source Harn",
   "Run the tool's check in this project, which promotion requires": "Exécuter la vérification de l'outil dans ce projet, ce que la promotion exige",
   "Serve exactly N recorded model calls instead of planning from the edits": "Rejoue exactement N appels au modèle enregistrés au lieu de déterminer lesquels rejouer à partir des modifications",
-  "Session to keep however old it is (`sweep` only). Repeat for more.": "Session à conserver quel que soit son âge (`sweep` uniquement). Répéter pour en indiquer d’autres.",
+  "Session to keep however old it is (`sweep` only). Repeat for more": "Session à conserver quel que soit son âge (`sweep` uniquement). Répéter pour en indiquer d’autres",
   "{name} needs an API key. Press k to add one.": "{name} nécessite une clé API. Appuyez sur k pour en ajouter une.",
   "Type a task and press Enter to start.": "Saisissez une tâche et appuyez sur Entrée.",
   " of the ${cap:.4} cap": " sur un plafond de ${cap:.4}",
