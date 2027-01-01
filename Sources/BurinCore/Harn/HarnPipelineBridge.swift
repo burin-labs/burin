@@ -561,10 +561,6 @@ public final class HarnPipelineBridge: HarnPipelineDelegate, Sendable {
         mutateTrace { $0.endPhase(name: phase, success: success) }
     }
 
-    public func pipelineDidCallBuiltin(_ name: String, args: [String]) {
-        // Optionally update progress for long-running builtins
-    }
-
     public func pipelineDidFinishBuiltin(_ name: String, duration: TimeInterval) {
         mutateTrace { $0.recordBuiltin(name: name, duration: duration) }
     }
@@ -579,16 +575,6 @@ public final class HarnPipelineBridge: HarnPipelineDelegate, Sendable {
         progress.phase = .fixing
         progress.fixCycle = attempt
         delegate?.agentDidUpdateProgress(progress)
-    }
-
-    public func pipelineDidStartParallel(count: Int, label: String?) {
-        let (step, delegate) = state.withLock { ($0.currentStep, $0.agentDelegate) }
-        let desc = label.map { "\($0) (\(count) parallel)" } ?? "\(count) parallel tasks"
-        delegate?.agentDidUpdateProgress(AgentProgress(
-            currentStep: step,
-            description: desc,
-            startTime: startTime
-        ))
     }
 
     public func pipelineDidFinishParallelItem(index: Int, of total: Int) {

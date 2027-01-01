@@ -374,6 +374,7 @@ impl App {
         let echo_id = self.ensure_prompt_echo(text, echoed_message_id.as_deref());
         let prompt_identity = self.prompt_identity(&echo_id);
         self.begin_turn_state(text, Some(prompt_identity.clone()));
+        self.warn_if_shown_chat_was_deleted();
         let mut params = burin_tui_protocol::session_prompt_content_params(&session_id, blocks);
         params["messageId"] = serde_json::json!(prompt_identity);
         let id = transport.request(burin_tui_protocol::method::SESSION_PROMPT, params)?;

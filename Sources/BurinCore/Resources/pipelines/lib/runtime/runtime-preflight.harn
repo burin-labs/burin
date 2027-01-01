@@ -29,13 +29,6 @@ pub fn runtime_preflight_receipt(raw_session_id: string) -> RuntimePreflightRece
   }
 }
 
-/** Validate an untrusted persisted receipt against the product-owned contract. */
-pub fn runtime_preflight_receipt_is_valid(value: unknown) -> bool {
-  return schema_is(value, RuntimePreflightReceipt)
-    && value.prepared_components
-      == {bootstrap_context: true, system_prompt: true, agent_options: true}
-}
-
 /** Emit the product-owned receipt into the same durable stream as model-call checkpoints. */
 pub fn emit_runtime_preflight_receipt(agent: HarnessAgent, session_id: string) -> nil {
   const receipt = runtime_preflight_receipt(session_id)

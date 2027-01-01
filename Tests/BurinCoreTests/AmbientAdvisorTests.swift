@@ -131,14 +131,14 @@ final class AmbientAdvisorTests: XCTestCase {
         XCTAssertTrue(signals.allSatisfy { $0.confidence >= 0.9 })
     }
 
-    func testOfflineEvalPrecisionNoiseAndLatency() {
-        let cases = [
-            AmbientAdvisorEvalCase(
+    func testAdvisorSpeaksOnlyOnAGroundedSignalWhileIdle() {
+        let cases: [(id: String, input: AmbientAdvisorEvaluationInput, expectedTipID: String?)] = [
+            (
                 id: "diagnostic",
                 input: input(signals: [diagnosticSignal]),
                 expectedTipID: "editor.diagnostics.errors"
             ),
-            AmbientAdvisorEvalCase(
+            (
                 id: "stale-context",
                 input: input(signals: AmbientAdvisorSignals.make(
                     contextReadiness: staleReadiness,
@@ -148,12 +148,12 @@ final class AmbientAdvisorTests: XCTestCase {
                 )),
                 expectedTipID: "context.readiness.refresh"
             ),
-            AmbientAdvisorEvalCase(
+            (
                 id: "no-signal-noise",
                 input: input(signals: []),
                 expectedTipID: nil
             ),
-            AmbientAdvisorEvalCase(
+            (
                 id: "low-confidence-noise",
                 input: input(signals: [
                     AmbientAdvisorSignal(
@@ -169,7 +169,7 @@ final class AmbientAdvisorTests: XCTestCase {
                 ]),
                 expectedTipID: nil
             ),
-            AmbientAdvisorEvalCase(
+            (
                 id: "typing-noise",
                 input: AmbientAdvisorEvaluationInput(
                     enabled: true,
@@ -182,15 +182,10 @@ final class AmbientAdvisorTests: XCTestCase {
             )
         ]
 
-        let summary = AmbientAdvisorOfflineEvaluator.evaluate(cases: cases)
-
-        XCTAssertEqual(summary.correct, cases.count)
-        XCTAssertEqual(summary.falsePositive, 0)
-        XCTAssertEqual(summary.falseNegative, 0)
-        XCTAssertEqual(summary.wrongTip, 0)
-        XCTAssertEqual(summary.precisionAt1, 1)
-        XCTAssertEqual(summary.silenceAccuracy, 1)
-        XCTAssertLessThan(summary.maxLatencyMs, 50)
+        for example in cases {
+            let tip = AmbientAdvisorEvaluator.evaluate(example.input, config: .default).tip
+            XCTAssertEqual(tip?.id, example.expectedTipID, example.id)
+        }
     }
 
     func testMetricsRates() {

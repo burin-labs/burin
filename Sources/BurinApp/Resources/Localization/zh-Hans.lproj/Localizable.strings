@@ -1811,6 +1811,9 @@
 "Never refreshed" = "从未刷新";
 "New" = "新建";
 "New Canvas" = "新建画布";
+"New commits arrived. Check that your line comments are still on the right lines." = "有新的提交。请检查行评论是否仍在正确的行上。";
+"Files not shown by GitHub: %lld. You can comment or request changes, but not approve." = "GitHub 未显示的文件数：%1$lld。你可以评论或请求更改，但不能批准。";
+"The chat is busy. Try again when it has finished." = "聊天正忙。请等它完成后再试。";
 "New File" = "新建文件";
 "New File..." = "新建文件...";
 "New Folder" = "新建文件夹";

@@ -28,19 +28,6 @@ public struct HarnAgentsSSEEvent: Sendable, Equatable {
     }
 }
 
-public struct HarnAgentsSSEParser: Sendable {
-    public init() {}
-
-    public func parse(_ text: String) -> [HarnAgentsSSEEvent] {
-        var parser = StatefulHarnAgentsSSEParser()
-        var events = parser.append(text)
-        if let tail = parser.finish() {
-            events.append(tail)
-        }
-        return events
-    }
-}
-
 public struct StatefulHarnAgentsSSEParser: Sendable {
     private var pendingText = ""
     private var eventId: String?

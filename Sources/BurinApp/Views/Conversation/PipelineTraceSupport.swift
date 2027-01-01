@@ -44,14 +44,6 @@ enum PipelineTracePresentation {
         }
     }
 
-    static func groupedEvents(from trace: PipelineTrace) -> [PipelineTraceEventGroup] {
-        makeEventGroups(trace.steps.flatMap(\.events))
-    }
-
-    static func groupedEvents(from trace: PipelineTrace, transcriptStore: TranscriptStore?) -> [PipelineTraceEventGroup] {
-        makeEventGroups(events(from: trace, transcriptStore: transcriptStore))
-    }
-
     static func events(from trace: PipelineTrace, transcriptStore: TranscriptStore?) -> [PipelineTrace.SpanEvent] {
         let toolEvents = transcriptStore?.entries.compactMap { entry -> PipelineTrace.SpanEvent? in
             guard case .toolCall(let toolCall) = entry else { return nil }

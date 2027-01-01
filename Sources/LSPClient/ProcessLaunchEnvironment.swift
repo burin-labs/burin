@@ -23,12 +23,6 @@ enum ProcessLaunchEnvironment {
         return environment
     }
 
-    static func runtimeCandidates(named name: String) -> [String] {
-        pathPrefixes(homeDirectory: PlatformEnvironment.homeDirectory()).map { prefix in
-            (prefix as NSString).appendingPathComponent(name)
-        }
-    }
-
     private static func mergedPath(base: String?, homeDirectory: String?) -> String {
         let currentPath = base ?? defaultPath
         let resolved = pathPrefixes(homeDirectory: homeDirectory)

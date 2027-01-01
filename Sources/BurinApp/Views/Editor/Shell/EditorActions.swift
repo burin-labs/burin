@@ -631,6 +631,7 @@ extension EditorView {
                 workspaceManager.saveImmediately(state: currentWorkspaceState(), for: workspace)
             }
             resetEditorStateForWorkspaceSwitch()
+            gitHubService.leave(workspace.primary.path)
         }
         restoredRoot = nil
     }
