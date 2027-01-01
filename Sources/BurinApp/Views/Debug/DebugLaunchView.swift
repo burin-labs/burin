@@ -18,6 +18,7 @@ struct DebugLaunchView: View {
     let projectRoot: String
     @Binding var isPresented: Bool
 
+    @Environment(\.projectWindowServices) private var window
     @State private var debugType: DebugType = .python
     @State private var program = ""
     @State private var arguments = ""
@@ -284,7 +285,8 @@ struct DebugLaunchView: View {
             await debugManager.startSession(
                 config: config,
                 projectRoot: projectRoot,
-                launchArgs: launchConfig
+                launchArgs: launchConfig,
+                in: window
             )
         }
     }

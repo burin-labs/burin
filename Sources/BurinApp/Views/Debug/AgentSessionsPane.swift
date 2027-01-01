@@ -53,7 +53,7 @@ struct AgentSessionsPane: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openSubagentTranscript)) { notification in
+        .onWindowCommand(.openSubagentTranscript) { notification in
             guard let intent = SubagentTranscriptOpenIntent.from(userInfo: notification.userInfo),
                   let session = matchingSession(for: intent) else {
                 return

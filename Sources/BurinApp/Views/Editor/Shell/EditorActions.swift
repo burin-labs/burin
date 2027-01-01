@@ -356,8 +356,15 @@ extension EditorView {
     private func remapDraftDocument(from oldPath: String, to newPath: String) {
         guard let doc = openDocuments[oldPath] else { return }
         doc.prepareForFirstSave(at: newPath)
-        openDocuments.rename(oldPath, to: newPath)
-        openTabPaths = openTabPaths.map { $0 == oldPath ? newPath : $0 }
+        OpenDocuments.rename(oldPath, to: newPath)
+        editorActionsLogger.info(
+            "Promoted untitled draft from \(oldPath, privacy: .private(mask: .hash)) to \(newPath, privacy: .private(mask: .hash))"
+        )
+    }
+
+    /// A draft got its name, here or in the question asked before closing.
+    func followRename(from oldPath: String, to newPath: String) {
+        openTabPaths = openTabPaths.filter { $0 != newPath }.map { $0 == oldPath ? newPath : $0 }
         tabCloseRequest?.paths = tabCloseRequest?.paths.map { $0 == oldPath ? newPath : $0 } ?? []
 
         if pinnedTabPaths.contains(oldPath) {
@@ -374,9 +381,10 @@ extension EditorView {
         if let session = mergeConflictSessions.removeValue(forKey: oldPath) {
             mergeConflictSessions[newPath] = session
         }
-        editorActionsLogger.info(
-            "Promoted untitled draft from \(oldPath, privacy: .private(mask: .hash)) to \(newPath, privacy: .private(mask: .hash))"
-        )
+        // At once: the window or Burin may close right after this.
+        if let workspace = fileSystem.workspace, restoredRoot == workspace.primary.path {
+            workspaceManager.saveImmediately(state: currentWorkspaceState(), for: workspace)
+        }
     }
 
     // MARK: - Utilities
