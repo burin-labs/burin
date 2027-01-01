@@ -49,13 +49,6 @@ pub struct ScanResult {
   files: list<ScanFileFact>
 }
 
-/** Stable prompt-facing summary projected from `ScanProjectFacts`. */
-pub struct ProjectScanSummary {
-  repo_map: string
-  lang_summary: string
-  overview: string
-}
-
 /** One independently discovered project root. `marker_language` comes from its project marker. */
 pub struct ProjectTopologyEntry {
   path: string
@@ -72,13 +65,6 @@ pub struct ProjectTopology {
   projects: list<ProjectTopologyEntry>
   project_count: int
   is_monorepo: bool
-}
-
-/** Closed IDE context fields consumed by prompt assembly. */
-pub struct ProjectIDEContext {
-  user_rules: string
-  lsp_context: string
-  project_context: string
 }
 
 /** Closed tool-bearing event projection retained from a workflow transcript. */
@@ -116,19 +102,6 @@ pub struct WorkflowToolRecording {
   rejected: bool
   arguments: HostValueMap
   result: unknown
-}
-
-/** Stable project snapshot shape consumed by prompt-section assembly. */
-pub struct ProjectStateSnapshot {
-  project_root: string
-  scan: ProjectScanSummary
-  topology: ProjectTopology
-  test_commands: HostCommandMap
-  build_commands: HostCommandMap
-  ide_context: ProjectIDEContext
-  agent_instructions: string
-  lessons: string
-  mcp_config: string
 }
 
 /** Durable workflow run record fields the Harn adapter reads. */
@@ -253,15 +226,6 @@ fn host_string_map(raw: unknown) -> HostCommandMap {
   return commands
 }
 
-fn project_ide_context_from_value(raw: unknown) -> ProjectIDEContext {
-  const source = as_dict(raw)
-  return ProjectIDEContext {
-    user_rules: to_string(source?.userRules ?? source?.user_rules ?? ""),
-    lsp_context: to_string(source?.lspContext ?? source?.lsp_context ?? ""),
-    project_context: to_string(source?.projectContext ?? source?.project_context ?? ""),
-  }
-}
-
 fn host_bool_or(raw: unknown, fallback: bool) -> bool {
   if type_of(raw) == "bool" {
     return raw
@@ -372,31 +336,6 @@ pub fn project_topology_from_value(raw: unknown) -> ProjectTopology {
     projects: projects,
     project_count: to_int(source?.project_count ?? source?.projectCount) ?? len(projects),
     is_monorepo: host_bool_or(source?.is_monorepo ?? source?.isMonorepo, len(projects) > 1),
-  }
-}
-
-fn project_scan_summary_from_value(raw: unknown) -> ProjectScanSummary {
-  const source = as_dict(raw)
-  return ProjectScanSummary {
-    repo_map: to_string(source?.repo_map ?? source?.repoMap ?? ""),
-    lang_summary: to_string(source?.lang_summary ?? source?.langSummary ?? ""),
-    overview: to_string(source?.overview ?? ""),
-  }
-}
-
-/** Coerce raw host project state into the typed snapshot. */
-pub fn project_state_from_value(raw: unknown) -> ProjectStateSnapshot {
-  const source = as_dict(raw)
-  return ProjectStateSnapshot {
-    project_root: to_string(source?.project_root ?? ""),
-    scan: project_scan_summary_from_value(source?.scan ?? {}),
-    topology: project_topology_from_value(source?.topology ?? {}),
-    test_commands: host_string_map(source?.test_commands ?? {}),
-    build_commands: host_string_map(source?.build_commands ?? {}),
-    ide_context: project_ide_context_from_value(source?.ide_context ?? {}),
-    agent_instructions: to_string(source?.agent_instructions ?? ""),
-    lessons: to_string(source?.lessons ?? ""),
-    mcp_config: to_string(source?.mcp_config ?? ""),
   }
 }
 

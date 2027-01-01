@@ -27,21 +27,6 @@ import {
 } from "./review-round-budget"
 import { review_tradeoff_decision } from "./review-stated-tradeoffs"
 
-/**
- * Why a finding is or is not checked, as a closed vocabulary.
- *
- * `verified` is a claim someone ran a command against. `unverified` is a claim
- * nobody checked. `refused` is a claim nobody COULD check here, because the
- * command the reviewer needed was outside its authority.
- *
- * The third state is the point (bc#8060). Collapsing it into `unverified`
- * makes a reviewer the harness would not let gather evidence read exactly like
- * a reviewer that did not bother, and the number a reader draws a conclusion
- * from — how many findings were checked — then reports a confinement decision
- * as a model result.
- */
-pub const REVIEW_VERIFICATIONS: list<string> = ["verified", "unverified", "refused"]
-
 pub type ReviewEvidenceGate = "" | "gated" | "confirmed_thread"
 
 pub struct ReviewFindingAttribution {
@@ -100,7 +85,7 @@ pub struct ReviewFinding {
   severity: string
   evidence_command: string
   verified: bool
-  /** One of `REVIEW_VERIFICATIONS`. `verified` is the bool of the same name. */
+  /** The verification state by name. `verified` is the bool of the same name. */
   verification: string
   /** Why, in the reviewer's own words, when the state is not `verified`. */
   verification_reason: string
