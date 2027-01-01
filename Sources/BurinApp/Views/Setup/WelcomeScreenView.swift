@@ -161,7 +161,7 @@ private struct WelcomeRecentProjectRow: View {
 
             Spacer()
 
-            Text(RecentProjectsManager.relativeTime(from: project.lastOpened))
+            Text(project.lastOpened.timeAgo())
                 .font(.burin(BurinFontSize.label))
                 .foregroundColor(colors.editorLineNumber.opacity(0.6))
 

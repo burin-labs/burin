@@ -28,37 +28,13 @@ struct BlameLine: Equatable {
 
     /// Returns a human-readable relative time string.
     var relativeTime: String {
-        BlameLine.formatRelativeTime(from: date)
+        date.timeAgo()
     }
 
     /// Author name truncated to fit the blame gutter.
     func truncatedAuthor(_ maxChars: Int = 12) -> String {
         if author.count <= maxChars { return author }
         return String(author.prefix(maxChars - 1)) + "…"
-    }
-
-    static func formatRelativeTime(from date: Date) -> String {
-        let now = Date()
-        let seconds = now.timeIntervalSince(date)
-        guard seconds > 0 else { return "now" }
-
-        let minutes = Int(seconds / 60)
-        let hours = Int(seconds / 3600)
-        let days = Int(seconds / 86400)
-        let months = Int(seconds / (86400 * 30))
-        let years = Int(seconds / (86400 * 365))
-
-        if minutes < 60 {
-            return "\(max(1, minutes))m ago"
-        } else if hours < 24 {
-            return "\(hours)h ago"
-        } else if days < 30 {
-            return "\(days)d ago"
-        } else if months < 12 {
-            return "\(months)mo ago"
-        } else {
-            return "\(years)y ago"
-        }
     }
 }
 
