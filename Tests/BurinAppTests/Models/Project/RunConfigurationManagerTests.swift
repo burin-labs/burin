@@ -137,6 +137,31 @@ final class RunConfigurationManagerTests: XCTestCase {
         XCTAssertEqual(manager.configurations.map(\.name), ["Build", "Build for release"])
     }
 
+    func testAChosenCommandIsStillChosenWhenTheProjectOpensAgain() async throws {
+        let key = "burin_selectedRunConfig"
+        let before = UserDefaults.standard.string(forKey: key)
+        defer { UserDefaults.standard.set(before, forKey: key) }
+        try #"{"scripts": {"dev": "vite", "build": "tsc", "lint": "eslint ."}}"#.write(
+            toFile: (tempDir as NSString).appendingPathComponent("package.json"), atomically: true, encoding: .utf8
+        )
+        let first = RunConfigurationManager(configDirectory: runConfigDir)
+        await first.loadForProject(tempDir)
+        let chosen = try XCTUnwrap(first.configurations.last)
+        XCTAssertNotEqual(chosen.id, first.configurations.first?.id)
+        first.selectConfiguration(id: chosen.id)
+
+        let second = RunConfigurationManager(configDirectory: runConfigDir)
+        await second.loadForProject(tempDir)
+        XCTAssertEqual(second.selectedConfig?.name, chosen.name)
+
+        // The person's own entries hide a found one that runs the same.
+        second.addConfiguration(RunConfiguration(name: "Serve", command: "npx serve"))
+        second.addConfiguration(RunConfiguration(name: "Mine", command: chosen.command))
+        let third = RunConfigurationManager(configDirectory: runConfigDir)
+        await third.loadForProject(tempDir)
+        XCTAssertEqual(third.selectedConfig?.name, "Mine")
+    }
+
     func testTheMenuMarksTheConfigurationThatRuns() throws {
         guard #available(macOS 14.4, *) else { throw XCTSkip("NSHostingMenu needs macOS 14.4") }
         let manager = RunConfigurationManager(configDirectory: runConfigDir)

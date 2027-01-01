@@ -38,7 +38,7 @@ enum RunConfigType: String, Codable, CaseIterable {
 }
 
 struct RunConfiguration: Codable, Identifiable, Equatable {
-    let id: UUID
+    fileprivate(set) var id: UUID
     var name: String
     var command: String
     var arguments: String
@@ -81,6 +81,12 @@ extension RunConfiguration {
     /// folder, whatever they are called and whichever kind they are.
     func launchIdentity(projectRoot: String?) -> [String] {
         [resolvedWorkingDirectory(projectRoot: projectRoot), launchCommand]
+    }
+
+    /// The id of an entry Burin finds. It is the same each time the project
+    /// opens, so that a saved choice still fits.
+    func foundId(projectRoot: String?) -> UUID {
+        UUID(stableFor: "burin.run:" + launchIdentity(projectRoot: projectRoot).joined(separator: "\u{0}"))
     }
 
     func resolvedWorkingDirectory(projectRoot: String?) -> String {
@@ -148,17 +154,17 @@ class RunConfigurationManager: ObservableObject {
         guard projectPath == standardizedPath else { return }
         // Merge auto-detected configs that don't already exist by command scope.
         var known = Set(configurations.map { $0.launchIdentity(projectRoot: standardizedPath) })
-        for config in detected where known.insert(config.launchIdentity(projectRoot: standardizedPath)).inserted {
+        for var config in detected where known.insert(config.launchIdentity(projectRoot: standardizedPath)).inserted {
+            config.id = config.foundId(projectRoot: standardizedPath)
             configurations.append(config)
         }
-        // Restore previously selected config, or default to first
-        if let savedId = UserDefaults.standard.string(forKey: "burin_selectedRunConfig"),
-           let uuid = UUID(uuidString: savedId),
-           configurations.contains(where: { $0.id == uuid }) {
-            selectedConfigId = uuid
-        } else if let first = configurations.first {
-            selectedConfigId = first.id
-        }
+        // Restore the choice. Someone may have added the chosen entry's command
+        // as their own since, which then stands in for it.
+        let saved = UserDefaults.standard.string(forKey: "burin_selectedRunConfig").flatMap(UUID.init(uuidString:))
+        let chosen = configurations.first { $0.id == saved }
+            ?? configurations.first { $0.foundId(projectRoot: standardizedPath) == saved }
+            ?? configurations.first
+        if let chosen { selectedConfigId = chosen.id }
     }
 
     func addConfiguration(_ config: RunConfiguration) {
