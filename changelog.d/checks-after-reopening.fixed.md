@@ -1,0 +1,1 @@
+- Checks on tool results keep working after you reopen a chat.
