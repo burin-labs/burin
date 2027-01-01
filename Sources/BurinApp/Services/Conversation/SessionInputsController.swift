@@ -6,7 +6,7 @@ import Combine
 
 @MainActor
 final class SessionInputsController: ObservableObject {
-    private(set) var storage = HostSessionInputs()
+    private(set) var storage = HostSessionInputs(mayOpenSavedCredentials: !SystemCredentialAccessPolicy.isDisabled())
     @Published private(set) var entries: [InputDescription] = []
     @Published private(set) var isSaving = false
     @Published var notice: String?
@@ -88,7 +88,7 @@ final class SessionInputsController: ObservableObject {
         isSaving = false
         storage.close()
         onReset?(storage)
-        storage = HostSessionInputs()
+        storage = HostSessionInputs(mayOpenSavedCredentials: !SystemCredentialAccessPolicy.isDisabled())
         notice = nil
         requestedName = nil
         refresh()

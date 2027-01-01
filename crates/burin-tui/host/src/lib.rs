@@ -57,8 +57,9 @@ mod workspace_builtins;
 pub use workers::{WorkerEvent, WorkerEventHook, WorkerLaunchHook, WorkersConfig};
 
 pub use credentials::{
-    credential_file_paths, encrypted_file::FileKey, harn_secret_store_access,
-    render_credential_listing, CredentialBackend, HarnSecretStoreAccess, ProviderCredentialStore,
+    credential_file_paths, declare_burin_process, encrypted_file::FileKey,
+    harn_secret_store_access, render_credential_listing, CredentialBackend, HarnSecretStoreAccess,
+    ProviderCredentialStore,
 };
 pub use env_diagnosis::StartupGrounding;
 pub use peer_coordination::{release_presence_lease, PeerCoordinationVerdict};

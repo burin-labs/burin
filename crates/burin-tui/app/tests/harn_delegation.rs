@@ -20,7 +20,6 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -117,7 +116,7 @@ fn run_headless_with_harn_and_env(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> (Value, i32) {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut cmd = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     cmd.arg("headless")
         .arg("--project")
         .arg(project)

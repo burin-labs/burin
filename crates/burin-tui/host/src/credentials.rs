@@ -55,6 +55,7 @@ use access_policy::{system_credential_access, CREDENTIAL_STORE_PATH_ENV};
 // Re-exported at the parent's path: sibling modules ask the credential store —
 // not a separate policy module — whether they may reach the operating system's
 // credential store, so the store stays the single seam they know about.
+pub use access_policy::declare_burin_process;
 #[cfg(test)]
 pub(crate) use access_policy::system_credential_access_for;
 pub(crate) use access_policy::{

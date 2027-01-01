@@ -1,18 +1,18 @@
 //! The credential policy, asserted from the shape the unit tests cannot see.
 //!
 //! An integration-test binary links `burin-tui-host` compiled *without*
-//! `cfg(test)`, so the `cfg!(test)` term of the test-process detector is false
-//! here and only the runtime terms can deny the operating-system credential
-//! store. That is also where the exposure in bc#6327 lives: the hundreds of
-//! `App::new*` call sites in `app/tests/` reach `ProviderCredentialStore::new`
-//! from exactly this kind of binary.
+//! `cfg(test)`, and never runs Burin's `main`, so nothing here declares the
+//! process to be Burin and the credential store must stay closed. That is also
+//! where the exposure in bc#6327 lives: the hundreds of `App::new*` call sites
+//! in `app/tests/` reach `ProviderCredentialStore::new` from exactly this kind
+//! of binary.
 
 use burin_tui_host::ProviderCredentialStore;
 use burin_tui_util::test_env::EnvGuard;
 
 #[test]
 fn an_integration_test_binary_resolves_an_inert_default_credential_store() {
-    // Clearing all three is the anti-vacuous guard: the store cannot come back
+    // Clearing them all is the anti-vacuous guard: the store cannot come back
     // disabled because the developer's shell happened to carry
     // `BURIN_SKIP_KEYCHAIN`, and it cannot come back file-backed because of an
     // ambient `BURIN_CREDENTIAL_STORE_PATH`.
@@ -20,6 +20,7 @@ fn an_integration_test_binary_resolves_an_inert_default_credential_store() {
         "BURIN_SKIP_KEYCHAIN",
         "BURIN_TEST_KEYCHAIN",
         "BURIN_CREDENTIAL_STORE_PATH",
+        "NEXTEST",
     ]);
 
     let store =
@@ -27,7 +28,8 @@ fn an_integration_test_binary_resolves_an_inert_default_credential_store() {
     assert!(
         store.is_disabled(),
         "an integration-test binary must not resolve a durable credential store; \
-         it would read and write the developer's real credentials"
+         it would read and write the developer's real credentials ({:?})",
+        std::env::current_exe()
     );
     // Inert, not merely non-keychain: no account is visible and no name is
     // reported from the developer's store.
