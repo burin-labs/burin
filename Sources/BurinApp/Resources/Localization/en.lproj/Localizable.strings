@@ -1997,6 +1997,7 @@
 "Not reported" = "Not reported";
 "Not selected" = "Not selected";
 "Not selected for restore" = "Not selected for restore";
+"Not sent" = "Not sent";
 "Not set" = "Not set";
 "Notebook cell" = "Notebook cell";
 "Notes" = "Notes";
@@ -3202,6 +3203,7 @@
 "Third-party extension — review its requested permissions before enabling." = "Third-party extension — review its requested permissions before enabling.";
 "This call's prompts have staged edits. The recording itself is unchanged." = "This call's prompts have staged edits. The recording itself is unchanged.";
 "This candidate was mined from repeated Code Mode composition runs." = "This candidate was mined from repeated Code Mode composition runs.";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat.";
 "This clears all messages in the current conversation. This can't be undone." = "This clears all messages in the current conversation. This can't be undone.";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "This clears the whole transcript and any open artifacts. This can't be undone.";
 "This combination is unavailable" = "This combination is unavailable";

@@ -98,6 +98,7 @@ extension ConversationManager {
             // `session/remind` so they land as lifecycle events instead
             // of mutating the user message.
             await runAgentLoop(preSessionReminders: preSessionReminders, userEntryID: userEntry.id)
+            await keepIfUnsent(userEntry.id)
             guard staged.conversationID == draftConversationID, staged.executionGeneration == executionGeneration else { return }
             isProcessing = false
             isCancelling = false

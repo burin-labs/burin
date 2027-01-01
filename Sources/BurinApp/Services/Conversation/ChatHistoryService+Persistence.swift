@@ -146,9 +146,10 @@ extension ChatHistoryService {
             return conversation
         }
         let listedSessions = Set(sessions.map(\.id))
-        let unlisted = current.filter { row in
-            guard let sessionID = row.canonicalSessionID else { return true }
-            return !listedSessions.contains(sessionID) && !sessionsBefore.contains(sessionID)
+        let unlisted = current.compactMap { row -> SavedConversation? in
+            guard let sessionID = row.canonicalSessionID else { return row }
+            guard !listedSessions.contains(sessionID) else { return nil }
+            return sessionsBefore.contains(sessionID) ? keepingUnsent(of: row) : row
         }
         unreadChats = unread
         // Before the messages are read: once a session server is up, the store is
@@ -161,6 +162,17 @@ extension ChatHistoryService {
         replaceConversations(unlisted + listed)
         hydrateCanonicalSessionTimelines()
         return true
+    }
+
+    /// What stays of a chat deleted elsewhere: the message that was not sent, in
+    /// a chat without a session, so sending it again starts a new one.
+    private func keepingUnsent(of row: SavedConversation) -> SavedConversation? {
+        let unsent = row.messages.filter(\.isUnsent)
+        guard !unsent.isEmpty, !waitingDeletions.contains(where: { $0.chatID == row.id || $0.chatID == nil }) else { return nil }
+        var kept = row
+        kept.messages = unsent
+        kept.history = initialHistory(conversationId: row.id)
+        return kept
     }
 
     private func replaceConversations(_ rows: [SavedConversation]) {

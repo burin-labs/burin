@@ -1997,6 +1997,7 @@
 "Not reported" = "Не сообщено";
 "Not selected" = "Не выбрано";
 "Not selected for restore" = "Не выбрано для восстановления";
+"Not sent" = "Не отправлено";
 "Not set" = "Не задано";
 "Notebook cell" = "Ячейка блокнота";
 "Notes" = "Заметки";
@@ -3202,6 +3203,7 @@
 "Third-party extension — review its requested permissions before enabling." = "Стороннее расширение — перед включением проверьте запрошенные им разрешения.";
 "This call's prompts have staged edits. The recording itself is unchanged." = "У подсказок этого вызова есть подготовленные изменения. Сама запись не изменилась.";
 "This candidate was mined from repeated Code Mode composition runs." = "Этот кандидат был получен из повторяющихся запусков композиции в Code Mode.";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "Этот чат был удалён в другом окне или приложении, поэтому сообщение не отправлено. «Повторить» отправит его в новом чате.";
 "This clears all messages in the current conversation. This can't be undone." = "Это очистит все сообщения в текущем разговоре. Это нельзя отменить.";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "Это очистит весь протокол и все открытые артефакты. Это нельзя отменить.";
 "This combination is unavailable" = "Эта комбинация недоступна";

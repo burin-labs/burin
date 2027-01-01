@@ -1997,6 +1997,7 @@
 "Not reported" = "Nicht gemeldet";
 "Not selected" = "Nicht ausgewählt";
 "Not selected for restore" = "Nicht für die Wiederherstellung ausgewählt";
+"Not sent" = "Nicht gesendet";
 "Not set" = "Nicht festgelegt";
 "Notebook cell" = "Notizbuchzelle";
 "Notes" = "Notizen";
@@ -3202,6 +3203,7 @@
 "Third-party extension — review its requested permissions before enabling." = "Erweiterung von Drittanbietern — prüfe die angeforderten Berechtigungen, bevor du sie aktivierst.";
 "This call's prompts have staged edits. The recording itself is unchanged." = "Die Eingabeaufforderungen dieses Aufrufs haben gestaffelte Änderungen. Die Aufzeichnung selbst ist unverändert.";
 "This candidate was mined from repeated Code Mode composition runs." = "Dieser Kandidat wurde aus wiederholten Code-Mode-Kompositionsläufen gewonnen.";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "Dieser Chat wurde in einem anderen Fenster oder einer anderen App gelöscht, daher wurde deine Nachricht nicht gesendet. „Erneut versuchen“ sendet sie in einem neuen Chat.";
 "This clears all messages in the current conversation. This can't be undone." = "Dies löscht alle Nachrichten in der aktuellen Unterhaltung. Dies kann nicht rückgängig gemacht werden.";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "Dies löscht das gesamte Transkript und alle geöffneten Artefakte. Dies kann nicht rückgängig gemacht werden.";
 "This combination is unavailable" = "Diese Kombination ist nicht verfügbar";
