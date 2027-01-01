@@ -56,7 +56,7 @@ final class ChatHistoryReloadTests: XCTestCase {
         let first = history.createConversation(title: "First")
         await settle()
         XCTAssertTrue(manager.startTurn("Say hello", images: [], contentBlocks: []))
-        try await waitUntil("the turn to start") { self.manager.isProcessing }
+        try await waitUntil("the message of a running turn") { self.manager.isProcessing && self.shown.contains("Say hello") }
         let second = history.createConversation(title: "Second")
         await settle(0.2)
         XCTAssertTrue(manager.entries.contains { $0.text == "Say hello" }, "a running turn keeps the pane")
