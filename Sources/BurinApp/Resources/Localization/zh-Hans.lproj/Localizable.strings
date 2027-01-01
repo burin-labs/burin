@@ -1,6 +1,8 @@
 "Trust this folder to use Git here." = "信任此文件夹后才能在此使用 Git。";
 "Trust this folder to run its code." = "信任此文件夹后才能运行其中的代码。";
 "Burin stopped this reply because the folder is no longer trusted." = "由于此文件夹不再受信任，Burin 已停止此回复。";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "Burin 工作期间，%@ 中的代码发生了变化。未替换任何内容。";
+"Open %@ to accept this edit. Nothing was replaced." = "打开 %@ 以接受此编辑。未替换任何内容。";
 "A server it started in the background may still be running." = "在后台启动的服务器可能仍在运行。";
 "Code intelligence is off until you trust it." = "信任此文件夹之前，代码智能处于关闭状态。";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "智能体的问题、审批以及已完成、失败或错过的工作流会话将显示在此处。";
@@ -298,7 +300,6 @@
 "Accepting…" = "正在接受…";
 "Accessibility" = "辅助功能";
 "Accessibility needs" = "无障碍需求";
-"Account" = "账户";
 "Acknowledgements" = "致谢";
 "Act auto" = "自动执行";
 "Act with approval" = "经批准后执行";
@@ -376,8 +377,6 @@
 "Agent tokens" = "代理 tokens";
 "Agent transcript" = "代理转录";
 "Agent-first mode" = "智能体优先模式";
-"Agents off" = "代理已关闭";
-"Agents ready" = "代理已就绪";
 "Agents will populate this timeline as they make autonomy decisions." = "代理将在做出自主决策时填充此时间线。";
 "All" = "全部";
 "All (%lld)" = "全部（%1$lld）";
@@ -821,7 +820,6 @@
 "Connect or run an MCP server, then refresh the catalog." = "连接或运行 MCP 服务器，然后刷新目录。";
 "Connect to this Burin server?" = "连接到此 Burin 服务器？";
 "Connected" = "已连接";
-"Connected agents: %lld" = "已连接的代理：%1$lld";
 "Connected as %@" = "已作为 %1$@ 连接";
 "Connected locally" = "已本地连接";
 "Connecting..." = "正在连接...";
@@ -2337,7 +2335,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "隐私已允许；这并不确认模型可达。";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "隐私：建议提示会发送到 %1$@；请查看提供商的数据政策。";
 "Privacy: suggestions stay on this machine." = "隐私：建议将保留在此机器上。";
-"Pro" = "专业版";
 "Proactive environment suggestions" = "主动式环境建议";
 "Probe Typecheck Selection" = "探测类型检查选择";
 "Probe facts" = "探测事实";
@@ -2974,12 +2971,10 @@
 "Sibling-project detection" = "同级项目检测";
 "Side effects" = "副作用";
 "Side-effect ceiling" = "副作用上限";
-"Sign in to enable Pro features" = "登录以启用 Pro 功能";
-"Sign in to sync your settings across devices." = "登录以在设备之间同步你的设置。";
 "Allow online AI?" = "允许使用在线 AI？";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "在线 AI 会接收您的问题及随附的文件。您可以在“设置”中更改此选项。";
 "Allow online AI" = "允许使用在线 AI";
-"Use AI paid for by Burin during the beta." = "测试期间使用由 Burin 付费的 AI。";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "使用您用自己的密钥设置的模型提供方。费用由各提供方直接向您收取。";
 "Keep AI requests on this Mac." = "仅在此 Mac 上处理 AI 请求。";
 "More privacy choices" = "更多隐私选项";
 "Signer fingerprint" = "签名者指纹";

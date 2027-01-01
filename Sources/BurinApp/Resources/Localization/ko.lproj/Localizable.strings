@@ -1,6 +1,8 @@
 "Trust this folder to use Git here." = "여기서 Git을 사용하려면 이 폴더를 신뢰하세요.";
 "Trust this folder to run its code." = "코드를 실행하려면 이 폴더를 신뢰하세요.";
 "Burin stopped this reply because the folder is no longer trusted." = "폴더를 더 이상 신뢰하지 않으므로 Burin이 이 답변을 중지했습니다.";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "Burin이 작업하는 동안 %@의 코드가 변경되었습니다. 바뀐 내용은 없습니다.";
+"Open %@ to accept this edit. Nothing was replaced." = "이 편집을 수락하려면 %@ 파일을 여세요. 바뀐 내용은 없습니다.";
 "A server it started in the background may still be running." = "백그라운드에서 시작한 서버가 아직 실행 중일 수 있습니다.";
 "Code intelligence is off until you trust it." = "신뢰할 때까지 코드 지원이 꺼져 있습니다.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "에이전트 질문, 승인, 완료되거나 실패하거나 놓친 워크플로 세션이 여기에 표시됩니다.";
@@ -298,7 +300,6 @@
 "Accepting…" = "수락 중…";
 "Accessibility" = "접근성";
 "Accessibility needs" = "접근성 요구 사항";
-"Account" = "계정";
 "Acknowledgements" = "감사의 말";
 "Act auto" = "자동 실행";
 "Act with approval" = "승인과 함께 실행";
@@ -376,8 +377,6 @@
 "Agent tokens" = "에이전트 토큰";
 "Agent transcript" = "에이전트 대화 내용";
 "Agent-first mode" = "에이전트 우선 모드";
-"Agents off" = "에이전트 꺼짐";
-"Agents ready" = "에이전트 준비됨";
 "Agents will populate this timeline as they make autonomy decisions." = "에이전트는 자율성 결정을 내릴 때 이 타임라인을 채울 것입니다.";
 "All" = "전체";
 "All (%lld)" = "전체(%1$lld)";
@@ -821,7 +820,6 @@
 "Connect or run an MCP server, then refresh the catalog." = "MCP 서버에 연결하거나 실행한 다음 카탈로그를 새로고침하세요.";
 "Connect to this Burin server?" = "이 Burin 서버에 연결하시겠습니까?";
 "Connected" = "연결됨";
-"Connected agents: %lld" = "연결된 에이전트: %1$lld";
 "Connected as %@" = "%1$@ 계정으로 연결됨";
 "Connected locally" = "로컬로 연결됨";
 "Connecting..." = "연결 중...";
@@ -2337,7 +2335,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "개인정보 사용이 허용되었습니다. 이것이 모델에 연결할 수 있음을 의미하지는 않습니다.";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "개인정보: 제안 프롬프트는 %1$@로 전송됩니다. 제공업체의 데이터 정책을 확인하세요.";
 "Privacy: suggestions stay on this machine." = "개인정보: 제안은 이 기기에만 유지됩니다.";
-"Pro" = "Pro";
 "Proactive environment suggestions" = "선제적 환경 제안";
 "Probe Typecheck Selection" = "타입체크 선택 항목 조사";
 "Probe facts" = "사실 조사";
@@ -2974,12 +2971,10 @@
 "Sibling-project detection" = "형제 프로젝트 감지";
 "Side effects" = "부작용";
 "Side-effect ceiling" = "부작용 상한";
-"Sign in to enable Pro features" = "Pro 기능을 사용하려면 로그인하세요";
-"Sign in to sync your settings across devices." = "기기 간에 설정을 동기화하려면 로그인하세요.";
 "Allow online AI?" = "온라인 AI를 허용할까요?";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "온라인 AI는 질문과 첨부된 파일을 받습니다. 이 선택은 설정에서 변경할 수 있습니다.";
 "Allow online AI" = "온라인 AI 허용";
-"Use AI paid for by Burin during the beta." = "베타 기간에는 Burin이 비용을 부담하는 AI를 사용합니다.";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "사용자의 키로 설정한 모델 제공업체를 사용합니다. 요금은 각 제공업체가 직접 청구합니다.";
 "Keep AI requests on this Mac." = "AI 요청을 이 Mac 안에서만 처리합니다.";
 "More privacy choices" = "추가 개인정보 보호 옵션";
 "Signer fingerprint" = "서명자 지문";

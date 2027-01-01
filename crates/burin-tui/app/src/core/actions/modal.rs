@@ -779,6 +779,14 @@ fn handle_workspace_trust_choice(app: &mut App, granted: bool, answered: bool) {
     }
     let read_only = burin_tui_permissions::workspace_is_untrusted_read_only(&app.project_root);
     app.announce_workspace_trust_state(read_only);
+    if !was_trusted {
+        let notice = burin_tui_util::lifecycle_hooks::not_run_here_notice_after_trust(
+            app.project_root.as_ref(),
+        );
+        if let Some(notice) = notice {
+            app.timeline.push_notice(notice);
+        }
+    }
     app.follow_workspace_trust(was_trusted);
 }
 

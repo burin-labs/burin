@@ -29,31 +29,6 @@ const CROCKFORD: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 /// sessions one project ever holds, while staying short enough to read aloud.
 pub const SHORT_ID_LEN: usize = 8;
 
-/// The two faces of a session's identity. `canonical` is the harn-owned UUIDv7
-/// (the source of truth, used for every file/path/wire lookup). `short` is the
-/// derived human handle (used for display, slash-command arguments, and bug
-/// reports). Both are always present and always agree across surfaces.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionIdentity {
-    /// The canonical, harn-minted session id (a UUIDv7 string). Source of truth.
-    pub canonical: String,
-    /// The short, human-friendly handle derived from `canonical`.
-    pub short: String,
-}
-
-impl SessionIdentity {
-    /// Build the identity pair for a known canonical session id. Never fails:
-    /// a non-UUID id (legacy/synthetic) still yields a stable short handle by
-    /// hashing its raw bytes, so the contract "every session has both ids"
-    /// holds even for ids that predate UUIDv7.
-    #[must_use]
-    pub fn from_canonical(canonical: impl Into<String>) -> Self {
-        let canonical = canonical.into();
-        let short = short_id(&canonical);
-        Self { canonical, short }
-    }
-}
-
 /// Derive the short, human-friendly handle from a canonical session id.
 ///
 /// Primary path: parse the id as a UUID (any hyphenation) and Crockford-base32
@@ -212,12 +187,5 @@ mod tests {
         let one = short_id("018f9e2a-7c41-7b3e-9f1a-2b6c4d5e6f70");
         let two = short_id("018f9e2a-7c41-7b3e-9f1a-2b6c4d5e6f71");
         assert_ne!(one, two);
-    }
-
-    #[test]
-    fn from_canonical_pairs_both_faces() {
-        let id = SessionIdentity::from_canonical("018f9e2a-7c41-7b3e-9f1a-2b6c4d5e6f70");
-        assert_eq!(id.canonical, "018f9e2a-7c41-7b3e-9f1a-2b6c4d5e6f70");
-        assert_eq!(id.short, "qphb2198");
     }
 }

@@ -130,6 +130,7 @@ pub mod input_history;
 pub mod json;
 pub mod lane_config;
 pub mod legacy_env;
+pub mod lifecycle_hooks;
 #[cfg(feature = "local-agent-attach")]
 pub mod local_agent_attach;
 pub mod local_diff_context;
