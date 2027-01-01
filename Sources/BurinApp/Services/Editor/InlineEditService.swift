@@ -88,7 +88,7 @@ final class InlineEditService: ObservableObject {
     func request(_ request: Request, in pane: PaneID, of document: DocumentModel) {
         discard(in: pane, of: document)
         let place = Place(pane: pane, document: ObjectIdentifier(document))
-        let lineBreak = Self.lineBreak(in: document.content)
+        let lineBreak = document.content.lineBreak
         let task = Task { [weak self, write, filePath = document.filePath, fileName = document.fileName] in
             var code = ""
             var problem: String?
@@ -130,12 +130,6 @@ final class InlineEditService: ObservableObject {
         edits[Place(pane: pane, document: ObjectIdentifier(document))] = nil
     }
 
-    private static func lineBreak(in text: String) -> String {
-        let text = text as NSString
-        let first = text.range(of: "\n", options: .literal).location
-        return first != NSNotFound && first > 0 && text.character(at: first - 1) == 0x0D ? "\r\n" : "\n"
-    }
-
     private static func askModel(_ request: Request, filePath: String) async throws -> String {
         let file = URL(fileURLWithPath: filePath)
         let runner = LightweightPipelineRunner(
@@ -159,8 +153,8 @@ final class InlineEditService: ObservableObject {
     /// the white space at its ends; kept that way, the first line would move
     /// left and the line below would join the last. Empty if there is no code.
     private static func fit(_ answer: String, inPlaceOf code: String, lineBreak: String, isPython: Bool) -> String {
-        let code = code.replacingOccurrences(of: "\r\n", with: "\n")
-        let answer = withoutFences(answer.replacingOccurrences(of: "\r\n", with: "\n"), unlessIn: code)
+        let code = code.withLineBreaks("\n")
+        let answer = withoutFences(answer.withLineBreaks("\n"), unlessIn: code)
         guard let start = answer.firstIndex(where: { !$0.isWhitespace }),
               let end = answer.lastIndex(where: { !$0.isWhitespace }) else { return "" }
         let lineStart = answer[..<start].lastIndex(of: "\n").map(answer.index(after:)) ?? answer.startIndex
@@ -182,7 +176,7 @@ final class InlineEditService: ObservableObject {
         } else {
             edited = String(indentation + answer[start...end])
         }
-        return (blankLines + edited + after).replacingOccurrences(of: "\n", with: lineBreak)
+        return (blankLines + edited + after).withLineBreaks(lineBreak)
     }
 
     /// The answer with all its lines indented like the chosen ones, if the model

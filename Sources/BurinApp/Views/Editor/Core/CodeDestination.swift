@@ -97,6 +97,7 @@ final class CodeDestination: ObservableObject {
             editor.inputContext?.discardMarkedText()
         }
         let range = place()
+        let code = code.withLineBreaks(editor.string.lineBreak)
         guard editor.shouldChangeText(in: range, replacementString: code) else { return false }
         editor.replaceCharacters(in: range, with: code)
         editor.didChangeText()

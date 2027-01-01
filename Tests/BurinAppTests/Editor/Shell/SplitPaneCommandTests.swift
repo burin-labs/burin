@@ -39,6 +39,18 @@ final class SplitPaneCommandTests: XCTestCase {
         XCTAssertEqual(left.content, "NEW original\n")
     }
 
+    func testCodeTakesOnTheLineBreaksOfTheFile() throws {
+        right.change(to: "a\r\nb\r\n", basedOn: right.content)
+        let editor = try XCTUnwrap(editors.first { $0.editorCoordinator?.filePath == right.filePath })
+        TestWait.until("the new text on screen") { editor.string == right.content }
+        editor.setSelectedRange(NSRange(location: 3, length: 1))
+        XCTAssertTrue(destination.replaceSelection(with: "x\ny"))
+        XCTAssertEqual(Array(right.content.utf8), Array("a\r\nx\r\ny\r\n".utf8))
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertTrue(destination.insert("1\n2\r\n"))
+        XCTAssertEqual(Array(right.content.utf8), Array("1\r\n2\r\na\r\nx\r\ny\r\n".utf8))
+    }
+
     func testReplaceSelectionChangesOnlyThePaneInUse() {
         for editor in editors { editor.setSelectedRange(NSRange(location: 0, length: 8)) }
         TestWait.until("the button enabled") { destination.canReplace }
@@ -163,27 +175,35 @@ final class SplitPaneCommandTests: XCTestCase {
         await TestWait.until("its answer") { code(panes[0], right) != nil }
     }
 
+    private struct Answer {
+        let what, code, answer, edited: String
+
+        init(_ what: String, _ code: String, _ answer: String, _ edited: String) {
+            (self.what, self.code, self.answer, self.edited) = (what, code, answer, edited)
+        }
+    }
+
     /// People select complete lines, indentation and last line break included.
     func testAnAnswerFitsTheLinesItReplaces() async throws {
-        let cases: [(what: String, code: String, answer: String, edited: String)] = [
-            ("trimmed by the model", "    a()\n    b()\n", "x()\n    y()", "    x()\n    y()\n"),
-            ("moved left", "    a()\n    b()\n", "x()\ny()", "    x()\n    y()\n"),
-            ("a block moved left", "    a()\n", "if x {\n    y()\n\n}", "    if x {\n        y()\n\n    }\n"),
-            ("a YAML list", "    a: 1\n", "items:\n    - a\n    - b", "    items:\n    - a\n    - b\n"),
-            ("two cases in a row", "    a()\n", "case 1:\n    case 2:\n        y()", "    case 1:\n    case 2:\n        y()\n"),
-            ("only the first line of a switch moved", "    a()\n", "switch x {\n    case 1:\n        y()\n    }", "    switch x {\n    case 1:\n        y()\n    }\n"),
-            ("tabs moved left", "\ta()\n\tb()\n", "if x {\n\ty()\n}", "\tif x {\n\t\ty()\n\t}\n"),
-            ("moved part of the way", "    a()\n    b()\n", "  x()\n  y()", "    x()\n    y()\n"),
-            ("text at the left edge", "    a(\"\"\"\ntext\n    \"\"\")\n", "x(\"\"\"\ntext\n    \"\"\")", "    x(\"\"\"\ntext\n    \"\"\")\n"),
-            ("fenced", "    a()\n    b()\n", "```swift\n    x()\n    y()\n```", "    x()\n    y()\n"),
-            ("fenced, and the fence closed late", "\ta()\n", "```\n\n\tx()\n\n```\n", "\tx()\n"),
-            ("indented further", "  a()\n", "    x()\n", "    x()\n"),
-            ("blank lines around", "\n  a()\n\n", "x()", "\n  x()\n\n"),
-            ("within a line", "a()", "x()\n", "x()"),
-            ("only white space chosen", "  \n", "x()", "  x()\n"),
-            ("fences that are the code", "```\na\n```\n", "```\nx\n```", "```\nx\n```\n"),
-            ("Windows line breaks", "  a()\r\n  b()\r\n", "x()\n  y()", "  x()\r\n  y()\r\n"),
-            ("a part of a line in such a file", "a()", "x()\ny()", "x()\r\ny()")
+        let cases: [Answer] = [
+            .init("trimmed by the model", "    a()\n    b()\n", "x()\n    y()", "    x()\n    y()\n"),
+            .init("moved left", "    a()\n    b()\n", "x()\ny()", "    x()\n    y()\n"),
+            .init("a block moved left", "    a()\n", "if x {\n    y()\n\n}", "    if x {\n        y()\n\n    }\n"),
+            .init("a YAML list", "    a: 1\n", "items:\n    - a\n    - b", "    items:\n    - a\n    - b\n"),
+            .init("two cases in a row", "    a()\n", "case 1:\n    case 2:\n        y()", "    case 1:\n    case 2:\n        y()\n"),
+            .init("only the first line of a switch moved", "    a()\n", "switch x {\n    case 1:\n        y()\n    }", "    switch x {\n    case 1:\n        y()\n    }\n"),
+            .init("tabs moved left", "\ta()\n\tb()\n", "if x {\n\ty()\n}", "\tif x {\n\t\ty()\n\t}\n"),
+            .init("moved part of the way", "    a()\n    b()\n", "  x()\n  y()", "    x()\n    y()\n"),
+            .init("text at the left edge", "    a(\"\"\"\ntext\n    \"\"\")\n", "x(\"\"\"\ntext\n    \"\"\")", "    x(\"\"\"\ntext\n    \"\"\")\n"),
+            .init("fenced", "    a()\n    b()\n", "```swift\n    x()\n    y()\n```", "    x()\n    y()\n"),
+            .init("fenced, and the fence closed late", "\ta()\n", "```\n\n\tx()\n\n```\n", "\tx()\n"),
+            .init("indented further", "  a()\n", "    x()\n", "    x()\n"),
+            .init("blank lines around", "\n  a()\n\n", "x()", "\n  x()\n\n"),
+            .init("within a line", "a()", "x()\n", "x()"),
+            .init("only white space chosen", "  \n", "x()", "  x()\n"),
+            .init("fences that are the code", "```\na\n```\n", "```\nx\n```", "```\nx\n```\n"),
+            .init("Windows line breaks", "  a()\r\n  b()\r\n", "x()\n  y()", "  x()\r\n  y()\r\n"),
+            .init("a part of a line in such a file", "a()", "x()\ny()", "x()\r\ny()")
         ]
         try await check(cases, in: right)
     }
@@ -191,28 +211,27 @@ final class SplitPaneCommandTests: XCTestCase {
     /// Only there does a colon say that the next line must be indented further.
     func testAPythonBlockThatMovedLeftIsIndentedAgain() async throws {
         try await check([
-            ("moved left", "    a()\n", "if x:\n    y()", "    if x:\n        y()\n"),
-            ("only the first line moved", "    a()\n", "if x:\n        y()", "    if x:\n        y()\n"),
-            ("a comment", "    a()\n", "# Steps:\n    y()", "    # Steps:\n    y()\n"),
-            ("a dictionary", "    \"a\": 1,\n", "\"a\":\n    1,", "    \"a\":\n    1,\n")
+            .init("moved left", "    a()\n", "if x:\n    y()", "    if x:\n        y()\n"),
+            .init("only the first line moved", "    a()\n", "if x:\n        y()", "    if x:\n        y()\n"),
+            .init("a comment", "    a()\n", "# Steps:\n    y()", "    # Steps:\n    y()\n"),
+            .init("a dictionary", "    \"a\": 1,\n", "\"a\":\n    1,", "    \"a\":\n    1,\n")
         ], in: document("script.py"))
     }
 
-    private func check(
-        _ cases: [(what: String, code: String, answer: String, edited: String)], in document: DocumentModel
-    ) async throws {
+    private func check(_ cases: [Answer], in document: DocumentModel) async throws {
         let pane = split.focusedPane
-        for (what, code, answer, edited) in cases {
+        for item in cases {
+            let (code, edited) = (item.code, item.edited)
             let isWindowsFile = edited.contains("\r\n")
             let above = isWindowsFile ? "above\r\n" : "above\n", below = "below"
             document.change(to: above + code + below, basedOn: document.content)
-            let edits = InlineEditService(documents: documents, split: split) { _, _ in answer }
+            let edits = InlineEditService(documents: documents, split: split) { _, _ in item.answer }
             let range = NSRange(location: above.utf16.count, length: code.utf16.count)
             edits.request(.init(instruction: "", code: code, range: range), in: pane, of: document)
             await TestWait.until("the end of the request") { edits.state(in: pane, of: document) != .writing }
-            guard case .ready(let result) = edits.state(in: pane, of: document) else { XCTFail(what); continue }
+            guard case .ready(let result) = edits.state(in: pane, of: document) else { XCTFail(item.what); continue }
             edits.accept(result, in: pane, of: document)
-            XCTAssertEqual(Array(document.content.utf8), Array((above + edited + below).utf8), "\(what): \(document.content.debugDescription)")
+            XCTAssertEqual(Array(document.content.utf8), Array((above + edited + below).utf8), "\(item.what): \(document.content.debugDescription)")
         }
     }
 
