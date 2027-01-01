@@ -951,6 +951,43 @@ class Trial:
             raise Invalid("there are not two windows, so this would prove nothing")
         return self.choose_folder()
 
+    def undo_word(self):
+        """One undo takes back a whole typed word and puts the caret where the
+        word was; one redo brings it back. Judged by the saved file."""
+        word, wrong = "zqxword", []
+        for name in ("small.c", "large.c"):
+            path, original = self.project / name, (self.project / name).read_text()
+            self.open_file(name, quiet_ms=OPEN_QUIET_MS)
+            at = self.line_at(17)
+            self.place_caret(at)
+            start = self.driver("view", at=at)["caret"]
+            typed = original[:start] + word + original[start:]
+            self.driver("act", text=word, measure=False)
+            for step, key, text, caret in (("typing", "escape", typed, start + len(word)), ("one undo", "cmd+z", original, start),
+                                           ("one redo", "cmd+shift+z", typed, start + len(word))):
+                self.driver("act", key=key, measure=False)
+                time.sleep(1)
+                found = self.driver("view", at=at)["caret"]
+                self.driver("png", path=str(self.options.out / f"{self.label}-undo-{name}-{step.replace(' ', '-')}.png"))
+                self.driver("act", key=self.keys["save"], measure=False)
+                deadline = time.time() + 5
+                while path.read_text() != text and time.time() < deadline:
+                    time.sleep(0.1)
+                right = path.read_text() == text
+                print(f"    {name}, {step}: file {'right' if right else 'WRONG'}, caret {found - start} characters from where the word starts", file=sys.stderr, flush=True)
+                if not right:
+                    wrong.append(f"{name}: the file is wrong after {step}")
+                if found != caret:
+                    wrong.append(f"{name}: the caret is {found - caret} characters off after {step}")
+                if step == "typing" and not right:
+                    break  # Nothing after this would mean anything.
+            for _ in word:
+                self.driver("act", key="delete", measure=False)
+            self.driver("act", key=self.keys["save"], measure=False)
+        if wrong:
+            raise Invalid("; ".join(wrong))
+        return {}
+
     def outline_follows_edits(self):
         """A function typed into the open file appears in the outline, and goes
         when it is deleted, without another file being selected."""
@@ -1282,7 +1319,7 @@ class Trial:
             self.measure("first_click", self.first_click)
         # Closer looks, by name only, each in an app of its own.
         (self.project / "nested.swift").write_text(nested_source()[0])
-        looks = {"outline": ([], self.outline), "outline_follows_edits": ([], self.outline_follows_edits), "second_window": ([], self.second_window), "open_folder_after_close": ([], self.open_folder_after_close),
+        looks = {"outline": ([], self.outline), "outline_follows_edits": ([], self.outline_follows_edits), "undo_word": ([], self.undo_word), "second_window": ([], self.second_window), "open_folder_after_close": ([], self.open_folder_after_close),
                  "open_folder_two_windows": ([], self.open_folder_two_windows), "open_ready": ([], self.open_ready), "large_scroll": ([], self.large_scroll), "resize_anchor": ([], self.resize_anchor),
                  **{f"gutter_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.gutter_looks(scheme)) for scheme in ("light", "dark")},
                  **{f"title_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.title_bar(scheme)) for scheme in ("light", "dark")}}
