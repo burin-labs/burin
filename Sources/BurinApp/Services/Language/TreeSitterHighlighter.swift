@@ -71,6 +71,10 @@ final class TreeSitterHighlightSession {
     /// Notes that some other language was found inside this one.
     private final class EmbeddedLanguages { var areUsed = false }
 
+    /// The library never lets go of a stretch of another language, so text taken
+    /// out of a Markdown code fence keeps the code's colors until `startOver`.
+    private(set) var mayBeStale = false
+
     init?(language: TreeSitterLanguage) {
         guard let configuration = SyntaxGrammar.configuration(for: language) else { return nil }
         let embedded = EmbeddedLanguages()
@@ -127,15 +131,8 @@ final class TreeSitterHighlightSession {
         if hasParsed, newSource.isSameText(as: source) { return }
         let oldText = text
         let newText = newSource as NSString
-        // The library never lets go of a stretch of another language, so text
-        // taken out of a Markdown code fence would keep the code's colors.
-        // Files with such stretches are small enough to start over.
-        if embedded.areUsed, let fresh = makeLayer() {
-            layer = fresh
-            embedded.areUsed = false
-            hasParsed = false
-        }
         let isFull = !hasParsed
+        mayBeStale = !isFull && embedded.areUsed
         source = newSource
         text = newText
         hasParsed = true
@@ -153,6 +150,16 @@ final class TreeSitterHighlightSession {
         } else {
             invalidate(edit: edit, oldText: oldText, newText: newText, changed: changed)
         }
+    }
+
+    /// Parses the whole text again, which a large file makes too slow to do on
+    /// every key.
+    func startOver() {
+        guard mayBeStale, let fresh = makeLayer() else { return }
+        layer = fresh
+        embedded.areUsed = false
+        hasParsed = false
+        update(source)
     }
 
     /// Drops cached spans the edit could have changed: the edited lines and

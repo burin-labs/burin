@@ -31,12 +31,18 @@ final class DocumentSyntax {
     private var isBehind = false
     private var hasTree = false
     private var remembered: Remembered?
+    private var answered = Answered()
+    /// How long the worker took for the last colors that were new.
+    private var lastTime: TimeInterval = 0
     var longestWait: TimeInterval
     private let viewers = NSHashTable<AnyObject>.weakObjects()
     private let worker = Worker()
 
     nonisolated init(longestWait: TimeInterval = DocumentSyntax.longestWait) {
         self.longestWait = longestWait
+        worker.didStartOver = { [weak self] in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.didCatchUp.send() } }
+        }
     }
 
     deinit { worker.freeTree() }
@@ -56,37 +62,87 @@ final class DocumentSyntax {
         noteUse(of: text)
         guard !isBehind else { return remembered?.spans(for: text, language: language, in: range) }
         let answer = MutexBox<[SyntaxSpan]>(initialState: [])
+        let time = MutexBox<TimeInterval>(initialState: 0)
         let job: @Sendable () -> Void = { [worker] in
-            let spans = worker.spans(for: text, language: language, in: range)
-            worker.lastShown = Shown(text: text, language: language, range: range)
+            let start = ProcessInfo.processInfo.systemUptime
+            let spans = worker.show(Shown(text: text, language: language, range: range))
+            time.withLock { $0 = ProcessInfo.processInfo.systemUptime - start }
             answer.withLock { $0 = spans }
         }
         // Waiting for a work item lends it the main thread's priority.
         let work = DispatchWorkItem(block: job)
         worker.queue.async(execute: work)
-        // Colors kept from before the tree was dropped save waiting for a new one.
+        // Waiting is pointless with colors kept from before the tree was dropped,
+        // and when the last answer took too long, unless this one is known.
         let kept = remembered?.spans(for: text, language: language, in: range)
-        if kept == nil, work.wait(timeout: .now() + longestWait) == .success {
+        let isKnown = answered.contains(range, of: text)
+        if kept == nil, isKnown || lastTime <= longestWait, work.wait(timeout: .now() + longestWait) == .success {
+            if !isKnown { lastTime = time.withLock { $0 } }
             remembered = nil
+            answered.add(range, of: text)
             return answer.withLock { $0 }
         }
         isBehind = true
         work.notify(queue: .main) { [weak self] in
             MainActor.assumeIsolated {
-                self?.isBehind = false
-                self?.remembered = nil
-                self?.didCatchUp.send()
+                guard let self else { return }
+                self.isBehind = false
+                self.remembered = nil
+                if !isKnown { self.lastTime = time.withLock { $0 } }
+                self.answered.add(range, of: text)
+                self.didCatchUp.send()
             }
         }
         return kept
     }
 
+    /// The parts of the newest text whose colors the worker has ready.
+    private struct Answered {
+        private var text = ""
+        private var parts = IndexSet()
+
+        func contains(_ range: NSRange, of text: String) -> Bool {
+            parts.contains(integersIn: range.location..<NSMaxRange(range)) && text.isSameText(as: self.text)
+        }
+
+        mutating func add(_ range: NSRange, of text: String) {
+            if !text.isSameText(as: self.text) { self = Answered(text: text) }
+            parts.insert(integersIn: range.location..<NSMaxRange(range))
+        }
+
+        init(text: String = "") { self.text = text }
+    }
+
     /// The same without a limit, for a caller that need not show them at once.
-    func spans(for text: String, language: String, in range: NSRange) async -> [SyntaxSpan] {
+    /// It works in small parts, so an editor that asks meanwhile goes first. Nil
+    /// when the editor's text changed since.
+    func spans(for text: String, language: String, in range: NSRange) async -> [SyntaxSpan]? {
         noteUse(of: text)
-        return await withCheckedContinuation { continuation in
+        var spans: [SyntaxSpan] = []
+        var start = range.location
+        var edits: Int?
+        repeat {
+            let part = NSRange(location: start, length: min(4_000, NSMaxRange(range) - start))
+            let answer = await withCheckedContinuation { continuation in
+                worker.queue.async { [worker, edits] in
+                    guard edits == nil || edits == worker.edits else { return continuation.resume(returning: ([SyntaxSpan]?.none, 0)) }
+                    continuation.resume(returning: (worker.spans(for: text, language: language, in: part), worker.edits))
+                }
+            }
+            guard let found = answer.0 else { return nil }
+            edits = answer.1
+            spans += found
+            start = NSMaxRange(part)
+        } while start < NSMaxRange(range)
+        return spans
+    }
+
+    /// Settles colors that edits may have left wrong, without the pause.
+    func settle() async {
+        await withCheckedContinuation { continuation in
             worker.queue.async { [worker] in
-                continuation.resume(returning: worker.spans(for: text, language: language, in: range))
+                worker.startOver()
+                continuation.resume()
             }
         }
     }
@@ -114,12 +170,14 @@ final class DocumentSyntax {
     func freeTree() {
         guard hasTree else { return }
         hasTree = false
+        answered = Answered()
+        lastTime = 0
         worker.freeTree { [weak self] kept in
             DispatchQueue.main.async { if self?.hasTree == false { self?.remembered = kept } }
         }
     }
 
-    private struct Shown {
+    private struct Shown: Sendable {
         let text: String
         let language: String
         let range: NSRange
@@ -145,12 +203,35 @@ final class DocumentSyntax {
     private final class Worker: @unchecked Sendable {
         let queue = DispatchQueue(label: "com.burin.code.syntax", qos: .userInitiated)
         private var highlighter: MultiLanguageHighlighter?
-        var lastShown: Shown?
+        private var lastShown: Shown?
+        /// Counts the texts an editor has shown and the trees dropped.
+        private(set) var edits = 0
+        var didStartOver: @Sendable () -> Void = {}
 
         func spans(for text: String, language: String, in range: NSRange) -> [SyntaxSpan] {
             let highlighter = highlighter ?? MultiLanguageHighlighter()
             self.highlighter = highlighter
             return highlighter.spans(for: text, language: language, in: range)
+        }
+
+        /// Colors for an editor. Those that an edit may have left wrong are
+        /// settled when no other edit follows for a moment.
+        func show(_ shown: Shown) -> [SyntaxSpan] {
+            if lastShown.map({ !$0.text.isSameText(as: shown.text) }) ?? true { edits += 1 }
+            lastShown = shown
+            let spans = spans(for: shown.text, language: shown.language, in: shown.range)
+            if highlighter?.mayBeStale == true {
+                queue.asyncAfter(deadline: .now() + 0.5) { [weak self, edits] in
+                    guard let self, edits == self.edits, self.highlighter?.mayBeStale == true else { return }
+                    self.startOver()
+                    self.didStartOver()
+                }
+            }
+            return spans
+        }
+
+        func startOver() {
+            highlighter?.startOver()
         }
 
         func inspect(_ body: @escaping @Sendable (AnyObject?) -> Void) {
@@ -170,6 +251,8 @@ final class DocumentSyntax {
                 }
                 self.highlighter = nil
                 self.lastShown = nil
+                // Stops a minimap halfway, which would build the tree again.
+                self.edits += 1
             }
         }
     }

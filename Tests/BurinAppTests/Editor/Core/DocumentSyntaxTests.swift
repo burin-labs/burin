@@ -62,18 +62,22 @@ final class DocumentSyntaxTests: XCTestCase {
 
     func testClosingAWindowFreesTheTreesOnlyItShowed() throws {
         let window = try MountedEditorWindow(files: ["only.c": large("int", lines: 300), "both.c": large("long", lines: 300)])
-        let other = try MountedEditorWindow(beside: window)
-        defer { window.close(); other.close() }
+        defer { window.close() }
         window.settle(1)
         window.open("only.c")
-        window.open("both.c")
+        // A request to open a file reaches every window there is by then.
+        let other = try MountedEditorWindow(beside: window)
+        defer { other.close() }
         other.settle(1)
+        window.open("both.c")
         let trees = try ["only.c", "both.c"].map { name in
             try XCTUnwrap(window.services.documents.all[window.path(name)]).syntax
         }
         let both = try other.services.documents.open(window.path("both.c"))
         XCTAssertTrue(both.syntax === trees[1])
         for (name, tree) in zip(["only.c", "both.c"], trees) { TestWait.until("the tree of \(name)") { hasTree(tree) } }
+        // A second window on a project may open the tabs of the first.
+        other.services.documents.close(window.path("only.c"))
         window.closeKeepingFiles()
         TestWait.until("the closed window's tree freed") { !hasTree(trees[0]) }
         XCTAssertTrue(hasTree(trees[1]), "the other window lost its tree")
@@ -129,7 +133,9 @@ final class DocumentSyntaxTests: XCTestCase {
                 text.replaceCharacters(in: length == 0 ? NSRange(location: place.location, length: 0) : range, with: pieces.randomElement(using: &random) ?? "")
                 let code = text as String
                 let all = NSRange(location: 0, length: text.length)
-                let kept = await syntax.spans(for: code, language: language, in: all)
+                _ = await syntax.spans(for: code, language: language, in: all)
+                await syntax.settle()
+                let kept = await syntax.spans(for: code, language: language, in: all) ?? []
                 let fresh = MultiLanguageHighlighter().spans(for: code, language: language, in: all)
                 let (one, other) = (roles(kept, in: all), roles(fresh, in: all))
                 guard let place = zip(one, other).enumerated().first(where: { $0.element.0 != $0.element.1 })?.offset else { continue }
@@ -137,6 +143,76 @@ final class DocumentSyntaxTests: XCTestCase {
                 break
             }
         }
+    }
+
+    /// Typing in a file with other languages in it parses only what changed.
+    /// When it stops, text taken out of a code fence loses the code's colors.
+    func testColorsInMarkdownSettleWhenTypingPauses() {
+        let syntax = DocumentSyntax(longestWait: 30)
+        let fence = "```swift\nlet number = 1\n```\n"
+        let words = (1...200).map { "Line \($0) of the text.\n" }.joined()
+        let range = NSRange(location: 0, length: 40)
+        var code = fence + words
+        XCTAssertNotNil(syntax.spans(for: code, language: "md", in: range, viewer: viewer))
+        var updates = 0
+        let settled = syntax.didCatchUp.sink { updates += 1 }
+        defer { settled.cancel() }
+        var typed: [String] = []
+        for _ in 1...5 {
+            code += "x"
+            typed.append(code)
+            XCTAssertNotNil(syntax.spans(for: code, language: "md", in: range, viewer: viewer))
+        }
+        XCTAssertEqual(typed.map(fullParses), [0, 0, 0, 0, 0], "a key parsed the whole file")
+
+        code = "let number = 1\n" + words
+        _ = syntax.spans(for: code, language: "md", in: range, viewer: viewer)
+        TestWait.until("the whole file parsed again") { fullParses(of: code) > 0 && updates > 0 }
+        XCTAssertEqual(
+            syntax.spans(for: code, language: "md", in: range, viewer: viewer),
+            MultiLanguageHighlighter().spans(for: code, language: "md", in: range)
+        )
+    }
+
+    /// Once an answer came too late, the next key does not wait for its own.
+    func testASlowFileDoesNotHoldUpEveryKey() {
+        let syntax = DocumentSyntax(longestWait: 0)
+        var code = large("int", lines: 20_000)
+        let range = NSRange(location: 0, length: 4_000)
+        var caughtUp = 0
+        let updates = syntax.didCatchUp.sink { caughtUp += 1 }
+        defer { updates.cancel() }
+        let start = ProcessInfo.processInfo.systemUptime
+        XCTAssertNil(syntax.spans(for: code, language: "c", in: range, viewer: viewer))
+        TestWait.until("the first colors") { caughtUp == 1 }
+        // Less than the whole file took, and far more than one key takes.
+        syntax.longestWait = (ProcessInfo.processInfo.systemUptime - start) / 2
+        code = "x" + code
+        XCTAssertNil(syntax.spans(for: code, language: "c", in: range, viewer: viewer), "waited although the last answer was slow")
+        TestWait.until("the colors of the edit") { caughtUp == 2 }
+        // What is ready is handed over at once, or panes would ask forever.
+        syntax.longestWait = 30
+        XCTAssertNotNil(syntax.spans(for: code, language: "c", in: range, viewer: viewer))
+    }
+
+    /// The minimap reads far more text than an editor and must let it go first.
+    func testTheMinimapDoesNotHoldUpTheEditor() async {
+        let syntax = DocumentSyntax(longestWait: 30)
+        let code = large("int", lines: 3_000)
+        let all = NSRange(location: 0, length: code.utf16.count)
+        let first = NSRange(location: 0, length: 400)
+        XCTAssertNotNil(syntax.spans(for: code, language: "c", in: first, viewer: viewer))
+        let isDone = MutexBox(initialState: false)
+        let minimap = Task { @MainActor in
+            let spans = await syntax.spans(for: code, language: "c", in: all)
+            isDone.withLock { $0 = true }
+            return spans
+        }
+        await Task.yield()
+        XCTAssertNotNil(syntax.spans(for: "x" + code, language: "c", in: first, viewer: viewer))
+        XCTAssertFalse(isDone.withLock { $0 }, "the editor waited for the whole minimap")
+        let spans = await minimap.value
+        XCTAssertNil(spans, "colors of an older text")
     }
 
     func testOnlyTheTreesUsedLastAreKept() {

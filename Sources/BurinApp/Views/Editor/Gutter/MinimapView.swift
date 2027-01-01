@@ -347,6 +347,14 @@ final class MinimapNSView: NSView {
             let lines = MinimapTextImage.lines(of: source.content as NSString, limit: source.maxVisibleLine)
             let end = lines.last.map(NSMaxRange) ?? 0
             let spans = await syntax.spans(for: source.content, language: source.language, in: NSRange(location: 0, length: end))
+            guard let spans else {
+                // The text has changed since. The old picture stays meanwhile.
+                try? await Task.sleep(for: .milliseconds(200))
+                self?.isRendering = false
+                self?.requested = nil
+                self?.renderIfNeeded()
+                return
+            }
             guard let image = self?.textPicture(for: request, lines: lines, spans: spans) else { return }
             let rendered = await Task.detached(priority: .userInitiated) { image.render() }.value
             self?.finishRender(rendered, for: request)
