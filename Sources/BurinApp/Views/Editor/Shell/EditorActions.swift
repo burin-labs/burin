@@ -169,9 +169,7 @@ extension EditorView {
 
     func closeTab(path: String) {
         if pinnedTabPaths.contains(path) {
-            NotificationManager.shared.addNotification(
-                .info("Tab is pinned — unpin it first to close")
-            )
+            HoverTooltipWindow.showAnswer(String(localized: "This tab is pinned. Unpin it to close it."))
             return
         }
         requestTabClosures([path])
@@ -775,7 +773,8 @@ extension EditorView {
         guard canLaunchProjectCommand() else { return }
         let manager = RunConfigurationManager.shared
         guard let config = manager.configurationToRun(activeFilePath: selectedFilePath) else {
-            NotificationManager.shared.addNotification(.info("No run configuration is available for this project."))
+            // Where one is made.
+            if fileSystem.rootPath == nil { NSSound.beep() } else { showRunConfigurationEditor = true }
             return
         }
         launchRunConfiguration(config)

@@ -3969,6 +3969,8 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "‘%@’을(를) 삭제할 수 없습니다. 이 Mac에 그대로 저장되어 있습니다.";
 "“%@” could not be renamed." = "‘%@’의 이름을 변경할 수 없습니다.";
 "Loading messages…" = "메시지를 불러오는 중…";
+"Breakpoints aren't available in %@ files because this file type is not executable." = "%@ 파일은 실행할 수 없는 형식이므로 중단점을 사용할 수 없습니다.";
+"This tab is pinned. Unpin it to close it." = "이 탭은 고정되어 있습니다. 닫으려면 고정을 해제하세요.";
 "This project uses prepared answers, not a model." = "이 프로젝트는 모델이 아니라 준비된 답변을 사용합니다.";
 "Use a real model" = "실제 모델 사용";
 "No file with prepared answers is set." = "준비된 답변 파일이 설정되지 않았습니다.";

@@ -3969,6 +3969,8 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "「%@」を削除できませんでした。このMacに保存されたままです。";
 "“%@” could not be renamed." = "「%@」の名前を変更できませんでした。";
 "Loading messages…" = "メッセージを読み込み中…";
+"Breakpoints aren't available in %@ files because this file type is not executable." = "%@ファイルは実行できない種類のため、ブレークポイントを使用できません。";
+"This tab is pinned. Unpin it to close it." = "このタブは固定されています。閉じるには固定を解除してください。";
 "This project uses prepared answers, not a model." = "このプロジェクトはモデルではなく、用意された回答を使っています。";
 "Use a real model" = "実際のモデルを使う";
 "No file with prepared answers is set." = "用意された回答のファイルが設定されていません。";

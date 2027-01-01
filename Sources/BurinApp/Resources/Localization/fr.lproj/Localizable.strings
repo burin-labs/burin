@@ -3969,6 +3969,8 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "Impossible de supprimer « %@ ». L’élément est toujours enregistré sur ce Mac.";
 "“%@” could not be renamed." = "Impossible de renommer « %@ ».";
 "Loading messages…" = "Chargement des messages…";
+"Breakpoints aren't available in %@ files because this file type is not executable." = "Les points d’arrêt ne sont pas disponibles dans les fichiers %@, car ce type de fichier n’est pas exécutable.";
+"This tab is pinned. Unpin it to close it." = "Cet onglet est épinglé. Désépinglez-le pour le fermer.";
 "This project uses prepared answers, not a model." = "Ce projet utilise des réponses préparées, pas un modèle.";
 "Use a real model" = "Utiliser un vrai modèle";
 "No file with prepared answers is set." = "Aucun fichier de réponses préparées n’est défini.";
