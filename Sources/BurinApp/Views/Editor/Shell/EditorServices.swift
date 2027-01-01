@@ -31,6 +31,7 @@ final class EditorServices: ObservableObject {
     let selection = SelectedFile()
     let caret = EditorCaret()
     let codeDestination = CodeDestination()
+    let inlineEdits = InlineEditService()
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
 }

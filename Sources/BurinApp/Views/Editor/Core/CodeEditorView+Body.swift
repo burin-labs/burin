@@ -156,19 +156,6 @@ extension CodeEditorView {
         return source === lineIndex
     }
 
-    /// Once, in the document, however many panes show it.
-    func accept(_ result: InlineEditService.InlineEditResult) {
-        let text = document.content
-        guard let edited = result.applied(to: text) else {
-            NotificationManager.shared.addNotification(.warning(
-                "This code has changed since you asked for the edit, so the edit wasn\u{2019}t applied."
-            ))
-            return
-        }
-        document.change(to: edited, basedOn: text)
-        inlineEditService.discardResult()
-    }
-
     // MARK: - Content Change Handler
 
     /// One post for each change, from the pane it was made in, also when others

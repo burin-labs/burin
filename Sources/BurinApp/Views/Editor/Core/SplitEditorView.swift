@@ -12,6 +12,7 @@ struct SplitEditorView: View {
     @ObservedObject var splitState: EditorSplitState
     @ObservedObject var themeManager: ThemeManager
     let openDocuments: OpenDocuments
+    let inlineEdits: InlineEditService
     let activeFilePath: String?
     let onNavigate: (String, Int?) -> Void
     var onFixWithAI: ((String, Int, String) -> Void)?
@@ -66,9 +67,11 @@ struct SplitEditorView: View {
                     filePath: path,
                     onNavigate: onNavigate,
                     onFixWithAI: onFixWithAI,
+                    pane: paneID,
                     isPaneInUse: isFocused,
                     // A click in the text never reaches the tap below.
-                    onUse: { if splitState.focusedPane != paneID { splitState.focusedPane = paneID } }
+                    onUse: { splitState.focus(paneID) },
+                    inlineEdits: inlineEdits
                 )
                 .background(themeManager.colors.editorBackground)
                 .id("\(paneID.id)-\(path)")

@@ -21,8 +21,9 @@ struct CodeEditorView: View {
     /// Callback to request an AI fix for a diagnostic (filePath, line, message)
     var onFixWithAI: ((String, Int, String) -> Void)?
 
-    /// The pane this editor fills is the one in use.
-    var isPaneInUse = true
+    /// The pane this editor fills, and whether it is the one in use.
+    var pane: PaneID
+    var isPaneInUse: Bool
     /// The person moved to this editor.
     var onUse: (() -> Void)?
 
@@ -61,7 +62,7 @@ struct CodeEditorView: View {
     @State var probeInlineState: EditorProbeInlineState?
 
     @State var inlineEdit = InlineEditState()
-    @ObservedObject var inlineEditService = InlineEditService.shared
+    @ObservedObject var inlineEdits: InlineEditService
 
     var language: String {
         ProjectStateManager.shared.effectiveLanguageId(forPath: filePath)
@@ -210,16 +211,8 @@ struct CodeEditorView: View {
                                     isPresented: $inlineEdit.isVisible,
                                     instruction: $inlineEdit.instruction,
                                     selectedCode: inlineEdit.selectedCode,
-                                    filePath: filePath,
                                     selectionRange: inlineEdit.selectionRange ?? NSRange(location: 0, length: 0),
-                                    onSubmit: { instruction, code, path, range in
-                                        inlineEditService.requestEdit(
-                                            instruction: instruction,
-                                            selectedCode: code,
-                                            filePath: path,
-                                            selectionRange: range
-                                        )
-                                    }
+                                    onSubmit: { inlineEdits.request($0, in: pane, of: document) }
                                 )
                                 Spacer()
                             }
@@ -228,21 +221,21 @@ struct CodeEditorView: View {
                         }
 
                         // Inline edit result diff preview
-                        if let result = inlineEditService.pendingResult, result.filePath == filePath {
+                        if case .ready(let result) = inlineEdits.state(in: pane, of: document) {
                             VStack {
                                 Spacer()
                                 InlineEditResultView(
                                     original: result.originalCode,
                                     edited: result.editedCode,
-                                    onAccept: { accept(result) },
-                                    onReject: { inlineEditService.discardResult() }
+                                    onAccept: { inlineEdits.accept(result, in: pane, of: document) },
+                                    onReject: { inlineEdits.discard(in: pane, of: document) }
                                 )
                             }
                             .padding(20)
                         }
 
                         // Processing indicator
-                        if inlineEditService.fileBeingEdited == filePath {
+                        if inlineEdits.state(in: pane, of: document) == .writing {
                             VStack {
                                 Spacer()
                                 HStack(spacing: 8) {

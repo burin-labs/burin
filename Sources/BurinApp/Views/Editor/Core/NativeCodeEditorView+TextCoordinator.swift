@@ -207,7 +207,11 @@ extension NativeCodeEditorView {
         func wasFocused() {
             guard let textView else { return }
             codeDestination?.use(textView)
-            onUse?()
+            // SwiftUI can give out the focus while it updates its views, when
+            // they may not be told of a change.
+            RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                MainActor.assumeIsolated { self?.onUse?() }
+            }
         }
 
         init(
