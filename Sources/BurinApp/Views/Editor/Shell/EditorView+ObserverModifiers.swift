@@ -14,10 +14,10 @@ struct RunConfigurationObserverModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onWindowCommand(.runSelectedConfiguration) { _ in
+            .onWindowCommand(.runSelectedConfiguration, when: configurations != nil) { _ in
                 runSelectedConfiguration()
             }
-            .onWindowCommand(.editRunConfigurations) { _ in
+            .onWindowCommand(.editRunConfigurations, when: configurations != nil) { _ in
                 isEditorPresented = true
             }
             .sheet(isPresented: $isEditorPresented) {

@@ -154,7 +154,7 @@ extension ConversationManager {
         service: ConversationLogService = .shared
     ) -> ConversationLogService.BindingContext? {
         let root = companionStoreRoot ?? projectRoot
-        let history = usesChatHistorySessionGoal ? chatHistory.activeBindingContext() : nil
+        let history = chatHistory.bindingContext(for: savedChatID)
         if conversationLogID == nil {
             conversationLogID = representedSessionID
                 ?? (history?.projectRoot == root ? history?.conversationID.uuidString : nil)

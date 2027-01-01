@@ -210,11 +210,7 @@ extension ConversationManager {
     }
 
     private func handleConnectorsCommand(_ trimmed: String) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let response = await renderConnectorsCommand(trimmed)
-            appendSystemConversationMessage(response)
-        }
+        answer(from: { [self] in await renderConnectorsCommand(trimmed) }, show: appendSystemConversationMessage)
     }
 
     private func renderConnectorsCommand(_ trimmed: String) async -> String {
@@ -287,7 +283,7 @@ extension ConversationManager {
         let tokens = args.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
         let action = (tokens.first ?? "status").lowercased()
         let pipelineArgs = Array(tokens.dropFirst())
-        Task { @MainActor [weak self, projectRoot] in
+        answer(from: { [projectRoot] in
             let response = await Self.runLearnPipeline(
                 projectRoot: projectRoot,
                 action: action,
@@ -297,9 +293,13 @@ extension ConversationManager {
             if action == "accept" {
                 SkillCatalog.shared.refresh(projectRoot: projectRoot)
             }
-            self?.appendSystemConversationMessage(response)
-        }
+            return response
+        }, show: appendSystemConversationMessage, failure: { response in
+            action == "accept" && response == Self.noLearnResult ? response : nil
+        })
     }
+
+    private static let noLearnResult = "learn: Harn pipeline did not return a result."
 
     static func runLearnPipeline(
         projectRoot: String,
@@ -319,7 +319,7 @@ extension ConversationManager {
         )
         let trimmed = response?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if trimmed.isEmpty {
-            return "learn: Harn pipeline did not return a result."
+            return noLearnResult
         }
         return trimmed
     }

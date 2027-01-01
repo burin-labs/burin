@@ -50,6 +50,15 @@ final class EditorServices: ObservableObject {
         }
     }
 
+    /// The commands this window can carry out now, with how many views take each.
+    private(set) var commandViews: [Notification.Name: Int] = [:]
+
+    func countView(taking name: Notification.Name, by change: Int) {
+        let count = commandViews[name, default: 0] + change
+        commandViews[name] = count > 0 ? count : nil
+        ProjectWindows.shared.updateCommands()
+    }
+
     let documents = OpenDocuments()
     let selection = SelectedFile()
     let caret = EditorCaret()
