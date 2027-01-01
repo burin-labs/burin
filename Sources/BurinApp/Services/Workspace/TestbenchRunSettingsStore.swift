@@ -180,9 +180,15 @@ final class TestbenchRunSettingsStore: ObservableObject {
         executionPlan(projectRoot: projectRoot).runtimeEnvironment
     }
 
-    private var settingsURL: URL? {
-        guard let projectRoot else { return nil }
-        return URL(fileURLWithPath: projectRoot)
+    /// How a project's turns are answered, whichever project is shown here.
+    func mode(of root: String) -> TestbenchAgentRunMode {
+        root == projectRoot ? settings.mode : read(Self.settingsURL(of: root)).mode
+    }
+
+    private var settingsURL: URL? { projectRoot.map(Self.settingsURL(of:)) }
+
+    private static func settingsURL(of projectRoot: String) -> URL {
+        URL(fileURLWithPath: projectRoot)
             .appendingPathComponent(".burin", isDirectory: true)
             .appendingPathComponent("testbench-settings.json", isDirectory: false)
     }
@@ -190,18 +196,18 @@ final class TestbenchRunSettingsStore: ObservableObject {
     private func load() {
         isLoading = true
         defer { isLoading = false }
-        guard let settingsURL, fileManager.fileExists(atPath: settingsURL.path) else {
-            settings = TestbenchRunSettings()
-            return
-        }
+        settings = settingsURL.map(read) ?? TestbenchRunSettings()
+    }
+
+    private func read(_ url: URL) -> TestbenchRunSettings {
+        guard fileManager.fileExists(atPath: url.path) else { return TestbenchRunSettings() }
         do {
-            let data = try Data(contentsOf: settingsURL)
-            settings = try JSONDecoder().decode(TestbenchRunSettings.self, from: data)
+            return try JSONDecoder().decode(TestbenchRunSettings.self, from: Data(contentsOf: url))
         } catch {
-            settings = TestbenchRunSettings()
             testbenchRunSettingsLogger.error(
                 "Failed to load testbench settings: \(error.localizedDescription, privacy: .public)"
             )
+            return TestbenchRunSettings()
         }
     }
 

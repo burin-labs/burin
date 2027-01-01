@@ -8,6 +8,19 @@ import XCTest
 
 @MainActor
 final class TestbenchRunSettingsStoreTests: XCTestCase {
+    /// A notification can belong to a project other than the one shown.
+    func testTheModeOfAnotherProjectIsReadWithoutSwitchingToIt() throws {
+        let scripted = try makeScratchRoot().path
+        let live = try makeScratchRoot().path
+        let store = TestbenchRunSettingsStore()
+        store.configure(projectRoot: scripted)
+        store.setMode(.mock)
+        store.configure(projectRoot: live)
+        XCTAssertEqual(store.mode(of: scripted), .mock)
+        XCTAssertEqual(store.mode(of: live), .live)
+        XCTAssertEqual(store.projectRoot, live)
+    }
+
     func testMockModeExportsLLMMockEnvironment() throws {
         let root = try makeScratchRoot()
         let fixture = root.appendingPathComponent("llm.jsonl", isDirectory: false)
