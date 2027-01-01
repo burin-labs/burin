@@ -150,7 +150,7 @@ extension EditorView {
                         Observing(worktreeSyncStatusStore) { store in
                             Observing(RunConfigurationManager.shared) { configurations in
                                 runMenu(
-                                    configurations.configurationToRun(activeFilePath: selectedFilePath),
+                                    configurations.configurationToRun(in: fileSystem.rootPath, activeFilePath: selectedFilePath),
                                     syncStatus: store.status(for: fileSystem.rootPath)
                                 )
                             }

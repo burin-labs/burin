@@ -133,6 +133,7 @@ class RunConfigurationManager: ObservableObject {
         let standardizedPath = (path as NSString).standardizingPath
         projectPath = standardizedPath
         configurations = loadSaved(for: standardizedPath)
+        restoreSelection()
         let detectConfigurations = self.detectConfigurations
         let detected = await Task.detached(priority: .userInitiated) {
             detectConfigurations(standardizedPath)
@@ -146,14 +147,13 @@ class RunConfigurationManager: ObservableObject {
             configurations.append(config)
             existingSignatures.insert(configurationSignature(config))
         }
-        // Restore previously selected config, or default to first
-        if let savedId = UserDefaults.standard.string(forKey: "burin_selectedRunConfig"),
-           let uuid = UUID(uuidString: savedId),
-           configurations.contains(where: { $0.id == uuid }) {
-            selectedConfigId = uuid
-        } else if let first = configurations.first {
-            selectedConfigId = first.id
-        }
+        restoreSelection()
+    }
+
+    /// The saved choice, or else the first configuration.
+    private func restoreSelection() {
+        let savedId = UserDefaults.standard.string(forKey: "burin_selectedRunConfig")
+        selectedConfigId = (configurations.first { $0.id.uuidString == savedId } ?? configurations.first)?.id
     }
 
     func addConfiguration(_ config: RunConfiguration) {
@@ -183,7 +183,10 @@ class RunConfigurationManager: ObservableObject {
 
     // MARK: - Selection
 
-    func configurationToRun(activeFilePath: String?) -> RunConfiguration? {
+    /// None while the list belongs to another project: the one a window just
+    /// left, or the one open in another window.
+    func configurationToRun(in projectRoot: String?, activeFilePath: String?) -> RunConfiguration? {
+        guard let projectRoot, (projectRoot as NSString).standardizingPath == projectPath else { return nil }
         guard let activeFilePath else { return selectedConfig }
         let preferred = preferredCandidate(forFilePath: activeFilePath)
         guard let selectedConfig else { return preferred?.config }
