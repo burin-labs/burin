@@ -226,13 +226,7 @@ fn write_lease(project_root: &Path, lease: &PresenceLease) -> std::io::Result<()
 fn acquire_lease_lock(project_root: &Path, session_id: &str) -> Option<std::fs::File> {
     let dir = ensure_agents_dir(project_root).ok()?;
     let path = dir.join(format!("{}.presence.lock", sanitize(session_id)));
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .ok()?;
+    let file = burin_tui_durable_file::open_private_lock(&path).ok()?;
     file.lock().ok()?;
     Some(file)
 }
@@ -245,13 +239,7 @@ fn acquire_lease_lock(project_root: &Path, session_id: &str) -> Option<std::fs::
 fn acquire_prune_lock(project_root: &Path) -> Option<std::fs::File> {
     let dir = ensure_agents_dir(project_root).ok()?;
     let path = dir.join(".prune.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .ok()?;
+    let file = burin_tui_durable_file::open_private_lock(&path).ok()?;
     file.lock().ok()?;
     Some(file)
 }
