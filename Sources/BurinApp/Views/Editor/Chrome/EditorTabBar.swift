@@ -142,11 +142,11 @@ extension EditorView {
             HStack(spacing: BurinSpacing.sm) {
                 // Settings can switch this off while the window is open.
                 Observing(EditorFeatureSettings.shared) { features in
-                    if fileSystem.rootPath != nil, features.isEnabled(.runConfigurations) {
+                    if let runConfigurations, features.isEnabled(.runConfigurations) {
                         Observing(worktreeSyncStatusStore) { store in
-                            Observing(RunConfigurationManager.shared) { configurations in
+                            Observing(runConfigurations) { configurations in
                                 runMenu(
-                                    configurations.configurationToRun(in: fileSystem.rootPath, activeFilePath: selectedFilePath),
+                                    configurations,
                                     syncStatus: store.status(for: fileSystem.rootPath)
                                 )
                             }
@@ -183,6 +183,7 @@ extension EditorView {
     }
 
     private struct RunMenuInputs: Equatable {
+        let list: ObjectIdentifier
         let configuration: RunConfiguration?
         let syncStatus: WorktreeSyncProgress?
         let isCompact: Bool
@@ -201,10 +202,14 @@ extension EditorView {
         isRunMenuCompact = widths.tabs > room + 1
     }
 
-    private func runMenu(_ configuration: RunConfiguration?, syncStatus: WorktreeSyncProgress?) -> some View {
-        RedrawBoundary(inputs: RunMenuInputs(configuration: configuration, syncStatus: syncStatus, isCompact: isRunMenuCompact)) {
+    private func runMenu(_ configurations: RunConfigurationManager, syncStatus: WorktreeSyncProgress?) -> some View {
+        let configuration = configurations.configurationToRun(activeFilePath: selectedFilePath)
+        return RedrawBoundary(inputs: RunMenuInputs(
+            list: ObjectIdentifier(configurations), configuration: configuration,
+            syncStatus: syncStatus, isCompact: isRunMenuCompact
+        )) {
             RunConfigDropdown(
-                configManager: RunConfigurationManager.shared,
+                configManager: configurations,
                 runnableConfig: configuration,
                 syncStatus: syncStatus,
                 isCompact: isRunMenuCompact,

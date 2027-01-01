@@ -106,13 +106,13 @@ extension RunConfiguration {
 
 // MARK: - Manager
 
+/// One project's configurations. The windows on it share them: see
+/// `EditorServices.runConfigurations(in:)`.
 @MainActor
 class RunConfigurationManager: ObservableObject {
     typealias ConfigurationDetector = @Sendable (String) -> [RunConfiguration]
 
-    static let shared = RunConfigurationManager()
-
-    @Published var configurations: [RunConfiguration] = []
+    @Published var configurations: [RunConfiguration]
     @Published var selectedConfigId: UUID?
 
     var selectedConfig: RunConfiguration? {
@@ -122,56 +122,51 @@ class RunConfigurationManager: ObservableObject {
     /// The chosen entry's id for each project's path.
     private static let choicesKey = "burin_runChoices"
 
-    private var projectPath: String?
-    private let configDirectoryOverride: String?
-    /// A test can hold it, and with it the opening of a project.
-    var detectConfigurations: ConfigurationDetector
+    let projectPath: String
+    private let configDirectory: String
+    private let detectConfigurations: ConfigurationDetector
 
+    /// Starts with the saved configurations, so that Run works before the
+    /// search for others ends.
     init(
-        configDirectory: String? = nil,
-        detector: RunConfigurationDetector = RunConfigurationDetector(),
-        detectConfigurations: ConfigurationDetector? = nil
+        projectRoot: String,
+        configDirectory: String = BurinPlatformPaths.burinFile("run-configs"),
+        detectConfigurations: @escaping ConfigurationDetector = { RunConfigurationDetector().detect(in: $0) }
     ) {
-        self.configDirectoryOverride = configDirectory
-        self.detectConfigurations = detectConfigurations ?? { path in
-            detector.detect(in: path)
-        }
+        projectPath = (projectRoot as NSString).standardizingPath
+        self.configDirectory = configDirectory
+        self.detectConfigurations = detectConfigurations
+        configurations = Self.loadSaved(from: Self.file(for: projectPath, in: configDirectory))
+        // A saved choice that isn't here yet may still be found.
+        selectedConfigId = (savedChoice == nil ? configurations.first : chosenConfiguration)?.id
     }
 
-    /// Load saved configurations, then merge in whatever detection finds.
-    ///
-    /// Detection recursively walks the project for build markers and reads the
-    /// manifests it finds. On a large repo that is hundreds of filesystem calls,
-    /// so it runs off the main actor; the saved configurations land first so the
-    /// launcher is usable before detection returns (bc#6610).
-    func loadForProject(_ path: String) async {
-        let standardizedPath = (path as NSString).standardizingPath
-        projectPath = standardizedPath
-        configurations = loadSaved(for: standardizedPath)
-        let detectConfigurations = self.detectConfigurations
-        let detected = await Task.detached(priority: .userInitiated) {
-            detectConfigurations(standardizedPath)
-        }.value
-        // A second project may have opened while detection was walking the
-        // first one; its results are not ours to merge.
-        guard projectPath == standardizedPath else { return }
+    /// Walks the project for build markers and reads the manifests it finds,
+    /// which can be hundreds of files, so not on the main actor.
+    func findConfigurations() async {
+        let (detect, path) = (detectConfigurations, projectPath)
+        let detected = await Task.detached(priority: .userInitiated) { detect(path) }.value
+        var all = configurations.filter { !$0.isAutoDetected }
         // Merge auto-detected configs that don't already exist by command scope.
-        var known = Set(configurations.map { $0.launchIdentity(projectRoot: standardizedPath) })
-        for var config in detected where known.insert(config.launchIdentity(projectRoot: standardizedPath)).inserted {
-            config.id = config.foundId(projectRoot: standardizedPath)
+        var known = Set(all.map { $0.launchIdentity(projectRoot: path) })
+        for var config in detected where known.insert(config.launchIdentity(projectRoot: path)).inserted {
+            config.id = config.foundId(projectRoot: path)
             // An edited entry keeps the id it was found with.
-            while configurations.contains(where: { $0.id == config.id }) {
-                config.id = UUID(stableFor: config.id.uuidString)
-            }
-            configurations.append(config)
+            while all.contains(where: { $0.id == config.id }) { config.id = UUID(stableFor: config.id.uuidString) }
+            all.append(config)
         }
-        // Restore the choice. Someone may have added the chosen entry's command
-        // as their own since, which then stands in for it.
-        let saved = Self.choices[standardizedPath].flatMap(UUID.init(uuidString:))
-        let chosen = configurations.first { $0.id == saved }
-            ?? configurations.first { $0.foundId(projectRoot: standardizedPath) == saved }
-            ?? configurations.first
-        if let chosen { selectedConfigId = chosen.id }
+        configurations = all
+        selectedConfigId = (chosenConfiguration ?? configurations.first)?.id
+    }
+
+    private var savedChoice: UUID? { Self.choices[projectPath].flatMap(UUID.init(uuidString:)) }
+
+    /// Someone may have added the chosen entry's command as their own since,
+    /// which then stands in for it.
+    private var chosenConfiguration: RunConfiguration? {
+        guard let savedChoice else { return nil }
+        return configurations.first { $0.id == savedChoice }
+            ?? configurations.first { $0.foundId(projectRoot: projectPath) == savedChoice }
     }
 
     func addConfiguration(_ config: RunConfiguration) {
@@ -197,7 +192,6 @@ class RunConfigurationManager: ObservableObject {
 
     func selectConfiguration(id: UUID) {
         selectedConfigId = id
-        guard let projectPath else { return }
         UserDefaults.standard.set(Self.choices.merging([projectPath: id.uuidString]) { $1 }, forKey: Self.choicesKey)
     }
 
@@ -207,10 +201,7 @@ class RunConfigurationManager: ObservableObject {
 
     // MARK: - Selection
 
-    /// None while the list belongs to another project: the one a window just
-    /// left, or the one open in another window.
-    func configurationToRun(in projectRoot: String?, activeFilePath: String?) -> RunConfiguration? {
-        guard let projectRoot, (projectRoot as NSString).standardizingPath == projectPath else { return nil }
+    func configurationToRun(activeFilePath: String?) -> RunConfiguration? {
         guard let activeFilePath else { return selectedConfig }
         let preferred = preferredCandidate(forFilePath: activeFilePath)
         guard let selectedConfig else { return preferred?.config }
@@ -226,9 +217,7 @@ class RunConfigurationManager: ObservableObject {
     }
 
     private func preferredCandidate(forFilePath filePath: String?) -> RunConfigurationCandidate? {
-        guard let filePath,
-              let projectPath,
-              !configurations.isEmpty else { return nil }
+        guard let filePath, !configurations.isEmpty else { return nil }
         let standardizedFile = (filePath as NSString).standardizingPath
         guard standardizedFile == projectPath || standardizedFile.hasPrefix(projectPath + "/") else {
             return nil
@@ -243,29 +232,25 @@ class RunConfigurationManager: ObservableObject {
     // MARK: - Persistence
 
     private func save() {
-        guard let path = projectPath else { return }
         let userConfigs = configurations.filter { !$0.isAutoDetected }
         let data: Data
         do {
             data = try JSONEncoder().encode(userConfigs)
         } catch {
-            runConfigurationLogger.error("Failed to encode user run configs for \(path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
+            runConfigurationLogger.error("Failed to encode user run configs for \(self.projectPath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
             return
         }
 
-        let dir = configDirectory()
-        let file = (dir as NSString).appendingPathComponent(projectHash(path) + ".json")
+        let file = Self.file(for: projectPath, in: configDirectory)
         do {
-            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(atPath: configDirectory, withIntermediateDirectories: true)
             try data.write(to: URL(fileURLWithPath: file), options: .atomic)
         } catch {
             runConfigurationLogger.error("Failed to persist run configs at \(file, privacy: .private(mask: .hash)): \(error.localizedDescription)")
         }
     }
 
-    private func loadSaved(for path: String) -> [RunConfiguration] {
-        let dir = configDirectory()
-        let file = (dir as NSString).appendingPathComponent(projectHash(path) + ".json")
+    private static func loadSaved(from file: String) -> [RunConfiguration] {
         do {
             let data = try Data(contentsOf: URL(fileURLWithPath: file))
             return try JSONDecoder().decode([RunConfiguration].self, from: data)
@@ -277,17 +262,10 @@ class RunConfigurationManager: ObservableObject {
         }
     }
 
-    private func configDirectory() -> String {
-        if let configDirectoryOverride {
-            return configDirectoryOverride
-        }
-        return BurinPlatformPaths.burinFile("run-configs")
-    }
-
-    private func projectHash(_ path: String) -> String {
+    private static func file(for path: String, in directory: String) -> String {
         // Simple hash from path for filename safety
         let hash = path.utf8.reduce(0) { ($0 &<< 5) &- $0 &+ UInt64($1) }
-        return String(hash, radix: 16)
+        return (directory as NSString).appendingPathComponent(String(hash, radix: 16) + ".json")
     }
 
     private func runPriority(_ config: RunConfiguration) -> Int {
@@ -310,7 +288,6 @@ class RunConfigurationManager: ObservableObject {
     }
 
     private func candidate(for config: RunConfiguration, filePath: String) -> RunConfigurationCandidate? {
-        guard let projectPath else { return nil }
         let standardizedFile = (filePath as NSString).standardizingPath
         return candidate(for: config, standardizedFile: standardizedFile, projectPath: projectPath)
     }

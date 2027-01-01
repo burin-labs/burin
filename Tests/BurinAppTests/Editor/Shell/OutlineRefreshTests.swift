@@ -51,15 +51,12 @@ final class OutlineRefreshTests: XCTestCase {
             WorkspaceStateManager.shared.load(for: workspace)?.selectedFilePath == self.window.path("main.go")
         }
 
-        let manager = RunConfigurationManager.shared
-        let detect = manager.detectConfigurations
         let isChosen = DispatchSemaphore(value: 0)
-        manager.detectConfigurations = { _ in isChosen.wait(); return [] }
-        defer {
-            manager.detectConfigurations = detect
-            isChosen.signal()
-        }
-        let second = try MountedEditorWindow(beside: window)
+        defer { isChosen.signal() }
+        // The first window's list would otherwise be searched again.
+        let held = EditorServices()
+        held.detectRunConfigurations = { _ in isChosen.wait(); return [] }
+        let second = try MountedEditorWindow(beside: window, services: held)
         secondWindow = second
         let (selection, documents) = (second.services.selection, second.services.documents)
         TestWait.until("the project opening") { second.services.conversation.projectRoot == second.directory.path }

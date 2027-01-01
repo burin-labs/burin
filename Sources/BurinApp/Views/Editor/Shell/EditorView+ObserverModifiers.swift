@@ -9,6 +9,7 @@ import os
 
 struct RunConfigurationObserverModifier: ViewModifier {
     @Binding var isEditorPresented: Bool
+    let configurations: RunConfigurationManager?
     let runSelectedConfiguration: () -> Void
 
     func body(content: Content) -> some View {
@@ -20,7 +21,7 @@ struct RunConfigurationObserverModifier: ViewModifier {
                 isEditorPresented = true
             }
             .sheet(isPresented: $isEditorPresented) {
-                RunConfigEditorView(configManager: RunConfigurationManager.shared)
+                if let configurations { RunConfigEditorView(configManager: configurations) }
             }
     }
 }

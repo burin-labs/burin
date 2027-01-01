@@ -362,6 +362,7 @@ extension EditorView {
         }
         .modifier(RunConfigurationObserverModifier(
             isEditorPresented: $showRunConfigurationEditor,
+            configurations: runConfigurations,
             runSelectedConfiguration: launchPreferredRunConfiguration
         ))
         .onWindowCommand(.toggleSidebar) { _ in
