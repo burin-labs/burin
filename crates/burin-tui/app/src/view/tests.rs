@@ -444,6 +444,13 @@ fn pending_steering_draws_a_visible_turn_queue() {
         !rendered.contains("actually use auth_v2.go"),
         "the steer's text belongs to the transcript, not this widget:\n{rendered}"
     );
+
+    app.pending_steering[0].delivery = burin_tui_protocol::PromptDelivery::Queue;
+    let rendered = draw_to_backend(&app.view(), 80, 14).backend().to_string();
+    assert!(
+        rendered.contains("waiting for the next turn") && !rendered.contains("steering"),
+        "a message for the next turn must not look as if it reaches this one:\n{rendered}"
+    );
 }
 
 #[test]

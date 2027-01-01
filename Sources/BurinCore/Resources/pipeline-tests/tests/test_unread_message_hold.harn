@@ -1,0 +1,64 @@
+// Which calls wait while a message from the person is unread. That the message
+// then reaches the model, once, is proven on a real run in
+// `crates/burin-tui/app/tests/control_events_e2e.rs`.
+import { with_unread_message_hold } from "../../pipelines/lib/tools/unread-message-hold"
+
+fn waiting(kind: string, mode: string) -> dict {
+  return {pendingCount: 1, injections: [{kind: kind, mode: mode, content: "Two are enough."}]}
+}
+
+/** The tools that ran out of `names` while `pending` waited, and what the others answered. */
+fn batch(harness: Harness, pending: dict, names: list<string>, marks: dict = {}) -> dict {
+  let ran: list<string> = []
+  let answers: list<string> = []
+  const caller = with_unread_message_hold(harness, { _session_id -> pending })
+  for name in names {
+    const result = caller(
+      {
+        tool_name: name,
+        tool_args: {},
+        call_id: "call-${name}",
+        annotations: marks,
+        turn: {session_id: "unread-message", iteration: 1},
+      },
+      { reached ->
+        ran = ran + [reached.tool_name]
+        return {ok: true, status: "ok", tool_name: name, result: "ran"}
+      },
+    )
+    if !result.ok {
+      assert_eq(result.mutation_status, "not_applied")
+      answers = answers + [result.rendered_result]
+    }
+  }
+  return {ran: ran, answers: answers}
+}
+
+pipeline test_every_change_and_command_waits_and_reading_goes_on(harness: Harness) {
+  const changes = ["edit", "edit", "delete", "run", "verify", "git", "dispatch", "merge_workers"]
+  const reads = ["look", "search", "web_fetch", "read_command_output", "worker_status"]
+  for mode in ["finish_step", "interrupt_immediate"] {
+    const held = batch(harness, waiting("user", mode), changes + reads)
+    assert_eq(held.ran, reads)
+    assert_eq(len(held.answers), len(changes), "every change of the step waits, not only the next")
+  }
+  const told = batch(harness, waiting("user", "finish_step"), ["edit"]).answers[0]
+  assert(told.contains("Not run") && told.contains("`edit`") && told.contains("nothing was changed"))
+}
+
+pipeline test_only_a_message_for_this_turn_holds_anything(harness: Harness) {
+  for pending in [
+    {pendingCount: 0, injections: []},
+    waiting("user", "next_turn"),
+    waiting("user", "audit_only"),
+    waiting("reminder", "finish_step"),
+  ] {
+    assert_eq(batch(harness, pending, ["edit", "run"]).ran, ["edit", "run"])
+  }
+}
+
+pipeline test_a_connected_tool_waits_unless_it_says_it_only_reads(harness: Harness) {
+  const pending = waiting("user", "finish_step")
+  assert_eq(batch(harness, pending, ["tracker_update"]).ran, [])
+  assert_eq(batch(harness, pending, ["tracker_read"], {readOnlyHint: true}).ran, ["tracker_read"])
+}

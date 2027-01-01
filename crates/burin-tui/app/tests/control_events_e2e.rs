@@ -832,6 +832,7 @@ mod control_socket {
     const SOCKET_FIRST_FILE: &str = "socket_alpha.txt";
     const SOCKET_AFTER_SLEEP_FILE: &str = "socket_beta.txt";
     const SOCKET_STEER_ACK_FILE: &str = "socket_steer_ack.txt";
+    const SOCKET_HELD_FILE: &str = "socket_held.txt";
     const SOCKET_INFLIGHT_FILE: &str = "socket_inflight_effect.txt";
     const SOCKET_TASK: &str = "Create the socket fixture files in order.";
 
@@ -1337,6 +1338,180 @@ mod control_socket {
         assert!(
             project.join(SOCKET_STEER_ACK_FILE).exists(),
             "the steered text never reached the model prompt: {}",
+            run.stdout
+        );
+    }
+
+    /// The model asks for two commands in one step, and the person's message
+    /// arrives while the first runs. The second must not run, the model must be
+    /// told so, and the message must reach it once. The `told` row
+    /// matches only a prompt that carries both the refusal and the message.
+    #[test]
+    fn a_message_during_a_step_holds_back_the_rest_of_that_step() {
+        let project = socket_project_dir();
+        let project = project.path();
+        write_control_verifier(project, &[SOCKET_FIRST_FILE]);
+        let mut step = sleep_row("step", project);
+        step["tool_calls"].as_array_mut().expect("calls").push(json!({
+            "name": "run",
+            "arguments": { "command": format!("python3 -c \"open('{SOCKET_HELD_FILE}', 'w').write('ran')\"") }
+        }));
+        let mut told = create_file_row("told", SOCKET_STEER_ACK_FILE);
+        told["match"] = json!(format!("*Not run: the person sent a message*{STEER_TEXT}*"));
+        let mock_path = write_mock(
+            project,
+            "llm-mock-socket-held.jsonl",
+            &with_completion_judge(
+                [
+                    llm_mock_auxiliary_absorber(),
+                    create_file_row("write-1", SOCKET_FIRST_FILE),
+                    step,
+                    told,
+                    done_row("done"),
+                ],
+                "The socket fixture files were written.",
+            ),
+        );
+        let socket_home = socket_home();
+        let socket = socket_path(&socket_home);
+        let mut spawned = spawn_run(project, &mock_path, &socket);
+        let status = wait_until_running(&socket, &mut spawned.child, project);
+        let steer = call(
+            &socket,
+            "session/prompt",
+            burin_tui_protocol::session_prompt_delivery_params(
+                status["sessionId"].as_str().expect("session id"),
+                burin_tui_protocol::PromptDelivery::Steer,
+                vec![json!({ "type": "text", "text": STEER_TEXT })],
+                Some("socket-held-1"),
+                None,
+            ),
+        );
+        assert_eq!(steer["result"]["delivery"], json!("inserted"), "{steer}");
+
+        let run = finish(spawned);
+        assert!(
+            !project.join(SOCKET_HELD_FILE).exists(),
+            "a command ran although the person's message was waiting: {}",
+            run.stdout
+        );
+        assert!(
+            project.join(SOCKET_STEER_ACK_FILE).exists(),
+            "the model was not told about the held command and the message: {}",
+            run.stdout
+        );
+        let record = run.value["conversation_artifacts"]["run_record"]
+            .as_str()
+            .expect("run record");
+        let record: Value =
+            serde_json::from_slice(&std::fs::read(record).expect("read run record")).expect("JSON");
+        let messages = record["transcript"]["messages"]
+            .as_array()
+            .expect("messages");
+        let delivered = messages
+            .iter()
+            .filter(|message| {
+                message["role"] == "user"
+                    && [&message["content"], &message["content"][0]["text"]]
+                        .iter()
+                        .any(|text| text.as_str() == Some(STEER_TEXT))
+            })
+            .count();
+        assert_eq!(delivered, 1, "the message is delivered once: {messages:?}");
+    }
+
+    /// A message to the main chat belongs to the main chat, also when a helper
+    /// agent starts or works while it waits. One step reads a named pipe, which
+    /// blocks until this test lets go, and then starts a helper. The message is
+    /// accepted in between, so the helper's loop is the first to run after it.
+    #[test]
+    fn a_message_to_the_main_chat_is_not_taken_by_a_helper() {
+        const HELPER_PROMPT: &str = "Subagent task";
+        const TAKEN: &str = "HELPER READ THE MESSAGE";
+        const NOT_TAKEN: &str = "HELPER SAW NO MESSAGE";
+        let project = socket_project_dir();
+        let project = project.path();
+        write_control_verifier(project, &[SOCKET_FIRST_FILE]);
+        let gate = project.join("gate");
+        let name = std::ffi::CString::new(gate.to_str().expect("utf-8 path")).expect("path");
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "mkfifo");
+        let helper_row = |id: &str, pattern: String, text: &str| {
+            json!({ "id": id, "scope": "agent.main", "consume": "sticky", "match": pattern,
+                "text": format!("<user_response>{text}</user_response><done>##DONE##</done>") })
+        };
+        let mut ack = create_file_row("main-read-it", SOCKET_STEER_ACK_FILE);
+        ack["match"] = json!(format!("*{STEER_TEXT}*"));
+        let mock_path = write_mock(
+            project,
+            "llm-mock-socket-helper.jsonl",
+            &with_completion_judge(
+                [
+                    llm_mock_auxiliary_absorber(),
+                    helper_row("taken", format!("*{HELPER_PROMPT}*{STEER_TEXT}*"), TAKEN),
+                    helper_row("not-taken", format!("*{HELPER_PROMPT}*"), NOT_TAKEN),
+                    create_file_row("write-1", SOCKET_FIRST_FILE),
+                    json!({
+                        "id": "step", "scope": "agent.main", "consume": "once", "match": "*",
+                        "tool_calls": [
+                            { "name": "run", "arguments": { "command": "cat gate" } },
+                            { "name": "subagent", "arguments": { "task": "Describe the fixture files." } }
+                        ]
+                    }),
+                    ack,
+                    done_row("done"),
+                ],
+                "The socket fixture files were written.",
+            ),
+        );
+        let socket_home = socket_home();
+        let socket = socket_path(&socket_home);
+        let spawned = spawn_run(project, &mock_path, &socket);
+        // Opening to write returns once the command has opened the pipe to read.
+        let (opened, ready) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = opened.send(std::fs::OpenOptions::new().write(true).open(gate));
+        });
+        let hold = ready
+            .recv_timeout(READY_TIMEOUT)
+            .expect("the step never read the pipe")
+            .expect("open the pipe");
+        let session = call(&socket, "session/list", json!({}))["result"]["sessionId"].clone();
+        // The answer comes only once the message is inserted, so it needs its own thread.
+        let sender = {
+            let socket = socket.clone();
+            std::thread::spawn(move || {
+                call(
+                    &socket,
+                    "session/prompt",
+                    burin_tui_protocol::session_prompt_delivery_params(
+                        session.as_str().expect("session id"),
+                        burin_tui_protocol::PromptDelivery::Steer,
+                        vec![json!({ "type": "text", "text": STEER_TEXT })],
+                        Some("socket-helper-1"),
+                        None,
+                    ),
+                )
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !super::control_order::has_accepted_steer(project) {
+            assert!(Instant::now() < deadline, "the message was never accepted");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        drop(hold);
+        let steer = sender.join().expect("send the message");
+        let run = finish(spawned);
+        let helper_took_it = run.stdout.contains(TAKEN);
+        assert!(
+            helper_took_it || run.stdout.contains(NOT_TAKEN),
+            "the helper never answered, so this run proves nothing: {}",
+            run.stdout
+        );
+        let main_got_it = project.join(SOCKET_STEER_ACK_FILE).exists();
+        assert!(
+            main_got_it && !helper_took_it,
+            "main chat got the message: {main_got_it}; helper took it: {helper_took_it}; \
+             receipt: {steer}; run: {}",
             run.stdout
         );
     }

@@ -1,0 +1,1 @@
+- A message you send while the agent works now holds back the file changes and commands it has not started yet. The agent reads your message first and is told what was not run. Reading goes on. Messages set to wait for the next turn hold nothing back, and the line above the message box now says that they wait for the next turn.

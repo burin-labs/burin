@@ -1,0 +1,73 @@
+// lib/tools/unread-message-hold.harn
+//
+// A message sent during a turn is delivered between steps, but one step can
+// hold several changes, and the model may have written them before the message
+// came. While such a message waits, changes and commands are held back and
+// reading goes on. This only looks at the queue: Harn still delivers the
+// message, once, when the step ends.
+import { agent_session_pending_injections } from "std/agent/state"
+import { tool_annotations_registry } from "./annotations"
+import { burin_tool_args } from "./tool-call-shape"
+
+/** Kinds that only read, also when they use the network. */
+const READING_KINDS: list<string> = ["read", "search", "fetch", "think"]
+
+/** The delivery modes meant for the running turn; a message for the next turn holds nothing. */
+const THIS_TURN_MODES: list<string> = ["finish_step", "interrupt_immediate"]
+
+/** Whether a message the person sent for this turn has not reached the model yet. */
+pub fn unread_message_waits(pending: dict) -> bool {
+  return (pending?.injections ?? []).any(
+    { entry -> entry?.kind == "user" && THIS_TURN_MODES.contains(entry?.mode ?? "") },
+  )
+}
+
+/** Whether a call only reads. A connected tool has to say so itself. */
+fn only_reads(call: dict) -> bool {
+  const own = tool_annotations_registry()[to_string(call?.tool_name ?? "")]
+  if own == nil {
+    return call?.annotations?.readOnlyHint == true
+  }
+  return own?.side_effect_level == "read_only" || READING_KINDS.contains(own?.kind ?? "")
+}
+
+/** What the model reads instead of a result. A closure would look beside its caller for the file. */
+fn held_message(fs: HarnessFs, action: string) -> string {
+  return fs.render_prompt("prompts/unread-message/held.harn.prompt", {action: action}).trim()
+}
+
+/**
+ * Hold back changes and commands while a message from the person waits to be read.
+ */
+pub fn with_unread_message_hold(
+  harness: Harness,
+  pending_injections: fn(string) -> dict = { session_id ->
+    agent_session_pending_injections(harness.agent, session_id)
+  },
+) {
+  return { call, next ->
+    const session_id = to_string(call?.turn?.session_id ?? "").trim()
+    if session_id == "" || only_reads(call)
+      || !unread_message_waits(pending_injections(session_id)) {
+      return next(call)
+    }
+    const tool_name = to_string(call?.tool_name ?? "")
+    const message = held_message(harness.fs, tool_name)
+    return {
+      ok: false,
+      status: "blocked",
+      tool_name: tool_name,
+      tool_call_id: call?.call_id,
+      arguments: burin_tool_args(call),
+      result: message,
+      rendered_result: message,
+      observation: "[result of ${tool_name}]\n${message}\n[end of ${tool_name} result]\n",
+      error: message,
+      mutation_status: "not_applied",
+      audit: {
+        summary: "held back: a message from the person waits",
+        layers: [{name: "with_unread_message_hold", status: "refused"}],
+      },
+    }
+  }
+}
