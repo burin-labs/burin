@@ -560,48 +560,6 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
             "maintenance_documentation_drift_count": .int(maintenance.documentationDriftCount)
         ])
     }
-
-    public func renderCompactText(maxArtifacts: Int = 12) -> String {
-        var lines: [String] = [
-            "Context readiness: \(ready ? "ready" : executionReadiness)",
-            "Project: \(projectRoot)",
-            "Summary: \(oneLineSummary)"
-        ]
-
-        let maintenanceLine = maintenance.statusLine
-        if !maintenanceLine.isEmpty {
-            lines.append("Maintenance: \(maintenanceLine)")
-        }
-
-        lines.append("")
-
-        for component in components {
-            let stale = component.stale ? " stale" : ""
-            lines.append("- \(component.title): \(component.state)\(stale) - \(component.summary)")
-        }
-
-        if !gaps.isEmpty {
-            lines.append("")
-            lines.append("Gaps:")
-            lines.append(contentsOf: gaps.map { "- \($0)" })
-        }
-
-        let shownArtifacts = traceArtifacts.prefix(max(0, maxArtifacts))
-        if !shownArtifacts.isEmpty {
-            lines.append("")
-            lines.append("Loaded context artifacts:")
-            for artifact in shownArtifacts {
-                let path = artifact.relativePath.map { " \($0)" } ?? ""
-                lines.append(
-                    "- \(artifact.id) [\(artifact.freshness)] \(artifact.source)\(path)"
-                )
-            }
-        }
-
-        lines.append("")
-        lines.append("Affordances: /context analyze, /context retry")
-        return lines.joined(separator: "\n")
-    }
 }
 
 private extension ProjectContextReadiness {

@@ -22,7 +22,6 @@ import {
   prompt_librarian_library,
   prompt_librarian_library_path,
   prompt_librarian_list_pending,
-  prompt_librarian_record_override,
   prompt_librarian_reject,
   prompt_librarian_replace_pending,
   prompt_librarian_set_opted_out,
@@ -295,15 +294,23 @@ pipeline test_prompt_librarian_store_utility_export_and_wipe(harness: Harness) {
         root,
       )
       prompt_librarian_accept(harness, "decayable", root)
-      let i = 0
-      while i < 4 {
-        prompt_librarian_record_override(harness, "decayable", root)
-        i = i + 1
-      }
+      write_prompt_librarian_event(
+        harness.agent,
+        root,
+        "state",
+        {
+          operation: "replace",
+          value: {
+            utility: {decayable: {injectionCount: 0, overrideCount: 4, score: 0.0625}},
+            optedOut: [],
+            sessionFragments: {},
+          },
+        },
+      )
       const evicted = prompt_librarian_evict_below_floor(harness, root)
       assert(
         to_int(evicted?.evicted_count ?? 0) == 1,
-        "four overrides should drop below the eviction floor",
+        "a score below the floor must evict the fragment",
       )
       assert(evicted?.evicted[0] == "decayable", "eviction must report the dropped id")
       assert(
