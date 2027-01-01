@@ -307,11 +307,9 @@ jobs:
         # A CI runner has no login keychain to unlock; window-driving UI tests
         # need an interactive session. Hosted macOS runners also run with System
         # Integrity Protection off, so Burin refuses to start its agent sandbox
-        # there by design; the tests that start a real agent run are skipped.
-        # Eleven of ChatHistoryReloadTests and all of TwoProjectsTests are among
-        # them, each by name, so a new test there runs here unless it is added.
-        # Only a full local run covers those. Verbose output names the tests that
-        # skip themselves.
+        # there by design. Tests that start a real agent run ask for
+        # BURIN_RUN_HARN_SUBPROCESS_TESTS, which only `make swift-test-all` sets,
+        # and skip themselves here. The older classes named below do not ask yet.
         # The run timeline's wall-clock budgets measure dedicated hardware, not a
         # shared hosted runner.
         env:
@@ -321,30 +319,6 @@ jobs:
           --skip NativeNotebookAcceptanceTests --skip ModelAccessReadinessTests
           --skip ProviderTurnGateTests --skip LocalModelTurnReadinessTests
           --skip AssistantModelRecoveryTests --skip ComposerAdmissionDraftTests
-          --skip ChatHistoryReloadTests/testReplySurvivesAReloadWithASavedChat
-          --skip ChatHistoryReloadTests/testReplySurvivesAReloadWithNoChatSelected
-          --skip ChatHistoryReloadTests/testReplySurvivesAFailedReload
-          --skip ChatHistoryReloadTests/testChatPickedDuringATurnIsShownWhenTheTurnEnds
-          --skip ChatHistoryReloadTests/testANewChatWithNothingWrittenSurvivesAReload
-          --skip ChatHistoryReloadTests/testARatingFollowsTheChatItWasGivenIn
-          --skip ChatHistoryReloadTests/testARelaunchBringsBackChatsWithTheirMessagesAndNothingElse
-          --skip ChatHistoryReloadTests/testARelaunchOpensTheChatLastUsedNotTheNewest
-          --skip ChatHistoryReloadTests/testManyUntitledChatsAreNamedWithoutReadingThem
-          --skip ChatHistoryReloadTests/testMessagesThatCannotBeReadAreNeverShownOrSavedAsAnEmptyChat
-          --skip ChatHistoryReloadTests/testAChatThatIsSlowToLoadSaysSo
-          --skip TwoProjectsTests/testEachWindowKeepsItsOwnChats
-          --skip TwoProjectsTests/testAChatOfAnotherProjectIsRefused
-          --skip TwoProjectsTests/testNamesRatingsAndDeletionStayInTheirProject
-          --skip TwoProjectsTests/testAChangeOnItsWayReachesTheProjectItWasMadeIn
-          --skip TwoProjectsTests/testTheServerStopsWithTheLastWindowOnItsProject
-          --skip TwoProjectsTests/testQuittingWithBothWindowsOpenKeepsBothChats
-          --skip TwoProjectsTests/testDeletingAChatRemovesItsMessagesAtOnce
-          --skip TwoProjectsTests/testDeletingAChatDuringItsTurnLeavesNothingBehind
-          --skip TwoProjectsTests/testAChangeTheStoreRefusesIsSaidAndUndone
-          --skip TwoProjectsTests/testReopeningAProjectDoesNotCutOffAnEarlierChange
-          --skip TwoProjectsTests/testAFolderOpenedThroughALinkRemembersItsChat
-          --skip TwoProjectsTests/testDeletingAChatStopsItsTurnInASidePane
-          --skip TwoProjectsTests/testASlowDeletionLeavesTheChatThePersonMovedToAlone
           --skip testThePaneDetectorFindsGitThroughTheHarnAnswer
           --skip testLargeRunPaintsFirstCallWithin300ms
           --skip testManySpanCallBuildsItsFragmentsOnceAndQuickly'
