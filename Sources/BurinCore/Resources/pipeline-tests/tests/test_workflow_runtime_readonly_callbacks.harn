@@ -9,10 +9,8 @@ import {
 } from "std/testing"
 import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
 import { install_llm_mock_fixture_text } from "../../pipelines/lib/runtime/llm-mock-fixtures"
-import {
-  burin_agent_post_turn_callback,
-  readonly_agent_task_requested,
-} from "../../pipelines/lib/runtime/workflow/mod"
+import { active_task_forbids_file_changes } from "../../pipelines/lib/runtime/task-intent"
+import { burin_agent_post_turn_callback } from "../../pipelines/lib/runtime/workflow/mod"
 import {
   read_only_task_intent_fixture,
   write_task_intent_fixture,
@@ -194,7 +192,7 @@ pipeline test_agent_readonly_callback_recognizes_global_do_not_modify_files(
     ],
     { _ ->
       assert(
-        readonly_agent_task_requested(harness),
+        active_task_forbids_file_changes(harness),
         "global do-not-modify-files wording should request read-only mode",
       )
       const result = burin_agent_post_turn_callback(
@@ -241,7 +239,7 @@ pipeline test_agent_readonly_callback_honors_structured_global_no_write_intent(
     ],
     { _ ->
       assert(
-        readonly_agent_task_requested(harness),
+        active_task_forbids_file_changes(harness),
         "structured global no-write intent should request read-only mode without also requiring a no-shell phrase",
       )
       const result = burin_agent_post_turn_callback(
@@ -284,7 +282,7 @@ pipeline test_agent_readonly_callback_does_not_treat_scoped_no_modify_as_global(
     ],
     { _ ->
       assert(
-        !readonly_agent_task_requested(harness),
+        !active_task_forbids_file_changes(harness),
         "path-scoped no-modify constraints must not disable edits elsewhere",
       )
     },
@@ -309,7 +307,7 @@ pipeline test_agent_readonly_callback_keeps_path_scoped_report_task_writable(
     ],
     { _ ->
       assert(
-        !readonly_agent_task_requested(harness),
+        !active_task_forbids_file_changes(harness),
         "structured write intent must not disable edits for a report path-scoped restriction",
       )
     },
@@ -551,7 +549,7 @@ pipeline test_agent_readonly_classifier_handles_non_english_no_write_task(
         { _ ->
           const before_calls = len(harness.llm.mock_calls())
           assert(
-            readonly_agent_task_requested(harness),
+            active_task_forbids_file_changes(harness),
             "non-English no-write task should route through classifier",
           )
           const after_calls = len(harness.llm.mock_calls())
@@ -600,7 +598,7 @@ pipeline test_agent_readonly_classifier_handles_typo_no_write_task(harness: Harn
         { _ ->
           const before_calls = len(harness.llm.mock_calls())
           assert(
-            readonly_agent_task_requested(harness),
+            active_task_forbids_file_changes(harness),
             "typoed no-write task should route through classifier",
           )
           const after_calls = len(harness.llm.mock_calls())
@@ -633,7 +631,7 @@ pipeline test_agent_readonly_classifier_fails_open_on_malformed_output(
         ],
         { _ ->
           assert(
-            !readonly_agent_task_requested(harness),
+            !active_task_forbids_file_changes(harness),
             "malformed classifier output must not disable write tools",
           )
         },
