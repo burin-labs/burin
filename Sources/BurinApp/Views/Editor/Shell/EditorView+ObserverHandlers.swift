@@ -133,14 +133,12 @@ extension EditorView {
         }
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()
-        CoverageService.shared.configure(projectRoot: root)
         recentProjects.recordProject(path: root, name: workspace.primary.displayName)
         if secrets.hasGitHubToken {
             gitHubService.configure(token: secrets.githubToken)
             Task { await gitHubService.detectRepo(projectRoot: root) }
         }
         canvasStore = getOrCreateCanvasStore(projectRoot: root)
-        ACPBridge.shared.configure(projectRoot: root)
         extensionRegistry.scan(projectRoot: root, workspaceTrust: trustLevel)
         for entry in extensionRegistry.contributions(ofKind: ContributionKind.theme) {
             guard let file = entry.contribution.config["file"]?.stringValue else { continue }
@@ -172,7 +170,6 @@ extension EditorView {
     func handleOpenTabPathsChanged(_: [String]) {
         saveWorkspaceState()
         EditorStateProvider.shared.openTabPaths = openTabPaths
-        EditorStateProvider.shared.unsavedPaths = Set(openDocuments.all.filter { $0.value.hasUnsavedChanges }.map { $0.key })
         publishAutomationSnapshot()
     }
 
@@ -211,7 +208,7 @@ extension EditorView {
             if let path = notification.userInfo?["filePath"] as? String {
                 let resolved = resolveWorkspaceRelativePath(path)
                 fileSystem.revealFile(path: resolved)
-                selectedFilePath = resolved
+                show(resolved, askedBy: notification)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .openPromptTemplateSpan)) { notification in
@@ -232,7 +229,7 @@ extension EditorView {
                     )
                     let resolved = resolveWorkspaceRelativePath(span.templateUri)
                     fileSystem.revealFile(path: resolved)
-                    selectedFilePath = resolved
+                    openToType(resolved)
                     // Let the document load before addressing its native editor.
                     try? await Task.sleep(nanoseconds: 100_000_000)
                     let location: [AnyHashable: Any] = [
@@ -299,7 +296,7 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .fileTreeOpenPermanent)) { notification in
             if let path = notification.userInfo?["path"] as? String {
                 openFile(at: path)
-                selectedFilePath = path
+                openToType(path)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .previewTabPromote)) { notification in
@@ -308,6 +305,11 @@ extension EditorView {
                 promotePreviewTab()
             }
         }
+    }
+
+    /// Agents post the same notification, and must not take the keyboard.
+    func show(_ path: String, askedBy notification: Notification) {
+        if notification.userInfo?[Notification.isFromPerson] as? Bool == true { openToType(path) } else { selectedFilePath = path }
     }
 
     func resolveWorkspaceRelativePath(_ path: String) -> String {

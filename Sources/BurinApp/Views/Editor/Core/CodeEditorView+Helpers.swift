@@ -70,6 +70,7 @@ extension CodeEditorView {
             },
             onEditorAction: handleEditorAction,
             gutterData: gutterData,
+            selection: selection,
             highlighter: highlighter,
             lineIndex: lineIndex
         )

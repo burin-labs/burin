@@ -50,8 +50,6 @@ extension EditorView {
         }
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()
-
-        CoverageService.shared.configure(projectRoot: root)
         recentProjects.recordProject(
             path: root,
             name: workspace.primary.displayName

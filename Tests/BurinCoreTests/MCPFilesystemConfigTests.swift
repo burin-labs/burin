@@ -69,13 +69,8 @@ final class MCPFilesystemConfigTests: XCTestCase {
         XCTAssertTrue(document.servers.isEmpty)
     }
 
-    func testAgentPipelineProjectsMCPServersInStableNameOrder() throws {
-        let projectRoot = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(atPath: projectRoot) }
-        let configDirectory = URL(fileURLWithPath: projectRoot)
-            .appendingPathComponent(".burin", isDirectory: true)
-        try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
-        try Data(
+    func testConfigDocumentListsServersInStableNameOrder() throws {
+        let document = try MCPConfigDocument.decode(from: Data(
             """
             {
               "mcpServers": {
@@ -88,20 +83,10 @@ final class MCPFilesystemConfigTests: XCTestCase {
               }
             }
             """.utf8
-        ).write(to: configDirectory.appendingPathComponent("mcp.json"))
-
-        let projected = AgentPipelineRunner.loadMCPConfig(
-            projectRoot: projectRoot,
-            workspaceTrust: .trusted
-        )
-        let names = try XCTUnwrap(projected.asList).compactMap { value -> String? in
-            guard let name = value.asDict?["name"]?.asString,
-                  name.hasPrefix("order-test-") else { return nil }
-            return name
-        }
+        ))
 
         XCTAssertEqual(
-            names,
+            document.orderedServers.map(\.key),
             [
                 "order-test-alpha",
                 "order-test-bravo",

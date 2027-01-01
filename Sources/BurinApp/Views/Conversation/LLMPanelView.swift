@@ -90,7 +90,6 @@ struct LLMPanelView: View {
     @State var chatTitleDraft = ""
     @State var dismissedScopeAlertIDs: Set<String> = []
     @State var isPersonasExpanded = false
-    @AppStorage("burin_showAgentTestbench") var showAgentTestbench = false
     /// Observed so the header menu and transcript follow the Settings toggle live.
     @AppStorage(ConversationManager.debugModeDefaultsKey) var debugModeEnabled = false
     @AppStorage("burin_showPersonas") var showPersonas = false
@@ -299,10 +298,6 @@ struct LLMPanelView: View {
                 .countingEvaluations(.panel)
 
             if conversation.chatMode == .agent {
-                if showsTestbenchRunModeBar {
-                    testbenchRunModeBar
-                }
-
                 personasSection
             }
 

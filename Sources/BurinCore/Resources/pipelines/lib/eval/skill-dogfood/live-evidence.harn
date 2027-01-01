@@ -280,6 +280,7 @@ fn headless_args(
     project,
     "--print-json",
     "agent",
+    "--trust-workspace",
     "--approve",
     "auto",
     "--sandbox-profile",

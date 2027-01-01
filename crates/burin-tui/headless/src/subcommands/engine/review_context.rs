@@ -1,6 +1,8 @@
 //! Adapter from review CLI/trigger inputs to the repository-context gatherer.
 
-use burin_tui_util::{github_pr_context::GitHubPrContext, review_repo_context};
+use burin_tui_util::{
+    github_pr_context::GitHubPrContext, protected_paths::ProtectedPaths, review_repo_context,
+};
 use serde_json::Value;
 
 use crate::cli::AgentArgs;
@@ -19,6 +21,7 @@ pub(super) fn gather_for(
     args: &AgentArgs,
     pr_context: Option<&GitHubPrContext>,
     project_root: &str,
+    protected: &ProtectedPaths,
 ) -> Option<Value> {
     if args.mode.trim() != REVIEW_MODE {
         return None;
@@ -99,6 +102,7 @@ pub(super) fn gather_for(
             head_rev,
             changed_files_from_worktree: args.from_diff.is_some(),
             project_root: project_root.to_string(),
+            protected: protected.clone(),
         },
         whole_diff,
         prompt_diff,
@@ -140,6 +144,7 @@ mod tests {
             &args,
             Some(&trigger),
             project.path().to_str().expect("project path"),
+            &ProtectedPaths::default(),
         )
         .expect("local context");
 

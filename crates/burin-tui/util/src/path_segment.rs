@@ -1,7 +1,7 @@
 //! Path-component spelling rules, separate from where things live on disk.
 //!
 //! `paths` answers "which directory", this module answers "is this string a
-//! legal name and how is it spelled in a URL". They were one file until the
+//! legal name". They were one file until the
 //! pipeline-root provenance work pushed it past the length ratchet, and the
 //! split follows the seam that was already there.
 
@@ -45,25 +45,6 @@ pub fn is_safe_path_segment(value: &str) -> bool {
         .unwrap_or(value)
         .to_ascii_lowercase();
     !RESERVED_DEVICES.contains(&stem.as_str())
-}
-
-/// Percent-encode `value` so it is safe as one path or query component.
-///
-/// Keeps only RFC 3986 unreserved characters; everything else becomes `%XX`.
-/// Session-share links and peer-message paths had each grown their own copy.
-#[must_use]
-pub fn encode_path_component(value: &str) -> String {
-    let mut encoded = String::new();
-    for byte in value.bytes() {
-        let is_unreserved =
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
-        if is_unreserved {
-            encoded.push(byte as char);
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    encoded
 }
 
 #[cfg(test)]

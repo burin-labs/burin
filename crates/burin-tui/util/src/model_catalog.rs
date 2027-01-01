@@ -846,7 +846,7 @@ mod model_catalog_selector_routes;
 
 pub use model_catalog_selector_routes::{
     build_selector_routes, render_selector_routes, SelectorRoute, SelectorRoutes,
-    SELECTOR_ROUTES_REL, SELECTOR_ROUTES_SCHEMA,
+    SELECTOR_ROUTES_SCHEMA,
 };
 
 #[cfg(test)]
@@ -1429,6 +1429,7 @@ mod tests {
 
     /// Write raw catalog text, so a fixture can be present and unparseable.
     fn write_catalog_text(root: &Path, text: &str) {
+        crate::workspace_trust::declare_trusted_for_run(&root.to_string_lossy());
         let dir = root
             .join("Sources")
             .join("BurinCore")
@@ -1439,6 +1440,7 @@ mod tests {
     }
 
     fn write_catalog(root: &Path, catalog: &ProviderCatalog) {
+        crate::workspace_trust::declare_trusted_for_run(&root.to_string_lossy());
         let path = crate::paths::project_provider_catalog_path(root);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, serde_json::to_string(catalog).unwrap()).unwrap();

@@ -233,6 +233,8 @@ class DocumentModel: ObservableObject {
     /// Sent as soon as `content` has changed. Editors listen to this and do not
     /// wait to be redrawn: a covered window may not be for a long time.
     let didChange = PassthroughSubject<Void, Never>()
+    /// Where the caret was when this file's editor last left the screen.
+    var lastSelection: NSRange?
 
     /// Every change to `content`, as steps to take back.
     var undoManager: UndoManager { history.undoManager }

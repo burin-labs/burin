@@ -51,7 +51,7 @@ fn burin_opens_its_credential_store_wherever_cargo_built_it() {
 enum Planted {
     /// In the home, which is outside the temporary folder like a person's own.
     Home,
-    /// In the project, which a test makes in the temporary folder.
+    /// In the project, which a test makes in the temporary folder and trusts.
     Project,
 }
 
@@ -65,6 +65,16 @@ fn finds_the_planted_key(planted: Planted, change: impl FnOnce(&mut Command)) ->
         Planted::Home => settings.as_path(),
         Planted::Project => project.path(),
     };
+    if matches!(planted, Planted::Project) {
+        // A project's own keys count only in a trusted folder.
+        burin_tui_util::workspace_trust::record_workspace_trust_at(
+            &settings.join("workspace-trust.json"),
+            &project.path().to_string_lossy(),
+            burin_tui_util::workspace_trust::TrustDecision::Trust,
+            "2026-01-01T00:00:00.000Z",
+        )
+        .unwrap();
+    }
     std::fs::write(folder.join(".env"), "OPENAI_API_KEY=made-up\n").unwrap();
     std::fs::write(
         settings.join("config.json"),

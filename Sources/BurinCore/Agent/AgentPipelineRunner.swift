@@ -897,58 +897,5 @@ public class AgentPipelineRunner {
         let normalized = requested.trimmingCharacters(in: .whitespacesAndNewlines)
         return normalized.isEmpty ? defaultEntryPipelineName : normalized
     }
-
-    // MARK: - MCP Config
-
-    /// Load MCP server configs from user config and trusted project-local `.burin/mcp.json`.
-    /// Returns a list of server dicts with {name, command, args, env} for harn's mcp_connect.
-    public static func loadMCPConfig(
-        projectRoot: String,
-        workspaceTrust: WorkspaceTrustLevel? = nil
-    ) -> HarnValue {
-        var servers: [HarnValue] = []
-        let projectPath = (projectRoot as NSString).appendingPathComponent(".burin/mcp.json")
-        let trustLevel = WorkspaceTrustStore.effectiveTrustLevel(
-            projectRoot: projectRoot,
-            explicitTrust: workspaceTrust
-        )
-        let paths = trustLevel.allowsProjectCapabilities
-            ? [BurinPlatformPaths.burinFile("mcp.json"), projectPath]
-            : [BurinPlatformPaths.burinFile("mcp.json")]
-
-        for configPath in paths {
-            guard let data = FileManager.default.contents(atPath: configPath),
-                  let document = try? MCPConfigDocument.decode(from: data) else {
-                continue
-            }
-
-            for (name, config) in document.orderedServers {
-                guard let command = config.command else { continue }
-                let args = MCPFilesystemConfig.normalizedArguments(
-                    config.args,
-                    projectRoot: projectRoot
-                )
-
-                guard config.effectiveTransport == "stdio" else { continue }
-
-                let resolvedCommand = command == "harn"
-                    ? HarnVMBridge.findHarnBinary(config: HarnVMConfig()) ?? command
-                    : command
-                var runtimeConfig: [String: HarnValue] = [
-                    "name": .string(name),
-                    "command": .string(resolvedCommand),
-                    "args": .list(args.map { .string($0) }),
-                    "env": .dict(config.env.mapValues { .string($0) }),
-                    "cwd": .string(projectRoot)
-                ]
-                if config.eagerSchemas {
-                    runtimeConfig["eager_schemas"] = .bool(true)
-                }
-                servers.append(.dict(runtimeConfig))
-            }
-        }
-
-        return .list(servers)
-    }
 }
 // swiftlint:enable type_body_length

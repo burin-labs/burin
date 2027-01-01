@@ -60,11 +60,6 @@ final class DashboardWidgetController: ObservableObject {
         transition(to: .active, mounted: true)
     }
 
-    func markSuspended() {
-        isWebViewMounted = false
-        transition(to: .suspended, mounted: false)
-    }
-
     func markFailed(_ error: DashboardWidgetBridgeError? = nil) {
         if let error { lastBridgeError = error }
         isWebViewMounted = false
