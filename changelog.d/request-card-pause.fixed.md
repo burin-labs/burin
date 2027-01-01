@@ -1,0 +1,1 @@
+- A request card that opens while you are typing ignores Enter, shortcuts and arrow keys for its first half second, so a key meant for your message no longer answers it. It also waits until you have finished entering a key or secret.
