@@ -30,29 +30,6 @@ extension DebugManager {
         }
     }
 
-    func setConditionalBreakpoint(filePath: String, line: Int, condition: String) {
-        var bps = breakpoints[filePath] ?? []
-        if let idx = bps.firstIndex(where: { $0.line == line }) {
-            bps[idx].condition = condition.isEmpty ? nil : condition
-        } else {
-            var bp = DebugBreakpoint(line: line)
-            bp.condition = condition.isEmpty ? nil : condition
-            bps.append(bp)
-        }
-        breakpoints[filePath] = bps
-
-        NotificationCenter.default.post(name: .debugBreakpointsChanged, object: nil,
-                                        userInfo: ["filePath": filePath])
-
-        if isDebugging {
-            Task { await syncBreakpoints(filePath: filePath) }
-        }
-    }
-
-    func breakpointsForFile(_ filePath: String) -> [DebugBreakpoint] {
-        breakpoints[filePath] ?? []
-    }
-
     func syncBreakpoints(filePath: String) async {
         let eligibility = BreakpointSupportPolicy.eligibility(
             forFilePath: filePath,
@@ -330,9 +307,5 @@ extension DebugManager {
             level: level,
             message: text
         )
-    }
-
-    func clearOutput() {
-        outputLog.removeAll()
     }
 }

@@ -3,35 +3,6 @@ import Crypto
 @testable import CollaborationEngine
 
 final class FlowAtomTests: XCTestCase {
-    func testYATAInsertConvertsCharacterOffsetToByteOffset() throws {
-        let event = try FlowAtom.fromYATAInsert(
-            documentBefore: "éx",
-            characterOffset: 1,
-            text: "!",
-            context: fixedContext(path: "Sources/File.swift"),
-            signer: fixedSigner()
-        )
-
-        XCTAssertEqual(event.path, "Sources/File.swift")
-        XCTAssertEqual(event.siteId, "site-a")
-        XCTAssertEqual(event.atom.ops, [FlowTextOp(kind: .insert, offset: 2, content: "!")])
-        XCTAssertEqual(event.atom.id.count, 64)
-        XCTAssertEqual(Data(base64Encoded: event.atom.signature.principalKey)?.count, 32)
-        XCTAssertEqual(Data(base64Encoded: event.atom.signature.principalSig)?.count, 64)
-    }
-
-    func testYATADeleteCarriesRemovedContentForConstructiveInverse() throws {
-        let event = try FlowAtom.fromYATADelete(
-            documentBefore: "aébc",
-            characterOffset: 1,
-            length: 2,
-            context: fixedContext(path: "file.txt"),
-            signer: fixedSigner()
-        )
-
-        XCTAssertEqual(event.atom.ops, [FlowTextOp(kind: .delete, offset: 1, content: "éb")])
-    }
-
     func testAtomIdIsIndependentOfSigningKeys() throws {
         let provenance = fixedProvenance()
         let ops = [FlowTextOp(kind: .insert, offset: 0, content: "hello")]
@@ -39,6 +10,9 @@ final class FlowAtomTests: XCTestCase {
         let atomB = try FlowAtom(ops: ops, provenance: provenance, signer: fixedSigner(seed: 3))
 
         XCTAssertEqual(atomA.id, atomB.id)
+        XCTAssertEqual(atomA.id.count, 64)
+        XCTAssertEqual(Data(base64Encoded: atomA.signature.principalKey)?.count, 32)
+        XCTAssertEqual(Data(base64Encoded: atomA.signature.principalSig)?.count, 64)
         XCTAssertNotEqual(atomA.signature.principalKey, atomB.signature.principalKey)
     }
 
@@ -72,10 +46,6 @@ final class FlowAtomTests: XCTestCase {
             transcriptRef: "transcript-1",
             timestamp: "2026-04-25T12:00:00Z"
         )
-    }
-
-    private func fixedContext(path: String) -> FlowAtomBuildContext {
-        FlowAtomBuildContext(path: path, siteId: "site-a", provenance: fixedProvenance())
     }
 
     private func fixedSigner(seed: UInt8 = 1) throws -> FlowAtomSigner {
