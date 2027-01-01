@@ -794,5 +794,8 @@
   "✗ Verify failed: `{command}` — fix before relying on this turn.",
   "📎 {count} image attached ({})",
   "📎 {count} images attached ({})",
-  "Saved your report to {path}. Attach it to a GitHub issue."
+  "Saved your report to {path}. Attach it to a GitHub issue.",
+  "{summary}. Not removed: {}",
+  "{} is a link; replace it with a real folder",
+  "{} has files Burin did not write"
 ]

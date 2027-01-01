@@ -725,7 +725,8 @@ fn enforce_retention_at(
     max_age_ms: u128,
 ) -> Result<(), String> {
     let metadata_dir = repo_root.join(".burin").join("checkpoints");
-    if !metadata_dir.exists() {
+    let store = Path::new("checkpoints").join(CHECKPOINT_STORE_DIR);
+    if !metadata_dir.exists() || crate::burin_dir::linked_folder(repo_root, store).is_some() {
         return Ok(());
     }
 
