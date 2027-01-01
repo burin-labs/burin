@@ -116,32 +116,10 @@ fn save_caption(project: &Path) {
     std::fs::write(folder.join("entries.json"), shard.to_string()).unwrap();
 }
 
-/// The requests for a caption of `main.rs`. They quote the folder's caption.
-fn caption_requests(project: &Path) -> String {
-    let _providers =
-        reasoning_provider::isolate_provider_environment(&common::bundled_pipelines_dir());
-    let environment = burin_tui_util::test_env::EnvGuard::new(&[
-        "BURIN_HOME",
-        "BURIN_SKIP_KEYCHAIN",
-        "GROQ_API_KEY",
-        "GROQ_BASE_URL",
-        "HARN_PROJECT_ROOT",
-        "HARN_PROVIDERS_CONFIG",
-        "HARN_HOST_PROVIDERS_CONFIG",
-        "HARN_STATE_DIR",
-    ]);
-    let provider = reasoning_provider::Provider::start(false);
-    let config = provider.host_config(project);
-    // Holds the person's consent to online models. Without it, nothing is sent.
-    let home = common::provision_hermetic_burin_home(project);
-    environment.set("BURIN_HOME", &home);
-    environment.set("BURIN_SKIP_KEYCHAIN", "1");
-    environment.set("GROQ_API_KEY", "synthetic-loopback-fixture");
-    environment.set("GROQ_BASE_URL", format!("{}/groq/v1", provider.root()));
-    environment.set("HARN_PROJECT_ROOT", project);
-    environment.set("HARN_PROVIDERS_CONFIG", &config);
-    environment.set("HARN_HOST_PROVIDERS_CONFIG", &config);
-    burin_tui_engine::declare_sandbox_profile_for_host(&home);
+/// Asks for a caption of `main.rs` and returns the new requests. Each quotes
+/// the folder's saved caption.
+fn caption_requests(project: &Path, provider: &reasoning_provider::Provider) -> String {
+    let before = provider.requests().len();
     let outcome = burin_tui_headless::engine_driver::run_pipeline_once(
         project.to_str().unwrap(),
         common::bundled_pipelines_dir()
@@ -161,7 +139,7 @@ fn caption_requests(project: &Path) -> String {
         std::time::Duration::from_secs(30),
         std::time::Duration::from_secs(60),
     );
-    let sent = serde_json::to_string(&provider.requests()).unwrap();
+    let sent = serde_json::to_string(&provider.requests()[before..]).unwrap();
     assert!(sent.contains("main.rs"), "{outcome:?}");
     sent
 }
@@ -172,9 +150,36 @@ fn text_saved_under_other_rules_never_reaches_a_request() {
     let project = folder.path().canonicalize().unwrap();
     std::fs::write(project.join("main.rs"), "fn main() {}\n").unwrap();
     burin_tui_util::workspace_trust::declare_trusted_for_run(project.to_str().unwrap());
+
+    let _providers =
+        reasoning_provider::isolate_provider_environment(&common::bundled_pipelines_dir());
+    let environment = burin_tui_util::test_env::EnvGuard::new(&[
+        "BURIN_HOME",
+        "BURIN_SKIP_KEYCHAIN",
+        "GROQ_API_KEY",
+        "GROQ_BASE_URL",
+        "HARN_PROJECT_ROOT",
+        "HARN_PROVIDERS_CONFIG",
+        "HARN_HOST_PROVIDERS_CONFIG",
+        "HARN_STATE_DIR",
+    ]);
+    // One stand-in for all runs: the process reads its address only once.
+    let provider = reasoning_provider::Provider::start(false);
+    let config = provider.host_config(&project);
+    // Holds the person's consent to online models. Without it, nothing is sent.
+    let home = common::provision_hermetic_burin_home(&project);
+    environment.set("BURIN_HOME", &home);
+    environment.set("BURIN_SKIP_KEYCHAIN", "1");
+    environment.set("GROQ_API_KEY", "synthetic-loopback-fixture");
+    environment.set("GROQ_BASE_URL", format!("{}/groq/v1", provider.root()));
+    environment.set("HARN_PROJECT_ROOT", &project);
+    environment.set("HARN_PROVIDERS_CONFIG", &config);
+    environment.set("HARN_HOST_PROVIDERS_CONFIG", &config);
+    burin_tui_engine::declare_sandbox_profile_for_host(&home);
+
     let sends_it = || {
         save_caption(&project);
-        caption_requests(&project).contains(KEPT)
+        caption_requests(&project, &provider).contains(KEPT)
     };
     assert!(!sends_it(), "saved before the format had a version");
     assert!(sends_it(), "control: text saved under these rules is used");
