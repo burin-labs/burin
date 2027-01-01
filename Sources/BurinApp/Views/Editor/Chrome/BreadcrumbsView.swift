@@ -81,13 +81,13 @@ struct BreadcrumbsView: View {
     var body: some View {
         HStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
+                HStack(spacing: BurinSpacing.xs) {
                     ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
                         if index > 0 {
                             Text("\u{203A}")
                                 .font(.burin(BurinFontSize.body, weight: .regular))
                                 .foregroundColor(BurinColors.textDimmed)
-                                .padding(.horizontal, 6)
+                                .padding(.horizontal, BurinSpacing.xsm)
                         }
 
                         BreadcrumbSegmentView(
@@ -112,12 +112,12 @@ struct BreadcrumbsView: View {
                         )
                     }
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, BurinZoom.shared.size(10))
             }
             .horizontalStripScroll()
             Spacer(minLength: 0)
         }
-        .frame(height: 24)
+        .frame(height: BurinZoom.shared.size(24))
         .background(BurinColors.surfaceChrome)
     }
 
@@ -270,7 +270,7 @@ private struct BreadcrumbSegmentView: View {
                 onToggleDropdown?()
             }
         }, label: {
-            HStack(spacing: 3) {
+            HStack(spacing: BurinSpacing.xs) {
                 if (segment.kind == .file && documentPath == nil) || segment.kind == .project {
                     Image(systemName: segment.icon)
                         .font(.burin(BurinFontSize.caption))
@@ -280,13 +280,13 @@ private struct BreadcrumbSegmentView: View {
                 Text(segment.label)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .frame(maxWidth: 160)
+                    .frame(maxWidth: BurinZoom.shared.size(160))
 
                 if segment.kind != .scope {
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 7, weight: .semibold))
+                        .font(.burin(7, weight: .semibold))
                         .foregroundColor(BurinColors.textDimmed)
-                        .padding(.leading, 2)
+                        .padding(.leading, BurinSpacing.xxs)
                 }
             }
             .font(.burin(BurinFontSize.body))
@@ -341,7 +341,7 @@ struct DocumentIcon: View {
     var body: some View {
         Image(nsImage: NSWorkspace.shared.icon(forFile: path))
             .resizable()
-            .frame(width: 16, height: 16)
+            .frame(width: BurinZoom.shared.size(16), height: BurinZoom.shared.size(16))
             .onDrag { NSItemProvider(object: url as NSURL) }
             .contextMenu {
                 Button(L10n.FileTree.revealInFinder) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -379,11 +379,11 @@ private struct SiblingListView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(filtered) { entry in
                                                 Button(action: { onSelect(entry.path) }, label: {
-                            HStack(spacing: 5) {
+                            HStack(spacing: BurinSpacing.xsm) {
                                 Image(systemName: entry.isDirectory ? "folder" : fileIcon(entry.name))
                                     .font(.burin(BurinFontSize.label))
                                     .foregroundColor(entry.isDirectory ? BurinColors.accent : fileColor(entry.name))
-                                    .frame(width: 14)
+                                    .frame(width: BurinControlTokens.iconMinimumSide)
                                 Text(entry.name)
                                     .font(.burin(BurinFontSize.body))
                                     .foregroundColor(entry.isCurrent ? BurinColors.accent : .primary)
@@ -407,9 +407,9 @@ private struct SiblingListView: View {
                     }
                 }
             }
-            .frame(maxHeight: 300)
+            .frame(maxHeight: BurinZoom.shared.size(300))
         }
-        .frame(width: 220)
+        .frame(width: BurinZoom.shared.size(220))
     }
 
     private func fileIcon(_ name: String) -> String {

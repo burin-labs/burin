@@ -92,7 +92,7 @@ struct ProblemPanelView: View {
     // MARK: - Toolbar
 
     private var toolbarView: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: BurinSpacing.sm) {
             filterButton(label: L10n.ProblemPanel.errors, count: errorCount, isOn: $showErrors, color: BurinColors.danger)
             filterButton(label: L10n.ProblemPanel.warnings, count: warningCount, isOn: $showWarnings, color: BurinColors.warning)
             filterButton(label: L10n.ProblemPanel.info, count: infoCount, isOn: $showInfo, color: BurinColors.info)
@@ -113,22 +113,22 @@ struct ProblemPanelView: View {
             .accessibilityLabel(allCollapsed ? L10n.Diagnostics.expandAll : L10n.Diagnostics.collapseAll)
             .accessibilityHint(L10n.ProblemPanelExt.collapseSectionsHint)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.horizontal, BurinSpacing.sm)
+        .padding(.vertical, BurinSpacing.xsm)
         .background(BurinColors.surfaceChrome)
     }
 
     private func filterButton(label: String, count: Int, isOn: Binding<Bool>, color: Color) -> some View {
                 Button(action: { isOn.wrappedValue.toggle() }, label: {
-            HStack(spacing: 3) {
+            HStack(spacing: BurinSpacing.xs) {
                 Text(label)
                     .font(.burin(BurinFontSize.body))
                 Text("(\(count))")
                     .font(.burin(BurinFontSize.label))
                     .foregroundColor(.secondary)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .padding(.horizontal, BurinSpacing.xsm)
+            .padding(.vertical, BurinSpacing.xxs)
             .background(isOn.wrappedValue ? color.opacity(0.15) : Color.clear)
             .continuousCornerRadius(BurinCornerRadius.sm)
             .overlay(
@@ -144,19 +144,19 @@ struct ProblemPanelView: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: BurinSpacing.xs) {
             Image(systemName: "magnifyingglass")
                 .font(.burin(BurinFontSize.label))
                 .foregroundColor(.secondary)
             TextField(L10n.Diagnostics.filter, text: $searchText)
                 .textFieldStyle(.plain)
                 .font(.burin(BurinFontSize.body))
-                .frame(width: 120)
+                .frame(width: BurinZoom.shared.size(120))
                 .accessibilityLabel(L10n.ProblemPanelExt.search)
                 .accessibilityHint(L10n.ProblemPanelExt.searchHint)
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .padding(.horizontal, BurinSpacing.xsm)
+        .padding(.vertical, BurinSpacing.xs)
         .background(BurinColors.surfaceSubtle)
         .continuousCornerRadius(BurinCornerRadius.sm)
         .overlay(
@@ -168,10 +168,10 @@ struct ProblemPanelView: View {
     // MARK: - Empty State
 
     private var emptyStateView: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: BurinSpacing.sm) {
             Spacer()
             Image(systemName: "checkmark.circle")
-                .font(.system(size: 28))
+                .font(.burin(28))
                 .foregroundColor(BurinColors.success)
             Text(L10n.EmptyState.noProblemsFound)
                 .font(.burin(BurinFontSize.subheadline))
@@ -201,11 +201,11 @@ struct ProblemPanelView: View {
         return VStack(alignment: .leading, spacing: 0) {
             // File header
                         Button(action: { toggleFile(filePath) }, label: {
-                HStack(spacing: 6) {
+                HStack(spacing: BurinSpacing.xsm) {
                     Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
                         .font(.burin(BurinFontSize.caption))
                         .foregroundColor(.secondary)
-                        .frame(width: 10)
+                        .frame(width: BurinZoom.shared.size(10))
 
                     Image(systemName: FileIcons.icon(for: fileName))
                         .font(.burin(BurinFontSize.body))
@@ -219,7 +219,7 @@ struct ProblemPanelView: View {
                     Text("\(entries.count)")
                         .font(.burin(BurinFontSize.caption, weight: .semibold))
                         .foregroundColor(.white)
-                        .padding(.horizontal, 5)
+                        .padding(.horizontal, BurinSpacing.xsm)
                         .padding(.vertical, 1)
                         .background(worstSeverityColor(entries).opacity(0.7))
                         .continuousCornerRadius(BurinCornerRadius.md)
@@ -232,8 +232,8 @@ struct ProblemPanelView: View {
                         .lineLimit(1)
                         .truncationMode(.head)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
+                .padding(.horizontal, BurinSpacing.sm)
+                .padding(.vertical, BurinSpacing.xs)
                 .background(BurinColors.surfaceSubtle)
             })
             .buttonStyle(.plain)
@@ -252,13 +252,13 @@ struct ProblemPanelView: View {
 
     private func diagnosticRow(entry: DiagnosticEntry) -> some View {
                 Button(action: { navigateTo(entry: entry) }, label: {
-            HStack(spacing: 6) {
-                Spacer().frame(width: 16)
+            HStack(spacing: BurinSpacing.xsm) {
+                Spacer().frame(width: BurinSpacing.lg)
 
                 Image(systemName: severityIcon(entry.severity))
                     .font(.burin(BurinFontSize.body))
                     .foregroundColor(entry.severity.swiftUIColor)
-                    .frame(width: 14)
+                    .frame(width: BurinControlTokens.iconMinimumSide)
 
                 if let code = entry.code, entry.isHarnDiagnostic {
                     HarnDiagnosticCodeChip(code: code)
@@ -281,13 +281,13 @@ struct ProblemPanelView: View {
                 Text(L10n.Diagnostics.lineNumber(entry.line + 1))
                     .font(.burin(BurinFontSize.label, weight: .medium))
                     .foregroundColor(.secondary)
-                    .padding(.horizontal, 5)
+                    .padding(.horizontal, BurinSpacing.xsm)
                     .padding(.vertical, 1)
                     .background(BurinColors.surfaceSubtle)
                     .continuousCornerRadius(BurinCornerRadius.xs)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
+            .padding(.horizontal, BurinSpacing.sm)
+            .padding(.vertical, BurinSpacing.xs)
             .contentShape(Rectangle())
         })
         .buttonStyle(.plain)
@@ -312,8 +312,8 @@ struct ProblemPanelView: View {
                 .foregroundColor(.secondary)
             Spacer()
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.horizontal, BurinSpacing.sm)
+        .padding(.vertical, BurinSpacing.xs)
         .background(BurinColors.surfaceChrome)
     }
 
@@ -408,7 +408,7 @@ struct HarnDiagnosticCodeChip: View {
         Text(code)
             .font(.burin(BurinFontSize.caption, weight: .semibold, design: .monospaced))
             .foregroundColor(BurinColors.accent)
-            .padding(.horizontal, 5)
+            .padding(.horizontal, BurinSpacing.xsm)
             .padding(.vertical, 1)
             .background(BurinColors.accentMuted)
             .continuousCornerRadius(BurinCornerRadius.xs)
@@ -423,14 +423,14 @@ struct HarnSafetyChip: View {
 
     var body: some View {
         let color = HarnSafetyStyle.swiftUIColor(for: safety)
-        HStack(spacing: 3) {
+        HStack(spacing: BurinSpacing.xs) {
             Image(systemName: HarnSafetyStyle.icon(for: safety))
                 .font(.burin(BurinFontSize.micro))
             Text(HarnSafetyStyle.label(for: safety))
                 .font(.burin(BurinFontSize.caption, weight: .medium, design: .monospaced))
         }
         .foregroundColor(color)
-        .padding(.horizontal, 5)
+        .padding(.horizontal, BurinSpacing.xsm)
         .padding(.vertical, 1)
         .background(color.opacity(0.12))
         .continuousCornerRadius(BurinCornerRadius.xs)
