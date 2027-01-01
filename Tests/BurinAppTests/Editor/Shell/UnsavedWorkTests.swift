@@ -375,6 +375,22 @@ final class UnsavedWorkTests: XCTestCase {
         XCTAssertTrue(request.follow(in: first.services), request.report)
     }
 
+    func testAFileOpensThoughTheChatsCannotBeLoaded() throws {
+        let (gate, slow) = (Gate(), ProjectServices.at(path("one")))
+        slow.chatHistory.retentionSweeper = { _ in
+            await gate.pass()
+            throw CocoaError(.fileReadNoPermission)
+        }
+        slow.chatHistory.canonicalSessionLoader = { _ in throw CocoaError(.fileReadCorruptFile) }
+        let window = try open("one")
+        let request = ask(for: "one/more.txt", in: "one")
+        XCTAssertFalse(request.follow(in: window.services), "the project was open already")
+        gate.letGo()
+        wait(turns: 300) { request.follow(in: window.services) }
+        XCTAssertTrue(request.follow(in: window.services), request.report)
+        XCTAssertTrue(NotificationManager.shared.notifications.contains { $0.message == "Could not refresh your chats" })
+    }
+
     func testAFileThatWaitsForItsProjectIsExplained() throws {
         let patience = SystemIntegrationActionHandler.patience
         SystemIntegrationActionHandler.patience = .milliseconds(200)
