@@ -12,7 +12,7 @@ CURL_LOG="$TMP_ROOT/curl-urls.log"
 CURL_CONFIG_LOG="$TMP_ROOT/curl-config.log"
 mkdir -p "$FAKE_BIN"
 mkdir -p "$FIXTURE_ROOT/scripts" "$FIXTURE_ROOT/Sources/BurinCore/ACP" "$FIXTURE_ROOT/Sources/BurinCore/Harn" \
-  "$FIXTURE_ROOT/crates/burin-tui/protocol/src" "$FIXTURE_ROOT/burin-portal/src/generated"
+  "$FIXTURE_ROOT/crates/burin-tui/protocol/src"
 cp "$ROOT_DIR/scripts/generate-protocol-bindings.ts" "$FIXTURE_ROOT/scripts/"
 cp -R "$ROOT_DIR/scripts/lib" "$FIXTURE_ROOT/scripts/"
 cp "$ROOT_DIR/.harn-version" "$FIXTURE_ROOT/"
@@ -21,7 +21,6 @@ cp "$ROOT_DIR/Sources/BurinCore/ACP/HarnProtocol.generated.swift" "$FIXTURE_ROOT
 cp "$ROOT_DIR/Sources/BurinCore/Harn/HarnRunSessionView.generated.swift" "$FIXTURE_ROOT/Sources/BurinCore/Harn/"
 cp "$ROOT_DIR/crates/burin-tui/protocol/src/harn_protocol_generated.rs" "$FIXTURE_ROOT/crates/burin-tui/protocol/src/"
 cp -R "$ROOT_DIR/crates/burin-tui/protocol/src/harn_protocol_generated" "$FIXTURE_ROOT/crates/burin-tui/protocol/src/"
-cp "$ROOT_DIR/burin-portal/src/generated/harn-protocol.ts" "$FIXTURE_ROOT/burin-portal/src/generated/"
 : > "$CURL_LOG"
 : > "$CURL_CONFIG_LOG"
 
@@ -57,9 +56,6 @@ case "$url" in
     ;;
   *api.github.com*/HarnRunSessionView.swift\?*)
     cat "$BURIN_TEST_REPO_ROOT/Sources/BurinCore/Harn/HarnRunSessionView.generated.swift"
-    ;;
-  *api.github.com*/harn-protocol.ts\?*)
-    cat "$BURIN_TEST_REPO_ROOT/burin-portal/src/generated/harn-protocol.ts"
     ;;
   *api.github.com*/harn-protocol.rs\?*)
     rust_facade="$BURIN_TEST_REPO_ROOT/crates/burin-tui/protocol/src/harn_protocol_generated.rs"
@@ -98,7 +94,6 @@ fi
 
 grep -Fq "api.github.com/repos/burin-labs/harn/contents/spec/protocol-artifacts/HarnProtocol.swift" "$CURL_LOG"
 grep -Fq "api.github.com/repos/burin-labs/harn/contents/spec/protocol-artifacts/HarnRunSessionView.swift" "$CURL_LOG"
-grep -Fq "api.github.com/repos/burin-labs/harn/contents/spec/protocol-artifacts/harn-protocol.ts" "$CURL_LOG"
 grep -Fq "api.github.com/repos/burin-labs/harn/contents/spec/protocol-artifacts/harn-protocol.rs" "$CURL_LOG"
 grep -Fq "Authorization: Bearer protocol-bindings-test-token" "$CURL_CONFIG_LOG"
 grep -Fq "Accept: application/vnd.github.raw" "$CURL_CONFIG_LOG"
@@ -181,5 +176,4 @@ cmp "$ROOT_DIR/Sources/BurinCore/ACP/HarnProtocol.generated.swift" \
   "$FIXTURE_ROOT/Sources/BurinCore/ACP/HarnProtocol.generated.swift"
 cmp "$ROOT_DIR/crates/burin-tui/protocol/src/harn_protocol_generated.rs" \
   "$FIXTURE_ROOT/crates/burin-tui/protocol/src/harn_protocol_generated.rs"
-cmp "$ROOT_DIR/burin-portal/src/generated/harn-protocol.ts" "$FIXTURE_ROOT/burin-portal/src/generated/harn-protocol.ts"
 echo 'PASS: authenticated projection fetch and method parity refuse a missing family before writes'

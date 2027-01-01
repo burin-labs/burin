@@ -13,6 +13,7 @@ import {
   TOOL_HANDLER_OUTPUT_SCHEMA,
 } from "../types/tool-handler-result"
 import { background_handle_runtime_policy, dashboard_mutation_policy } from "./annotations"
+import { with_checked_changes } from "./checked-change"
 import { define_command_output_tool } from "./command-output-tool"
 import { delete_handler } from "./delete-tool"
 import {
@@ -1437,6 +1438,7 @@ pub fn tool_contracts(
     },
   )
   tools = define_assistant_tools(tools, harness, host_pipeline_input(harness.env) ?? {})
+  tools = with_checked_changes(tools, harness)
   return bind_tool_pipeline_input(tools, host_pipeline_input(harness.env))
 }
 

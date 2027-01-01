@@ -10,6 +10,7 @@ import {
 // ProjectEnrichment, and ProjectLifecycle.
 import { as_int, parse_json_or_nil } from "../types/coerce"
 import { ScanResult, scan_result_from_value } from "../types/host-adapter"
+import { select_files_to_show, text_to_show } from "./file-access"
 import {
   host_context_digest_manifest,
   host_context_digests_are_usable,
@@ -64,7 +65,12 @@ pub fn enrichment_targets(harness: Harness) -> EnrichmentTargets {
   guard scan else {
     return EnrichmentTargets {test_dirs: [], source_dirs: [], manifests: []}
   }
-  const files = scan.files
+  const selection = select_files_to_show(
+    harness,
+    scan.files.map({ file -> file.relative_path }).to_list(),
+  )
+  const files = scan.files.filter({ file -> !selection.withheld.contains(file.relative_path) })
+    .to_list()
   const ignored_prefixes = [
     ".burin",
     ".pytest_cache",
@@ -173,7 +179,7 @@ pub fn build_dir_entries(
       // resolves a relative sample path against the VM/OS cwd, which is NOT the
       // project root on the headless eval surface — so enrichment would sample
       // the WRONG tree (or read empty) and ground the agent on phantom content.
-      const text = host_read_text(harness, path)
+      const text = text_to_show(harness, path)
       if text {
         samples = samples + [EnrichmentFileExcerpt {path: path, content: text[:max_chars]}]
         count = count + 1
@@ -184,7 +190,7 @@ pub fn build_dir_entries(
       // Project-root-anchored read (see the sample read above): raw
       // `harness.fs.read_text` would resolve the helper path against the VM cwd
       // and read the wrong tree on the headless eval surface.
-      const helper_text = host_read_text(harness, helper_path)
+      const helper_text = text_to_show(harness, helper_path)
       if helper_text {
         helpers = helpers + [EnrichmentFileExcerpt {path: helper_path, content: helper_text[:2000]}]
       }
@@ -256,7 +262,7 @@ pub fn build_manifest_entries(
     // manifest path against the VM cwd, which is NOT the project root on the
     // headless eval surface, so the manifest would read empty / from the wrong
     // tree and silently drop enrichment grounding.
-    const text = host_read_text(harness, path)
+    const text = text_to_show(harness, path)
     guard text else {
       continue
     }

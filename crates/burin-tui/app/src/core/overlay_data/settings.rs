@@ -467,11 +467,6 @@ impl SettingsPane {
         self.flat_rows().get(self.cursor()).map(|row| row.id)
     }
 
-    /// The kind of the focused row, if any rows exist.
-    pub fn focused_kind(&self) -> Option<SettingsKind> {
-        self.flat_rows().get(self.cursor()).map(|row| row.kind)
-    }
-
     /// When the focused row is a boolean, its current on/off state; otherwise
     /// `None`. The key handler uses `Some(_)` to route Space/Enter to a toggle,
     /// and the toggle uses the value to pick the flip direction.
