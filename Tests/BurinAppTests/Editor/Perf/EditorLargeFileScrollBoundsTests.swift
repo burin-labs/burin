@@ -350,90 +350,83 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         )
     }
 
-    func testLargeHarnWindowFocusNotificationsClampAfterOverscroll() throws {
-        try InteractiveWindowTestSupport.requireRealWindowHost()
-        let content = try loadFixture(minimumLineCount: 3_500)
-        let harness = EditorLargeFileHarness(content: content)
-        defer { harness.closeHostWindow() }
+    // MARK: - Leaving the window and coming back
 
-        _ = harness.installHostWindow()
-        harness.renderFirstScreen()
-        harness.scrollDown(lines: 3_500)
-        harness.forceOverscrollPastBottomWithoutViewportSync()
-        let preChurnHeight = harness.documentHeight
-        let preChurnOffset = harness.currentScrollOffsetY
+    private static let wrappedContent = (1...50_000).map {
+        $0 % 40 == 0 ? "// \($0) " + String(repeating: "wrapped words ", count: 20) : "let value\($0) = \($0)"
+    }.joined(separator: "\n")
 
-        harness.simulateWindowFocusLossAndReturn()
+    func testLeavingTheWindowAndComingBackKeepsTheTextOnScreen() {
+        for isLaidOut in [true, false] {
+            for fraction in [0.5, 1.0] {
+                let name = "\(isLaidOut ? "after" : "during") layout, at \(fraction)"
+                let harness = EditorLargeFileHarness(content: Self.wrappedContent)
+                defer { harness.closeHostWindow() }
+                harness.installOffscreenWindow()
+                harness.renderFirstScreen()
+                if isLaidOut { harness.finishLayout() }
+                harness.setScrollOffsetY(harness.maxScrollOffsetY * fraction)
+                XCTAssertEqual(harness.unlaidCharacter == nil, isLaidOut, name)
+                let topLine = harness.firstVisibleText
 
-        XCTAssertEqual(harness.documentHeight, preChurnHeight, accuracy: 1)
-        XCTAssertLessThanOrEqual(
-            harness.currentScrollOffsetY,
-            harness.maxScrollOffsetY + 1,
-            "Window focus notifications should not leave the viewport past document end"
-        )
-        XCTAssertLessThan(
-            abs(harness.currentScrollOffsetY - (harness.maxScrollOffsetY > 0 ? harness.maxScrollOffsetY : 0)),
-            1.5,
-            "Focus notifications should clamp to the real end of the document"
-        )
-        XCTAssertLessThan(
-            abs(preChurnOffset - harness.currentScrollOffsetY),
-            1.5,
-            "Window focus notifications should preserve user's intended viewport"
-        )
+                harness.simulateWindowFocusDidResign()
+                if isLaidOut { harness.waitForFocusToSettle() }
+                harness.simulateWindowFocusDidBecome()
+                harness.waitForFocusToSettle()
+                XCTAssertEqual(harness.firstVisibleText, topLine, name)
+                harness.finishLayout()
+                let height = harness.documentHeight
+                XCTAssertEqual(harness.firstVisibleText, topLine, "the file is laid out, \(name)")
+
+                // The caret is on line 1, and AppKit likes to scroll to it.
+                for _ in 0..<3 {
+                    harness.hostWindow?.makeFirstResponder(nil)
+                    harness.simulateWindowFocusDidResign()
+                    harness.hostWindow?.makeFirstResponder(harness.textView)
+                    harness.simulateWindowFocusDidBecome()
+                }
+                harness.waitForFocusToSettle()
+                XCTAssertEqual(harness.firstVisibleText, topLine, "several times, \(name)")
+                XCTAssertEqual(harness.documentHeight, height, accuracy: 1, name)
+            }
+        }
     }
 
-    func testLargeHarnWindowFocusChurnIsStable() throws {
-        try InteractiveWindowTestSupport.requireRealWindowHost()
-        let content = try loadFixture(minimumLineCount: 3_500)
-        let harness = EditorLargeFileHarness(content: content)
+    /// A flick still coasts when another window comes to the front, and a window
+    /// behind another one scrolls too.
+    func testScrollingWhileTheWindowLosesFocusIsNotUndone() {
+        let harness = EditorLargeFileHarness(content: Self.wrappedContent)
         defer { harness.closeHostWindow() }
-
-        _ = harness.installHostWindow()
+        harness.installOffscreenWindow()
         harness.renderFirstScreen()
-        harness.scrollDown(lines: 3_500)
-        let baselineHeight = harness.documentHeight
-        let baselineMaxOffset = harness.maxScrollOffsetY
-        harness.simulateFocusChurn(iterations: 4, useRealWindowTransitions: true)
+        harness.finishLayout()
+        harness.setScrollOffsetY(100_000)
 
-        XCTAssertLessThanOrEqual(
-            abs(harness.documentHeight - baselineHeight),
-            1,
-            "Repeated focus churn should not inflate measured document height"
-        )
-        XCTAssertLessThanOrEqual(
-            abs(harness.maxScrollOffsetY - baselineMaxOffset),
-            1,
-            "Repeated focus churn should not inflate measured document height"
-        )
-        XCTAssertLessThanOrEqual(
-            harness.currentScrollOffsetY,
-            harness.maxScrollOffsetY + 1,
-            "Repeated focus churn should keep scroll offset in-bounds"
-        )
-    }
-
-    func testLargeHarnWindowFocusChurnPreservesViewportAfterExternalJolt() throws {
-        try InteractiveWindowTestSupport.requireRealWindowHost()
-        let content = try loadFixture(minimumLineCount: 3_500)
-        let harness = EditorLargeFileHarness(content: content)
-        defer { harness.closeHostWindow() }
-
-        _ = harness.installHostWindow()
-        harness.renderFirstScreen()
-        harness.scrollDown(lines: 3_500)
-
-        let expectedOffset = harness.currentScrollOffsetY
         harness.simulateWindowFocusDidResign()
-        harness.setSystemScrollOffsetY(expectedOffset * 0.5)
-        harness.simulateWindowFocusDidBecome()
+        harness.setScrollOffsetY(100_400)
+        harness.waitForFocusToSettle()
+        XCTAssertEqual(harness.currentScrollOffsetY, 100_400, accuracy: 1, "right after losing focus")
 
-        XCTAssertEqual(
-            harness.currentScrollOffsetY,
-            expectedOffset,
-            accuracy: 1,
-            "Viewport should restore to the pre-resign scroll position after focus churn"
-        )
+        harness.setScrollOffsetY(200_000)
+        harness.simulateWindowFocusDidBecome()
+        harness.setScrollOffsetY(200_400)
+        harness.waitForFocusToSettle()
+        XCTAssertEqual(harness.currentScrollOffsetY, 200_400, accuracy: 1, "right after getting it back")
+    }
+
+    /// The view can be past its end, bouncing back, when focus changes.
+    func testFocusChangesPastTheEndStopAtTheEnd() {
+        let harness = EditorLargeFileHarness(content: Self.wrappedContent)
+        defer { harness.closeHostWindow() }
+        harness.installOffscreenWindow()
+        harness.renderFirstScreen()
+        harness.finishLayout()
+        harness.forceOverscrollPastBottomWithoutViewportSync()
+        harness.simulateWindowFocusDidResign()
+        harness.simulateWindowFocusDidBecome()
+        harness.waitForFocusToSettle()
+        XCTAssertEqual(harness.currentScrollOffsetY, harness.maxScrollOffsetY, accuracy: 1)
+        XCTAssertEqual(harness.visibleLines.upperBound, 50_000)
     }
 
     func testLargeHarnMakeFirstResponderDoesNotReopenExpandedRange() throws {
@@ -475,7 +468,7 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         // Positions in text without layout are estimates; a jump there lands on
         // the row the estimate stands for, not on the exact point.
         harness.finishLayout()
-        harness.setSystemScrollOffsetY(bottomOffset * 0.5)
+        harness.setScrollOffsetY(bottomOffset * 0.5)
 
         // On a busy machine the jump shows the line that position stands for,
         // and its final position is known only once the file is laid out.

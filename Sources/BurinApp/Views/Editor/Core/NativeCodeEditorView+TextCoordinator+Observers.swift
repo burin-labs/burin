@@ -437,9 +437,7 @@ extension NativeCodeEditorView.Coordinator {
                           let currentWindow = self.textView?.window,
                           ObjectIdentifier(currentWindow) == windowID
                     else { return }
-                    self.captureAndPreserveFocusViewport()
                     self.documentView?.clampScrollOffsetToDocumentBounds()
-                    self.restoreFocusViewportAfterDelay(count: 4, phase: 0, includeAnimationFrame: true)
                     DispatchQueue.main.async { [weak self] in
                         MainActor.assumeIsolated {
                             guard let self,
@@ -473,7 +471,6 @@ extension NativeCodeEditorView.Coordinator {
                                   ObjectIdentifier(nextWindow) == windowID
                             else { return }
                             self.refreshViewportAfterWindowActivation()
-                            self.restoreFocusViewportAfterDelay(count: 3, phase: 0, includeAnimationFrame: true)
                         }
                     }
                 }
