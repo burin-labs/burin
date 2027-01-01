@@ -2059,6 +2059,7 @@
 "Omitted" = "已省略";
 "On" = "开";
 "On a timer" = "按定时器";
+"On another computer" = "在另一台电脑上";
 "On this Mac" = "在此 Mac 上";
 "On this Mac only" = "仅在此 Mac 上";
 "On-device — runs locally, free, no data leaves your Mac." = "设备端——本地运行，免费，数据不会离开你的 Mac。";
@@ -2751,6 +2752,7 @@
 "Runs" = "运行";
 "Runs appear after a trigger dispatches." = "触发器分发后才会出现运行。";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "自动运行所有内容。无确认。最快模式——完全信任该代理。";
+"Runs on %@, not on this Mac." = "在 %1$@ 上运行，不在这台 Mac 上。";
 "Runs on the local %@ provider." = "运行在本地 %1$@ 提供方上。";
 "Runtime" = "运行时";
 "Runtime environment" = "运行时环境";
@@ -3635,6 +3637,7 @@
 "off" = "关闭";
 "ok" = "确定";
 "on" = "开启";
+"on another computer" = "在另一台电脑上";
 "on this Mac" = "在这台 Mac 上";
 "over budget" = "超出预算";
 "p50 %@" = "p50 %1$@";
@@ -3997,3 +4000,7 @@
 "Toggle Comment" = "切换注释";
 "Could not refresh your chats" = "无法刷新聊天";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "部分聊天可能缺失或不是最新的。当前打开的聊天不受影响。";
+"This chat’s messages could not be loaded. They are still saved on this Mac." = "无法加载此聊天的消息。消息仍保存在这台 Mac 上。";
+"“%@” could not be deleted. It is still saved on this Mac." = "无法删除“%@”。它仍保存在这台 Mac 上。";
+"“%@” could not be renamed." = "无法重命名“%@”。";
+"Loading messages…" = "正在加载消息…";

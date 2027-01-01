@@ -19,45 +19,56 @@ extension LLMPanelView {
         }
     }
 
-    /// Every tab whole when they fit. Otherwise the tabs scroll horizontally
-    /// behind a pinned menu that lists every conversation, so a tab cut off at
-    /// the panel edge is never the only way to reach it.
+    /// Every tab whole when they fit. Otherwise a page of tabs scrolls
+    /// horizontally behind a pinned menu that lists every conversation, so a
+    /// tab cut off at the panel edge is never the only way to reach it.
+    @ViewBuilder
     var conversationTabStrip: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 0) {
-                conversationTabs
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 4) {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 0) { conversationTabs }
-                    }
-                    .horizontalStripScroll()
-                    // Fade the trailing edge so a tab cut by the panel reads as
-                    // more to scroll, not as a clipped label.
-                    .mask {
-                        HStack(spacing: 0) {
-                            Rectangle()
-                            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: 24)
-                        }
-                    }
-                    .onAppear {
-                        if let id = chatHistory.activeConversationId { proxy.scrollTo(id) }
-                    }
-                    .onChange(of: chatHistory.activeConversationId) { _, id in
-                        guard let id else { return }
-                        withAnimation(BurinMotion.standard) { proxy.scrollTo(id) }
-                    }
+        if chatHistory.conversations.count > ChatTabPage.size {
+            scrollingConversationTabs
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    conversationTabs
+                    Spacer(minLength: 0)
                 }
-                conversationMenu
+                scrollingConversationTabs
             }
         }
     }
 
+    private var scrollingConversationTabs: some View {
+        HStack(spacing: 4) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) { conversationTabs }
+                }
+                .horizontalStripScroll()
+                // Fade the trailing edge so a tab cut by the panel reads as
+                // more to scroll, not as a clipped label.
+                .mask {
+                    HStack(spacing: 0) {
+                        Rectangle()
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 24)
+                    }
+                }
+                .onAppear {
+                    if let id = chatHistory.activeConversationId { proxy.scrollTo(id) }
+                }
+                .onChange(of: chatHistory.activeConversationId) { _, id in
+                    guard let id else { return }
+                    withAnimation(BurinMotion.standard) { proxy.scrollTo(id) }
+                }
+            }
+            conversationMenu
+        }
+    }
+
     private var conversationTabs: some View {
-        ForEach(chatHistory.conversations) { conv in
+        let chats = chatHistory.conversations
+        let active = chats.firstIndex { $0.id == chatHistory.activeConversationId }
+        return ForEach(chats[ChatTabPage.range(count: chats.count, active: active)]) { conv in
             chatTab(conv, sessionMetadata: sessionInspector.metadata(for: conv))
                 .id(conv.id)
         }
@@ -117,20 +128,19 @@ extension LLMPanelView {
             sessionMetadata: sessionMetadata,
             isActive: chatHistory.activeConversationId == conv.id,
             onSelect: { switchToChat(conv.id) },
-            onClose: { closeChat(conv.id) },
+            onClose: { if conv.canonicalSessionID == nil { closeChat(conv.id) } else { chatToDelete = conv } },
             onRename: { chatHistory.renameConversation(id: conv.id, title: $0) }
         )
     }
 
-    func closeChat(_ id: UUID) {
-        let wasActive = chatHistory.activeConversationId == id
-        chatHistory.deleteConversation(id: id)
-        if wasActive {
-            conversation.clearConversation()
-            inputText = ""
-            attachedImages = []
-            isProcessingAttachment = false
-        }
+    func closeChat(_ id: UUID) { chatHistory.deleteConversation(id: id) }
+
+    /// A deleted chat takes its draft with it, but only while it is the open one.
+    func followDeletion(_ deletion: ChatHistoryService.Deletion) {
+        guard conversation.usesChatHistorySessionGoal, deletion.stage == .finished(wasOpen: true) else { return }
+        inputText = ""
+        attachedImages = []
+        isProcessingAttachment = false
     }
 
     func switchMode(to mode: ChatMode) {
@@ -252,7 +262,8 @@ extension LLMPanelView {
     }
 
     func switchToChat(_ id: UUID) {
-        guard id != chatHistory.activeConversationId else { return }
+        // A chat of another project has no messages here and no session to go on.
+        guard id != chatHistory.activeConversationId, chatHistory.conversation(id: id) != nil else { return }
 
         // Save current with full context
         saveCurrentConversationImmediately()
@@ -319,10 +330,9 @@ extension LLMPanelView {
     /// Show the selected chat. `force` means the selection itself moved; other
     /// callers may only fill an empty pane.
     func restoreActiveConversationIfNeeded(force: Bool = false) {
-        // Side chats keep their own transcript whatever chat is selected, and
-        // the history may still list the previous or another window's project.
+        // Side chats keep their own transcript whatever chat is selected.
         guard conversation.usesChatHistorySessionGoal,
-              conversation.projectRoot == chatHistory.projectRoot ?? "",
+              chatHistory.isFor(conversation.projectRoot),
               !conversation.admittingTurn, !runtime.isProcessing else { return }
         let hasTranscript = !conversation.entries.isEmpty
         if !force && hasTranscript { return }

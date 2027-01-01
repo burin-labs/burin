@@ -1354,7 +1354,6 @@
   "This conversation could not be saved: {error}. Save location: {} (session {session_id}).": "Не удалось сохранить этот разговор: {error}. Место сохранения: {0} (сеанс {session_id}).",
   "This offline session contains one recorded example. Start a supported local model and restart Burin for live work.": "Этот офлайн-сеанс содержит один записанный пример. Запустите поддерживаемую локальную модель и перезапустите Burin для работы вживую.",
   "This posture refuses the selected model: it trains on API traffic and offers no control to stop it.": "Эта политика отклоняет выбранную модель: она обучается на API-трафике и не даёт контроля, чтобы это остановить.",
-  "This removes {scope}, plus the spooled tool results, diffs, and prompt history under this project's .burin folder. It cannot be undone. Run /retention clear confirm to proceed.": "Это удалит {scope}, а также накопленные результаты инструментов, diff'ы и историю запросов в папке .burin этого проекта. Отменить нельзя. Для продолжения выполните /retention clear confirm.",
   "This service does not provide an interactive setup flow.": "Этот сервис не предоставляет интерактивный сценарий настройки.",
   "This turn could not update the saved conversation. Your last saved copy is session {session_id} at {}.": "Этот шаг не смог обновить сохранённый разговор. Ваша последняя сохранённая копия — сеанс {session_id} в {0}.",
   "Timeline": "Хронология",
@@ -2084,6 +2083,14 @@
   "{summary}. Not removed: {}": "{summary}. Не удалено: {0}",
   "{} is a link; replace it with a real folder": "{0} является ссылкой; замените её обычной папкой",
   "{} has files Burin did not write": "{0} содержит файлы, созданные не Burin",
+  "tool results, diffs, conversation logs, pasted text and images, refused edits, notes typed with /feedback, and prompt history": "результаты инструментов, diff'ы, журналы разговоров, вставленные тексты и изображения, отклонённые правки, заметки, введённые через /feedback, и историю запросов",
+  "A conversation open in another window or in the Mac app goes too.": "Разговор, открытый в другом окне или в приложении для Mac, тоже удаляется.",
+  "Checkpoints stay, so files can still be restored.": "Контрольные точки остаются, поэтому файлы по-прежнему можно восстановить.",
+  "This removes {scope} in this project, along with {}. It cannot be undone. {} {} Run /retention clear confirm to proceed.": "В этом проекте будет удалено: {scope}. Кроме того, это удалит {0}. Отменить нельзя. {1} {2} Для продолжения выполните /retention clear confirm.",
+  "sessions clear removes every saved session in this project, along with {}. It cannot be undone. {} {} Re-run with --yes to confirm.": "sessions clear удаляет все сохранённые сессии этого проекта, а также {0}. Отменить нельзя. {1} {2} Для подтверждения запустите снова с --yes.",
+  "The current conversation keeps its files. A file whose name does not say which conversation it belongs to stays if it changed since the current one began.": "Файлы текущего разговора остаются. Файл, по имени которого нельзя понять, к какому разговору он относится, остаётся, если он изменился после начала текущего.",
+  "{} has files the open conversation may still need": "{0} содержит файлы, которые ещё могут понадобиться открытому разговору",
+  "{} has files that match no saved conversation": "{0} содержит файлы, которые не относятся ни к одному сохранённому разговору",
   "Burin stopped this reply because the folder is no longer trusted.": "Burin остановил этот ответ, потому что папка больше не является доверенной.",
   "A server it started in the background may still be running.": "Сервер, запущенный в фоновом режиме, возможно, ещё работает."
 }

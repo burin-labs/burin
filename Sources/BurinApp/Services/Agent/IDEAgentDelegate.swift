@@ -765,7 +765,7 @@ extension IDEAgentDelegate {
             self.manager?.completeCanonicalAcceptance(messageID: node.value.entry.id, accepted: true)
             if let context = self.historyContext {
                 do {
-                    try ChatHistoryService.shared.bindCanonicalSession(anchor.sessionId, to: context)
+                    try context.history.bindCanonicalSession(anchor.sessionId, to: context)
                 } catch {
                     self.logger.error("Could not adopt the acknowledged canonical session: \(error.localizedDescription)")
                     return

@@ -4,10 +4,9 @@
 //
 //  Shared opt-in policy for tests that launch a long-lived or cold-starting
 //  Harn child. A child process can crash the parent xctest worker under shared
-//  runner load, so these tests run in the dedicated swift-integration lane
-//  instead of the required unit-test lane.
+//  runner load, so these tests are left out of a plain `make swift-test`.
 //
-//  Local runs: set BURIN_RUN_HARN_SUBPROCESS_TESTS=1 to exercise them.
+//  `make swift-test-all` sets BURIN_RUN_HARN_SUBPROCESS_TESTS=1 to run them.
 //
 
 import BurinCore
@@ -78,13 +77,14 @@ public enum SubprocessIntegrationTestSupport {
     ) throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment[optInEnvKey] == "1",
-            "Spawns a Harn child process; skipped on the required `swift` lane "
-                + "so a child crash cannot terminate the whole test worker. Runs "
-                + "in the dedicated `swift-integration` lane, or locally with "
-                + "\(optInEnvKey)=1.",
+            "Spawns a Harn child process, whose crash could end the whole test "
+                + "worker. Run it with `make swift-test-all` or \(optInEnvKey)=1.",
             file: file,
             line: line
         )
+        // This process already has a Burin home of its own. A program it starts
+        // must use the same one, not yours and not another test's.
+        setenv("BURIN_HOME", BurinPlatformPaths.burinDirectory, 0)
     }
 
     /// Resolve a bundled Harn binary only inside the subprocess lane.

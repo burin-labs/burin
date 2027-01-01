@@ -7,7 +7,6 @@
 
 import SwiftUI
 import AppKit
-import LSPClient
 import os
 import BurinCore
 
@@ -66,19 +65,15 @@ private final class ViewportRequestDebouncer {
 
 struct FileTreeView: View {
     @ObservedObject var fileSystem: FileSystemModel
-    @Binding var selectedFilePath: String?
+    let selection: SelectedFile
     @Binding var highlightedDirectoryPath: String?
 
-    @State private var outlineSymbols: [LSPDocumentSymbol] = []
-    @State private var currentLine: Int = 1
     @State private var blurbSettingsSequence = 0
     @State private var visibleCaptionRecheckSequence = 0
     @State private var completedVisibleCaptionRecheckSequence = 0
     @State private var viewportRequests: [FileTreeBlurbRequest] = []
     @State private var viewportDebouncer = ViewportRequestDebouncer()
     @State private var flattenedRows: [VisibleFileRow] = []
-    /// A selected file whose folder is still loading.
-    @State private var awaitedRowPath: String?
     @StateObject private var blurbCache = FileTreeBlurbCache()
 
     private var blurbRefreshKey: BlurbRefreshKey {
@@ -97,16 +92,6 @@ struct FileTreeView: View {
             for: request.path,
             kind: request.kind
         )
-    }
-
-    private func hasRow(for path: String) -> Bool {
-        flattenedRows.contains { $0.id == path }
-    }
-
-    private func scroll(to path: String, with proxy: ScrollViewProxy) {
-        withAnimation(.easeInOut(duration: 0.2)) {
-            proxy.scrollTo(path, anchor: .center)
-        }
     }
 
     private func flattenedVisibleRows(_ rootNodes: [FileNode]) -> [VisibleFileRow] {
@@ -140,6 +125,7 @@ struct FileTreeView: View {
     }
 
     var body: some View {
+        let _: Void = BodyCounts.note(Self.self)
         VStack(alignment: .leading, spacing: 0) {
             // Header with focused file-tree root and open folder button
             HStack(spacing: 8) {
@@ -220,7 +206,7 @@ struct FileTreeView: View {
                                         FileNodeView(
                                             node: row.node,
                                             fileSystem: fileSystem,
-                                            selectedFilePath: $selectedFilePath,
+                                            selection: selection,
                                             highlightedDirectoryPath: $highlightedDirectoryPath,
                                             blurb: blurb(for: row),
                                             depth: row.depth
@@ -264,27 +250,14 @@ struct FileTreeView: View {
                                 viewportDebouncer.cancel()
                             }
                         }
-                        .onChange(of: selectedFilePath) { _, newPath in
-                            awaitedRowPath = newPath.flatMap { hasRow(for: $0) ? nil : $0 }
-                            if let newPath, awaitedRowPath == nil { scroll(to: newPath, with: proxy) }
-                        }
-                        .onChange(of: awaitedRowPath.map(hasRow) ?? false) { _, hasArrived in
-                            guard hasArrived, let path = awaitedRowPath else { return }
-                            awaitedRowPath = nil
-                            scroll(to: path, with: proxy)
+                        .background {
+                            SelectedRowScroller(selection: selection, rows: flattenedRows, proxy: proxy)
                         }
                     }
                 }
             }
 
-            if !outlineSymbols.isEmpty {
-                Divider()
-                DocumentOutlineView(
-                    symbols: outlineSymbols,
-                    currentLine: currentLine,
-                    filePath: selectedFilePath
-                )
-            }
+            SelectedFileOutline(outline: selection.outline)
         }
         .accessibilityIdentifier("burin.fileTree")
         .onReceive(fileSystem.$rootNodes) { rootNodes in
@@ -350,29 +323,6 @@ struct FileTreeView: View {
             // Viewport-only task restarts keep the sequence unchanged, so they
             // retain normal processed-request deduplication.
             visibleCaptionRecheckSequence &+= 1
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .editorCursorMoved)) { notification in
-            if let line = notification.userInfo?["line"] as? Int {
-                currentLine = line
-            }
-        }
-        .task(id: selectedFilePath) {
-            guard let path = selectedFilePath else {
-                outlineSymbols = []
-                return
-            }
-            do {
-                try await Task.sleep(nanoseconds: 300_000_000)
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            let symbols = await LSPManager.shared.documentSymbolsHierarchical(path: path)
-            guard !Task.isCancelled else {
-                fileTreeLogger.debug("Skipped outline symbol update for cancelled selection")
-                return
-            }
-            outlineSymbols = symbols
         }
     }
 
@@ -501,11 +451,74 @@ struct FileTreeView: View {
     }
 }
 
+/// The outline under the tree, once the file has symbols.
+private struct SelectedFileOutline: View {
+    let outline: DocumentOutline
+
+    var body: some View {
+        if outline.hasSymbols {
+            Divider()
+            DocumentOutlineView(outline: outline)
+        }
+    }
+}
+
+/// Scrolls the tree to the selected file, once its row has loaded.
+private struct SelectedRowScroller: View {
+    let selection: SelectedFile
+    let rows: [VisibleFileRow]
+    let proxy: ScrollViewProxy
+    /// A selected file whose folder is still loading.
+    @State private var awaitedPath: String?
+
+    var body: some View {
+        Color.clear
+            .onChange(of: selection.path) { _, newPath in
+                awaitedPath = newPath.flatMap { hasRow(for: $0) ? nil : $0 }
+                if let newPath, awaitedPath == nil { scroll(to: newPath) }
+            }
+            .onChange(of: awaitedPath.map(hasRow) ?? false) { _, hasArrived in
+                guard hasArrived, let path = awaitedPath else { return }
+                awaitedPath = nil
+                scroll(to: path)
+            }
+    }
+
+    private func hasRow(for path: String) -> Bool { rows.contains { $0.id == path } }
+
+    private func scroll(to path: String) {
+        withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo(path, anchor: .center) }
+    }
+}
+
+/// A row's fill. Only this redraws when the selection moves.
+private struct FileRowBackground: View {
+    let selection: SelectedFile
+    let path: String
+    let isHighlightedDirectory: Bool
+    let isHovered: Bool
+
+    var body: some View {
+        let isSelected = selection.path == path
+        RoundedRectangle(cornerRadius: BurinCornerRadius.sm, style: .continuous)
+            .fill(
+                isHighlightedDirectory
+                    ? BurinColors.accentWash
+                    : isSelected
+                        ? BurinColors.diffChanged
+                        : isHovered
+                            ? BurinColors.surfaceSubtle
+                            : Color.clear
+            )
+            .shadow(color: isHovered && !isHighlightedDirectory && !isSelected ? .black.opacity(0.06) : .clear, radius: 2, y: 1)
+    }
+}
+
 struct FileNodeView: View {
     let node: FileNode
     /// For actions only. The tree passes each row the values it draws.
     let fileSystem: FileSystemModel
-    @Binding var selectedFilePath: String?
+    let selection: SelectedFile
     @Binding var highlightedDirectoryPath: String?
     let blurb: FileTreeBlurbRecord?
     let depth: Int
@@ -549,7 +562,7 @@ struct FileNodeView: View {
                 fileSystem.toggleExpanded(node: node)
             }
         } else {
-            selectedFilePath = node.path
+            selection.path = node.path
             NotificationCenter.default.post(
                 name: .fileTreeOpenPreview,
                 object: nil,
@@ -559,6 +572,7 @@ struct FileNodeView: View {
     }
 
     var body: some View {
+        let _: Void = BodyCounts.note(Self.self)
         VStack(alignment: .leading, spacing: 0) {
             // This node
             HStack(spacing: 4) {
@@ -597,18 +611,12 @@ struct FileNodeView: View {
             .padding(.vertical, 4)
             .padding(.trailing, 8)
             .background(
-                RoundedRectangle(cornerRadius: BurinCornerRadius.sm, style: .continuous)
-                    .fill(
-                        isHighlightedDirectory
-                            ? BurinColors.accentWash
-                            : selectedFilePath == node.path
-                                ? BurinColors.diffChanged
-                                : isHovered
-                                    ? BurinColors.surfaceSubtle
-                                    : Color.clear
-                    )
-                    .shadow(color: isHovered && !isHighlightedDirectory && selectedFilePath != node.path
-                        ? .black.opacity(0.06) : .clear, radius: 2, y: 1)
+                FileRowBackground(
+                    selection: selection,
+                    path: node.path,
+                    isHighlightedDirectory: isHighlightedDirectory,
+                    isHovered: isHovered
+                )
             )
             .animation(.easeInOut(duration: 0.1), value: isHovered)
             .contentShape(Rectangle())
@@ -666,7 +674,7 @@ struct FileNodeView: View {
                 Button(L10n.FileTree.duplicate) {
                     if let newPath = fileSystem.duplicateItem(at: node.path) {
                         if !FileNode(id: newPath, name: "", path: newPath, isDirectory: false).isDirectory {
-                            selectedFilePath = newPath
+                            selection.path = newPath
                         }
                     }
                 }
@@ -721,7 +729,7 @@ struct FileNodeView: View {
                     if !inputName.isEmpty {
                         if fileSystem.createFile(named: inputName, in: node.path) {
                             let newPath = (node.path as NSString).appendingPathComponent(inputName)
-                            selectedFilePath = newPath
+                            selection.path = newPath
                         } else {
                             operationError = L10n.FileTree.createFileFailed(inputName)
                         }
@@ -745,8 +753,8 @@ struct FileNodeView: View {
                 Button(L10n.Common.rename) {
                     if !inputName.isEmpty && inputName != node.name {
                         if let newPath = fileSystem.renameItem(at: node.path, to: inputName) {
-                            if selectedFilePath == node.path {
-                                selectedFilePath = newPath
+                            if selection.path == node.path {
+                                selection.path = newPath
                             }
                         } else {
                             operationError = L10n.FileTree.renameFailed(inputName)
@@ -757,13 +765,13 @@ struct FileNodeView: View {
             }
             .alert(L10n.FileTree.deleteConfirmation(node.name), isPresented: $showDeleteConfirm) {
                 Button(L10n.Dialog.delete, role: .destructive) {
-                    let wasSelected = selectedFilePath == node.path
+                    let wasSelected = selection.path == node.path
                     if wasSelected {
-                        selectedFilePath = nil
+                        selection.path = nil
                     }
                     if !fileSystem.deleteItem(at: node.path) {
                         if wasSelected {
-                            selectedFilePath = node.path
+                            selection.path = node.path
                         }
                         operationError = L10n.FileTree.deleteFailed(node.name)
                     }

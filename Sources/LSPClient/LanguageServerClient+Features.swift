@@ -79,24 +79,25 @@ extension LanguageServerClient {
         newName: String
     ) async throws -> LSPWorkspaceEdit? {
         guard isRunning else { return nil }
+        let requestedAt = Date()
         return try await send(
             RenameRequest(
                 textDocument: try textDocument(uri),
                 position: Position(line: line, utf16index: character),
                 newName: newName
             )
-        )?.productEdit
+        )?.productEdit(requestedAt: requestedAt)
     }
 
     /// Decode through the toolchain's canonical `WorkspaceEdit` model. Kept
     /// internal for Harn's execute-command extension and focused unit tests.
-    func parseWorkspaceEdit(_ value: LSPAny?) -> LSPWorkspaceEdit? {
+    func parseWorkspaceEdit(_ value: LSPAny?, requestedAt: Date? = nil) -> LSPWorkspaceEdit? {
         guard let value,
               let data = try? JSONEncoder().encode(value),
               let edit = try? JSONDecoder().decode(WorkspaceEdit.self, from: data) else {
             return nil
         }
-        return edit.productEdit
+        return edit.productEdit(requestedAt: requestedAt)
     }
 
     public func completions(uri: String, line: Int, character: Int) async throws -> [LSPCompletionItem] {
@@ -176,6 +177,7 @@ extension LanguageServerClient {
     ) async throws -> [LSPCodeAction] {
         guard isRunning else { return [] }
         let wireDiagnostics = diagnostics.map(\.protocolDiagnostic)
+        let requestedAt = Date()
         guard let response = try await send(
             CodeActionRequest(
                 range: range.protocolRange,
@@ -189,7 +191,7 @@ extension LanguageServerClient {
             return LSPCodeAction(
                 title: action.title,
                 kind: action.kind?.rawValue,
-                edit: action.edit?.productEdit,
+                edit: action.edit?.productEdit(requestedAt: requestedAt),
                 isPreferred: action.isPreferred ?? false,
                 repairId: data.string("repair_id"),
                 safety: data.string("safety").flatMap(HarnDiagnosticSafety.init(rawValue:)),
@@ -209,6 +211,7 @@ extension LanguageServerClient {
     }
 
     public func applyRepair(uri: String, repairId: String) async throws -> LSPWorkspaceEdit? {
+        let requestedAt = Date()
         let result = try await executeCommand(
             command: LSPCommand.applyRepair,
             arguments: [
@@ -218,7 +221,7 @@ extension LanguageServerClient {
                 ])
             ]
         )
-        return parseWorkspaceEdit(result)
+        return parseWorkspaceEdit(result, requestedAt: requestedAt)
     }
 
     public func documentSymbols(uri: String) async throws -> [LSPSymbolInfo] {
@@ -332,7 +335,7 @@ private extension Location {
 }
 
 private extension WorkspaceEdit {
-    var productEdit: LSPWorkspaceEdit? {
+    func productEdit(requestedAt: Date?) -> LSPWorkspaceEdit? {
         guard let changes else { return nil }
         return LSPWorkspaceEdit(
             changes: Dictionary(
@@ -342,7 +345,8 @@ private extension WorkspaceEdit {
                         edits.map { LSPTextEdit(range: $0.range.productRange, newText: $0.newText) }
                     )
                 }
-            )
+            ),
+            requestedAt: requestedAt
         )
     }
 }

@@ -83,6 +83,11 @@ pub fn session_goal_command_result(agent: HarnessAgent, input: dict = {}) -> dic
     const goal = get_session_goal(agent, session_id)
     return {ok: true, action: "show", goal: goal, text: render_session_goal_text(goal)}
   }
+  // Nothing to clear takes no run either: preparing one creates a session that
+  // does not exist, and would bring back a chat that was just deleted.
+  if (first == "clear" || first == "unset") && !get_session_goal(agent, session_id) {
+    return {ok: true, action: "clear", cleared: false, text: "No active goal."}
+  }
   return agent.with_run(
     session_id,
     {session_id: session_id},

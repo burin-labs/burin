@@ -476,7 +476,7 @@
   "Theme set to {normalized}.",
   "Thinking level for {friendly_name}: {label}.",
   "This conversation could not be saved: {error}. Save location: {} (session {session_id}).",
-  "This removes {scope}, plus the spooled tool results, diffs, and prompt history under this project's .burin folder. It cannot be undone. Run /retention clear confirm to proceed.",
+  "This removes {scope} in this project, along with {}. It cannot be undone. {} {} Run /retention clear confirm to proceed.",
   "This turn could not update the saved conversation. Your last saved copy is session {session_id} at {}.",
   "Tool call {} ({})",
   "Tool calls with stored output: {}. Use /expand latest or /expand <id|index|name>.",
@@ -797,5 +797,8 @@
   "Saved your report to {path}. Attach it to a GitHub issue.",
   "{summary}. Not removed: {}",
   "{} is a link; replace it with a real folder",
-  "{} has files Burin did not write"
+  "{} has files Burin did not write",
+  "sessions clear removes every saved session in this project, along with {}. It cannot be undone. {} {} Re-run with --yes to confirm.",
+  "{} has files the open conversation may still need",
+  "{} has files that match no saved conversation"
 ]

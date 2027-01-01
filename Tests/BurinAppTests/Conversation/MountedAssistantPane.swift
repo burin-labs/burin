@@ -8,6 +8,7 @@
 import AppKit
 import SwiftUI
 import AcceptanceSupport
+import Vision
 import XCTest
 @testable import BurinApp
 
@@ -66,9 +67,11 @@ final class MountedAssistantPane {
     private(set) var replyID = UUID()
     private var jump: ((String) -> Void)?
 
-    init(messageCount: Int, size: CGSize = CGSize(width: 420, height: 760), dark: Bool = false) throws {
+    init(messageCount: Int, project: String = "", size: CGSize = CGSize(width: 420, height: 760), dark: Bool = false) throws {
         let defaults = try XCTUnwrap(TestUserDefaults.suite(suite))
         manager = ConversationManager(defaults: defaults, workspaceSideEffectsEnabled: false)
+        // Shows that project's chat list, without the folder being open here.
+        manager.openProject(project)
         delegate = IDEAgentDelegate(manager: manager)
         host = NSHostingView(rootView: AnyView(EmptyView()))
         host.frame = CGRect(origin: .zero, size: size)
@@ -183,6 +186,14 @@ final class MountedAssistantPane {
         return AccessibilityProbe.texts(in: scrollView, inside: screen).joined(separator: "\n")
     }
 
+    static func words(in view: NSView) throws -> String {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(data: image(of: view)).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+    }
+
     // MARK: Images
 
     func transcriptImage() throws -> Data { try Self.image(of: scrollView()) }
@@ -208,6 +219,63 @@ final class MountedAssistantPane {
     /// Runs queued SwiftUI updates, layout, and drawing to completion.
     func settle(passes: Int = 6) {
         for _ in 0..<passes { step() }
+    }
+
+    /// The steps that count, what they redrew, and what disturbed the others.
+    struct StepRun: CustomStringConvertible {
+        var counted = 0
+        var disturbed = 0
+        /// How often each service reported something, by name.
+        var reports: [String: Int] = [:]
+        var redraws: [ConversationRenderDiagnostics.Site: Int] = [:]
+
+        var all: Int { counted + disturbed }
+        func count(_ site: ConversationRenderDiagnostics.Site) -> Int { redraws[site, default: 0] }
+
+        var description: String {
+            let services = reports.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")
+            return "\(counted) steps counted, \(disturbed) disturbed by reports from: \(services.isEmpty ? "nothing" : services)"
+        }
+    }
+
+    /// Takes steps until `count` of them ran undisturbed.
+    ///
+    /// A pane that just appeared asks for the model list, local servers, saved keys, and the session's readiness.
+    /// Each report redraws it, on a slow Mac seconds later. Only such a report disturbs a step, never a redraw: the
+    /// step it arrives in and the one after it don't count, and two others replace them. Any later redraw counts.
+    /// Steps that cause reports themselves use up the replacements, and that fails too.
+    func steps(_ count: Int, _ step: (Int) -> Void) throws -> StepRun {
+        var run = StepRun()
+        let observations = [
+            ModelRegistry.shared.objectWillChange.sink { run.reports["model list", default: 0] += 1 },
+            BurinSessionReadiness.shared.objectWillChange.sink { run.reports["readiness", default: 0] += 1 },
+            SecretsManager.shared.objectWillChange.sink { run.reports["saved keys", default: 0] += 1 },
+            // Where a local server's answer is kept.
+            NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+                .sink { _ in run.reports["settings", default: 0] += 1 }
+        ]
+        defer { observations.forEach { $0.cancel() } }
+        var previousWasQuiet = false
+        while run.counted < count {
+            guard run.disturbed < count else {
+                throw XCTestError(.failureWhileWaiting, userInfo: [NSLocalizedDescriptionKey: "Too few quiet steps: \(run)"])
+            }
+            let before = run.reports
+            ConversationRenderDiagnostics.reset()
+            step(run.all)
+            settle(passes: 2)
+            let isQuiet = run.reports == before
+            if isQuiet && previousWasQuiet {
+                run.counted += 1
+                for site in ConversationRenderDiagnostics.Site.allCases {
+                    run.redraws[site, default: 0] += ConversationRenderDiagnostics.count(site)
+                }
+            } else {
+                run.disturbed += 1
+            }
+            previousWasQuiet = isQuiet
+        }
+        return run
     }
 
     /// Rows fade in; wait that out before comparing pixels.
