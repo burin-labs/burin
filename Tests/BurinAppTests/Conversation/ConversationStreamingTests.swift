@@ -191,6 +191,18 @@ final class ConversationStreamingTests: XCTestCase {
         XCTAssertLessThan(abs(try pane.distanceFromEnd()), 2)
     }
 
+    /// A far jump is still correcting itself when the reader takes over.
+    func testScrollingEndsAJump() throws {
+        let pane = try MountedAssistantPane(messageCount: 300)
+        defer { pane.close() }
+        try pane.follower().jump(to: "entry-\(pane.manager.entries[151].id.uuidString)")
+        try pane.scrollUp(by: 3_000)
+        let reading = try pane.offset()
+        pane.waitForAnimations()
+        XCTAssertEqual(try pane.offset(), reading, accuracy: 1)
+        XCTAssertFalse(try pane.follower().isFollowing)
+    }
+
     func testScrollingBackToTheEndOrSendingAMessageFollowsAgain() throws {
         let pane = try MountedAssistantPane(messageCount: 60)
         defer { pane.close() }
