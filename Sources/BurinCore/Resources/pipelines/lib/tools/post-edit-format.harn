@@ -11,6 +11,7 @@ import {
   formatter_contract_from_value,
   language_formatter_contracts,
 } from "../lang/formatter-contract"
+import { resolve_catalog_command } from "../lang/runtime"
 import { shell_quote_arg } from "../lang/shell"
 import { as_dict, parse_json_or_nil } from "../types/coerce"
 
@@ -103,6 +104,16 @@ let _format_baselines: dict = {}
 // clean, keyed by formatter name and resolved path. The next edit of an
 // unchanged file under unchanged configuration skips that pre-edit `check`.
 let _known_clean: dict = {}
+
+/** The `unavailable` cause of a formatter this host does not have. */
+const FORMATTER_NOT_INSTALLED: string = "is not installed or not runnable here"
+
+// Names of the language's known formatters this host does not have. They are
+// optional and nobody is told about them, so they are started once per run
+// rather than around every edit. A formatter the project declares is not kept
+// here: it may come from the project's own install, which can happen during the
+// run. One that timed out or was declined is not kept either.
+let _not_installed: dict = {}
 
 /** The lower-cased file extension (no leading dot), e.g. "harn" for foo.harn. */
 fn extension_of(path: string) -> string {
@@ -298,14 +309,17 @@ fn formatter_cwd(
   return len(dirs) > 0 ? dirs[len(dirs) - 1] ?? "" : ""
 }
 
-/** Run a format command in `cwd`, substituting `$FILE` with the quoted path. */
+/**
+ * Run a format command in `cwd`, substituting `$FILE` with the quoted path. A
+ * catalog command that names `python` runs the interpreter this host has.
+ */
 fn run_format(
   harness: Harness,
   command_template: string,
   file_quoted: string,
   cwd: string,
 ) -> ProcessExecutionResult {
-  const command = command_template.replace("$FILE", file_quoted)
+  const command = resolve_catalog_command(harness, command_template).replace("$FILE", file_quoted)
   return host_process_exec(
     harness,
     {mode: "shell", command: command, cwd: cwd, timeout_ms: format_timeout_seconds() * 1000},
@@ -335,7 +349,7 @@ fn unavailable_cause(result: ProcessExecutionResult) -> string {
     || body.contains("no module named")
     || body.contains("there is no package called")
     || body.contains("flag provided but not defined")
-  return missing ? "is not installed or not runnable here" : ""
+  return missing ? FORMATTER_NOT_INSTALLED : ""
 }
 
 /**
@@ -418,6 +432,13 @@ fn remember_clean(
   return nil
 }
 
+fn remember_not_installed(formatter: LanguageFormatterContract, cause: string) -> nil {
+  if cause == FORMATTER_NOT_INSTALLED && formatter.declared_by == nil {
+    _not_installed = _not_installed + {[formatter.name]: true}
+  }
+  return nil
+}
+
 fn ineligible(
   formatter: LanguageFormatterContract,
   reason: PostEditFormatReason,
@@ -463,6 +484,9 @@ fn probe_formatter(
   guard cwd else {
     return ineligible(formatter, "not_declared")
   }
+  if _not_installed[formatter.name] == true {
+    return ineligible(formatter, "formatter_unavailable", FORMATTER_NOT_INSTALLED)
+  }
   if formatter.scope == "file" && !harness.fs.exists(absolute_path) {
     return eligible(formatter, "new_file", cwd)
   }
@@ -478,6 +502,7 @@ fn probe_formatter(
   )
   const cause = unavailable_cause(check)
   if cause {
+    remember_not_installed(formatter, cause)
     return ineligible(formatter, "formatter_unavailable", cause)
   }
   guard check_reports_clean(formatter, check) else {
@@ -549,6 +574,7 @@ fn apply_formatter(
   const check = run_format(harness, formatter.check, file_quoted, cwd)
   const check_cause = unavailable_cause(check)
   if check_cause {
+    remember_not_installed(formatter, check_cause)
     return {
       name: formatter.name,
       reason: "formatter_unavailable",

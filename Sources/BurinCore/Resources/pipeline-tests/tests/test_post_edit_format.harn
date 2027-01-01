@@ -1,4 +1,7 @@
 import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import {
+  logical_command_resolver_install_test_doubles,
+} from "../../pipelines/lib/host/command-resolver"
 import { language_formatter_contracts } from "../../pipelines/lib/lang/formatter-contract"
 import { template_scaffold_result } from "../../pipelines/lib/runtime/template"
 import { agent_edit_result } from "../../pipelines/lib/tools/edit-dispatch"
@@ -403,27 +406,76 @@ pipeline test_missing_formatter_reports_unavailable(harness: Harness) {
   )
 }
 
-/** Missing optional catalog fallbacks remain in diagnostics without distracting the agent. */
-pipeline test_missing_undeclared_formatters_do_not_distract_from_edit(harness: Harness) {
+/**
+ * A Python file's formatters run with the interpreter this host has, and one
+ * that is not installed is started once, not again around every edit.
+ */
+pipeline test_python_formatters_use_the_python_this_host_has(harness: Harness) {
   with_capability_fixtures(
     harness.testing,
     [
-      exec_mock("/usr/bin/python: No module named black", 1),
-      exec_mock("/usr/bin/python: No module named isort", 1),
+      exec_mock("/usr/bin/python3: No module named black", 1),
+      exec_mock("/usr/bin/python3: No module named isort", 1),
     ],
     { _ ->
       with_pipeline_test_temp_dir(
         pick(harness, ["fs", "random"]),
-        "post-edit-optional-python",
+        "post-edit-python3",
         { dir ->
+          logical_command_resolver_install_test_doubles(harness.runtime, {python: "python3"})
+          const path = path_join(dir, "widget.py")
+          for content in ["answer = 42\n", "answer = 43\n", "answer = 44\n"] {
+            harness.fs.write_text(path_join(repo_root(harness.fs), path), content)
+            const baseline = capture_post_edit_format_baseline(harness, path)
+            const result = auto_format_edited_file(harness, path)
+            assert_eq(baseline.reason, "formatter_unavailable")
+            assert_eq(result.reason, "formatter_unavailable")
+            assert_eq(result.note, "", "an optional formatter stays quiet")
+          }
+          logical_command_resolver_install_test_doubles(harness.runtime, nil)
+          assert_eq(
+            exec_calls(harness.testing).map(
+              { call -> join(to_string(call?.params?.command ?? "").split(" ")[0:3], " ") },
+            )
+              .to_list(),
+            ["python3 -m black", "python3 -m isort"],
+          )
+        },
+      )
+    },
+  )
+}
+
+/** A formatter that ran out of time is there, so the next edit asks it again. */
+pipeline test_a_slow_formatter_is_asked_again(harness: Harness) {
+  const slow = {
+    capability: "process",
+    method: "exec",
+    result: {
+      exit_code: -1,
+      status: "timed_out",
+      success: false,
+      timed_out: true,
+      stdout: "",
+      stderr: "",
+    },
+  }
+  with_capability_fixtures(
+    harness.testing,
+    [slow, slow, exec_mock("", 0), exec_mock("", 0)],
+    { _ ->
+      with_pipeline_test_temp_dir(
+        pick(harness, ["fs", "random"]),
+        "post-edit-slow-python",
+        { dir ->
+          logical_command_resolver_install_test_doubles(harness.runtime, {python: "python3"})
           const path = path_join(dir, "widget.py")
           harness.fs.write_text(path_join(repo_root(harness.fs), path), "answer = 42\n")
-          const baseline = capture_post_edit_format_baseline(harness, path)
-          const result = auto_format_edited_file(harness, path)
-          assert_eq(baseline.reason, "formatter_unavailable")
-          assert_eq(result.reason, "formatter_unavailable")
-          assert_eq(result.note, "", "optional formatter probes should not become task advice")
-          assert_eq(len(exec_calls(harness.testing)), 2)
+          const first = capture_post_edit_format_baseline(harness, path)
+          const second = capture_post_edit_format_baseline(harness, path)
+          logical_command_resolver_install_test_doubles(harness.runtime, nil)
+          assert_eq(first.formatters[0]?.unavailable, "timed out")
+          assert_eq(second.reason, "clean")
         },
       )
     },
