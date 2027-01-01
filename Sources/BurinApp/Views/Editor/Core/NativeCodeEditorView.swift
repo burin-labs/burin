@@ -62,6 +62,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var onBreakpointCommand: ((Int) -> Void)?
     var onEditorAction: ((EditorAction) -> Void)?
     var gutterData: GutterData
+    /// Set for the pane that files open in.
+    var selection: SelectedFile?
     /// The document's highlighter, shared with its minimap so one parse tree
     /// serves both.
     var highlighter = MultiLanguageHighlighter()
@@ -132,7 +134,9 @@ struct NativeCodeEditorView: NSViewRepresentable {
         textView.layoutManager?.delegate = context.coordinator
         textView.string = text
         // Setting the text leaves the caret after its last character.
-        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        let length = (text as NSString).length
+        let start = min(document?.lastSelection?.location ?? 0, length)
+        textView.setSelectedRange(NSRange(location: start, length: min(document?.lastSelection?.length ?? 0, length - start)))
         textView.setAccessibilityLabel(editorAccessibilityLabel)
         textView.setAccessibilityHelp(String(localized: "Edit source code. Multi-cursor selections are announced as they change."))
 
@@ -183,11 +187,13 @@ struct NativeCodeEditorView: NSViewRepresentable {
             onRunTest: onRunTest,
             onBreakpointToggle: onBreakpointToggle
         ))
+        context.coordinator.selection = selection
         context.coordinator.installObservers()
         context.coordinator.setupEventMonitors()
 
         DispatchQueue.main.async {
             documentView.syncLayoutToViewport()
+            if start > 0 { textView.scrollRangeToVisible(textView.selectedRange()) }
             context.coordinator.applyHighlighting()
             gutterView.needsDisplay = true
         }
@@ -266,6 +272,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
             context.coordinator.lastAppliedFoldedLines = foldedLines
         }
 
+        context.coordinator.selection = selection
         context.coordinator.document = document
         context.coordinator.takeDocumentText(document?.content ?? text)
 
@@ -349,6 +356,7 @@ final class NativeEditorTextView: NSTextView {
         preserveVisibleOriginForResponderTransition {
             didChangeResponder = super.becomeFirstResponder()
         }
+        if didChangeResponder { editorCoordinator?.postCaret(hasMoved: false) }
         return didChangeResponder
     }
 
@@ -357,7 +365,31 @@ final class NativeEditorTextView: NSTextView {
         preserveVisibleOriginForResponderTransition {
             didChangeResponder = super.resignFirstResponder()
         }
+        if didChangeResponder { editorCoordinator?.closeFloatingViews() }
         return didChangeResponder
+    }
+
+    /// Every way of closing or changing a file takes its editor out of the window.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window {
+            editorCoordinator?.closeFloatingViews()
+            if window != nil { editorCoordinator?.document?.lastSelection = selectedRange() }
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // Not now: SwiftUI is still putting the window together.
+        guard window != nil else { return }
+        DispatchQueue.main.async { [weak self] in self?.editorCoordinator?.postCaret(hasMoved: false) }
+        editorCoordinator?.takeKeyboardSoon()
+    }
+
+    func takeKeyboard() {
+        guard let window, window.firstResponder !== self, window.makeFirstResponder(self) else { return }
+        // A jump that follows must be able to scroll.
+        advanceResponderTransition(restoring: false)
     }
 
     /// The click that focuses the editor also places the caret, so the

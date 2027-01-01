@@ -121,8 +121,13 @@ extension EditorView {
         // Another window may show the same file, with a caret of its own.
         if let source = notification.object as? NSWindow, source !== services.window { return }
         let file = (notification.userInfo?["filePath"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? selectedFilePath
+        // An editor also tells where its caret is when it comes on screen. That
+        // keeps the line saved for the file, and is not news from the other half
+        // of a split.
+        let hasMoved = notification.userInfo?["hasMoved"] as? Bool ?? true
+        guard hasMoved || file == selectedFilePath else { return }
         let isOnNewLine = caret.line != line
-        caret.move(toLine: line, column: column, in: file)
+        caret.move(toLine: line, column: column, in: hasMoved ? file : nil)
         if services.window?.isBehindAnotherProject != true {
             EditorStateProvider.shared.cursorLine = line
             EditorStateProvider.shared.cursorColumn = column
@@ -386,7 +391,7 @@ extension EditorView {
     private func handleAgentModeOpenFile(_ notification: Notification) {
         guard let path = notification.userInfo?["filePath"] as? String else { return }
         disableAgentMode()
-        selectedFilePath = path
+        show(path, askedBy: notification)
     }
 
     /// Agent-first mode is a branch of the editor hierarchy, so toggling it in

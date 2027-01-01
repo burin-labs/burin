@@ -267,7 +267,7 @@ extension EditorView {
                     onOpenFile: { path, _ in
                         showProjectDiff = false
                         openFile(at: path)
-                        selectedFilePath = path
+                        openToType(path)
                     }
                 )
             }

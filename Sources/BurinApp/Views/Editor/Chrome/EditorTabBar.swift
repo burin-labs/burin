@@ -124,7 +124,7 @@ extension EditorView {
             if tabBarOverflows {
                 Menu {
                     ForEach(allTabPaths, id: \.self) { path in
-                        Button(action: { selectedFilePath = path }, label: {
+                        Button(action: { openToType(path) }, label: {
                             HStack {
                                 Text(URL(fileURLWithPath: path).lastPathComponent)
                                 if path == selectedFilePath {
@@ -236,7 +236,7 @@ extension EditorView {
             hasUnsavedChanges: hasUnsavedChanges,
             onSelect: {
                 deactivateHomeDashboard()
-                selectedFilePath = path
+                openToType(path)
             },
             onClose: { closeTab(path: path) },
             onDoubleClick: { if previewTabPath == path { promotePreviewTab() } },
