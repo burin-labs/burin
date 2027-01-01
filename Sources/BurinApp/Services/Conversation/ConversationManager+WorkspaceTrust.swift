@@ -70,11 +70,12 @@ extension ConversationManager {
         let isLost = replyTrust?.wasTrusted == true && isTrusted == false
         if isProcessing || admittingTurn, isLost || activeVMBridge?.outlivesFolderTrust == true {
             let (bridge, host) = (activeVMBridge, runtimeState.activeTranscriptHost)
+            let usedTools = entries.reversed().prefix { $0.kind != .userMessage }.contains { $0.kind == .toolCall }
             cancelCurrentOperation()
             bridge?.endPrograms()
             host?.endTerminals()
             workspaceRuntime.retire()
-            appendConversationSystemEntry(Self.stoppedWithoutTrust)
+            appendConversationSystemEntry(usedTools ? "\(Self.stoppedWithoutTrust) \(Self.serverMayStillRun)" : Self.stoppedWithoutTrust)
         }
         workspaceRuntime.retireIfTrustWasTakenAway()
     }
@@ -98,5 +99,7 @@ extension ConversationManager {
     }
 
     static let stoppedWithoutTrust = String(localized: "Burin stopped this reply because the folder is no longer trusted.")
+    /// A program that cut itself off from the reply is not found.
+    static let serverMayStillRun = String(localized: "A server it started in the background may still be running.")
     static let trustedNowRetry = String(localized: "This folder is trusted now. Make the same call again.")
 }

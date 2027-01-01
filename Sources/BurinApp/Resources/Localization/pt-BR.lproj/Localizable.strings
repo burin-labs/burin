@@ -1,6 +1,7 @@
 "Trust this folder to use Git here." = "Confie nesta pasta para usar o Git aqui.";
 "Trust this folder to run its code." = "Confie nesta pasta para executar o código dela.";
 "Burin stopped this reply because the folder is no longer trusted." = "O Burin interrompeu esta resposta porque a pasta não é mais confiável.";
+"A server it started in the background may still be running." = "Um servidor iniciado em segundo plano ainda pode estar em execução.";
 "Code intelligence is off until you trust it." = "A assistência de código fica desativada até você confiar nela.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Perguntas de agentes, aprovações e sessões de fluxo de trabalho concluídas, com falha ou perdidas aparecerão aqui.";
 "Back to Workflows" = "Voltar para Fluxos de trabalho";

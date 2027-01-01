@@ -103,7 +103,7 @@ final class FolderTrustTakenAwayTests: XCTestCase {
                 keepsRuntimeAlive: true
             ).bridge
             bridge.onRequest = { [weak self] _ in
-                await self?.count()
+                self?.count()
                 return .object([:])
             }
             manager.isProcessing = true
@@ -158,11 +158,15 @@ final class FolderTrustTakenAwayTests: XCTestCase {
         let window = FileSystemModel()
         XCTAssertTrue(window.openFolder(at: project("one").path))
         XCTAssertEqual(window.workspaceTrustLevel, .trusted)
+        first.manager.tree.append(entry: ChatEntry(kind: .toolCall, text: "npm start &"), parentId: nil)
 
         terminal.setTrustLevel(.untrusted, forProjectRoot: project("one").path)
         try await expectStopped(first, second)
+        XCTAssertTrue(other.standIn.programs.allSatisfy { kill($0, 0) == 0 }, "a program of another conversation ended")
         await expect("the window shows that the folder is not trusted") { window.workspaceTrustLevel == .untrusted }
         try await expectRunning(other)
+        XCTAssertTrue(first.manager.isToldOfServers)
+        XCTAssertFalse(second.manager.isToldOfServers, "it used no tools")
     }
 
     func testAFolderThatIsNoLongerRecordedIsNotTrusted() async throws {
@@ -201,11 +205,11 @@ final class FolderTrustTakenAwayTests: XCTestCase {
     }
 
     func testTakingTrustAwayStopsAReplyThatIsStillStarting() async throws {
-        let (manager, standIn) = try startableConversation()
+        let (manager, standIn) = try await startableConversation()
         let hold = standIn.folder.appendingPathComponent("hold")
         try Data().write(to: hold)
         XCTAssertTrue(manager.startTurn("test", images: [], contentBlocks: []))
-        await expect("the program of the reply runs") { standIn.requests.contains("session/new") }
+        await expect("the program of the reply runs", of: manager) { standIn.requests.contains("session/new") }
 
         terminal.setTrustLevel(.untrusted, forProjectRoot: project("one").path)
         await expect("the reply stops") { !manager.isProcessing }
@@ -217,7 +221,7 @@ final class FolderTrustTakenAwayTests: XCTestCase {
     }
 
     func testTakingTrustAwayStopsAReplyBeforeItsProgramRuns() async throws {
-        let (manager, standIn) = try startableConversation()
+        let (manager, standIn) = try await startableConversation()
         let (waiting, goOn) = (standIn.folder.appendingPathComponent("waiting"), standIn.folder.appendingPathComponent("go-on"))
         let hook = standIn.folder.appendingPathComponent("hook.sh")
         try "#!/bin/sh\ntouch '\(waiting.path)'\nwhile [ ! -e '\(goOn.path)' ]; do sleep 0.05; done\n"
@@ -226,13 +230,13 @@ final class FolderTrustTakenAwayTests: XCTestCase {
         let settings = project("one").appendingPathComponent(".burin/settings.json")
         try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
         try """
-        {"hooks": {"userPromptSubmit": [{"matcher": "*", "hooks": [{"type": "command", "command": "\(hook.path)"}]}]}}
+        {"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "\(hook.path)"}]}]}}
         """.write(to: settings, atomically: true, encoding: .utf8)
         HooksService.shared.loadHooks(projectRoot: project("one").path, workspaceTrust: .trusted)
         addTeardownBlock { @MainActor in HooksService.shared.loadHooks(projectRoot: "", workspaceTrust: .untrusted) }
 
         XCTAssertTrue(manager.startTurn("test", images: [], contentBlocks: []))
-        await expect("the hook runs") { FileManager.default.fileExists(atPath: waiting.path) }
+        await expect("the hook runs", of: manager) { FileManager.default.fileExists(atPath: waiting.path) }
         terminal.setTrustLevel(.untrusted, forProjectRoot: project("one").path)
         await expect("the reply stops") { !manager.isProcessing && !manager.admittingTurn }
         XCTAssertTrue(manager.isToldWhy)
@@ -245,7 +249,7 @@ final class FolderTrustTakenAwayTests: XCTestCase {
 
     /// A conversation whose replies run in a stand-in instead of Burin's own
     /// program, with no model behind it.
-    private func startableConversation() throws -> (ConversationManager, StandIn) {
+    private func startableConversation() async throws -> (ConversationManager, StandIn) {
         let standIn = try StandIn(in: scratch)
         let program = standIn.folder.appendingPathComponent("burin")
         let real = HarnVMBridge.findBurinRuntimeBinary() ?? "/usr/bin/false"
@@ -268,6 +272,8 @@ final class FolderTrustTakenAwayTests: XCTestCase {
         TestbenchRunSettingsStore.shared.configure(projectRoot: project("one").path)
         TestbenchRunSettingsStore.shared.setMockFixturePath(fixture.path)
         TestbenchRunSettingsStore.shared.setMode(.mock)
+        await NotebookProbe.preserveModelSelection(in: self)
+        try await NotebookProbe.selectOpenAIModel("gpt-6-luna", for: manager)
         addTeardownBlock { @MainActor in
             manager.cancelCurrentOperation()
             manager.workspaceRuntime.retire()
@@ -315,14 +321,17 @@ final class FolderTrustTakenAwayTests: XCTestCase {
     }
 
     private func expect(
-        _ what: String, within seconds: TimeInterval = 30, line: UInt = #line, _ isTrue: () -> Bool
+        _ what: String, of manager: ConversationManager? = nil, within seconds: TimeInterval = 30,
+        line: UInt = #line, _ isTrue: () -> Bool
     ) async {
         let end = Date().addingTimeInterval(seconds)
         while !isTrue(), Date() < end { try? await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(isTrue(), what, line: line)
+        let said = manager.map { ": \($0.entries.map(\.text)), working: \($0.isProcessing || $0.admittingTurn)" } ?? ""
+        XCTAssertTrue(isTrue(), what + said, line: line)
     }
 }
 
 private extension ConversationManager {
+    var isToldOfServers: Bool { entries.contains { $0.text.contains("may still be running") } }
     var isToldWhy: Bool { entries.contains { $0.text.contains("no longer trusted") } }
 }
