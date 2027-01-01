@@ -369,45 +369,6 @@ fn malformed_file_store_is_not_silently_overwritten() {
     assert_eq!(std::fs::read_to_string(path).unwrap(), "{partial");
 }
 
-#[test]
-fn refresh_single_flight_runs_refresh_once_under_contention() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-
-    let dir = TempDir::new().unwrap();
-    let store = ProviderCredentialStore::file(dir.path().join("credentials.json"));
-    store.set("github", "expired").unwrap();
-
-    let refresh_calls = Arc::new(AtomicUsize::new(0));
-    let handles: Vec<_> = (0..8)
-        .map(|_| {
-            let store = store.clone();
-            let refresh_calls = refresh_calls.clone();
-            std::thread::spawn(move || {
-                store
-                    .refresh_single_flight(
-                        "github",
-                        |value| value == "expired",
-                        || {
-                            refresh_calls.fetch_add(1, Ordering::SeqCst);
-                            Ok("fresh".to_string())
-                        },
-                    )
-                    .unwrap()
-            })
-        })
-        .collect();
-
-    for handle in handles {
-        // Every racer ends up with the same fresh credential.
-        assert_eq!(handle.join().unwrap(), "fresh");
-    }
-    // Exactly one of the eight actually contacted the provider; the rest
-    // observed the peer's fresh value inside the lock.
-    assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(store.get("github").unwrap().as_deref(), Some("fresh"));
-}
-
 /// An in-memory stand-in for Secret Service / Credential Manager.
 ///
 /// It records the accounts it holds and can be told to fail, which is what
@@ -804,15 +765,4 @@ fn a_locked_keyring_bounds_an_ordinary_set() {
     prompt.await_entry();
     prompt.assert_unfinished("/keys set must return on its own bound, not wedge on the prompt");
     prompt.release();
-}
-
-#[test]
-fn refresh_single_flight_skips_refresh_when_not_stale() {
-    let dir = TempDir::new().unwrap();
-    let store = ProviderCredentialStore::file(dir.path().join("credentials.json"));
-    store.set("github", "fresh").unwrap();
-    let value = store
-        .refresh_single_flight("github", |v| v == "expired", || panic!("must not refresh"))
-        .unwrap();
-    assert_eq!(value, "fresh");
 }

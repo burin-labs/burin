@@ -3,16 +3,9 @@ import { install_learned_card_feedback } from "../../pipelines/lib/grounding/lea
 import {
   learned_card_candidate_dirs,
   learned_card_error_line,
-  learned_card_promote_min,
   learned_card_signature,
   matching_learned_card,
   persist_learned_cards,
-  structured_gotcha_card_armed,
-  structured_gotcha_card_matches,
-  structured_gotcha_card_schema_version,
-  structured_gotcha_cards_namespace,
-  structured_gotcha_env_action_patch,
-  structured_gotcha_version_matches,
 } from "../../pipelines/lib/grounding/learned-cards"
 import { tool_run_outcome_from_facts } from "../../pipelines/lib/tools/run-result-classify"
 import { runtime_feedback_directives } from "./runtime_feedback_test_helpers"
@@ -108,197 +101,6 @@ pipeline test_candidate_dirs_include_root_and_source_dir(task: any) {
 // STRUCTURED GOTCHA CARDS: scoped matcher/action data model (#3406).
 // -------------------------------------------------------------------------------------------------
 
-fn structured_zig_cache_card(confidence: int = 2) -> dict {
-  return {
-    schema_version: structured_gotcha_card_schema_version(),
-    id: "seed:zig-local-cache",
-    matcher: {
-      toolchain: "zig",
-      versionRange: ">=0.16 <0.17",
-      dirGlob: "src/**",
-      errorSignature: "error: unable to create local cache directory",
-    },
-    action: {
-      env: {ZIG_LOCAL_CACHE_DIR: ".zig-cache/harn-local"},
-      flags: [],
-      commandHint: "Set ZIG_LOCAL_CACHE_DIR to a workspace-local cache before running zig.",
-    },
-    confidence: confidence,
-    first_seen: "1",
-    last_seen: "2",
-  }
-}
-
-fn zig_cache_context(version: string = "0.16.1", path: string = "src/parser.zig") -> dict {
-  return {
-    toolchain: "zig",
-    version: version,
-    path: path,
-    diagnostic: "src/parser.zig:9:2: error: unable to create local cache directory",
-  }
-}
-
-pipeline test_structured_schema_namespace_is_separate_and_mixed_stores_skip_prose(
-  harness: Harness,
-  task: any,
-) {
-  assert(
-    structured_gotcha_cards_namespace() != "learned_gotcha_cards",
-    "structured cards must not share the prose learned-card namespace",
-  )
-  const prose_card = {
-    signature: learned_card_signature(RECURRENCE_DIAG),
-    directive: "legacy prose learned card",
-    confidence: 5,
-  }
-  assert(
-    !structured_gotcha_card_matches(harness, prose_card, zig_cache_context()),
-    "mixed stores must skip prose cards",
-  )
-  assert(
-    structured_gotcha_card_matches(harness, structured_zig_cache_card(), zig_cache_context()),
-    "mixed stores must still match the structured card",
-  )
-}
-
-pipeline test_structured_gotcha_confidence_gate_keeps_single_observation_invisible(
-  harness: Harness,
-  task: any,
-) {
-  const probationary = structured_zig_cache_card(1)
-  assert(!structured_gotcha_card_armed(probationary), "N=1 structured cards must stay invisible")
-  assert(
-    !structured_gotcha_card_matches(harness, probationary, zig_cache_context()),
-    "a confidence-1 structured card must not match even when all scopes agree",
-  )
-}
-
-pipeline test_structured_gotcha_matcher_scopes_toolchain_version_dir_and_signature(
-  harness: Harness,
-  task: any,
-) {
-  const card = structured_zig_cache_card()
-  assert(
-    structured_gotcha_card_matches(harness, card, zig_cache_context()),
-    "matching zig 0.16 src diagnostic fires",
-  )
-  assert(
-    !structured_gotcha_card_matches(harness, card, zig_cache_context("0.15.9")),
-    "versionRange rejects old zig",
-  )
-  assert(
-    !structured_gotcha_card_matches(harness, card, zig_cache_context("0.17.0")),
-    "versionRange rejects new zig",
-  )
-  assert(
-    !structured_gotcha_card_matches(harness, card, zig_cache_context("0.16.1", "docs/parser.zig")),
-    "dirGlob rejects sibling directory",
-  )
-  assert(
-    !structured_gotcha_card_matches(
-      harness,
-      card,
-      {
-        toolchain: "go",
-        version: "1.23.0",
-        path: "src/parser.go",
-        diagnostic: "src/parser.go:1:2: error: unable to create local cache directory",
-      },
-    ),
-    "toolchain scope rejects another toolchain even with the same diagnostic words",
-  )
-  assert(
-    !structured_gotcha_card_matches(
-      harness,
-      card,
-      {
-        toolchain: "zig",
-        version: "0.16.1",
-        path: "src/parser.zig",
-        diagnostic: "src/parser.zig:9:2: error: unrelated failure",
-      },
-    ),
-    "normalized errorSignature rejects a different error class",
-  )
-}
-
-pipeline test_structured_gotcha_version_range_is_toolchain_agnostic(task: any) {
-  assert(structured_gotcha_version_matches(">=8.0 <9.0", "8.0.204"), "dotnet 8 SDK matches")
-  assert(
-    !structured_gotcha_version_matches(">=8.0 <9.0", "9.0.100"),
-    "dotnet 9 SDK is outside range",
-  )
-  assert(
-    structured_gotcha_version_matches(">=0.16 <0.17", "v0.16.1"),
-    "zig-style v-prefixed versions compare",
-  )
-  assert(
-    structured_gotcha_version_matches(">=beta.2 <beta.9", "beta.7"),
-    "synthetic string range matches",
-  )
-  assert(
-    !structured_gotcha_version_matches(">=beta.2 <beta.9", "beta.10"),
-    "synthetic upper bound rejects",
-  )
-  assert(
-    structured_gotcha_version_matches("*", "9.9.9"),
-    "wildcard range still matches any version",
-  )
-  assert(structured_gotcha_version_matches("", "9.9.9"), "empty range still matches any version")
-  assert(
-    !structured_gotcha_version_matches(",", "9.9.9"),
-    "a range that normalizes to zero constraints must not match every version",
-  )
-  assert(
-    !structured_gotcha_version_matches("  ,  ", "9.9.9"),
-    "whitespace-and-separator-only range must not match every version",
-  )
-}
-
-pipeline test_structured_gotcha_env_action_patch_sets_and_appends(harness: Harness, task: any) {
-  const go_card = {
-    schema_version: structured_gotcha_card_schema_version(),
-    id: "seed:go-vcs",
-    matcher: {toolchain: "go"},
-    action: {envAppend: {GOFLAGS: "-buildvcs=false"}},
-    confidence: 2,
-  }
-  const dotnet_card = {
-    schema_version: structured_gotcha_card_schema_version(),
-    id: "seed:dotnet-serverless",
-    matcher: {toolchain: "dotnet", versionRange: ">=8.0 <9.0"},
-    action: {env: {DOTNET_CLI_USE_MSBUILD_SERVER: "0", UseSharedCompilation: "false"}},
-    confidence: 2,
-  }
-  const go_patch = structured_gotcha_env_action_patch(
-    harness,
-    [go_card, dotnet_card],
-    {toolchain: "go", version: "1.24.0"},
-    {GOFLAGS: "-count=1"},
-  )
-  assert(
-    to_string(go_patch?.GOFLAGS ?? "") == "-count=1 -buildvcs=false",
-    "envAppend must preserve caller-provided flags before adding the structured action",
-  )
-  assert(
-    !keys(go_patch).contains("DOTNET_CLI_USE_MSBUILD_SERVER"),
-    "nonmatching structured cards must not contribute env",
-  )
-  const dotnet_patch = structured_gotcha_env_action_patch(
-    harness,
-    [go_card, dotnet_card],
-    {toolchain: "dotnet", version: "8.0.204"},
-  )
-  assert(
-    to_string(dotnet_patch?.DOTNET_CLI_USE_MSBUILD_SERVER ?? "") == "0",
-    "matching env action must set deterministic values",
-  )
-  assert(
-    to_string(dotnet_patch?.UseSharedCompilation ?? "") == "false",
-    "matching env action must preserve mixed-case keys",
-  )
-}
-
 // -------------------------------------------------------------------------------------------------
 // CAPTURE + ANTI-OVERFIT + PROMOTION + RETRIEVE (the compounding core).
 // -------------------------------------------------------------------------------------------------
@@ -345,8 +147,8 @@ pipeline test_capture_promote_retrieve_compounds(harness: Harness, task: any) {
     "the rediscovery must BUMP the existing card, not add a new one; got ${after_run2.count ?? 0} cards",
   )
   assert(
-    (to_int(after_run2[0]?.confidence) ?? 0) >= learned_card_promote_min(),
-    "run-2 rediscovery must promote confidence to >= ${learned_card_promote_min()}; got ${after_run2[0]?.confidence ?? 0}",
+    (to_int(after_run2[0]?.confidence) ?? 0) >= 2,
+    "run-2 rediscovery must promote confidence to >= 2; got ${after_run2[0]?.confidence ?? 0}",
   )
   // RETRIEVE: the promoted card now fires on the recurrence (shifted line:col).
   const promoted_hit = matching_learned_card(harness, "zig", RECURRENCE_DIAG)

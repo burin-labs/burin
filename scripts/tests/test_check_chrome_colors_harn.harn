@@ -281,7 +281,7 @@ pipeline test_flags_system_backgrounds_and_animation_literals() {
     ["window.windowBackgroundColorName", ""],
   ]
   for row in cases {
-    const actual = design_literal_finding(strip_comment(row[0]))
+    const actual = design_literal_finding(strip_comment(row[0] ?? ""))
     if actual != row[1] {
       throw "expected \"${row[1]}\", saw \"${actual}\" for: ${row[0]}"
     }

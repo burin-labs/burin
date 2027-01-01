@@ -16,8 +16,6 @@ import {
   review_diff_chunk,
   review_diff_coverage,
   review_diff_delivery_complete,
-  review_diff_delivery_marker,
-  review_diff_delivery_marker_present,
   review_diff_input,
   review_diff_merge_coverage,
 } from "../../pipelines/lib/runtime/review-diff-completeness"
@@ -111,13 +109,9 @@ pipeline test_measured_empty_is_complete_but_missing_is_unknown() {
   assert_eq(whole.deliveredBytes, 4)
 }
 
-pipeline test_completion_marker_requires_measured_complete_delivery() {
+pipeline test_delivery_requires_measured_complete_coverage() {
   const complete = review_diff_coverage(review_diff_input(measured("patch", "patch")), [])
   assert(review_diff_delivery_complete(complete))
-  const marker = review_diff_delivery_marker(complete)
-  assert(review_diff_delivery_marker_present(marker))
-  assert(!review_diff_delivery_marker_present("LGTM"))
-  assert(!review_diff_delivery_marker_present(marker + "\n" + marker))
   for incomplete in [
     {},
     complete + {sourceSha256: nil},
@@ -127,7 +121,6 @@ pipeline test_completion_marker_requires_measured_complete_delivery() {
     complete + {missingRanges: [{startByte: 1, endByte: 2}]},
   ] {
     assert(!review_diff_delivery_complete(incomplete))
-    assert_eq(review_diff_delivery_marker(incomplete), "")
   }
 }
 

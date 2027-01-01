@@ -111,6 +111,7 @@ mod tests {
             std::os::unix::fs::symlink(home.join(".claude/skills"), project.join(".codex/skills"))
                 .unwrap();
         }
+        burin_tui_util::workspace_trust::declare_trusted_for_run(&project.to_string_lossy());
         let native: Vec<Value> = serde_json::from_str(
             &discover_skills(
                 SkillCatalogLocations {

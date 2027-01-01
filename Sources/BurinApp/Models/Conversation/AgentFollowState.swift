@@ -129,7 +129,7 @@ final class AgentFollowState: ObservableObject {
         return recorded
     }
 
-    func open(_ observation: AgentFollowObservation) {
+    func open(_ observation: AgentFollowObservation, isFromPerson: Bool = false) {
         currentObservation = observation
         NotificationCenter.default.post(
             name: .openFileInEditor,
@@ -137,7 +137,8 @@ final class AgentFollowState: ObservableObject {
             userInfo: [
                 "filePath": observation.filePath,
                 "source": "agent_follow",
-                "toolCallID": observation.toolCallID
+                "toolCallID": observation.toolCallID,
+                Notification.isFromPerson: isFromPerson
             ]
         )
         guard let line = observation.line else { return }

@@ -69,14 +69,6 @@ pub fn symbol_grounding_decision_kind() -> string {
   return "symbol_grounding_decision"
 }
 
-pub fn normalize_symbol_grounding_reason(value: any) -> SymbolGroundingReason {
-  const reason = to_string(value ?? "").trim()
-  if reason == "grounded" || reason == "enabled_no_effect" || reason == "resolved_off" {
-    return reason
-  }
-  return "resolved_off"
-}
-
 /**
  * Build the single correlated decision from the (flag-independent) opportunity and
  * the delivered effect. Pure — no I/O — so the emit seam and its tests share the
@@ -121,34 +113,6 @@ pub fn symbol_grounding_decision(
     effect: grounded ? 1 : 0,
     reason: reason,
     output_hash: grounded ? sha256(output) : "",
-  }
-}
-
-/** Normalize a persisted decision once at the producer-owned schema boundary. */
-pub fn normalize_symbol_grounding_decision(value: unknown) -> SymbolGroundingDecision? {
-  guard type_of(value) == "dict" else {
-    return nil
-  }
-  guard to_string(value?.schema ?? "") == symbol_grounding_decision_schema()
-    && to_string(value?.receipt_kind ?? "")
-      == symbol_grounding_decision_kind() else {
-    return nil
-  }
-  const names = symbol_grounding_names(value?.requested)
-  guard names else {
-    return nil
-  }
-  return SymbolGroundingDecision {
-    schema: symbol_grounding_decision_schema(),
-    receipt_kind: symbol_grounding_decision_kind(),
-    session_id: to_string(value?.session_id ?? ""),
-    requested: names,
-    symbol_count: to_int(value?.symbol_count) ?? len(names),
-    opportunity: to_int(value?.opportunity) ?? 0,
-    resolved: value?.resolved == true,
-    effect: to_int(value?.effect) ?? 0,
-    reason: normalize_symbol_grounding_reason(value?.reason),
-    output_hash: to_string(value?.output_hash ?? ""),
   }
 }
 

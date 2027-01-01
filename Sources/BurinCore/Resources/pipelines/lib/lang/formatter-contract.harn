@@ -25,11 +25,29 @@ pub type FormatterScope = "file" | "module"
 pub type FormatterManifestKey = {manifest: string, key_path: list<string>}
 
 /**
- * What a project must contain for the formatter to run. A file named in
- * `files`, or a key in `manifest_keys`, found in the edited file's directory
- * or any ancestor up to the project root.
+ * One file whose text declares the formatter when `pattern` matches it, for
+ * example `pyproject.toml` with a `[tool.black]` section. For files that name
+ * many programs and are not JSON.
  */
-pub type FormatterDeclaration = {files: list<string>, manifest_keys: list<FormatterManifestKey>}
+pub type FormatterFileMatch = {file: string, pattern: string}
+
+/**
+ * What a project must contain for the formatter to run. A file named in
+ * `files`, a key in `manifest_keys`, or a match in `file_matches`, found in the
+ * edited file's directory or any ancestor up to the project root.
+ */
+pub type FormatterDeclaration = {
+  files: list<string>,
+  manifest_keys: list<FormatterManifestKey>,
+  file_matches: list<FormatterFileMatch>,
+}
+
+/** Every file whose text can declare the formatter. */
+pub fn formatter_declaration_files(declaration: FormatterDeclaration) -> list<string> {
+  return declaration.files
+    + declaration.manifest_keys.map({ key -> key.manifest }).to_list()
+    + declaration.file_matches.map({ match_ -> match_.file }).to_list()
+}
 
 /**
  * A deterministic formatter that can report drift (`check`) and rewrite its
@@ -99,6 +117,16 @@ fn formatter_manifest_key(value: unknown) -> FormatterManifestKey? {
   return nil
 }
 
+fn formatter_file_match(value: unknown) -> FormatterFileMatch? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const raw = as_dict(value)
+  const file = to_string(raw?.file ?? "").trim()
+  const pattern = to_string(raw?.pattern ?? "")
+  return file && pattern ? {file: file, pattern: pattern} : nil
+}
+
 fn formatter_declaration(value: unknown) -> FormatterDeclaration? {
   guard type_of(value) == "dict" else {
     return nil
@@ -117,8 +145,20 @@ fn formatter_declaration(value: unknown) -> FormatterDeclaration? {
     }
     manifest_keys = manifest_keys + [key]
   }
-  if files != nil && len(files) + len(manifest_keys) > 0 {
-    return {files: files, manifest_keys: manifest_keys}
+  let file_matches: list<FormatterFileMatch> = []
+  const raw_matches = raw?.fileMatches ?? raw?.file_matches ?? []
+  guard type_of(raw_matches) == "list" else {
+    return nil
+  }
+  for raw_match in as_list(raw_matches) {
+    const file_match = formatter_file_match(raw_match)
+    if file_match == nil {
+      return nil
+    }
+    file_matches = file_matches + [file_match]
+  }
+  if files != nil && len(files) + len(manifest_keys) + len(file_matches) > 0 {
+    return {files: files, manifest_keys: manifest_keys, file_matches: file_matches}
   }
   return nil
 }
