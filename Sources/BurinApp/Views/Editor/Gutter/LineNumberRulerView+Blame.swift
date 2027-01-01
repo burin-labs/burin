@@ -70,8 +70,8 @@ extension GutterView {
 
         guard blameGroupFirstLines.contains(lineNumber) else { return }
 
-        let blameX = baseGutterWidth + 6
-        let blameFont = NSFont.monospacedSystemFont(ofSize: 9, weight: .regular)
+        let blameX = baseGutterWidth + 6 * zoom
+        let blameFont = NSFont.monospacedSystemFont(ofSize: 9 * zoom, weight: .regular)
         let blameColor = NSColor.secondaryLabelColor.withAlphaComponent(0.55)
 
         let displayText = "\(blame.truncatedAuthor())  \(blame.relativeTime)"

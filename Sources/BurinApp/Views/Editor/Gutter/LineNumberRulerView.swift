@@ -13,14 +13,25 @@ class GutterView: NSView {
 
     weak var gutterTextView: NSTextView?
     weak var gutterScrollView: NSScrollView?
-    let baseGutterWidth: CGFloat = 62
-    private let blameColumnWidth: CGFloat = 160
-    private let leadingActionLaneWidth: CGFloat = 14
-    private let gitIndicatorBarWidth: CGFloat = 3
-    private let gitIndicatorGapToFoldLane: CGFloat = 6
-    private let gitIndicatorReservedWidth: CGFloat = 5
-    private let trailingFoldLaneWidth: CGFloat = 14
-    private let trailingPadding: CGFloat = 6
+    /// The editor text's zoom. Kept here so that drawing a line looks nothing up.
+    var zoom: CGFloat = 1 {
+        didSet {
+            guard zoom != oldValue else { return }
+            regularLineNumberFont = Self.lineNumberFont(.regular, zoom: zoom)
+            currentLineNumberFont = Self.lineNumberFont(.medium, zoom: zoom)
+            lineNumberWidthCache.removeAll()
+            symbolCache.removeAll()
+            needsDisplay = true
+        }
+    }
+    var baseGutterWidth: CGFloat { (62 * zoom).rounded() }
+    private var blameColumnWidth: CGFloat { (160 * zoom).rounded() }
+    private var leadingActionLaneWidth: CGFloat { 14 * zoom }
+    private var gitIndicatorBarWidth: CGFloat { 3 * zoom }
+    private var gitIndicatorGapToFoldLane: CGFloat { 6 * zoom }
+    private var gitIndicatorReservedWidth: CGFloat { 5 * zoom }
+    private var trailingFoldLaneWidth: CGFloat { 14 * zoom }
+    private var trailingPadding: CGFloat { 6 * zoom }
     var lineNumberColor: NSColor = .secondaryLabelColor
     var currentLineColor: NSColor = .labelColor
     var diagnosticMarks: [Int: DiagnosticGutterMark] = [:]  // 0-based line → mark
@@ -64,10 +75,14 @@ class GutterView: NSView {
     private var visibleLineHitRegions: [(range: ClosedRange<CGFloat>, lineNumber: Int)] = []
     private var lastPostedVisibleRange: ClosedRange<Int>?
     private var lastPostedVisibleFilePath: String?
-    private lazy var regularLineNumberFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-    private lazy var currentLineNumberFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+    private(set) var regularLineNumberFont = lineNumberFont(.regular, zoom: 1)
+    private var currentLineNumberFont = lineNumberFont(.medium, zoom: 1)
     private var lineNumberWidthCache: [Int: CGFloat] = [:]
     private var symbolCache: [SymbolKey: NSImage] = [:]
+
+    private static func lineNumberFont(_ weight: NSFont.Weight, zoom: CGFloat) -> NSFont {
+        .monospacedDigitSystemFont(ofSize: BurinFontSize.caption * zoom, weight: weight)
+    }
 
     var gutterWidth: CGFloat {
         showBlame ? baseGutterWidth + blameColumnWidth : baseGutterWidth
@@ -82,11 +97,11 @@ class GutterView: NSView {
     }
 
     private var foldLaneMinX: CGFloat {
-        lineNumberAreaWidth - trailingFoldLaneWidth - 2
+        lineNumberAreaWidth - trailingFoldLaneWidth - 2 * zoom
     }
 
     private var foldLaneMaxX: CGFloat {
-        lineNumberAreaWidth - 2
+        lineNumberAreaWidth - 2 * zoom
     }
 
     private var gitIndicatorX: CGFloat {
@@ -225,7 +240,7 @@ class GutterView: NSView {
                 ? BurinColors.AppKit.diffAddedStrong
                 : BurinColors.AppKit.diffRemovedStrong
             diffColor.setFill()
-            NSRect(x: 0, y: y, width: 3, height: height).fill()
+            NSRect(x: 0, y: y, width: 3 * zoom, height: height).fill()
         }
 
         drawLineNumber(lineNumber, at: y, isCurrent: lineNumber == currentLine, lineHeight: height)
@@ -258,8 +273,8 @@ class GutterView: NSView {
     }
 
     private func drawTestPlayButton(at y: CGFloat, lineHeight: CGFloat) {
-        let playSize: CGFloat = 9
-        let playX: CGFloat = 3
+        let playSize = 9 * zoom
+        let playX = 3 * zoom
         let playY = y + (lineHeight - playSize) / 2
         NSColor.systemGreen.withAlphaComponent(0.6).setFill()
         let path = NSBezierPath()
@@ -328,9 +343,9 @@ class GutterView: NSView {
         if status == .deleted {
             let path = NSBezierPath()
             let midY = y + lineHeight / 2
-            path.move(to: NSPoint(x: x + gitIndicatorBarWidth, y: midY - 3))
-            path.line(to: NSPoint(x: x - 2, y: midY))
-            path.line(to: NSPoint(x: x + gitIndicatorBarWidth, y: midY + 3))
+            path.move(to: NSPoint(x: x + gitIndicatorBarWidth, y: midY - 3 * zoom))
+            path.line(to: NSPoint(x: x - 2 * zoom, y: midY))
+            path.line(to: NSPoint(x: x + gitIndicatorBarWidth, y: midY + 3 * zoom))
             path.close()
             path.fill()
         } else {
@@ -354,7 +369,7 @@ class GutterView: NSView {
         guard isFolded || isPointerInside,
               let image = tintedSymbol(
                   isFolded ? "chevron.right" : "chevron.down",
-                  pointSize: max(8, min(lineHeight * 0.6, 10)),
+                  pointSize: max(8 * zoom, min(lineHeight * 0.6, 10 * zoom)),
                   weight: .light,
                   color: .secondaryLabelColor
               )
@@ -397,8 +412,8 @@ class GutterView: NSView {
     }
 
     private func drawDiagnosticMark(_ mark: DiagnosticGutterMark, at y: CGFloat, lineHeight: CGFloat) {
-        let iconSize: CGFloat = 8
-        let x: CGFloat = 3
+        let iconSize = 8 * zoom
+        let x = 3 * zoom
         let iconY = y + (lineHeight - iconSize) / 2
 
         let color: NSColor
@@ -479,7 +494,7 @@ class GutterView: NSView {
             return
         }
 
-        let isBreakpointArea = allowsBreakpointInteraction && point.x >= 0 && point.x < 20
+        let isBreakpointArea = allowsBreakpointInteraction && point.x >= 0 && point.x < 20 * zoom
         let isDiagnosticArea = point.x >= 0 && point.x < leadingActionLaneWidth
         let isFoldArea = point.x >= foldLaneMinX && point.x < foldLaneMaxX
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import ViewInspector
 import XCTest
 @testable import BurinApp
 import AcceptanceSupport
@@ -88,6 +89,20 @@ final class AccessibilityPreferencesTests: XCTestCase {
         settle()
         XCTAssertGreaterThan(draws, before)
         XCTAssertGreaterThan(hosting.fittingSize.height, height)
+    }
+
+    func testTheProjectNameFollowsTheZoom() throws {
+        let zoom = BurinZoom.shared
+        let (saved, defaults) = (zoom[.ui], zoom.defaults)
+        zoom.defaults = nil
+        defer { zoom[.ui] = saved; zoom.defaults = defaults }
+        let fileSystem = FileSystemModel()
+        for (step, size) in [(-2, 10.5), (0, 13), (4, 18), (6, 21)] {
+            zoom[.ui] = step
+            let tree = FileTreeView(fileSystem: fileSystem, selection: SelectedFile(), highlightedDirectoryPath: .constant(nil))
+            let name = try tree.inspect().find(text: fileSystem.focusedRootDisplayName)
+            XCTAssertEqual(try name.attributes().font().size(), size, "at step \(step)")
+        }
     }
 
     func testSingleHandModeRaisesMinimumHitTarget() {
