@@ -110,10 +110,9 @@ fn prompt_liveness_deadline() -> Option<Duration> {
         // note above the removed constant.
         Err(_) if std::env::var_os("CI").is_none() => None,
         Err(error) => panic!(
-            "{PROMPT_LIVENESS_ENV} is unset in CI ({error}). The ceiling is keyed on \
-             BURIN_RUNNER_TIER in ci.yml and sourced from critical_path_capacity in \
-             scripts/ci-policy.toml; a missing row must refuse rather than silently \
-             fall back to no ceiling at all, which would assert nothing about this runner."
+            "{PROMPT_LIVENESS_ENV} is unset in CI ({error}). The job that runs this test in \
+             .github/workflows/ci.yml must set it; without a ceiling the test would assert \
+             nothing about this runner."
         ),
     }
 }

@@ -73,6 +73,11 @@ mod imp {
     /// linked runtime wrote from one this process logged deliberately.
     pub const SOURCE_TAG: &str = "runtime stderr";
 
+    /// The last line teardown writes into the pipe. The reader stops here
+    /// rather than at EOF, which a process that inherited fd 2 withholds for
+    /// as long as it lives.
+    const END_OF_CAPTURE: &[u8] = b"\0burin: end of captured stderr";
+
     /// The descriptor the panic hook restores onto fd 2. `-1` means no capture
     /// is installed, which is also the state the hook leaves behind.
     ///
@@ -135,8 +140,7 @@ mod imp {
     /// An installed capture. Dropping it restores fd 2 and drains whatever the
     /// runtime wrote before the pipe closed.
     pub struct RuntimeStderrCapture {
-        /// Our own handle on the pipe's write end. fd 2 is a *dup* of it, so
-        /// the reader only sees EOF once both are closed.
+        /// Our own handle on the pipe's write end. fd 2 is a *dup* of it.
         write_end: RawFd,
         reader: Option<JoinHandle<()>>,
         log_path: Option<PathBuf>,
@@ -276,8 +280,8 @@ mod imp {
         ///
         /// Order matters. fd 2 has to stop pointing at the pipe before the
         /// write end is closed, or a write racing the teardown would hit a
-        /// closed descriptor; and the reader only reaches EOF once *both*
-        /// copies are gone. Idempotent so `finish` and `Drop` cannot close the
+        /// closed descriptor; and the end line has to follow everything this
+        /// process wrote. Idempotent so `finish` and `Drop` cannot close the
         /// same descriptor twice, which on a busy process would close whatever
         /// reused the number.
         fn teardown(&mut self) {
@@ -286,7 +290,12 @@ mod imp {
             }
             self.torn_down = true;
             restore_real_stderr();
-            unsafe { libc::close(self.write_end) };
+            // Starts with a newline to end a line the runtime left open.
+            let end = [b"\n", END_OF_CAPTURE, b"\n"].concat();
+            unsafe {
+                libc::write(self.write_end, end.as_ptr().cast(), end.len());
+                libc::close(self.write_end);
+            }
             if let Some(reader) = self.reader.take() {
                 let _ = reader.join();
             }
@@ -303,6 +312,9 @@ mod imp {
         let reader = BufReader::new(unsafe { File::from_raw_fd(read_end) });
         for line in reader.split(b'\n') {
             let Ok(line) = line else { break };
+            if line == END_OF_CAPTURE {
+                break;
+            }
             if line.is_empty() {
                 continue;
             }
