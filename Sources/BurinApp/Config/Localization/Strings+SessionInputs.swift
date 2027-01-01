@@ -43,7 +43,6 @@ extension L10n {
         static let adding = String(localized: "Adding…")
         static let pendingSync = String(localized: "Saved your change in this window. The current run could not receive it and has been stopped. Send another message to retry.")
         static let remoteRemovalFailed = String(localized: "Could not remove this window’s inputs from the attached session. Close that session on its server to revoke them.")
-        static let genericError = String(localized: "Could not add this input. Your draft is still here.")
         static func activeCount(_ count: Int) -> String {
             count == 1
                 ? String(localized: "1 item")

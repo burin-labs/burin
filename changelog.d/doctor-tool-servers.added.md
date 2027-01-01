@@ -1,0 +1,1 @@
+- `/doctor` names each MCP server whose program is not installed. It looks for the program and does not start it.

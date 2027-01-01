@@ -156,7 +156,7 @@
             "ide": "read_write",
             "headless": "read"
           },
-          "set_by": "`/limit`"
+          "set_by": "`/limit`, or Settings > Agent in the Mac app"
         },
         {
           "path": "agent.spendingLimits.maxTokens",

@@ -62,6 +62,41 @@ pub fn runtime_server_configs(project_root: &str) -> Result<Vec<Value>, String> 
         .collect())
 }
 
+/// The program a configured tool server on this computer starts with.
+pub struct LocalServerProgram {
+    pub server: String,
+    /// The program alone: arguments and environment values can hold keys.
+    pub program: String,
+    pub installed: bool,
+}
+
+/// Look for each program where Harn would start it, without starting it.
+pub fn local_server_programs(project_root: &str) -> Result<Vec<LocalServerProgram>, String> {
+    let servers = runtime_server_configs(project_root)?;
+    Ok(servers
+        .iter()
+        .filter_map(|server| {
+            let command = server["command"].as_str()?;
+            let installed = if Path::new(command).components().count() > 1 {
+                Path::new(project_root).join(command).is_file()
+            } else {
+                let value = |name: &str| server["env"][name].as_str().map(str::to_string);
+                crate::local_ollama::find_on_path(&value, command).is_some()
+            };
+            // A whole command line in this field cannot start. Name its program only.
+            let program = match command.split_once(char::is_whitespace) {
+                Some((first, _)) => format!("{first} ..."),
+                None => command.to_string(),
+            };
+            Some(LocalServerProgram {
+                server: server["name"].as_str()?.to_string(),
+                program,
+                installed,
+            })
+        })
+        .collect())
+}
+
 fn runtime_server_config(name: &str, raw: &Value, project_root: &str) -> Option<Value> {
     let object = raw.as_object()?;
     let transport = runtime_transport(object);

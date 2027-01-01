@@ -23,7 +23,7 @@ impl App {
 
     fn offer_github_login(&mut self) -> bool {
         if !self.github_login_can_be_offered
-            || self.approval.is_some()
+            || self.card_must_wait()
             || self.restart_harn_requested
             || burin_tui_permissions::workspace_is_untrusted_read_only(&self.project_root)
         {
@@ -51,7 +51,7 @@ impl App {
         else {
             return;
         };
-        if self.approval.is_some() || self.restart_harn_requested {
+        if self.card_must_wait() || self.restart_harn_requested {
             return;
         }
         let provider_ids = self.configured_hosted_provider_ids();
@@ -62,6 +62,38 @@ impl App {
         let has_other_providers = provider_ids.iter().any(|id| *id != route_provider);
         let provider_name = self.provider_display_name(&route_provider);
         self.offer_model_suggestion_to(&provider_name, has_other_providers);
+    }
+
+    /// Trusting a folder can make its keys readable. Answer again what startup
+    /// decided without them: where requests may run, and which model to offer.
+    pub fn adopt_trusted_folder_keys(&mut self) {
+        let asks = self.first_run_asks_destination && !self.first_run_hosted_credential;
+        if !self.project_programs_allowed() || !(asks || self.awaits_folder_keys) {
+            return;
+        }
+        let awaited = std::mem::take(&mut self.awaits_folder_keys);
+        if self.configured_hosted_provider_ids().is_empty() {
+            if awaited {
+                self.tell_how_to_get_a_working_model();
+            }
+            return;
+        }
+        if asks {
+            self.first_run_hosted_credential = true;
+            self.workspace_trust_prompted = false;
+        }
+        if awaited {
+            let store = ProviderCredentialStore::default_durable_source();
+            let durable = store
+                .as_ref()
+                .map(|store| store as &dyn DurableCredentialSource);
+            use crate::first_run::{configure, LocalStartup};
+            if let Ok((_, LocalStartup::Suggest { route })) =
+                configure(&self.project_root, durable, true)
+            {
+                self.model_suggestion = Some(route);
+            }
+        }
     }
 
     /// The name a person knows a provider by: the catalog's, else its id.

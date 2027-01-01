@@ -154,6 +154,7 @@ extension L10n {
         static let agent = String(localized: "Agent")
         static let editor = String(localized: "Editor")
         static let modelsAndKeys = String(localized: "Models & keys")
+        static let changeSpendingLimit = String(localized: "Change spending limit")
         static let tools = String(localized: "Tools")
         static let permissions = String(localized: "Permissions")
         static let skillTrust = String(localized: "Skill trust")

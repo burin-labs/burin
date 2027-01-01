@@ -29,11 +29,6 @@ public enum ArrowLabelPosition: String, Codable, Sendable {
     case end
 }
 
-/// Edge of a shape where an arrow connects.
-public enum AnchorEdge: String, Codable, Sendable {
-    case top, bottom, left, right, auto
-}
-
 // MARK: - Supporting types
 
 /// A label attached to an arrow at a specific position.

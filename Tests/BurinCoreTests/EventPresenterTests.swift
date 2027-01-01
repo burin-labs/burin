@@ -56,17 +56,13 @@ final class EventPresenterTests: XCTestCase {
 
     // MARK: - Aggregation
 
-    func testCollapsesThreeWebSearchesIntoOneGroup() {
+    func testWebSearchGroupCountsCallsAndKeepsSamples() {
         let calls: [ToolCallEntry] = [
             call(id: "1", name: "web_search", args: ["query": "how to use react hooks"]),
             call(id: "2", name: "web_search", args: ["query": "react useEffect dependencies"]),
             call(id: "3", name: "web_search", args: ["query": "typescript narrow types"])
         ]
-        let rows = EventPresenter.presentTurn(calls, options: .init(debugMode: false))
-        XCTAssertEqual(rows.count, 1)
-        guard case .group(let g) = rows[0] else {
-            return XCTFail("expected group row")
-        }
+        let g = EventPresenter.makeGroupRow(family: .webSearch, calls: calls)
         XCTAssertEqual(g.family, .webSearch)
         XCTAssertEqual(g.count, 3)
         XCTAssertEqual(g.samples.count, 3)
@@ -76,38 +72,12 @@ final class EventPresenterTests: XCTestCase {
         XCTAssertNotEqual(label, EventPresenter.groupLabel(for: generic))
     }
 
-    func testStreakOfOneStaysSingle() {
-        let calls: [ToolCallEntry] = [
-            call(id: "1", name: "web_search", args: ["query": "react"])
-        ]
-        let rows = EventPresenter.presentTurn(calls, options: .init(debugMode: false))
-        XCTAssertEqual(rows.count, 1)
-        guard case .single = rows[0] else { return XCTFail("expected single") }
-    }
-
-    func testSealsStreakOnDifferentFamily() {
-        let calls: [ToolCallEntry] = [
-            call(id: "1", name: "web_search", args: ["query": "react hooks"]),
-            call(id: "2", name: "web_search", args: ["query": "react context"]),
-            call(id: "3", name: "edit", kind: .edit, args: ["path": "src/foo.ts"]),
-            call(id: "4", name: "web_search", args: ["query": "tailwind v4"])
-        ]
-        let rows = EventPresenter.presentTurn(calls, options: .init(debugMode: false))
-        XCTAssertEqual(rows.count, 3)
-        guard case .group = rows[0] else { return XCTFail("expected group as first") }
-        guard case .single = rows[1] else { return XCTFail("expected single second") }
-        guard case .single = rows[2] else { return XCTFail("expected single third") }
-    }
-
-    func testGroupsMcpByServer() {
+    func testMcpGroupNamesItsServer() {
         let calls: [ToolCallEntry] = [
             call(id: "1", name: "search_pages", executor: .mcpServer(name: "linear")),
-            call(id: "2", name: "create_page", executor: .mcpServer(name: "linear")),
-            call(id: "3", name: "list_files", executor: .mcpServer(name: "gdrive"))
+            call(id: "2", name: "create_page", executor: .mcpServer(name: "linear"))
         ]
-        let rows = EventPresenter.presentTurn(calls, options: .init(debugMode: false))
-        XCTAssertEqual(rows.count, 2)
-        guard case .group(let g) = rows[0] else { return XCTFail("expected first group") }
+        let g = EventPresenter.makeGroupRow(family: .mcp, calls: calls)
         XCTAssertEqual(g.family, .mcp)
         XCTAssertEqual(g.mcpServer, "linear")
         XCTAssertEqual(g.count, 2)
@@ -123,9 +93,7 @@ final class EventPresenterTests: XCTestCase {
                 lifecycle: .failed
             )
         ]
-        let rows = EventPresenter.presentTurn(calls, options: .init(debugMode: false))
-        XCTAssertEqual(rows.count, 1)
-        guard case .group(let g) = rows[0] else { return XCTFail("expected group") }
+        let g = EventPresenter.makeGroupRow(family: .webSearch, calls: calls)
         XCTAssertEqual(g.status, .failed)
     }
 
@@ -134,36 +102,8 @@ final class EventPresenterTests: XCTestCase {
             call(id: "1", name: "web_search", args: ["query": "react foo"], totalDurationMs: 300),
             call(id: "2", name: "web_search", args: ["query": "react bar"], totalDurationMs: 700)
         ]
-        let rows = EventPresenter.presentTurn(calls, options: .init(debugMode: false))
-        guard case .group(let g) = rows[0] else { return XCTFail("expected group") }
+        let g = EventPresenter.makeGroupRow(family: .webSearch, calls: calls)
         XCTAssertEqual(g.totalDurationMs, 1000)
-    }
-
-    func testAgentLifecycleToolsStaySingleRows() {
-        let calls: [ToolCallEntry] = [
-            call(
-                id: "pause",
-                name: "subagent_pause",
-                kind: .other,
-                args: ["handle": "abcdef1234567890", "reason": "waiting on review"]
-            ),
-            call(
-                id: "resume",
-                name: "subagent_resume",
-                kind: .other,
-                args: ["handle": "abcdef1234567890"]
-            ),
-            call(id: "search-1", name: "web_search", args: ["query": "react foo"]),
-            call(id: "search-2", name: "web_search", args: ["query": "react bar"])
-        ]
-        let rows = EventPresenter.presentTurn(calls, options: .init(debugMode: false))
-        XCTAssertEqual(rows.count, 3)
-        guard case .single(let first) = rows[0] else { return XCTFail("expected first lifecycle single") }
-        guard case .single(let second) = rows[1] else { return XCTFail("expected second lifecycle single") }
-        guard case .group(let third) = rows[2] else { return XCTFail("expected web search group") }
-        XCTAssertEqual(first.call.name, "subagent_pause")
-        XCTAssertEqual(second.call.name, "subagent_resume")
-        XCTAssertEqual(third.family, .webSearch)
     }
 
     // MARK: - Agent lifecycle presentation
@@ -263,203 +203,6 @@ final class EventPresenterTests: XCTestCase {
         let presentation = EventPresenter.agentLifecyclePresentation(for: entry)
         XCTAssertTrue(presentation?.headline.contains("waiting for deploy") == true)
         XCTAssertNil(presentation?.detail)
-    }
-
-    // MARK: - Failure → recovery
-
-    func testAttachesFailedReadToSuccessorOnSamePath() {
-        let calls: [ToolCallEntry] = [
-            call(
-                id: "1",
-                name: "read",
-                kind: .read,
-                args: ["path": "src/main.test.tsx"],
-                lifecycle: .failed
-            ),
-            call(
-                id: "2",
-                name: "read",
-                kind: .read,
-                args: ["path": "src/main.test.tsx"]
-            )
-        ]
-        let rows = EventPresenter.presentTurn(calls, options: .init(debugMode: false))
-        XCTAssertEqual(rows.count, 1)
-        guard case .single(let s) = rows[0] else { return XCTFail("expected single") }
-        XCTAssertEqual(s.call.id, "2")
-        XCTAssertEqual(s.recoveredFrom?.id, "1")
-    }
-
-    func testDoesNotMergeWhenPathsDiffer() {
-        let calls: [ToolCallEntry] = [
-            call(
-                id: "1",
-                name: "read",
-                kind: .read,
-                args: ["path": "src/a.ts"],
-                lifecycle: .failed
-            ),
-            call(id: "2", name: "read", kind: .read, args: ["path": "src/b.ts"])
-        ]
-        let rows = EventPresenter.presentTurn(calls, options: .init(debugMode: false))
-        XCTAssertEqual(rows.count, 2)
-    }
-
-    // MARK: - LSP / diagnostics merge
-
-    func testAttachesDiagnosticCountsToEditOnSamePath() {
-        let calls: [ToolCallEntry] = [
-            call(
-                id: "1",
-                name: "write_file",
-                kind: .edit,
-                args: ["path": "src/main.test.tsx"]
-            ),
-            call(
-                id: "2",
-                name: "lsp_diagnostics",
-                args: ["path": "src/main.test.tsx"],
-                rawOutput: ["warnings": 3, "errors": 2]
-            )
-        ]
-        let rows = EventPresenter.presentTurn(calls, options: .init(debugMode: false))
-        XCTAssertEqual(rows.count, 1)
-        guard case .single(let s) = rows[0] else { return XCTFail("expected single") }
-        XCTAssertEqual(s.diagnostics, "3 warnings, 2 errors")
-    }
-
-    func testSupportsDiagnosticsArrayShape() {
-        let calls: [ToolCallEntry] = [
-            call(id: "1", name: "edit", kind: .edit, args: ["path": "x.ts"]),
-            call(
-                id: "2",
-                name: "lsp_diagnostics",
-                args: ["path": "x.ts"],
-                rawOutput: [
-                    "diagnostics": [
-                        ["severity": "error"],
-                        ["severity": "warning"],
-                        ["severity": "warning"]
-                    ]
-                ]
-            )
-        ]
-        let rows = EventPresenter.presentTurn(calls, options: .init(debugMode: false))
-        XCTAssertEqual(rows.count, 1)
-        guard case .single(let s) = rows[0] else { return XCTFail("expected single") }
-        XCTAssertEqual(s.diagnostics, "2 warnings, 1 error")
-    }
-
-    func testDoesNotAttachWhenNoCountsPresent() {
-        let calls: [ToolCallEntry] = [
-            call(id: "1", name: "edit", kind: .edit, args: ["path": "x.ts"]),
-            call(
-                id: "2",
-                name: "lsp_diagnostics",
-                args: ["path": "x.ts"],
-                rawOutput: ["content": "ok"]
-            )
-        ]
-        let rows = EventPresenter.presentTurn(calls, options: .init(debugMode: false))
-        XCTAssertEqual(rows.count, 2)
-    }
-
-    // MARK: - Agent event filter
-
-    func testHidesDoneJudgeContinueVerdictsInNonDebug() {
-        XCTAssertFalse(
-            EventPresenter.shouldPresent(
-                agentEvent: .init(kind: "judge_decision", verdict: "continue"),
-                debugMode: false
-            )
-        )
-    }
-
-    func testKeepsDoneJudgeDoneVerdictsInNonDebug() {
-        XCTAssertTrue(
-            EventPresenter.shouldPresent(
-                agentEvent: .init(kind: "judge_decision", verdict: "done"),
-                debugMode: false
-            )
-        )
-    }
-
-    func testHidesInternalLogCategoriesInNonDebug() {
-        XCTAssertFalse(
-            EventPresenter.shouldPresent(
-                agentEvent: .init(kind: "log", category: "internal"),
-                debugMode: false
-            )
-        )
-        XCTAssertFalse(
-            EventPresenter.shouldPresent(
-                agentEvent: .init(kind: "log", category: "phase"),
-                debugMode: false
-            )
-        )
-    }
-
-    func testDebugIsPassThrough() {
-        XCTAssertTrue(
-            EventPresenter.shouldPresent(
-                agentEvent: .init(kind: "judge_decision", verdict: "continue"),
-                debugMode: true
-            )
-        )
-        XCTAssertTrue(
-            EventPresenter.shouldPresent(
-                agentEvent: .init(kind: "typed_checkpoint"),
-                debugMode: true
-            )
-        )
-    }
-
-    func testHidesIterationBoundariesAndAuditChatterInNonDebug() {
-        XCTAssertFalse(
-            EventPresenter.shouldPresent(
-                agentEvent: .init(kind: "iteration_start"),
-                debugMode: false
-            )
-        )
-        XCTAssertFalse(
-            EventPresenter.shouldPresent(
-                agentEvent: .init(kind: "iteration_end"),
-                debugMode: false
-            )
-        )
-        XCTAssertFalse(
-            EventPresenter.shouldPresent(
-                agentEvent: .init(kind: "tool_call_audit"),
-                debugMode: false
-            )
-        )
-    }
-
-    func testHidesControlTelemetryInNonDebug() {
-        XCTAssertFalse(
-            EventPresenter.shouldPresent(
-                agentEvent: .init(kind: "control_outcome"),
-                debugMode: false
-            )
-        )
-        XCTAssertFalse(
-            EventPresenter.shouldPresent(
-                agentEvent: .init(kind: "input_guardrail_verdict"),
-                debugMode: false
-            )
-        )
-        XCTAssertFalse(
-            EventPresenter.shouldPresent(
-                agentEvent: .init(kind: "scope_classifier_verdict"),
-                debugMode: false
-            )
-        )
-        XCTAssertFalse(
-            EventPresenter.shouldPresent(
-                agentEvent: .init(kind: "compass_routing_decision"),
-                debugMode: false
-            )
-        )
     }
 
     // MARK: - Channel presentation

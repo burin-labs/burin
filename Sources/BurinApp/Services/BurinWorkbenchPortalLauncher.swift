@@ -34,29 +34,6 @@ public enum BurinWorkbenchPortalLauncher {
         baseURL.appendingPathComponent("sessions")
     }
 
-    public static func sessionBreakdownURL(project: String, sessionId: String) -> URL? {
-        // Use URLComponents so the path is built from raw segments — that
-        // way URL itself emits the right percent-encoding (including for
-        // slashes inside ids) instead of re-decoding our pre-encoded text.
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
-            return nil
-        }
-        let safeProject = project.addingPercentEncoding(withAllowedCharacters: pathSegmentCharacters) ?? project
-        let safeSession = sessionId.addingPercentEncoding(withAllowedCharacters: pathSegmentCharacters) ?? sessionId
-        components.percentEncodedPath = "/sessions/\(safeProject)/\(safeSession)"
-        return components.url
-    }
-
-    /// Path-segment characters as defined by RFC 3986 `pchar` minus `/`,
-    /// which is the standard "encode as path segment" set in URLComponents
-    /// terms. Forward slashes inside ids and projects get encoded so they
-    /// don't split the path.
-    private static let pathSegmentCharacters: CharacterSet = {
-        var allowed = CharacterSet.urlPathAllowed
-        allowed.remove(charactersIn: "/")
-        return allowed
-    }()
-
     public static func openInBrowser(_ url: URL = sessionsURL()) {
         guard FeatureFlags.shared.isVisible(.workbenchPortal) else { return }
         NSWorkspace.shared.open(url)

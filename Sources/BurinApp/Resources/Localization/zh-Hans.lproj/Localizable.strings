@@ -41,12 +41,7 @@
 "%@ (%@) — %@" = "%1$@ (%2$@) — %3$@";
 "%@ (%@), %@" = "%1$@ (%2$@), %3$@";
 "%@ (%@), %@, %@ token context" = "%1$@ (%2$@)，%3$@，%4$@ token 上下文";
-"%@ (installed)" = "%1$@（已安装）";
-"%@ (installed, failed verification)" = "%1$@（已安装，验证失败）";
-"%@ (installed, verified)" = "%1$@（已安装，已验证）";
 "%@ (need %@)" = "%1$@（需要 %2$@）";
-"%@ (not installed)" = "%1$@（未安装）";
-"%@ (not installed, gated)" = "%1$@（未安装，受限）";
 "%@ (⌘⇧T)" = "%1$@ (⌘⇧T)";
 "%@ - %lld matches" = "%1$@ - %2$lld 个匹配";
 "%@ -> %@" = "%1$@ -> %2$@";
@@ -256,7 +251,6 @@
 "A set time" = "设置时间";
 "A turn fails" = "一轮失败";
 "A turn finishes" = "一轮完成";
-"A verified neural model is installed but not selected as the active preference. Local ML uses the built-in heuristic classifier with Spotlight framing until you choose an installed verified model as Active." = "已安装一个已验证的神经模型，但未选为当前首选。Local ML 会在你选择已安装的已验证模型作为“活动”之前，使用内置启发式分类器并结合 Spotlight 分帧。";
 "A2A hop" = "A2A 跳转";
 "AGENTS.md" = "AGENTS.md";
 "AI" = "AI";
@@ -273,7 +267,6 @@
 "About" = "关于";
 "About Burin Code" = "关于 Burin Code";
 "Accept" = "接受";
-"Accept %@ and Install" = "接受 %1$@ 并安装";
 "Accept & save to .burin/context-packs" = "接受并保存到 .burin/context-packs";
 "Accept & save to repo" = "接受并保存到仓库";
 "Accept A" = "接受 A";
@@ -311,7 +304,6 @@
 "Active" = "活动";
 "Active (%lld)" = "活跃（%1$lld）";
 "Active / cap" = "活动 / 上限";
-"Active model" = "当前模型";
 "Active session" = "当前会话";
 "Activity" = "活动";
 "Activity only" = "仅活动";
@@ -356,7 +348,6 @@
 "Add your %@ API key in Settings to use this model." = "在“设置”中添加你的 %1$@ API 密钥以使用此模型。";
 "Added" = "已添加";
 "Adding…" = "正在添加…";
-"Adds a Live / Replay / Mock bar to the agent panel for deterministic runs. It stays visible whenever a non-live mode is active." = "为代理面板添加 Live / Replay / Mock 栏，以支持确定性运行。只要非实时模式处于活动状态，它就会保持可见。";
 "Adds the Personas picker to the agent panel. Personas are saved agent setups you can reuse. A referenced persona always shows, even when this is off." = "为代理面板添加 Personas 选择器。Personas 是已保存的代理设置，你可以重复使用。即使关闭此项，被引用的 persona 也会始终显示。";
 "Adjust the filters above to see more entries." = "调整上方筛选条件以查看更多条目。";
 "Admin merge" = "管理员合并";
@@ -370,9 +361,7 @@
 "Agent model picker" = "代理模型选择器";
 "Agent pane layout" = "代理窗格布局";
 "Agent response complete." = "代理响应已完成。";
-"Agent run mode" = "代理运行模式";
 "Agent sessions" = "代理会话";
-"Agent testbench controls" = "代理测试台控制";
 "Agent timeline" = "代理时间线";
 "Agent tokens" = "代理 tokens";
 "Agent transcript" = "代理转录";
@@ -415,7 +404,6 @@
 "Analyze conventions" = "分析约定";
 "Analyze now" = "立即分析";
 "Analyze requested." = "已请求分析。";
-"Annotations" = "注释";
 "Answer" = "回答";
 "Answer with selected choices" = "使用所选选项回答";
 "Anthropic" = "Anthropic";
@@ -670,20 +658,15 @@
 "Child" = "子级";
 "Child tool operations" = "子工具操作";
 "Child tools" = "子工具";
-"Choose %@" = "选择%1$@";
 "Choose %@ and add prompt to message" = "选择 %1$@ 并将提示添加到消息中";
-"Choose Mock Fixture" = "选择模拟夹具";
-"Choose Replay Tape" = "选择回放磁带";
 "Choose System, Light, or Dark color scheme." = "选择系统、浅色或深色配色方案。";
 "Choose a linked worktree, create a new worktree, or open git actions" = "选择一个已链接的工作树，创建一个新的工作树，或打开 git 操作";
-"Choose a mock LLM fixture." = "选择一个模拟 LLM 夹具。";
 "Choose a model" = "选择模型";
 "Choose a model size and how much time it spends reasoning." = "选择模型大小以及它用于推理的时间。";
 "Choose a model to continue." = "选择一个模型以继续。";
 "Choose a name before creating this file on disk." = "在磁盘上创建此文件之前请选择一个名称。";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "选择一个预设，以控制默认显示哪些编辑器功能。你可以在下方覆盖单独的功能。";
 "Choose a project folder to start browsing files" = "选择一个项目文件夹以开始浏览文件";
-"Choose a replay tape." = "选择一条回放磁带。";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "选择一个任务以查看其时间线、结果摘要和生成的工件。";
 "Choose an open file tab that is hidden beyond the tab bar" = "选择一个隐藏在标签栏之外的已打开文件标签";
 "Choose template" = "选择模板";
@@ -783,12 +766,14 @@
 "Commit" = "提交";
 "Commit & Push" = "提交并推送";
 "Commit Changes" = "提交更改";
+"Commit failed" = "提交失败";
 "Commit message" = "提交信息";
 "Commit message..." = "提交信息...";
 "Commit..." = "提交...";
 "Commits" = "提交";
 "Commits: %lld" = "提交：%1$lld";
 "Committed to " = "已提交到 ";
+"Committed, but the push failed" = "已提交，但推送失败";
 "Compact transcript before switching" = "切换前压缩转录";
 "Compare" = "比较";
 "Compare conflict" = "比较冲突";
@@ -1133,7 +1118,6 @@
 "Edit files yourself with AI guidance and review" = "在 AI 指导和审阅下自行编辑文件";
 "Edit jumps" = "编辑跳转";
 "Edit keybindings.json" = "编辑 keybindings.json";
-"Edit path" = "编辑路径";
 "Edit source code. Multi-cursor selections are announced as they change." = "编辑源代码。多光标选择在变化时会播报。";
 "Edit the file name before the first save" = "在首次保存前编辑文件名";
 "Edit with Assistant..." = "使用助手编辑...";
@@ -1194,7 +1178,7 @@
 "Event" = "事件";
 "Event %@" = "事件 %1$@";
 "Events" = "事件";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection - the built-in heuristic by default, or a neural model you download with `harn guard install`. A flagged score also gates injection->write attacks." = "除了 Spotlight 外，还包含一个按行标记不受信任内容的设备端分类器，以获得最强分帧效果——默认使用内置启发式方法，或者使用你通过 `harn guard install` 下载的神经模型。被标记的分数也会阻止注入->写入攻击。";
+"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "除了 Spotlight 的全部功能外，还包含一个设备端分类器，使用内置启发式方法评估不受信任内容的注入风险。被标记的分数也会阻止注入->写入攻击。";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "除了 Spotlight 外，还会对不受信任内容进行逐行标记，以获得最强的分帧效果。";
 "Evidence" = "证据";
 "Evidence gap, %@" = "证据缺口，%1$@";
@@ -1270,7 +1254,6 @@
 "Failed to launch the Harn binary: %@" = "无法启动 Harn 二进制文件：%1$@";
 "Failed to load execution evidence." = "无法加载执行证据。";
 "Failed to load timeline." = "无法加载时间线。";
-"Failed to prepare replay fixture: %@" = "无法准备 replay fixture：%1$@";
 "Failed to query trust records." = "无法查询 trust 记录。";
 "Failed to stage: %@" = "无法暂存：%1$@";
 "Failed to start orchestrator: %@" = "无法启动 orchestrator：%1$@";
@@ -1317,7 +1300,6 @@
 "Findings" = "发现";
 "Fingerprint" = "指纹";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "精确请求的指纹。重放的调用必须与之匹配。点击可复制。";
-"Finish editing path" = "完成编辑路径";
 "Finish or stop the current run before forgetting its history." = "在忘记其历史记录之前，请先完成或停止当前运行。";
 "Finish setup without opening the demo project" = "完成设置而不打开演示项目";
 "Finished" = "已完成";
@@ -1504,6 +1486,9 @@
 "Import community theme JSON files or share your own. Imported themes are stored under ~/.burin/themes/ and persist across launches." = "导入社区主题 JSON 文件或分享您自己的主题。导入的主题会存储在 ~/.burin/themes/ 下，并在多次启动之间保留。";
 "Import context pack…" = "导入上下文包…";
 "Import failed" = "导入失败";
+"Pack imported" = "已导入包";
+"The steps in this pack were not run." = "此包中的步骤未运行。";
+"Steps in this pack:" = "此包中的步骤：";
 "Import or export this chat, create a task from it, or clear it" = "导入或导出此聊天、从中创建任务，或清空它";
 "Import session bundle..." = "导入会话 bundle...";
 "Import theme..." = "导入主题...";
@@ -1554,7 +1539,6 @@
 "Install extension “%@”?" = "安装扩展“%1$@”？";
 "Install failed: %@" = "安装失败：%1$@";
 "Install for repo" = "为仓库安装";
-"Install guard model?" = "安装守护模型？";
 "Install third-party extension?" = "安装第三方扩展？";
 "Installed" = "已安装";
 "Installed %@ successfully." = "已成功安装 %1$@。";
@@ -1569,7 +1553,6 @@
 "Invalid GitHub API URL" = "无效的 GitHub API URL";
 "Invalid HITL MCP response payload." = "无效的 HITL MCP 响应载荷。";
 "Invalid HITL notification payload." = "无效的 HITL 通知载荷。";
-"Invalid JSON on line %lld." = "第 %1$lld 行的 JSON 无效。";
 "Invalid regex" = "无效的正则表达式";
 "Invalid remote pointer URL." = "无效的远程指针 URL。";
 "Invalid response from GitHub" = "来自 GitHub 的响应无效";
@@ -1656,7 +1639,6 @@
 "Lines %lld-%lld" = "第 %1$lld-%2$lld 行";
 "Lines %lld–%lld" = "行 %1$lld–%2$lld";
 "Listening on device" = "在设备上监听";
-"Live" = "实时";
 "Ln %lld" = "第 %1$lld 行";
 "Ln %lld, Col %lld" = "第 %1$lld 行，第 %2$lld 列";
 "Load skill" = "加载技能";
@@ -1706,7 +1688,7 @@
 "Manage Worktrees" = "管理工作树";
 "Manage Worktrees..." = "管理工作树...";
 "Manage personas..." = "管理人格...";
-"Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "可选的设备端模型，用于检查网页和 MCP 工具结果中是否含有针对代理的指令。提示注入防护设为本地 ML 时使用。";
+"Chats don't use these models yet, so none can be installed here." = "聊天尚未使用这些模型，因此无法在此安装。";
 "Manifest" = "清单";
 "Manifest default (%@)" = "清单默认值（%1$@）";
 "Manifest file" = "清单文件";
@@ -1763,9 +1745,6 @@
 "Missing approval" = "缺少审批";
 "Missing bundled HITL MCP server script." = "缺少捆绑的 HITL MCP 服务器脚本。";
 "Missing manifest secret env vars: %@" = "清单中缺失的机密环境变量：%1$@";
-"Mock" = "模拟";
-"Mock LLM fixture not found." = "未找到用于模拟的 LLM 测试夹具。";
-"Mock fixture" = "模拟夹具";
 "Modal" = "模态";
 "Mode" = "模式";
 "Model" = "模型";
@@ -1822,16 +1801,13 @@
 "Needs review" = "需要审核";
 "Needs setup" = "需要设置";
 "Needs setup." = "需要设置。";
-"Neural guard model is active for Local ML scoring; Spotlight framing still applies." = "神经防护模型已激活，用于 Local ML 评分；Spotlight 分帧仍然适用。";
-"Model checking is ready" = "模型检查已就绪";
-"Neural runtime companion is not bundled. Local ML uses the built-in heuristic classifier with Spotlight framing until a verified model and neural companion are available." = "神经运行时伴随组件未打包。Local ML 会在验证过的模型和神经伴随组件可用之前，使用内置启发式分类器并结合 Spotlight 分帧。";
-"Model checking is turned off" = "模型检查已关闭";
-"Neural runtime is disabled. Local ML uses the built-in heuristic classifier with Spotlight framing until the neural runtime flag is enabled and a verified model is installed." = "神经运行时已禁用。Local ML 会在启用神经运行时标志并安装已验证模型之前，使用内置启发式分类器并结合 Spotlight 分帧。";
-"Model checking isn't included in this build" = "此版本未包含模型检查";
 "Never" = "从不";
 "Never refreshed" = "从未刷新";
 "New" = "新建";
 "New Canvas" = "新建画布";
+"New commits arrived. Check that your line comments are still on the right lines." = "有新的提交。请检查行评论是否仍在正确的行上。";
+"Files not shown by GitHub: %lld. You can comment or request changes, but not approve." = "GitHub 未显示的文件数：%1$lld。你可以评论或请求更改，但不能批准。";
+"The chat is busy. Try again when it has finished." = "聊天正忙。请等它完成后再试。";
 "New File" = "新建文件";
 "New File..." = "新建文件...";
 "New Folder" = "新建文件夹";
@@ -1871,7 +1847,6 @@
 "No activity yet" = "尚无活动";
 "No agent sessions yet" = "尚无代理会话";
 "No agent-authored workflow proposals waiting for review." = "没有等待审核的代理撰写的工作流提案。";
-"No annotations on this event." = "此事件没有注释。";
 "No approval blockers or dead-lettered events." = "没有批准阻塞项或已死信的事件。";
 "No artifacts recorded for this delegated task." = "此委派任务没有记录的工件。";
 "No auto-learned preferences saved yet." = "尚未保存任何自动学习的偏好设置。";
@@ -1895,6 +1870,7 @@
 "No crystallization bundles" = "暂无结晶捆绑包";
 "No custom themes imported yet." = "尚未导入自定义主题。";
 "No debug session" = "无调试会话";
+"No definition found" = "未找到定义";
 "No delegated tasks" = "暂无委派任务";
 "No diagnostics" = "没有诊断信息";
 "No directory context drift" = "没有目录上下文漂移";
@@ -1918,6 +1894,7 @@
 "No harn.toml found in this workspace." = "此工作区中未找到 harn.toml。";
 "No hypothesis selected" = "未选择假设";
 "No importable settings found for this editor." = "未找到可导入到此编辑器的设置。";
+"No information" = "没有信息";
 "No inline diff summary" = "无内联差异摘要";
 "No inline preview available — this repair will be requested from the server." = "没有可用的内联预览 — 此修复将向服务器请求。";
 "No install recipe for %@ on this OS." = "此操作系统上没有适用于 %1$@ 的安装配方。";
@@ -1947,7 +1924,6 @@
 "No pending changes" = "无待处理更改";
 "No pending fragments" = "没有待处理的片段";
 "No pending handoffs" = "无待处理交接";
-"No pending overlay writes at this point." = "此时没有待处理的覆盖写入。";
 "No pending permission requests." = "暂无待处理的权限请求。";
 "No pending requests" = "无待处理请求";
 "No personas available" = "没有可用的角色";
@@ -1963,6 +1939,7 @@
 "No recorded model calls in this run." = "本次运行中没有记录的模型调用。";
 "No recorded retry attempts." = "没有记录的重试尝试。";
 "No recorded runs" = "没有记录的运行";
+"No references found" = "未找到引用";
 "No registered local triggers." = "没有已注册的本地触发器。";
 "No remembered rules at this layer yet." = "此层级尚未记住任何规则。";
 "No repair workers dispatched for this repo this sweep." = "本次扫描未为此仓库派遣修复工作线程。";
@@ -1997,7 +1974,6 @@
 "No usable installed model was found. Install a model or choose another provider." = "未找到可用的已安装模型。请安装一个模型或选择其他提供商。";
 "No variables" = "没有变量";
 "No variables in this conversation" = "此对话中没有变量";
-"No verified installed neural model is available. Local ML uses the built-in heuristic classifier with Spotlight framing until you install and verify a model." = "没有可用的已安装已验证神经模型。Local ML 会在你安装并验证模型之前，使用内置启发式分类器并结合 Spotlight 分帧。";
 "No widget runtimes" = "没有小组件运行时";
 "No worker queues have pending local jobs." = "没有工作队列有待处理的本地任务。";
 "No workflow notifications" = "没有工作流通知";
@@ -2210,7 +2186,6 @@
 "Output tokens" = "输出 token";
 "Outside spend" = "外部支出";
 "Outside the workspace" = "工作区外";
-"Overlay Diff" = "覆盖差异";
 "Override" = "覆盖";
 "Override drain decision" = "覆盖 drain 决策";
 "Override executable-file filtering and keep breakpoint controls enabled in docs, config, and other non-executable files." = "覆盖可执行文件过滤，并在文档、配置和其他非可执行文件中保持断点控制启用。";
@@ -2253,7 +2228,6 @@
 "Path:" = "路径：";
 "Pause" = "暂停";
 "Pause all panes" = "暂停所有窗格";
-"Pause teaching replay" = "暂停教学回放";
 "Pause to evaluate" = "暂停以进行评估";
 "Paused" = "已暂停";
 "Paused for subagent input" = "因子代理输入而暂停";
@@ -2302,11 +2276,9 @@
 "Planned action" = "计划中的操作";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "当代理运行完成、失败或被取消时播放轻微的系统声音。";
 "Play sound" = "播放声音";
-"Play teaching replay" = "播放教学回放";
 "Port" = "端口";
 "Pre-flight" = "预检";
 "Predicate" = "谓词";
-"Preferred model after installation" = "安装后的首选模型";
 "Preparing dictation" = "正在准备听写";
 "Preparing the on-device model… titles use the cloud until it's ready." = "正在准备设备上的模型……标题在其就绪前将使用云端。";
 "Prerequisites" = "先决条件";
@@ -2373,12 +2345,14 @@
 "Publisher: %@" = "发布者：%1$@";
 "Publisher: %@ (first-party)" = "发布者：%1$@（第一方）";
 "Pull" = "拉取";
+"Pull failed" = "拉取失败";
 "Pull request created." = "已创建拉取请求。";
 "Pull requests" = "拉取请求";
 "Pull requests panel" = "拉取请求面板";
 "Purge all" = "全部清除";
 "Purge all selected DLQ entries?" = "清除所有选中的 DLQ 条目？";
 "Push" = "推送";
+"Push failed" = "推送失败";
 "Pushed" = "已推送";
 "Queries" = "查询";
 "Question" = "问题";
@@ -2454,7 +2428,6 @@
 "Refresh conventions" = "刷新约定";
 "Refresh policy" = "刷新策略";
 "Refresh pull requests" = "刷新拉取请求";
-"Refresh replay tapes" = "刷新回放磁带";
 "Refresh skill catalog" = "刷新技能目录";
 "Region" = "区域";
 "Regular expression" = "正则表达式";
@@ -2471,7 +2444,6 @@
 "Rejected (%lld)" = "已拒绝（%1$lld）";
 "Rejection reasons" = "拒绝原因";
 "Relaunch" = "重新启动";
-"Release %@" = "发布 %1$@";
 "Release tag" = "发布标签";
 "Reload" = "重新加载";
 "Reload changed files and branch status" = "重新加载已更改文件和分支状态";
@@ -2547,9 +2519,6 @@
 "Replay event" = "重放事件";
 "Replay failed." = "重放失败。";
 "Replay of" = "回放自";
-"Replay tape" = "回放磁带";
-"Replay tape has no LLM records." = "重放磁带没有 LLM 记录。";
-"Replay tape not found." = "未找到重放磁带。";
 "Reply" = "回复";
 "Reply..." = "回复...";
 "Repo" = "仓库";
@@ -3024,6 +2993,12 @@
 "Speed %lld of 5, cost %lld of 5%@" = "速度 %1$lld/5，成本 %2$lld/5%3$@";
 "Speed %lld of 5, cost %lld of 5, %@" = "速度 %1$lld / 5，成本 %2$lld / 5，%3$@";
 "Spending limit:" = "消费上限：";
+"Spending limit per session:" = "每个会话的消费上限：";
+"In US dollars. When a session reaches this amount, the agent stops. Raise the limit, then send a message to continue. A reply that is already running keeps the old limit." = "以美元计。会话达到此金额时，智能体会停止。要继续，请提高上限，然后发送消息。正在进行的回复仍使用原来的上限。";
+"Limit spending per session" = "限制每个会话的消费";
+"No limit" = "无上限";
+"Not saved. Enter an amount like %@, without a thousands separator." = "未保存。请输入类似 %@ 的金额，不要使用千位分隔符。";
+"Change spending limit" = "更改消费上限";
 "Split Down" = "向下拆分";
 "Split Editor Down" = "向下拆分编辑器";
 "Split Editor Right" = "向右拆分编辑器";
@@ -3039,6 +3014,7 @@
 "Stage All" = "全部暂存";
 "Stage Changes" = "暂存更改";
 "Stage every unstaged file" = "暂存所有未暂存文件";
+"Stage failed" = "暂存失败";
 "Stage file" = "暂存文件";
 "Staged edits to the prompt files. The recorded run is unchanged until you keep them." = "已将编辑暂存到提示文件中。在你保留这些更改之前，记录的运行保持不变。";
 "Staged files: %lld" = "已暂存文件：%1$lld";
@@ -3150,7 +3126,6 @@
 "Task / prompt" = "任务 / 提示";
 "Task title is required." = "任务标题为必填项。";
 "Tasks" = "任务";
-"Teaching Frame" = "教学框架";
 "Team" = "团队";
 "Teardown command" = "拆除命令";
 "Teardown commands" = "拆除命令";
@@ -3167,8 +3142,6 @@
 "Test command" = "测试命令";
 "Test commands" = "测试命令";
 "Test run" = "测试运行";
-"Testbench annotation header is invalid." = "Testbench 注释头无效。";
-"Testbench annotation record is invalid." = "Testbench 注释记录无效。";
 "Testing…" = "正在测试…";
 "Tests run: %lld" = "已运行测试：%1$lld";
 "Tests: %lld" = "测试：%1$lld";
@@ -3257,7 +3230,6 @@
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "此姿态拒绝所选模型：目录记录显示它会使用 API 流量进行训练，而且没有提供停止该行为的控制项。请选择其他模型发送请求。";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "此项目推荐扩展（%1$lld）：%2$@。打开“扩展”→“市场”以查看。";
 "This project requires the following tools:" = "此项目需要以下工具：";
-"This recording has an invalid event." = "此录制包含无效事件。";
 "This recording is empty." = "此录制为空。";
 "This recording kept only a fingerprint of the request, not the request itself." = "此记录仅保留了请求的指纹，而不是请求本身。";
 "This recording's header is invalid." = "此录制的标题无效。";
@@ -3369,6 +3341,7 @@
 "Unsafe checkpoint path: %@" = "不安全的检查点路径：%1$@";
 "Unstage" = "取消暂存";
 "Unstage All" = "全部取消暂存";
+"Unstage failed" = "取消暂存失败";
 "Unstage file" = "取消暂存文件";
 "Unsupported handoff envelope kind: %@." = "不支持的回接 envelope 类型：%1$@。";
 "Until %@" = "直到 %1$@";
@@ -3703,7 +3676,6 @@
 "validation ok" = "验证通过";
 "value" = "值";
 "via %@, %@" = "通过 %1$@，%2$@";
-"vtime" = "vtime";
 "waiting for remote graph…" = "正在等待远程图谱…";
 "warning" = "警告";
 "workspace, %@" = "工作区，%1$@";
@@ -3918,18 +3890,13 @@
 "Type a check for this task, such as a test that fails today." = "请为此任务输入检查，例如目前会失败的测试。";
 "Passed before the agent worked" = "智能体工作前已通过";
 "Permissions & privacy" = "权限与隐私";
-"Calls" = "调用";
-"Teaching" = "教学";
 "Model call" = "模型调用";
 "No call ran live, so there are no new answers to compare." = "没有调用实时运行，因此没有可比较的新回答。";
-"More for these runs" = "这些运行的更多操作";
 "Close the new run form" = "关闭新运行表单";
 "See every call, edit its prompt text, and replay with your edits." = "查看每个调用，编辑其提示文本，并使用你的修改重放。";
 "Click prompt text below to edit it." = "点击下方的提示文本即可编辑。";
 "Open run" = "打开运行";
 "This run has no model calls." = "此运行没有模型调用。";
-"Show its events" = "显示其事件";
-"Show runs as" = "运行显示方式";
 "Call details" = "调用详情";
 "%lld prompt files" = "%lld 个提示文件";
 "Removed lines are the original's; added lines are the replay's." = "删除的行来自原始运行，新增的行来自重放。";
@@ -3995,7 +3962,16 @@
 "Toggle Comment" = "切换注释";
 "Could not refresh your chats" = "无法刷新聊天";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "部分聊天可能缺失或不是最新的。当前打开的聊天不受影响。";
+"%@ is read-only" = "%1$@ 是只读文件";
+"Overwrite it anyway? It stays read-only afterwards." = "仍要覆盖吗？之后它仍为只读。";
+"Overwrite" = "覆盖";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "无法加载此聊天的消息。消息仍保存在这台 Mac 上。";
 "“%@” could not be deleted. It is still saved on this Mac." = "无法删除“%@”。它仍保存在这台 Mac 上。";
 "“%@” could not be renamed." = "无法重命名“%@”。";
 "Loading messages…" = "正在加载消息…";
+"Breakpoints aren't available in %@ files because this file type is not executable." = "%@ 文件不可执行，因此无法使用断点。";
+"This tab is pinned. Unpin it to close it." = "此标签页已固定。取消固定后才能关闭。";
+"This project uses prepared answers, not a model." = "此项目使用预先准备的回答，而不是模型。";
+"Use a real model" = "使用真实模型";
+"No file with prepared answers is set." = "未设置包含预先准备的回答的文件。";
+"The file with prepared answers is missing." = "缺少包含预先准备的回答的文件。";

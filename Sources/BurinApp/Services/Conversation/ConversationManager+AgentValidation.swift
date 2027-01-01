@@ -84,7 +84,8 @@ extension ConversationManager {
         guard let convId = savedChatID,
               let firstUserMsg = entries.first(where: { $0.kind == .userMessage })?.text else { return }
         let settings = SessionTitleSettings.load()
-        guard settings.mode != .off else { return }
+        // The chat stays without a name, so a later live turn can still name it.
+        guard settings.mode != .off, HarnPipelineInvocation.mayStartBesideTurn(in: projectRoot) else { return }
         guard !titledConversationIDs.contains(convId) else { return }
         if let current = chatHistory.conversation(id: convId)?.title,
            !SessionTitleNaming.isPlaceholder(current) {
@@ -211,6 +212,7 @@ extension ConversationManager {
                     oldContent: change.oldContent,
                     newContent: change.newContent,
                     toolName: change.toolName,
+                    writer: .assistant(roots: editableRoots),
                     existedBefore: change.existedBefore
                 )
             } else {
@@ -219,6 +221,7 @@ extension ConversationManager {
                     oldContent: change.oldContent,
                     newContent: change.newContent,
                     toolName: change.toolName,
+                    writer: .assistant(roots: editableRoots),
                     existedBefore: change.existedBefore
                 )
             }

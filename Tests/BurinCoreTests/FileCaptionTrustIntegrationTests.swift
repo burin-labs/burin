@@ -8,7 +8,10 @@ final class FileCaptionTrustIntegrationTests: XCTestCase {
         try SubprocessIntegrationTestSupport.requireOptIn()
         _ = try SubprocessIntegrationTestSupport.requireBundledBinary(named: "harn")
         // This test writes settings and trust. Nothing below may run on a person's own home.
-        guard case .testProcessSandbox = BurinPlatformPaths.burinHomeDecision() else {
+        let ownHome = BurinPlatformPaths.testProcessSandboxDirectory(
+            temporaryDirectory: NSTemporaryDirectory(), processIdentifier: ProcessInfo.processInfo.processIdentifier
+        )
+        guard BurinPlatformPaths.burinDirectory == ownHome else {
             return XCTFail("needs the home that each test process makes for itself")
         }
         let project = FileManager.default.temporaryDirectory
@@ -52,16 +55,14 @@ final class FileCaptionTrustIntegrationTests: XCTestCase {
         }
         let endpoint = try XCTUnwrap(String(data: address, encoding: .utf8))
         XCTAssertTrue(endpoint.hasPrefix("http://127.0.0.1:"))
-        for (key, value) in ["GROQ_BASE_URL": endpoint + "/v1", "GROQ_API_KEY": "synthetic-caption-probe"] {
-            let previous = ProcessInfo.processInfo.environment[key]
-            setenv(key, value, 1)
-            addTeardownBlock {
-                if let previous { setenv(key, previous, 1) } else { unsetenv(key) }
-            }
+        // Ollama needs no key. The host keeps a key from the environment away from the script.
+        let previous = ProcessInfo.processInfo.environment["OLLAMA_HOST"]
+        setenv("OLLAMA_HOST", endpoint, 1)
+        addTeardownBlock {
+            if let previous { setenv("OLLAMA_HOST", previous, 1) } else { unsetenv("OLLAMA_HOST") }
         }
         try """
-        {"privacy": {"inferenceReach": "anyHosted", "allowTrainingDiscounts": true},
-         "fileBlurbs": {"enabled": true, "model": "groq:llama-3.3-70b-versatile", "dailySpendCapUSD": 1}}
+        {"fileBlurbs": {"enabled": true, "model": "ollama:llama-3.3-70b-versatile", "dailySpendCapUSD": 1}}
         """.write(toFile: BurinPlatformPaths.burinFile("config.json"), atomically: true, encoding: .utf8)
         XCTAssertTrue(FileBlurbSettings.load().enabled)
 
@@ -100,5 +101,8 @@ final class FileCaptionTrustIntegrationTests: XCTestCase {
         XCTAssertLessThan(received() - before, many.count, "the pass ended early")
         let takenAway = try await requests(for: names[1])
         XCTAssertEqual(takenAway, 0, "trust was taken away")
+        XCTAssertNotNil(WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: project.path))
+        let givenBack = try await requests(for: names[1])
+        XCTAssertGreaterThan(givenBack, 0, "control: only the missing trust held the file back")
     }
 }

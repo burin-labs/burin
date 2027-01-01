@@ -14,6 +14,8 @@ struct CodeEditorView: View {
     @ObservedObject var document: DocumentModel
     @ObservedObject var themeManager: ThemeManager
     let filePath: String
+    /// Set for the pane that files open in.
+    var selection: SelectedFile?
 
     /// Callback to navigate to a file (e.g., from Go to Definition)
     var onNavigate: ((String, Int?) -> Void)?
@@ -25,7 +27,6 @@ struct CodeEditorView: View {
     @ObservedObject var diagnosticsManager = DiagnosticsManager.shared
     @ObservedObject var gitGutter = GitGutterService.shared
     @State var lineCount = 1
-    @State var hoverPopover: String?
     @State var showRenameSheet = false
     @State var renameNewName = ""
     @State var pendingRenameAction: EditorAction?

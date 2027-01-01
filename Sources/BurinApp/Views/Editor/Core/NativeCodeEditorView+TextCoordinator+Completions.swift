@@ -12,6 +12,36 @@ import LSPClient
 import SwiftUI
 
 extension NativeCodeEditorView.Coordinator {
+    /// Takes away everything that floats beside the text, and the requests that
+    /// would show more. It belongs to one file and one place in it.
+    func closeFloatingViews() {
+        completionDebounceTimer?.invalidate()
+        ghostTextDebounceTimer?.invalidate()
+        ghostTextService?.cancel()
+        dismissGhostText()
+        // Most editors never showed a list.
+        if autocompletePopup.isInUse { autocompletePopup.dismiss() }
+        cancelHoverTimer()
+        cmdHoverDefinitionTask?.cancel()
+        if let window = textView?.window { HoverTooltipWindow.dismiss(in: window) }
+    }
+
+    /// The list completes the word it was asked for.
+    func closeCompletionsAwayFromTheirWord() {
+        guard let textView, autocompletePopup.isInUse else { return }
+        let caret = textView.selectedRange
+        guard caret.length == 0, caret.location <= (textView.string as NSString).length,
+              (textView.string as NSString).identifierStart(before: caret.location) == completionWordStart else {
+            return autocompletePopup.dismiss()
+        }
+    }
+
+    /// Whether an answer about `place` in `path` still has somewhere to go.
+    private func isStillAt(_ place: Int, in path: String) -> Bool {
+        guard let textView, textView.window?.firstResponder === textView, filePath == path else { return false }
+        return textView.selectedRange == NSRange(location: place, length: 0)
+    }
+
     func scheduleCompletion() {
         guard let textView else { return }
         completionDebounceTimer?.invalidate()
@@ -62,7 +92,7 @@ extension NativeCodeEditorView.Coordinator {
         let task = Task { @MainActor [self] in
             guard let textView = self.textView, !Task.isCancelled else { return }
             let items = await LSPManager.shared.completions(path: path, line: pos.line, character: pos.character)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.isStillAt(charIndex, in: path) else { return }
             let filtered = self.filterAndSort(items: items, prefix: currentPrefix)
             guard !filtered.isEmpty else {
                 self.autocompletePopup.dismiss()
@@ -143,7 +173,7 @@ extension NativeCodeEditorView.Coordinator {
             ) { [weak self] suggestion in
                 DispatchQueue.main.async {
                     guard let self, let textView = self.textView else { return }
-                    guard textView.selectedRange.location == cursorPos,
+                    guard self.isStillAt(cursorPos, in: path),
                           textView.string == content,
                           !self.autocompletePopup.isVisible else { return }
 

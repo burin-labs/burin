@@ -207,19 +207,45 @@ async fn assert_image_only_composer_reaches_the_program(env: &EnvGuard, provider
         );
         let mut text_only =
             App::new_with_host_config(root.to_str().unwrap(), AppHostConfig::fixed());
+        text_only.host_session_controls.set_selected_model(
+            "fireworks",
+            "accounts/fireworks/models/gpt-oss-120b",
+            128_000,
+            None,
+        );
+        // A made-up key: the offer names only a provider the person can use.
+        let keyed_env = root.join("keyed.env");
+        std::fs::write(&keyed_env, "OPENAI_API_KEY=made-up\n").unwrap();
+        env.set("BURIN_EVAL_ENV_FILE", &keyed_env);
         text_only.image_input_supported = transport
             .selected_model_image_support("fireworks:accounts/fireworks/models/gpt-oss-120b")
             .unwrap();
         text_only.composer.insert_str("/image shot.jpg");
         apply_action(&mut text_only, &transport, Action::Submit).unwrap();
-        assert!(
-            text_only.composer.images().is_empty(),
-            "a text-only route must not accept the image"
+        text_only.composer.insert_str("what is this?");
+        apply_action(&mut text_only, &transport, Action::Submit).unwrap();
+        assert_eq!(
+            (
+                text_only.composer.images().len(),
+                text_only.composer.text().as_str()
+            ),
+            (1, "what is this?"),
+            "nothing is sent, and the image and the words are kept"
         );
-        assert!(text_only
-            .notice_text()
-            .unwrap_or_default()
-            .contains("does not support image input"));
+        let offer = text_only.notice_text().unwrap_or_default().to_string();
+        assert!(
+            offer.contains("Ctrl+P") && offer.contains("OpenAI"),
+            "{offer}"
+        );
+
+        apply_action(&mut text_only, &transport, Action::SwitchToImageModel).unwrap();
+        assert_eq!(
+            text_only.host_session_controls.selected_model().provider,
+            "openai"
+        );
+        assert!(text_only.image_input_supported);
+        assert_eq!(text_only.composer.images().len(), 1);
+        env.set("BURIN_EVAL_ENV_FILE", root.join("empty.env"));
     }
     let responder = std::sync::Arc::new(BurinHostResponder::new(&root));
     let session = bring_up(

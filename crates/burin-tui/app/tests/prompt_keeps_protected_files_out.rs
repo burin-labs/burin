@@ -8,6 +8,9 @@ mod reasoning_provider;
 
 use std::path::{Path, PathBuf};
 
+// Without it, a run inside this test program can start no Git.
+burin_tui_engine::process_guardian_test_fixture!();
+
 const KEPT: &str = "made-up-value-nobody-uses";
 
 fn write_project(project: &Path, rules: bool, env_file: impl Fn(&Path)) {

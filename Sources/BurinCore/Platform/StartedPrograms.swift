@@ -91,18 +91,6 @@ enum StartedPrograms {
         return Array(pids.prefix(Int(max(filled, 0)) / size))
     }
     #endif
-
-    /// Ends a child of this program, and everything below it.
-    static func end(_ process: Process) {
-        guard process.isRunning else { return }
-        #if canImport(Darwin)
-        guard let program = Program(process.processIdentifier), program.parent == getpid() else { return }
-        end(startedBy: program)
-        end(program)
-        #else
-        process.terminate()
-        #endif
-    }
 }
 
 #if canImport(Darwin)

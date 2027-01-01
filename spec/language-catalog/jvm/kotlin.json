@@ -6,7 +6,21 @@
         "kind": "deterministic_in_place",
         "check": "ktlint $FILE",
         "apply": "ktlint -F $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": ".editorconfig",
+              "pattern": "(?m)^\\s*ktlint_"
+            },
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?ktlint['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       }
     ],
     "verifierConfigPaths": [

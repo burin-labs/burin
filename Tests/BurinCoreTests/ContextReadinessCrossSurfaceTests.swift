@@ -4,12 +4,11 @@
 //
 //  Cross-surface parity gate (issue #800): every host path that exposes
 //  durable-context readiness must emit the same artifacts for the same
-//  fixture project. Today three surfaces consume the readiness model —
-//  the workspace-daemon `project.intake_status` RPC (IDE inspector),
-//  the Harn host capability of the same name (TUI bridge), and the
-//  compact headless render. This test wires the first two through their
-//  real entry points and the third through `renderCompactText()`, then
-//  asserts the artifact set and component states match.
+//  fixture project. Two surfaces consume the readiness model: the
+//  workspace-daemon `project.intake_status` RPC (IDE inspector) and the
+//  Harn host capability of the same name (TUI bridge). This test wires
+//  both through their real entry points, then asserts the artifact set
+//  and component states match.
 //
 
 import XCTest
@@ -40,18 +39,15 @@ final class ContextReadinessCrossSurfaceTests: XCTestCase {
         super.tearDown()
     }
 
-    /// Same fixture, three host paths, one wire shape. IDE (ProjectRPC),
-    /// TUI (HarnHostServer wrapper), and headless (capture +
-    /// renderCompactText / intakeStatusACP) must all agree on artifact
-    /// ids, freshness, gaps, and readiness state. The intakeStatusACP
+    /// Same fixture, one wire shape. IDE (ProjectRPC), TUI (HarnHostServer
+    /// wrapper), and a direct capture must all agree on artifact ids, freshness, gaps, and readiness state. The intakeStatusACP
     /// encoder is the single source of truth they all funnel through —
     /// this test fails the moment a surface starts emitting bespoke
     /// fields, which is the parity contract issue #800 asks for.
-    func testIDETUIAndHeadlessHostsEmitSameContextArtifactsForSameFixture() async throws {
+    func testIDEAndTUIHostsEmitSameContextArtifactsForSameFixture() async throws {
         let fixture = try writeFixtureProject()
 
-        // Snapshot capture is the canonical reference (used by the
-        // compact headless render and IDE inspector); RPC and
+        // Snapshot capture is the canonical reference; RPC and
         // host-capability paths are wrappers that should encode
         // identically through `intakeStatusACP`.
         let captureReadiness = ProjectContextReadiness.capture(
@@ -109,18 +105,6 @@ final class ContextReadinessCrossSurfaceTests: XCTestCase {
             rpcResult.objectValue?["ready"]?.boolValue,
             captureACP.objectValue?["ready"]?.boolValue
         )
-
-        // Headless host renders renderCompactText.
-        // Verify each loaded artifact id ends up in the printed surface
-        // so the user sees the same provenance every host returns.
-        let compact = captureReadiness.renderCompactText()
-        for artifact in captureReadiness.traceArtifacts {
-            XCTAssertTrue(
-                compact.contains(artifact.id),
-                "Headless render missing artifact id \(artifact.id)"
-            )
-        }
-        XCTAssertTrue(compact.contains("Loaded context artifacts:"))
 
         // Every kind that produced an artifact must be one of the
         // declared ContextArtifactKind cases — guarantees the contract
@@ -217,11 +201,10 @@ final class ContextReadinessCrossSurfaceTests: XCTestCase {
         name: String,
         metadataStore: DirectoryMetadataStore
     ) throws {
-        let generatedAt = Date(timeIntervalSince1970: 2_000)
+        let generatedAt = Date()
         let sourceMetadataDirectories = metadataStore.entries["src"] == nil ? ["."] : ["src"]
         try ContextDigestManifest(
             generatedAt: generatedAt,
-            metadataGeneratedAt: metadataStore.generatedAt,
             enrichmentContractVersion: metadataStore.enrichmentContractVersion,
             files: [name],
             artifacts: [
@@ -237,7 +220,9 @@ final class ContextReadinessCrossSurfaceTests: XCTestCase {
                     confidence: 1.0,
                     freshness: "fresh",
                     tokenCount: 8,
-                    sourceMetadataDirectories: sourceMetadataDirectories
+                    sourceMetadataDirectories: sourceMetadataDirectories,
+                    fileNamesHash: ContextDigestFolders(projectRoot: projectRoot)
+                        .fileNamesHash(describedBy: Set(sourceMetadataDirectories + ["src"]))
                 )
             ]
         ).save(projectRoot: projectRoot)

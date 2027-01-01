@@ -92,29 +92,6 @@ extension HarnVMBridge {
         return .recorded
     }
 
-    /// Queue a host reminder through request/response and return its accepted id.
-    public func sendReminderRequest(
-        spec: ReminderSpec,
-        mode: ReminderDeliveryMode = .finishStep
-    ) async throws -> String? {
-        guard validateReminderOrigin(spec) else { return nil }
-        guard isRunning, let sessionId else { return nil }
-        guard let params = reminderParams(spec: spec, mode: mode, sessionId: sessionId) else {
-            return nil
-        }
-        let response = try await sendRequest(method: ACPAgentMethod.sessionRemind.rawValue, params: params)
-        guard case .object(let fields) = response else {
-            return spec.id
-        }
-        if case .string(let id)? = fields["reminderId"] {
-            return id
-        }
-        if case .string(let id)? = fields["reminder_id"] {
-            return id
-        }
-        return spec.id
-    }
-
     private func reminderParams(
         spec: ReminderSpec,
         mode: ReminderDeliveryMode,
@@ -140,12 +117,6 @@ extension HarnVMBridge {
             return []
         }
         return reminders.compactMap(Self.pendingBridgeReminder(from:))
-    }
-
-    @discardableResult
-    public func revokePendingReminder(reminderId: String) async throws -> Bool {
-        let result = try await revokePendingReminderResult(reminderId: reminderId)
-        return result == .applied || result == .alreadyRevoked
     }
 
     @discardableResult

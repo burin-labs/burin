@@ -185,6 +185,8 @@ extension SettingsView {
                 .settingsPicker()
             }
             .settingsSearchAnchor(SettingsRow.maxAgentSteps)
+
+            SpendingLimitSettingsRow()
         } header: {
             SettingsSectionHeader(SettingsL10n.Agent.workingWithTheAgent)
         }

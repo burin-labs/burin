@@ -21,14 +21,6 @@ pub struct RuntimePolicyVerdict {
   llm_options?: RuntimePolicyLlmOptions
 }
 
-pub struct RuntimePolicyStopInput {
-  kind: string
-  stop_reason: string
-  reason: string
-  message: string
-  needs_verify?: bool
-}
-
 /** Build an advisory post-turn feedback decision. */
 pub fn runtime_policy_feedback(feedback_kind: string, message: string) -> RuntimePolicyVerdict {
   return RuntimePolicyVerdict {
@@ -58,21 +50,6 @@ pub fn runtime_policy_feedback_with_prefill(
     }
   }
   return runtime_policy_feedback(feedback_kind, message)
-}
-
-/** Build a terminal post-turn policy decision. */
-pub fn runtime_policy_stop(input: RuntimePolicyStopInput) -> RuntimePolicyVerdict {
-  let verdict = RuntimePolicyVerdict {
-    kind: input.kind,
-    message: input.message,
-    stop: true,
-    stop_reason: input.stop_reason,
-    reason: input.reason,
-  }
-  if input.needs_verify != nil {
-    verdict.needs_verify = input.needs_verify
-  }
-  return verdict
 }
 
 /** Project the typed policy into the Harn agent-loop callback wire shape. */

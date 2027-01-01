@@ -16,7 +16,7 @@ import zipfile
 
 SCRIPTS = Path(__file__).resolve().parent
 HOLD_SECONDS = 3
-MOUNT_SECONDS = 0.5
+MOUNT_SECONDS = 0.8  # past the half second in which a new card ignores keys
 # A card this case has no key for still has this long to answer itself: on a loaded
 # runner one that asks nobody can outlast MOUNT_SECONDS, and that is not a question.
 SELF_ANSWER_SECONDS = 15

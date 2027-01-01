@@ -134,10 +134,6 @@ extension EditorView {
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()
         recentProjects.recordProject(path: root, name: workspace.primary.displayName)
-        if secrets.hasGitHubToken {
-            gitHubService.configure(token: secrets.githubToken)
-            Task { await gitHubService.detectRepo(projectRoot: root) }
-        }
         canvasStore = getOrCreateCanvasStore(projectRoot: root)
         extensionRegistry.scan(projectRoot: root, workspaceTrust: trustLevel)
         for entry in extensionRegistry.contributions(ofKind: ContributionKind.theme) {
@@ -170,7 +166,6 @@ extension EditorView {
     func handleOpenTabPathsChanged(_: [String]) {
         saveWorkspaceState()
         EditorStateProvider.shared.openTabPaths = openTabPaths
-        EditorStateProvider.shared.unsavedPaths = Set(openDocuments.all.filter { $0.value.hasUnsavedChanges }.map { $0.key })
         publishAutomationSnapshot()
     }
 
@@ -209,7 +204,7 @@ extension EditorView {
             if let path = notification.userInfo?["filePath"] as? String {
                 let resolved = resolveWorkspaceRelativePath(path)
                 fileSystem.revealFile(path: resolved)
-                selectedFilePath = resolved
+                show(resolved, askedBy: notification)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .openPromptTemplateSpan)) { notification in
@@ -230,7 +225,7 @@ extension EditorView {
                     )
                     let resolved = resolveWorkspaceRelativePath(span.templateUri)
                     fileSystem.revealFile(path: resolved)
-                    selectedFilePath = resolved
+                    openToType(resolved)
                     // Let the document load before addressing its native editor.
                     try? await Task.sleep(nanoseconds: 100_000_000)
                     let location: [AnyHashable: Any] = [
@@ -297,7 +292,7 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .fileTreeOpenPermanent)) { notification in
             if let path = notification.userInfo?["path"] as? String {
                 openFile(at: path)
-                selectedFilePath = path
+                openToType(path)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .previewTabPromote)) { notification in
@@ -306,6 +301,11 @@ extension EditorView {
                 promotePreviewTab()
             }
         }
+    }
+
+    /// Agents post the same notification, and must not take the keyboard.
+    func show(_ path: String, askedBy notification: Notification) {
+        if notification.userInfo?[Notification.isFromPerson] as? Bool == true { openToType(path) } else { selectedFilePath = path }
     }
 
     func resolveWorkspaceRelativePath(_ path: String) -> String {
@@ -457,32 +457,30 @@ extension EditorView {
     }
 
     func checkEnrichmentNeeded() {
+        enrichmentCheckTask?.cancel()
         guard let result = RepoScanner.shared.scanResult,
               let root = fileSystem.rootPath else {
-            enrichmentEstimate = nil
-            enrichmentReadinessStatus = .hidden
-            dismissEnrichmentPrompt()
+            showEnrichmentCheck(nil)
             return
         }
-        let intake = ProjectIntakeStatus.capture(projectRoot: root, scanResult: result)
-        guard intake.shouldAttemptEnrichment else {
-            enrichmentEstimate = nil
-            enrichmentReadinessStatus = .hidden
-            dismissEnrichmentPrompt()
-            return
+        // The check reads the dates of the project's files, so it runs in the background.
+        enrichmentCheckTask = Task {
+            let check = await Task.detached(priority: .utility) { () -> EnrichmentCheck? in
+                let intake = ProjectIntakeStatus.capture(projectRoot: root, scanResult: result)
+                guard intake.shouldAttemptEnrichment else { return nil }
+                let estimate = DirectoryMetadataEnricher.estimateCost(scanResult: result, projectRoot: root)
+                return estimate.directories > 0 ? EnrichmentCheck(intake: intake, estimate: estimate) : nil
+            }.value
+            guard !Task.isCancelled, fileSystem.rootPath == root else { return }
+            showEnrichmentCheck(check)
         }
-        let estimate = DirectoryMetadataEnricher.estimateCost(scanResult: result, projectRoot: root)
-        guard estimate.directories > 0 else {
-            enrichmentEstimate = nil
-            enrichmentReadinessStatus = .hidden
-            dismissEnrichmentPrompt()
-            return
-        }
-        enrichmentEstimate = estimate
-        enrichmentReadinessStatus = ProjectContextReadinessStatus.resolve(
-            intake: intake,
-            hasEstimate: true
-        )
+    }
+
+    private func showEnrichmentCheck(_ check: EnrichmentCheck?) {
+        enrichmentEstimate = check?.estimate
+        enrichmentReadinessStatus = check.map {
+            ProjectContextReadinessStatus.resolve(intake: $0.intake, hasEstimate: true)
+        } ?? .hidden
         dismissEnrichmentPrompt()
     }
 
@@ -533,4 +531,9 @@ extension EditorView {
             contentViewObserversLogger.error("Failed to save enrichment metadata for \(projectRoot, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
     }
+}
+
+private struct EnrichmentCheck: Sendable {
+    let intake: ProjectIntakeStatus
+    let estimate: DirectoryMetadataEnricher.CostEstimate
 }

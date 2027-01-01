@@ -125,10 +125,6 @@ public enum ToolPresentationRegistry {
         return (ToolCatalog.entries[name] ?? ToolCatalog.entries[canonical])?.kind ?? .other
     }
 
-    /// Every ACP `ToolKind` returned by the registry. Useful for snapshot
-    /// tests and the JSON resource generator.
-    public static var allKinds: [ACPToolKind] { ACPToolKind.allCases }
-
     // MARK: - Static data
 
     /// Canonical entry per `ACPToolKind`. Keep these in sync with the
