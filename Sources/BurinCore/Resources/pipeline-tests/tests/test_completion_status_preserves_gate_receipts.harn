@@ -2,7 +2,6 @@ import { completion_receipt_for_session } from "../../pipelines/lib/runtime/comp
 import {
   burin_completion_verification_gate,
   burin_completion_verification_status,
-  completion_gate_veto_budget_spent_for_messages,
 } from "../../pipelines/lib/runtime/workflow/mod"
 import { with_empty_project } from "./empty_project_fixture"
 import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
@@ -57,13 +56,6 @@ pipeline test_status_reads_preserve_the_actual_gate_decision(
       assert_eq(completion_receipt_for_session(harness.runtime, owner), receipt)
       for _ in range(0, 3) {
         burin_completion_verification_status(harness, payload)
-        completion_gate_veto_budget_spent_for_messages(
-          harness,
-          [{role: "assistant", content: text}],
-          text,
-          "end_turn",
-          sid,
-        )
         assert_eq(completion_receipt_for_session(harness.runtime, sid), receipt)
         assert_eq(completion_receipt_for_session(harness.runtime, owner), receipt)
       }

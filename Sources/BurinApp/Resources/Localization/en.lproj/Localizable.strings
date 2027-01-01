@@ -516,7 +516,6 @@
 "Automatically insert closing ), ], }, \", ', ` when typing opening characters." = "Automatically insert closing ), ], }, \", ', ` when typing opening characters.";
 "Automatically open each file and line the agent touches" = "Automatically open each file and line the agent touches";
 "Automatically run the configured formatter when you save a file (Cmd+S)." = "Automatically run the configured formatter when you save a file (Cmd+S).";
-"Automatically use cheaper models for simple tasks like explanations and summaries." = "Automatically use cheaper models for simple tasks like explanations and summaries.";
 "Autonomy ceiling" = "Autonomy ceiling";
 "Autonomy tier" = "Autonomy tier";
 "Available guidance" = "Available guidance";
@@ -2966,7 +2965,6 @@
 "Slice review" = "Slice review";
 "Slices" = "Slices";
 "Slowest step" = "Slowest step";
-"Smart model routing" = "Smart model routing";
 "Snapshot" = "Snapshot";
 "Snapshot taken %@" = "Snapshot taken %1$@";
 "Snapshot taken — never" = "Snapshot taken — never";

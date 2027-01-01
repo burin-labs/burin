@@ -516,7 +516,6 @@
 "Automatically insert closing ), ], }, \", ', ` when typing opening characters." = "在输入开括号字符时自动插入对应的闭合符号 ), ], }, \", ', `。";
 "Automatically open each file and line the agent touches" = "自动打开代理访问的每个文件和行";
 "Automatically run the configured formatter when you save a file (Cmd+S)." = "保存文件时自动运行已配置的格式化工具（Cmd+S）。";
-"Automatically use cheaper models for simple tasks like explanations and summaries." = "对于解释和摘要等简单任务，自动使用更便宜的模型。";
 "Autonomy ceiling" = "自主上限";
 "Autonomy tier" = "自主级别";
 "Available guidance" = "可用指导";
@@ -2966,7 +2965,6 @@
 "Slice review" = "切片审查";
 "Slices" = "切片";
 "Slowest step" = "最慢步骤";
-"Smart model routing" = "智能模型路由";
 "Snapshot" = "快照";
 "Snapshot taken %@" = "快照已于 %1$@ 拍摄";
 "Snapshot taken — never" = "快照已创建 — 从未";

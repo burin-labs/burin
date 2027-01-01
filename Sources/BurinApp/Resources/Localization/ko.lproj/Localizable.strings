@@ -516,7 +516,6 @@
 "Automatically insert closing ), ], }, \", ', ` when typing opening characters." = "여는 문자를 입력할 때 닫는 ), ], }, \", ', `를 자동으로 삽입합니다.";
 "Automatically open each file and line the agent touches" = "에이전트가 건드리는 각 파일과 줄을 자동으로 엽니다";
 "Automatically run the configured formatter when you save a file (Cmd+S)." = "파일을 저장할 때(Cmd+S) 구성된 포맷터를 자동으로 실행합니다.";
-"Automatically use cheaper models for simple tasks like explanations and summaries." = "설명이나 요약 같은 간단한 작업에는 더 저렴한 모델을 자동으로 사용합니다.";
 "Autonomy ceiling" = "자율성 상한";
 "Autonomy tier" = "자율성 계층";
 "Available guidance" = "사용 가능한 안내";
@@ -2966,7 +2965,6 @@
 "Slice review" = "슬라이스 검토";
 "Slices" = "슬라이스";
 "Slowest step" = "가장 느린 단계";
-"Smart model routing" = "스마트 모델 라우팅";
 "Snapshot" = "스냅샷";
 "Snapshot taken %@" = "스냅샷 찍음 %1$@";
 "Snapshot taken — never" = "스냅샷 촬영 — 없음";

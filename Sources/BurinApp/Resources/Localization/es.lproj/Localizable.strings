@@ -516,7 +516,6 @@
 "Automatically insert closing ), ], }, \", ', ` when typing opening characters." = "Insertar automáticamente los cierres ), ], }, \", ', ` al escribir caracteres de apertura.";
 "Automatically open each file and line the agent touches" = "Abrir automáticamente cada archivo y línea que el agente toque";
 "Automatically run the configured formatter when you save a file (Cmd+S)." = "Ejecutar automáticamente el formateador configurado cuando guardes un archivo (Cmd+S).";
-"Automatically use cheaper models for simple tasks like explanations and summaries." = "Usar automáticamente modelos más baratos para tareas simples como explicaciones y resúmenes.";
 "Autonomy ceiling" = "Límite de autonomía";
 "Autonomy tier" = "Nivel de autonomía";
 "Available guidance" = "Orientación disponible";
@@ -2966,7 +2965,6 @@
 "Slice review" = "Revisión de fragmentos";
 "Slices" = "Fragmentos";
 "Slowest step" = "Paso más lento";
-"Smart model routing" = "Enrutamiento inteligente de modelos";
 "Snapshot" = "Instantánea";
 "Snapshot taken %@" = "Captura tomada %1$@";
 "Snapshot taken — never" = "Instantánea tomada — nunca";

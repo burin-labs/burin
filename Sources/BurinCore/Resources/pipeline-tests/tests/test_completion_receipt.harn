@@ -79,7 +79,7 @@ fn gate_state(verifier_passed: bool, last_command: string, any_verification: boo
     persistent_parse_failure_streak: 0,
     persistent_parse_failure_path: "",
     persistent_parse_failure_diagnostic_count: 0,
-    verify_streak_source: "model_verify",
+    failed_check: "",
     running_declared_verifier_handle: "",
   }
 }

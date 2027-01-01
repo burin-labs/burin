@@ -1,4 +1,3 @@
-pub import "../recovery/rules"
 pub import "../recovery/turn"
 /**
  * Workflow stage policies, split by the stage phase each module owns.
@@ -11,7 +10,6 @@ pub import "../recovery/turn"
 // pace_decision). Burin's lib/runtime/pace-cut-rule.harn is deleted; this stage
 // keeps the wall-deadline actuation glue (session-store epoch/counters, the silent
 // budget re-stamp) and passes the same obs facts to the primitive.
-pub import "./stage-policy-shards/escalation-economics"
 pub import "./stage-policy-shards/required-output-tool-choice"
 pub import "./stage-policy-shards/stage-basics"
 pub import "./stage-policy-shards/stage-callback-wiring"

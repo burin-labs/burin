@@ -113,19 +113,9 @@ extension ConversationManager {
             executionToolExecutor?.pathRestrictionRoot = originalPathRestrictionRoot
         }
 
-        // The IDE does not pin an escalation target; eval and headless lanes
-        // do. This value feeds both the pipeline config below and the arming
-        // check here, because Harn's ladder reads the same field
-        // (feature-flags.harn::escalation_target_configured).
-        let smartModelID: String? = nil
-        // Declaring escalation candidates stages one keychain item per
-        // credential the machine holds. Only an armed ladder can use them, so
-        // only an armed ladder pays for them (bc#6609).
-        let escalationArmed = SmartEscalationArming.isArmed(smartModelID: smartModelID)
         let modelRoute = await HarnLLMEnvironment.resolve(
             providerName: provider.harnProviderName,
             modelName: provider.modelId,
-            includeEscalationCandidates: escalationArmed,
             modelSource: modelSource,
             projectRoot: ownerRoot
         )
@@ -142,11 +132,6 @@ extension ConversationManager {
         let delegate = IDEAgentDelegate(manager: self, historyContext: historyContext)
 
         let conversationLanguage = ConversationLanguagePreference.load()
-        // The cheap->smart verification-escalation target is no longer computed
-        // host-side: Harn derives it in-pipeline (lib/runtime/smart-escalation.harn)
-        // when the ladder is armed (BURIN_SMART_ESCALATION or
-        // agent.stop_policy=escalate_single). The smart* config fields remain an
-        // explicit-override passthrough only.
         let securityMode = Self.resolvedSecurityMode()
         guard ownsTurn() else { return }
         var llmEnvironment = modelRoute.environment
@@ -154,7 +139,6 @@ extension ConversationManager {
         let config = AgentPipelineConfig(
             selectedModelId: provider.modelId,
             selectedProvider: runtimeProvider,
-            smartModelId: smartModelID,
             enableReflection: false,
             approvalMode: ApprovalMode.current.permissionApprovalMode,
             approvalResolver: ApprovalMode.current.approvalResolver,
