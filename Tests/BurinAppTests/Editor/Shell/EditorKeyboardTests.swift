@@ -1,5 +1,6 @@
 import AcceptanceSupport
 import AppKit
+import BurinCore
 import XCTest
 @testable import BurinApp
 
@@ -58,19 +59,28 @@ final class EditorKeyboardTests: XCTestCase {
 
     func testTypingGoesToTheTabThatWasClicked() throws {
         try openWindow(showing: ["main.go", "other.go"])
-        let host = try XCTUnwrap(window.hosting.window)
-        // The tab is the topmost place with the file's name.
-        TestWait.until("the tab") { self.frameOfTab("main.go") != nil }
-        let tab = try XCTUnwrap(frameOfTab("main.go"))
-        let place = host.convertPoint(fromScreen: CGPoint(x: tab.midX, y: tab.midY))
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            host.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
-                with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-            )))
-            window.settle(0.1)
-        }
+        try click("main.go")
         try expectTypingGoesTo("main.go")
+    }
+
+    func testATabSwitchesWhenPressedNotWhenLetGo() throws {
+        try openWindow(showing: ["main.go", "other.go"])
+        try send([.leftMouseDown], toTab: "main.go")
+        XCTAssertEqual(window.services.selection.path, window.path("main.go"))
+        try send([.leftMouseUp], toTab: "main.go")
+    }
+
+    func testATabStillSwitchesAfterItWasDraggedAndDroppedNowhere() throws {
+        try openWindow(showing: ["main.go", "other.go"])
+        // The system's own drag takes over, and no release reaches the tab.
+        try send([.leftMouseDown, .leftMouseDragged, .leftMouseDragged, .leftMouseDragged], toTab: "main.go")
+        XCTAssertEqual(window.services.selection.path, window.path("main.go"))
+        window.settle(0.5)
+        window.services.selection.path = window.path("other.go")
+        window.settle(0.5)
+
+        try click("main.go")
+        XCTAssertEqual(window.services.selection.path, window.path("main.go"), "the tab ignored the click")
     }
 
     func testTypingGoesToTheTabLeftWhenOneCloses() throws {
@@ -205,6 +215,25 @@ final class EditorKeyboardTests: XCTestCase {
         return AccessibilityProbe.elements(label, in: window.hosting)
     }
 
+    private func click(_ tab: String) throws { try send([.leftMouseDown, .leftMouseUp], toTab: tab) }
+
+    /// Each drag event is 30 points further down, off the tab bar.
+    private func send(_ types: [NSEvent.EventType], toTab name: String) throws {
+        let host = try XCTUnwrap(window.hosting.window)
+        TestWait.until("the tab") { self.frameOfTab(name) != nil }
+        let tab = try XCTUnwrap(frameOfTab(name))
+        var place = host.convertPoint(fromScreen: CGPoint(x: tab.midX, y: tab.midY))
+        for type in types {
+            if type == .leftMouseDragged { place.y -= 30 }
+            host.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )))
+            window.settle(0.1)
+        }
+    }
+
+    /// The tab is the topmost place with the file's name.
     private func frameOfTab(_ name: String) -> CGRect? {
         func search(_ node: Any) -> [CGRect] {
             guard let node = node as? NSObject, node.responds(to: #selector(NSView.accessibilityChildren)) else { return [] }
