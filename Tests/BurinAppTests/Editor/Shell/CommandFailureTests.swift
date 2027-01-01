@@ -116,17 +116,18 @@ final class CommandFailureTests: XCTestCase {
             initialProjectPath: folder.path, launchOptions: FirstRunLaunchOptions(arguments: []),
             services: EditorServices(), fileSystem: fileSystem
         ))
-        XCTAssertTrue(wait { fileSystem.rootPath != nil }, "the project never opened")
+        TestWait.until("the project open") { fileSystem.rootPath != nil }
+        TestWait.steady("the window's texts", turns: 30) { texts() }
         RunConfigurationManager.shared.configurations = []
-        window.sheet = nil
+        window.shownSheet = nil
 
         NotificationCenter.default.post(name: .runSelectedConfiguration, object: nil)
 
-        XCTAssertTrue(wait {
-            self.window.sheet?.contentView.map {
-                !AccessibilityProbe.elements(L10n.RunConfigurations.add, in: $0).isEmpty
-            } ?? false
-        }, "the window with the run configurations did not open")
+        TestWait.until("the window with the run configurations") {
+            guard let content = window.shownSheet?.contentView else { return false }
+            content.layoutSubtreeIfNeeded()
+            return !AccessibilityProbe.elements(L10n.RunConfigurations.add, in: content).isEmpty
+        }
     }
 
     private func open(_ view: some View) {
