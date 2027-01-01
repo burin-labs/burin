@@ -6,6 +6,10 @@
 //  decisions. Harn owns live MCP connections, auth, catalog projection, and
 //  dispatch; this store only reads and writes mcp.json.
 //
+//  Several projects can be open at once. What a project gets is read from its
+//  own files and its own trust each time it asks. `servers` is only the list
+//  Settings shows, for the project of the window Settings follows.
+//
 
 import Foundation
 import os
@@ -106,106 +110,119 @@ struct PreconfiguredMCPServer: Identifiable {
 class MCPConfigStore: ObservableObject {
     static let shared = MCPConfigStore()
 
+    /// The servers Settings shows for `shownProject`. Never what a turn gets.
     @Published private(set) var servers: [MCPServerConfig] = []
     @Published private(set) var preconfiguredServers: [PreconfiguredMCPServer] = []
 
     private let fileManager: FileManager
     private let userConfigURL: URL
     private let clientSecretStore: MCPClientSecretStoring
+    private let trustStore: WorkspaceTrustStore
     private var userServerNames = Set<String>()
-    private var activeProjectRoot: String?
+    private var projectServerNames = Set<String>()
+    private(set) var shownProject: String?
 
     private init() {
         self.fileManager = .default
         self.userConfigURL = URL(fileURLWithPath: BurinPlatformPaths.burinDirectory, isDirectory: true)
             .appendingPathComponent("mcp.json")
         self.clientSecretStore = HarnMCPClientSecretStore()
+        self.trustStore = .shared
         loadConfigs()
     }
 
     init(
         configDirectory: URL,
         fileManager: FileManager = .default,
-        clientSecretStore: MCPClientSecretStoring = HarnMCPClientSecretStore()
+        clientSecretStore: MCPClientSecretStoring = HarnMCPClientSecretStore(),
+        trustStore: WorkspaceTrustStore = .shared
     ) {
         self.fileManager = fileManager
         self.userConfigURL = configDirectory.appendingPathComponent("mcp.json")
         self.clientSecretStore = clientSecretStore
+        self.trustStore = trustStore
         loadConfigs()
     }
 
     // MARK: - Persistence
 
     func loadConfigs() {
-        activeProjectRoot = nil
+        shownProject = nil
+        projectServerNames = []
         userServerNames = serverNames(in: userConfigURL)
         servers = loadServers(from: [userConfigURL], projectRoot: nil)
     }
 
-    func saveConfigs() {
-        do {
-            prepareServersForSave()
-            var object = try loadConfigObject(at: userConfigURL) ?? [:]
-            var serverObjects: [String: Any] = [:]
-            for server in servers where userServerNames.contains(server.name) {
-                serverObjects[server.name] = try serverObject(server)
-            }
-            object["mcpServers"] = serverObjects
-            try writeJSONObject(object, to: userConfigURL)
-            scrubPendingClientSecrets()
-        } catch {
-            mcpConfigLog.error("Failed to save MCP config file \(self.userConfigURL.path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-        }
-    }
-
     // MARK: - CRUD
 
-    func addServer(_ server: MCPServerConfig) {
-        userServerNames.insert(server.name)
-        replaceEffectiveServer(server)
-        saveConfigs()
-    }
-
-    func updateServer(_ server: MCPServerConfig) {
-        if let idx = servers.firstIndex(where: { $0.id == server.id }) {
-            let previousName = servers[idx].name
-            servers[idx] = server
-            servers.removeAll { $0.id != server.id && $0.name == server.name }
-            userServerNames.remove(previousName)
-            userServerNames.insert(server.name)
-            saveConfigs()
+    /// Adds or replaces one of the person's own servers. Only that entry is
+    /// written, so a project's server never reaches the person's file. A new
+    /// sign-in secret is stored for `projectRoot`.
+    func saveUserServer(_ server: MCPServerConfig, projectRoot: String) {
+        var saved = server
+        if saved.transport == .http,
+           saved.clientSecretID.mcpNilIfBlank == nil,
+           saved.clientSecret.mcpNilIfBlank != nil {
+            saved.clientSecretID = HarnMCPClientSecretStore.defaultSecretID(serverName: saved.name)
         }
-    }
-
-    func upsertServer(_ server: MCPServerConfig, persistAsUser: Bool = false) {
-        var shouldPersist = persistAsUser
-        if let idx = servers.firstIndex(where: { $0.id == server.id }) {
-            shouldPersist = shouldPersist || userServerNames.contains(servers[idx].name)
-            if shouldPersist {
-                userServerNames.remove(servers[idx].name)
-                userServerNames.insert(server.name)
+        let previousName = servers.first { $0.id == server.id && isUserConfigured($0) }?.name
+        do {
+            let entry = try serverObject(saved, projectRoot: projectRoot)
+            try editUserServers { entries in
+                if let previousName { entries.removeValue(forKey: previousName) }
+                entries[saved.name] = entry
             }
-            servers[idx] = server
-        } else if let idx = servers.firstIndex(where: { $0.name == server.name }) {
-            shouldPersist = shouldPersist || userServerNames.contains(servers[idx].name)
-            servers[idx] = server
+        } catch {
+            logSaveFailure(error)
+            return
+        }
+        if let previousName { userServerNames.remove(previousName) }
+        userServerNames.insert(saved.name)
+        saved.clientSecret = ""
+        guard !projectServerNames.contains(saved.name) else { return }
+        servers.removeAll { $0.id != saved.id && $0.name == saved.name }
+        if let index = servers.firstIndex(where: { $0.id == saved.id }) {
+            servers[index] = saved
         } else {
-            shouldPersist = true
-            userServerNames.insert(server.name)
-            servers.append(server)
+            servers.append(saved)
         }
-        if shouldPersist {
-            saveConfigs()
-        }
+    }
+
+    /// Shows a server's new connection state. Does nothing when Settings has
+    /// moved to another project, which may have a server of the same name.
+    func updateShownServer(_ server: MCPServerConfig, projectRoot: String) {
+        guard shownProject == projectRoot,
+              let index = servers.firstIndex(where: { $0.id == server.id })
+                ?? servers.firstIndex(where: { $0.name == server.name }) else { return }
+        var shown = server
+        shown.id = servers[index].id
+        servers[index] = shown
     }
 
     func removeServer(id: UUID) {
         guard let server = servers.first(where: { $0.id == id }) else { return }
-        let shouldPersist = userServerNames.remove(server.name) != nil
-        servers.removeAll { $0.id == id }
-        if shouldPersist {
-            saveConfigs()
+        if isUserConfigured(server) {
+            do {
+                try editUserServers { $0.removeValue(forKey: server.name) }
+            } catch {
+                logSaveFailure(error)
+                return
+            }
+            userServerNames.remove(server.name)
         }
+        servers.removeAll { $0.id == id }
+    }
+
+    private func editUserServers(_ edit: (inout [String: Any]) -> Void) throws {
+        var object = try loadConfigObject(at: userConfigURL) ?? [:]
+        var entries = object["mcpServers"] as? [String: Any] ?? [:]
+        edit(&entries)
+        object["mcpServers"] = entries
+        try writeJSONObject(object, to: userConfigURL)
+    }
+
+    private func logSaveFailure(_ error: Error) {
+        mcpConfigLog.error("Failed to save MCP config file \(self.userConfigURL.path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
     }
 
     func server(named name: String, transport: MCPTransport) -> MCPServerConfig? {
@@ -213,14 +230,14 @@ class MCPConfigStore: ObservableObject {
     }
 
     func isUserConfigured(_ server: MCPServerConfig) -> Bool {
-        userServerNames.contains(server.name)
+        userServerNames.contains(server.name) && !projectServerNames.contains(server.name)
     }
 
     /// Loads Harn's one-click MCP server catalog (`harn mcp presets
     /// --json`). Harn is the single source of truth for well-known MCP
     /// servers, so there is no hardcoded fallback here: a fetch failure
     /// simply leaves `preconfiguredServers` empty.
-    func loadPreconfiguredServers(projectRoot: String? = nil) async {
+    func loadPreconfiguredServers(projectRoot: String) async {
         preconfiguredServers = await fetchMCPPresetCatalog(projectRoot: projectRoot)
     }
 
@@ -230,33 +247,44 @@ class MCPConfigStore: ObservableObject {
 
     // MARK: - File-based config loading
 
-    /// Load servers from ~/.burin/mcp.json and trusted projectRoot/.burin/mcp.json.
-    func loadFromConfigFile(projectRoot: String, workspaceTrust: WorkspaceTrustLevel? = nil) {
-        activeProjectRoot = projectRoot
-        userServerNames = serverNames(in: userConfigURL)
-        servers = loadServers(from: configURLs(projectRoot: projectRoot, workspaceTrust: workspaceTrust), projectRoot: projectRoot)
+    /// The servers `projectRoot` may use now: the person's own, and the
+    /// project's while that folder is trusted.
+    func servers(for projectRoot: String) -> [MCPServerConfig] {
+        loadServers(from: configURLs(projectRoot: projectRoot), projectRoot: projectRoot)
     }
 
-    func clientSecret(for server: MCPServerConfig, projectRoot: String?) throws -> String? {
+    /// Shows a project's servers in Settings.
+    func showServers(of projectRoot: String) {
+        shownProject = projectRoot
+        userServerNames = serverNames(in: userConfigURL)
+        projectServerNames = trustedProjectConfigURL(projectRoot: projectRoot).map(serverNames(in:)) ?? []
+        servers = servers(for: projectRoot)
+    }
+
+    /// Rereads the shown list after a project's trust changed.
+    func reloadShownServers(of projectRoot: String) {
+        if shownProject == projectRoot { showServers(of: projectRoot) }
+    }
+
+    func clientSecret(for server: MCPServerConfig, projectRoot: String) throws -> String? {
         guard let secretID = server.clientSecretID.mcpNilIfBlank else {
             return nil
         }
         return try clientSecretStore.clientSecret(
             secretID: secretID,
-            projectRoot: projectRoot?.mcpNilIfBlank ?? activeProjectRoot
+            projectRoot: projectRoot
         )?.mcpNilIfBlank
     }
 
-    func catalogRequestParams(projectRoot: String?, workspaceTrust: WorkspaceTrustLevel? = nil) throws -> ACPValue {
-        let paths = configURLs(projectRoot: projectRoot, workspaceTrust: workspaceTrust)
+    func catalogRequestParams(projectRoot: String) throws -> ACPValue {
+        let paths = configURLs(projectRoot: projectRoot)
         let documents = try paths.compactMap { try loadConfigObject(at: $0) }
 
         var params: [String: Any] = [:]
         if let userDocument = try loadConfigObject(at: userConfigURL) {
             params["allowlist"] = userDocument
         }
-        if let projectRoot,
-           let projectURL = trustedProjectConfigURL(projectRoot: projectRoot, workspaceTrust: workspaceTrust),
+        if let projectURL = trustedProjectConfigURL(projectRoot: projectRoot),
            let projectDocument = try loadConfigObject(at: projectURL) {
             params["overlay"] = projectDocument
         }
@@ -316,20 +344,12 @@ class MCPConfigStore: ObservableObject {
 
     // MARK: - JSON helpers
 
-    private func configURLs(projectRoot: String?, workspaceTrust: WorkspaceTrustLevel? = nil) -> [URL] {
-        guard let projectRoot,
-              let projectURL = trustedProjectConfigURL(projectRoot: projectRoot, workspaceTrust: workspaceTrust) else {
-            return [userConfigURL]
-        }
-        return [userConfigURL, projectURL]
+    private func configURLs(projectRoot: String) -> [URL] {
+        [userConfigURL] + [trustedProjectConfigURL(projectRoot: projectRoot)].compactMap(\.self)
     }
 
-    private func trustedProjectConfigURL(projectRoot: String, workspaceTrust: WorkspaceTrustLevel?) -> URL? {
-        let trustLevel = WorkspaceTrustStore.effectiveTrustLevel(
-            projectRoot: projectRoot,
-            explicitTrust: workspaceTrust
-        )
-        guard trustLevel.allowsProjectCapabilities else { return nil }
+    private func trustedProjectConfigURL(projectRoot: String) -> URL? {
+        guard !projectRoot.isEmpty, trustStore.allowsProjectPrograms(in: projectRoot) else { return nil }
         return Self.projectConfigURL(projectRoot: projectRoot)
     }
 
@@ -359,36 +379,6 @@ class MCPConfigStore: ObservableObject {
         }
 
         return orderedNames.compactMap { byName[$0] }
-    }
-
-    private func scrubPendingClientSecrets() {
-        servers = servers.map { server in
-            var scrubbed = server
-            scrubbed.clientSecret = ""
-            return scrubbed
-        }
-    }
-
-    private func prepareServersForSave() {
-        servers = servers.map { server in
-            var prepared = server
-            if prepared.transport == .http,
-               prepared.clientSecretID.mcpNilIfBlank == nil,
-               prepared.clientSecret.mcpNilIfBlank != nil {
-                prepared.clientSecretID = HarnMCPClientSecretStore.defaultSecretID(serverName: prepared.name)
-            }
-            return prepared
-        }
-    }
-
-    private func replaceEffectiveServer(_ server: MCPServerConfig) {
-        if let idx = servers.firstIndex(where: { $0.id == server.id }) {
-            servers[idx] = server
-        } else if let idx = servers.firstIndex(where: { $0.name == server.name }) {
-            servers[idx] = server
-        } else {
-            servers.append(server)
-        }
     }
 
     private func serverNames(in url: URL) -> Set<String> {
@@ -463,7 +453,7 @@ class MCPConfigStore: ObservableObject {
         return server
     }
 
-    private func serverObject(_ server: MCPServerConfig) throws -> [String: Any] {
+    private func serverObject(_ server: MCPServerConfig, projectRoot: String) throws -> [String: Any] {
         var object: [String: Any] = [:]
         switch server.transport {
         case .stdio:
@@ -489,7 +479,7 @@ class MCPConfigStore: ObservableObject {
                     try clientSecretStore.setClientSecret(
                         pendingSecret,
                         secretID: secretID,
-                        projectRoot: activeProjectRoot ?? ProjectStateManager.shared.projectRoot.mcpNilIfBlank
+                        projectRoot: projectRoot
                     )
                 }
             }

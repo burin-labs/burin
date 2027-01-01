@@ -236,10 +236,10 @@ struct SettingsView: View {
             Task {
                 await secrets.reloadFromCredentialBridge()
                 syncSettingsInputsFromStores()
-                mcpStore.loadFromConfigFile(projectRoot: conversation.projectRoot)
-                await mcpConnections.refreshStatuses()
+                mcpStore.showServers(of: conversation.projectRoot)
+                await mcpConnections.refreshStatuses(projectRoot: conversation.projectRoot)
                 await mcpConnections.refreshCatalog(projectRoot: conversation.projectRoot)
-                await mcpConnections.refreshConnectorRecovery(projectRoot: ProjectStateManager.shared.projectRoot)
+                await mcpConnections.refreshConnectorRecovery(projectRoot: conversation.projectRoot)
             }
         }
         .onChange(of: settingsSearchQuery) { _, newValue in
