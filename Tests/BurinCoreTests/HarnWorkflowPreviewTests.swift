@@ -56,14 +56,14 @@ final class HarnWorkflowPreviewTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeHarnURL.path)
 
         let captured = MutexBox<HarnWorkflowPreviewRunner.LaunchInvocation?>(initialState: nil)
-        let runner = HarnWorkflowPreviewRunner { invocation in
+        let runner = HarnWorkflowPreviewRunner(launcher: { invocation in
             captured.withLock { $0 = invocation }
             return HarnWorkflowPreviewRunner.LaunchOutcome(
                 exitCode: 0,
                 stdout: Self.envelope(Self.fixture),
                 stderr: ""
             )
-        }
+        })
 
         let preview = try runner.previewBundle(
             at: "github-pr-monitor.bundle.json",
@@ -99,13 +99,13 @@ final class HarnWorkflowPreviewTests: XCTestCase {
         let fakeHarnURL = tempRoot.appendingPathComponent("harn")
         try Data().write(to: fakeHarnURL)
 
-        let runner = HarnWorkflowPreviewRunner { _ in
+        let runner = HarnWorkflowPreviewRunner(launcher: { _ in
             HarnWorkflowPreviewRunner.LaunchOutcome(
                 exitCode: 2,
                 stdout: "",
                 stderr: "bundle missing trigger\n"
             )
-        }
+        })
 
         XCTAssertThrowsError(try runner.previewBundle(
             at: "github-pr-monitor.bundle.json",

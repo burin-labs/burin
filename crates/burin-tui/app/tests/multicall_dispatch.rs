@@ -4,7 +4,7 @@ use serde_json::Value;
 
 fn inherited_harn_command() -> Command {
     let binary = env!("CARGO_BIN_EXE_burin");
-    let mut command = Command::new(binary);
+    let mut command = burin_tui_util::test_env::burin_command(binary);
     command
         .env("BURIN_LINKED_HARN", binary)
         .env("BURIN_SKIP_KEYCHAIN", "1");

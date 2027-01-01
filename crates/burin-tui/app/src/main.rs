@@ -176,6 +176,7 @@ fn invoked_as_harn() -> bool {
 }
 
 fn main() -> Result<()> {
+    burin_tui_host::declare_burin_process();
     // The private startup handshake must precede normal bootstrap diagnostics.
     if burin_tui_engine::run_process_guardian_if_requested() {
         unreachable!("Harn process guardian execution does not return");
@@ -867,7 +868,7 @@ async fn run_ui(
                 mouse_applied = app.mouse_capture;
             }
             let drawn = render_app(&mut terminal, app, color_profile);
-            if drawn.is_err() && !std::io::stdout().is_terminal() {
+            if drawn.as_ref().is_err_and(terminal_closed) {
                 // The terminal closed under this frame. Quit as the hangup
                 // does; failing here would skip the rest of the quit.
                 if let Some(hangup_tx) = hangup_tx.upgrade() {
@@ -1315,6 +1316,21 @@ fn render_app(
         let _ = view::draw(frame, &app.view(), &render_config);
     })?;
     Ok(())
+}
+
+/// Whether a frame failed because its terminal closed. The write's own error
+/// says so; asking the descriptor does not, since macOS still calls a closed
+/// terminal a terminal.
+#[cfg(unix)]
+fn terminal_closed(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.raw_os_error() == Some(libc::EIO))
+}
+
+#[cfg(not(unix))]
+fn terminal_closed(_: &anyhow::Error) -> bool {
+    !std::io::stdout().is_terminal()
 }
 
 /// Forward every mapped input, reporting the first send failure so the caller
