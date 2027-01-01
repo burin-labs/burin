@@ -1,6 +1,8 @@
 "Trust this folder to use Git here." = "Trust this folder to use Git here.";
 "Trust this folder to run its code." = "Trust this folder to run its code.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin stopped this reply because the folder is no longer trusted.";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "The code in %@ changed while Burin was working. Nothing was replaced.";
+"Open %@ to accept this edit. Nothing was replaced." = "Open %@ to accept this edit. Nothing was replaced.";
 "A server it started in the background may still be running." = "A server it started in the background may still be running.";
 "Code intelligence is off until you trust it." = "Code intelligence is off until you trust it.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here.";
@@ -2059,6 +2061,7 @@
 "Omitted" = "Omitted";
 "On" = "On";
 "On a timer" = "On a timer";
+"On another computer" = "On another computer";
 "On this Mac" = "On this Mac";
 "On this Mac only" = "On this Mac only";
 "On-device — runs locally, free, no data leaves your Mac." = "On-device — runs locally, free, no data leaves your Mac.";
@@ -2751,6 +2754,7 @@
 "Runs" = "Runs";
 "Runs appear after a trigger dispatches." = "Runs appear after a trigger dispatches.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully.";
+"Runs on %@, not on this Mac." = "Runs on %1$@, not on this Mac.";
 "Runs on the local %@ provider." = "Runs on the local %1$@ provider.";
 "Runtime" = "Runtime";
 "Runtime environment" = "Runtime environment";
@@ -3635,6 +3639,7 @@
 "off" = "off";
 "ok" = "ok";
 "on" = "on";
+"on another computer" = "on another computer";
 "on this Mac" = "on this Mac";
 "over budget" = "over budget";
 "p50 %@" = "p50 %1$@";
@@ -3997,3 +4002,7 @@
 "Toggle Comment" = "Toggle Comment";
 "Could not refresh your chats" = "Could not refresh your chats";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Some chats may be missing or out of date. The chat you have open is not affected.";
+"This chat’s messages could not be loaded. They are still saved on this Mac." = "This chat’s messages could not be loaded. They are still saved on this Mac.";
+"“%@” could not be deleted. It is still saved on this Mac." = "“%@” could not be deleted. It is still saved on this Mac.";
+"“%@” could not be renamed." = "“%@” could not be renamed.";
+"Loading messages…" = "Loading messages…";

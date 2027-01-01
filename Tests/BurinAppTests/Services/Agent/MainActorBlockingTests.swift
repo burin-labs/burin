@@ -232,13 +232,13 @@ final class MainActorBlockingTests: XCTestCase {
     @MainActor
     func testSessionHistoryProjectionYieldsTheMainActor() async {
         let probe = BlockingOperationProbe()
-        let service = ChatHistoryService { _ in
+        let service = ChatHistoryService(projectRoot: tempDir) { _ in
             probe.blockUntilReleased()
             return []
         }
 
         await assertMainActorReleased(by: probe) {
-            await service.configure(projectRoot: self.tempDir)
+            await service.load()
         }
     }
 

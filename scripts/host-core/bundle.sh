@@ -15,7 +15,7 @@ host_core_bundle_stage() {
   test -f "$executable" || return 1
   mkdir -p "$frameworks"
   cp "${source_dir}/libburin_host_core_ffi.dylib" "$frameworks/"
-  install_name_tool -rpath "${project_root}/scripts/../.build/host-core/${profile}" \
+  install_name_tool -rpath "${project_root}/.build/host-core/${profile}" \
     '@executable_path/../Frameworks' "$executable"
 }
 

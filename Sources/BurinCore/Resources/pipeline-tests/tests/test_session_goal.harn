@@ -113,6 +113,20 @@ pipeline test_missing_goal_read_does_not_create_a_session_or_run(harness: Harnes
   )
 }
 
+/** Clearing nothing must not create a session: it may just have been deleted. */
+pipeline test_clearing_a_missing_goal_does_not_create_a_session_or_run(harness: Harness) {
+  const sid = "missing-goal-clear-" + harness.random.uuid()
+  const before = harness.agent.session_store_events(sid)
+  const presence = harness.agent.session_store_presence(sid)
+  for word in ["clear", "unset"] {
+    const result = session_goal_command_result(harness.agent, {session_goal_id: sid, args: [word]})
+    assert(result.ok && !result.cleared, "clearing nothing succeeds and clears nothing")
+  }
+  assert(!harness.agent.exists(sid), "clearing a missing goal must not open a session")
+  assert_eq(harness.agent.session_store_presence(sid), presence)
+  assert_eq(harness.agent.session_store_events(sid), before)
+}
+
 pipeline test_session_goal_set_show_clear_round_trips(harness: Harness, task: any) {
   const session_id = "test-session-goal-round-trip"
   reset_goal_fixture(harness.agent, session_id)
