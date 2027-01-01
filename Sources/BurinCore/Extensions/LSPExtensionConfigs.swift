@@ -65,12 +65,7 @@ public enum LSPExtensionConfigs {
         let dirs = ExecutableResolver.pathEntries(
             ExecutableResolver.completedPath(environment: ["PATH": pathEnv, "HOME": home])
         )
-        var seen = Set<String>()
-        var out: [String] = []
-        for dir in dirs where !dir.isEmpty && (dir as NSString).isAbsolutePath {
-            let path = (dir as NSString).appendingPathComponent(command)
-            if seen.insert(path).inserted { out.append(path) }
-        }
-        return out
+        return dirs.filter { ($0 as NSString).isAbsolutePath }
+            .map { ($0 as NSString).appendingPathComponent(command) }
     }
 }
