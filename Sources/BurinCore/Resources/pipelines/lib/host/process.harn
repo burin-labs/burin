@@ -227,6 +227,7 @@ fn process_sandbox_network(raw: dict) -> SandboxNetworkGrants? {
   }
   return {
     direct_network: as_dict(network)?.direct_network == true,
+    tcp_loopback: as_dict(network)?.tcp_loopback == true,
     managed_proxy: as_dict(network)?.managed_proxy == true,
   }
 }

@@ -1388,6 +1388,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/sandbox-local-connection.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/host/prompts/sandbox-proxy-bypass.harn.prompt"
     },
     {

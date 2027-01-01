@@ -1,5 +1,10 @@
 /** Harn's `sandbox.network` for one spawn: the routes the child was granted. */
-pub type SandboxNetworkGrants = {direct_network: bool, managed_proxy: bool}
+pub type SandboxNetworkGrants = {
+  direct_network: bool,
+  /** Servers this run started on the same computer, never one that was already there. */
+  tcp_loopback?: bool,
+  managed_proxy: bool,
+}
 
 /** Harn's refusal facts, preserved without inferring paths from diagnostic text. */
 pub type ProcessSandboxRefusal = {
