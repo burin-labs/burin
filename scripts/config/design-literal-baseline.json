@@ -8,7 +8,7 @@
     "Sources/BurinApp/Views/AuditTrail/AuditTrailPanel.swift#font size literal": 12,
     "Sources/BurinApp/Views/AuditTrail/AuditTrailPanel.swift#system background color": 1,
     "Sources/BurinApp/Views/Canvas/CanvasBezelFrame.swift#radius literal": 3,
-    "Sources/BurinApp/Views/Canvas/CanvasNSView+TextEditing.swift#font size literal": 2,
+    "Sources/BurinApp/Views/Canvas/CanvasNSView+TextEditing.swift#font size literal": 1,
     "Sources/BurinApp/Views/CatalogModelPicker.swift#font size literal": 3,
     "Sources/BurinApp/Views/Chat/DispatcherView.swift#animation literal": 1,
     "Sources/BurinApp/Views/Chat/SessionDrawer.swift#system background color": 1,
