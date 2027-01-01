@@ -60,21 +60,23 @@ final class DocumentSyntaxTests: XCTestCase {
         XCTAssertEqual(trees.map { $0.wasMain.withLock { $0 } }, [false, false], "freeing a tree held up the main thread")
     }
 
-    func testClosingAWindowFreesItsDocumentsAndTrees() throws {
-        weak var document: DocumentModel?
-        weak var syntax: DocumentSyntax?
-        try autoreleasepool {
-            let window = try MountedEditorWindow(files: ["only.c": large("int", lines: 300)])
-            window.settle(1)
-            window.open("only.c")
-            document = window.services.documents.all[window.path("only.c")]
-            syntax = document?.syntax
-            XCTAssertNotNil(syntax)
-            window.close()
+    func testClosingAWindowFreesTheTreesOnlyItShowed() throws {
+        let window = try MountedEditorWindow(files: ["only.c": large("int", lines: 300), "both.c": large("long", lines: 300)])
+        let other = try MountedEditorWindow(beside: window)
+        defer { window.close(); other.close() }
+        window.settle(1)
+        window.open("only.c")
+        window.open("both.c")
+        other.settle(1)
+        let trees = try ["only.c", "both.c"].map { name in
+            try XCTUnwrap(window.services.documents.all[window.path(name)]).syntax
         }
-        TestWait.until("the closed window's file freed", lastSeen: "document \(document != nil), tree \(syntax != nil)") {
-            autoreleasepool { _ = OpenDocuments.everywhere; return document == nil && syntax == nil }
-        }
+        let both = try other.services.documents.open(window.path("both.c"))
+        XCTAssertTrue(both.syntax === trees[1])
+        for (name, tree) in zip(["only.c", "both.c"], trees) { TestWait.until("the tree of \(name)") { hasTree(tree) } }
+        window.closeKeepingFiles()
+        TestWait.until("the closed window's tree freed") { !hasTree(trees[0]) }
+        XCTAssertTrue(hasTree(trees[1]), "the other window lost its tree")
     }
 
     func testAnAnswerForOlderTextIsNotUsed() {
@@ -194,6 +196,13 @@ final class DocumentSyntaxTests: XCTestCase {
     }
 
     // MARK: -
+
+    private func hasTree(_ syntax: DocumentSyntax) -> Bool {
+        let answer = MutexBox<Bool?>(initialState: nil)
+        syntax.inspectTree { tree in answer.withLock { $0 = tree != nil } }
+        TestWait.until("the tree's queue") { answer.withLock { $0 } != nil }
+        return answer.withLock { $0 } == true
+    }
 
     /// The role of each character. Two spans with one role are the same as one.
     private func roles(_ spans: [SyntaxSpan], in range: NSRange) -> [TokenType?] {

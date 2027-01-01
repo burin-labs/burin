@@ -110,7 +110,8 @@ final class DocumentSyntax {
     /// Shows what owns the tree to `body`, on the queue it lives on.
     func inspectTree(_ body: @escaping @Sendable (AnyObject?) -> Void) { worker.inspect(body) }
 
-    fileprivate func freeTree() {
+    /// Gives the memory back and keeps the colors last shown.
+    func freeTree() {
         guard hasTree else { return }
         hasTree = false
         worker.freeTree { [weak self] kept in
