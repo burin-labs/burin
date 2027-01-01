@@ -10,7 +10,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 use serde_json::json;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use super::app::{App, ApprovalReplyKind, PendingApproval};
+use super::app::{App, ApprovalReplyKind, PendingApproval, WaitingApproval};
 use super::runtime::AppInput;
 
 /// Status-bar text drawn the moment a quit is accepted, while the exit path
@@ -154,6 +154,43 @@ impl App {
         Some(pending)
     }
 
+    /// Open a card, or keep it until the open one is answered: a card that
+    /// replaced another would leave the first request without an answer.
+    pub(in crate::core) fn show_or_queue_approval(&mut self, card: PendingApproval) {
+        if self.approval.is_some() {
+            self.waiting_approvals
+                .push_back(WaitingApproval::Card(Box::new(card)));
+            return;
+        }
+        self.approval = Some(card);
+        self.runtime.set_status(AgentStatus::AwaitingApproval);
+    }
+
+    /// Stopping the work also refuses the requests the person never saw.
+    pub(in crate::core) fn refuse_waiting_approvals(
+        &mut self,
+        transport: &dyn AcpClientTransport,
+    ) -> Result<()> {
+        while let Some(waiting) = self.waiting_approvals.pop_front() {
+            match waiting {
+                WaitingApproval::Card(card) => {
+                    if let Some(reply) = card.program_reply {
+                        let _ = reply
+                            .send(crate::commands::run_program::ProgramApprovalDecision::Cancelled);
+                    }
+                }
+                WaitingApproval::Request { id, method, params } => {
+                    if let Some(reply) =
+                        super::runtime::stopped_turn_consent_reply(&method, &params)
+                    {
+                        transport.respond_to_host(id, HostResponse::Ok(reply))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Answer and clear a pending approval so teardown never strands Harn's
     /// blocked permission waiter. A spend-limit stop card has no wire waitpoint.
     pub fn answer_pending_approval_cancelled(
@@ -194,7 +231,9 @@ impl App {
         transport: &dyn AcpClientTransport,
     ) -> Result<InterruptOutcome> {
         let approval_was_pending = self.approval.is_some();
-        let approval_result = self.answer_pending_approval_cancelled(transport);
+        let approval_result = self
+            .answer_pending_approval_cancelled(transport)
+            .and_then(|_| self.refuse_waiting_approvals(transport));
         // A prompt parked on its checkpoint has not reached Harn, so there is
         // nothing to cancel on the wire: withdraw it locally, or its worker
         // would send it after the session was stood down.

@@ -135,3 +135,93 @@ fn dismissing_or_cancelling_an_approval_card_closes_the_row_wait_too() {
         "a cancelled card closes the wait like an answered one"
     );
 }
+
+/// Two requests in a row, as parallel work sends them.
+fn two_requests(app: &mut App, transport: &ChannelTransport) {
+    let responder = burin_tui_engine::LocalHostResponder::new();
+    app.session_id = Some("s1".into());
+    app.active_prompt_id = Some(5);
+    for (id, call, path) in [(21, "t1", "a.rs"), (22, "t2", "b.rs")] {
+        let frame = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/request_permission",
+            "params": permission_params(call, call, "edit", json!({ "path": path }))
+        })
+        .to_string();
+        handle_frame(app, transport, &responder, true, &frame, &mut |_| Ok(())).expect("frame");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_request_waits_until_the_first_card_is_answered() {
+    use crate::core::runtime::{run_core, AppInput};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use tokio::sync::mpsc::unbounded_channel;
+
+    let (transport, mut replies) = ChannelTransport::for_test();
+    let mut app = App::new();
+    two_requests(&mut app, &transport);
+
+    let (keys, key_rx) = unbounded_channel::<AppInput>();
+    let (frames, mut frame_rx) = unbounded_channel::<String>();
+    let mut frames = Some(frames);
+    let mut shown = Vec::new();
+    let press = |code| {
+        let _ = keys.send(AppInput::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        run_core(
+            &mut app,
+            &transport,
+            key_rx,
+            &mut frame_rx,
+            &burin_tui_input::KeyMap::defaults(),
+            &burin_tui_engine::LocalHostResponder::new(),
+            |app| {
+                match app.approval.as_ref().map(|card| card.wire_id.clone()) {
+                    Some(id) if shown.last() != Some(&id) => {
+                        // Allow the first, refuse the second.
+                        press(if shown.is_empty() {
+                            KeyCode::Char('y')
+                        } else {
+                            KeyCode::Esc
+                        });
+                        shown.push(id);
+                    }
+                    Some(_) => {}
+                    None => drop(frames.take()),
+                }
+                Ok(())
+            },
+        ),
+    )
+    .await
+    .expect("loop exits")
+    .expect("run core");
+
+    assert_eq!(shown, [json!(21), json!(22)], "each request gets its card");
+    let first = replies.try_recv().expect("first answer");
+    assert_eq!(first["id"], json!(21));
+    assert_eq!(first["result"]["outcome"]["outcome"], json!("selected"));
+    let second = replies.try_recv().expect("second answer");
+    assert_eq!(second["id"], json!(22));
+    assert_eq!(second["result"]["outcome"]["outcome"], json!("cancelled"));
+}
+
+#[test]
+fn stopping_refuses_the_open_card_and_the_waiting_request() {
+    let (transport, mut replies) = ChannelTransport::for_test();
+    let mut app = App::new();
+    two_requests(&mut app, &transport);
+
+    app.interrupt_in_flight(&transport).expect("stop");
+
+    for id in [21, 22] {
+        let reply = replies.try_recv().expect("every request is answered");
+        assert_eq!(reply["id"], json!(id));
+        assert_eq!(reply["result"]["outcome"]["outcome"], json!("cancelled"));
+    }
+    assert!(app.approval.is_none());
+}

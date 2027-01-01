@@ -46,6 +46,7 @@ use super::plan_workspace::PlanWorkspace;
 pub use host_config::AppHostConfig;
 pub use mcp::{McpPickerEntry, PendingMcpAuth};
 
+pub(crate) use super::approval::WaitingApproval;
 pub use super::approval::{ApprovalReplyKind, CardApproval, PendingApproval};
 use super::model_picker::ModelPickerState;
 use super::overlay_data::{
@@ -325,6 +326,8 @@ pub struct App {
     /// Populated when a `session/request_permission` host request arrives on the
     /// interactive path; cleared once the user chooses (and the reply is sent).
     pub approval: Option<PendingApproval>,
+    /// Cards that arrived while another was open, oldest first.
+    pub(crate) waiting_approvals: std::collections::VecDeque<WaitingApproval>,
     /// Session-scoped approval rung used by the interactive permission path.
     ///
     /// A rung, not a bare `ApprovalMode`, because the mode alone cannot
@@ -864,6 +867,7 @@ impl App {
             mouse_capture: false,
             mouse_available: false,
             approval: None,
+            waiting_approvals: Default::default(),
             workspace_trust_prompted: false,
             github_login_can_be_offered: false,
             first_run_hosted_credential: false,

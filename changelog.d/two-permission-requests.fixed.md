@@ -1,0 +1,1 @@
+- When two actions ask for permission at the same time, Burin now shows both, one after the other. The second used to replace the first, which then never got an answer.
