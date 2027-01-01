@@ -156,7 +156,7 @@ struct LocalHistoryPrivacySettingsView: View {
         let operationID = beginOperation()
         defer { finishOperation(operationID) }
         do {
-            let receipt = try await ChatHistoryService.shared.forgetProjectHistory(
+            let receipt = try await conversation.chatHistory.forgetProjectHistory(
                 projectRoot: requestedProjectRoot
             )
             guard projectRoot == requestedProjectRoot,

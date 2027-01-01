@@ -9,7 +9,7 @@ import BurinCore
 struct DispatcherView: View {
     @ObservedObject var conversation: ConversationManager
     @ObservedObject var harnSidebarStore: HarnOrchestratorSidebarStore
-    @StateObject private var chatHistory = ChatHistoryService.shared
+    private var chatHistory: ChatHistoryService { conversation.chatHistory }
     @State private var showsSessionDrawer = false
 
     let openHitlInbox: () -> Void
@@ -67,8 +67,10 @@ struct DispatcherView: View {
                         },
                         onDelete: { id in
                             let wasActive = chatHistory.activeConversationId == id
-                            chatHistory.deleteConversation(id: id)
-                            if wasActive {
+                            // A running turn would go on writing to the chat.
+                            if wasActive, conversation.isProcessing { conversation.cancelCurrentOperation() }
+                            chatHistory.deleteConversation(id: id) {
+                                guard wasActive else { return }
                                 if let next = chatHistory.activeConversationId {
                                     chatHistory.activeConversationId = nil
                                     DispatcherConversationController.restore(

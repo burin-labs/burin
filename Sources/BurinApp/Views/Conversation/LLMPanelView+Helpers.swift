@@ -128,15 +128,17 @@ extension LLMPanelView {
             sessionMetadata: sessionMetadata,
             isActive: chatHistory.activeConversationId == conv.id,
             onSelect: { switchToChat(conv.id) },
-            onClose: { closeChat(conv.id) },
+            onClose: { if conv.canonicalSessionID == nil { closeChat(conv.id) } else { chatToDelete = conv } },
             onRename: { chatHistory.renameConversation(id: conv.id, title: $0) }
         )
     }
 
     func closeChat(_ id: UUID) {
         let wasActive = chatHistory.activeConversationId == id
-        chatHistory.deleteConversation(id: id)
-        if wasActive {
+        // A running turn would go on writing to the chat.
+        if wasActive, conversation.isProcessing { conversation.cancelCurrentOperation() }
+        chatHistory.deleteConversation(id: id) {
+            guard wasActive else { return }
             conversation.clearConversation()
             inputText = ""
             attachedImages = []
@@ -263,7 +265,8 @@ extension LLMPanelView {
     }
 
     func switchToChat(_ id: UUID) {
-        guard id != chatHistory.activeConversationId else { return }
+        // A chat of another project has no messages here and no session to go on.
+        guard id != chatHistory.activeConversationId, chatHistory.conversation(id: id) != nil else { return }
 
         // Save current with full context
         saveCurrentConversationImmediately()
@@ -330,10 +333,9 @@ extension LLMPanelView {
     /// Show the selected chat. `force` means the selection itself moved; other
     /// callers may only fill an empty pane.
     func restoreActiveConversationIfNeeded(force: Bool = false) {
-        // Side chats keep their own transcript whatever chat is selected, and
-        // the history may still list the previous or another window's project.
+        // Side chats keep their own transcript whatever chat is selected.
         guard conversation.usesChatHistorySessionGoal,
-              conversation.projectRoot == chatHistory.projectRoot ?? "",
+              chatHistory.isFor(conversation.projectRoot),
               !conversation.admittingTurn, !runtime.isProcessing else { return }
         let hasTranscript = !conversation.entries.isEmpty
         if !force && hasTranscript { return }

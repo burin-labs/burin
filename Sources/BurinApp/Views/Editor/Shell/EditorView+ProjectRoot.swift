@@ -42,11 +42,11 @@ extension EditorView {
         if trustLevel.allowsProjectCapabilities {
             WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
         }
-        await ChatHistoryService.shared.configure(projectRoot: root)
+        await conversation.chatHistory.load()
         guard isStill(opening, root),
-              ChatHistoryService.shared.projectRoot == root else { return }
-        if ChatHistoryService.shared.conversations.isEmpty {
-            ChatHistoryService.shared.createConversation()
+              conversation.chatHistory.isFor(root) else { return }
+        if conversation.chatHistory.conversations.isEmpty {
+            conversation.chatHistory.createConversation()
         }
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()

@@ -1,5 +1,6 @@
 import AcceptanceSupport
 import AppKit
+import CSQLite
 import SwiftUI
 import XCTest
 @testable import BurinCore
@@ -12,7 +13,8 @@ import XCTest
 final class ChatHistoryReloadTests: XCTestCase {
     private enum Moment: CaseIterable { case before, during, after }
 
-    private let history = ChatHistoryService.shared
+    private var services: ProjectServices!
+    private var history: ChatHistoryService { services.chatHistory }
     private var root: URL!
     private var project: URL!
     private var suite = ""
@@ -28,7 +30,8 @@ final class ChatHistoryReloadTests: XCTestCase {
 
     override func tearDown() async throws {
         close()
-        history.canonicalSessionLoader = { try $0.listSessions() }
+        services = nil
+        await ProjectSessionServer.shared.stopAll()
         try? FileManager.default.removeItem(at: root)
         try await super.tearDown()
     }
@@ -149,6 +152,179 @@ final class ChatHistoryReloadTests: XCTestCase {
         )
     }
 
+    // MARK: - After a relaunch
+
+    /// Quitting stops the session server, so a relaunch starts with none.
+    func testARelaunchBringsBackChatsWithTheirMessagesAndNothingElse() async throws {
+        try await open()
+        history.createConversation(title: "New chat")
+        await settle()
+        try await send("Say hello", in: manager)
+        let main = try XCTUnwrap(manager.representedSessionID)
+
+        let side = panel(for: manager).makeBlankPane(index: 2).conversation
+        defer { side.workspaceRuntime.retire() }
+        try await send("Side question", in: side)
+        let sideSession = try XCTUnwrap(side.representedSessionID)
+        XCTAssertNotEqual(sideSession, main)
+        try await waitUntil("a helper session") {
+            ((try? self.allSessions()) ?? []).contains { $0 != main && $0 != sideSession }
+        }
+        await ProjectSessionServer.shared.stopAll()
+
+        let relaunched = ChatHistoryService(projectRoot: project.path)
+        await relaunched.loadConversations()
+        XCTAssertEqual(Set(relaunched.conversations.compactMap(\.history.harnSessionId)), [main, sideSession])
+        // The side chat is newer, but the main pane was showing the other one.
+        XCTAssertEqual(relaunched.activeCanonicalSessionID(), main)
+        for (session, prompt) in [(sideSession, "Side question"), (main, "Say hello")] {
+            let row = try XCTUnwrap(relaunched.conversations.first { $0.history.harnSessionId == session })
+            relaunched.activeConversationId = row.id
+            try await waitUntil("the messages of \(prompt)", timeout: 45) {
+                relaunched.conversation(id: row.id)?.messages.contains { $0.text.contains(Self.reply) } == true
+            }
+            let restored = try XCTUnwrap(relaunched.conversation(id: row.id))
+            XCTAssertEqual(
+                restored.messages.filter { $0.stream == "conversation" }.map(\.text), [prompt, Self.reply], "exactly what was on screen"
+            )
+            XCTAssertFalse(SessionTitleNaming.isPlaceholder(restored.title), "\(prompt) is listed as \(restored.title)")
+        }
+    }
+
+    func testMessagesThatCannotBeReadAreNeverShownOrSavedAsAnEmptyChat() async throws {
+        try await open()
+        history.createConversation(title: "New chat")
+        await settle()
+        try await send("Say hello", in: manager)
+        try await relaunch { _ in throw LocalAgentServerError.transport("no server") }
+        let chat = try XCTUnwrap(history.activeConversationId)
+        try await waitUntil("the read to fail") { self.history.unreadChats[chat] == .failed }
+        await settle()
+        XCTAssertTrue(manager.entries.isEmpty)
+        XCTAssertTrue(try words().localizedCaseInsensitiveContains("could not be loaded"))
+        XCTAssertTrue(try words().contains("Retry"))
+        XCTAssertFalse(panel(for: manager).canTakeImport, "the import could not be saved")
+
+        // Every way the pane saves, then a new turn, all while nothing is loaded.
+        panel(for: manager).saveCurrentConversation()
+        panel(for: manager).saveCurrentConversationImmediately()
+        DispatcherConversationController.saveCurrent(conversation: manager, chatHistory: history)
+        try await send("Second question", in: manager)
+        XCTAssertNotNil(history.unreadChats[chat], "the new turn alone is not this chat")
+
+        history.sessionServer = CompanionWorkspaces.canonicalClient
+        history.hydrateOpenedChat()
+        try await waitUntil("every message") {
+            self.manager.entries.filter { $0.kind == .userMessage }.map(\.text) == ["Say hello", "Second question"]
+        }
+        await settle()
+        XCTAssertNil(history.unreadChats[chat])
+        XCTAssertTrue(panel(for: manager).canTakeImport)
+        XCTAssertFalse(try words().localizedCaseInsensitiveContains("could not be loaded"))
+        panel(for: manager).saveCurrentConversationImmediately()
+        XCTAssertTrue(savedText(chat).contains("Say hello") && savedText(chat).contains("Second question"))
+        XCTAssertEqual(try allSessions().filter { $0 == manager.representedSessionID }.count, 1)
+    }
+
+    func testARelaunchOpensTheChatLastUsedNotTheNewest() async throws {
+        try await open()
+        let first = history.createConversation(title: "New chat")
+        await settle()
+        try await send("Say hello", in: manager)
+        let session = try XCTUnwrap(manager.representedSessionID)
+        history.createConversation(title: "New chat")
+        await settle()
+        try await send("Newer question", in: manager)
+        XCTAssertNotEqual(manager.representedSessionID, session)
+        history.activeConversationId = first
+        await settle()
+        try await relaunch()
+        XCTAssertEqual(history.activeCanonicalSessionID(), session)
+        try await waitUntil("its messages") { self.shown.contains("Say hello") && self.shown.contains(Self.reply) }
+        try await send("A third question", in: manager)
+        XCTAssertEqual(manager.representedSessionID, session, "the next message continues the same chat")
+    }
+
+    func testANewChatWithNothingWrittenSurvivesAReload() async throws {
+        try await open()
+        history.createConversation(title: "New chat")
+        await settle()
+        try await send("Say hello", in: manager)
+        let empty = history.createConversation(title: "New chat")
+        await history.loadConversations()
+        XCTAssertEqual(history.activeConversationId, empty)
+        XCTAssertEqual(history.conversations.count, 2)
+        XCTAssertNil(history.unreadChats[empty])
+    }
+
+    /// Everything a new process starts without: the server and the list.
+    private func relaunch(
+        server: @escaping @MainActor (String) async throws -> LocalAgentServerClient = CompanionWorkspaces.canonicalClient
+    ) async throws {
+        await ProjectSessionServer.shared.stopAll()
+        close()
+        services = nil
+        XCTAssertNil(ProjectServices.existing(at: project.path), "a closed project is read again when it opens")
+        services = .at(project.path)
+        history.sessionServer = server
+        try await mount()
+        await history.loadConversations()
+        await settle()
+    }
+
+    func testARatingFollowsTheChatItWasGivenIn() async throws {
+        try await open()
+        history.createConversation(title: "New chat")
+        await settle()
+        try await send("Say hello", in: manager)
+        let main = try XCTUnwrap(manager.representedSessionID)
+        let log = FeedbackService(logPath: root.appendingPathComponent("feedback.jsonl").path)
+        let side = panel(for: manager).makeBlankPane(index: 2).conversation
+        defer { side.workspaceRuntime.retire() }
+
+        side.recordFeedback(rating: .bad, comment: "No session yet", service: log)
+        try await waitUntil("the first rating") { log.feedbackLog.count == 1 }
+        XCTAssertEqual(log.feedbackLog.last?.conversationId, "")
+        XCTAssertNil(log.feedbackLog.last?.canonicalEventId)
+
+        try await send("Side question", in: side)
+        let sideSession = try XCTUnwrap(side.representedSessionID)
+        side.recordFeedback(rating: .good, comment: "Side", service: log)
+        try await waitUntil("the side rating") { log.feedbackLog.count == 2 }
+        XCTAssertEqual(log.feedbackLog.last?.conversationId, sideSession)
+        XCTAssertNotNil(log.feedbackLog.last?.canonicalEventId)
+
+        manager.recordFeedback(rating: .good, comment: "Main", service: log)
+        try await waitUntil("the main rating") { log.feedbackLog.count == 3 }
+        XCTAssertEqual(log.feedbackLog.last?.conversationId, main)
+        XCTAssertNotNil(log.feedbackLog.last?.canonicalEventId)
+    }
+
+    private func words() throws -> String {
+        try MountedAssistantPane.words(in: XCTUnwrap(window.contentView))
+    }
+
+    private func send(_ prompt: String, in conversation: ConversationManager) async throws {
+        XCTAssertTrue(conversation.startTurn(prompt, images: [], contentBlocks: []))
+        try await waitUntil("the turn to end") { !conversation.isProcessing && !conversation.admittingTurn }
+        XCTAssertTrue(conversation.entries.contains { $0.text.contains(Self.reply) }, prompt)
+        await settle(1)
+    }
+
+    /// Every stored session, read past the filter under test.
+    private func allSessions() throws -> [String] {
+        var database: OpaquePointer?
+        let path = HarnCanonicalSessionStore(projectRoot: project).databaseURL.path
+        XCTAssertEqual(sqlite3_open_v2(path, &database, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        defer { sqlite3_close(database) }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, "SELECT id FROM sessions", -1, &statement, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(statement) }
+        var ids: [String] = []
+        while sqlite3_step(statement) == SQLITE_ROW { ids.append(String(cString: sqlite3_column_text(statement, 0))) }
+        return ids
+    }
+
     // MARK: - What a reload may drop
 
     func testDeletedChatsGoAndALateReadCannotBringThemBack() async throws {
@@ -176,23 +352,6 @@ final class ChatHistoryReloadTests: XCTestCase {
         let draft = service.createConversation(title: "Draft")
         await service.loadConversations()
         XCTAssertEqual(service.conversations.map(\.id), [draft])
-    }
-
-    func testAProjectChangeClearsTheListAndIgnoresTheOldLoad() async throws {
-        let store = HeldStore([Self.session("old")])
-        let service = store.service(root: "/tmp/reload-a")
-        await service.loadConversations()
-        service.createConversation(title: "Draft")
-        store.hold()
-        let late = Task { await service.loadConversations() }
-        try await store.waitForHeldRead()
-        store.sessions = []
-        await service.configure(projectRoot: "/tmp/reload-b")
-        XCTAssertTrue(service.conversations.isEmpty)
-        store.release()
-        await late.value
-        XCTAssertTrue(service.conversations.isEmpty)
-        XCTAssertNil(service.activeConversationId)
     }
 
     func testAFailedReloadKeepsTheListAndSaysSo() async throws {
@@ -277,8 +436,7 @@ final class ChatHistoryReloadTests: XCTestCase {
         await history.loadConversations()
         XCTAssertEqual(rows(of: session, prompt: prompt, in: history), 1, label, line: line)
         XCTAssertEqual(history.activeConversationId, selected, label, line: line)
-        let relaunched = ChatHistoryService()
-        relaunched.projectRoot = project.path
+        let relaunched = ChatHistoryService(projectRoot: project.path)
         await relaunched.loadConversations()
         XCTAssertEqual(rows(of: session, prompt: prompt, in: relaunched), 1, "\(label): relaunch", line: line)
     }
@@ -298,8 +456,8 @@ final class ChatHistoryReloadTests: XCTestCase {
 
     // MARK: - Project and pane
 
-    private func open() async throws {
-        project = root.appendingPathComponent(UUID().uuidString)
+    private func open(at folder: URL? = nil) async throws {
+        project = folder ?? root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         let fixture = root.appendingPathComponent("reply.jsonl")
         try """
@@ -311,15 +469,20 @@ final class ChatHistoryReloadTests: XCTestCase {
 
         """.write(to: fixture, atomically: true, encoding: .utf8)
         _ = WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: project.path)
-        history.canonicalSessionLoader = { try $0.listSessions() }
-        await history.configure(projectRoot: project.path)
+        services = .at(project.path)
+        await history.load()
         XCTAssertTrue(history.conversations.isEmpty)
+        try await mount()
+    }
 
+    private func mount() async throws {
+        let fixture = root.appendingPathComponent("reply.jsonl")
         suite = "HistoryReload-\(UUID().uuidString)"
         manager = ConversationManager(
             defaults: try XCTUnwrap(TestUserDefaults.suite(suite)), workspaceSideEffectsEnabled: false
         )
         manager.configure(apiKey: "", projectRoot: project.path)
+        manager.isInWindow = true
         let settings = TestbenchRunSettingsStore.shared
         settings.configure(projectRoot: project.path)
         settings.setMockFixturePath(fixture.path)
@@ -339,6 +502,7 @@ final class ChatHistoryReloadTests: XCTestCase {
         window?.contentView = nil
         window?.close()
         window = nil
+        manager?.isInWindow = false
         manager?.cancelCurrentOperation()
         manager?.workspaceRuntime.retire()
         manager = nil
@@ -366,6 +530,143 @@ final class ChatHistoryReloadTests: XCTestCase {
     }
 }
 
+extension ChatHistoryReloadTests {
+    func testAChatThatIsSlowToLoadSaysSo() async throws {
+        try await open()
+        history.createConversation(title: "New chat")
+        await settle()
+        try await send("Say hello", in: manager)
+        let isHeld = MutexBox(initialState: true)
+        try await relaunch { root in
+            while isHeld.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(20)) }
+            return try await CompanionWorkspaces.canonicalClient(projectRoot: root)
+        }
+        await settle(1)
+        XCTAssertTrue(try words().contains("Loading messages"))
+        XCTAssertFalse(panel(for: manager).canTakeImport)
+        isHeld.withLock { $0 = false }
+        try await waitUntil("the messages") { self.shown.contains("Say hello") }
+        await settle()
+        XCTAssertFalse(try words().contains("Loading messages"))
+    }
+
+    /// Chats without a title are listed under their first message. Finding it
+    /// must not read every one of those chats at launch.
+    func testManyUntitledChatsAreNamedWithoutReadingThem() async throws {
+        try await open()
+        history.createConversation(title: "New chat")
+        await settle()
+        try await send("Say hello", in: manager)
+        let main = try XCTUnwrap(manager.representedSessionID)
+        try copySession(main, times: 200)
+
+        var longestStall: TimeInterval = 0
+        let ticker = Task { @MainActor in
+            var last = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(5))
+                longestStall = max(longestStall, Date().timeIntervalSince(last))
+                last = Date()
+            }
+        }
+        defer { ticker.cancel() }
+        for start in ["with no server", "with a server"] {
+            if start == "with no server" { await ProjectSessionServer.shared.stopAll() }
+            history.conversations = []
+            history.activeConversationId = nil
+            history.unreadChats = [:]
+            manager.clearConversation()
+            await settle()
+            longestStall = 0
+            let began = Date()
+            await history.loadConversations()
+            try await waitUntil("the open chat") { self.shown.contains("Say hello") && self.shown.contains(Self.reply) }
+            let opened = Date().timeIntervalSince(began)
+            try await waitUntil("the names") { self.history.conversations.allSatisfy { $0.title == "Say hello" } }
+            FileHandle.standardError.write(Data("""
+            UNTITLED \(start): open \(Int(opened * 1000)) ms, named \(Int(Date().timeIntervalSince(began) * 1000)) ms, \
+            longest stall \(Int(longestStall * 1000)) ms\n
+            """.utf8))
+        }
+        XCTAssertEqual(history.conversations.count, 201)
+        XCTAssertEqual(manager.representedSessionID, main)
+        await settle(1)
+        XCTAssertEqual(history.unreadChats.count, 200, "only the open chat is read")
+    }
+
+    private func copySession(_ id: String, times: Int) throws {
+        var database: OpaquePointer?
+        let path = HarnCanonicalSessionStore(projectRoot: project).databaseURL.path
+        XCTAssertEqual(sqlite3_open(path, &database), SQLITE_OK)
+        defer { sqlite3_close(database) }
+        var sql = "BEGIN; UPDATE sessions SET title = NULL WHERE id = '\(id)';"
+        sql += "CREATE TEMP TABLE one AS SELECT * FROM sessions WHERE id = '\(id)';"
+        sql += "CREATE TEMP TABLE its AS SELECT * FROM session_events WHERE session_id = '\(id)';"
+        for _ in 0..<times {
+            let copy = UUID().uuidString.lowercased()
+            sql += "UPDATE one SET id = '\(copy)'; INSERT INTO sessions SELECT * FROM one;"
+            sql += "UPDATE its SET session_id = '\(copy)'; INSERT INTO session_events SELECT * FROM its;"
+        }
+        XCTAssertEqual(sqlite3_exec(database, sql + "COMMIT;", nil, nil, nil), SQLITE_OK, String(cString: sqlite3_errmsg(database)))
+    }
+
+    /// Two processes, run by hand: the first holds real turns
+    /// and then dies without cleaning up, the second is the relaunch.
+    /// Set BURIN_RELAUNCH_PROOF to a new folder and run it twice.
+    func testChatsSurviveTheAppBeingKilled() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["BURIN_RELAUNCH_PROOF"] else {
+            throw XCTSkip("Needs two processes; see the comment above.")
+        }
+        let record = URL(fileURLWithPath: folder).appendingPathComponent("sessions.json")
+        let openChats = URL(fileURLWithPath: folder).appendingPathComponent("open-chats.json")
+        let shared = URL(fileURLWithPath: folder).resolvingSymlinksInPath().appendingPathComponent("project")
+        guard let data = try? Data(contentsOf: record) else {
+            try await open(at: shared)
+            history.createConversation(title: "New chat")
+            await settle()
+            try await send("Say hello", in: manager)
+            let side = panel(for: manager).makeBlankPane(index: 2).conversation
+            try await send("Side question", in: side)
+            _ = try await CompanionWorkspaces.canonicalClient(projectRoot: shared.path).listSessions(limit: 1)
+            try JSONEncoder().encode([manager.representedSessionID, side.representedSessionID]).write(to: record)
+            // Each test process has its own settings, so these are carried over by hand.
+            let settings = UserDefaults.standard.dictionary(forKey: "burin_lastOpenChatSessions") as? [String: String]
+            try JSONEncoder().encode(XCTUnwrap(settings)).write(to: openChats)
+            kill(getpid(), SIGKILL)
+            return
+        }
+        let sessions = try JSONDecoder().decode([String].self, from: data)
+        let settings = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: openChats))
+        UserDefaults.standard.set(settings, forKey: "burin_lastOpenChatSessions")
+        project = shared
+        services = .at(shared.path)
+        try await mount()
+        let launched = Date()
+        await history.loadConversations()
+        try await waitUntil("the last chat on screen") { self.shown.contains("Say hello") && self.shown.contains(Self.reply) }
+        FileHandle.standardError.write(Data("RELAUNCH messages after \(Int(Date().timeIntervalSince(launched) * 1000)) ms\n".utf8))
+        XCTAssertEqual(manager.representedSessionID, sessions[0])
+        try await waitUntil("both names") {
+            Set(self.history.conversations.map(\.title)) == ["Say hello", "Side question"]
+        }
+
+        let row = { (session: String) in self.history.conversations.first { $0.history.harnSessionId == session } }
+        let main = try XCTUnwrap(row(sessions[0])), side = try XCTUnwrap(row(sessions[1]))
+        history.renameConversation(id: main.id, title: "Greeting")
+        let store = HarnCanonicalSessionStore(projectRoot: shared)
+        try await waitUntil("the name to be stored") { (try? store.listSessions())?.contains { $0.title == "Greeting" } == true }
+        let log = FeedbackService(logPath: root.appendingPathComponent("feedback.jsonl").path)
+        manager.recordFeedback(rating: .good, comment: "", service: log)
+        try await waitUntil("the rating") { log.feedbackLog.last?.canonicalEventId != nil }
+        XCTAssertEqual(log.feedbackLog.last?.conversationId, sessions[0])
+        history.deleteConversation(id: side.id)
+        try await waitUntil("the side chat to go") { (try? store.listSessions())?.map(\.id) == [sessions[0]] }
+        try await send("And again", in: manager)
+        XCTAssertEqual(manager.representedSessionID, sessions[0], "the next message continues the same session")
+        XCTAssertEqual(try store.listSessions().map(\.id), [sessions[0]])
+    }
+}
+
 /// A session store whose next read can be held after it has its answer.
 private final class HeldStore: @unchecked Sendable {
     private struct State { var sessions: [HarnCanonicalSession]; var fails = false; var holds = false; var held = false }
@@ -390,7 +691,7 @@ private final class HeldStore: @unchecked Sendable {
     }
 
     @MainActor func service(root: String) -> ChatHistoryService {
-        let service = ChatHistoryService(canonicalSessionLoader: { [self] _ in
+        let service = ChatHistoryService(projectRoot: root, canonicalSessionLoader: { [self] _ in
             let (answer, holds) = state.withLock { state in
                 let holds = state.holds
                 state.holds = false
@@ -401,7 +702,6 @@ private final class HeldStore: @unchecked Sendable {
             if answer.fails { throw CocoaError(.fileReadCorruptFile) }
             return answer.sessions
         }, retentionSweeper: { _ in throw CocoaError(.featureUnsupported) })
-        service.projectRoot = root
         return service
     }
 }

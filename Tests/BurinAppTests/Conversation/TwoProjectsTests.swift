@@ -1,0 +1,399 @@
+import AcceptanceSupport
+import CSQLite
+import SwiftUI
+import XCTest
+@testable import BurinCore
+@testable import BurinApp
+
+/// Two windows open on two projects. Whatever the person does in one window is
+/// stored in that window's project, and the other window does not notice.
+@MainActor
+final class TwoProjectsTests: XCTestCase {
+    private static let reply = "Hello from the scripted model."
+
+    /// What a person sees of one project: its window, pane and chats.
+    private struct Pane {
+        let folder: URL
+        let manager: ConversationManager
+        let window: NSWindow
+        let suite: String
+        @MainActor var history: ChatHistoryService { manager.chatHistory }
+        @MainActor var panel: LLMPanelView {
+            LLMPanelView(conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore())
+        }
+        @MainActor var questions: [String] { manager.entries.filter { $0.kind == .userMessage }.map(\.text) }
+    }
+
+    private var root: URL!
+    private var panes: [Pane] = []
+    private var holdsServer = false
+
+    override func setUp() async throws {
+        try await super.setUp()
+        root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("TwoProjects-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try """
+        {"schemaVersion":1,"strictScopes":false}
+        {"id":"other","scope":"default","consume":"sticky","match":"*","text":"ok"}
+        {"id":"judge","scope":"completion.judge","consume":"sticky","match":"*",\
+        "text":"{\\"verdict\\":\\"done\\",\\"detail\\":\\"Checked.\\"}"}
+        {"id":"reply","scope":"agent.main","consume":"sticky","match":"*","text":"\(Self.reply)\\n\\n##DONE##"}
+
+        """.write(to: root.appendingPathComponent("reply.jsonl"), atomically: true, encoding: .utf8)
+    }
+
+    override func tearDown() async throws {
+        for pane in panes { close(pane) }
+        await ProjectSessionServer.shared.stopAll()
+        try? FileManager.default.removeItem(at: root)
+        try await super.tearDown()
+    }
+
+    func testEachWindowKeepsItsOwnChats() async throws {
+        let alpha = try await open("alpha")
+        let beta = try await open("beta")
+        let betaChat = beta.history.createConversation(title: "New chat")
+        try await send("Beta one", in: beta)
+        XCTAssertTrue(alpha.history.conversations.isEmpty, "the second window's chats are not the first's")
+
+        // The first window had no chat yet.
+        try await send("Alpha one", in: alpha)
+        XCTAssertEqual(beta.questions, ["Beta one"])
+        XCTAssertEqual(savedQuestions(beta), ["Beta one"])
+        alpha.panel.newChat()
+        await settle()
+        XCTAssertEqual(beta.history.activeConversationId, betaChat, "a new chat in one window leaves the other's open")
+        XCTAssertEqual(beta.history.conversations.count, 1)
+        try await send("Alpha two", in: alpha)
+        try await send("Beta two", in: beta)
+        XCTAssertEqual(beta.questions, ["Beta one", "Beta two"])
+
+        for text in ["Alpha one", "Alpha two"] { try assertStored(text, in: alpha, notIn: beta) }
+        for text in ["Beta one", "Beta two"] { try assertStored(text, in: beta, notIn: alpha) }
+        XCTAssertEqual(try sessions(holding: "Beta one", in: beta), try sessions(holding: "Beta two", in: beta))
+        XCTAssertNotEqual(try sessions(holding: "Alpha one", in: alpha), try sessions(holding: "Alpha two", in: alpha))
+    }
+
+    func testAChatOfAnotherProjectIsRefused() async throws {
+        let alpha = try await open("alpha")
+        let beta = try await open("beta")
+        try await send("Alpha one", in: alpha)
+        try await send("Beta one", in: beta)
+        let session = alpha.manager.representedSessionID
+        let foreign = try XCTUnwrap(beta.history.activeConversationId)
+
+        alpha.panel.switchToChat(foreign)
+        DispatcherConversationController.restore(conversation: alpha.manager, chatHistory: alpha.history, id: foreign)
+        alpha.panel.closeChat(foreign)
+        alpha.history.renameConversation(id: foreign, title: "Wrong")
+        await settle(1)
+        XCTAssertEqual(alpha.questions, ["Alpha one"])
+        XCTAssertEqual(alpha.manager.representedSessionID, session)
+        try await send("Alpha two", in: alpha)
+        XCTAssertEqual(alpha.manager.representedSessionID, session)
+        try assertStored("Alpha two", in: alpha, notIn: beta)
+        XCTAssertEqual(try stored(in: beta).map(\.id), [beta.manager.representedSessionID])
+        XCTAssertNotEqual(try stored(in: beta).first?.title, "Wrong")
+    }
+
+    func testNamesRatingsAndDeletionStayInTheirProject() async throws {
+        let alpha = try await open("alpha")
+        let beta = try await open("beta")
+        try await send("Alpha one", in: alpha)
+        try await send("Beta one", in: beta)
+        let session = try XCTUnwrap(alpha.manager.representedSessionID)
+        let chat = try XCTUnwrap(alpha.manager.savedChatID)
+
+        alpha.history.applyDerivedTitle(id: chat, title: "Generated")
+        try await waitUntil("the generated name") { try self.stored(in: alpha).first?.title == "Generated" }
+        alpha.history.renameConversation(id: chat, title: "Chosen")
+        try await waitUntil("the chosen name") { try self.stored(in: alpha).first?.title == "Chosen" }
+
+        let log = FeedbackService(logPath: root.appendingPathComponent("feedback.jsonl").path)
+        alpha.manager.recordFeedback(rating: .good, comment: "Rated in alpha", service: log)
+        try await waitUntil("the rating") { log.feedbackLog.last?.canonicalEventId != nil }
+        XCTAssertEqual(log.feedbackLog.last?.conversationId, session)
+        try assertStored("Rated in alpha", in: alpha, notIn: beta)
+
+        alpha.panel.closeChat(chat)
+        try await waitUntil("the chat to go") { try self.stored(in: alpha).isEmpty }
+        XCTAssertEqual(try stored(in: beta).map(\.id), [beta.manager.representedSessionID])
+        XCTAssertNotEqual(try stored(in: beta).first?.title, "Chosen")
+        XCTAssertEqual(beta.questions, ["Beta one"])
+    }
+
+    /// The change is still on its way when the window leaves the project.
+    func testAChangeOnItsWayReachesTheProjectItWasMadeIn() async throws {
+        let alpha = try await open("alpha")
+        try await send("Alpha one", in: alpha)
+        let chat = try XCTUnwrap(alpha.manager.savedChatID)
+        await ProjectSessionServer.shared.stopAll()
+        let other = root.appendingPathComponent("beta")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+
+        alpha.history.renameConversation(id: chat, title: "Sent while leaving")
+        alpha.manager.configure(apiKey: "", projectRoot: other.path)
+        await alpha.history.load()
+        XCTAssertTrue(alpha.history.isFor(other.path))
+        try await waitUntil("the name") { try self.stored(in: alpha).first?.title == "Sent while leaving" }
+        XCTAssertEqual(try HarnCanonicalSessionStore(projectRoot: other).listSessions().map(\.title), [])
+        try await waitUntil("the server to stop") { await self.serverCount() == 0 }
+    }
+
+    func testTheServerStopsWithTheLastWindowOnItsProject() async throws {
+        let first = try await open("alpha")
+        try await send("Alpha one", in: first)
+        let link = root.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: first.folder)
+        let second = try await open("link")
+        XCTAssertTrue(first.history === second.history, "one folder has one chat history, however it is spelled")
+        XCTAssertEqual(second.history.conversations.count, 1)
+        _ = try await first.history.canonicalSessionClient()
+        let beta = try await open("beta")
+        try await send("Beta one", in: beta)
+        _ = try await beta.history.canonicalSessionClient()
+        await settle()
+        var running = await serverCount()
+        XCTAssertEqual(running, 2, "another project opening stops nothing")
+
+        first.manager.isInWindow = false
+        await settle()
+        running = await serverCount()
+        XCTAssertEqual(running, 2, "the second window still uses it")
+        second.manager.isInWindow = false
+        try await waitUntil("one server to stop") { await self.serverCount() == 1 }
+        XCTAssertNil(ProjectServices.existing(at: first.folder.path))
+
+        // A window that comes back uses what the project's other window uses.
+        first.manager.isInWindow = true
+        XCTAssertTrue(ProjectServices.existing(at: first.folder.path) === first.manager.project)
+        second.manager.isInWindow = true
+        XCTAssertTrue(first.history === second.history)
+        _ = try await beta.history.canonicalSessionClient().listSessions(limit: 1)
+    }
+
+    func testQuittingWithBothWindowsOpenKeepsBothChats() async throws {
+        for name in ["alpha", "beta"] {
+            let pane = try await open(name)
+            try await send("Kept in \(name)", in: pane)
+        }
+        let sessions = panes.map(\.manager.representedSessionID)
+        for pane in panes { close(pane) }
+        panes = []
+        await ProjectSessionServer.shared.stopAll()
+
+        let alpha = try await open("alpha")
+        let beta = try await open("beta")
+        for (pane, name) in [(alpha, "alpha"), (beta, "beta")] {
+            XCTAssertEqual(pane.history.conversations.count, 1)
+            try await waitUntil("the messages of \(name)") { pane.questions == ["Kept in \(name)"] }
+        }
+        XCTAssertEqual([alpha, beta].map(\.manager.representedSessionID), sessions)
+    }
+
+    // MARK: - Deleting and renaming
+
+    /// The app says that deleting removes the history, so it must not depend on
+    /// the retention setting, which can keep everything for good.
+    func testDeletingAChatRemovesItsMessagesAtOnce() async throws {
+        let alpha = try await open("alpha")
+        // 0 is the setting's "Keep forever".
+        _ = try await NativeHistoryRetention.setRetentionDays(0, projectRoot: alpha.manager.projectRoot)
+        try await send("A private question", in: alpha)
+        XCTAssertEqual(try sessions(holding: "A private question", in: alpha).count, 1)
+        alpha.panel.closeChat(try XCTUnwrap(alpha.manager.savedChatID))
+        try await waitUntil("the chat to go") { alpha.history.conversations.isEmpty }
+        await settle(1)
+        XCTAssertEqual(try sessions(holding: "A private question", in: alpha), [])
+        XCTAssertTrue(alpha.questions.isEmpty)
+        XCTAssertNil(alpha.history.failedChange)
+    }
+
+    func testDeletingAChatDuringItsTurnLeavesNothingBehind() async throws {
+        let alpha = try await open("alpha")
+        try await send("First question", in: alpha)
+        let chat = try XCTUnwrap(alpha.manager.savedChatID)
+        XCTAssertTrue(alpha.manager.startTurn("Second question", images: [], contentBlocks: []))
+        try await waitUntil("the turn to start") { alpha.manager.isProcessing }
+        alpha.panel.closeChat(chat)
+        try await waitUntil("the chat to go") { alpha.history.conversation(id: chat) == nil }
+        await settle(3)
+        for question in ["First question", "Second question"] {
+            XCTAssertEqual(try sessions(holding: question, in: alpha), [], question)
+        }
+    }
+
+    func testAChangeTheStoreRefusesIsSaidAndUndone() async throws {
+        let alpha = try await open("alpha")
+        try await send("Keep me", in: alpha)
+        let chat = try XCTUnwrap(alpha.manager.savedChatID)
+        let title = try XCTUnwrap(alpha.history.conversation(id: chat)?.title)
+        let server = alpha.history.sessionServer
+        alpha.history.sessionServer = { _ in throw CocoaError(.fileReadUnknown) }
+
+        alpha.panel.closeChat(chat)
+        try await waitUntil("the refusal") { alpha.history.failedChange != nil }
+        XCTAssertEqual(alpha.history.failedChange?.message, L10n.Sessions.notDeleted(title))
+        XCTAssertNotNil(alpha.history.conversation(id: chat))
+        XCTAssertEqual(alpha.questions, ["Keep me"], "the chat stays on screen")
+        let retry = try XCTUnwrap(alpha.history.failedChange?.retry)
+
+        alpha.history.failedChange = nil
+        alpha.history.renameConversation(id: chat, title: "New name")
+        try await waitUntil("the refusal") { alpha.history.failedChange != nil }
+        XCTAssertEqual(alpha.history.failedChange?.message, L10n.Sessions.notRenamed(title))
+        XCTAssertEqual(alpha.history.conversation(id: chat)?.title, title)
+
+        alpha.history.sessionServer = server
+        retry()
+        try await waitUntil("the chat to go") { alpha.history.conversation(id: chat) == nil }
+        XCTAssertTrue(try stored(in: alpha).isEmpty)
+    }
+
+    /// The project opens again, with a new list, while the old one's change is on
+    /// its way, and then closes. The old change still needs the server.
+    func testReopeningAProjectDoesNotCutOffAnEarlierChange() async throws {
+        let alpha = try await open("alpha")
+        try await send("Delete me", in: alpha)
+        let chat = try XCTUnwrap(alpha.manager.savedChatID)
+        let server = alpha.history.sessionServer
+        holdsServer = true
+        alpha.history.sessionServer = { root in
+            let client = try await server(root)
+            while self.holdsServer { try await Task.sleep(for: .milliseconds(20)) }
+            return client
+        }
+        let old = alpha.history
+        old.deleteConversation(id: chat)
+        try await waitUntil("the server") { await self.serverCount() == 1 }
+        close(alpha)
+        let again = try await open("alpha")
+        XCTAssertFalse(again.history === old)
+        _ = try await again.history.canonicalSessionClient()
+        close(again)
+        await settle(1)
+        let running = await serverCount()
+        XCTAssertEqual(running, 1, "the first window's change still needs it")
+        holdsServer = false
+        try await waitUntil("the chat to go") { try self.sessions(holding: "Delete me", in: again).isEmpty }
+        XCTAssertNil(old.failedChange)
+        try await waitUntil("the server to stop") { await self.serverCount() == 0 }
+    }
+
+    func testAFolderOpenedThroughALinkRemembersItsChat() async throws {
+        let alpha = try await open("alpha")
+        try await send("Older", in: alpha)
+        let older = try XCTUnwrap(alpha.manager.representedSessionID)
+        alpha.history.createConversation(title: "New chat")
+        await settle()
+        try await send("Newer", in: alpha)
+        alpha.history.activeConversationId = alpha.history.conversations.first { $0.canonicalSessionID == older }?.id
+        await settle()
+        close(alpha)
+        panes = []
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("link"), withDestinationURL: alpha.folder)
+        let linked = try await open("link")
+        XCTAssertEqual(linked.history.activeCanonicalSessionID(), older)
+    }
+
+    // MARK: - Windows
+
+    private func open(_ name: String) async throws -> Pane {
+        let folder = root.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        _ = WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: folder.path)
+        let suite = "TwoProjects-\(UUID().uuidString)"
+        let manager = ConversationManager(
+            defaults: try XCTUnwrap(TestUserDefaults.suite(suite)), workspaceSideEffectsEnabled: false
+        )
+        manager.configure(apiKey: "", projectRoot: folder.path)
+        manager.isInWindow = true
+        await manager.chatHistory.load()
+        let host = NSHostingView(rootView: LLMPanelView(
+            conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore()
+        ).frame(width: 420, height: 760))
+        host.frame = CGRect(x: 0, y: 0, width: 420, height: 760)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        let pane = Pane(folder: folder, manager: manager, window: window, suite: suite)
+        panes.append(pane)
+        await settle()
+        return pane
+    }
+
+    private func close(_ pane: Pane) {
+        pane.window.contentView = nil
+        pane.window.close()
+        pane.manager.isInWindow = false
+        pane.manager.cancelCurrentOperation()
+        pane.manager.workspaceRuntime.retire()
+        UserDefaults.standard.removePersistentDomain(forName: pane.suite)
+    }
+
+    private func send(_ prompt: String, in pane: Pane) async throws {
+        let settings = TestbenchRunSettingsStore.shared
+        settings.configure(projectRoot: pane.manager.projectRoot)
+        settings.setMockFixturePath(root.appendingPathComponent("reply.jsonl").path)
+        settings.setMode(.mock)
+        XCTAssertTrue(pane.manager.startTurn(prompt, images: [], contentBlocks: []))
+        try await waitUntil("the turn to end") { !pane.manager.isProcessing && !pane.manager.admittingTurn }
+        XCTAssertTrue(pane.manager.entries.last { $0.kind == .assistantText }?.text.contains(Self.reply) == true, prompt)
+        await settle(1)
+    }
+
+    private func settle(_ seconds: TimeInterval = 0.4) async {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            for pane in panes { pane.window.contentView?.layoutSubtreeIfNeeded() }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    private func waitUntil(_ label: String, _ condition: () async throws -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(60)
+        while try await !condition() {
+            guard Date() < deadline else {
+                XCTFail("Timed out waiting for \(label)")
+                throw CancellationError()
+            }
+            await settle(0.02)
+        }
+    }
+
+    // MARK: - Stores
+
+    private func serverCount() async -> Int {
+        let running = await ProjectSessionServer.shared.processIDs
+        return running.keys.count { $0.hasPrefix(ProjectServices.key(root.path)) }
+    }
+
+    private func savedQuestions(_ pane: Pane) -> [String] {
+        let chat = pane.history.activeConversationId.flatMap { pane.history.conversation(id: $0) }
+        return chat?.messages.filter { $0.kind == "user" }.map(\.text) ?? []
+    }
+
+    private func stored(in pane: Pane) throws -> [HarnCanonicalSession] {
+        try HarnCanonicalSessionStore(projectRoot: pane.folder).listSessions()
+    }
+
+    private func assertStored(_ text: String, in pane: Pane, notIn other: Pane, line: UInt = #line) throws {
+        XCTAssertEqual(try sessions(holding: text, in: pane).count, 1, text, line: line)
+        XCTAssertEqual(try sessions(holding: text, in: other), [], text, line: line)
+    }
+
+    private func sessions(holding text: String, in pane: Pane) throws -> [String] {
+        var database: OpaquePointer?
+        let path = HarnCanonicalSessionStore(projectRoot: pane.folder).databaseURL.path
+        XCTAssertEqual(sqlite3_open_v2(path, &database, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        defer { sqlite3_close(database) }
+        var statement: OpaquePointer?
+        let sql = "SELECT DISTINCT session_id FROM session_events WHERE instr(payload_json, '\(text)') > 0"
+        XCTAssertEqual(sqlite3_prepare_v2(database, sql, -1, &statement, nil), SQLITE_OK)
+        defer { sqlite3_finalize(statement) }
+        var ids: [String] = []
+        while sqlite3_step(statement) == SQLITE_ROW { ids.append(String(cString: sqlite3_column_text(statement, 0))) }
+        return ids
+    }
+}

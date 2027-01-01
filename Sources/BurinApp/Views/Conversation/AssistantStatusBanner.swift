@@ -6,6 +6,24 @@
 import AppKit
 import SwiftUI
 
+/// Says that a chat has messages on their way. Most arrive before it shows.
+struct LoadingMessagesLine: View {
+    @State private var isShown = false
+
+    var body: some View {
+        Text(String(localized: "Loading messages…"))
+            .font(.burin(BurinFontSize.body))
+            .foregroundStyle(BurinColors.textMuted)
+            .padding(.top, BurinSpacing.md)
+            .opacity(isShown ? 1 : 0)
+            .accessibilityHidden(!isShown)
+            .task {
+                try? await Task.sleep(for: .milliseconds(500))
+                isShown = !Task.isCancelled
+            }
+    }
+}
+
 /// Why the chosen model cannot answer, and what to do about it. The message is
 /// never cut short, and a command it names can be copied.
 struct AssistantStatusBanner: View {
