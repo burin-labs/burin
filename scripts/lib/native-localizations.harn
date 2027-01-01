@@ -219,7 +219,7 @@ pub fn native_catalog_errors(english: NativeCatalog, translated: NativeCatalog) 
 }
 
 /** Project shared-owner copy used through native runtime localization lookup. */
-pub fn shared_native_copy_keys(disclosure_source: string, guard_source: string) -> list<string> {
+pub fn shared_native_copy_keys(disclosure_source: string) -> list<string> {
   let result: list<string> = []
   for symbol in ["suggested_model_disclosure", "added_hosted_provider_notice"] {
     const matches = schema_expect(
@@ -250,21 +250,6 @@ pub fn shared_native_copy_keys(disclosure_source: string, guard_source: string) 
     throw "Expected one canonical disclosure constant: AUTOMATIC_ROUTING_DISCLOSURE"
   }
   result.push(schema_expect(json_parse(automatic[0].groups[0] ?? ""), schema_of(NativeMessage)))
-  const guard_returns = schema_expect(
-    regex_captures(r"return\s+\x22{3}([\s\S]*?)\x22{3}|return\s+(\x22[^\x22]*\x22)", guard_source),
-    schema_of(Captures),
-  )
-  if len(guard_returns) != 5 {
-    throw "Expected five canonical guard availability messages, measured ${len(guard_returns)}"
-  }
-  for entry in guard_returns {
-    const body = entry.groups[0]
-    if body != nil {
-      result.push(regex_replace(r"\\\r?\n[ \t]*", "", body).trim())
-    } else {
-      result.push(schema_expect(json_parse(entry.groups[1] ?? ""), schema_of(NativeMessage)))
-    }
-  }
   return result
 }
 

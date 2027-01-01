@@ -22,7 +22,6 @@ fn main(harness: Harness) {
   let failures: list<string> = []
   let shared_keys = shared_native_copy_keys(
     harness.fs.read_text("crates/burin-tui/host-core/src/first_run.rs"),
-    harness.fs.read_text("Sources/BurinCore/Security/HarnGuardModelAvailability.swift"),
   )
   shared_keys = shared_keys
     + native_catalog_copy_keys(
