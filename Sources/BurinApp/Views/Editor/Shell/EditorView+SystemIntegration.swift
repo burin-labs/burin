@@ -110,7 +110,7 @@ extension EditorView {
                 chatHistory: conversation.chatHistory,
                 id: id
             )
-            NotificationCenter.default.post(name: .focusAIChatInput, object: nil)
+            NotificationCenter.default.post(name: .focusAIChatInput, object: services)
 
         case .openCanonicalSession(let sessionID, let projectPath):
             openCanonicalSession(sessionID, projectPath: action.requestedProjectPath ?? projectPath)

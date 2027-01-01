@@ -192,7 +192,7 @@ extension CodeEditorView {
         if document.hasUnsavedChanges {
             NotificationCenter.default.post(
                 name: .previewTabPromote,
-                object: nil,
+                object: projectWindow,
                 userInfo: ["filePath": filePath]
             )
         }

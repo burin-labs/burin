@@ -202,7 +202,7 @@ extension EditorView {
                         detail: "It will apply on future turns in this conversation."
                     )
                 )
-                NotificationCenter.default.post(name: .focusAIChatInput, object: nil)
+                NotificationCenter.default.post(name: .focusAIChatInput, object: services)
             } catch {
                 NotificationManager.shared.addNotification(
                     .error(
@@ -228,6 +228,10 @@ extension EditorView {
                 }
             }
         }
+        .onWindowCommand(.reviewWithAI) { notification in
+            guard let number = notification.userInfo?["prNumber"] as? Int else { return }
+            conversation.startReviewWithAITurn(prNumber: number)
+        }
         .onWindowCommand(.reviewBranch) { _ in
             codeReviewService.startReview(gitService: gitService)
         }
@@ -252,7 +256,7 @@ extension EditorView {
         }
         .onWindowCommand(.focusAIChat) { _ in
             showLLMPanel = true
-            NotificationCenter.default.post(name: .focusAIChatInput, object: nil)
+            NotificationCenter.default.post(name: .focusAIChatInput, object: services)
         }
         .onWindowCommand(.sendSelectionToAI) { _ in
             NotificationCenter.default.post(name: .getEditorSelection, object: nil)

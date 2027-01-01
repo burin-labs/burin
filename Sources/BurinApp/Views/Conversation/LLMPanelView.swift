@@ -135,6 +135,7 @@ struct LLMPanelView: View {
         self._agentFollowState = StateObject(
             wrappedValue: AgentFollowState(
                 projectRoot: conversation.projectRoot,
+                conversation: conversation,
                 defaults: conversation.userDefaults
             )
         )

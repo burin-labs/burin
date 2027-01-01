@@ -1,5 +1,6 @@
 import AcceptanceSupport
 import BurinCore
+import LSPClient
 import XCTest
 @testable import BurinApp
 
@@ -47,9 +48,7 @@ final class FrontWindowCommandTests: XCTestCase {
     /// Explain and Edit with Assistant ask the editors for their selection.
     func testOnlyTheEditorInFrontAnswersForItsSelection() throws {
         for name in ["one", "two"] {
-            let window = try MountedEditorWindow(files: ["\(name).txt": "text of \(name)"])
-            windows.append(window)
-            window.settle(1)
+            let window = try openProject(name)
             window.open("\(name).txt")
             try XCTUnwrap(window.textView).selectAll(nil)
         }
@@ -66,7 +65,68 @@ final class FrontWindowCommandTests: XCTestCase {
         }
     }
 
+    /// An assistant, a debugger or a project works on while another is in front.
+    func testAProjectBehindActsInItsOwnWindow() throws {
+        let one = try openProject("one")
+        let two = try openProject("two")
+        one.open("one.txt")
+        two.open("two.txt")
+        try "new".write(to: one.directory.appendingPathComponent("new.txt"), atomically: true, encoding: .utf8)
+        let frontProject = two.fileSystem.rootPath
+
+        // The assistant shows the file it works on.
+        let follow = AgentFollowState(projectRoot: one.directory.path, conversation: one.services.conversation)
+        follow.open(AgentFollowObservation(
+            id: "edit", toolCallID: "edit", toolName: "edit", toolKind: nil, filePath: one.path("new.txt"),
+            displayPath: "new.txt", line: nil, column: nil, selection: nil, createdAt: Date()
+        ))
+        one.settle(1)
+        XCTAssertEqual(one.services.selection.path, one.path("new.txt"))
+        XCTAssertEqual(two.services.selection.path, two.path("two.txt"), "the assistant behind opened its file in front")
+
+        // The debugger stops. There is one for the whole app.
+        let debugger = DebugManager()
+        debugger.window = one.services
+        let frame = DAPStackFrame(
+            id: 1, name: "main", source: DAPSource(name: "one.txt", path: one.path("one.txt")), line: 1, column: 1
+        )
+        Task { await debugger.selectFrame(frame) }
+        one.settle(1)
+        XCTAssertEqual(one.services.selection.path, one.path("one.txt"))
+        XCTAssertEqual(two.services.selection.path, two.path("two.txt"), "the debugger behind opened its file in front")
+
+        // The project behind moves to another folder.
+        let next = remotes.appendingPathComponent("next")
+        try FileManager.default.createDirectory(at: next, withIntermediateDirectories: true)
+        NotificationCenter.default.post(
+            name: .openRecentProject, object: one.services.conversation, userInfo: ["path": next.path]
+        )
+        XCTAssertTrue(one.wait(60) { one.fileSystem.rootPath == next.path }, "the project behind did not move")
+        XCTAssertEqual(two.fileSystem.rootPath, frontProject, "the project in front was switched")
+    }
+
+    /// Insert at Cursor, in a reply, changes a file.
+    func testCodeFromAReplyGoesIntoTheEditorInFront() throws {
+        let one = try openProject("one")
+        let two = try openProject("two")
+        one.open("one.txt")
+        two.open("two.txt")
+        NotificationCenter.default.post(name: .applyCodeInsertAtCursor, object: nil, userInfo: ["code": "new "])
+        two.settle(0.5)
+        let texts = try [one, two].map { try XCTUnwrap($0.textView).string }
+        for window in [one, two] { window.services.documents.all.values.forEach { $0.discardEdits() } }
+        XCTAssertEqual(texts[0], "text of one", "the file behind was changed")
+        XCTAssertTrue(texts[1].contains("new "), "the file in front was not changed")
+    }
+
     // MARK: -
+
+    private func openProject(_ name: String) throws -> MountedEditorWindow {
+        let window = try MountedEditorWindow(files: ["\(name).txt": "text of \(name)"])
+        windows.append(window)
+        window.settle(1)
+        return window
+    }
 
     private final class Answers: NSObject {
         private(set) var texts: [String] = []

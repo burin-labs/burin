@@ -21,7 +21,7 @@ extension EditorView {
             await configureConversation()
             NotificationCenter.default.post(
                 name: .focusAIChatInput,
-                object: nil,
+                object: services,
                 userInfo: [
                     AssistiveCommandUserInfoKey.insertText: request.prompt,
                     AssistiveCommandUserInfoKey.appendText: false,

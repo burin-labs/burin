@@ -225,7 +225,7 @@ extension DebugManager {
 
                 NotificationCenter.default.post(
                     name: .debugNavigateToLine,
-                    object: nil,
+                    object: window,
                     userInfo: [
                         "filePath": path,
                         "line": topFrame.line,
@@ -248,7 +248,7 @@ extension DebugManager {
 
             NotificationCenter.default.post(
                 name: .debugNavigateToLine,
-                object: nil,
+                object: window,
                 userInfo: [
                     "filePath": path,
                     "line": frame.line,

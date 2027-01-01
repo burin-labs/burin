@@ -5,6 +5,8 @@ import SwiftUI
 ///
 /// Menu commands and shortcuts are sent to the whole app. Only the window in
 /// front may act on one, so a view takes them through `onWindowCommand`.
+/// What a project does by itself, such as showing the file its assistant
+/// edits, names its window instead: see `EditorServices.takes(_:)`.
 @MainActor
 final class ProjectWindows {
     static let shared = ProjectWindows()
@@ -57,13 +59,14 @@ private struct WindowCommandModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content.onReceive(NotificationCenter.default.publisher(for: name)) { notification in
-            if services?.isInFront != false { perform(notification) }
+            if services?.takes(notification) != false { perform(notification) }
         }
     }
 }
 
 extension View {
-    /// Handles something the user asked for, in the front project window only.
+    /// Handles something the user asked for, in the front project window or in
+    /// the one the sender names.
     /// For news that every window should hear, use `onReceive`.
     func onWindowCommand(_ name: Notification.Name, perform: @escaping (Notification) -> Void) -> some View {
         modifier(WindowCommandModifier(name: name, perform: perform))

@@ -227,7 +227,8 @@ extension EditorView {
                 programOverride: program == activePath ? nil : program,
                 programArgs: args,
                 customLaunchArgs: extra.isEmpty ? nil : extra,
-                stopOnEntry: false
+                stopOnEntry: false,
+                in: services
             )
         }
     }
@@ -292,7 +293,7 @@ extension EditorView {
         conversation.pendingChatDebugLaunch = { [self] text in
             launchHarnDebug(task: text)
         }
-        NotificationCenter.default.post(name: .focusAIChatInput, object: nil)
+        NotificationCenter.default.post(name: .focusAIChatInput, object: services)
     }
 
     // MARK: - Helpers

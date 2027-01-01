@@ -24,6 +24,8 @@ struct CodeEditorView: View {
     @ObservedObject var lspManager = LSPManager.shared
     @ObservedObject var diagnosticsManager = DiagnosticsManager.shared
     @ObservedObject var gitGutter = GitGutterService.shared
+    /// The window this editor is in; an open file can change in one behind.
+    @Environment(\.projectWindowServices) var projectWindow
     @State var lineCount = 1
     @State var hoverPopover: String?
     @State var showRenameSheet = false

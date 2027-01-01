@@ -40,7 +40,8 @@ extension DebugManager {
         programOverride: String? = nil,
         programArgs: [String] = [],
         customLaunchArgs: [String: Any]? = nil,
-        stopOnEntry: Bool = false
+        stopOnEntry: Bool = false,
+        in window: EditorServices? = nil
     ) async -> LanguageStartResult {
         let ext = (filePath as NSString).pathExtension.lowercased()
 
@@ -115,7 +116,8 @@ extension DebugManager {
         await startSession(
             config: adapterConfig,
             projectRoot: projectRoot,
-            launchArgs: launchConfig
+            launchArgs: launchConfig,
+            in: window
         )
         return .started
     }
