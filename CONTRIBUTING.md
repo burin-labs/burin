@@ -29,6 +29,7 @@ installed, the Node tools that lint the documentation. Then:
 | Regenerate the Swift side of `host-core-ffi` after changing it (macOS) | `make bindings` |
 | Build and test the Swift package (macOS) | `make swift-build`, `make swift-test` |
 | Run the Harn pipeline regressions | `pnpm run test:harn` |
+| Move to another Harn release | `scripts/update-harn.sh vX.Y.Z` |
 
 Pass focused arguments with `ARGS`, for example `make test ARGS='-p burin-tui-util'`.
 Prerequisites are the Rust toolchain pinned in

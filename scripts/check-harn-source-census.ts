@@ -3,9 +3,8 @@
 // Print which Harn every crate in this build resolves from, and refuse a graph
 // that is split across more than one.
 //
-// `check-harn-crate-pin.ts` reads the committed pins and the lockfile, which is
-// what a repository gate needs. This reads Cargo's resolution instead, so it
-// also sees a `paths` override, the one redirect that leaves no trace in the
+// This reads Cargo's resolution rather than the committed lockfile, so it also
+// sees a `paths` override, the one redirect that leaves no trace in the
 // lock and the mechanism behind a build that once redirected a single crate
 // while claiming the whole runtime had moved.
 //
