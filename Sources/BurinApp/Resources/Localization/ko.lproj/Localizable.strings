@@ -1832,6 +1832,7 @@
 "Never refreshed" = "아직 새로고침되지 않음";
 "New" = "새로 만들기";
 "New Canvas" = "새 캔버스";
+"New commits arrived. Check that your line comments are still on the right lines." = "새 커밋이 있습니다. 줄 댓글이 올바른 줄에 있는지 확인하세요.";
 "New File" = "새 파일";
 "New File..." = "새 파일...";
 "New Folder" = "새 폴더";

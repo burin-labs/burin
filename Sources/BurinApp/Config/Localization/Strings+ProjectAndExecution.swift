@@ -247,6 +247,7 @@ extension L10n {
         static let loading = String(localized: "Loading pull requests...")
         static let retry = String(localized: "Retry")
         static let empty = String(localized: "No pull requests")
+        static let commentsMayHaveMoved = String(localized: "New commits arrived. Check that your line comments are still on the right lines.")
         static let draft = String(localized: "Draft")
         static func emptyForState(_ state: String) -> String {
             String(localized: "No \(state) PRs found")

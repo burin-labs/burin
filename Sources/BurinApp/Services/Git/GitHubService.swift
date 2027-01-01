@@ -25,6 +25,9 @@ final class GitHubService: ObservableObject {
     private var token: String = ""
     /// `owner/name` of the open project.
     @Published private(set) var repositoryFullName: String?
+    /// The reviews begun and not sent, by repository and number. Leaving a pull
+    /// request or its project keeps them.
+    private var drafts: [String: PullRequestReview] = [:]
     /// The list asked for last. An answer to any other comes too late.
     private var listing: UUID?
     private let session: URLSession
@@ -56,49 +59,27 @@ final class GitHubService: ObservableObject {
         (listing, isLoading, error) = (nil, false, nil)
     }
 
-    /// Every pull request starts with an empty review.
-    func open(_ pullRequest: GitHubPR?) { review = pullRequest.map(PullRequestReview.init) }
+    /// Brings back the review begun for it earlier, if there is one.
+    func open(_ pullRequest: GitHubPR?) {
+        drafts = drafts.filter { $0.value.hasText }
+        review = pullRequest.map { pullRequest in
+            let name = "\(pullRequest.repository)#\(pullRequest.number)"
+            let opened = drafts[name] ?? PullRequestReview(pullRequest)
+            opened.files = nil
+            drafts[name] = opened
+            return opened
+        }
+    }
 
     func detectRepo(projectRoot: String) async {
         if self.projectRoot != projectRoot { leave(self.projectRoot) }
         self.projectRoot = projectRoot
-        let output = await runGit(["remote", "get-url", "origin"], at: projectRoot)
+        let before = repositoryFullName
+        repositoryFullName = nil
+        let address = await runGit(["remote", "get-url", "origin"], at: projectRoot)
         guard self.projectRoot == projectRoot else { return }
-        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-
-        // Parse SSH: git@github.com:owner/repo.git
-        if trimmed.hasPrefix("git@github.com:") {
-            let path = String(trimmed.dropFirst("git@github.com:".count))
-            parseOwnerRepo(from: path)
-            return
-        }
-
-        // Parse HTTPS: https://github.com/owner/repo.git
-        if let url = URL(string: trimmed) {
-            let components = url.pathComponents.filter { $0 != "/" }
-            if components.count >= 2 {
-                repositoryFullName = "\(components[0])/\(components[1].replacingOccurrences(of: ".git", with: ""))"
-            }
-            return
-        }
-
-        // Fallback: try splitting on github.com
-        if trimmed.contains("github.com") {
-            let parts = trimmed.components(separatedBy: "github.com")
-            if let tail = parts.last {
-                let cleaned = tail.trimmingCharacters(in: CharacterSet(charactersIn: "/:"))
-                parseOwnerRepo(from: cleaned)
-            }
-        }
-    }
-
-    private func parseOwnerRepo(from path: String) {
-        let cleaned = path.replacingOccurrences(of: ".git", with: "")
-        let parts = cleaned.components(separatedBy: "/")
-        if parts.count >= 2 {
-            repositoryFullName = "\(parts[0])/\(parts[1])"
-        }
+        repositoryFullName = GitHubRemote.repository(ofAddress: address)
+        if repositoryFullName != before { (pullRequests, listing, isLoading) = ([], nil, false) }
     }
 
     // MARK: - Pull requests
@@ -145,13 +126,31 @@ final class GitHubService: ObservableObject {
         isLoading = false
     }
 
-    func fetchPRDetail(of pr: GitHubPR) async -> GitHubPR? {
-        await fetch(path: "/repos/\(pr.repository)/pulls/\(pr.number)")
-    }
-
-    func fetchPRFiles(of pr: GitHubPR) async -> [GitHubPRFile] {
-        let queryItems = [URLQueryItem(name: "per_page", value: "100")]
-        return await fetch(path: "/repos/\(pr.repository)/pulls/\(pr.number)/files", queryItems: queryItems) ?? []
+    /// Gets the newest version of the pull request and its files for `review`.
+    func load(_ review: PullRequestReview) async {
+        let mine = UUID()
+        (review.loading, review.loadingError) = (mine, nil)
+        let pr = review.pullRequest
+        let path = "/repos/\(pr.repository)/pulls/\(pr.number)"
+        do {
+            var newest: GitHubPR = try await get(path: path)
+            while true {
+                let files: [GitHubPRFile] = try await get(
+                    path: path + "/files", queryItems: [URLQueryItem(name: "per_page", value: "100")]
+                )
+                // GitHub doesn't say which commit the files are of.
+                let asked = newest
+                newest = try await get(path: path)
+                guard review.loading == mine else { return }
+                guard newest.headSha == asked.headSha else { continue }
+                (review.pullRequest, review.files) = (newest, files)
+                break
+            }
+        } catch {
+            guard review.loading == mine else { return }
+            if !Task.isCancelled { review.loadingError = error.localizedDescription }
+        }
+        review.loading = nil
     }
 
     func fetchPRReviews(of pr: GitHubPR) async -> [GitHubReview] {
@@ -171,65 +170,58 @@ final class GitHubService: ObservableObject {
     private func fetch<T: Decodable>(path: String, queryItems: [URLQueryItem] = []) async -> T? {
         let asked = projectRoot
         do {
-            let data = try await request(path: path, queryItems: queryItems)
-            return try decoder.decode(T.self, from: data)
+            return try await get(path: path, queryItems: queryItems)
         } catch {
-            report(error, from: asked)
+            // A project that was left since shows its errors to nobody.
+            if asked == projectRoot, !Task.isCancelled { self.error = error.localizedDescription }
             return nil
         }
     }
 
+    private func get<T: Decodable>(path: String, queryItems: [URLQueryItem] = []) async throws -> T {
+        try decoder.decode(T.self, from: await request(path: path, queryItems: queryItems))
+    }
+
     // MARK: - Review actions
 
-    /// Empties the review once GitHub has it.
+    /// Empties the review once GitHub has it. Nothing is sent for files that
+    /// aren't on screen, or while the last thing sent is on its way.
     func submit(_ review: PullRequestReview, as event: ReviewEvent) async -> Bool {
-        let pr = review.pullRequest
-        let path = "/repos/\(pr.repository)/pulls/\(pr.number)/reviews"
-
-        var payload: [String: Any] = [
+        guard review.canSubmit else { return false }
+        let payload: [String: Any] = [
+            // Otherwise GitHub takes the newest commit, which nobody may have read.
+            "commit_id": review.pullRequest.headSha,
             "body": review.body,
-            "event": event.rawValue
-        ]
-
-        if !review.comments.isEmpty {
-            payload["comments"] = review.comments.map { comment in
-                [
-                    "path": comment.path,
-                    "line": comment.line,
-                    "body": comment.body,
-                    "side": comment.side
-                ] as [String: Any]
+            "event": event.rawValue,
+            "comments": review.comments.map { comment in
+                ["path": comment.path, "line": comment.line, "body": comment.body, "side": comment.side] as [String: Any]
             }
-        }
-
-        let asked = projectRoot
-        do {
-            _ = try await request(path: path, method: "POST", body: payload)
-            (review.body, review.comments) = ("", [])
-            return true
-        } catch {
-            report(error, from: asked)
-            return false
-        }
+        ]
+        guard await send(payload, to: "reviews", for: review) else { return false }
+        (review.body, review.comments) = ("", [])
+        return true
     }
 
-    func replyToComment(_ pr: GitHubPR, commentId: Int, body: String) async -> Bool {
-        let path = "/repos/\(pr.repository)/pulls/\(pr.number)/comments/\(commentId)/replies"
-        let payload: [String: Any] = ["body": body]
-
-        let asked = projectRoot
-        do {
-            _ = try await request(path: path, method: "POST", body: payload)
-            return true
-        } catch {
-            report(error, from: asked)
-            return false
-        }
+    /// Sends the reply written in `review` to one of its pull request's comments.
+    func reply(to commentId: Int, in review: PullRequestReview) async -> Bool {
+        guard !review.isSending, let body = review.replies[commentId], !body.isEmpty,
+              await send(["body": body], to: "comments/\(commentId)/replies", for: review) else { return false }
+        review.replies[commentId] = nil
+        if review.replyingTo == commentId { review.replyingTo = nil }
+        return true
     }
 
-    /// A project that was left since shows its errors to nobody.
-    private func report(_ error: Error, from project: String?) {
-        if project == projectRoot, !Task.isCancelled { self.error = error.localizedDescription }
+    private func send(_ payload: [String: Any], to place: String, for review: PullRequestReview) async -> Bool {
+        (review.isSending, review.sendingError) = (true, nil)
+        defer { review.isSending = false }
+        let pr = review.pullRequest
+        do {
+            _ = try await request(path: "/repos/\(pr.repository)/pulls/\(pr.number)/\(place)", method: "POST", body: payload)
+            return true
+        } catch {
+            review.sendingError = error.localizedDescription
+            return false
+        }
     }
 
     // MARK: - Networking
@@ -286,9 +278,25 @@ final class GitHubService: ObservableObject {
 /// A review being written. It can't be sent to any pull request but its own.
 @MainActor
 final class PullRequestReview: ObservableObject {
-    let pullRequest: GitHubPR
+    /// The version its files are of, once they are here.
+    @Published fileprivate(set) var pullRequest: GitHubPR
+    @Published fileprivate(set) var files: [GitHubPRFile]?
+    @Published fileprivate(set) var loading: UUID?
+    @Published fileprivate(set) var loadingError: String?
+
     @Published var body = ""
     @Published var comments: [DraftReviewComment] = []
+    /// By the comment they answer.
+    @Published var replies: [Int: String] = [:]
+    @Published var replyingTo: Int?
+    /// What is being sent must not change, nor go out twice.
+    @Published fileprivate(set) var isSending = false
+    @Published fileprivate(set) var sendingError: String?
+
+    var canSubmit: Bool { files != nil && !isSending }
+    var hasText: Bool { !body.isEmpty || !comments.isEmpty || replies.contains { !$0.value.isEmpty } }
+    /// Somebody pushed since they were written.
+    var commentsMayHaveMoved: Bool { comments.contains { $0.commit != pullRequest.headSha } }
 
     init(_ pullRequest: GitHubPR) { self.pullRequest = pullRequest }
 }

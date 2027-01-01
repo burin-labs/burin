@@ -165,6 +165,8 @@ struct GitHubPRListView: View {
 
     private func refresh() {
         Task {
+            // The project's remote may be another one by now.
+            if let projectRoot { await gitHubService.detectRepo(projectRoot: projectRoot) }
             await gitHubService.fetchPRs(
                 state: filterState,
                 author: filterAuthor.isEmpty ? nil : filterAuthor

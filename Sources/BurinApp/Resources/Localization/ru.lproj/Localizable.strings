@@ -1832,6 +1832,7 @@
 "Never refreshed" = "Никогда не обновлялось";
 "New" = "Новое";
 "New Canvas" = "Новый Canvas";
+"New commits arrived. Check that your line comments are still on the right lines." = "Появились новые коммиты. Проверьте, что комментарии всё ещё стоят на нужных строках.";
 "New File" = "Новый файл";
 "New File..." = "Новый файл...";
 "New Folder" = "Новая папка";

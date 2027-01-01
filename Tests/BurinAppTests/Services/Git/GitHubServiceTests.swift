@@ -52,6 +52,23 @@ final class GitHubServiceTests: XCTestCase {
         XCTAssertEqual(service.pullRequests.map(\.repository), ["example/second", "example/second"])
     }
 
+    /// The same folder can get another remote, or lose it.
+    func testAProjectsRemoteIsReadAgain() async throws {
+        let root = try project("first", remote: "example/first")
+        await service.detectRepo(projectRoot: root)
+        let listing = Task { await service.fetchPRs() }
+        try await nextRequest().answer(200, list("example/first"))
+        await listing.value
+
+        try writeRemote("https://github.com/example/moved", in: root)
+        await service.detectRepo(projectRoot: root)
+        XCTAssertEqual(service.repositoryFullName, "example/moved")
+        XCTAssertEqual(service.pullRequests.count, 0)
+        try writeRemote(nil, in: root)
+        await service.detectRepo(projectRoot: root)
+        XCTAssertNil(service.repositoryFullName)
+    }
+
     /// Two windows, each with a project whose pull request 7 is open.
     func testWhatAWindowWritesGoesToItsOwnPullRequest() async throws {
         let windows = [EditorServices(gitHubService: service), EditorServices(gitHubService: makeService())]
@@ -61,57 +78,155 @@ final class GitHubServiceTests: XCTestCase {
         let first = windows[0].gitHubService
         XCTAssertEqual(first.repositoryFullName, "example/first")
         let review = try XCTUnwrap(first.review)
-        review.body = "Good"
-        review.comments = [DraftReviewComment(path: "main.go", line: 3, body: "Why?", side: "RIGHT")]
 
         for event in [ReviewEvent.comment, .approve, .requestChanges] {
             review.body = "Good"
+            review.comments = [comment(on: "abc")]
             let sending = Task { await first.submit(review, as: event) }
             let sent = try await expectWrite("https://api.github.com/repos/example/first/pulls/7/reviews")
             XCTAssertEqual(sent["event"] as? String, event.rawValue)
             XCTAssertEqual(sent["body"] as? String, "Good")
+            XCTAssertEqual(sent["commit_id"] as? String, "abc")
+            XCTAssertEqual((sent["comments"] as? [[String: Any]])?.first?["line"] as? Int, 3)
             let isSent = await sending.value
             XCTAssertTrue(isSent)
-            XCTAssertEqual(review.body, "")
+            XCTAssertFalse(review.hasText)
         }
 
-        let replying = Task { await first.replyToComment(review.pullRequest, commentId: 42, body: "Because") }
+        review.replies = [42: "Because"]
+        let replying = Task { await first.reply(to: 42, in: review) }
         let sent = try await expectWrite("https://api.github.com/repos/example/first/pulls/7/comments/42/replies")
         XCTAssertEqual(sent["body"] as? String, "Because")
         let isSent = await replying.value
         XCTAssertTrue(isSent)
+        XCTAssertFalse(review.hasText)
     }
 
     /// Even when the same window has gone on to another project meanwhile.
     func testAReviewStillGoesToItsOwnRepositoryAfterTheProjectIsLeft() async throws {
         try await openPullRequest(in: service, of: "first")
         let review = try XCTUnwrap(service.review)
+        review.body = "Good"
         try await openPullRequest(in: service, of: "second")
         let sending = Task { await service.submit(review, as: .approve) }
         _ = try await expectWrite("https://api.github.com/repos/example/first/pulls/7/reviews")
         _ = await sending.value
     }
 
-    func testAReviewStaysWithItsPullRequest() async throws {
+    /// Approving the newest commit would approve what nobody here has read.
+    func testAReviewIsOfTheCommitOnScreen() async throws {
+        // Somebody pushes between the list and the files, and again while the files load.
+        try await openPullRequest(in: service, of: "first", heads: ["two", "three", "three"])
+        let review = try XCTUnwrap(service.review)
+        XCTAssertEqual(review.pullRequest.headSha, "three")
+        XCTAssertEqual(review.files?.map(\.filename), ["three.go"])
+
+        let checking = Task { await service.fetchPRChecks(of: review.pullRequest) }
+        let checks = try await nextRequest()
+        XCTAssertEqual(checks.request.url?.path, "/repos/example/first/commits/three/check-runs")
+        checks.answer(200, #"{"total_count": 0, "check_runs": []}"#)
+        _ = await checking.value
+
+        let sending = Task { await service.submit(review, as: .approve) }
+        let sent = try await expectWrite("https://api.github.com/repos/example/first/pulls/7/reviews")
+        XCTAssertEqual(sent["commit_id"] as? String, "three")
+        _ = await sending.value
+    }
+
+    func testNothingIsSentBeforeTheFilesAreOnScreen() async throws {
+        try await openPullRequest(in: service, of: "first")
+        let pullRequest = try XCTUnwrap(service.pullRequests.last)
+        service.open(pullRequest)
+        let review = try XCTUnwrap(service.review)
+        let loading = Task { await service.load(review) }
+        try await nextRequest().answer(500, "")
+        await loading.value
+        XCTAssertNotNil(review.loadingError)
+        XCTAssertFalse(review.canSubmit)
+        let isSent = await service.submit(review, as: .approve)
+        XCTAssertFalse(isSent)
+        XCTAssertEqual(FakeGitHub.requests.count, 0)
+    }
+
+    func testADraftWaitsForItsPullRequest() async throws {
         try await openPullRequest(in: service, of: "first")
         let pullRequests = service.pullRequests
-        XCTAssertEqual(pullRequests.map(\.number), [7, 8])
         let review = try XCTUnwrap(service.review)
         review.body = "Half a review"
-        review.comments = [DraftReviewComment(path: "main.go", line: 3, body: "Why?", side: "RIGHT")]
+        review.comments = [comment(on: "abc")]
+        review.replies = [42: "Half a reply"]
 
         service.open(pullRequests[1])
         XCTAssertEqual(service.review?.pullRequest.number, 8)
-        XCTAssertEqual(service.review?.body, "")
-        XCTAssertEqual(service.review?.comments.count, 0)
+        XCTAssertEqual(service.review?.hasText, false)
+        service.open(nil)
+        // The other project has a pull request 7 too.
+        try await openPullRequest(in: service, of: "second")
+        XCTAssertEqual(service.review?.hasText, false)
+
+        try await openPullRequest(in: service, of: "first", heads: ["abc", "abc"])
+        let back = try XCTUnwrap(service.review)
+        XCTAssertEqual(back.body, "Half a review")
+        XCTAssertEqual(back.comments.map(\.body), ["Why?"])
+        XCTAssertEqual(back.replies, [42: "Half a reply"])
+        XCTAssertFalse(back.commentsMayHaveMoved)
+
+        service.open(nil)
+        try await openPullRequest(in: service, of: "first", heads: ["newer", "newer"])
+        XCTAssertEqual(service.review?.body, "Half a review")
+        XCTAssertEqual(service.review?.pullRequest.headSha, "newer")
+        XCTAssertEqual(service.review?.commentsMayHaveMoved, true)
     }
 
-    private func openPullRequest(in service: GitHubService, of name: String) async throws {
+    func testWhatIsBeingSentGoesOnce() async throws {
+        try await openPullRequest(in: service, of: "first")
+        let review = try XCTUnwrap(service.review)
+        (review.body, review.replies) = ("Good", [42: "Because"])
+        for send in [{ await self.service.submit(review, as: .approve) }, { await self.service.reply(to: 42, in: review) }] {
+            let sending = Task { await send() }
+            let sent = try await nextRequest()
+            XCTAssertTrue(review.isSending)
+            XCTAssertFalse(review.canSubmit)
+            let reviewAgain = await service.submit(review, as: .approve)
+            let replyAgain = await service.reply(to: 42, in: review)
+            XCTAssertFalse(reviewAgain || replyAgain)
+            XCTAssertEqual(FakeGitHub.requests.count, 0)
+
+            sent.answer(500, "")
+            let isSent = await sending.value
+            XCTAssertFalse(isSent)
+            XCTAssertNotNil(review.sendingError)
+            XCTAssertTrue(review.canSubmit)
+        }
+        XCTAssertEqual(review.body, "Good")
+        XCTAssertEqual(review.replies, [42: "Because"])
+    }
+
+    private func comment(on commit: String) -> DraftReviewComment {
+        DraftReviewComment(path: "main.go", line: 3, body: "Why?", side: "RIGHT", commit: commit)
+    }
+
+    /// Opens pull request 7. `heads` are its newest commits each time GitHub is asked.
+    private func openPullRequest(in service: GitHubService, of name: String, heads: [String] = ["abc", "abc"]) async throws {
         await service.detectRepo(projectRoot: try project(name, remote: "example/\(name)"))
         let listing = Task { await service.fetchPRs() }
         try await nextRequest().answer(200, list("example/\(name)"))
         await listing.value
         service.open(try XCTUnwrap(service.pullRequests.first))
+        let review = try XCTUnwrap(service.review)
+        XCTAssertFalse(review.canSubmit)
+        let loading = Task { await service.load(review) }
+        for (index, head) in heads.enumerated() {
+            if index > 0 {
+                let files = try await nextRequest()
+                XCTAssertEqual(files.request.url?.path, "/repos/example/\(name)/pulls/7/files")
+                files.answer(200, #"[{"sha": "1", "filename": "\#(head).go", "status": "modified", "additions": 1, "deletions": 0}]"#)
+            }
+            let detail = try await nextRequest()
+            XCTAssertEqual(detail.request.url?.path, "/repos/example/\(name)/pulls/7")
+            detail.answer(200, pullRequest(7, "example/\(name)", head: head))
+        }
+        await loading.value
     }
 
     /// Answers the next request, which must be a write to `address`, and returns what it wrote.
@@ -132,13 +247,15 @@ final class GitHubServiceTests: XCTestCase {
     }
 
     private func list(_ repository: String) -> String {
-        "[" + [7, 8].map { number in
-            """
-            {"id": \(number), "number": \(number), "title": "A change", "state": "open", "user": {"id": 1, "login": "someone", "avatar_url": ""},
-             "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
-             "head": {"ref": "change", "sha": "abc"}, "base": {"ref": "main", "sha": "def", "repo": {"full_name": "\(repository)"}}}
-            """
-        }.joined(separator: ",") + "]"
+        "[" + [7, 8].map { pullRequest($0, repository, head: "abc") }.joined(separator: ",") + "]"
+    }
+
+    private func pullRequest(_ number: Int, _ repository: String, head: String) -> String {
+        """
+        {"id": \(number), "number": \(number), "title": "A change", "state": "open", "user": {"id": 1, "login": "someone", "avatar_url": ""},
+         "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+         "head": {"ref": "change", "sha": "\(head)"}, "base": {"ref": "main", "sha": "def", "repo": {"full_name": "\(repository)"}}}
+        """
     }
 
     private func project(_ name: String, remote: String?) throws -> String {
@@ -149,15 +266,19 @@ final class GitHubServiceTests: XCTestCase {
             try FileManager.default.createDirectory(at: git.appendingPathComponent(name), withIntermediateDirectories: true)
         }
         try "ref: refs/heads/main\n".write(to: git.appendingPathComponent("HEAD"), atomically: true, encoding: .utf8)
-        let config = remote.map { "[remote \"origin\"]\n\turl = https://github.com/\($0).git\n" } ?? ""
-        try ("[core]\n\trepositoryformatversion = 0\n" + config)
-            .write(to: git.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        try writeRemote(remote.map { "https://github.com/\($0).git" }, in: root.path)
         return root.path
+    }
+
+    private func writeRemote(_ address: String?, in root: String) throws {
+        let remote = address.map { "[remote \"origin\"]\n\turl = \($0)\n" } ?? ""
+        try ("[core]\n\trepositoryformatversion = 0\n" + remote)
+            .write(toFile: root + "/.git/config", atomically: true, encoding: .utf8)
     }
 }
 
 /// Holds each request until the test answers it. Nothing leaves this Mac.
-private final class FakeGitHub: URLProtocol, @unchecked Sendable {
+private final class FakeGitHub: URLProtocol {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var waiting: [FakeGitHub] = []
 

@@ -1832,6 +1832,7 @@
 "Never refreshed" = "Jamais actualisé";
 "New" = "Nouveau";
 "New Canvas" = "Nouveau canevas";
+"New commits arrived. Check that your line comments are still on the right lines." = "De nouveaux commits sont arrivés. Vérifiez que vos commentaires sont toujours sur les bonnes lignes.";
 "New File" = "Nouveau fichier";
 "New File..." = "Nouveau fichier...";
 "New Folder" = "Nouveau dossier";

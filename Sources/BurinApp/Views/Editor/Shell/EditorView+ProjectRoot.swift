@@ -100,7 +100,10 @@ extension EditorView {
                 .padding(.vertical, 6)
                 Divider()
 
-                GitHubPRDetailView(review: review, gitHubService: gitHubService).id(ObjectIdentifier(review))
+                GitHubPRDetailView(review: review, gitHubService: gitHubService) { pullRequest in
+                    if conversation.startReviewWithAITurn(of: pullRequest) { showPRPanel = false }
+                }
+                .id(ObjectIdentifier(review))
             }
         } else {
             GitHubPRListView(

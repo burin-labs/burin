@@ -1832,6 +1832,7 @@
 "Never refreshed" = "未更新";
 "New" = "新規";
 "New Canvas" = "新しいキャンバス";
+"New commits arrived. Check that your line comments are still on the right lines." = "新しいコミットがあります。行コメントが正しい行に付いているか確認してください。";
 "New File" = "新規ファイル";
 "New File..." = "新規ファイル...";
 "New Folder" = "新規フォルダ";

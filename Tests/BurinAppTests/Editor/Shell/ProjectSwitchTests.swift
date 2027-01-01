@@ -125,10 +125,23 @@ final class ProjectSwitchTests: XCTestCase {
     /// Its review would be out of sight of the project it is about.
     func testAPullRequestClosesWithItsProject() throws {
         try openWindow()
-        open("first")
+        try closesItsPullRequest(whenLeaving: "first")
+    }
+
+    func testAPullRequestClosesWithAProjectOpenedThroughALink() throws {
+        try openWindow()
+        try FileManager.default.createSymbolicLink(atPath: path("linked"), withDestinationPath: path("first"))
+        defer { gate.letGo(path("linked")) }
+        try closesItsPullRequest(whenLeaving: "linked")
+    }
+
+    private func closesItsPullRequest(whenLeaving project: String) throws {
+        open(project)
         let service = window.services.gitHubService
+        let root = try XCTUnwrap(window.fileSystem.rootPath)
         var isDetected = false
-        Task { await service.detectRepo(projectRoot: path("first")); isDetected = true }
+        // As its panel does when it shows.
+        Task { await service.detectRepo(projectRoot: root); isDetected = true }
         TestWait.until("the repository looked up") { isDetected }
         let json = """
         {"id": 1, "number": 7, "title": "A change", "state": "open", "user": {"id": 1, "login": "someone", "avatar_url": ""},

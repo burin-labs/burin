@@ -1832,6 +1832,7 @@
 "Never refreshed" = "从未刷新";
 "New" = "新建";
 "New Canvas" = "新建画布";
+"New commits arrived. Check that your line comments are still on the right lines." = "有新的提交。请检查行评论是否仍在正确的行上。";
 "New File" = "新建文件";
 "New File..." = "新建文件...";
 "New Folder" = "新建文件夹";

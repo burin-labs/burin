@@ -58,31 +58,22 @@ extension GitHubPRDetailView {
             ForEach(comments) { comment in
                 CommentView(
                     comment: comment,
-                    isReplying: replyingToCommentId == comment.id,
-                    replyBody: replyingToCommentId == comment.id ? $replyBody : .constant(""),
-                    onReplyTap: {
-                        replyingToCommentId = comment.id
-                        replyBody = ""
-                    },
+                    isReplying: review.replyingTo == comment.id,
+                    replyBody: Binding { review.replies[comment.id] ?? "" } set: { review.replies[comment.id] = $0 },
+                    onReplyTap: { review.replyingTo = comment.id },
                     onSubmitReply: {
                         Task {
-                            let success = await gitHubService.replyToComment(
-                                pr,
-                                commentId: comment.id,
-                                body: replyBody
-                            )
-                            if success {
-                                replyingToCommentId = nil
-                                replyBody = ""
+                            if await gitHubService.reply(to: comment.id, in: review) {
                                 self.comments = await gitHubService.fetchPRComments(of: pr)
                             }
                         }
                     },
                     onCancelReply: {
-                        replyingToCommentId = nil
-                        replyBody = ""
+                        review.replyingTo = nil
+                        review.replies[comment.id] = nil
                     }
                 )
+                .disabled(review.isSending)
             }
         }
         .padding(6)
@@ -110,7 +101,14 @@ extension GitHubPRDetailView {
                     .foregroundColor(BurinColors.danger)
                     .buttonStyle(.plain)
                     .plainButtonHover()
+                    .disabled(review.isSending)
                 }
+            }
+            if review.commentsMayHaveMoved {
+                reviewNotice(L10n.PullRequests.commentsMayHaveMoved, color: BurinColors.warning)
+            }
+            if let error = review.sendingError {
+                reviewNotice(error, color: BurinColors.danger)
             }
 
             reviewBarInputRow
@@ -118,11 +116,20 @@ extension GitHubPRDetailView {
         .padding(10)
     }
 
+    private func reviewNotice(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.burin(BurinFontSize.label))
+            .foregroundColor(color)
+            .lineLimit(4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     var reviewBarInputRow: some View {
         HStack(spacing: 6) {
             TextField("Review summary...", text: $review.body)
                 .textFieldStyle(.burin)
                 .font(.burin(BurinFontSize.body))
+                .disabled(review.isSending)
 
             Button(action: startPRMonitor) {
                 HStack(spacing: 3) {
@@ -149,13 +156,7 @@ extension GitHubPRDetailView {
             .disabled(isMonitoringPR || gitHubService.projectRoot == nil)
 
             // Hand the PR off to the agent for an advisory code review.
-            Button(action: {
-                NotificationCenter.default.post(
-                    name: .reviewWithAI,
-                    object: nil,
-                    userInfo: ["prNumber": pr.number]
-                )
-            }, label: {
+            Button(action: { onReviewWithAI(pr) }, label: {
                 HStack(spacing: 3) {
                     Image(systemName: "sparkles")
                         .font(.burin(BurinFontSize.caption))
@@ -198,6 +199,7 @@ extension GitHubPRDetailView {
             }
             .menuStyle(.borderlessButton)
             .frame(width: 80)
+            .disabled(!review.canSubmit)
         }
         .overlay(alignment: .topLeading) {
             if let monitorStatus {
@@ -247,7 +249,8 @@ extension GitHubPRDetailView {
                             path: draftCommentPath,
                             line: draftCommentLine,
                             body: draftCommentBody,
-                            side: draftCommentSide
+                            side: draftCommentSide,
+                            commit: pr.headSha
                         ))
                     }
                     showingCommentDraft = false
@@ -262,24 +265,15 @@ extension GitHubPRDetailView {
 
     // MARK: - Actions
 
-    func loadDetail() {
-        isLoadingDetail = true
-        Task {
-            async let detailResult = gitHubService.fetchPRDetail(of: pr)
-            async let filesResult = gitHubService.fetchPRFiles(of: pr)
-            async let reviewsResult = gitHubService.fetchPRReviews(of: pr)
-            async let commentsResult = gitHubService.fetchPRComments(of: pr)
-
-            detailedPR = await detailResult
-            files = await filesResult
-            reviews = await reviewsResult
-            comments = await commentsResult
-
-            // Fetch checks using the PR head commit SHA
-            checks = await gitHubService.fetchPRChecks(of: pr)
-
-            isLoadingDetail = false
-        }
+    func loadDetail() async {
+        await gitHubService.load(review)
+        guard review.files != nil else { return }
+        async let reviewsResult = gitHubService.fetchPRReviews(of: pr)
+        async let commentsResult = gitHubService.fetchPRComments(of: pr)
+        async let checksResult = gitHubService.fetchPRChecks(of: pr)
+        reviews = await reviewsResult
+        comments = await commentsResult
+        checks = await checksResult
     }
 
     func submitReview(event: ReviewEvent) {

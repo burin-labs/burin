@@ -252,4 +252,6 @@ struct DraftReviewComment: Identifiable {
     let line: Int
     let body: String
     let side: String
+    /// The commit whose line this is.
+    let commit: String
 }
