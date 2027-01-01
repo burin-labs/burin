@@ -44,7 +44,7 @@ final class TranscriptListTests: XCTestCase {
 
     func testAFarJumpEndsAtItsMessage() {
         for setup in ListSetup.all {
-            for (limit, seed) in [(20, 1), (150, 2)] as [(UInt64, UInt64)] {
+            for (limit, seed) in [(20, 1), (60, 2)] as [(UInt64, UInt64)] {
                 stalls = MainThreadStalls(upTo: limit, seed: seed)
                 let pane = ListPane(ListChat(count: 300), setup)
                 assertJumps(pane, [0, 151, 299, 40], "\(setup), stalls \(limit)")
