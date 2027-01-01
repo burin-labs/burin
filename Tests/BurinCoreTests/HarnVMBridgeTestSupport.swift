@@ -385,7 +385,7 @@ func makeHarnTestBridge(binaryPath: String, config: HarnVMConfig) -> HarnVMBridg
 /// Waits until the fake Harn, a process of its own, has logged what a test looks for.
 /// A line may be half written when it is read; the next look sees all of it.
 private func logged<Found>(_ what: String, in log: URL, _ read: @Sendable (URL) throws -> Found?) async -> Found? {
-    await TestWait.until("\(what) in the fake Harn's log", lastSeen: { fakeHarnLogMethods(in: log) }) {
+    await TestWait.until("\(what) in the fake Harn's log", lastSeen: fakeHarnLogMethods(in: log)) {
         (try? read(log)) != nil
     }
     return try? read(log)

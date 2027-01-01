@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import SwiftUI
 import XCTest
@@ -52,6 +53,9 @@ final class EditorFirstClickTests: XCTestCase {
         NSApplication.shared.postEvent(try mouseEvent(.leftMouseUp, at: point), atStart: false)
         textView.mouseDown(with: try mouseEvent(.leftMouseDown, at: point))
         settle()
+        TestWait.until("the caret where the click was", lastSeen: "\(textView.selectedRange())") {
+            textView.selectedRange() == NSRange(location: target, length: 0)
+        }
 
         XCTAssertTrue(window.firstResponder === textView)
         XCTAssertEqual(textView.selectedRange(), NSRange(location: target, length: 0))
@@ -77,7 +81,9 @@ final class EditorFirstClickTests: XCTestCase {
 
     /// Lets the work the editor deferred to later run-loop turns finish.
     private func settle() {
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        TestWait.steady("the caret and the text's size", turns: 30) {
+            [NSRect(x: textView.selectedRange().location, y: textView.selectedRange().length, width: 0, height: 0), textView.frame]
+        }
     }
 
     private static func findTextView(in view: NSView) -> NativeEditorTextView? {

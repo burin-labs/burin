@@ -7,12 +7,13 @@ import XCTest
 ///
 /// The limit only decides how long a broken test takes to fail.
 public enum TestWait {
-    /// Runs the main run loop until `reached` holds. `what` completes "never saw …".
+    /// Runs the main run loop until `reached` holds. `what` completes "never saw …";
+    /// `lastSeen` is worked out only when the wait gives up.
     @MainActor
     @discardableResult
     public static func until(
         _ what: String, limit: TimeInterval = 60, file: StaticString = #filePath, line: UInt = #line,
-        lastSeen: () -> String = { "" }, _ reached: () -> Bool
+        lastSeen: @autoclosure () -> String = "", _ reached: () -> Bool
     ) -> Bool {
         let start = Date()
         while !reached() {
@@ -30,7 +31,7 @@ public enum TestWait {
     @discardableResult
     public static func until(
         _ what: String, limit: TimeInterval = 60, file: StaticString = #filePath, line: UInt = #line,
-        lastSeen: () -> String = { "" }, _ reached: () -> Bool
+        lastSeen: @autoclosure () -> String = "", _ reached: () -> Bool
     ) async -> Bool {
         let start = Date()
         while !reached() {

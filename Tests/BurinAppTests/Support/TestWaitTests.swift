@@ -14,7 +14,7 @@ final class TestWaitTests: XCTestCase {
         XCTExpectFailure("The wait must fail.") {
             $0.compactDescription.contains("never saw the new title") && $0.compactDescription.contains("last seen: old")
         }
-        XCTAssertFalse(TestWait.until("the new title", limit: 0.05, lastSeen: { "old" }) { false })
+        XCTAssertFalse(TestWait.until("the new title", limit: 0.05, lastSeen: "old") { false })
     }
 
     func testAnAsyncWaitLetsMainActorTasksRun() async {
