@@ -71,9 +71,6 @@ final class TranscriptScrollFollower: ObservableObject {
     /// SwiftUI scrolls to a far row by guessing the heights between, then measures
     /// the rows it reached, which moves the list again. So ask until it stays still.
     func jump(to row: String) {
-        let way = ProcessInfo.processInfo.environment["BURIN_JUMP"] // SCRATCH
-        if way == "old" { scrollToRow?(row); return }
-        if way == "once" { isFollowing = false; scrollToRow?(row); return }
         if isFollowing { isFollowing = false }
         jump = (row, ProcessInfo.processInfo.systemUptime)
         stillTurns = 0
@@ -87,6 +84,7 @@ final class TranscriptScrollFollower: ObservableObject {
             jump = nil
             return
         }
+        trace("ask \(stillTurns)")
         let before = geometry
         scrollToRow?(now.row)
         scrollView?.window?.contentView?.layoutSubtreeIfNeeded()
@@ -129,7 +127,16 @@ final class TranscriptScrollFollower: ObservableObject {
         return Geometry(offset: clip.bounds.minY, end: max(end, -insets.top))
     }
 
+    func trace(_ what: String) { // SCRATCH
+        let now = geometry
+        FileHandle.standardError.write(Data(String(
+            format: "TRACE %.4f %@ offset %.1f end %.1f following %d resizing %d\n", ProcessInfo.processInfo.systemUptime, what,
+            now?.offset ?? -1, now?.end ?? -1, isFollowing ? 1 : 0, isResizing ? 1 : 0
+        ).utf8))
+    }
+
     private func resized() {
+        trace("resized")
         pinIfFollowing()
         guard !isResizing else { return }
         isResizing = true
@@ -140,6 +147,7 @@ final class TranscriptScrollFollower: ObservableObject {
     }
 
     private func offsetChanged() {
+        trace(isPinning ? "pinned" : "moved")
         guard !isPinning, let now = geometry else { return }
         let movedUp = now.offset < lastOffset - 0.5
         lastOffset = now.offset
