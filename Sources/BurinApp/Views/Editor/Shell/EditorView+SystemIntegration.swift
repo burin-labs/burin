@@ -27,8 +27,13 @@ extension EditorView {
         conversation.openingWorkspace = nil
     }
 
+    func startTakingCommands() {
+        fileSystem.mayLeaveProject = { [weak services = self.services] in services?.mayLeaveProject() ?? true }
+        ProjectWindows.shared.runWaitingCommand()
+    }
+
     func registerSystemIntegrationHandler() {
-        SystemIntegrationActionHandler.shared.register { action in
+        SystemIntegrationActionHandler.shared.register(for: conversation) { action in
             handleSystemIntegrationAction(action)
         }
     }

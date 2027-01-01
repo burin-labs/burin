@@ -232,6 +232,7 @@ struct EditorView: View {
                 Text("Burin can analyze \(dirDesc) to learn your project's conventions, patterns, and file templates.\n\nEstimated usage: ~\(total) tokens ($\(String(format: "%.3f", cost)))")
             }
         }
+        .environment(\.projectWindowServices, services)
     }
 
     private var editorModeContainer: some View {
@@ -246,7 +247,10 @@ struct EditorView: View {
             headersFillTitleBar: !isAgentMode,
             documents: Array(openDocuments.values),
             buttonSpace: services.windowButtonSpace,
-            conversation: conversation
+            conversation: conversation,
+            didMove: { [weak services] in services?.window = $0 },
+            mayClose: { [weak services] in services?.mayCloseWindow() ?? true },
+            willClose: { [weak services] in services?.windowWillClose() }
         ))
         .onReceive(NotificationCenter.default.publisher(for: .settingsDidClose)) { _ in
             checkEnrichmentNeeded()
@@ -254,7 +258,7 @@ struct EditorView: View {
         .onReceive(NotificationCenter.default.publisher(for: .layoutPreferenceDidSave)) { _ in
             adoptPanePositions()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .showAbout)) { _ in
+        .onWindowCommand(.showAbout) { _ in
             showAbout = true
         }
     }
@@ -279,16 +283,16 @@ struct EditorView: View {
 
     private var editorContentWithZoomCommands: some View {
         editorModeContainer
-        .onReceive(NotificationCenter.default.publisher(for: .zoomIn)) { _ in
+        .onWindowCommand(.zoomIn) { _ in
             themeManager.adjustAllFontScales(by: 1)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .zoomOut)) { _ in
+        .onWindowCommand(.zoomOut) { _ in
             themeManager.adjustAllFontScales(by: -1)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .zoomReset)) { _ in
+        .onWindowCommand(.zoomReset) { _ in
             themeManager.resetAllFontScales()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openRepoWithHandoff)) { _ in
+        .onWindowCommand(.openRepoWithHandoff) { _ in
             handleOpenHandoffCommandSelection()
         }
     }

@@ -25,12 +25,12 @@ final class IDEEditingIntegrationTests: XCTestCase {
         XCTAssertTrue(document.hasUnsavedChanges)
         let recovery = UnsavedChangesManager.shared
         let previousRoot = recovery.projectRoot
-        let previousDocuments = recovery.openDocuments
+        let window = UUID()
         recovery.projectRoot = directory.path
-        recovery.openDocuments = [file.path: document]
+        recovery.setOpenDocuments([file.path: document], in: window)
         defer {
             recovery.clearCache()
-            recovery.openDocuments = previousDocuments
+            recovery.setOpenDocuments([:], in: window)
             recovery.projectRoot = previousRoot
         }
         recovery.cacheUnsavedContent()

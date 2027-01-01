@@ -101,6 +101,9 @@ final class MenuCommandTests: XCTestCase {
         // The project window keeps it for its tabs.
         window.didClose = false
         window.toolbar = NSToolbar(identifier: MainWindowChrome.toolbarIdentifier)
+        let services = EditorServices()
+        ProjectWindows.shared.add(window, services)
+        defer { ProjectWindows.shared.remove(window) }
         let closesTab = expectation(forNotification: .closeTab, object: nil)
         MenuCommand.perform(.closeTab, keyWindow: window)
         wait(for: [closesTab], timeout: 1)

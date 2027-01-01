@@ -93,15 +93,15 @@ extension CodeEditorView {
 
     var notificationHandlers: some View {
         EmptyView()
-            .onReceive(NotificationCenter.default.publisher(for: .findInFile)) { _ in
+            .onWindowCommand(.findInFile) { _ in
                 find.isVisible = true
                 find.focusRequestToken = UUID()
             }
-            .onReceive(NotificationCenter.default.publisher(for: .goToLine)) { _ in
+            .onWindowCommand(.goToLine) { _ in
                 goToLine.text = ""
                 goToLine.isVisible = true
             }
-            .onReceive(NotificationCenter.default.publisher(for: .toggleBlame)) { _ in
+            .onWindowCommand(.toggleBlame) { _ in
                 showBlame.toggle()
                 if showBlame {
                     let dir = (filePath as NSString).deletingLastPathComponent
@@ -128,14 +128,14 @@ extension CodeEditorView {
                     Task { await document.loadFile() }
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: .inlineAIEdit)) { _ in
+            .onWindowCommand(.inlineAIEdit) { _ in
                 NotificationCenter.default.post(
                     name: .getEditorSelectionForInlineEdit,
                     object: nil,
                     userInfo: ["filePath": filePath]
                 )
             }
-            .onReceive(NotificationCenter.default.publisher(for: .editorSelectionForInlineEdit)) { notification in
+            .onWindowCommand(.editorSelectionForInlineEdit) { notification in
                 if let selection = notification.userInfo?["selection"] as? String,
                    let range = notification.userInfo?["range"] as? NSRange,
                    let sourcePath = notification.userInfo?["filePath"] as? String,
@@ -146,7 +146,7 @@ extension CodeEditorView {
                     inlineEdit.isVisible = true
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: .probeTypecheckSelection)) { _ in
+            .onWindowCommand(.probeTypecheckSelection) { _ in
                 guard EditorStateProvider.shared.activeFilePath == filePath else { return }
                 runProbeTypecheck(
                     selectedText: EditorStateProvider.shared.selectedText,

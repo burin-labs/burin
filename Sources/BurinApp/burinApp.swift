@@ -29,7 +29,9 @@ struct BurinCodeApp: App {
         // After `pkill -KILL` (no graceful save), restoration silently no-ops
         // and the app sits in its run loop with no window or Dock icon.
         WindowGroup(for: String?.self) { $projectPath in
-            EditorView(initialProjectPath: projectPath ?? nil, launchOptions: launchOptions)
+            ProjectWindowContent {
+                EditorView(initialProjectPath: projectPath ?? nil, launchOptions: launchOptions)
+            }
                 // (`projectPath ?? nil` is intentional — the binding is
                 // `String??`, the outer optional comes from the binding
                 // itself, the inner from the value type. Coalesce flattens.)
@@ -59,15 +61,9 @@ struct BurinCodeApp: App {
             // File menu
             CommandGroup(after: .newItem) {
                 menuItem(notification: .openFolder, shortcut: "o")
-                Button(L10n.Worktrees.addWorkspaceRoot) {
-                    NotificationCenter.default.post(name: .addRootToWorkspace, object: nil)
-                }
-                Button(L10n.Worktrees.reanchorWorkspace) {
-                    NotificationCenter.default.post(name: .reanchorWorkspace, object: nil)
-                }
-                Button(L10n.Menu.openRepoWithHandoff) {
-                    NotificationCenter.default.post(name: .openRepoWithHandoff, object: nil)
-                }
+                WindowCommandButton(L10n.Worktrees.addWorkspaceRoot, .addRootToWorkspace)
+                WindowCommandButton(L10n.Worktrees.reanchorWorkspace, .reanchorWorkspace)
+                WindowCommandButton(L10n.Menu.openRepoWithHandoff, .openRepoWithHandoff)
 
                 Menu(L10n.Menu.recentProjects) {
                     if recentProjects.recentProjects.isEmpty {
@@ -75,15 +71,7 @@ struct BurinCodeApp: App {
                             .foregroundColor(.secondary)
                     } else {
                         ForEach(recentProjects.recentProjects.prefix(10)) { project in
-                            Button(action: {
-                                NotificationCenter.default.post(
-                                    name: .openRecentProject,
-                                    object: nil,
-                                    userInfo: ["path": project.path]
-                                )
-                            }, label: {
-                                Text(project.name)
-                            })
+                            WindowCommandButton(project.name, .openRecentProject, userInfo: ["path": project.path])
                         }
 
                         Divider()
@@ -107,9 +95,7 @@ struct BurinCodeApp: App {
 
                 menuItem(notification: .saveFile, shortcut: "s")
                 menuItem(notification: .saveAllFiles, shortcut: "s", modifiers: [.command, .shift])
-                Button(L10n.Menu.revealProjectInFinder) {
-                    NotificationCenter.default.post(name: .revealProjectInFinder, object: nil)
-                }
+                WindowCommandButton(L10n.Menu.revealProjectInFinder, .revealProjectInFinder)
 
                 Divider()
 
@@ -117,9 +103,7 @@ struct BurinCodeApp: App {
                 // No keyboard shortcut by default; users invoke via the
                 // menu. Chat-driven `/import-pack` uses the Rust TUI command
                 // surface and the same Harn preview/run contract.
-                Button(L10n.Menu.importPack) {
-                    NotificationCenter.default.post(name: .openImportPackPicker, object: nil)
-                }
+                WindowCommandButton(L10n.Menu.importPack, .openImportPackPicker)
             }
 
             // Edit menu additions
@@ -167,24 +151,18 @@ struct BurinCodeApp: App {
                 menuItem(notification: .gitCommit, shortcut: "c", modifiers: [.command, .shift])
                 menuItem(notification: .gitPush, shortcut: "u", modifiers: [.command, .shift])
 
-                Button(L10n.Menu.pull) {
-                    NotificationCenter.default.post(name: .gitPull, object: nil)
-                }
+                WindowCommandButton(L10n.Menu.pull, .gitPull)
 
                 Divider()
 
                 // Cmd+Shift+D belongs to View > Toggle diff view, for the same
                 // reason as Send selection to AI above (#6246).
                 menuItem(notification: .projectDiff, shortcut: "d", modifiers: [.command, .shift, .option])
-                Button(L10n.Menu.reviewAgentChanges) {
-                    NotificationCenter.default.post(name: .openAgentReview, object: nil)
-                }
+                WindowCommandButton(L10n.Menu.reviewAgentChanges, .openAgentReview)
 
                 Divider()
 
-                Button(L10n.Menu.manageWorktrees) {
-                    NotificationCenter.default.post(name: .manageWorktrees, object: nil)
-                }
+                WindowCommandButton(L10n.Menu.manageWorktrees, .manageWorktrees)
             }
 
             // AI menu
@@ -206,13 +184,9 @@ struct BurinCodeApp: App {
 
                 Divider()
 
-                Button(L10n.Menu.analyzeProjectConventions) {
-                    NotificationCenter.default.post(name: .analyzeProjectConventions, object: nil)
-                }
+                WindowCommandButton(L10n.Menu.analyzeProjectConventions, .analyzeProjectConventions)
 
-                Button(L10n.Menu.planMode) {
-                    NotificationCenter.default.post(name: .startPlanMode, object: nil)
-                }
+                WindowCommandButton(L10n.Menu.planMode, .startPlanMode)
 
                 Divider()
 
@@ -227,16 +201,12 @@ struct BurinCodeApp: App {
             // Settings
             CommandGroup(replacing: .appSettings) {
                 menuItem(notification: .openSettings, shortcut: ",")
-                Button(L10n.Menu.browseExtensions) {
-                    NotificationCenter.default.post(name: .extensionBrowser, object: nil)
-                }
+                WindowCommandButton(L10n.Menu.browseExtensions, .extensionBrowser)
             }
         }
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button(L10n.StatusBar.about) {
-                    NotificationCenter.default.post(name: .showAbout, object: nil)
-                }
+                WindowCommandButton(L10n.StatusBar.about, .showAbout)
                 if appUpdater.isConfigured {
                     Button(L10n.Menu.checkForUpdates, action: appUpdater.checkForUpdates)
                         .disabled(!appUpdater.canCheckForUpdates)
@@ -246,17 +216,13 @@ struct BurinCodeApp: App {
             CommandMenu("Run") {
                 menuItem(notification: .runSelectedConfiguration, shortcut: "r")
                 menuItem(notification: .runLastBuildCommand, shortcut: "b", modifiers: [.command, .shift])
-                Button(L10n.Menu.editRunConfigurations) {
-                    NotificationCenter.default.post(name: .editRunConfigurations, object: nil)
-                }
+                WindowCommandButton(L10n.Menu.editRunConfigurations, .editRunConfigurations)
             }
 
             // Help (here because the first `.commands` block is at SwiftUI's
             // ten-item builder limit)
             CommandGroup(after: .help) {
-                Button(L10n.ReportProblem.menuItem) {
-                    NotificationCenter.default.post(name: .reportProblem, object: nil)
-                }
+                WindowCommandButton(L10n.ReportProblem.menuItem, .reportProblem)
             }
         }
     }
@@ -409,9 +375,7 @@ struct GoMenuItems: View {
 
         Divider()
 
-        Button(L10n.Menu.burinHome) {
-            NotificationCenter.default.post(name: .openHomeDashboard, object: nil)
-        }
+        WindowCommandButton(L10n.Menu.burinHome, .openHomeDashboard)
         if FeatureFlags.shared.isVisible(.workbenchPortal) {
             Button("Open Workbench Portal") {
                 BurinWorkbenchPortalLauncher.openInBrowser()
@@ -426,9 +390,7 @@ struct DebugMenuItems: View {
     @ObservedObject var debugger: DebugManager = .shared
 
     var body: some View {
-        Button(L10n.Menu.debugCurrentFile) {
-            NotificationCenter.default.post(name: .debugPlayCurrent, object: nil)
-        }
+        WindowCommandButton(L10n.Menu.debugCurrentFile, .debugPlayCurrent)
         .disabled(debugger.isDebugging)
 
         Divider()
@@ -455,9 +417,7 @@ struct DebugMenuItems: View {
         if FeatureFlags.shared.isVisible(.debugMenu) {
             Divider()
             menuItem(notification: .openHarnNotebook, shortcut: "h", modifiers: [.command, .shift])
-            Button(L10n.Menu.showEngineVersion) {
-                NotificationCenter.default.post(name: .showEngineVersion, object: nil)
-            }
+            WindowCommandButton(L10n.Menu.showEngineVersion, .showEngineVersion)
         }
     }
 }

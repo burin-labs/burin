@@ -86,10 +86,10 @@ extension EditorView {
             saveWorkspaceState()
             publishAutomationSnapshot()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .splitEditorRight)) { _ in
+        .onWindowCommand(.splitEditorRight) { _ in
             splitState.split(direction: .horizontal)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .splitEditorDown)) { _ in
+        .onWindowCommand(.splitEditorDown) { _ in
             splitState.split(direction: .vertical)
         }
     }
@@ -132,6 +132,7 @@ extension EditorView {
         }
         .onChange(in: secrets, of: \.anthropicAPIKey) { _ in Task { await configureConversation() } }
         .onChange(in: modelRegistry, of: \.selectedModelId) { _ in Task { await configureConversation() } }
+        .onAppear(perform: startTakingCommands)
         .task { await handleContentAppear() }
     }
 
@@ -311,7 +312,7 @@ extension EditorView {
             )
         }
         .modifier(DiffReviewSheetModifier(reviewState: conversation.reviewState))
-        .onReceive(NotificationCenter.default.publisher(for: .openAgentReview)) { _ in
+        .onWindowCommand(.openAgentReview) { _ in
             conversation.reviewState.showDiffReview = true
         }
     }

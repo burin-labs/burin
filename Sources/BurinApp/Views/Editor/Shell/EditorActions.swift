@@ -113,7 +113,7 @@ extension EditorView {
             openDocuments[path] = doc
         }
         if !openTabPaths.contains(path) { openTabPaths.append(path) }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
+        UnsavedChangesManager.shared.setOpenDocuments(openDocuments, in: services.id)
         return true
     }
 
@@ -128,7 +128,7 @@ extension EditorView {
         if let first = files.first {
             selectedFilePath = first.originalPath
         }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
+        UnsavedChangesManager.shared.setOpenDocuments(openDocuments, in: services.id)
     }
 
     func discardRecoveredFiles(_ files: [RecoverableFile]) {
@@ -136,7 +136,7 @@ extension EditorView {
             guard let doc = openDocuments[file.originalPath] else { continue }
             doc.reloadFromDiskSync()
         }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
+        UnsavedChangesManager.shared.setOpenDocuments(openDocuments, in: services.id)
     }
 
     func openFile(at path: String) {
@@ -192,7 +192,7 @@ extension EditorView {
         if previewTabPath == path { previewTabPath = nil }
         openDocuments[path]?.stopWatching()
         openDocuments.removeValue(forKey: path)
-        UnsavedChangesManager.shared.openDocuments = openDocuments
+        UnsavedChangesManager.shared.setOpenDocuments(openDocuments, in: services.id)
         if selectedFilePath == path { selectedFilePath = openTabPaths.last }
         tabCloseRequest?.paths.removeAll { $0 == path }
     }
@@ -385,7 +385,7 @@ extension EditorView {
         if let session = mergeConflictSessions.removeValue(forKey: oldPath) {
             mergeConflictSessions[newPath] = session
         }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
+        UnsavedChangesManager.shared.setOpenDocuments(openDocuments, in: services.id)
         editorActionsLogger.info(
             "Promoted untitled draft from \(oldPath, privacy: .private(mask: .hash)) to \(newPath, privacy: .private(mask: .hash))"
         )

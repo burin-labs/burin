@@ -7,12 +7,12 @@ import BurinCore
 final class ProjectBindingSubmissionTests: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
-        SystemIntegrationActionHandler.shared.unregister()
+        SystemIntegrationActionHandler.shared.unregisterAll()
         _ = SystemIntegrationActionQueue.shared.drain()
     }
 
     override func tearDown() async throws {
-        SystemIntegrationActionHandler.shared.unregister()
+        SystemIntegrationActionHandler.shared.unregisterAll()
         _ = SystemIntegrationActionQueue.shared.drain()
         try await super.tearDown()
     }

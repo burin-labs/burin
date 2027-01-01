@@ -10,14 +10,14 @@ final class BurinServicesProviderTests: XCTestCase {
         try await super.setUp()
         previousProjectRoot = AssistiveCommandRouterProjectRoot.shared.path
         AssistiveCommandRouterProjectRoot.shared.set(nil)
-        SystemIntegrationActionHandler.shared.unregister()
+        SystemIntegrationActionHandler.shared.unregisterAll()
         _ = SystemIntegrationActionQueue.shared.drain()
     }
 
     override func tearDown() async throws {
         AssistiveCommandRouterProjectRoot.shared.set(previousProjectRoot)
         previousProjectRoot = nil
-        SystemIntegrationActionHandler.shared.unregister()
+        SystemIntegrationActionHandler.shared.unregisterAll()
         _ = SystemIntegrationActionQueue.shared.drain()
         try await super.tearDown()
     }

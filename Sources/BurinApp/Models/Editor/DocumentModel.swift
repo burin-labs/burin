@@ -285,7 +285,9 @@ class DocumentModel: ObservableObject {
     }
 
     @discardableResult
-    func save() async -> Bool {
+    func save() async -> Bool { saveNow() }
+
+    func saveNow() -> Bool {
         guard !diskReadFailed else {
             lastError = "The file could not be read. Reopen it before saving; your editor changes are kept."
             return false

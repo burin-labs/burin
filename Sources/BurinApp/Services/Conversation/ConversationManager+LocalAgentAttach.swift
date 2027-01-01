@@ -52,8 +52,12 @@ struct LocalAgentConversationAttachRequest: Equatable, Sendable {
 final class LocalAgentConversationAttachCoordinator {
     static let shared = LocalAgentConversationAttachCoordinator()
 
-    private weak var conversation: ConversationManager?
-    private var onAttach: (() -> Void)?
+    private struct Window {
+        weak var conversation: ConversationManager?
+        let onAttach: () -> Void
+    }
+    /// The newest window takes the session; when it closes, the one before does.
+    private var windows: [Window] = []
     // `nonisolated(unsafe)`: written only on the main actor; also read in
     // `deinit`, which has exclusive access to the dying instance.
     private nonisolated(unsafe) var observerToken: NSObjectProtocol?
@@ -84,15 +88,17 @@ final class LocalAgentConversationAttachCoordinator {
     }
 
     func register(conversation: ConversationManager, onAttach: @escaping () -> Void) {
-        self.conversation = conversation
-        self.onAttach = onAttach
+        unregister(conversation)
+        windows.append(Window(conversation: conversation, onAttach: onAttach))
+    }
+
+    func unregister(_ conversation: ConversationManager) {
+        windows.removeAll { $0.conversation == nil || $0.conversation === conversation }
     }
 
     private func handle(_ request: LocalAgentConversationAttachRequest) {
-        guard let conversation else {
-            return
-        }
-        onAttach?()
+        guard let window = windows.last, let conversation = window.conversation else { return }
+        window.onAttach()
         Task { await conversation.attachLocalAgentSession(request) }
     }
 }

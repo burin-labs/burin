@@ -79,7 +79,10 @@ extension KeybindingAction {
 /// What choosing a menu item does.
 @MainActor
 enum MenuCommand {
-    static func perform(_ name: Notification.Name, keyWindow: NSWindow? = NSApp.keyWindow) {
+    static func perform(
+        _ name: Notification.Name, userInfo: [String: Any]? = nil, keyWindow: NSWindow? = NSApp.keyWindow,
+        openWindow: () -> Void = {}
+    ) {
         // Command-W in Settings closes Settings, not a tab in the window behind it.
         if name == .closeTab, let keyWindow, !keyWindow.isProjectWindow,
            keyWindow.sheetParent == nil, keyWindow.styleMask.contains(.closable) {
@@ -87,7 +90,7 @@ enum MenuCommand {
             return
         }
         if name == .findNext || name == .findPrevious, !FindReplaceView.isOpen {
-            NotificationCenter.default.post(name: .findInFile, object: nil)
+            ProjectWindows.shared.send(.findInFile)
             return
         }
         switch KeybindingAction.behindMenuItem(name)?.route {
@@ -102,8 +105,31 @@ enum MenuCommand {
                 return
             }
         case .notification, nil:
-            NotificationCenter.default.post(name: name, object: nil)
+            ProjectWindows.shared.send(name, userInfo: userInfo, openWindow: openWindow)
         }
+    }
+}
+
+/// A button that runs a command in the front project window. Dim when there is
+/// no project window and the command does not open one.
+struct WindowCommandButton: View {
+    let title: String
+    let name: Notification.Name
+    var userInfo: [String: Any]?
+    @ObservedObject private var windows = ProjectWindows.shared
+    @Environment(\.openWindow) private var openWindow
+
+    init(_ title: String, _ name: Notification.Name, userInfo: [String: Any]? = nil) {
+        self.title = title
+        self.name = name
+        self.userInfo = userInfo
+    }
+
+    var body: some View {
+        Button(title) {
+            MenuCommand.perform(name, userInfo: userInfo) { openWindow(value: String?.none) }
+        }
+        .disabled(!windows.canTake(name))
     }
 }
 
@@ -116,7 +142,7 @@ struct CommandMenuItem: View {
 
     var body: some View {
         if FeatureFlags.shared.isNotificationVisible(name) {
-            Button(CommandLabel.menuLabel(name) ?? name.rawValue) { MenuCommand.perform(name) }
+            WindowCommandButton(CommandLabel.menuLabel(name) ?? name.rawValue, name)
                 .keyboardShortcut(key?.keyboardShortcut)
         }
     }

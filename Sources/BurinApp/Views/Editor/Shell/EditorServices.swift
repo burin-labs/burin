@@ -28,6 +28,48 @@ final class EditorServices: ObservableObject {
     let caret = EditorCaret()
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
+
+    /// The window these belong to, from when it first shows until it closes.
+    weak var window: NSWindow? {
+        didSet { if let window, !isWindowClosed { ProjectWindows.shared.add(window, self) } }
+    }
+    let id = UUID()
+
+    /// Whether a menu command or shortcut is meant for this window.
+    var isInFront: Bool { !isWindowClosed && (ProjectWindows.shared.front.map { $0 === window } ?? true) }
+
+    /// The user was asked about this window's unsaved files.
+    private var didAnswerForEdits = false
+
+    /// Asks about unsaved files and a reply still being written.
+    func mayLeaveProject() -> Bool {
+        let others = ProjectWindows.shared.open.filter { $0 !== self }.map(\.id)
+        return LeaveProjectQuestion.mayLeave(
+            unsaved: UnsavedChangesManager.shared.unsavedDocuments(in: id, notHeldBy: others),
+            stopsReply: conversation.isProcessing
+        )
+    }
+
+    /// The user closed the window; false keeps it open.
+    func mayCloseWindow() -> Bool {
+        didAnswerForEdits = mayLeaveProject()
+        return didAnswerForEdits
+    }
+
+    /// Opening a project finishes later, and must not sign a closed window up again.
+    private(set) var isWindowClosed = false
+
+    /// Drops the closures that hold the window's view, and so these services.
+    func windowWillClose() {
+        isWindowClosed = true
+        if let window { ProjectWindows.shared.remove(window) }
+        // Quitting must not ask again about edits just given up.
+        if didAnswerForEdits { UnsavedChangesManager.shared.setOpenDocuments([:], in: id) }
+        UnsavedChangesManager.shared.windowDidClose(id)
+        SystemIntegrationActionHandler.shared.unregister(conversation)
+        LocalAgentConversationAttachCoordinator.shared.unregister(conversation)
+        conversation.pendingChatDebugLaunch = nil
+    }
 }
 
 extension EditorView {

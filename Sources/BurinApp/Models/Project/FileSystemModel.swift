@@ -132,16 +132,22 @@ class FileSystemModel: ObservableObject {
         self.landingSuggestionScanner = landingSuggestionScanner
     }
 
+    /// Asked before another project replaces this one.
+    var mayLeaveProject: () -> Bool = { true }
+
     func openFolderDialog() {
+        if let url = Self.chooseFolder() { openFolder(at: url) }
+    }
+
+    /// Asks for a folder. Tests replace it.
+    static var chooseFolder: () -> URL? = {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.message = "Choose a project folder"
 
-        if panel.runModal() == .OK, let url = panel.url {
-            openFolder(at: url)
-        }
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     @discardableResult
@@ -172,6 +178,7 @@ class FileSystemModel: ObservableObject {
         let workspace = Workspace(primaryPath: grant.url.path)
         let root = workspace.primary.path
         guard let trustLevel = resolveWorkspaceTrust(for: root) else { return false }
+        if let rootPath, rootPath != root, !mayLeaveProject() { return false }
 
         expandedDirectoryPaths = []
         workspaceTrustLevel = trustLevel

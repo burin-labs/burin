@@ -16,8 +16,29 @@ private let unsavedChangesLog = Logger(subsystem: "com.burin.code", category: "U
 final class UnsavedChangesManager: ObservableObject {
     static let shared = UnsavedChangesManager()
 
-    /// Registered open documents (set by EditorView)
-    var openDocuments: [String: DocumentModel] = [:]
+    /// Each window's open documents. A closed window stays while it has unsaved edits.
+    private var windows: [UUID: [String: DocumentModel]] = [:]
+
+    func setOpenDocuments(_ documents: [String: DocumentModel], in window: UUID) {
+        windows[window] = documents.isEmpty ? nil : documents
+    }
+
+    func openDocuments(in window: UUID) -> [String: DocumentModel] { windows[window] ?? [:] }
+
+    /// A window's unsaved files, without those another window holds the same edits to.
+    func unsavedDocuments(in window: UUID, notHeldBy others: [UUID] = []) -> [DocumentModel] {
+        openDocuments(in: window).filter { path, document in
+            document.hasUnsavedChanges && !others.contains { other in
+                guard let copy = windows[other]?[path], copy.hasUnsavedChanges else { return false }
+                return copy === document || copy.content == document.content
+            }
+        }.map(\.value)
+    }
+
+    /// Edits the user was not asked about still count when Burin quits.
+    func windowDidClose(_ window: UUID) {
+        setOpenDocuments((windows[window] ?? [:]).filter { $0.value.hasUnsavedChanges }, in: window)
+    }
 
     /// Project root for cache directory
     var projectRoot: String?
@@ -27,65 +48,27 @@ final class UnsavedChangesManager: ObservableObject {
     private var cachingSuppressed = false
 
     var unsavedDocuments: [(path: String, doc: DocumentModel)] {
-        openDocuments.compactMap { (path, doc) in
-            doc.hasUnsavedChanges ? (path, doc) : nil
-        }.sorted { $0.path < $1.path }
+        windows.values.flatMap { $0 }.filter(\.value.hasUnsavedChanges)
+            .map { (path: $0.key, doc: $0.value) }.sorted { $0.path < $1.path }
     }
 
     var hasUnsavedChanges: Bool {
-        openDocuments.values.contains { $0.hasUnsavedChanges }
+        windows.values.contains { $0.values.contains(where: \.hasUnsavedChanges) }
     }
 
     // MARK: - Quit prompt
 
-    /// Shows a modal alert listing unsaved files. Returns the user's choice.
+    /// Asks once for every window, whether it is in the Dock, on another Space
+    /// or already closed. Quitting stops unless every answer is carried out.
     func promptForUnsavedChanges() -> NSApplication.TerminateReply {
-        let unsaved = unsavedDocuments
-        guard !unsaved.isEmpty else { return .terminateNow }
-
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = String(localized: "You have unsaved changes")
-
-        let fileList = unsaved.map { "  • " + URL(fileURLWithPath: $0.path).lastPathComponent }
-            .joined(separator: "\n")
-        alert.informativeText = String(localized: "The following files have unsaved changes:\n\n\(fileList)\n\nDo you want to save them before quitting?")
-
-        alert.addButton(withTitle: String(localized: "Save All & Quit"))
-        alert.addButton(withTitle: String(localized: "Discard & Quit"))
-        alert.addButton(withTitle: String(localized: "Cancel"))
-
-        let response = alert.runModal()
-
-        switch response {
-        case .alertFirstButtonReturn:
-            // Save all synchronously (we're on the main thread during quit)
-            for (_, doc) in unsaved {
-                // Save synchronously using the file content we already have
-                if let content = doc.content.data(using: .utf8) {
-                    let url = URL(fileURLWithPath: doc.filePath)
-                    do {
-                        try content.write(to: url, options: .atomic)
-                    } catch {
-                        unsavedChangesLog.error("Failed to write unsaved document during quit prompt \(doc.filePath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-                    }
-                }
-            }
-            clearCache()
-            return .terminateNow
-
-        case .alertSecondButtonReturn:
-            // Discard
-            clearCache()
-            return .terminateNow
-
-        case .alertThirdButtonReturn:
-            // Cancel
-            return .terminateCancel
-
-        default:
+        // Automation has nobody to answer for a reply it quits on purpose.
+        let stopsReply = !EditorAutomationSettings.isEnabled
+            && ProjectWindows.shared.open.contains { $0.conversation.isProcessing }
+        guard LeaveProjectQuestion.mayLeave(unsaved: unsavedDocuments.map(\.doc), stopsReply: stopsReply) else {
             return .terminateCancel
         }
+        clearCache()
+        return .terminateNow
     }
 
     // MARK: - Untitled file detection

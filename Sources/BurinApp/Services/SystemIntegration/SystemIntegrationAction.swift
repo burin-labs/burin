@@ -69,25 +69,33 @@ final class SystemIntegrationActionQueue {
 final class SystemIntegrationActionHandler {
     static let shared = SystemIntegrationActionHandler()
 
-    private var handler: ((SystemIntegrationAction) -> Void)?
+    /// One per open window. The newest answers; when it closes, the one before does.
+    private var handlers: [(owner: ObjectIdentifier?, handle: (SystemIntegrationAction) -> Void)] = []
 
     private init() {}
 
-    func register(_ handler: @escaping (SystemIntegrationAction) -> Void) {
-        self.handler = handler
+    /// The handler stays until its owner is unregistered.
+    func register(for owner: AnyObject? = nil, _ handler: @escaping (SystemIntegrationAction) -> Void) {
+        let owner = owner.map(ObjectIdentifier.init)
+        handlers.removeAll { $0.owner == owner }
+        handlers.append((owner, handler))
         for action in SystemIntegrationActionQueue.shared.drain() {
             handler(action)
         }
     }
 
-    func unregister() {
-        handler = nil
+    func unregister(_ owner: AnyObject) {
+        handlers.removeAll { $0.owner == ObjectIdentifier(owner) }
+    }
+
+    func unregisterAll() {
+        handlers = []
     }
 
     @discardableResult
     func handle(_ action: SystemIntegrationAction) -> Bool {
-        guard let handler else { return false }
-        handler(action)
+        guard let handler = handlers.last else { return false }
+        handler.handle(action)
         return true
     }
 }
