@@ -867,7 +867,6 @@
 "Copy message only" = "メッセージのみコピー";
 "Copy receipt id" = "レシート ID をコピー";
 "Copy request ID %@" = "リクエスト ID %1$@ をコピー";
-"Copy request JSON for this call" = "この呼び出しのリクエスト JSON をコピー";
 "Copy row" = "行をコピー";
 "Copy run as JSON Lines" = "実行結果を JSON Lines としてコピー";
 "Copy session ID" = "セッション ID をコピー";
@@ -2303,7 +2302,6 @@
 "Previous match" = "前の一致箇所";
 "Previous response variant" = "前の応答バリアント";
 "Previous tab" = "前のタブ";
-"Print or Save as PDF…" = "印刷または PDF として保存…";
 "Priority" = "優先度";
 "Privacy" = "プライバシー";
 "Privacy is allowed; this does not confirm that the model is reachable." = "プライバシーは許可されています。これはモデルに到達可能であることを確認するものではありません。";
