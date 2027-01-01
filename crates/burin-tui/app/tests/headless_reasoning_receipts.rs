@@ -196,7 +196,7 @@ fn fixture_endpoint_facts_do_not_widen_privacy_or_follow_another_endpoint() {
     let provider = reasoning_provider::Provider::start(false);
     for (reach, change_endpoint, rule) in [
         ("localOnly", false, "inference_boundary.local_only"),
-        ("anyHosted", true, "inference_boundary.training_unknown"),
+        ("anyHosted", true, "inference_boundary.endpoint_unrecognized"),
     ] {
         for (model, endpoint_key) in [
             ("groq/openai/gpt-oss-120b", "GROQ_BASE_URL"),
