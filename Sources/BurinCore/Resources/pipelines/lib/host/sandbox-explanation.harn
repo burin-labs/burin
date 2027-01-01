@@ -29,10 +29,7 @@ pub fn explain_sandbox_refusal(
     nil
   }
   if local != nil {
-    const note = fs.render_prompt(
-      "prompts/sandbox-local-connection.harn.prompt",
-      {endpoint: local, granted: network?.tcp_loopback == true},
-    )
+    const note = fs.render_prompt("prompts/sandbox-local-connection.harn.prompt", {endpoint: local})
     return dispatch + {text: "${note.trim()}\n\n${dispatch.text}"}
   }
   if denial != nil && denial.gate == "sandbox_denial" && denial.risk_class == "network_denied"

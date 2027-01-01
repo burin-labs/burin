@@ -925,6 +925,7 @@ pipeline test_a_blocked_local_connection_is_explained(
   assert(blocked.contains("${LOCAL_BLOCK} ${endpoint}"), blocked)
   assert(!blocked.contains("proxy settings"), blocked)
   assert(!blocked.contains(".venv"), blocked)
+  assert(!blocked.contains("allow_tcp_loopback"), blocked)
 }
 
 /** The same words without a block, or without knowing, stay an ordinary failure. */
