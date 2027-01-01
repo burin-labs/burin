@@ -19,6 +19,9 @@ impl App {
                     ));
                 }
             }
+            BackgroundUpdate::PromptSaveOverdue { ticket } => {
+                super::super::actions::start_prompt_checkpoint(self, ticket);
+            }
             BackgroundUpdate::PromptTakeBackOverdue { ticket } => {
                 super::super::actions::finish_take_back(self, ticket, false);
             }

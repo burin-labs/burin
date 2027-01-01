@@ -17,6 +17,9 @@ pub enum BackgroundUpdate {
     Notice(String),
     /// `/doctor` gave the engine long enough to answer `request_id`.
     DoctorEngineOverdue { request_id: u64 },
+    /// Harn had long enough to store the message of `ticket`. Its checkpoint
+    /// starts without the answer, and its turn asks for the same save again.
+    PromptSaveOverdue { ticket: u64 },
     /// Harn had long enough to take the message of `ticket` back out of the
     /// history.
     PromptTakeBackOverdue { ticket: u64 },
@@ -68,6 +71,9 @@ pub struct PendingCheckpointSubmission {
     pub ticket: u64,
     /// Whether the message is in the history already.
     pub save: PromptSave,
+    /// Whether the checkpoint worker was started. It starts once: when Harn
+    /// answers the save, or when that took too long.
+    pub checkpoint_started: bool,
     /// The conversation it was sent in. Another one may be shown by the time
     /// Harn answers.
     pub session_id: Option<String>,

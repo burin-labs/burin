@@ -382,12 +382,31 @@ impl App {
         // A prompt that was not stored before its checkpoint is stored now,
         // ahead of everything the turn does first.
         params["saveOnArrival"] = serde_json::json!(true);
-        let id = transport.request(burin_tui_protocol::method::SESSION_PROMPT, params)?;
-        self.active_prompt_id = Some(id);
+        self.request_turn(transport, params)?;
         if let Some(demo) = self.offline_demo.as_mut() {
             demo.mark_submitted();
         }
         Ok(())
+    }
+
+    /// Put the prompt of a turn that has begun on the wire. A prompt that could
+    /// not be sent ends its turn, so the app never shows work nobody does.
+    pub(super) fn request_turn(
+        &mut self,
+        transport: &dyn AcpClientTransport,
+        params: Value,
+    ) -> Result<()> {
+        match transport.request(burin_tui_protocol::method::SESSION_PROMPT, params) {
+            Ok(id) => {
+                self.active_prompt_id = Some(id);
+                Ok(())
+            }
+            Err(error) => {
+                self.runtime.set_running_phase(None);
+                self.runtime.set_status(burin_tui_state::AgentStatus::Idle);
+                Err(error)
+            }
+        }
     }
 
     /// Reset per-turn state as a turn starts, whether this client submitted

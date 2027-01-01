@@ -201,6 +201,7 @@ fn privacy_edit_withdraws_queued_and_parked_work_before_late_checkpoint_result()
         echoed_message_id: "parked-message".into(),
         ticket: 41,
         save: crate::core::PromptSave::Stored(Some(0)),
+        checkpoint_started: false,
         session_id: Some("privacy-session".into()),
         retry_of: None,
     });

@@ -223,6 +223,7 @@ fn submit_prompt_with_checkpoint_policy(
             echoed_message_id,
             ticket,
             save,
+            checkpoint_started: false,
             session_id,
             retry_of: None,
         },
@@ -262,6 +263,7 @@ pub(crate) fn retry_unanswered_prompt(
             echoed_message_id: unanswered.echoed_message_id,
             ticket,
             save: PromptSave::Stored(None),
+            checkpoint_started: false,
             session_id,
             retry_of: Some(unanswered.message_id),
         },
@@ -277,9 +279,23 @@ fn park_prompt(app: &mut App, pending: PendingCheckpointSubmission) {
     // Routine preparation is part of starting the turn. Keep the working
     // indicator and cancellation active; disclose the checkpoint if it fails.
     app.runtime.mark_running(None);
-    if save != PromptSave::Asked {
+    if save == PromptSave::Asked {
+        after_answer_limit(app, BackgroundUpdate::PromptSaveOverdue { ticket });
+    } else {
         start_prompt_checkpoint(app, ticket);
     }
+}
+
+/// How long Harn has to answer about a parked message before Burin goes on
+/// without the answer.
+const ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn after_answer_limit(app: &App, overdue: BackgroundUpdate) {
+    let updates = app.background_sender();
+    std::thread::spawn(move || {
+        std::thread::sleep(ANSWER_LIMIT);
+        let _ = updates.send(overdue);
+    });
 }
 
 /// Harn answered the save of the message parked under `ticket`.
@@ -306,8 +322,17 @@ pub(in crate::core) fn prompt_save_answered(app: &mut App, ticket: u64, save: Pr
     }
 }
 
-/// Hand the pre-turn checkpoint to a worker.
-fn start_prompt_checkpoint(app: &mut App, ticket: u64) {
+/// Hand the pre-turn checkpoint of the message parked under `ticket` to a
+/// worker, once.
+pub(in crate::core) fn start_prompt_checkpoint(app: &mut App, ticket: u64) {
+    let Some(pending) = app
+        .pending_checkpoint_submission
+        .as_mut()
+        .filter(|pending| pending.ticket == ticket && !pending.checkpoint_started)
+    else {
+        return;
+    };
+    pending.checkpoint_started = true;
     let project_root = app.project_root.clone();
     let updates = app.background_sender();
     // A plain thread, not `spawn_blocking`: this path is reached from every
@@ -484,18 +509,11 @@ pub(in crate::core) fn take_back_parked_prompt(
     app.prompt_take_back = Some(pending);
     app.runtime.set_running_phase(None);
     app.runtime.set_status(AgentStatus::Idle);
-    let updates = app.background_sender();
-    std::thread::spawn(move || {
-        std::thread::sleep(TAKE_BACK_LIMIT);
-        let _ = updates.send(BackgroundUpdate::PromptTakeBackOverdue { ticket });
-    });
+    after_answer_limit(app, BackgroundUpdate::PromptTakeBackOverdue { ticket });
     app.request_prompt_take_back(transport);
     let deferred_command = app.discard_deferred_conversation_command();
     Some(CancelledCheckpointSubmission { deferred_command })
 }
-
-/// How long Harn has to take a message back before it counts as staying.
-const TAKE_BACK_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Harn removed the message from the history, or did not.
 pub(in crate::core) fn finish_take_back(app: &mut App, ticket: u64, removed: bool) {

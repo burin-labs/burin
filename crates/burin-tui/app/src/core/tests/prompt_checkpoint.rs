@@ -645,14 +645,86 @@ fn the_message_is_stored_before_its_checkpoint_starts() {
         &mut app,
         serde_json::json!({"saved": true, "messageIndex": 0}),
     );
-    let update = updates.blocking_recv().expect("the checkpoint ran");
-    super::super::runtime::handle_background_update(&mut app, &transport, update)
-        .expect("checkpoint result");
+    settle_until_checkpoint(&mut app, &transport, &mut updates);
 
     let prompts = sent_params(&mut request_rx, "session/prompt");
     assert_eq!(prompts.len(), 1);
     assert_eq!(prompts[0]["messageId"], saved[0]["messageId"]);
     assert_eq!(user_bubbles(&app, "run the tests"), 1);
+}
+
+/// Apply background updates until the checkpoint has reported.
+fn settle_until_checkpoint(
+    app: &mut App,
+    transport: &ChannelTransport,
+    updates: &mut mpsc::UnboundedReceiver<BackgroundUpdate>,
+) {
+    loop {
+        let update = updates.blocking_recv().expect("a background update");
+        let last = matches!(update, BackgroundUpdate::PromptCheckpointReady { .. });
+        super::super::runtime::handle_background_update(app, transport, update)
+            .expect("apply the update");
+        if last {
+            return;
+        }
+    }
+}
+
+/// Harn never answers the save: the turn still goes out, asking for the same
+/// save under the same id. An answer that comes after all starts nothing twice.
+#[test]
+fn a_save_nobody_answers_does_not_hold_the_message() {
+    let repo = init_git_repo();
+    let (transport, mut request_rx) = ChannelTransport::for_test();
+    let mut app = app_in_repo(repo.path());
+    let mut updates = app.background_rx.take().expect("background updates");
+    app.composer.set_text("run the tests");
+    submit_prompt(&mut app, &transport).expect("submit");
+    let saved = sent_params(&mut request_rx, "session/save_prompt");
+
+    let overdue = updates.blocking_recv().expect("the limit passed");
+    assert!(matches!(
+        overdue,
+        BackgroundUpdate::PromptSaveOverdue { .. }
+    ));
+    app.apply_background_update(overdue);
+    answer_save(
+        &mut app,
+        serde_json::json!({"saved": true, "messageIndex": 0}),
+    );
+    settle_until_checkpoint(&mut app, &transport, &mut updates);
+
+    let prompts = sent_params(&mut request_rx, "session/prompt");
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["messageId"], saved[0]["messageId"]);
+    assert_eq!(prompts[0]["saveOnArrival"], true);
+    assert_eq!(user_bubbles(&app, "run the tests"), 1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(updates.try_recv().is_err(), "one checkpoint only");
+}
+
+/// A prompt that could not be sent leaves no turn behind, whether it is new or
+/// tried again: the app may not stay "working" on nothing.
+#[test]
+fn a_prompt_that_cannot_be_sent_ends_its_turn() {
+    for again in [false, true] {
+        let (transport, request_rx) = ChannelTransport::for_test();
+        drop(request_rx);
+        let mut app = App::new();
+        app.session_id = Some("sess-1".to_string());
+        let sent = if again {
+            let echoed = app
+                .timeline
+                .append_message(burin_tui_state::MessageRole::User, "hello");
+            app.send_prompt_again(&transport, "hello", &echoed, "m1")
+        } else {
+            let blocks = vec![serde_json::json!({"type": "text", "text": "hello"})];
+            app.submit_prompt_blocks(&transport, "hello", blocks)
+        };
+        assert!(sent.is_err(), "the engine is gone");
+        assert!(!app.turn_in_flight());
+        assert_eq!(app.runtime.status(), AgentStatus::Idle);
+    }
 }
 
 /// Esc takes a stored message back: the text returns only once Harn has removed

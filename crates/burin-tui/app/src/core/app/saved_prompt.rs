@@ -146,9 +146,7 @@ impl App {
         self.begin_turn_state(text, Some(message_id.to_string()));
         self.warn_if_shown_chat_was_deleted();
         let params = json!({"sessionId": session_id, "messageId": message_id, "prompt": []});
-        let id = transport.request(burin_tui_protocol::method::SESSION_PROMPT, params)?;
-        self.active_prompt_id = Some(id);
-        Ok(())
+        self.request_turn(transport, params)
     }
 
     /// Whether a prompt sent now would start a turn in the shown conversation.
