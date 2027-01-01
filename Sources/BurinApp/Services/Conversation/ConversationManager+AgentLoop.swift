@@ -30,6 +30,8 @@ extension ConversationManager {
             !Task.isCancelled && ownerDraft == draftConversationID && ownerGeneration == executionGeneration
                 && (!requiresOriginalRoot || ownerRoot == projectRoot)
         }
+        let trust = trustForReply()
+        defer { forgetTrust(of: ownerGeneration) }
         // Freeze the admitted row before model preparation or any other await.
         let userEntry = userEntryID.flatMap { tree.nodes[$0]?.entry }
             ?? entries.last(where: { $0.kind == .userMessage })
@@ -204,12 +206,13 @@ extension ConversationManager {
             return
         }
 
-        let vmConfig = buildVMConfig(
+        var vmConfig = buildVMConfig(
             maxDuration: config.maxDurationSeconds,
             projectRoot: runProjectRoot,
             llmEnvironment: &llmEnvironment,
             executionPlan: executionPlan
         )
+        vmConfig.folderIsTrusted = trust.isTrusted
         // Resolve the runtime and its ACP spelling together. Burin's own
         // runtime wins here, because `harn serve acp` takes no confinement
         // input at all and left the IDE as the one surface that selected no
@@ -542,7 +545,8 @@ extension ConversationManager {
                 usageSettlement: usageSettlement,
                 onPromptDispatched: { [weak self, weak vmBridge] in
                     Task { @MainActor in
-                        guard let self, let vmBridge, self.activeVMGeneration == generation else { return }
+                        guard let self, let vmBridge, self.activeVMGeneration == generation,
+                              !self.stopIfTrustWasTakenAway() else { return }
                         self.installMonitorDelivery(using: vmBridge)
                         self.markLocalExecutionReady(using: vmBridge)
                     }

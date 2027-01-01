@@ -51,8 +51,14 @@ extension CoreToolExecutor {
 
     // MARK: - Write
 
+    /// Every change of a file goes through here. It waits for the one before it,
+    /// and is refused when the reply that asks for it was stopped meanwhile.
+    private func changingFiles<Answer>(else refused: (String) -> Answer, _ change: () -> Answer) -> Answer {
+        Self.fileMutationLock.withLock { _ in HostRequest.refusal.map(refused) ?? change() }
+    }
+
     public func writeFile(_ input: [String: Any]) -> (String, Bool) {
-        let outcome = Self.fileMutationLock.withLock { _ in
+        let outcome = changingFiles(else: FileWriteOutcome.failed) {
             writeFileUnlocked(input)
         }
         return (outcome.message, outcome.isError)
@@ -64,7 +70,7 @@ extension CoreToolExecutor {
               let expectedHash = input["expected_hash"] as? String else {
             return .failed("Missing required parameters: path, content, expected_hash")
         }
-        return Self.fileMutationLock.withLock { _ in
+        return changingFiles(else: FileWriteOutcome.failed) {
             do {
                 let place = try ToolPath(path, roots: writableRoots)
                 return try Self.compareSwap(content, at: place, path: path, expectedHash: expectedHash) { previous in
@@ -153,9 +159,7 @@ extension CoreToolExecutor {
     // MARK: - Delete
 
     public func deleteFile(_ input: [String: Any]) -> (String, Bool) {
-        Self.fileMutationLock.withLock { _ in
-            deleteFileUnlocked(input)
-        }
+        changingFiles(else: { ($0, true) }, { deleteFileUnlocked(input) })
     }
 
     private func deleteFileUnlocked(_ input: [String: Any]) -> (String, Bool) {
@@ -194,9 +198,7 @@ extension CoreToolExecutor {
     // MARK: - Move / Create Directory
 
     public func moveFile(_ input: [String: Any]) -> (String, Bool) {
-        Self.fileMutationLock.withLock { _ in
-            moveFileUnlocked(input)
-        }
+        changingFiles(else: { ($0, true) }, { moveFileUnlocked(input) })
     }
 
     private func moveFileUnlocked(_ input: [String: Any]) -> (String, Bool) {
@@ -218,9 +220,7 @@ extension CoreToolExecutor {
     }
 
     public func createDirectory(_ input: [String: Any]) -> (String, Bool) {
-        Self.fileMutationLock.withLock { _ in
-            createDirectoryUnlocked(input)
-        }
+        changingFiles(else: { ($0, true) }, { createDirectoryUnlocked(input) })
     }
 
     private func createDirectoryUnlocked(_ input: [String: Any]) -> (String, Bool) {

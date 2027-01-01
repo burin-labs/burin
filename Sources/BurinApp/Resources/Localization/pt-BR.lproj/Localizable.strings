@@ -1,5 +1,7 @@
 "Trust this folder to use Git here." = "Confie nesta pasta para usar o Git aqui.";
 "Trust this folder to run its code." = "Confie nesta pasta para executar o código dela.";
+"Burin stopped this reply because the folder is no longer trusted." = "O Burin interrompeu esta resposta porque a pasta não é mais confiável.";
+"A server it started in the background may still be running." = "Um servidor iniciado em segundo plano ainda pode estar em execução.";
 "Code intelligence is off until you trust it." = "A assistência de código fica desativada até você confiar nela.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Perguntas de agentes, aprovações e sessões de fluxo de trabalho concluídas, com falha ou perdidas aparecerão aqui.";
 "Back to Workflows" = "Voltar para Fluxos de trabalho";
@@ -2496,7 +2498,7 @@
 "Remove from conversation" = "Remover da conversa";
 "Remove from recent projects" = "Remover dos projetos recentes";
 "Remove only" = "Remover apenas";
-"Remove saved sessions and tool output older than this window when a project opens." = "Remover sessões salvas e saída de ferramentas mais antigas do que esta janela quando um projeto for aberto.";
+"When a project opens, remove chats not used for this long and tool output written before then." = "Ao abrir um projeto, remover as conversas sem uso por esse período e a saída de ferramentas anterior.";
 "Remove selected configuration" = "Remover configuração selecionada";
 "Remove signer" = "Remover signatário";
 "Remove the attached MCP resource from this message" = "Remover o recurso MCP anexado desta mensagem";
@@ -2788,7 +2790,7 @@
 "Saved keys could not be checked in Keychain. Check that Burin can access Keychain, then retry." = "As chaves salvas não puderam ser verificadas no Keychain. Verifique se o Burin pode acessar o Keychain e tente novamente.";
 "Saved memory." = "Memória salva.";
 "Saved rewind content is damaged." = "O conteúdo de retorno salvo está danificado.";
-"Saved sessions, tool results, diffs, and prompt history stay on this Mac. The retention sweep runs before this project’s history is opened." = "Sessões salvas, resultados de ferramentas, diffs e histórico de prompts permanecem neste Mac. A limpeza de retenção é executada antes de o histórico deste projeto ser aberto.";
+"Saved chats, tool results, diffs, and prompt history stay on this Mac. A chat is removed once it has not been used for the chosen time. Tool results, diffs, and logs go by when they were written." = "As conversas salvas, os resultados de ferramentas, os diffs e o histórico de prompts ficam neste Mac. Uma conversa é removida quando não é usada pelo tempo escolhido. Para resultados de ferramentas, diffs e logs, conta quando foram gravados.";
 "Saved to" = "Salvo em";
 "Saved workspace checkpoint is damaged." = "O checkpoint do workspace salvo está danificado.";
 "Saved your change in this window. The current run could not receive it and has been stopped. Send another message to retry." = "Sua alteração nesta janela foi salva. A execução atual não pôde recebê-la e foi interrompida. Envie outra mensagem para tentar novamente.";

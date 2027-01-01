@@ -5,15 +5,13 @@
 //! `.burin/tool-results/`, the edit diffs under `.burin/tool-diffs/`, and the
 //! prompt history in `.burin/input-history.ndjson`. Credentials are redacted
 //! before any of it is written and the directories are owner-only, but until
-//! this module nothing ever removed any of it. Harn ships the retention
-//! machinery (`RetentionPolicy` + `SessionStore::sweep_retention`); this is
-//! its one production caller on the Rust surfaces.
+//! this module nothing ever removed any of it.
 //!
 //! Two operations, one owner:
 //!
-//! - [`sweep_project`] applies the configured window at session start. It runs
-//!   Harn's sweep against the session store and removes spooled files older
-//!   than the same cutoff, then writes a receipt naming what it removed. A
+//! - [`sweep_project`] applies the configured window at session start. It removes
+//!   the chats last used before the cutoff and the spooled files last written
+//!   before it, then writes a receipt naming what it removed. A
 //!   sweep that found nothing and a sweep that was disabled are different
 //!   receipts, so an inert setting cannot pass for a tuned one.
 //! - [`clear_project`] is "forget what you saw": it removes the local record
@@ -24,13 +22,16 @@
 //! The Swift IDE applies its typed delta onto the raw document, so an added
 //! nested key survives a round trip through the other writer.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::executor::block_on;
-use harn_session_store::{ListFilter, RetentionPolicy, SessionStore, SqliteSessionStore};
+use harn_session_store::{
+    ListFilter, SessionMeta, SessionStatus, SessionStore, SqliteSessionStore,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -123,8 +124,8 @@ impl SpooledArtifact {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryRetentionConfig {
-    /// Sessions and spooled tool output older than this are removed at the
-    /// next session start. `0` keeps everything.
+    /// Sessions not used for this long, and spooled tool output written before
+    /// then, are removed at the next session start. `0` keeps everything.
     #[serde(default = "default_retention_days")]
     pub retention_days: u32,
 }
@@ -293,9 +294,9 @@ impl RetentionReceipt {
     fn outcome_summary(&self) -> String {
         match self.outcome {
             RetentionOutcome::Disabled => crate::localization::translate("history retention is off (retentionDays = 0)").to_string(),
-            RetentionOutcome::NothingToDo => localized_format!("history retention: nothing older than {} days to remove",
+            RetentionOutcome::NothingToDo => localized_format!("history retention: nothing unused for {} days to remove",
                 self.retention_days),
-            RetentionOutcome::Swept => localized_format!("history retention: removed {} session(s), {} tool result file(s), {} diff file(s), and {} conversation log(s) older than {} days",
+            RetentionOutcome::Swept => localized_format!("history retention: removed {} session(s), {} tool result file(s), {} diff file(s), and {} conversation log(s) not used for {} days",
                 self.session_store.hard_deleted + self.session_store.soft_deleted,
                 self.tool_results_removed,
                 self.tool_diffs_removed,
@@ -330,7 +331,7 @@ pub fn parse_retention_days(raw: &str) -> Result<u32, String> {
 /// clear did, if one has run for this project.
 pub fn describe_status(project_root: &str, config: &HistoryRetentionConfig) -> String {
     let window = if config.is_enabled() {
-        localized_format!("Local session history for this project is kept for {} days, then removed at the next session start.",
+        localized_format!("Chats in this project are kept for {} days after their last use, then removed at the next session start.",
             config.retention_days)
     } else {
         "Local session history for this project is kept forever (retentionDays = 0).".to_string()
@@ -519,34 +520,111 @@ fn delete_inactive_sessions(
     Ok(counts)
 }
 
+/// Delete the chats nobody has used within `window`, each in one transaction.
+///
+/// Age counts from a chat's last change: an old chat still in use stays. Harn's
+/// `RetentionPolicy` counts from its creation, so it does not decide here.
+///
+/// The caller holds the exclusive maintenance lease, so nothing writes meanwhile.
 fn sweep_session_store(
     store: &SqliteSessionStore,
     window: Duration,
     now: SystemTime,
 ) -> Result<SessionStoreCounts, String> {
-    // The caller opens the store for maintenance, which takes the exclusive
-    // lease and excludes live writers. Persisted Open status means resumable
-    // history, so it follows the same age policy.
-    //
-    // Harn's sweep is two-phase: a session past `max_age` is soft-deleted, and
-    // a soft-deleted session past `grace` is hard-deleted on a later pass. The
-    // window already is the operator's grace, so run both phases now rather
-    // than leaving tombstones for the next start to find.
-    let policy = RetentionPolicy {
-        max_age_seconds: Some(window.as_secs()),
-        min_age_before_archive_seconds: None,
-        grace_seconds: 0,
-    };
     let now_ms = epoch_ms(now);
-    let first =
-        block_on(store.sweep_retention(&policy, now_ms)).map_err(|error| error.to_string())?;
-    let second =
-        block_on(store.sweep_retention(&policy, now_ms)).map_err(|error| error.to_string())?;
-    Ok(SessionStoreCounts {
-        soft_deleted: first.soft_deleted + second.soft_deleted,
-        hard_deleted: first.hard_deleted + second.hard_deleted,
-        open_preserved: 0,
-    })
+    let sessions = list_all_sessions(store)?;
+    let mut counts = SessionStoreCounts::default();
+    for family in session_families(&sessions) {
+        for session in &family {
+            if session.status == SessionStatus::SoftDeleted && session.soft_deleted_at_ms.is_some()
+            {
+                delete_session(store, &session.id, &mut counts)?;
+            }
+        }
+        let live: Vec<_> = family
+            .into_iter()
+            .filter(|session| matches!(session.status, SessionStatus::Open | SessionStatus::Closed))
+            .collect();
+        if !live
+            .iter()
+            .all(|session| is_unused(session, window, now_ms))
+        {
+            continue;
+        }
+        for session in live {
+            let current = block_on(store.describe(&session.id))
+                .map_err(|error| format!("{}: {error}", session.id))?;
+            if !is_unused(&current, window, now_ms) {
+                break;
+            }
+            delete_session(store, &session.id, &mut counts)?;
+        }
+    }
+    Ok(counts)
+}
+
+/// Whether `session` was last used at least `window` ago. A time that cannot be
+/// right, unset or still to come, says nothing about its age.
+fn is_unused(session: &SessionMeta, window: Duration, now_ms: i64) -> bool {
+    let last_used = session.updated_at_ms;
+    last_used > 0
+        && u128::try_from(now_ms - last_used).is_ok_and(|unused| unused >= window.as_millis())
+}
+
+/// The sessions grouped with those they started or were forked from, so that a
+/// chat never loses its parts.
+fn session_families(sessions: &[SessionMeta]) -> Vec<Vec<&SessionMeta>> {
+    let mut family_of: HashMap<&str, usize> = HashMap::new();
+    let mut families: Vec<Vec<&SessionMeta>> = Vec::new();
+    let mut relatives: HashMap<&str, Vec<&str>> = HashMap::new();
+    for session in sessions {
+        if let Some(parent) = session.parent_session_id.as_deref() {
+            relatives.entry(&session.id).or_default().push(parent);
+            relatives.entry(parent).or_default().push(&session.id);
+        }
+    }
+    for session in sessions {
+        let mut next = vec![session.id.as_str()];
+        while let Some(id) = next.pop() {
+            if family_of.contains_key(id) {
+                continue;
+            }
+            family_of.insert(id, families.len());
+            next.extend(relatives.get(id).into_iter().flatten());
+        }
+        let family = family_of[session.id.as_str()];
+        if family == families.len() {
+            families.push(Vec::new());
+        }
+        families[family].push(session);
+    }
+    families
+}
+
+/// Every session in the store, which hands them out in pages.
+fn list_all_sessions(store: &SqliteSessionStore) -> Result<Vec<SessionMeta>, String> {
+    let mut sessions: Vec<SessionMeta> = Vec::new();
+    loop {
+        let page = block_on(store.list(ListFilter {
+            cursor: sessions.last().map(|session| session.id.clone()),
+            ..ListFilter::default()
+        }))
+        .map_err(|error| error.to_string())?;
+        if page.is_empty() {
+            return Ok(sessions);
+        }
+        sessions.extend(page);
+    }
+}
+
+fn delete_session(
+    store: &SqliteSessionStore,
+    id: &str,
+    counts: &mut SessionStoreCounts,
+) -> Result<(), String> {
+    block_on(store.hard_delete(id)).map_err(|error| format!("{id}: {error}"))?;
+    counts.hard_deleted += 1;
+    Ok(())
 }
 
 /// Say once that what lies behind `link` was left alone.
@@ -646,8 +724,8 @@ mod tests {
         file.set_modified(now - age).unwrap();
     }
 
-    /// The store stamps `created_at_ms` itself, so a test ages a session by
-    /// moving the sweep's clock forward rather than by backdating the row.
+    /// The store stamps its times itself. A test ages a session by moving the
+    /// sweep's clock forward, or with [`set_times`].
     fn seed_session(project_root: &str) -> String {
         let database = canonical_session_store_path(project_root);
         fs::create_dir_all(database.parent().unwrap()).unwrap();
@@ -669,6 +747,42 @@ mod tests {
         let store = open_canonical_store(canonical_session_store_path(project_root)).unwrap();
         block_on(store.close(&id)).unwrap();
         id
+    }
+
+    /// Says when `id` began and was last used, in days before `now`.
+    fn set_times(project_root: &str, id: &str, now: SystemTime, began: i64, used: i64) {
+        const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+        let database = canonical_session_store_path(project_root);
+        assert!(
+            database.starts_with(std::env::temp_dir()),
+            "only a made-up store may be changed: {}",
+            database.display()
+        );
+        let now_ms = epoch_ms(now);
+        let changed = rusqlite::Connection::open(database)
+            .unwrap()
+            .execute(
+                "UPDATE sessions SET created_at_ms = ?1, updated_at_ms = ?2 WHERE id = ?3",
+                rusqlite::params![now_ms - began * DAY_MS, now_ms - used * DAY_MS, id],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
+    fn seed_sub_session(project_root: &str, parent: &str) -> String {
+        let store = open_canonical_store(canonical_session_store_path(project_root)).unwrap();
+        block_on(store.create(harn_session_store::CreateSession {
+            parent_session_id: Some(parent.to_string()),
+            ..Default::default()
+        }))
+        .unwrap()
+        .id
+    }
+
+    fn sweep(project_root: &str, now: SystemTime) -> RetentionReceipt {
+        let receipt = sweep_project(project_root, &HistoryRetentionConfig::default(), now);
+        assert!(receipt.errors.is_empty(), "{:?}", receipt.errors);
+        receipt
     }
 
     fn session_exists(project_root: &str, id: &str) -> bool {
@@ -780,7 +894,7 @@ mod tests {
         assert_eq!(receipt.tool_results_removed, 1);
         assert_eq!(receipt.tool_diffs_removed, 1);
         assert_eq!(receipt.conversation_logs_removed, 1);
-        assert_eq!(receipt.session_store.soft_deleted, 1);
+        assert_eq!(receipt.session_store.soft_deleted, 0);
         assert_eq!(receipt.session_store.hard_deleted, 1);
         assert!(!dir.join(".burin/tool-results/old.txt").exists());
         assert!(dir.join(".burin/tool-results/fresh.txt").exists());
@@ -793,6 +907,120 @@ mod tests {
         assert!(!session_exists(&root, &old_session), "old session survived");
         assert!(receipt.summary().starts_with("history retention: removed"));
         assert_eq!(read_receipt(&root).unwrap(), receipt);
+    }
+
+    #[test]
+    fn a_chat_goes_by_its_last_use_not_by_the_day_it_began() {
+        let dir = tempdir();
+        let root = dir.to_string_lossy().into_owned();
+        let now = SystemTime::now();
+        let in_use = seed_session(&root);
+        set_times(&root, &in_use, now, 31, 1);
+        let unused = seed_session(&root);
+        set_times(&root, &unused, now, 60, 31);
+
+        let receipt = sweep(&root, now);
+
+        assert!(session_exists(&root, &in_use), "a chat in use was deleted");
+        assert!(!session_exists(&root, &unused));
+        assert_eq!(receipt.session_store.hard_deleted, 1);
+        assert!(receipt.summary().contains("removed 1 session(s)"));
+    }
+
+    #[test]
+    fn a_chat_and_the_sessions_it_started_stay_or_go_together() {
+        let dir = tempdir();
+        let root = dir.to_string_lossy().into_owned();
+        let now = SystemTime::now();
+        // The chat in use, an old part of it, and a part of that part.
+        let chat = seed_session(&root);
+        let part = seed_sub_session(&root, &chat);
+        let inner = seed_sub_session(&root, &part);
+        // An old chat of which only a part was used lately.
+        let old_chat = seed_session(&root);
+        let used_part = seed_sub_session(&root, &old_chat);
+        // A chat nobody used, with its part.
+        let unused = seed_session(&root);
+        let unused_part = seed_sub_session(&root, &unused);
+        for id in [&part, &inner, &old_chat, &unused, &unused_part] {
+            set_times(&root, id, now, 60, 40);
+        }
+        for id in [&chat, &used_part] {
+            set_times(&root, id, now, 60, 1);
+        }
+
+        sweep(&root, now);
+
+        for id in [&chat, &part, &inner, &old_chat, &used_part] {
+            assert!(session_exists(&root, id), "a chat in use lost a part");
+        }
+        for id in [&unused, &unused_part] {
+            assert!(!session_exists(&root, id));
+        }
+    }
+
+    #[test]
+    fn a_time_that_cannot_be_right_keeps_the_chat() {
+        let dir = tempdir();
+        let root = dir.to_string_lossy().into_owned();
+        let now = SystemTime::now();
+        let unset = seed_session(&root);
+        rusqlite::Connection::open(canonical_session_store_path(&root))
+            .unwrap()
+            .execute("UPDATE sessions SET updated_at_ms = 0", [])
+            .unwrap();
+        let to_come = seed_session(&root);
+        set_times(&root, &to_come, now, 60, -60);
+
+        sweep(&root, now);
+
+        assert!(session_exists(&root, &unset));
+        assert!(session_exists(&root, &to_come));
+    }
+
+    #[test]
+    fn keeping_history_forever_removes_no_chat() {
+        let dir = tempdir();
+        let root = dir.to_string_lossy().into_owned();
+        let now = SystemTime::now();
+        let old = seed_session(&root);
+        set_times(&root, &old, now, 4000, 4000);
+        let forever = HistoryRetentionConfig {
+            retention_days: KEEP_FOREVER,
+        };
+        sweep_project(&root, &forever, now);
+        assert!(session_exists(&root, &old));
+    }
+
+    #[test]
+    fn a_chat_already_marked_as_deleted_goes_without_its_relatives() {
+        let dir = tempdir();
+        let root = dir.to_string_lossy().into_owned();
+        let chat = seed_session(&root);
+        let deleted = seed_sub_session(&root, &chat);
+        {
+            let store = open_canonical_store(canonical_session_store_path(&root)).unwrap();
+            block_on(store.soft_delete(&deleted)).unwrap();
+        }
+        sweep(&root, SystemTime::now());
+        assert!(!session_exists(&root, &deleted));
+        assert!(session_exists(&root, &chat));
+    }
+
+    #[test]
+    fn a_store_with_more_chats_than_one_page_is_swept_whole() {
+        let dir = tempdir();
+        let root = dir.to_string_lossy().into_owned();
+        let count = harn_session_store::MAX_READ_BATCH + 1;
+        seed_session(&root);
+        {
+            let store = open_canonical_store(canonical_session_store_path(&root)).unwrap();
+            for _ in 1..count {
+                block_on(store.create(harn_session_store::CreateSession::default())).unwrap();
+            }
+        }
+        let receipt = sweep(&root, SystemTime::now() + days(45));
+        assert_eq!(receipt.session_store.hard_deleted, count);
     }
 
     #[test]
@@ -1042,7 +1270,7 @@ mod tests {
 
         sweep_project(&root, &config, SystemTime::now());
         let after = describe_status(&root, &config);
-        assert!(after.contains("nothing older than 30 days"), "{after}");
+        assert!(after.contains("nothing unused for 30 days"), "{after}");
 
         let off = describe_status(
             &root,
