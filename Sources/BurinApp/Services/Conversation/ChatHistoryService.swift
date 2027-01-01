@@ -363,6 +363,14 @@ final class ChatHistoryService: ObservableObject {
     var historyReloads = 0
     let canonicalTimelineHydrations = PassthroughSubject<BindingContext, Never>()
     var canonicalTimelineHydrationIDs: [UUID: UUID] = [:]
+    /// A deletion on its way, for every pane and window of the project.
+    struct Deletion {
+        enum Stage: Equatable { case started, finished(wasOpen: Bool) }
+        let chatID: UUID
+        let sessionID: String?
+        let stage: Stage
+    }
+    let deletions = PassthroughSubject<Deletion, Never>()
     enum UnreadState { case reading, failed }
 
     /// Chats with stored messages that are not in `conversations` yet. They
@@ -492,13 +500,12 @@ final class ChatHistoryService: ObservableObject {
     }
 
     /// Delete a chat and its stored messages. The chat stays listed until the
-    /// store has removed it; `whenDeleted` runs once it has left the list.
-    func deleteConversation(id: UUID, whenDeleted: @escaping @MainActor () -> Void = {}) {
-        guard let chat = conversation(id: id), let sessionID = chat.canonicalSessionID else {
-            removeRow(id: id)
-            return whenDeleted()
-        }
-        let retry: @MainActor () -> Void = { [weak self] in self?.deleteConversation(id: id, whenDeleted: whenDeleted) }
+    /// store has removed it. `deletions` tells everyone who shows it.
+    func deleteConversation(id: UUID) {
+        let chat = conversation(id: id), sessionID = chat?.canonicalSessionID
+        deletions.send(.init(chatID: id, sessionID: sessionID, stage: .started))
+        guard let chat, let sessionID else { return removeRow(id: id) }
+        let retry: @MainActor () -> Void = { [weak self] in self?.deleteConversation(id: id) }
         Task {
             do {
                 try await write { try await $0.deleteCanonicalSession(sessionID: sessionID) }
@@ -509,24 +516,25 @@ final class ChatHistoryService: ObservableObject {
                 failedChange = FailedChange(message: L10n.Sessions.notDeleted(chat.title), retry: retry)
                 return
             }
-            await removeDeletedConversation(id: id, whenDeleted: whenDeleted)
+            await removeDeletedConversation(id: id)
         }
     }
 
     /// Drop a chat the store has deleted at once, then reload. The reload also
     /// retires any older read that still lists it.
-    func removeDeletedConversation(id: UUID, whenDeleted: @MainActor () -> Void = {}) async {
+    func removeDeletedConversation(id: UUID) async {
         removeRow(id: id)
-        whenDeleted()
         await loadConversations()
     }
 
     private func removeRow(id: UUID) {
+        let sessionID = conversation(id: id)?.canonicalSessionID
+        // Asked now, not when the deletion began: the person may have moved on.
+        let wasOpen = activeConversationId == id
         conversations.removeAll { $0.id == id }
         SpotlightIndexingService.shared.deleteConversation(id: id, projectRoot: projectRoot)
-        if activeConversationId == id {
-            activeConversationId = conversations.first?.id
-        }
+        deletions.send(.init(chatID: id, sessionID: sessionID, stage: .finished(wasOpen: wasOpen)))
+        if wasOpen { activeConversationId = conversations.first?.id }
     }
 
     /// Clear the Rust-owned project history and then remove every native

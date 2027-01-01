@@ -65,24 +65,7 @@ struct DispatcherView: View {
                             )
                             showsSessionDrawer = false
                         },
-                        onDelete: { id in
-                            let wasActive = chatHistory.activeConversationId == id
-                            // A running turn would go on writing to the chat.
-                            if wasActive, conversation.isProcessing { conversation.cancelCurrentOperation() }
-                            chatHistory.deleteConversation(id: id) {
-                                guard wasActive else { return }
-                                if let next = chatHistory.activeConversationId {
-                                    chatHistory.activeConversationId = nil
-                                    DispatcherConversationController.restore(
-                                        conversation: conversation,
-                                        chatHistory: chatHistory,
-                                        id: next
-                                    )
-                                } else {
-                                    conversation.clearConversation()
-                                }
-                            }
-                        },
+                        onDelete: { chatHistory.deleteConversation(id: $0) },
                         onClose: { showsSessionDrawer = false }
                     )
                     .frame(width: 320)

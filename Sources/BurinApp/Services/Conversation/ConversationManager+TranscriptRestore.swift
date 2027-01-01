@@ -57,6 +57,17 @@ extension ConversationManager {
         return savedConversationID ?? chatHistory.activeConversationId
     }
 
+    /// Lets go of a deleted chat, in the main pane, a side pane or another window.
+    /// A running turn stops first: it would write the chat back.
+    func followDeletion(_ deletion: ChatHistoryService.Deletion) {
+        let showsSession = deletion.sessionID.map { $0 == representedSessionID } ?? false
+        guard showsSession || savedChatID == deletion.chatID else { return }
+        switch deletion.stage {
+        case .started: if isProcessing || admittingTurn { cancelCurrentOperation() }
+        case .finished: clearConversation()
+        }
+    }
+
     /// Give a message a saved chat to land in. Without one, neither the pane's
     /// save nor the runtime's session has a row, and the reply is lost.
     func ensureSavedConversation() {

@@ -17,6 +17,7 @@ final class TwoProjectsTests: XCTestCase {
         let manager: ConversationManager
         let window: NSWindow
         let suite: String
+        let composer: ComposerState
         @MainActor var history: ChatHistoryService { manager.chatHistory }
         @MainActor var panel: LLMPanelView {
             LLMPanelView(conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore())
@@ -224,6 +225,64 @@ final class TwoProjectsTests: XCTestCase {
         }
     }
 
+    func testASlowDeletionLeavesTheChatThePersonMovedToAlone() async throws {
+        let alpha = try await open("alpha")
+        try await send("Delete me", in: alpha)
+        let old = try XCTUnwrap(alpha.manager.savedChatID)
+        alpha.panel.newChat()
+        await settle()
+        try await send("Keep me", in: alpha)
+        let kept = try XCTUnwrap(alpha.manager.savedChatID)
+        alpha.panel.switchToChat(old)
+        try await waitUntil("the old chat on screen") { alpha.questions == ["Delete me"] }
+
+        holdServer(of: alpha.history)
+        alpha.panel.closeChat(old)
+        alpha.panel.switchToChat(kept)
+        try await waitUntil("the kept chat on screen") { alpha.questions == ["Keep me"] }
+        alpha.composer.draft.text = "Half a sentence"
+        alpha.composer.images = [Data([1])]
+        await settle()
+        XCTAssertNotNil(alpha.history.conversation(id: old), "the deletion must still be waiting")
+        holdsServer = false
+        try await waitUntil("the chat to go") { alpha.history.conversation(id: old) == nil }
+        await settle(1)
+        XCTAssertEqual(alpha.questions, ["Keep me"])
+        XCTAssertEqual(alpha.history.activeConversationId, kept)
+        XCTAssertEqual(alpha.composer.draft.text, "Half a sentence")
+        XCTAssertEqual(alpha.composer.images, [Data([1])])
+
+        alpha.panel.closeChat(kept)
+        try await waitUntil("the open chat to go") { alpha.history.conversation(id: kept) == nil }
+        await settle()
+        XCTAssertEqual(alpha.composer.draft.text, "", "the open chat takes its draft with it")
+        XCTAssertTrue(alpha.composer.images.isEmpty)
+        XCTAssertTrue(alpha.questions.isEmpty)
+    }
+
+    func testDeletingAChatStopsItsTurnInASidePane() async throws {
+        let alpha = try await open("alpha")
+        try await send("Main question", in: alpha)
+        let side = alpha.panel.makeBlankPane(index: 2).conversation
+        defer { side.workspaceRuntime.retire() }
+        XCTAssertTrue(side.startTurn("Side one", images: [], contentBlocks: []))
+        try await waitUntil("the side turn to end") { !side.isProcessing && !side.admittingTurn }
+        let session = try XCTUnwrap(side.representedSessionID)
+        await alpha.history.loadConversations()
+        let row = try XCTUnwrap(alpha.history.conversations.first { $0.canonicalSessionID == session }?.id)
+        XCTAssertTrue(side.startTurn("Side two", images: [], contentBlocks: []))
+        try await waitUntil("the side turn to start") { side.isProcessing }
+
+        alpha.panel.closeChat(row)
+        XCTAssertTrue(side.isCancelling || !side.isProcessing, "the turn must stop before the store deletes")
+        try await waitUntil("the chat to go") { alpha.history.conversation(id: row) == nil }
+        await settle(3)
+        for question in ["Side one", "Side two"] { XCTAssertEqual(try sessions(holding: question, in: alpha), [], question) }
+        XCTAssertTrue(side.entries.isEmpty)
+        XCTAssertNil(side.representedSessionID, "the next message starts a new session")
+        XCTAssertEqual(alpha.questions, ["Main question"])
+    }
+
     func testAChangeTheStoreRefusesIsSaidAndUndone() async throws {
         let alpha = try await open("alpha")
         try await send("Keep me", in: alpha)
@@ -257,13 +316,7 @@ final class TwoProjectsTests: XCTestCase {
         let alpha = try await open("alpha")
         try await send("Delete me", in: alpha)
         let chat = try XCTUnwrap(alpha.manager.savedChatID)
-        let server = alpha.history.sessionServer
-        holdsServer = true
-        alpha.history.sessionServer = { root in
-            let client = try await server(root)
-            while self.holdsServer { try await Task.sleep(for: .milliseconds(20)) }
-            return client
-        }
+        holdServer(of: alpha.history)
         let old = alpha.history
         old.deleteConversation(id: chat)
         try await waitUntil("the server") { await self.serverCount() == 1 }
@@ -310,17 +363,29 @@ final class TwoProjectsTests: XCTestCase {
         manager.configure(apiKey: "", projectRoot: folder.path)
         manager.isInWindow = true
         await manager.chatHistory.load()
+        let composer = ComposerState()
         let host = NSHostingView(rootView: LLMPanelView(
-            conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore()
+            conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore(), composer: composer
         ).frame(width: 420, height: 760))
         host.frame = CGRect(x: 0, y: 0, width: 420, height: 760)
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
-        let pane = Pane(folder: folder, manager: manager, window: window, suite: suite)
+        let pane = Pane(folder: folder, manager: manager, window: window, suite: suite, composer: composer)
         panes.append(pane)
         await settle()
         return pane
+    }
+
+    /// Changes wait for the server until `holdsServer` is false.
+    private func holdServer(of history: ChatHistoryService) {
+        let server = history.sessionServer
+        holdsServer = true
+        history.sessionServer = { root in
+            let client = try await server(root)
+            while self.holdsServer { try await Task.sleep(for: .milliseconds(20)) }
+            return client
+        }
     }
 
     private func close(_ pane: Pane) {
