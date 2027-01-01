@@ -86,7 +86,11 @@ fi
 if [ -z "${BURIN_CLI_BINARY:-}" ] && [ -z "${FIRST_RUN_GAUNTLET_IDE_RUNTIME_SKIP:-}" ]; then
   echo "Building the IDE runtime..."
   make tui-binary
-  BURIN_CLI_BINARY="${ROOT_DIR}/crates/burin-tui/target/debug/burin"
+  TUI_DIR="${ROOT_DIR}/crates/burin-tui"
+  # Cargo reads a relative CARGO_TARGET_DIR from the folder it builds in.
+  TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+  [[ "${TARGET_DIR}" = /* ]] || TARGET_DIR="${TUI_DIR}/${TARGET_DIR}"
+  BURIN_CLI_BINARY="${TARGET_DIR}/debug/burin"
   export BURIN_CLI_BINARY
 fi
 

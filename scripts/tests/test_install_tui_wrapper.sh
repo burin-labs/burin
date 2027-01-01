@@ -734,6 +734,28 @@ if ! grep -q "harn-package-state.*No such file" "$tmp_dir/unboot.stderr"; then
 fi
 grep -q "fetch-harn.sh" "$tmp_dir/unboot.stderr"
 
+# A `burin` that is a link to something else is replaced by the wrapper. Writing
+# through it would overwrite a file the person keeps elsewhere.
+link_bin="$tmp_dir/link-bin"
+mkdir -p "$link_bin"
+printf 'keep me\n' > "$tmp_dir/linked-to"
+ln -s "$tmp_dir/linked-to" "$link_bin/burin"
+PATH="$fake_bin:$PATH" \
+  BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
+  BURIN_INSTALL_BIN_DIR="$link_bin" \
+  BURIN_INSTALL_ARTIFACT_DIR="$tmp_dir/link-artifacts" \
+  CARGO_TARGET_DIR="$tmp_dir/link-target" \
+  "$repo_root/scripts/install-tui.sh" > /dev/null
+if [[ "$(cat "$tmp_dir/linked-to")" != "keep me" ]]; then
+  echo "the install wrote through the burin link into the file it points to" >&2
+  exit 1
+fi
+if [[ -L "$link_bin/burin" || "$(ls -A "$link_bin")" != "burin" ]] || ! "$link_bin/burin" --works > /dev/null; then
+  echo "burin must be the new wrapper, with nothing left beside it" >&2
+  ls -la "$link_bin" >&2
+  exit 1
+fi
+
 # A checkout whose packages Harn rejects must leave the installed command as it
 # was, and must not start a build.
 broken_resources="$tmp_dir/broken-resources"

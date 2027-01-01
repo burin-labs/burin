@@ -123,7 +123,8 @@ PROVIDERS="${ARTIFACT_DIR}/providers.toml"
 # from the importing file to `.harn/package-current.toml`, so the packages sit
 # next to `pipelines/` (#8706). A link in them would lead out of the install.
 STAGE="$(mktemp -d "${ARTIFACT_DIR}/.install.XXXXXX")"
-trap 'rm -rf "${STAGE}"' EXIT
+NEW_WRAPPER=""
+trap 'rm -rf "${STAGE}" "${NEW_WRAPPER}"' EXIT
 if ! { cp -R "${SOURCE_PIPELINES}" "${STAGE}/pipelines" \
     && cp -R "${SOURCE_PROVIDER_CATALOG}" "${STAGE}/provider-catalog" \
     && cp "${SOURCE_PROVIDERS}" "${STAGE}/providers.toml" \
@@ -173,7 +174,10 @@ write_wrapper() {
   printf -v providers_literal "%q" "${PROVIDERS}"
   printf -v durable_install_script_literal "%q" "${DURABLE_INSTALL_SCRIPT}"
   printf -v package_sentinel_literal "%q" "${ARTIFACT_DIR}/.harn/package-current.toml"
-  cat > "${path}" <<EOF
+  # Written beside the command and renamed over it, so a `burin` that is a link is
+  # replaced and the file it points to stays as it is.
+  NEW_WRAPPER="$(mktemp "${BIN_DIR}/.${name}.XXXXXX")"
+  cat > "${NEW_WRAPPER}" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -252,7 +256,8 @@ fi
 
 exec "\${WRAPPED_BINARY}" "\$@"
 EOF
-  chmod +x "${path}"
+  chmod 755 "${NEW_WRAPPER}"
+  mv -f "${NEW_WRAPPER}" "${path}"
 }
 
 write_wrapper burin "${INSTALLED_BURIN_BIN}"
