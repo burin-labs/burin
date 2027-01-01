@@ -95,7 +95,7 @@ extension EditorView {
                         .background(WindowDragArea())
                     }
                     .horizontalStripScroll()
-                    .onChange(of: selectedFilePath) { _, newPath in
+                    .onFileChange(in: services.selection) { _, newPath in
                         if let path = newPath {
                             withAnimation(BurinMotion.standard) {
                                 proxy.scrollTo(path, anchor: .center)
@@ -127,8 +127,8 @@ extension EditorView {
                         Button(action: { openToType(path) }, label: {
                             HStack {
                                 Text(URL(fileURLWithPath: path).lastPathComponent)
-                                if path == selectedFilePath {
-                                    Image(systemName: "checkmark")
+                                FollowingFile(selection: services.selection) { selected in
+                                    if path == selected { Image(systemName: "checkmark") }
                                 }
                             }
                         })
@@ -227,13 +227,33 @@ extension EditorView {
         }
     }
 
+    /// What a tab draws. On a switch, only the tab left and the tab chosen redraw.
+    private struct TabInputs: Equatable {
+        let path: String
+        let isActive: Bool
+        let isPreview: Bool
+        let hasUnsavedChanges: Bool
+        let pinnedTabPaths: Set<String>
+    }
+
     private func tabItem(for path: String, hasUnsavedChanges: Bool) -> some View {
-        TabItemView(
+        FollowingFile(selection: services.selection) { selected in
+            let inputs = TabInputs(
+                path: path, isActive: selected == path, isPreview: previewTabPath == path,
+                hasUnsavedChanges: hasUnsavedChanges, pinnedTabPaths: pinnedTabPaths
+            )
+            RedrawBoundary(inputs: inputs) { tabItem(inputs) }.equatable()
+        }
+    }
+
+    private func tabItem(_ inputs: TabInputs) -> some View {
+        let path = inputs.path
+        return TabItemView(
             path: path,
-            isActive: selectedFilePath == path,
-            isPinned: pinnedTabPaths.contains(path),
-            isPreview: previewTabPath == path,
-            hasUnsavedChanges: hasUnsavedChanges,
+            isActive: inputs.isActive,
+            isPinned: inputs.pinnedTabPaths.contains(path),
+            isPreview: inputs.isPreview,
+            hasUnsavedChanges: inputs.hasUnsavedChanges,
             onSelect: {
                 deactivateHomeDashboard()
                 openToType(path)

@@ -12,7 +12,6 @@ struct SplitEditorView: View {
     @ObservedObject var splitState: EditorSplitState
     @ObservedObject var themeManager: ThemeManager
     let openDocuments: OpenDocuments
-    let activeFilePath: String?
     let selection: SelectedFile
     let onNavigate: (String, Int?) -> Void
     var onFixWithAI: ((String, Int, String) -> Void)?

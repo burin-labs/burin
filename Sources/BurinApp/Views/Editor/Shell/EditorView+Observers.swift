@@ -67,7 +67,7 @@ extension EditorView {
 
     private var bodyWithSelectionObservers: some View {
         mainContent
-        .onChange(of: selectedFilePath) { _, newPath in
+        .onFileChange(in: services.selection) { _, newPath in
             if let path = newPath {
                 openFile(at: path)
                 splitState.selectFile(path)

@@ -61,6 +61,29 @@ struct RedrawBoundary<Inputs: Equatable, Content: View>: View, Equatable {
     var body: some View { content }
 }
 
+/// Redraws only its content when the window shows another file. A view that reads
+/// `SelectedFile.path` in its own body redraws everything in it.
+struct FollowingFile<Content: View>: View {
+    let selection: SelectedFile
+    @ViewBuilder let content: (String?) -> Content
+
+    var body: some View { content(selection.path) }
+}
+
+extension View {
+    /// `onChange(of:)` for the file the window shows, without redrawing the caller.
+    func onFileChange(in selection: SelectedFile, perform action: @escaping (String?, String?) -> Void) -> some View {
+        modifier(FileChangeModifier(selection: selection, action: action))
+    }
+}
+
+private struct FileChangeModifier: ViewModifier {
+    let selection: SelectedFile
+    let action: (String?, String?) -> Void
+
+    func body(content: Content) -> some View { content.onChange(of: selection.path, action) }
+}
+
 /// Counts how often view bodies run, in debug builds only, so a test can assert
 /// that an event leaves a pane alone.
 @MainActor

@@ -12,6 +12,17 @@ enum MainWindowTitle {
     }
 }
 
+/// Names the project first, so the Window menu and Mission Control tell two
+/// projects apart before they tell two files apart.
+struct WindowNaming: ViewModifier {
+    let selection: SelectedFile
+    let projectName: String?
+
+    func body(content: Content) -> some View {
+        content.navigationTitle(MainWindowTitle.text(projectName: projectName, filePath: selection.path))
+    }
+}
+
 /// Room the window's buttons take from the leftmost pane header.
 @MainActor
 final class WindowButtonSpace: ObservableObject {

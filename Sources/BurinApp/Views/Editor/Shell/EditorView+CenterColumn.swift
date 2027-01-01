@@ -34,30 +34,34 @@ extension EditorView {
                 Divider()
             }
 
-            if let path = selectedFilePath {
-                breadcrumbBar(for: path)
-                Divider()
-            }
+            FollowingFile(selection: services.selection) { path in
+                if let path {
+                    breadcrumbBar(for: path)
+                    Divider()
+                }
 
-            if let path = selectedFilePath, let document = openDocuments[path] {
-                Observing(document) { documentArea(for: path, document: $0) }
-            } else {
-                pagesWithoutDocument
+                if let path, let document = openDocuments[path] {
+                    Observing(document) { documentArea(for: path, document: $0) }
+                } else {
+                    pagesWithoutDocument
+                }
             }
 
             if debugBar.isVisible(isDebugging: debugManager.isDebugging) {
-                WorkbenchDebugBar(
-                    debugManager: debugManager,
-                    showSessionPane: Binding {
-                        showSessionPane
-                    } set: { isShown in
-                        showSessionPane = isShown
-                        if isShown { paneSizes.askedFor = .sessions }
-                    },
-                    onPlay: { triggerDebugForActiveFile() },
-                    onRerun: { rerunLastDebug() },
-                    canPlay: isActiveFileDebuggable
-                )
+                FollowingFile(selection: services.selection) { _ in
+                    WorkbenchDebugBar(
+                        debugManager: debugManager,
+                        showSessionPane: Binding {
+                            showSessionPane
+                        } set: { isShown in
+                            showSessionPane = isShown
+                            if isShown { paneSizes.askedFor = .sessions }
+                        },
+                        onPlay: { triggerDebugForActiveFile() },
+                        onRerun: { rerunLastDebug() },
+                        canPlay: isActiveFileDebuggable
+                    )
+                }
             }
 
             if showTerminal {

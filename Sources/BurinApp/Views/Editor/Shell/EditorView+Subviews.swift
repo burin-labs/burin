@@ -172,15 +172,6 @@ struct EditorView: View {
         return DispatcherModeSettings.isEnabled()
     }
 
-    /// Names the project first, so the Window menu and Mission Control tell
-    /// two projects apart before they tell two files apart.
-    var windowTitle: String {
-        MainWindowTitle.text(
-            projectName: fileSystem.rootPath == nil ? nil : fileSystem.projectName,
-            filePath: selectedFilePath
-        )
-    }
-
     var unsavedAlertPath: String? { tabCloseRequest?.paths.first }
 
     #if DEBUG
@@ -237,16 +228,21 @@ struct EditorView: View {
             editorModeContent
         }
         .approvalSheet(observer: conversation.approvalObserver)
-        .navigationTitle(windowTitle)
-        .background(MainWindowChrome(
-            representedPath: selectedFilePath ?? fileSystem.rootPath,
-            backgroundColor: colors.panelBackground,
-            headersFillTitleBar: !isAgentMode,
-            documents: openDocuments,
-            buttonSpace: services.windowButtonSpace,
-            conversation: conversation,
-            didMove: { [weak services] window in services?.window = window }
+        .modifier(WindowNaming(
+            selection: services.selection,
+            projectName: fileSystem.rootPath == nil ? nil : fileSystem.projectName
         ))
+        .background(FollowingFile(selection: services.selection) { path in
+            MainWindowChrome(
+                representedPath: path ?? fileSystem.rootPath,
+                backgroundColor: colors.panelBackground,
+                headersFillTitleBar: !isAgentMode,
+                documents: openDocuments,
+                buttonSpace: services.windowButtonSpace,
+                conversation: conversation,
+                didMove: { [weak services] window in services?.window = window }
+            )
+        })
         .onReceive(NotificationCenter.default.publisher(for: .settingsDidClose)) { _ in
             checkEnrichmentNeeded()
         }
@@ -306,9 +302,7 @@ struct EditorView: View {
                 paneSizes.fileTree = max(paneSizes.fileTree, 420)
             }
         }
-        .onChange(of: selectedFilePath) { oldPath, newPath in
-            handleSelectedFileSelectionChange(from: oldPath, to: newPath)
-        }
+        .onFileChange(in: services.selection, perform: handleSelectedFileSelectionChange(from:to:))
     }
 
     /// Persist current panel dimensions and visibility to LayoutPreference.

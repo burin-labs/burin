@@ -88,6 +88,23 @@ final class EditorWindowRedrawTests: XCTestCase {
         try expect(bodies: 0, changing: belowBreadcrumbs) { _ in document.isDeletedOnDisk = true }
     }
 
+    func testAnotherFileShowsWithoutTheWindowBody() throws {
+        let other = directory.appendingPathComponent("other.txt")
+        try "four\nfive\n".write(to: other, atomically: true, encoding: .utf8)
+        let files = [directory.appendingPathComponent("notes.txt").path, other.path]
+        NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": other.path])
+        settle(1)
+        NotificationCenter.default.post(name: .previewTabPromote, object: nil, userInfo: ["filePath": other.path])
+        XCTAssertEqual(Set(services.documents.all.keys), Set(files))
+
+        let text = CGRect(x: 300, y: 100, width: 280, height: 100)
+        for region in [tabBar, text] {
+            try expect(bodies: 0, changing: region) { services.selection.path = files[$0 % 2] }
+            services.selection.path = other.path
+            settle(0.3)
+        }
+    }
+
     // MARK: - Regions, from the top left of the window
 
     private var tabBar: CGRect { CGRect(x: 0, y: 0, width: 600, height: WorkbenchHeader.height) }

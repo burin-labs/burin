@@ -17,7 +17,6 @@ extension EditorView {
             splitState: splitState,
             themeManager: themeManager,
             openDocuments: openDocuments,
-            activeFilePath: selectedFilePath,
             selection: services.selection,
             onNavigate: { navPath, navLine in
                 DispatchQueue.main.async {
@@ -312,7 +311,7 @@ extension EditorView {
         .onChange(in: conversation.runtimeState, of: \.isProcessing) { _ in
             refreshAmbientAdvisor()
         }
-        .onChange(of: selectedFilePath) {
+        .onFileChange(in: services.selection) { _, _ in
             refreshAmbientAdvisor()
         }
         .onChange(of: showPerformanceOverlay) { _, newValue in

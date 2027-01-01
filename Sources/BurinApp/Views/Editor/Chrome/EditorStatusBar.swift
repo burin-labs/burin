@@ -66,12 +66,11 @@ extension EditorView {
 
             Spacer()
 
-            if let path = selectedFilePath, let document = openDocuments[path] {
-                CursorStatusButton(caret: caret, document: document)
-            }
-
-            if let path = selectedFilePath {
-                LanguageStatusItem(filePath: path, projectState: projectState, lspManager: lspManager)
+            FollowingFile(selection: services.selection) { path in
+                if let path {
+                    if let document = openDocuments[path] { CursorStatusButton(caret: caret, document: document) }
+                    LanguageStatusItem(filePath: path, projectState: projectState, lspManager: lspManager)
+                }
             }
 
             NotificationsStatusButton(
