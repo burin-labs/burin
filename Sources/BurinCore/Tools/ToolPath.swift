@@ -134,7 +134,8 @@ public final class ToolPath {
         // Another program may have made a new file there since.
         guard let left = try entry(), left.isSame(as: item) else { return }
         do {
-            if let trashed { try FileManager.default.moveItem(atPath: trashed.path, toPath: path) }
+            guard let trashed else { throw CocoaError(.fileNoSuchFile) }
+            try FileManager.default.moveItem(atPath: trashed.path, toPath: path)
         } catch {
             throw ProjectFile.Failure.trashedOther(shown, other: path)
         }

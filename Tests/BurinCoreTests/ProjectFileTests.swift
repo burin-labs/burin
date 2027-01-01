@@ -483,17 +483,24 @@ final class ProjectFileTests: XCTestCase {
         }
         XCTAssertEqual([read(bin), read(root + "/real.txt")], ["old", "made again"])
 
-        // The wrong one went, and cannot be put back: that has to be said.
-        try fm.createDirectory(atPath: root + "/folder", withIntermediateDirectories: true)
-        try put("inside", root + "/folder/secret.txt")
-        let path = try ToolPath("folder/secret.txt", roots: [root])
-        let losing: (URL) throws -> URL? = { url in
-            try FileManager.default.moveItem(atPath: root + "/folder", toPath: root + "/moved")
-            try FileManager.default.createSymbolicLink(atPath: root + "/folder", withDestinationPath: outside)
-            try FileManager.default.removeItem(at: url)
-            return URL(fileURLWithPath: bin + "-gone")
+        // The wrong one went, and cannot be put back: that has to be said,
+        // also when nobody knows where it went.
+        for (name, place) in [("folder", bin + "-gone"), ("second", nil)] {
+            try fm.createDirectory(atPath: root + "/" + name, withIntermediateDirectories: true)
+            try put("inside", root + "/" + name + "/secret.txt")
+            let path = try ToolPath(name + "/secret.txt", roots: [root])
+            let losing: (URL) throws -> URL? = { url in
+                try FileManager.default.moveItem(atPath: root + "/" + name, toPath: root + "/moved-" + name)
+                try FileManager.default.createSymbolicLink(atPath: root + "/" + name, withDestinationPath: outside)
+                // Somebody's file outside the project, which the first round removed.
+                try Data("outside".utf8).write(to: url)
+                try FileManager.default.removeItem(at: url)
+                return place.map { URL(fileURLWithPath: $0) }
+            }
+            XCTAssertThrowsError(try path.moveToTrash(with: losing)) {
+                XCTAssertTrue($0.localizedDescription.contains("went to the Trash"), $0.localizedDescription)
+            }
         }
-        XCTAssertThrowsError(try path.moveToTrash(with: losing)) { XCTAssertTrue($0.localizedDescription.contains("went to the Trash"), $0.localizedDescription) }
     }
     #endif
 

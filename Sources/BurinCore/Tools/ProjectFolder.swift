@@ -12,21 +12,34 @@ import Foundation
 extension ProjectFolder {
     /// Which folder it is, whatever its path.
     struct Identity: Hashable {
-        let volume: Int
-        let file: Int
-
-        init(volume: Int, file: Int) {
-            self.volume = volume
-            self.file = file
-        }
+        #if os(Windows)
+        private let volume: Int
+        private let file: Int
 
         /// Where the path leads now.
         init?(path: String) {
             guard let attributes = try? FileManager.default.attributesOfItem(atPath: ProjectFile.realPath(path) ?? path),
                   let volume = attributes[.systemNumber] as? Int,
                   let file = attributes[.systemFileNumber] as? Int else { return nil }
-            self.init(volume: volume, file: file)
+            self.volume = volume
+            self.file = file
         }
+        #else
+        private let volume: dev_t
+        private let file: ino_t
+
+        fileprivate init(_ status: stat) {
+            volume = status.st_dev
+            file = status.st_ino
+        }
+
+        /// Where the path leads now.
+        init?(path: String) {
+            var found = stat()
+            guard stat(path, &found) == 0 else { return nil }
+            self.init(found)
+        }
+        #endif
     }
 }
 
@@ -47,7 +60,7 @@ final class ProjectFolder {
         }
 
         func isSame(as other: Entry) -> Bool {
-            status.st_ino == other.status.st_ino && status.st_dev == other.status.st_dev
+            Identity(status) == Identity(other.status)
         }
     }
 
@@ -72,7 +85,7 @@ final class ProjectFolder {
         get throws {
             var found = stat()
             guard fstat(descriptor, &found) == 0 else { throw Failure.system("folder", code: errno) }
-            return Identity(volume: Int(found.st_dev), file: Int(found.st_ino))
+            return Identity(found)
         }
     }
 
