@@ -2080,5 +2080,8 @@
   "Saved your report to {path}. Attach it to a GitHub issue.": "レポートを {path} に保存しました。GitHub の issue に添付してください。",
   "These notes stay on this machine. To report a problem, use /report.": "これらのメモはこのマシンに保存されます。問題を報告するには /report を使ってください。",
   "This session only plays a recorded sample. To ask your own question, add a provider key with /keys and allow online AI in /setup privacy, then quit and reopen Burin.": "このセッションは録画済みのサンプルのみを再生します。自分の質問をするには、/keys でプロバイダーのキーを追加し、/setup privacy でオンライン AI を許可してから、Burin を終了して開き直してください。",
-  "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "アップデートはインストールされませんでした。ダウンロードしてインストールした場合は、https://github.com/burin-labs/burin-releases/releases から最新リリースを入手し、お使いのプラットフォーム用のアーカイブを展開して、インストール済みのパッケージ全体を置き換えてください。パッケージマネージャーで burin をインストールした場合は、同じパッケージマネージャーで更新してください。"
+  "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "アップデートはインストールされませんでした。ダウンロードしてインストールした場合は、https://github.com/burin-labs/burin-releases/releases から最新リリースを入手し、お使いのプラットフォーム用のアーカイブを展開して、インストール済みのパッケージ全体を置き換えてください。パッケージマネージャーで burin をインストールした場合は、同じパッケージマネージャーで更新してください。",
+  "{summary}. Not removed: {}": "{summary}。削除していないもの: {0}",
+  "{} is a link; replace it with a real folder": "{0} はリンクです。実際のフォルダーに置き換えてください",
+  "{} has files Burin did not write": "{0} には Burin が書き込んでいないファイルがあります"
 }

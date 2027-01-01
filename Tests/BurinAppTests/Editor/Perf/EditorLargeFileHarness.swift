@@ -11,6 +11,7 @@ final class EditorLargeFileHarness {
     let documentView: NativeEditorDocumentView
     let coordinator: NativeCodeEditorView.Coordinator
     private(set) var hostWindow: NSWindow?
+    private var pendingViewportRecoveries = 0
 
     private let content: String
     private let nsContent: NSString
@@ -144,20 +145,43 @@ final class EditorLargeFileHarness {
     }
 
     /// A window that is never put on screen, so these tests run anywhere. The
-    /// editor's delays are the app's own from here on.
-    func installOffscreenWindow() {
-        coordinator.viewportRecoveryScheduler = { delay, work in
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated { work() } }
+    /// editor's delays are the app's own from here on. Scroll bars that take up
+    /// width are what people with a mouse have, and some test machines.
+    func installOffscreenWindow(scrollers: NSScroller.Style) {
+        coordinator.viewportRecoveryScheduler = { [weak self] delay, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                MainActor.assumeIsolated {
+                    work()
+                    self?.pendingViewportRecoveries -= 1
+                }
+            }
         }
+        scrollView.scrollerStyle = scrollers
         let window = NSWindow(contentRect: scrollView.frame, styleMask: .titled, backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.contentView = scrollView
         window.makeFirstResponder(textView)
         hostWindow = window
+        scrollView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(scrollView.contentView.frame.width < scrollView.frame.width, scrollers == .legacy, "the scroll bar's width")
     }
 
-    /// Long enough for everything a change of focus schedules.
-    func waitForFocusToSettle() { RunLoop.main.run(until: Date().addingTimeInterval(0.6)) }
+    /// Until everything a change of focus schedules has run; `check` runs on the way.
+    func waitForFocusToSettle(_ check: () -> Void = {}) {
+        TestWait.oneTurn()
+        TestWait.until("the editor catch up with the focus") {
+            check()
+            return pendingViewportRecoveries == 0
+        }
+    }
+
+    /// The first line on screen and how far below the top edge it starts.
+    var screenTop: (text: String, offset: CGFloat) {
+        guard let layoutManager = textView.layoutManager else { return ("", 0) }
+        let glyph = layoutManager.glyphIndexForCharacter(at: visibleCharacters.lowerBound)
+        let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        return (firstVisibleText, line.minY + textView.textContainerOrigin.y - currentScrollOffsetY)
+    }
 
     func closeHostWindow() {
         guard let window = hostWindow else { return }
@@ -173,6 +197,7 @@ final class EditorLargeFileHarness {
 
     func simulateWindowFocusDidBecome() {
         guard let window = hostWindow else { return }
+        pendingViewportRecoveries += 1
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
     }
 
@@ -329,11 +354,12 @@ final class EditorLargeFileHarness {
 
     /// Runs the main loop until the whole file is laid out. A slow machine
     /// needs far longer than a fast one, so this waits for it to happen.
-    func finishLayout(timeout: TimeInterval = 60, file: StaticString = #filePath, line: UInt = #line) {
+    func finishLayout(timeout: TimeInterval = 60, file: StaticString = #filePath, line: UInt = #line, _ check: () -> Void = {}) {
         let start = Date()
         let deadline = start.addingTimeInterval(timeout)
         while unlaidCharacter != nil, Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            check()
         }
         // The last slice still has to give the document its final height.
         TestWait.steady("the document's height", file: file, line: line) { documentHeight }
