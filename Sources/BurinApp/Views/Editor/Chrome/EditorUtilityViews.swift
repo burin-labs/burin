@@ -6,8 +6,9 @@
 //  keyboard shortcuts, conflict banners, and tab drag-and-drop.
 //
 
-import SwiftUI
 import AppKit
+import BurinCore
+import SwiftUI
 
 private let editorUtilityPanelOpacity = 0.5
 
@@ -165,7 +166,8 @@ struct FileConflictBanner: View {
                         filePath: conflict.filePath,
                         oldContent: conflict.localContent,
                         newContent: conflict.diskContent,
-                        toolName: "disk_change"
+                        toolName: "disk_change",
+                        writer: .person()
                     )
                 }
             }

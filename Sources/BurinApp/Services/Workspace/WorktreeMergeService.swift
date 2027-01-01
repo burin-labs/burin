@@ -148,7 +148,7 @@ enum WorktreeMergeService {
         updated += bulletsToAdd.joined(separator: "\n") + "\n"
 
         do {
-            try ProjectFile.write(updated, to: destPath, by: .person())
+            try ProjectFile.write(updated, to: destPath, by: .assistant(roots: [mainProjectRoot]))
         } catch {
             AppLogger.shared.warn("worktree_merge_lessons_failed", data: [
                 "error": error.localizedDescription

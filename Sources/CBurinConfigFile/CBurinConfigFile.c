@@ -17,6 +17,14 @@ void burin_clear_file_access_list(int file) {
     (void)file;
 }
 
+uint32_t burin_rename_without_replacing(int old_folder, const char *old_name, int new_folder, const char *new_name) {
+    (void)old_folder;
+    (void)old_name;
+    (void)new_folder;
+    (void)new_name;
+    return ERROR_NOT_SUPPORTED;
+}
+
 struct burin_config_file_lock {
     HANDLE handle;
     OVERLAPPED overlapped;
@@ -152,6 +160,7 @@ uint32_t burin_config_file_atomic_replace(
 
 #ifdef __APPLE__
 #include <copyfile.h>
+#include <stdio.h>
 #include <sys/acl.h>
 
 uint32_t burin_copy_file_metadata(int old_file, int new_file) {
@@ -178,6 +187,7 @@ void burin_clear_file_access_list(int file) {
     }
 }
 #else
+#include <sys/syscall.h>
 #include <sys/xattr.h>
 
 /* Access lists are attributes here, so copying the attributes covers them. */
@@ -224,6 +234,26 @@ void burin_clear_file_access_list(int file) {
     (void)file;
 }
 #endif
+
+uint32_t burin_rename_without_replacing(int old_folder, const char *old_name, int new_folder, const char *new_name) {
+#ifdef __APPLE__
+    int result = renameatx_np(old_folder, old_name, new_folder, new_name, RENAME_EXCL);
+#else
+    int result = (int)syscall(SYS_renameat2, old_folder, old_name, new_folder, new_name, 1 /* RENAME_NOREPLACE */);
+#endif
+    if (result == 0) {
+        return 0;
+    }
+    if (errno != ENOTSUP && errno != ENOSYS && errno != EINVAL) {
+        return (uint32_t)errno;
+    }
+    /* Not every volume can do both in one step. */
+    struct stat found;
+    if (fstatat(new_folder, new_name, &found, AT_SYMLINK_NOFOLLOW) == 0) {
+        return (uint32_t)EEXIST;
+    }
+    return renameat(old_folder, old_name, new_folder, new_name) == 0 ? 0 : (uint32_t)errno;
+}
 
 struct burin_config_file_lock {
     int descriptor;

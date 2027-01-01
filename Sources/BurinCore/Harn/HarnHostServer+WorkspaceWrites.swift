@@ -7,15 +7,6 @@ extension HarnHostServer {
               let content = obj["content"]?.stringValue else {
             return .object(["error": .string("missing path or content")])
         }
-        let fullPath = HarnHostServer.resolvePath(path, root: environment.projectRoot)
-        if let error = validateWorkspacePath(fullPath) {
-            return .object([
-                "success": .bool(false),
-                "message": .string(error),
-                "is_error": .bool(true)
-            ])
-        }
-
         let receipt: String
         if let toolExecutor = environment.toolExecutor {
             let overwrite = obj["overwrite"]?.boolValue ?? true
@@ -28,33 +19,25 @@ extension HarnHostServer {
             }
             receipt = message
         } else {
-            switch fallbackWrite(path: path, fullPath: fullPath, content: content) {
+            switch fallbackWrite(path: path, content: content) {
             case .success(let written):
                 receipt = "Wrote \(path)\(written.note)"
             case .failure(let error):
                 return .object([
                     "success": .bool(false),
-                    "message": .string(MutationDirectories.failureMessage(error, context: "failed to write \(path)")),
+                    "message": .string(BlockingPathComponentError.message(error, context: "failed to write \(path)")),
                     "is_error": .bool(true)
                 ])
             }
         }
 
-        environment.notifyFilesChanged([fullPath])
+        environment.notifyFilesChanged([HarnHostServer.resolvePath(path, root: environment.projectRoot)])
         return .object(["success": .bool(true), "message": .string(receipt)])
     }
 
-    private func fallbackWrite(path: String, fullPath: String, content: String) -> Result<ProjectFile.Outcome, Error> {
+    private func fallbackWrite(path: String, content: String) -> Result<ProjectFile.Outcome, Error> {
         fileMutationFallbackLock.withLock { _ in
-            Result {
-                try MutationDirectories.refuseBlocked(
-                    (fullPath as NSString).deletingLastPathComponent,
-                    action: "write",
-                    displayPath: path,
-                    projectRoot: environment.projectRoot
-                )
-                return try ProjectFile.write(content, to: fullPath, by: .assistant(roots: environment.allProjectRoots))
-            }
+            Result { try ToolPath(path, roots: environment.allProjectRoots).write(Data(content.utf8)) }
         }
     }
 }

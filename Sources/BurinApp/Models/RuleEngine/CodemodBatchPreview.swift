@@ -167,12 +167,15 @@ enum CodemodBatchApplier {
         var result = CodemodBatchApplyResult()
         for change in changes where change.canApplyAfterReview {
             do {
-                let path = try resolvePath(change.path, projectRoot: projectRoot)
-                let source = try String(contentsOfFile: path, encoding: .utf8)
+                guard !projectRoot.isEmpty else { throw CodemodBatchApplyError.missingProjectRoot(change.path) }
+                let place = try ToolPath(change.path, roots: [projectRoot])
+                guard let source = try place.read().flatMap({ String(bytes: $0, encoding: .utf8) }) else {
+                    throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: place.full])
+                }
                 let edited = try UnifiedDiffApplier.apply(change.diff, to: source)
                 if edited != source {
-                    try ProjectFile.write(edited, to: path, by: .assistant(roots: [projectRoot]))
-                    result.appliedPaths.insert(path)
+                    try place.write(Data(edited.utf8))
+                    result.appliedPaths.insert(place.full)
                 }
                 result.appliedChangeIDs.insert(change.id)
             } catch {
@@ -185,28 +188,10 @@ enum CodemodBatchApplier {
         return result
     }
 
-    static func resolvePath(_ path: String, projectRoot: String) throws -> String {
-        let trimmedRoot = projectRoot.trimmingCharacters(in: .whitespacesAndNewlines)
-        let root = trimmedRoot.isEmpty ? "" : (trimmedRoot as NSString).standardizingPath
-        guard !root.isEmpty else {
-            throw CodemodBatchApplyError.missingProjectRoot(path)
-        }
-        let resolved: String
-        if (path as NSString).isAbsolutePath {
-            resolved = (path as NSString).standardizingPath
-        } else {
-            resolved = ((root as NSString).appendingPathComponent(path) as NSString).standardizingPath
-        }
-        if !root.isEmpty, resolved != root, !resolved.hasPrefix(root + "/") {
-            throw CodemodBatchApplyError.pathOutsideProject(path)
-        }
-        return resolved
-    }
 }
 
 enum CodemodBatchApplyError: LocalizedError, Equatable {
     case missingProjectRoot(String)
-    case pathOutsideProject(String)
     case malformedDiff(String)
     case patchMismatch(expected: String, actual: String, line: Int)
 
@@ -214,8 +199,6 @@ enum CodemodBatchApplyError: LocalizedError, Equatable {
         switch self {
         case .missingProjectRoot(let path):
             return String(localized: "Cannot resolve relative codemod path without a project root: \(path)")
-        case .pathOutsideProject(let path):
-            return String(localized: "Codemod path is outside the project root: \(path)")
         case .malformedDiff(let message):
             return String(localized: "Malformed codemod diff: \(message)")
         case .patchMismatch(let expected, let actual, let line):

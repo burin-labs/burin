@@ -74,18 +74,11 @@ extension HarnHostServer {
             ])
         }
 
-        let fullPath = HarnHostServer.resolvePath(path, root: environment.projectRoot)
-        if let error = validateWorkspacePath(fullPath) {
-            return .object([
-                "success": .bool(false),
-                "message": .string(error)
-            ])
-        }
         do {
-            try ProjectFile.refuseLinkedParent(of: fullPath, roots: environment.allProjectRoots)
-            try FileManager.default.removeItem(atPath: fullPath)
-            InvalidationCascade.invalidateCaches(path: fullPath, projectRoot: environment.projectRoot)
-            environment.notifyFilesChanged([fullPath])
+            let place = try ToolPath(path, roots: environment.allProjectRoots, action: "delete")
+            try place.remove()
+            InvalidationCascade.invalidateCaches(path: place.full, projectRoot: environment.projectRoot)
+            environment.notifyFilesChanged([place.full])
             return .object([
                 "success": .bool(true),
                 "message": .string("deleted \(path)")
@@ -93,7 +86,7 @@ extension HarnHostServer {
         } catch {
             return .object([
                 "success": .bool(false),
-                "message": .string("Failed to delete \(path): \(error.localizedDescription)")
+                "message": .string(BlockingPathComponentError.message(error, context: "Failed to delete \(path)"))
             ])
         }
     }
@@ -126,31 +119,13 @@ extension HarnHostServer {
             ])
         }
 
-        let fullPath = HarnHostServer.resolvePath(path, root: environment.projectRoot)
-        let fullNewPath = HarnHostServer.resolvePath(newPath, root: environment.projectRoot)
-        if let error = validateWorkspacePath(fullPath) {
-            return .object([
-                "success": .bool(false),
-                "message": .string(error)
-            ])
-        }
-        if let error = validateWorkspacePath(fullNewPath) {
-            return .object([
-                "success": .bool(false),
-                "message": .string(error)
-            ])
-        }
         do {
-            try ProjectFile.refuseLinkedParent(of: fullPath, roots: environment.allProjectRoots)
-            try MutationDirectories.ensureParent(
-                ofFile: fullNewPath,
-                action: "move \(path) to",
-                displayPath: newPath,
-                roots: environment.allProjectRoots
-            )
-            try FileManager.default.moveItem(atPath: fullPath, toPath: fullNewPath)
-            InvalidationCascade.invalidateCaches(path: fullPath, projectRoot: environment.projectRoot)
-            InvalidationCascade.invalidateCaches(path: fullNewPath, projectRoot: environment.projectRoot)
+            let roots = environment.allProjectRoots
+            let place = try ToolPath(path, roots: roots, action: "move")
+            let newPlace = try ToolPath(newPath, roots: roots, action: "move \(path) to")
+            try place.move(to: newPlace)
+            InvalidationCascade.invalidateCaches(path: place.full, projectRoot: environment.projectRoot)
+            InvalidationCascade.invalidateCaches(path: newPlace.full, projectRoot: environment.projectRoot)
             environment.notifyFilesChanged([path, newPath])
             return .object([
                 "success": .bool(true),
@@ -159,7 +134,7 @@ extension HarnHostServer {
         } catch {
             return .object([
                 "success": .bool(false),
-                "message": .string(MutationDirectories.failureMessage(error, context: "Failed to move \(path)"))
+                "message": .string(BlockingPathComponentError.message(error, context: "Failed to move \(path)"))
             ])
         }
     }
@@ -183,21 +158,10 @@ extension HarnHostServer {
             ])
         }
 
-        let fullPath = HarnHostServer.resolvePath(path, root: environment.projectRoot)
-        if let error = validateWorkspacePath(fullPath) {
-            return .object([
-                "success": .bool(false),
-                "message": .string(error)
-            ])
-        }
         do {
-            try MutationDirectories.ensure(
-                directory: fullPath,
-                action: "create directory",
-                displayPath: path,
-                roots: environment.allProjectRoots
-            )
-            InvalidationCascade.invalidateCaches(path: fullPath, projectRoot: environment.projectRoot)
+            let place = try ToolPath(path, roots: environment.allProjectRoots, action: "create directory")
+            try place.createFolder()
+            InvalidationCascade.invalidateCaches(path: place.full, projectRoot: environment.projectRoot)
             environment.notifyFilesChanged([path])
             return .object([
                 "success": .bool(true),
@@ -206,7 +170,7 @@ extension HarnHostServer {
         } catch {
             return .object([
                 "success": .bool(false),
-                "message": .string(MutationDirectories.failureMessage(error, context: "Failed to create directory \(path)"))
+                "message": .string(BlockingPathComponentError.message(error, context: "Failed to create directory \(path)"))
             ])
         }
     }

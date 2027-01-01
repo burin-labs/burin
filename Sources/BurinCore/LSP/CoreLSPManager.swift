@@ -22,6 +22,7 @@ import LSPClient
 // the diagnostics handler and the daemon's maintenance coordinator capture the
 // manager in their `@Sendable` closures without a data race.
 public final class CoreLSPManager: @unchecked Sendable {
+    private static let logger = BurinLogger(subsystem: "com.burin.code", category: "CoreLSPManager")
 
     public let projectRoot: String
     public var registry: LSPServerRegistry { _registry.withLock { $0 } }
@@ -445,9 +446,13 @@ public final class CoreLSPManager: @unchecked Sendable {
     private func applyWorkspaceEdit(_ edit: LSPWorkspaceEdit) {
         for (uri, textEdits) in edit.changes {
             let filePath = LSPFileURI.filePath(from: uri)
-            guard let content = try? String(contentsOfFile: filePath, encoding: .utf8) else { continue }
-            let edited = LSPWorkspaceEditApplier.apply(textEdits, to: content)
-            _ = try? ProjectFile.write(edited, to: filePath, by: .assistant(roots: allProjectRoots))
+            do {
+                let place = try ToolPath(filePath, roots: allProjectRoots)
+                guard let content = try place.read().flatMap({ String(bytes: $0, encoding: .utf8) }) else { continue }
+                try place.write(Data(LSPWorkspaceEditApplier.apply(textEdits, to: content).utf8))
+            } catch {
+                Self.logger.warning("An import fix was not applied: \(error.localizedDescription)")
+            }
         }
     }
 

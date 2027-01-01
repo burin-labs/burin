@@ -211,6 +211,7 @@ extension ConversationManager {
                     oldContent: change.oldContent,
                     newContent: change.newContent,
                     toolName: change.toolName,
+                    writer: .assistant(roots: editableRoots),
                     existedBefore: change.existedBefore
                 )
             } else {
@@ -219,6 +220,7 @@ extension ConversationManager {
                     oldContent: change.oldContent,
                     newContent: change.newContent,
                     toolName: change.toolName,
+                    writer: .assistant(roots: editableRoots),
                     existedBefore: change.existedBefore
                 )
             }

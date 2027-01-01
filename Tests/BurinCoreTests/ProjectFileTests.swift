@@ -224,15 +224,7 @@ final class ProjectFileTests: XCTestCase {
         ]
         let hash = CoreToolExecutor.contentHashLabel(Data("secret".utf8))
         for withExecutor in [true, false] {
-            let environment = MinimalAgentEnvironment(projectRoot: root)
-            if withExecutor { environment.toolExecutor = CoreToolExecutor(projectRoot: root) }
-            let delegate = MinimalAgentDelegate()
-            let context = AgentContext(projectRoot: root, task: "test")
-            context.hostCallbacks = HostCallbackRegistry()
-            let host = HarnHostServer(
-                context: context, environment: environment, delegate: delegate,
-                pipelineBridge: HarnPipelineBridge(agentDelegate: delegate, startTime: Date())
-            )
+            let host = makeHost(withExecutor: withExecutor)
             for path in paths {
                 let calls: [(String, [String: Any])] = [
                     ("write_text", ["path": path, "content": "new"]),
@@ -336,5 +328,200 @@ final class ProjectFileTests: XCTestCase {
             XCTAssertFalse(failed, message)
             XCTAssertEqual(read(root + "/real.txt"), path)
         }
+    }
+
+    // MARK: - One reading of the path
+
+    private func makeHost(withExecutor: Bool, trash: (@Sendable (URL) throws -> Void)? = nil) -> HarnHostServer {
+        let environment = MinimalAgentEnvironment(projectRoot: root)
+        if withExecutor {
+            let executor = CoreToolExecutor(projectRoot: root)
+            #if canImport(AppKit)
+            let base = base
+            executor.trashHandler = { url in
+                try trash?(url)
+                let bin = base + "/bin-" + UUID().uuidString
+                try FileManager.default.moveItem(atPath: url.path, toPath: bin)
+                return URL(fileURLWithPath: bin)
+            }
+            #endif
+            environment.toolExecutor = executor
+        }
+        let delegate = MinimalAgentDelegate()
+        let context = AgentContext(projectRoot: root, task: "test")
+        context.hostCallbacks = HostCallbackRegistry()
+        return HarnHostServer(
+            context: context, environment: environment, delegate: delegate,
+            pipelineBridge: HarnPipelineBridge(agentDelegate: delegate, startTime: Date())
+        )
+    }
+
+    private func call(_ host: HarnHostServer, _ operation: String, _ parameters: [String: Any]) async throws -> (Bool, String) {
+        let result = try await host.dispatchHostCall(
+            capability: "workspace", operation: operation, params: parameters
+        ) as? [String: Any]
+        return (result?["success"] as? Bool ?? false, result?["message"] as? String ?? "")
+    }
+
+    /// `docs/link/../x` is `docs/x` to a reader and `hidden/x` to the system.
+    func testDotsAfterALinkChangeNeitherFile() async throws {
+        for folder in ["docs", "hidden/deep"] {
+            try fm.createDirectory(atPath: root + "/" + folder, withIntermediateDirectories: true)
+        }
+        try put("same", root + "/docs/x")
+        try put("same", root + "/hidden/x")
+        try link("docs/link", to: "../hidden/deep")
+        let hash = CoreToolExecutor.contentHashLabel(Data("same".utf8))
+        let path = "docs/link/../x"
+
+        for withExecutor in [true, false] {
+            let host = makeHost(withExecutor: withExecutor)
+            for (operation, parameters) in [
+                ("write_text", ["path": path, "content": "new", "overwrite": true]),
+                ("compare_swap_text", ["path": path, "content": "new", "expected_hash": hash]),
+                ("delete", ["path": path]),
+                ("move", ["path": path, "new_path": "taken"]),
+                ("move", ["path": "real.txt", "new_path": "docs/link/../y"]),
+                ("create_directory", ["path": "docs/link/../made"])
+            ] as [(String, [String: Any])] {
+                let (succeeded, message) = try await call(host, operation, parameters)
+                XCTAssertFalse(succeeded, "\(operation), executor: \(withExecutor)")
+                XCTAssertTrue(message.contains("Repeat the call with the path hidden/"), "\(operation): \(message)")
+            }
+        }
+        XCTAssertEqual([read(root + "/docs/x"), read(root + "/hidden/x")], ["same", "same"])
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: root)), ["real.txt", "docs", "hidden"])
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: root + "/docs")), ["x", "link"])
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: root + "/hidden")), ["x", "deep"])
+    }
+
+    /// With and without a slash after it, and wherever it leads.
+    func testDeletingOrMovingALinkLeavesWhatItLeadsTo() async throws {
+        try fm.createDirectory(atPath: root + "/folder", withIntermediateDirectories: true)
+        try put("inside", root + "/folder/kept.txt")
+        for withExecutor in [true, false] {
+            let host = makeHost(withExecutor: withExecutor)
+            for destination in ["folder", outside, "missing"] {
+                for path in ["linked", "linked/", "linked//"] {
+                    let what = "\(path) to \(destination), executor: \(withExecutor)"
+                    try link("linked", to: destination)
+                    let moved = try await call(host, "move", ["path": path, "new_path": "renamed"])
+                    XCTAssertTrue(moved.0, "\(what): \(moved.1)")
+                    XCTAssertNil(target("linked"), what)
+                    XCTAssertEqual(target("renamed"), destination, what)
+                    try fm.moveItem(atPath: root + "/renamed", toPath: root + "/linked")
+
+                    let deleted = try await call(host, "delete", ["path": path])
+                    XCTAssertTrue(deleted.0, "\(what): \(deleted.1)")
+                    XCTAssertNil(target("linked"), what)
+                    XCTAssertEqual(read(root + "/folder/kept.txt"), "inside", what)
+                    XCTAssertEqual(read(outside + "/secret.txt"), "secret", what)
+                    try? fm.removeItem(atPath: root + "/linked")
+                }
+            }
+        }
+    }
+
+    /// The folder becomes a link to another one right before the change.
+    func testASwapBeforeADeleteOrMoveDoesNotReachTheOtherFolder() async throws {
+        let (root, outside) = (root, outside)
+        for withExecutor in [true, false] {
+            for operation in ["delete", "move"] {
+                for name in ["secret.txt", "deep"] {
+                    let what = "\(operation) \(name), executor: \(withExecutor)"
+                    for folder in [root + "/folder", outside] {
+                        try? fm.removeItem(atPath: folder)
+                        try fm.createDirectory(atPath: folder + "/deep", withIntermediateDirectories: true)
+                        try put("secret", folder + "/secret.txt")
+                        try put("secret", folder + "/deep/below.txt")
+                    }
+                    let host = makeHost(withExecutor: withExecutor)
+                    let swap: @Sendable (ProjectFile.Step) throws -> Void = { step in
+                        guard step == .willRemove else { return }
+                        try FileManager.default.moveItem(atPath: root + "/folder", toPath: root + "/moved")
+                        try FileManager.default.createSymbolicLink(atPath: root + "/folder", withDestinationPath: outside)
+                    }
+                    let result = try await ProjectFile.$onStep.withValue(swap) {
+                        try await call(host, operation, ["path": "folder/" + name, "new_path": "taken"])
+                    }
+                    XCTAssertEqual(read(outside + "/secret.txt"), "secret", what)
+                    XCTAssertEqual(read(outside + "/deep/below.txt"), "secret", what)
+                    XCTAssertTrue(result.0, "\(what): \(result.1)")
+                    XCTAssertFalse(fm.fileExists(atPath: root + "/moved/" + name), what)
+                    for rest in ["moved", "folder", "taken"] { try? fm.removeItem(atPath: root + "/" + rest) }
+                }
+            }
+        }
+    }
+
+    #if canImport(AppKit)
+    /// The Trash is given a path. What it took by mistake is put back.
+    func testTheTrashPutsBackWhatItTookFromAnotherFolder() async throws {
+        let (root, outside) = (root, outside)
+        try fm.createDirectory(atPath: root + "/folder", withIntermediateDirectories: true)
+        try put("inside", root + "/folder/secret.txt")
+        let host = makeHost(withExecutor: true) { _ in
+            try FileManager.default.moveItem(atPath: root + "/folder", toPath: root + "/moved")
+            try FileManager.default.createSymbolicLink(atPath: root + "/folder", withDestinationPath: outside)
+        }
+        let result = try await call(host, "delete", ["path": "folder/secret.txt"])
+        XCTAssertFalse(result.0)
+        XCTAssertEqual(read(outside + "/secret.txt"), "secret")
+        XCTAssertEqual(read(root + "/moved/secret.txt"), "inside")
+    }
+    #endif
+
+    /// Links inside a deleted folder go with it, and what they lead to stays.
+    func testDeletingAFolderForGoodDoesNotFollowLinksInIt() async throws {
+        try fm.createDirectory(atPath: root + "/folder/a/b", withIntermediateDirectories: true)
+        try put("x", root + "/folder/a/b/x")
+        try link("folder/a/away", to: outside)
+        let result = try await call(makeHost(withExecutor: false), "delete", ["path": "folder/"])
+        XCTAssertTrue(result.0, result.1)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root), ["real.txt"])
+        XCTAssertEqual(read(outside + "/secret.txt"), "secret")
+    }
+
+    func testAMoveNeverReplacesAndCanChangeOnlyTheCase() async throws {
+        try put("other", root + "/other.txt")
+        for withExecutor in [true, false] {
+            let host = makeHost(withExecutor: withExecutor)
+            let taken = try await call(host, "move", ["path": "real.txt", "new_path": "other.txt"])
+            XCTAssertFalse(taken.0)
+            XCTAssertEqual([read(root + "/real.txt"), read(root + "/other.txt")], ["old", "other"])
+            let renamed = try await call(host, "move", ["path": "other.txt", "new_path": "Other.txt"])
+            XCTAssertTrue(renamed.0, renamed.1)
+            XCTAssertTrue(try fm.contentsOfDirectory(atPath: root).contains("Other.txt"))
+            try fm.moveItem(atPath: root + "/Other.txt", toPath: root + "/other.txt")
+        }
+    }
+
+    func testTheProjectFolderItselfCannotBeDeletedOrMoved() async throws {
+        for withExecutor in [true, false] {
+            let host = makeHost(withExecutor: withExecutor)
+            for path in [".", "./", root, root + "/", "missing/.."] {
+                let deleted = try await call(host, "delete", ["path": path])
+                let moved = try await call(host, "move", ["path": path, "new_path": "taken"])
+                XCTAssertFalse(deleted.0 || moved.0, path)
+            }
+        }
+        XCTAssertEqual(read(root + "/real.txt"), "old")
+    }
+
+    /// A Mac volume usually takes a path in any case, and so does Burin.
+    func testAPathInAnotherCaseStillBelongsToTheProject() throws {
+        try fm.createDirectory(atPath: root + "/Folder", withIntermediateDirectories: true)
+        try put("old", root + "/Folder/File.txt")
+        let other = base + "/PROJECT/folder/file.txt"
+        try XCTSkipUnless(fm.fileExists(atPath: other), "This volume tells the cases apart")
+        let tools = CoreToolExecutor(projectRoot: root)
+        XCTAssertNil(tools.validatePathInProject(other))
+        XCTAssertNil(tools.validatePathInProject(base + "/PROJECT/folder/new.txt"))
+        for path in [other, "folder/FILE.txt"] {
+            let (message, failed) = tools.writeFile(["path": path, "content": path, "overwrite": true])
+            XCTAssertFalse(failed, message)
+            XCTAssertEqual(read(root + "/Folder/File.txt"), path)
+        }
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root + "/Folder"), ["File.txt"])
     }
 }

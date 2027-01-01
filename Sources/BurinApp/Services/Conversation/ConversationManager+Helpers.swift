@@ -14,7 +14,7 @@ extension ConversationManager {
     // MARK: - Undo / Redo
 
     /// Where the assistant may write, and so where its edits are taken back.
-    private var editableRoots: [String] { toolExecutor?.writableRoots ?? [projectRoot] }
+    var editableRoots: [String] { toolExecutor?.writableRoots ?? [projectRoot] }
 
     func undoLastEdits() {
         guard !lastEditBatch.isEmpty else {

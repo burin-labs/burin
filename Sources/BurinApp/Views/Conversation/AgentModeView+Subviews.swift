@@ -411,7 +411,10 @@ struct AgentModeView: View {
                         onEdit: { newContent in
                             artifactManager.updateContent(id: artifact.id, content: newContent)
                             do {
-                                try ProjectFile.write(newContent, to: artifact.filePath, by: .person())
+                                try ProjectFile.write(
+                                    newContent, to: artifact.filePath,
+                                    by: .assistant(roots: conversation.editableRoots)
+                                )
                             } catch {
                                 agentModeSubviewsLogger.error(
                                     "Failed to persist artifact edit to \(artifact.filePath, privacy: .public): \(error.localizedDescription, privacy: .public)"

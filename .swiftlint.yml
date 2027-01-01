@@ -108,7 +108,7 @@ custom_rules:
     # These write Burin's own state, or a file they make themselves. A file the
     # person or the assistant edits is never written here.
     excluded:
-      - 'Sources/BurinCore/Tools/ProjectFile\.swift'
+      - 'Sources/BurinCore/Tools/(ProjectFile|ProjectFolder)\.swift'
       - 'Sources/BurinApp/Models/Editor/(ThemeManager)\.swift'
       - 'Sources/BurinApp/Models/Project/(FileSystemModel|RunConfiguration)\.swift'
       - 'Sources/BurinApp/Services/Agent/(HarnNotebookRunner)\.swift'
