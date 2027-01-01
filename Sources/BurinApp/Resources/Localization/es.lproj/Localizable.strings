@@ -1,6 +1,8 @@
 "Trust this folder to use Git here." = "Confía en esta carpeta para usar Git aquí.";
 "Trust this folder to run its code." = "Confía en esta carpeta para ejecutar su código.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin detuvo esta respuesta porque la carpeta ya no es de confianza.";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "El código de %@ cambió mientras Burin trabajaba. No se reemplazó nada.";
+"Open %@ to accept this edit. Nothing was replaced." = "Abre %@ para aceptar esta edición. No se reemplazó nada.";
 "A server it started in the background may still be running." = "Es posible que un servidor iniciado en segundo plano siga en ejecución.";
 "Code intelligence is off until you trust it." = "La asistencia de código está desactivada hasta que confíes en ella.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Las preguntas y aprobaciones de los agentes y las sesiones de flujo de trabajo terminadas, fallidas u omitidas aparecerán aquí.";
@@ -298,7 +300,6 @@
 "Accepting…" = "Aceptando…";
 "Accessibility" = "Accesibilidad";
 "Accessibility needs" = "Necesidades de accesibilidad";
-"Account" = "Cuenta";
 "Acknowledgements" = "Agradecimientos";
 "Act auto" = "Actuar automáticamente";
 "Act with approval" = "Actuar con aprobación";
@@ -355,7 +356,6 @@
 "Add your %@ API key in Settings to use this model." = "Añade tu clave de API %1$@ en Ajustes para usar este modelo.";
 "Added" = "Añadido";
 "Adding…" = "Añadiendo…";
-"Adds a Live / Replay / Mock bar to the agent panel for deterministic runs. It stays visible whenever a non-live mode is active." = "Añade una barra Live / Replay / Mock al panel del agente para ejecuciones deterministas. Permanece visible siempre que esté activo un modo que no sea en vivo.";
 "Adds the Personas picker to the agent panel. Personas are saved agent setups you can reuse. A referenced persona always shows, even when this is off." = "Añade el selector de Personas al panel del agente. Las Personas son configuraciones de agente guardadas que puedes reutilizar. Una persona referenciada siempre se muestra, incluso cuando esto está desactivado.";
 "Adjust the filters above to see more entries." = "Ajusta los filtros de arriba para ver más entradas.";
 "Admin merge" = "Fusión de administrador";
@@ -369,15 +369,11 @@
 "Agent model picker" = "Selector de modelo del agente";
 "Agent pane layout" = "Diseño del panel del agente";
 "Agent response complete." = "La respuesta del agente se completó.";
-"Agent run mode" = "Modo de ejecución del agente";
 "Agent sessions" = "Sesiones del agente";
-"Agent testbench controls" = "Controles del banco de pruebas del agente";
 "Agent timeline" = "Cronología del agente";
 "Agent tokens" = "Tokens del agente";
 "Agent transcript" = "Transcripción del agente";
 "Agent-first mode" = "Modo de agente primero";
-"Agents off" = "Agentes desactivados";
-"Agents ready" = "Agentes listos";
 "Agents will populate this timeline as they make autonomy decisions." = "Los agentes completarán esta línea de tiempo a medida que tomen decisiones de autonomía.";
 "All" = "Todo";
 "All (%lld)" = "Todos (%1$lld)";
@@ -416,7 +412,6 @@
 "Analyze conventions" = "Analizar convenciones";
 "Analyze now" = "Analizar ahora";
 "Analyze requested." = "Se solicitó el análisis.";
-"Annotations" = "Anotaciones";
 "Answer" = "Responder";
 "Answer with selected choices" = "Responder con las opciones seleccionadas";
 "Anthropic" = "Anthropic";
@@ -671,20 +666,15 @@
 "Child" = "Hijo";
 "Child tool operations" = "Operaciones de herramientas secundarias";
 "Child tools" = "Herramientas secundarias";
-"Choose %@" = "Elegir %1$@";
 "Choose %@ and add prompt to message" = "Elegir %1$@ y agregar aviso al mensaje";
-"Choose Mock Fixture" = "Elegir fixture simulado";
-"Choose Replay Tape" = "Elegir cinta de repetición";
 "Choose System, Light, or Dark color scheme." = "Elige un esquema de color Sistema, Claro u Oscuro.";
 "Choose a linked worktree, create a new worktree, or open git actions" = "Elige un worktree vinculado, crea un nuevo worktree o abre acciones de git";
-"Choose a mock LLM fixture." = "Elegir un fixture simulado de LLM.";
 "Choose a model" = "Elige un modelo";
 "Choose a model size and how much time it spends reasoning." = "Elige un tamaño de modelo y cuánto tiempo dedica a razonar.";
 "Choose a model to continue." = "Elige un modelo para continuar.";
 "Choose a name before creating this file on disk." = "Elige un nombre antes de crear este archivo en el disco.";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "Elige un ajuste preestablecido que controle qué funciones del editor son visibles de forma predeterminada. Puedes anular funciones individuales abajo.";
 "Choose a project folder to start browsing files" = "Elige una carpeta de proyecto para empezar a explorar archivos";
-"Choose a replay tape." = "Elegir una cinta de repetición.";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "Elige una tarea para inspeccionar su cronología, resumen de resultados y artefactos generados.";
 "Choose an open file tab that is hidden beyond the tab bar" = "Elige una pestaña de archivo abierta que esté oculta más allá de la barra de pestañas";
 "Choose template" = "Elegir plantilla";
@@ -821,7 +811,6 @@
 "Connect or run an MCP server, then refresh the catalog." = "Conecta o ejecuta un servidor MCP y luego actualiza el catálogo.";
 "Connect to this Burin server?" = "¿Conectarte a este servidor de Burin?";
 "Connected" = "Conectado";
-"Connected agents: %lld" = "Agentes conectados: %1$lld";
 "Connected as %@" = "Conectado como %1$@";
 "Connected locally" = "Conectado localmente";
 "Connecting..." = "Conectando...";
@@ -1135,7 +1124,6 @@
 "Edit files yourself with AI guidance and review" = "Edite los archivos usted mismo con orientación y revisión de IA";
 "Edit jumps" = "Editar saltos";
 "Edit keybindings.json" = "Editar keybindings.json";
-"Edit path" = "Editar ruta";
 "Edit source code. Multi-cursor selections are announced as they change." = "Editar código fuente. Las selecciones de múltiples cursores se anuncian a medida que cambian.";
 "Edit the file name before the first save" = "Edite el nombre del archivo antes del primer guardado";
 "Edit with Assistant..." = "Editar con Assistant...";
@@ -1272,7 +1260,6 @@
 "Failed to launch the Harn binary: %@" = "No se pudo iniciar el binario Harn: %1$@";
 "Failed to load execution evidence." = "No se pudo cargar la evidencia de ejecución.";
 "Failed to load timeline." = "No se pudo cargar la línea de tiempo.";
-"Failed to prepare replay fixture: %@" = "No se pudo preparar la fixture de reproducción: %1$@";
 "Failed to query trust records." = "No se pudieron consultar los registros de confianza.";
 "Failed to stage: %@" = "No se pudo poner en staging: %1$@";
 "Failed to start orchestrator: %@" = "No se pudo iniciar el orquestador: %1$@";
@@ -1319,7 +1306,6 @@
 "Findings" = "Hallazgos";
 "Fingerprint" = "Huella digital";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Huella digital de la solicitud exacta. Una llamada reproducida debe coincidir con ella. Haz clic para copiar.";
-"Finish editing path" = "Terminar de editar la ruta";
 "Finish or stop the current run before forgetting its history." = "Termina o detén la ejecución actual antes de olvidar su historial.";
 "Finish setup without opening the demo project" = "Terminar la configuración sin abrir el proyecto de demostración";
 "Finished" = "Terminado";
@@ -1571,7 +1557,6 @@
 "Invalid GitHub API URL" = "URL de la API de GitHub no válida";
 "Invalid HITL MCP response payload." = "Carga útil de respuesta MCP HITL no válida.";
 "Invalid HITL notification payload." = "Carga útil de notificación HITL no válida.";
-"Invalid JSON on line %lld." = "JSON no válido en la línea %1$lld.";
 "Invalid regex" = "Expresión regular no válida";
 "Invalid remote pointer URL." = "URL del puntero remoto no válida.";
 "Invalid response from GitHub" = "Respuesta no válida de GitHub";
@@ -1658,7 +1643,6 @@
 "Lines %lld-%lld" = "Líneas %1$lld-%2$lld";
 "Lines %lld–%lld" = "Líneas %1$lld–%2$lld";
 "Listening on device" = "Escuchando en el dispositivo";
-"Live" = "En vivo";
 "Ln %lld" = "Lín. %1$lld";
 "Ln %lld, Col %lld" = "Lín %1$lld, Col %2$lld";
 "Load skill" = "Cargar habilidad";
@@ -1765,9 +1749,6 @@
 "Missing approval" = "Falta aprobación";
 "Missing bundled HITL MCP server script." = "Falta el script del servidor MCP HITL incluido.";
 "Missing manifest secret env vars: %@" = "Faltan variables de entorno secretas del manifiesto: %1$@";
-"Mock" = "Simulación";
-"Mock LLM fixture not found." = "No se encontró la fixture simulada de LLM.";
-"Mock fixture" = "Fixture simulada";
 "Modal" = "Modal";
 "Mode" = "Modo";
 "Model" = "Modelo";
@@ -1873,7 +1854,6 @@
 "No activity yet" = "Aún no hay actividad";
 "No agent sessions yet" = "Aún no hay sesiones de agente";
 "No agent-authored workflow proposals waiting for review." = "No hay propuestas de flujo de trabajo creadas por el agente a la espera de revisión.";
-"No annotations on this event." = "No hay anotaciones en este evento.";
 "No approval blockers or dead-lettered events." = "No hay bloqueos de aprobación ni eventos en cola muerta.";
 "No artifacts recorded for this delegated task." = "No se registraron artefactos para esta tarea delegada.";
 "No auto-learned preferences saved yet." = "Aún no se han guardado preferencias aprendidas automáticamente.";
@@ -1949,7 +1929,6 @@
 "No pending changes" = "No hay cambios pendientes";
 "No pending fragments" = "No hay fragmentos pendientes";
 "No pending handoffs" = "No hay transferencias pendientes";
-"No pending overlay writes at this point." = "No hay escrituras pendientes de superposición en este momento.";
 "No pending permission requests." = "No hay solicitudes de permiso pendientes.";
 "No pending requests" = "No hay solicitudes pendientes";
 "No personas available" = "No hay personas disponibles";
@@ -2212,7 +2191,6 @@
 "Output tokens" = "Tokens de salida";
 "Outside spend" = "Gasto fuera de la workspace";
 "Outside the workspace" = "Fuera del workspace";
-"Overlay Diff" = "Diferencia de superposición";
 "Override" = "Anular";
 "Override drain decision" = "Anular decisión de drenaje";
 "Override executable-file filtering and keep breakpoint controls enabled in docs, config, and other non-executable files." = "Anular el filtrado de archivos ejecutables y mantener habilitados los controles de puntos de interrupción en documentos, configuración y otros archivos no ejecutables.";
@@ -2255,7 +2233,6 @@
 "Path:" = "Ruta:";
 "Pause" = "Pausa";
 "Pause all panes" = "Pausar todos los paneles";
-"Pause teaching replay" = "Pausar la reproducción didáctica";
 "Pause to evaluate" = "Pausar para evaluar";
 "Paused" = "Pausado";
 "Paused for subagent input" = "Pausado a la espera de la entrada del subagente";
@@ -2304,7 +2281,6 @@
 "Planned action" = "Acción planificada";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "Reproducir un sonido sutil del sistema cuando una ejecución del agente se completa, falla o se cancela.";
 "Play sound" = "Reproducir sonido";
-"Play teaching replay" = "Reproducir la reproducción didáctica";
 "Port" = "Puerto";
 "Pre-flight" = "Previo al vuelo";
 "Predicate" = "Predicado";
@@ -2337,7 +2313,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "La privacidad está permitida; esto no confirma que el modelo sea accesible.";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "Privacidad: las indicaciones de sugerencias se envían a %1$@; revisa la política de datos del proveedor.";
 "Privacy: suggestions stay on this machine." = "Privacidad: las sugerencias permanecen en esta máquina.";
-"Pro" = "Pro";
 "Proactive environment suggestions" = "Sugerencias proactivas del entorno";
 "Probe Typecheck Selection" = "Selección de verificación de tipos de prueba";
 "Probe facts" = "Investigar hechos";
@@ -2457,7 +2432,6 @@
 "Refresh conventions" = "Actualizar convenciones";
 "Refresh policy" = "Actualizar política";
 "Refresh pull requests" = "Actualizar solicitudes de extracción";
-"Refresh replay tapes" = "Actualizar cintas de reproducción";
 "Refresh skill catalog" = "Actualizar catálogo de habilidades";
 "Region" = "Región";
 "Regular expression" = "Expresión regular";
@@ -2550,9 +2524,6 @@
 "Replay event" = "Repetir evento";
 "Replay failed." = "La reproducción falló.";
 "Replay of" = "Repetición de";
-"Replay tape" = "Cinta de repetición";
-"Replay tape has no LLM records." = "La cinta de reproducción no tiene registros de LLM.";
-"Replay tape not found." = "No se encontró la cinta de reproducción.";
 "Reply" = "Responder";
 "Reply..." = "Responder...";
 "Repo" = "Repo";
@@ -2974,12 +2945,10 @@
 "Sibling-project detection" = "Detección de proyectos hermanos";
 "Side effects" = "Efectos secundarios";
 "Side-effect ceiling" = "Límite de efectos secundarios";
-"Sign in to enable Pro features" = "Inicia sesión para habilitar las funciones Pro";
-"Sign in to sync your settings across devices." = "Inicia sesión para sincronizar tu configuración entre dispositivos.";
 "Allow online AI?" = "¿Permitir la IA en línea?";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "La IA en línea recibe tu pregunta y los archivos que la acompañan. Puedes cambiar esta opción en Ajustes.";
 "Allow online AI" = "Permitir la IA en línea";
-"Use AI paid for by Burin during the beta." = "Usa la IA financiada por Burin durante la beta.";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "Usa los proveedores de modelos que configuraste con tus propias claves. Cada proveedor te cobra directamente.";
 "Keep AI requests on this Mac." = "Mantén las solicitudes de IA en este Mac.";
 "More privacy choices" = "Más opciones de privacidad";
 "Signer fingerprint" = "Huella digital del firmante";
@@ -3155,7 +3124,6 @@
 "Task / prompt" = "Tarea / indicación";
 "Task title is required." = "Se requiere el título de la tarea.";
 "Tasks" = "Tareas";
-"Teaching Frame" = "Marco de enseñanza";
 "Team" = "Equipo";
 "Teardown command" = "Comando de desmontaje";
 "Teardown commands" = "Comandos de desmontaje";
@@ -3172,8 +3140,6 @@
 "Test command" = "Comando de prueba";
 "Test commands" = "Comandos de prueba";
 "Test run" = "Ejecución de prueba";
-"Testbench annotation header is invalid." = "El encabezado del registro de anotación de Testbench no es válido.";
-"Testbench annotation record is invalid." = "El registro de anotación de Testbench no es válido.";
 "Testing…" = "Probando…";
 "Tests run: %lld" = "Pruebas ejecutadas: %1$lld";
 "Tests: %lld" = "Pruebas: %1$lld";
@@ -3262,7 +3228,6 @@
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Esta postura rechaza el modelo seleccionado: el catálogo registra que entrena con tráfico de API y no ofrece ningún control para detenerlo. Elige otro modelo para enviar solicitudes.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Este proyecto recomienda extensiones (%1$lld): %2$@. Abre Extensiones → Marketplace para revisar.";
 "This project requires the following tools:" = "Este proyecto requiere las siguientes herramientas:";
-"This recording has an invalid event." = "Esta grabación tiene un evento no válido.";
 "This recording is empty." = "Esta grabación está vacía.";
 "This recording kept only a fingerprint of the request, not the request itself." = "Esta grabación conservó solo una huella digital de la solicitud, no la solicitud en sí.";
 "This recording's header is invalid." = "El encabezado de esta grabación no es válido.";
@@ -3708,7 +3673,6 @@
 "validation ok" = "la validación es correcta";
 "value" = "valor";
 "via %@, %@" = "vía %1$@, %2$@";
-"vtime" = "vtime";
 "waiting for remote graph…" = "esperando el grafo remoto…";
 "warning" = "advertencia";
 "workspace, %@" = "espacio de trabajo, %1$@";
@@ -3923,18 +3887,13 @@
 "Type a check for this task, such as a test that fails today." = "Escribe una comprobación para esta tarea, como una prueba que hoy falla.";
 "Passed before the agent worked" = "Pasaba antes del agente";
 "Permissions & privacy" = "Permisos y privacidad";
-"Calls" = "Llamadas";
-"Teaching" = "Enseñanza";
 "Model call" = "Llamada al modelo";
 "No call ran live, so there are no new answers to compare." = "Ninguna llamada se ejecutó en vivo, así que no hay respuestas nuevas que comparar.";
-"More for these runs" = "Más opciones para estas ejecuciones";
 "Close the new run form" = "Cerrar el formulario de nueva ejecución";
 "See every call, edit its prompt text, and replay with your edits." = "Mira cada llamada, edita el texto de su prompt y repite con tus cambios.";
 "Click prompt text below to edit it." = "Haz clic en el texto del prompt de abajo para editarlo.";
 "Open run" = "Abrir ejecución";
 "This run has no model calls." = "Esta ejecución no tiene llamadas al modelo.";
-"Show its events" = "Mostrar sus eventos";
-"Show runs as" = "Mostrar ejecuciones como";
 "Call details" = "Detalles de la llamada";
 "%lld prompt files" = "%lld archivos de prompt";
 "Removed lines are the original's; added lines are the replay's." = "Las líneas eliminadas son del original; las añadidas, de la repetición.";
@@ -4004,3 +3963,7 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "No se pudo eliminar «%@». Sigue guardado en este Mac.";
 "“%@” could not be renamed." = "No se pudo cambiar el nombre de «%@».";
 "Loading messages…" = "Cargando mensajes…";
+"This project uses prepared answers, not a model." = "Este proyecto usa respuestas preparadas, no un modelo.";
+"Use a real model" = "Usar un modelo real";
+"No file with prepared answers is set." = "No se ha indicado ningún archivo con respuestas preparadas.";
+"The file with prepared answers is missing." = "Falta el archivo con las respuestas preparadas.";

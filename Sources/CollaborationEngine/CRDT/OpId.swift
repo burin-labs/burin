@@ -18,14 +18,6 @@ public struct OpId: Codable, Hashable, Comparable, Sendable, CustomStringConvert
 
     public var description: String { stringKey }
 
-    /// Parse from a string key like "42@a3f0c12b".
-    public static func fromStringKey(_ key: String) -> OpId? {
-        let parts = key.split(separator: "@", maxSplits: 1)
-        guard parts.count == 2,
-              let counter = UInt64(parts[0]) else { return nil }
-        return OpId(counter: counter, site: String(parts[1]))
-    }
-
     public static func < (lhs: OpId, rhs: OpId) -> Bool {
         if lhs.counter != rhs.counter { return lhs.counter < rhs.counter }
         return lhs.site < rhs.site

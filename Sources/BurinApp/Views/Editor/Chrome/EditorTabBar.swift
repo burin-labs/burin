@@ -124,7 +124,7 @@ extension EditorView {
             if tabBarOverflows {
                 Menu {
                     ForEach(allTabPaths, id: \.self) { path in
-                        Button(action: { selectedFilePath = path }, label: {
+                        Button(action: { openToType(path) }, label: {
                             HStack {
                                 Text(URL(fileURLWithPath: path).lastPathComponent)
                                 if path == selectedFilePath {
@@ -236,7 +236,7 @@ extension EditorView {
             hasUnsavedChanges: hasUnsavedChanges,
             onSelect: {
                 deactivateHomeDashboard()
-                selectedFilePath = path
+                openToType(path)
             },
             onClose: { closeTab(path: path) },
             onDoubleClick: { if previewTabPath == path { promotePreviewTab() } },
@@ -359,8 +359,6 @@ private struct TabItemView<MenuContent: View>: View {
     @Binding var openTabPaths: [String]
     let pinnedTabPaths: Set<String>
 
-    @State private var didFireMouseDownSelect = false
-
     var body: some View {
         let fileName = URL(fileURLWithPath: path).lastPathComponent
 
@@ -376,21 +374,7 @@ private struct TabItemView<MenuContent: View>: View {
             closeHelp: L10n.withShortcut(L10n.TabBar.closeTab, for: .closeTab),
             onClose: onClose
         )
-        // Fire the tab switch on mouse-down, not mouse-up, so clicks feel
-        // instant even when the user is holding down to drag. DragGesture
-        // with minimumDistance: 0 delivers onChanged at press-time; we
-        // guard with state so the callback runs once per press regardless
-        // of how many onChanged deliveries SwiftUI emits during the drag.
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    if !didFireMouseDownSelect {
-                        didFireMouseDownSelect = true
-                        onSelect()
-                    }
-                }
-                .onEnded { _ in didFireMouseDownSelect = false }
-        )
+        .onPress(perform: onSelect)
         .simultaneousGesture(
             TapGesture(count: 2).onEnded { onDoubleClick() }
         )

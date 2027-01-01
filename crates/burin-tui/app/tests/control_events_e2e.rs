@@ -1394,5 +1394,6 @@ mod control_socket {
     mod checklist_retarget;
     mod coordinator_stop;
     mod forwarded_asks;
+    mod path_rules;
     mod workers_pool;
 }

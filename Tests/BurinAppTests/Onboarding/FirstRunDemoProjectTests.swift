@@ -96,4 +96,27 @@ final class FirstRunDemoProjectTests: XCTestCase {
         )
         XCTAssertEqual(request.prompt, FirstRunDemoProject.suggestedPrompt)
     }
+
+    /// The offline sample answers from its own file, and never reaches a model.
+    @MainActor
+    func testOfflineDemoRunsOnItsPreparedAnswersUntilLiveIsChosen() throws {
+        let projectURL = tempDir.appendingPathComponent("demo-project", isDirectory: true)
+        let hidden = projectURL.appendingPathComponent(".burin", isDirectory: true)
+        try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: true)
+        try "{}\n".write(to: hidden.appendingPathComponent("demo-fixture.jsonl"), atomically: true, encoding: .utf8)
+        let store = TestbenchRunSettingsStore.shared
+        defer { store.configure(projectRoot: nil) }
+
+        let offline = FirstRunDemoProject.launchRequest(projectURL: projectURL, useOfflineMock: true)
+        FirstRunDemoProject.configureRunMode(for: offline)
+        let plan = store.executionPlan(projectRoot: projectURL.path)
+        XCTAssertFalse(plan.modelSource.requiresLiveProvider)
+        XCTAssertEqual(plan.runtimeEnvironment["BURIN_LLM_MOCK_PATH"], offline.mockFixturePath)
+        XCTAssertNil(plan.runtimeError)
+
+        store.setMode(.live)
+        let live = store.executionPlan(projectRoot: projectURL.path)
+        XCTAssertTrue(live.modelSource.requiresLiveProvider)
+        XCTAssertTrue(live.runtimeEnvironment.isEmpty)
+    }
 }

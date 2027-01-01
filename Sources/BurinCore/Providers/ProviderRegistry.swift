@@ -130,8 +130,7 @@ public final class ProviderRegistry: @unchecked Sendable {
         /// Premium pricing charged while the fast tier is active.
         ///
         /// The catalog states this only for rows that carry an explicit block.
-        /// Most rows state `costMultiplier` instead, so read `effectivePricing`
-        /// rather than this field to price a fast-tier call.
+        /// Most rows state `costMultiplier` instead.
         public let pricing: Pricing?
         /// What the fast tier multiplies the standard rate by.
         public let costMultiplier: Double?

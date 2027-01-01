@@ -24,19 +24,6 @@ extension HarnRunView {
     }
 }
 
-extension HarnSessionView {
-    /// Decodes `harn runs view --session --json` output, accepting only the v1 session view.
-    public static func decodeV1(_ data: Data) throws -> HarnSessionView {
-        let view = try JSONDecoder().decode(HarnSessionView.self, from: data)
-        guard view.schema == harnSessionViewV1Schema, view.schemaVersion == 1 else {
-            throw HarnViewDecodeError.unsupportedSchema(
-                expected: harnSessionViewV1Schema, actual: view.schema, version: view.schemaVersion
-            )
-        }
-        return view
-    }
-}
-
 extension HarnRunViewUsage {
     /// True when `totalCost` covers only the calls Harn could price.
     public var isCostPartial: Bool {

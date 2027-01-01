@@ -1,0 +1,152 @@
+/**
+ * lib/tools/path-arguments.harn: one spelling for every path a tool call names.
+ *
+ * A tool accepts some paths under more than one name (`path` for `file`). The
+ * path rules read only the declared names, so every accepted name is turned
+ * into the declared one before the call is checked. Handlers then open exactly
+ * the value the rules saw.
+ */
+import {
+  UNCHECKED,
+  holds_kept_copies,
+  kept_copy_path,
+  path_rule_action,
+  stored_path,
+  written_path,
+} from "../host/file-access"
+import { dict_without_key } from "../runtime/dict-utils"
+import { tool_annotations_registry } from "./annotations"
+
+/** The call's arguments under their declared names, or why it is refused. */
+pub type PathArguments = {args: dict, refusal: string}
+
+/** The names a tool declares for its paths. */
+fn declared_path_names(tool_name: string) -> list<string> {
+  const entry = tool_annotations_registry()[tool_name]
+  if type_of(entry) != "dict" {
+    return []
+  }
+  const names = entry?.arg_schema?.path_params
+  return type_of(names) == "list" ? names : []
+}
+
+/** Accepted path names of one tool: each alias with the declared name it means. */
+pub fn path_argument_aliases(tool_name: string) -> dict<string, string> {
+  const schema = tool_annotations_registry()[tool_name]?.arg_schema
+  const declared = declared_path_names(tool_name)
+  const aliases = schema?.arg_aliases ?? {}
+  let out: dict<string, string> = {}
+  for name in keys(aliases) {
+    if declared.contains(aliases[name]) {
+      out = out + {[name]: aliases[name]}
+    }
+  }
+  return out
+}
+
+/**
+ * Move every accepted path name onto its declared one.
+ *
+ * Two names with different values have no single meaning, so the call is
+ * refused instead of letting one of them win unseen.
+ */
+pub fn declared_path_arguments(tool_name: string, args: dict) -> PathArguments {
+  const aliases = path_argument_aliases(tool_name)
+  let out: dict = args
+  for name in keys(aliases) {
+    if !keys(out).contains(name) {
+      continue
+    }
+    const value = out[name]
+    const declared = aliases[name]
+    out = dict_without_key(out, name)
+    if value == nil || value == "" {
+      continue
+    }
+    const current = out[declared]
+    if current == nil || current == "" {
+      out = out + {[declared]: value}
+      continue
+    }
+    if current != value {
+      return {
+        args: args,
+        refusal:
+          "`${name}` and `${declared}` name the same argument of `${tool_name}` but have different values. Call it again with `${declared}` only.",
+      }
+    }
+  }
+  return {args: out, refusal: ""}
+}
+
+/** Values in `args` that name a path, whether given alone or in a list. */
+fn named_paths(tool_name: string, args: dict) -> list<string> {
+  let paths: list<string> = []
+  for name in declared_path_names(tool_name) {
+    const value = args[name]
+    for item in type_of(value) == "list" ? value : [value] {
+      if type_of(item) == "string" && item.trim() != "" {
+        paths = paths + [item.trim()]
+      }
+    }
+  }
+  return paths
+}
+
+/**
+ * Refuse a path that reaches a protected file through a link.
+ *
+ * A link gives a file a second name. Evaluation follows it, so a refusal holds
+ * for the file behind it. A question is asked about the file's own name, which
+ * the call then has to use.
+ */
+fn link_refusal(harness: Harness, tool_name: string, args: dict) -> string {
+  const names = declared_path_names(tool_name)
+  for path in named_paths(tool_name, args) {
+    const written = written_path(harness, path)
+    const stored = stored_path(harness, path)
+    if written == nil || written == stored {
+      continue
+    }
+    const action = path_rule_action(harness, tool_name, {[names[0]]: path})
+    if action == UNCHECKED {
+      return "`${path}` is a link, and the path rules couldn't be checked for the file behind it."
+    }
+    if action == "deny" {
+      return stored == nil ? "`${path}` leads out of the project, and the folder rules refuse that." : "`${path}` leads to `${stored}`, and a path rule refuses that file."
+    }
+    if action == "ask" && stored != nil && path_rule_action(harness, tool_name, {}) != "ask" {
+      return "`${path}` leads to `${stored}`, which needs the person's approval. Call `${tool_name}` again with `${stored}`."
+    }
+  }
+  return ""
+}
+
+/** The arguments of one call as the path rules and its handler both read them. */
+pub fn checked_path_arguments(harness: Harness, tool_name: string, args: dict) -> PathArguments {
+  const declared = declared_path_arguments(tool_name, args)
+  if declared.refusal != "" {
+    return declared
+  }
+  const paths = named_paths(tool_name, declared.args)
+  const copy = kept_copy_path(harness, paths)
+  if copy != nil {
+    return {
+      args: declared.args,
+      refusal:
+        "`${copy}` is where Burin keeps its own copies of files and results. Open the file itself instead.",
+    }
+  }
+  if tool_annotations_registry()[tool_name]?.kind == "delete" {
+    for path in paths {
+      if holds_kept_copies(harness, path) {
+        return {
+          args: declared.args,
+          refusal:
+            "`${path}` also holds folders where Burin keeps its own copies of files and results, so it can't be deleted as a whole.",
+        }
+      }
+    }
+  }
+  return {args: declared.args, refusal: link_refusal(harness, tool_name, declared.args)}
+}

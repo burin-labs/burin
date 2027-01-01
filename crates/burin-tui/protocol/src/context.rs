@@ -18,6 +18,9 @@ pub struct GuidanceFile {
     pub chars: usize,
     pub delivered: bool,
     pub truncated: bool,
+    /// Why policy, not the budget, kept the file out; empty otherwise.
+    #[serde(default)]
+    pub skipped: String,
 }
 
 fn workspace_scope() -> String {

@@ -35,13 +35,6 @@ final class ExecutableResolverTests: XCTestCase {
         XCTAssertEqual(ExecutableResolver.pathEntries(path), ["/one", "/two", "/three"])
     }
 
-    func testLookupCommandUsesShellSafeQuotingOnUnix() {
-        #if !os(Windows)
-        XCTAssertEqual(ExecutableResolver.lookupCommand(named: "fake"), "command -v 'fake'")
-        XCTAssertEqual(ExecutableResolver.lookupCommand(named: "we'rd"), "command -v 'we'\\''rd'")
-        #endif
-    }
-
     private func makeTempDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("executable-resolver-tests-\(UUID().uuidString)", isDirectory: true)
