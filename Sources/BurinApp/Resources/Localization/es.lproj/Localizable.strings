@@ -1299,7 +1299,6 @@
 "Findings" = "Hallazgos";
 "Fingerprint" = "Huella digital";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Huella digital de la solicitud exacta. Una llamada reproducida debe coincidir con ella. Haz clic para copiar.";
-"Finish or stop the current run before forgetting its history." = "Termina o detén la ejecución actual antes de olvidar su historial.";
 "Finish setup without opening the demo project" = "Terminar la configuración sin abrir el proyecto de demostración";
 "Finished" = "Terminado";
 "Finishing dictation" = "Finalizando dictado";
@@ -3222,11 +3221,12 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "Esta elección de modelo y las claves API guardadas se comparten con la terminal de Burin y las ejecuciones sin interfaz en este Mac.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "Este modelo está activo, pero Burin no pudo guardarlo para sesiones futuras: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "Este modelo se ejecuta en este Mac. No se envía nada a un proveedor y no hay coste por token.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "Esto elimina permanentemente de este Mac las sesiones guardadas de este proyecto, los resultados de herramientas, los diffs y el historial de prompts.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "Esto elimina permanentemente de este Mac las sesiones guardadas de este proyecto, los resultados de herramientas, los diffs y el historial de prompts. Las respuestas que sigan en curso en este proyecto se detendrán.";
 "This persona produces no typed handoffs." = "Esta persona no produce traspasos mecanografiados.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Esta postura rechaza el modelo seleccionado: el catálogo registra que entrena con tráfico de API y no ofrece ningún control para detenerlo. Elige otro modelo para enviar solicitudes.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Este proyecto recomienda extensiones (%1$lld): %2$@. Abre Extensiones → Marketplace para revisar.";
 "This project requires the following tools:" = "Este proyecto requiere las siguientes herramientas:";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "El historial de este proyecto todavía está en uso, así que no se eliminó nada. Espera un momento y vuelve a intentarlo.";
 "This recording is empty." = "Esta grabación está vacía.";
 "This name is in use, so it opens under a new one." = "Este nombre está en uso, así que el archivo se abre con uno nuevo.";
 "This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back." = "Este archivo está abierto con otros cambios sin guardar. Al restaurar se reemplazan, y con Deshacer los recuperas.";
@@ -3985,6 +3985,8 @@
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "No se pudieron cargar los mensajes de este chat. Siguen guardados en este Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "No se pudo eliminar «%@». Sigue guardado en este Mac.";
 "“%@” could not be renamed." = "No se pudo cambiar el nombre de «%@».";
+"The goal could not be saved." = "No se pudo guardar el objetivo.";
+"The rating could not be saved." = "No se pudo guardar la valoración.";
 "Loading messages…" = "Cargando mensajes…";
 "Breakpoints aren't available in %@ files because this file type is not executable." = "Los puntos de interrupción no están disponibles en archivos %@ porque este tipo de archivo no es ejecutable.";
 "This tab is pinned. Unpin it to close it." = "Esta pestaña está fijada. Desánclala para cerrarla.";

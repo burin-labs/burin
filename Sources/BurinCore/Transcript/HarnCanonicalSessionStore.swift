@@ -86,6 +86,9 @@ public struct HarnCanonicalSessionStore: Sendable {
     /// The sessions a person would call a chat. Opening a window or naming a
     /// chat also opens a session, with the same type as a chat and no parent;
     /// only its lack of events tells it apart. A fork is a chat from the start.
+    ///
+    /// A chat without a name that holds only a cleared goal is left out too.
+    /// Earlier versions wrote a deleted chat back like that.
     public func listSessions(limit: Int = 500) throws -> [HarnCanonicalSession] {
         guard exists else { return [] }
         return try withReadOnlyDatabase { database in
@@ -98,6 +101,15 @@ public struct HarnCanonicalSessionStore: Sendable {
                  WHERE status NOT IN ('soft_deleted', 'hard_deleted')
                    AND (project_scope = ?1 OR (project_scope IS NULL AND cwd = ?1))
                    AND (event_count > 0 OR parent_session_id IS NOT NULL)
+                   AND NOT (
+                       parent_session_id IS NULL AND trim(ifnull(title, '')) = ''
+                       AND NOT EXISTS (
+                           SELECT 1 FROM session_events e WHERE e.session_id = sessions.id
+                              AND ifnull(e.custom_kind, '') NOT IN ('agent_run_started', 'agent_goal', 'agent_run_terminal'))
+                       AND ifnull((
+                           SELECT json_type(e.payload_json, '$.transcript_event.metadata.state.spec') FROM session_events e
+                            WHERE e.session_id = sessions.id AND e.custom_kind = 'agent_goal'
+                            ORDER BY e.event_id DESC LIMIT 1), '') = 'null')
                  ORDER BY updated_at_ms DESC, id ASC
                  LIMIT ?2
                 """
