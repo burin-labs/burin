@@ -48,7 +48,7 @@ MODEL_PORT = 18434
 # The middle of the editor's text, as window fractions: left, top, right, bottom.
 # From the window's top left, in points: past the round buttons, to the sidebar's edge.
 TITLE_ICONS, TITLE_TOLERANCE = [74, 2, 236, 36], 20
-STANDING = ("title_", "open_folder_")
+STANDING = ("title_", "open_folder_", "outline_follows_edits")
 OUTLINE_ROWS = [0.01, 0.58, 0.16, 0.95]
 PANELS = {"showFileSidebar": True, "showLLMPanel": True, "showTerminal": True, "showDebugBar": True, "showSessionPane": False,
           "fileTreePosition": "left", "llmPanelPosition": "right", "terminalPosition": "bottom", "bottomPanelSelectedTab": "terminal",
@@ -951,6 +951,35 @@ class Trial:
             raise Invalid("there are not two windows, so this would prove nothing")
         return self.choose_folder()
 
+    def outline_follows_edits(self):
+        """A function typed into the open file appears in the outline, and goes
+        when it is deleted, without another file being selected."""
+        def listed(prefix, want, seconds):
+            deadline = time.time() + seconds
+            while bool(self.driver("labelled", prefix=f"Jump to symbol {prefix}")["found"]) != want:
+                if time.time() > deadline:
+                    return False
+                time.sleep(0.2)
+            return True
+        self.open_file("small.c")
+        if not listed("step", True, 20):
+            raise Invalid("the outline lists none of the file's functions, so this would prove nothing")
+        self.place_caret(self.line_at(2))  # An empty line.
+        self.driver("act", text="void aaqnew", measure=False)
+        for key in ("shift+9", "shift+0", ";", "escape"):
+            self.driver("act", key=key, measure=False)
+        appeared = listed("aaqnew", True, 10)
+        self.driver("png", path=str(self.options.out / f"{self.label}-outline-edit.png"))
+        for _ in "void aaqnew();":
+            self.driver("act", key="delete", measure=False)
+        gone = listed("aaqnew", False, 10)
+        self.driver("act", key=self.keys["save"], measure=False)
+        if not appeared:
+            raise Invalid("a function typed into the file did not appear in the outline within 10 seconds")
+        if not gone:
+            raise Invalid("a deleted function was still in the outline after 10 seconds")
+        return {}
+
     def outline(self):
         """What the symbol outline does for a click, and what it tells
         accessibility. It writes findings and gives no verdict. It does not use
@@ -1253,7 +1282,7 @@ class Trial:
             self.measure("first_click", self.first_click)
         # Closer looks, by name only, each in an app of its own.
         (self.project / "nested.swift").write_text(nested_source()[0])
-        looks = {"outline": ([], self.outline), "second_window": ([], self.second_window), "open_folder_after_close": ([], self.open_folder_after_close),
+        looks = {"outline": ([], self.outline), "outline_follows_edits": ([], self.outline_follows_edits), "second_window": ([], self.second_window), "open_folder_after_close": ([], self.open_folder_after_close),
                  "open_folder_two_windows": ([], self.open_folder_two_windows), "open_ready": ([], self.open_ready), "large_scroll": ([], self.large_scroll), "resize_anchor": ([], self.resize_anchor),
                  **{f"gutter_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.gutter_looks(scheme)) for scheme in ("light", "dark")},
                  **{f"title_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.title_bar(scheme)) for scheme in ("light", "dark")}}
