@@ -16,8 +16,8 @@
 //!   than the same cutoff, then writes a receipt naming what it removed. A
 //!   sweep that found nothing and a sweep that was disabled are different
 //!   receipts, so an inert setting cannot pass for a tuned one.
-//! - [`clear_project`] is "forget what you saw": it removes the whole local
-//!   record for the project and writes the same receipt shape with
+//! - [`clear_project`] is "forget what you saw": it removes the local record
+//!   Burin wrote for the project and writes the same receipt shape with
 //!   `outcome: cleared`.
 //!
 //! The window lives at `tui.history.retentionDays` in `~/.burin/config.json`.
@@ -34,7 +34,7 @@ use harn_session_store::{ListFilter, RetentionPolicy, SessionStore, SqliteSessio
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::burin_dir::ensure_project_burin_dir;
+use crate::burin_dir::{ensure_project_burin_dir, linked_folder};
 use crate::config_file::{self, ConfigFileError};
 use crate::private_state::write_private_atomic;
 use crate::session_catalog::{canonical_session_store_path, open_canonical_store_for_maintenance};
@@ -55,24 +55,58 @@ pub const KEEP_FOREVER: u32 = 0;
 pub const RECEIPT_RELATIVE_PATH: &str = ".burin/history-retention-receipt.json";
 
 #[derive(Clone, Copy)]
-enum AgeScopedArtifact {
+enum SpooledArtifact {
     ToolResults,
     ToolDiffs,
     ConversationLogs,
+    /// Pasted images, which an earlier Mac version kept here. Cleared on
+    /// request, never by age: a saved conversation may still show one.
+    ChatAssets,
 }
 
-const AGE_SCOPED_ARTIFACTS: [AgeScopedArtifact; 3] = [
-    AgeScopedArtifact::ToolResults,
-    AgeScopedArtifact::ToolDiffs,
-    AgeScopedArtifact::ConversationLogs,
+const AGE_SCOPED_ARTIFACTS: [SpooledArtifact; 3] = [
+    SpooledArtifact::ToolResults,
+    SpooledArtifact::ToolDiffs,
+    SpooledArtifact::ConversationLogs,
 ];
 
-impl AgeScopedArtifact {
+impl SpooledArtifact {
     const fn directory(self) -> &'static str {
         match self {
             Self::ToolResults => "tool-results",
             Self::ToolDiffs => "tool-diffs",
             Self::ConversationLogs => "logs",
+            Self::ChatAssets => "chat-assets",
+        }
+    }
+
+    /// Whether Burin gives a file in this folder such a name. Anything else
+    /// there was put there by a person or another program.
+    fn is_burin_file(self, name: &str) -> bool {
+        let is_word = |text: &str| {
+            !text.is_empty()
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        };
+        let is_hex = |c: char| matches!(c, '0'..='9' | 'a'..='f');
+        let is_sha256 = |text: &str| text.len() == 64 && text.chars().all(is_hex);
+        match self {
+            Self::ToolResults => name.strip_suffix(".txt").is_some_and(is_word),
+            Self::ToolDiffs => name
+                .strip_suffix(".diff")
+                .and_then(|stem| stem.strip_prefix("diff"))
+                .is_some_and(|rest| rest.is_empty() || (rest.starts_with('-') && is_word(rest))),
+            // The conversation's UUID, or the SHA-256 of another kind of id.
+            Self::ConversationLogs => name.strip_suffix(".md").is_some_and(|stem| {
+                let is_uuid = stem.len() == 36
+                    && stem.char_indices().all(|(index, c)| match index {
+                        8 | 13 | 18 | 23 => c == '-',
+                        _ => is_hex(c),
+                    });
+                is_uuid || is_sha256(stem)
+            }),
+            Self::ChatAssets => name.strip_suffix(".png").is_some_and(is_sha256),
         }
     }
 
@@ -81,6 +115,7 @@ impl AgeScopedArtifact {
             Self::ToolResults => receipt.tool_results_removed = removed,
             Self::ToolDiffs => receipt.tool_diffs_removed = removed,
             Self::ConversationLogs => receipt.conversation_logs_removed = removed,
+            Self::ChatAssets => receipt.chat_assets_cleared = removed > 0,
         }
     }
 }
@@ -195,6 +230,9 @@ pub struct RetentionReceipt {
     /// contract, so they are removed only by an explicit project clear.
     #[serde(default)]
     pub chat_assets_cleared: bool,
+    /// What stayed although it lies where history is kept, and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
     /// Removed outright by `clear`, relative to the project root.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_paths: Vec<String>,
@@ -224,6 +262,7 @@ impl RetentionReceipt {
             conversation_logs_removed: 0,
             input_history_cleared: false,
             chat_assets_cleared: false,
+            kept: Vec::new(),
             removed_paths: Vec::new(),
             errors: Vec::new(),
         }
@@ -240,6 +279,18 @@ impl RetentionReceipt {
 
     /// One line for a status bar or a CLI, no protocol words.
     pub fn summary(&self) -> String {
+        let summary = self.outcome_summary();
+        if self.kept.is_empty() {
+            return summary;
+        }
+        localized_format!(
+            "{summary}. Not removed: {}",
+            self.kept.join(". "),
+            summary = summary
+        )
+    }
+
+    fn outcome_summary(&self) -> String {
         match self.outcome {
             RetentionOutcome::Disabled => crate::localization::translate("history retention is off (retentionDays = 0)").to_string(),
             RetentionOutcome::NothingToDo => localized_format!("history retention: nothing older than {} days to remove",
@@ -352,10 +403,11 @@ pub fn sweep_project(
     }
     for artifact in AGE_SCOPED_ARTIFACTS {
         let directory = artifact.directory();
-        match remove_files_older_than(
-            &Path::new(project_root).join(".burin").join(directory),
-            cutoff,
-        ) {
+        if let Some(link) = linked_folder(project_root, directory) {
+            note_link(&mut receipt, &link);
+            continue;
+        }
+        match remove_burin_files(project_root, artifact, Some(cutoff)) {
             Ok(removed) => artifact.record_removed(&mut receipt, removed),
             Err(error) => receipt.errors.push(format!(".burin/{directory}: {error}")),
         }
@@ -403,31 +455,44 @@ pub fn clear_project(
             Err(error) => receipt.errors.push(format!("session store: {error}")),
         }
     }
-    let root = Path::new(project_root);
-    let mut targets: Vec<PathBuf> = AGE_SCOPED_ARTIFACTS
-        .iter()
-        .map(|artifact| root.join(".burin").join(artifact.directory()))
-        .collect();
-    let chat_assets = root.join(".burin").join("chat-assets");
-    targets.push(chat_assets.clone());
-    let input_history = root.join(".burin").join("input-history.ndjson");
-    targets.push(input_history.clone());
-
-    for target in targets {
-        match remove_path(&target) {
-            Ok(true) => {
-                if target == input_history {
-                    receipt.input_history_cleared = true;
-                }
-                if target == chat_assets {
-                    receipt.chat_assets_cleared = true;
-                }
-                receipt.removed_paths.push(relative_display(root, &target));
+    for artifact in AGE_SCOPED_ARTIFACTS
+        .into_iter()
+        .chain([SpooledArtifact::ChatAssets])
+    {
+        if let Some(link) = linked_folder(project_root, artifact.directory()) {
+            note_link(&mut receipt, &link);
+            continue;
+        }
+        let relative = format!(".burin/{}", artifact.directory());
+        let directory = Path::new(project_root).join(&relative);
+        match remove_burin_files(project_root, artifact, None) {
+            Ok(0) => {}
+            Ok(removed) => {
+                artifact.record_removed(&mut receipt, removed);
+                receipt.removed_paths.push(relative.clone());
             }
-            Ok(false) => {}
-            Err(error) => receipt
-                .errors
-                .push(format!("{}: {error}", relative_display(root, &target))),
+            Err(error) => receipt.errors.push(format!("{relative}: {error}")),
+        }
+        // Only an empty folder goes. Whoever clears history must not believe
+        // everything is gone when it is not.
+        match fs::remove_dir(&directory) {
+            Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => receipt.kept.push(
+                localized_format!("{} has files Burin did not write", directory.display()),
+            ),
+            _ => {}
+        }
+    }
+    if let Some(link) = linked_folder(project_root, "") {
+        note_link(&mut receipt, &link);
+    } else {
+        let input_history = ".burin/input-history.ndjson";
+        match fs::remove_file(Path::new(project_root).join(input_history)) {
+            Ok(()) => {
+                receipt.input_history_cleared = true;
+                receipt.removed_paths.push(input_history.to_string());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => receipt.errors.push(format!("{input_history}: {error}")),
         }
     }
     record_receipt(project_root, &mut receipt);
@@ -484,8 +549,27 @@ fn sweep_session_store(
     })
 }
 
-fn remove_files_older_than(dir: &Path, cutoff: SystemTime) -> io::Result<usize> {
-    let entries = match fs::read_dir(dir) {
+/// Say once that what lies behind `link` was left alone.
+fn note_link(receipt: &mut RetentionReceipt, link: &Path) {
+    let note = localized_format!(
+        "{} is a link; replace it with a real folder",
+        link.display()
+    );
+    if !receipt.kept.contains(&note) {
+        receipt.kept.push(note);
+    }
+}
+
+/// Remove the files Burin wrote to `artifact`'s folder, all of them or those
+/// last changed before `cutoff`. Other files stay. The caller has made sure that
+/// no link leads to the folder.
+fn remove_burin_files(
+    project_root: &str,
+    artifact: SpooledArtifact,
+    cutoff: Option<SystemTime>,
+) -> io::Result<usize> {
+    let directory = artifact.directory();
+    let entries = match fs::read_dir(Path::new(project_root).join(".burin").join(directory)) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(error),
@@ -494,26 +578,22 @@ fn remove_files_older_than(dir: &Path, cutoff: SystemTime) -> io::Result<usize> 
     for entry in entries {
         let entry = entry?;
         let metadata = entry.metadata()?;
-        if !metadata.is_file() {
+        let is_burins = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| artifact.is_burin_file(name));
+        if !metadata.is_file() || !is_burins {
             continue;
         }
-        let modified = metadata.modified()?;
-        if modified < cutoff {
-            fs::remove_file(entry.path())?;
-            removed += 1;
+        if let Some(cutoff) = cutoff {
+            if metadata.modified()? >= cutoff {
+                continue;
+            }
         }
+        fs::remove_file(entry.path())?;
+        removed += 1;
     }
     Ok(removed)
-}
-
-/// `Ok(true)` when something was removed, `Ok(false)` when there was nothing.
-fn remove_path(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path).map(|_| true),
-        Ok(_) => fs::remove_file(path).map(|_| true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
 }
 
 fn record_receipt(project_root: &str, receipt: &mut RetentionReceipt) {
@@ -531,13 +611,6 @@ fn write_receipt(project_root: &str, receipt: &RetentionReceipt) -> io::Result<(
     );
     let bytes = serde_json::to_vec_pretty(receipt).map_err(io::Error::other)?;
     write_private_atomic(&path, &bytes)
-}
-
-fn relative_display(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .into_owned()
 }
 
 fn epoch_ms(time: SystemTime) -> i64 {
@@ -687,9 +760,17 @@ mod tests {
         let now = SystemTime::now() + days(45);
         touch_with_age(&dir.join(".burin/tool-results/old.txt"), now, days(31));
         touch_with_age(&dir.join(".burin/tool-results/fresh.txt"), now, days(1));
-        touch_with_age(&dir.join(".burin/tool-diffs/old.diff"), now, days(90));
-        touch_with_age(&dir.join(".burin/logs/old.md"), now, days(31));
-        touch_with_age(&dir.join(".burin/logs/fresh.md"), now, days(1));
+        touch_with_age(&dir.join(".burin/tool-diffs/diff-old.diff"), now, days(90));
+        touch_with_age(
+            &dir.join(".burin/logs/0d5f2c1e-3b4a-4c5d-8e6f-7a8b9c0d1e2f.md"),
+            now,
+            days(31),
+        );
+        touch_with_age(
+            &dir.join(".burin/logs/1d5f2c1e-3b4a-4c5d-8e6f-7a8b9c0d1e2f.md"),
+            now,
+            days(1),
+        );
         let old_session = seed_closed_session(&root);
 
         let receipt = sweep_project(&root, &HistoryRetentionConfig::default(), now);
@@ -703,8 +784,12 @@ mod tests {
         assert_eq!(receipt.session_store.hard_deleted, 1);
         assert!(!dir.join(".burin/tool-results/old.txt").exists());
         assert!(dir.join(".burin/tool-results/fresh.txt").exists());
-        assert!(!dir.join(".burin/logs/old.md").exists());
-        assert!(dir.join(".burin/logs/fresh.md").exists());
+        assert!(!dir
+            .join(".burin/logs/0d5f2c1e-3b4a-4c5d-8e6f-7a8b9c0d1e2f.md")
+            .exists());
+        assert!(dir
+            .join(".burin/logs/1d5f2c1e-3b4a-4c5d-8e6f-7a8b9c0d1e2f.md")
+            .exists());
         assert!(!session_exists(&root, &old_session), "old session survived");
         assert!(receipt.summary().starts_with("history retention: removed"));
         assert_eq!(read_receipt(&root).unwrap(), receipt);
@@ -716,9 +801,14 @@ mod tests {
         let root = dir.to_string_lossy().into_owned();
         let now = SystemTime::now();
         touch_with_age(&dir.join(".burin/tool-results/a.txt"), now, days(0));
-        touch_with_age(&dir.join(".burin/tool-diffs/a.diff"), now, days(0));
-        touch_with_age(&dir.join(".burin/logs/a.md"), now, days(0));
-        touch_with_age(&dir.join(".burin/chat-assets/a.png"), now, days(0));
+        touch_with_age(&dir.join(".burin/tool-diffs/diff-a.diff"), now, days(0));
+        touch_with_age(
+            &dir.join(".burin/logs/0d5f2c1e-3b4a-4c5d-8e6f-7a8b9c0d1e2f.md"),
+            now,
+            days(0),
+        );
+        let image = format!(".burin/chat-assets/{}.png", "a1".repeat(32));
+        touch_with_age(&dir.join(image), now, days(0));
         fs::write(dir.join(".burin/input-history.ndjson"), "\"hi\"\n").unwrap();
         let session = seed_closed_session(&root);
 
@@ -728,6 +818,7 @@ mod tests {
         assert!(receipt.errors.is_empty(), "{:?}", receipt.errors);
         assert!(receipt.input_history_cleared);
         assert!(receipt.chat_assets_cleared);
+        assert!(receipt.kept.is_empty(), "{:?}", receipt.kept);
         assert_eq!(receipt.session_store.hard_deleted, 1);
         assert!(
             !session_exists(&root, &session),
@@ -751,6 +842,94 @@ mod tests {
             read_receipt(&root).unwrap().outcome,
             RetentionOutcome::Cleared
         );
+    }
+
+    /// Files with names Burin does not use, in the folders it cleans.
+    const NOT_BURINS: [&str; 6] = [
+        "tool-results/notes.md",
+        "tool-results/my notes.txt",
+        "tool-diffs/mine.diff",
+        "logs/server.log",
+        "logs/notes.md",
+        "chat-assets/photo.png",
+    ];
+
+    #[test]
+    fn cleanup_keeps_files_burin_did_not_write() {
+        let dir = tempdir();
+        let root = dir.to_string_lossy().into_owned();
+        let now = SystemTime::now() + days(45);
+        for name in NOT_BURINS {
+            touch_with_age(&dir.join(".burin").join(name), now, days(400));
+        }
+        touch_with_age(
+            &dir.join(".burin/tool-results/call_1-2.txt"),
+            now,
+            days(400),
+        );
+        touch_with_age(&dir.join(".burin/tool-diffs/diff.diff"), now, days(400));
+
+        let swept = sweep_project(&root, &HistoryRetentionConfig::default(), now);
+        assert_eq!(swept.tool_results_removed, 1, "{swept:?}");
+        assert_eq!(swept.tool_diffs_removed, 1, "{swept:?}");
+        let cleared = clear_project(&root, None, now);
+        assert!(cleared.errors.is_empty(), "{cleared:?}");
+        for folder in ["tool-results", "tool-diffs", "logs", "chat-assets"] {
+            let path = dir.join(".burin").join(folder);
+            let note = format!("{} has files Burin did not write", path.display());
+            assert!(cleared.summary().contains(&note), "{}", cleared.summary());
+        }
+
+        for name in NOT_BURINS {
+            assert!(dir.join(".burin").join(name).exists(), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_removes_nothing_behind_a_link() {
+        use std::os::unix::fs::symlink;
+        let now = SystemTime::now() + days(45);
+        for (linked, behind) in [
+            (".burin", "other"),
+            (".burin/tool-results", "other"),
+            // Another folder of the project is no more Burin's to clean.
+            (".burin", "project/src"),
+        ] {
+            let temp = tempdir();
+            let (project, other) = (temp.join("project"), temp.join(behind));
+            fs::create_dir(&project).unwrap();
+            let kept: Vec<PathBuf> = ["old.txt", "tool-results/old.txt", "input-history.ndjson"]
+                .iter()
+                .map(|name| other.join(name))
+                .collect();
+            let inside = fs::canonicalize(&*temp).unwrap();
+            for path in &kept {
+                touch_with_age(path, now, days(400));
+                assert!(fs::canonicalize(path).unwrap().starts_with(&inside));
+            }
+            // The project itself may be opened through a link.
+            let opened = temp.join("opened");
+            symlink(&project, &opened).unwrap();
+            fs::create_dir_all(project.join(linked).parent().unwrap()).unwrap();
+            symlink(&other, project.join(linked)).unwrap();
+            let root = opened.to_string_lossy().into_owned();
+
+            let swept = sweep_project(&root, &HistoryRetentionConfig::default(), now);
+            let cleared = clear_project(&root, None, now);
+
+            for receipt in [swept, cleared] {
+                let note = format!(
+                    "{} is a link; replace it with a real folder",
+                    opened.join(linked).display()
+                );
+                assert_eq!(receipt.kept, [note.as_str()], "{receipt:?}");
+                assert!(receipt.summary().contains(&note), "{}", receipt.summary());
+            }
+            for path in &kept {
+                assert!(path.exists(), "{linked}: {}", path.display());
+            }
+        }
     }
 
     #[test]
