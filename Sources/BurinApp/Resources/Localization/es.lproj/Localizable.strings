@@ -189,7 +189,7 @@
 "%lldh ago" = "hace %1$lldh";
 "%lldm ago" = "hace %1$lldm";
 "%lldms" = "%1$lldms";
-"%lldpt" = "%1$lldpt";
+"%@ pt" = "%1$@ pt";
 "%lld→%lld" = "%1$lld→%2$lld";
 "(%@)" = "(%1$@)";
 "(%lld)" = "(%1$lld)";
