@@ -225,7 +225,7 @@ struct DebugLaunchView: View {
             )
 
         case .node:
-            let nodePath = findNode()
+            let nodePath = ExecutableResolver.resolve("node")
             guard let node = nodePath else {
                 errorMessage = L10n.DebugLaunch.nodeMissing
                 return
@@ -301,30 +301,7 @@ struct DebugLaunchView: View {
         let venvPython3 = "\(projectRoot)/.venv/bin/python3"
         if FileManager.default.fileExists(atPath: venvPython3) { return venvPython3 }
 
-        for path in ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
-            where FileManager.default.fileExists(atPath: path) { return path }
-
-        return nil
-    }
-
-    private func findNode() -> String? {
-        for path in ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
-            where FileManager.default.fileExists(atPath: path) { return path }
-
-        let home = NSHomeDirectory()
-        let nvmDir = "\(home)/.nvm/versions/node"
-        do {
-            let dirs = try FileManager.default.contentsOfDirectory(atPath: nvmDir)
-            if let latest = dirs.max() {
-                let nodePath = "\(nvmDir)/\(latest)/bin/node"
-                if FileManager.default.fileExists(atPath: nodePath) { return nodePath }
-            }
-        } catch {
-            if (error as NSError).code != NSFileReadNoSuchFileError {
-                debugLaunchLogger.error("Failed to inspect nvm directory \(nvmDir, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            }
-        }
-        return nil
+        return ExecutableResolver.resolve("python3")
     }
 
     private func findJSDebugAdapter() -> String? {

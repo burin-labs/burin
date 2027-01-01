@@ -48,6 +48,19 @@ public enum ExecutableResolver {
             .filter { !$0.isEmpty }
     }
 
+    /// The search path with the usual tool folders added at the end. An app
+    /// started from the Dock gets only the system's folders. What the person
+    /// has keeps its place, so nothing of theirs is replaced.
+    public static func completedPath(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        var seen = Set<String>()
+        return (pathEntries(environment["PATH"]) + commonSearchDirectories(environment: environment))
+            .filter { seen.insert($0).inserted }
+            .joined(separator: BurinPlatformPaths.pathListSeparator)
+    }
+
+    /// The one list of folders where tools are usually installed.
     public static func commonSearchDirectories(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String] {
@@ -67,9 +80,13 @@ public enum ExecutableResolver {
         candidates += [
             "\(home)/.local/bin",
             "\(home)/.cargo/bin",
-            "\(home)/.npm-global/bin"
+            "\(home)/.npm-global/bin",
+            "\(home)/.dotnet/tools",
+            "\(home)/go/bin"
         ]
+        // The newest Node first.
         candidates += expandGlob("\(home)/.nvm/versions/node/*/bin")
+            .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
 
         return candidates.filter { FileManager.default.fileExists(atPath: $0) }
     }
