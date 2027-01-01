@@ -174,7 +174,12 @@ struct Session {
 
 impl Session {
     fn start(server: &ResolvedServer, project_root: &Path) -> Result<Self, String> {
-        let mut child = burin_tui_util::repo_command::repo_command(&server.executable)
+        let mut command = burin_tui_util::repo_command::repo_command(&server.executable);
+        // Its own group marks it as one of the programs the session started,
+        // see `burin_tui_util::started_programs`.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command
             .args(&server.arguments)
             .current_dir(project_root)
             .stdin(Stdio::piped())

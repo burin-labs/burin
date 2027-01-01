@@ -2083,5 +2083,7 @@
   "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "Обновление не установлено. Если вы устанавливали скачанный пакет, возьмите последний выпуск на https://github.com/burin-labs/burin-releases/releases, распакуйте архив для своей платформы и замените весь установленный пакет. Если burin установлен менеджером пакетов, обновите его тем же менеджером пакетов.",
   "{summary}. Not removed: {}": "{summary}. Не удалено: {0}",
   "{} is a link; replace it with a real folder": "{0} является ссылкой; замените её обычной папкой",
-  "{} has files Burin did not write": "{0} содержит файлы, созданные не Burin"
+  "{} has files Burin did not write": "{0} содержит файлы, созданные не Burin",
+  "Burin stopped this reply because the folder is no longer trusted.": "Burin остановил этот ответ, потому что папка больше не является доверенной.",
+  "A server it started in the background may still be running.": "Сервер, запущенный в фоновом режиме, возможно, ещё работает."
 }

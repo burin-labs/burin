@@ -1,0 +1,1 @@
+- A running reply stops when its folder's trust is taken away from another window or another Burin app. The commands and tool servers it started end with it, including those in the background.
