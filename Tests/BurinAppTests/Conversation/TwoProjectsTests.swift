@@ -549,9 +549,11 @@ extension TwoProjectsTests {
 // MARK: - Nothing brings a deleted chat back
 
 /// A pane that lets go of a chat must not run anything for it: a run creates
-/// the session it is given.
+/// the session it is given. Setting a goal is such a run too, and a hosted Mac
+/// cannot start one.
 extension TwoProjectsTests {
     func testAChatDeletedFromTheMainPaneStaysDeleted() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         let pane = try await open("alpha")
         try await deleteChats(in: pane) { question in
             try await self.chat(question, in: pane)
@@ -560,6 +562,7 @@ extension TwoProjectsTests {
     }
 
     func testAChatDeletedFromTheDispatcherStaysDeleted() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         let pane = try await open("alpha", isDispatcher: true)
         try await deleteChats(in: pane) { question in
             _ = try await self.dispatcherChat(question, in: pane)
@@ -568,6 +571,7 @@ extension TwoProjectsTests {
     }
 
     func testAChatDeletedFromASidePaneStaysDeleted() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         let pane = try await open("alpha")
         let side = pane.panel.makeBlankPane(index: 2).conversation
         defer { side.workspaceRuntime.retire() }
@@ -579,6 +583,7 @@ extension TwoProjectsTests {
     }
 
     func testClearingTheProjectsHistoryLeavesNoChatBehind() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         let pane = try await open("alpha")
         let side = pane.panel.makeBlankPane(index: 2).conversation
         defer { side.workspaceRuntime.retire() }
