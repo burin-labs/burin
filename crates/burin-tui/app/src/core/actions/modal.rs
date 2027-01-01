@@ -425,6 +425,9 @@ pub(in crate::core) fn confirm_modal(
                         ApprovalReplyKind::AcpPermission => {
                             burin_tui_render::permission_cancelled()
                         }
+                        ApprovalReplyKind::Question { .. } => {
+                            json!(crate::core::question::NO_ANSWER)
+                        }
                     };
                     transport.respond_to_host(
                         pending.wire_id,
