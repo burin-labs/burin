@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import BurinCore
 import SwiftUI
 import XCTest
@@ -258,7 +259,7 @@ final class EditorWindowTitleTests: XCTestCase {
     private func wait(_ seconds: TimeInterval = 30, until isDone: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(seconds)
         while !isDone(), Date() < end {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            TestWait.oneTurn()
             for window in windows { window.contentView?.layoutSubtreeIfNeeded() }
         }
         return isDone()

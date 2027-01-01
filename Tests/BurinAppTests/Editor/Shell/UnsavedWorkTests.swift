@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import BurinCore
 import SwiftUI
 import XCTest
@@ -492,7 +493,7 @@ final class UnsavedWorkTests: XCTestCase {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
             autoreleasepool {
-                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                TestWait.oneTurn()
                 for window in windows { window.window.contentView?.layoutSubtreeIfNeeded() }
             }
         }
