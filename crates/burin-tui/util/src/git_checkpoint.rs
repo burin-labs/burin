@@ -200,15 +200,28 @@ pub fn list_checkpoints(project_root: impl AsRef<Path>) -> Result<GitCheckpointL
 /// yet is read-only, a workspace outside Git has
 /// nowhere to store one, and a repository with no commit yet has no base to
 /// take one from; callers treat both as an ordinary state rather than a failure.
+/// A store that would be reached through a link is refused, which must not hold
+/// back every prompt; `burin_dir::linked_records_notice` says so once.
 #[must_use]
 pub fn checkpoints_available(project_root: impl AsRef<Path>) -> bool {
     let root = project_root.as_ref();
     crate::workspace_trust::allows_project_programs(root)
         && is_git_worktree(root)
+        && linked_store(root).is_none()
         && crate::project_git::project_git(root)
             .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
             .output()
             .is_ok_and(|output| output.status.success())
+}
+
+/// The link, if any, on the way to this repository's checkpoint store.
+#[must_use]
+pub fn linked_store(project_root: impl AsRef<Path>) -> Option<PathBuf> {
+    let repo_root = git_repo_root(project_root.as_ref()).ok()?;
+    crate::burin_dir::linked_folder(
+        repo_root,
+        Path::new("checkpoints").join(CHECKPOINT_STORE_DIR),
+    )
 }
 
 #[must_use]
