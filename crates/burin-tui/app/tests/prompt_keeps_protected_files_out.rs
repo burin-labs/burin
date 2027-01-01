@@ -140,6 +140,8 @@ fn caption_requests(
             },
             "budget_status": "reserved",
         }),
+        // The mode in which the Mac app starts every pipeline.
+        Some("code"),
         std::time::Duration::from_secs(30),
         std::time::Duration::from_secs(60),
     );

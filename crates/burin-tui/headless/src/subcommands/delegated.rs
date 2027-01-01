@@ -97,6 +97,7 @@ pub fn run_pr_monitor(project_root: &str, args: &PassthroughArgs) -> Result<Valu
         pipeline.to_string_lossy().into_owned(),
         "pr-monitor",
         input,
+        None,
         Duration::from_secs(300),
         Duration::from_secs(900),
     )
