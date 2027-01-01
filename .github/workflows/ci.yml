@@ -212,9 +212,12 @@ jobs:
         # Last, because it changes the checkout.
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: |
+          grep -q '^trusted_host_dispatch' harn.toml # Without this line there, the step would check nothing.
           sed -i '/^trusted_host_dispatch/d' harn.toml
           grep -rlE '^(pub )?pipeline ' Sources/*/Resources --include='*.harn' \
-            --exclude-dir=pipeline-tests --exclude-dir=harn-package-state | xargs ./scripts/harnw check
+            --exclude-dir=pipeline-tests --exclude-dir=harn-package-state > "$RUNNER_TEMP/start-scripts"
+          wc -l "$RUNNER_TEMP/start-scripts"
+          xargs ./scripts/harnw check < "$RUNNER_TEMP/start-scripts"
 
   # The Swift package links one Rust library and its tests drive one Rust binary.
   # Each has its own job, because together they took 31 minutes on one runner.
