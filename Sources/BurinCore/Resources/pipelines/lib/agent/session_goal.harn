@@ -104,11 +104,6 @@ fn normalize_session_goal_acceptance_items(raw_items: unknown) -> list<SessionGo
   return out
 }
 
-/** Normalize raw acceptance checklist entries for storage on a session goal. */
-pub fn session_goal_acceptance_items_from(raw_items: unknown) -> list<SessionGoalAcceptanceItem> {
-  return normalize_session_goal_acceptance_items(raw_items)
-}
-
 /**
  * A bare section label on its own line ("Task Success Checklist:",
  * "Eval Runtime Contract:"). It introduces the block below it; it is not part

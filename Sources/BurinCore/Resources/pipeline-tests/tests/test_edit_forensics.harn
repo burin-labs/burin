@@ -3,7 +3,7 @@
 // test_edit_validate_error_locality.harn (#2243): the real write + envelope +
 // record shape are covered there. This file covers the surfaces that test does
 // NOT exercise:
-//   - the pure helpers (rejected_edit_dir, pad3-via-record-naming),
+//   - the pure helpers (pad3-via-record-naming),
 //   - the "failure-proof by construction" degradation contract: when the
 //     per-directory record cap is reached, persist returns "" and the forensic
 //     envelope degrades to the plain [Edit rejected] envelope.
@@ -13,7 +13,6 @@ import { edit_rejected_envelope } from "../../pipelines/lib/tools/edit-error-mes
 import {
   edit_rejected_envelope_forensic,
   persist_rejected_edit,
-  rejected_edit_dir,
 } from "../../pipelines/lib/tools/edit-forensics"
 
 fn forensics_mocks(dir: string) -> list<CapabilityFixture> {
@@ -21,15 +20,6 @@ fn forensics_mocks(dir: string) -> list<CapabilityFixture> {
     {capability: "workspace", method: "project_root", result: dir},
     {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
   ]
-}
-
-/** ── pure accessor ── */
-pipeline test_rejected_edit_dir_is_project_local_burin_path() {
-  assert_eq(
-    rejected_edit_dir(),
-    ".burin/rejected-edits",
-    "records live under the project-local .burin substrate",
-  )
 }
 
 /** ── happy-path naming (exercises pad3 zero-padding via the record filename) ── */
