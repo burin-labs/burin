@@ -496,6 +496,41 @@ final class HarnHostServerTranscriptTests: XCTestCase {
         XCTAssertEqual(entry?.transcriptSnapshot.count, 0)
     }
 
+    /// A chat keeps its runtime between replies.
+    @MainActor
+    func testAHelpersStepsStayOutOfAChat() async throws {
+        let transcript = try await transcriptOfARunWithAHelper(keepsRuntimeAlive: true)
+        XCTAssertEqual(transcript, ["assistant: from the chat"])
+    }
+
+    /// A notebook cell starts a runtime of its own.
+    @MainActor
+    func testAHelpersStepsStayOutOfANotebookCell() async throws {
+        let transcript = try await transcriptOfARunWithAHelper(keepsRuntimeAlive: false)
+        XCTAssertEqual(transcript, ["assistant: from the chat"])
+    }
+
+    @MainActor
+    private func transcriptOfARunWithAHelper(keepsRuntimeAlive: Bool) async throws -> [String] {
+        let files = try makeFakeHarnFiles(for: self, prefix: "harn-helper-steps-")
+        let sessionId = await registerSession()
+        let server = makeServer(sessionId: sessionId, transcriptStore: TranscriptStore())
+        let turn = HarnAgentTurn(binaryPath: "/usr/bin/python3", config: HarnVMConfig(
+            timeoutSeconds: 30,
+            launchArgumentsPrefix: [files.script.path],
+            extraEnvironment: ["BURIN_FAKE_HARN_LOG": files.log.path, "BURIN_FAKE_HARN_HELPER_STEPS": "1"]
+        ), keepsRuntimeAlive: keepsRuntimeAlive)
+        defer { turn.bridge.close() }
+        server.attach(to: turn.bridge)
+        let receipt = try await turn.run(.init(
+            pipelinePath: files.pipeline.path, task: "test", projectRoot: files.directory.path
+        ))
+        XCTAssertTrue(receipt.completedNaturally)
+        server.flushPendingAssistantTranscript()
+        return await transcriptSnapshotAfterAsyncDrain(sessionId: sessionId)
+            .map { "\($0["role"] ?? ""): \($0["content"] ?? "")" }
+    }
+
     private func makeProjectRoot() -> String {
         let projectRoot = NSTemporaryDirectory() + "harn-transcript-\(UUID().uuidString)"
         try? FileManager.default.createDirectory(atPath: projectRoot, withIntermediateDirectories: true)
