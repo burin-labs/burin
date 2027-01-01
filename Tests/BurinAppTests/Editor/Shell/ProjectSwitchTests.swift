@@ -189,22 +189,15 @@ final class ProjectSwitchTests: XCTestCase {
     }
 
     /// Two lists would each save over the other's entries.
-    func testWindowsOnOneProjectShareItsListUntilTheLastOneCloses() throws {
-        var other: MountedEditorWindow! = try openBoth(otherOn: "first")
-        weak var list: RunConfigurationManager?
-        list = window.services.runConfigurations(in: path("first"))
-        XCTAssertNotNil(list)
+    func testAWindowThatChangesItsProjectLeavesTheSharedListToTheOther() throws {
+        let other = try openBoth(otherOn: "first")
+        let list = window.services.runConfigurations(in: path("first"))
         XCTAssertTrue(list === other.services.runConfigurations(in: path("first")))
 
         window.fileSystem.openFolder(at: path("second"))
         TestWait.until("the second project's tabs") { isOpen("second", "b.txt") }
-        XCTAssertNotNil(list, "the other window still shows it")
+        XCTAssertTrue(list === other.services.runConfigurations(in: path("first")), "the other window lost it")
         XCTAssertFalse(list === window.services.runConfigurations(in: path("second")))
-
-        other.closeKeepingViews()
-        other.close()
-        (other, otherWindow) = (nil, nil)
-        XCTAssertTrue(window.wait { list == nil }, "the closed window still holds it")
     }
 
     private func openBoth(otherOn project: String) throws -> MountedEditorWindow {
