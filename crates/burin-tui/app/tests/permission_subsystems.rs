@@ -16,7 +16,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use burin_tui_util::test_dir::TestDir;
 use serde_json::{json, Value};
@@ -60,7 +59,7 @@ fn run(project: &Path, args: &[&str]) -> (Value, i32) {
     let trust_path = home.join("workspace-trust.json");
     seed_trusted(&trust_path, project);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_burin"))
+    let output = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"))
         .arg("headless")
         .arg("--project")
         .arg(project)

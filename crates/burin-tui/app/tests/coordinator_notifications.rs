@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{json, Value};
 
@@ -68,7 +68,7 @@ fn run_case(assistant: bool, scenario: TurnCase, enabled: bool, silent: bool) ->
         .collect::<String>();
     std::fs::write(&mock, body).unwrap();
     let lane = common::acquire_headless_process_lane();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     command
         .arg("headless")
         .arg("--project")

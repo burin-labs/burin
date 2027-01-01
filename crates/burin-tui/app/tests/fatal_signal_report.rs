@@ -8,11 +8,10 @@
 #![cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
 
 use std::os::unix::process::ExitStatusExt;
-use std::process::Command;
 
 #[test]
 fn a_native_fault_reports_its_frames_and_dies_by_the_same_signal() {
-    let output = Command::new(env!("CARGO_BIN_EXE_burin"))
+    let output = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"))
         .arg("--version")
         .env("BURIN_DEBUG_FATAL_SIGNAL", "segv")
         .output()
@@ -80,7 +79,7 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
 /// handler, not an ambient crash.
 #[test]
 fn an_ordinary_run_prints_no_fatal_signal_report() {
-    let output = Command::new(env!("CARGO_BIN_EXE_burin"))
+    let output = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"))
         .arg("--version")
         .env_remove("BURIN_DEBUG_FATAL_SIGNAL")
         .output()
