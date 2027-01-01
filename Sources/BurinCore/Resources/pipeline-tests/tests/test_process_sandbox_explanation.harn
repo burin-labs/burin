@@ -127,20 +127,38 @@ pipeline test_process_retains_sandbox_refusal_before_rendering(harness: Harness)
   assert(dispatch.text.contains("Fatal Python error"), "keep the original diagnostic")
 }
 
-/** A linked `.venv` fails as a Python crash. The note must say what to allow. */
-pipeline test_linked_python_environment_names_its_folder_and_the_setting(harness: Harness) {
+/**
+ * A linked `.venv` fails as a Python crash, so the note names the file. Any
+ * program can print such a line, so the path never lands in a command to run.
+ */
+@test(
+  cases: [
+    {name: "environment", args: ["/out side/env/pyvenv.cfg", true]},
+    {name: "made_up", args: ["/home/someone/.ssh/pyvenv.cfg", true]},
+    {name: "backtick", args: ["/tmp/a`b/pyvenv.cfg", false]},
+    {name: "control", args: ["/tmp/aBELL/pyvenv.cfg", false]},
+  ],
+)
+pipeline test_a_path_from_command_output_is_named_but_never_offered_as_a_command(
+  harness: Harness,
+  spelled: string,
+  named: bool,
+) {
+  const path = spelled.replace("BELL", json_parse("\"\\u0007\""))
   const result = normalize_process_result(
     {
       exit_code: 1,
       stderr: "Fatal Python error: init_import_site: Failed to import the site module\n"
-        + "PermissionError: [Errno 1] Operation not permitted: '/out side/env/pyvenv.cfg'\n",
+        + "PermissionError: [Errno 1] Operation not permitted: '${path}'\n",
       denial: refusal(),
     },
   )
   const dispatch = formatted(harness, result, ".venv/bin/python -m pytest")
-  assert(dispatch.text.contains("access block to `/out side/env/pyvenv.cfg`"), dispatch.text)
-  assert(dispatch.text.contains("`/permissions add-read-root /out side/env`"), dispatch.text)
-  assert(!dispatch.text.contains("did not report"), dispatch.text)
+  const note = dispatch.text.split("Fatal Python")[0]
+  assert_eq(note.contains(path), named, note)
+  assert_eq(note.contains("did not report"), !named, note)
+  assert(note.contains("`/permissions add-read-root <folder>`"), note)
+  assert_eq(note.split("add-read-root").count, 2, "no second command")
   assert_eq(dispatch.denial?.resource, nil, "the record keeps Harn's own fact")
 }
 
