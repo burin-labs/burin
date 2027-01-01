@@ -1296,7 +1296,7 @@
 "Files: %lld" = "文件：%1$lld";
 "Files: %lld, +%lld / -%lld" = "文件：%1$lld，+%2$lld / -%3$lld";
 "Fill %lld/%lld" = "填写 %1$lld/%2$lld";
-"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day." = "补全仓库描述中的空缺。默认关闭；每个项目每天的模型调用上限为 $0.25。";
+"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model." = "补全仓库描述中的空缺。默认关闭；每个项目每天的模型调用上限为 $0.25。打开受信任的项目时，文件名、路径和简短摘录会发送给所选模型。";
 "Filter" = "过滤";
 "Filter files..." = "过滤文件...";
 "Filter locals" = "过滤本地项";
@@ -3963,7 +3963,7 @@
 "Live rule diagnostics" = "实时规则诊断";
 "Run workspace rule packs as inline diagnostics and quick fixes." = "将工作区规则包作为行内诊断和快速修复运行。";
 "Fill gaps with a model" = "用模型补全缺失内容";
-"Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac." = "在你开启之前保持关闭。云端模型会收到简短的文件摘录；本地模型留在这台 Mac 上。";
+"Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac." = "在你开启之前保持关闭。打开受信任的项目时，文件名、路径和简短摘录会发送给所选模型。本地模型留在这台 Mac 上。";
 "Keep for this project" = "为此项目保留";
 "Don’t keep" = "不保留";
 "Not kept yet" = "尚未保留";

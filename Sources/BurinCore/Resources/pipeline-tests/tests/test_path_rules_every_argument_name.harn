@@ -971,8 +971,10 @@ pipeline test_a_request_for_descriptions_holds_no_protected_text(harness: Harnes
             AutoModelRoute {provider: "mock", model: "mock-model", is_local: true},
           )
           const sent = json_stringify(harness.llm.mock_calls())
-          assert(sent.contains("open_part") && sent.contains("plan.txt"), sent)
-          assert(!sent.contains(MARK), sent)
+          assert(sent.contains("open_part"), sent)
+          for kept in [MARK, "plan.txt", "plan.rs", ".env"] {
+            assert(!sent.contains(kept), sent)
+          }
         },
       )
     },

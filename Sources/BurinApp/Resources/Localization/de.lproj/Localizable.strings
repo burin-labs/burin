@@ -1296,7 +1296,7 @@
 "Files: %lld" = "Dateien: %1$lld";
 "Files: %lld, +%lld / -%lld" = "Dateien: %1$lld, +%2$lld / -%3$lld";
 "Fill %lld/%lld" = "Fülle %1$lld/%2$lld aus";
-"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day." = "Lücken in Repository-Beschreibungen füllen. Standardmäßig deaktiviert; Modellaufrufe sind auf $0.25 pro Projekt und Tag begrenzt.";
+"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model." = "Lücken in Repository-Beschreibungen füllen. Standardmäßig deaktiviert; Modellaufrufe sind auf $0.25 pro Projekt und Tag begrenzt. Wenn Sie ein vertrauenswürdiges Projekt öffnen, gehen Dateinamen, Pfade und kurze Auszüge an das gewählte Modell.";
 "Filter" = "Filter";
 "Filter files..." = "Dateien filtern...";
 "Filter locals" = "Lokale filtern";
@@ -3963,7 +3963,7 @@
 "Live rule diagnostics" = "Live-Regeldiagnosen";
 "Run workspace rule packs as inline diagnostics and quick fixes." = "Regelpakete des Arbeitsbereichs als Inline-Diagnosen und Schnellkorrekturen ausführen.";
 "Fill gaps with a model" = "Lücken mit einem Modell füllen";
-"Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac." = "Aus, bis Sie es einschalten. Cloud-Modelle erhalten kurze Dateiauszüge; lokale Modelle bleiben auf diesem Mac.";
+"Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac." = "Aus, bis Sie es einschalten. Wenn Sie ein vertrauenswürdiges Projekt öffnen, gehen Dateinamen, Pfade und kurze Auszüge an das gewählte Modell. Lokale Modelle bleiben auf diesem Mac.";
 "Keep for this project" = "Für dieses Projekt behalten";
 "Don’t keep" = "Nicht behalten";
 "Not kept yet" = "Noch nicht behalten";

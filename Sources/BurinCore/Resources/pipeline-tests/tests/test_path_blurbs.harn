@@ -843,8 +843,8 @@ pipeline test_background_reconciles_parent_and_child_across_pages(harness: Harne
   with_temp_dir(
     harness.fs,
     { root ->
-      harness.fs.mkdir(path_join(root, ".git"))
-      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      const initialized = host_process_run(harness, ["git", "init", "-q"], root)
+      assert(initialized.exit_code == 0, "git fixture must initialize: ${initialized.stderr}")
       harness.fs.mkdir(path_join(root, "folder"))
       harness.fs.write_text(path_join(root, "folder/child.txt"), "plain fixture content\n")
       const route = resolve_auto_model_route(
@@ -858,47 +858,6 @@ pipeline test_background_reconciles_parent_and_child_across_pages(harness: Harne
         {
           capabilities: [
             {capability: "workspace", method: "project_root", result: root, repeat: true},
-            {
-              capability: "process",
-              method: "exec",
-              when: {
-                mode: "argv",
-                argv: ["git"] + GIT_NO_HELPER_OPTIONS + ["ls-files", "-z", "--cached"],
-              },
-              result: {exit_code: 0, stdout: "folder/child.txt\0"},
-              repeat: true,
-            },
-            {
-              capability: "process",
-              method: "exec",
-              when: {
-                mode: "argv",
-                argv: ["git"] + GIT_NO_HELPER_OPTIONS
-                  + ["ls-files", "-z", "--others", "--exclude-standard"],
-              },
-              result: {exit_code: 0, stdout: ""},
-              repeat: true,
-            },
-            {
-              capability: "process",
-              method: "exec",
-              when: {
-                mode: "argv",
-                argv: ["git"] + GIT_NO_HELPER_OPTIONS + ["check-ignore", "--", "folder"],
-              },
-              result: {exit_code: 1, stdout: ""},
-              repeat: true,
-            },
-            {
-              capability: "process",
-              method: "exec",
-              when: {
-                mode: "argv",
-                argv: ["git"] + GIT_NO_HELPER_OPTIONS + ["check-ignore", "--", "folder/child.txt"],
-              },
-              result: {exit_code: 1, stdout: ""},
-              repeat: true,
-            },
           ],
           llm: [],
         },

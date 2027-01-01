@@ -79,7 +79,10 @@ public enum FileBlurbGenerationService {
     }
 
     private static func runSerialized(projectRoot: String, visiblePaths: [String], background: Bool) async -> String? {
-        let settings = FileBlurbSettings.load()
+        var settings = FileBlurbSettings.load()
+        // A model learns names and text of the folder, so the folder must be trusted.
+        settings.enabled = settings.enabled
+            && WorkspaceTrustStore.effectiveTrustLevel(projectRoot: projectRoot).allowsProjectCapabilities
         let requests = pathRequests(projectRoot: projectRoot, paths: Array(visiblePaths.prefix(settings.maxPathsPerPass)))
         guard !requests.isEmpty || background else { return "{\"ok\":true,\"records\":[]}" }
 

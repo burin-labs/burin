@@ -8,6 +8,7 @@ import {
   refresh_repo_path_blurb,
 } from "../lib/context/path-blurbs"
 import { repo_hud_current_path_hash } from "../lib/context/repo-hud/path-facts"
+import { select_files_to_show, stored_path } from "../lib/host/file-access"
 import { host_process_run } from "../lib/host/process"
 import { host_set_result } from "../lib/host/runtime"
 import {
@@ -43,22 +44,88 @@ pub fn allowed_path(path: string) -> bool {
   return true
 }
 
-pub fn directory_blurb_evidence(harness: Harness, path: string) -> string {
-  const absolute = host_resolve_workspace_path(harness, path)
+/**
+ * A repository inside the project has ignore rules of its own; Git refuses to answer for a submodule.
+ */
+pub fn nested_repository(harness: Harness, folder: string) -> bool {
+  return folder != "." && harness.fs.exists("${host_resolve_workspace_path(harness, folder)}/.git")
+}
+
+/** The first entries of a folder, as project paths. A nested repository lists none. */
+pub fn folder_entries(harness: Harness, folder: string) -> list<string> {
+  if nested_repository(harness, folder) {
+    return []
+  }
   const names = try {
-    harness.fs.list_dir(absolute) ?? []
+    harness.fs.list_dir(host_resolve_workspace_path(harness, folder)) ?? []
   } catch {
     []
   }
+  return names.sorted()[:24].map({ name -> folder == "." ? to_string(name) : "${folder}/${name}" })
+    .filter({ path -> allowed_path(path) })
+    .to_list()
+}
+
+/** The project file a repository caption quotes, or "" when it quotes none. */
+pub fn caption_source(record: dict?) -> string {
+  const source = to_string(record?.source ?? "")
+  if record?.provenance != "repo" || source.starts_with("convention:") {
+    return ""
+  }
+  return regex_replace(r"(#L\d+|:description|:name)$", "", source)
+}
+
+/** A saved caption for a request, or "" when it quotes a file that stays out. */
+pub fn caption_to_send(record: dict?, caption: string?, sendable: dict) -> string {
+  const source = caption_source(record)
+  return source == "" || (sendable[source] ?? false) ? caption ?? "" : ""
+}
+
+/**
+ * Which of `paths` a model may learn about, by name or by text.
+ *
+ * Git's ignore rules and the path rules decide, for a link also about its
+ * target. Without a repository nothing says what is ignored, so hidden files
+ * and folders stay out. When `ok` is false, nothing may be sent.
+ */
+pub fn paths_to_send(harness: Harness, root: string, paths: list<string>) -> dict {
+  let targets: dict<string, string> = {}
+  for path in paths.unique() {
+    // Git prints a name with such characters in quotes, so its answer can't be matched.
+    if !allowed_path(path) || path_blurb_normalize(path) != path
+      || regex_match(r"[\x00-\x1f\x22\x7f]", path) != nil {
+      continue
+    }
+    const target = stored_path(harness, path)
+    if target != nil && allowed_path(target ?? "") {
+      targets[path] = target ?? ""
+    }
+  }
+  const names = (keys(targets) + values(targets)).unique().to_list()
+  const ignore = ignored_paths(harness, root, names)
+  const withheld = select_files_to_show(harness, names).withheld
+  const stays_out = { name ->
+    return (ignore.ignored[name] ?? false) || withheld.contains(name)
+      || (ignore.source == "no_git" && name.split("/").any({ part -> part.starts_with(".") }))
+  }
+  let sendable: dict<string, bool> = {}
+  for path in keys(targets) {
+    if !stays_out(path) && !stays_out(targets[path]) {
+      sendable[path] = true
+    }
+  }
+  return {ok: ignore.ok, paths: sendable}
+}
+
+/** What a folder holds. `sendable` limits it to what may go to a model. */
+pub fn directory_blurb_evidence(harness: Harness, path: string, sendable: dict? = nil) -> string {
   let lines: list = []
-  for raw_name in names.sorted()[:24] {
-    const name = to_string(raw_name)
-    const child = "${path}/${name}"
-    if !allowed_path(child) {
+  for child in folder_entries(harness, path) {
+    if sendable != nil && !(sendable[child] ?? false) {
       continue
     }
     const stat = try {
-      harness.fs.stat("${absolute}/${name}")
+      harness.fs.stat(host_resolve_workspace_path(harness, child))
     } catch {
       nil
     }
@@ -70,8 +137,13 @@ pub fn directory_blurb_evidence(harness: Harness, path: string) -> string {
     const child_record = path_blurb_record(harness.project, child, kind)
     // Parent-informed rewrites do not change the child's base caption, avoiding
     // a circular dependency between a folder and the child it summarizes.
-    const child_blurb = child_record?.base_blurb ?? child_record?.blurb ?? ""
-    lines = lines + ["${name}${if kind == "dir" {"/"} else {""}}: ${child_blurb}"]
+    const saved = child_record?.base_blurb ?? child_record?.blurb ?? ""
+    const child_blurb = sendable == nil ? saved : caption_to_send(
+      child_record,
+      saved,
+      sendable ?? {},
+    )
+    lines = lines + ["${basename(child)}${if kind == "dir" {"/"} else {""}}: ${child_blurb}"]
   }
   return join(lines, "\n")
 }
@@ -102,7 +174,7 @@ pub fn ignored_paths(harness: Harness, root: string, paths: list) -> dict {
   }
   const result = host_process_run(
     harness,
-    ["git"] + GIT_NO_HELPER_OPTIONS + ["check-ignore", "--"] + paths,
+    ["git"] + GIT_NO_HELPER_OPTIONS + ["-c", "core.quotePath=false", "check-ignore", "--"] + paths,
     root,
     "inherit",
     10000,

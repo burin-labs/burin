@@ -593,7 +593,7 @@ struct FirstRunWizardView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Describe files with a model")
                             .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                        Text("Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day.")
+                        Text("Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model.")
                             .font(.burin(BurinFontSize.label))
                             .foregroundStyle(.secondary)
                     }
