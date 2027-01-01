@@ -9,16 +9,20 @@
 //! looked up only when everything ends. Burin waits for `!` and the editor
 //! before it does anything else, so neither is running then.
 //!
+//! Git gets a moment to finish, because one that is killed leaves its lock file
+//! in the repository.
+//!
 //! What left its parent unnoticed is not known here, see [`may_have_left_one`].
 //!
 //! On Windows Harn holds its commands in a job, which ends with the engine.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub use imp::{end_all, follow, leave_alone, may_have_left_one};
+pub use imp::{end_all, follow, follow_closely, leave_alone, may_have_left_one};
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod other {
     pub fn follow() {}
+    pub fn follow_closely(_closely: bool) {}
     pub fn leave_alone(_pid: u32) {}
     pub fn end_all() {}
     #[must_use]
@@ -27,19 +31,24 @@ mod other {
     }
 }
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub use other::{end_all, follow, leave_alone, may_have_left_one};
+pub use other::{end_all, follow, follow_closely, leave_alone, may_have_left_one};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod imp {
     use std::collections::{BTreeSet, HashSet};
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Mutex, Once, PoisonError};
-    use std::time::Duration;
+    use std::sync::{Mutex, OnceLock, PoisonError};
+    use std::thread::Thread;
+    use std::time::{Duration, Instant};
 
     use super::table::{self, Program};
 
     const LOOK_AGAIN: Duration = Duration::from_millis(100);
+    const LOOK_AGAIN_WHEN_IDLE: Duration = Duration::from_secs(5);
+    const GIT_FINISHES: Duration = Duration::from_secs(1);
+    /// How long Git takes to remove its lock file when asked to end.
+    const GIT_CLEANS_UP: Duration = Duration::from_millis(200);
 
     #[derive(Default)]
     struct Session {
@@ -47,11 +56,13 @@ mod imp {
         /// Groups one of them led. A number stays taken while its group has a
         /// member, and an empty group is forgotten at the next look.
         groups: BTreeSet<i32>,
-        left_alone: BTreeSet<i32>,
+        left_alone: HashSet<Program>,
     }
 
     static SESSION: Mutex<Option<Session>> = Mutex::new(None);
     static FOLLOWING: AtomicBool = AtomicBool::new(false);
+    static CLOSELY: AtomicBool = AtomicBool::new(true);
+    static FOLLOWER: OnceLock<Option<Thread>> = OnceLock::new();
 
     fn with_session<T>(run: impl FnOnce(&mut Session) -> T) -> T {
         let mut session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
@@ -64,25 +75,43 @@ mod imp {
 
     /// Note what this process starts from now on.
     pub fn follow() {
-        static STARTED: Once = Once::new();
-        STARTED.call_once(|| {
+        FOLLOWER.get_or_init(|| {
             FOLLOWING.store(true, Ordering::Release);
-            let _ = std::thread::Builder::new()
+            std::thread::Builder::new()
                 .name("burin-started-programs".to_string())
                 .spawn(|| {
                     // Groups take a look at every program on Linux, so only
                     // every tenth time.
                     for groups in (0..10).cycle().map(|look| look == 0) {
-                        with_session(|session| session.look(Some(own_pid()), groups, |_| {}));
-                        std::thread::sleep(LOOK_AGAIN);
+                        let closely = CLOSELY.load(Ordering::Acquire);
+                        with_session(|session| {
+                            session.look(Some(own_pid()), groups || !closely, |_| {});
+                        });
+                        std::thread::park_timeout(if closely {
+                            LOOK_AGAIN
+                        } else {
+                            LOOK_AGAIN_WHEN_IDLE
+                        });
                     }
-                });
+                })
+                .ok()
+                .map(|follower| follower.thread().clone())
         });
     }
 
-    /// A program of Burin's own that has a group too, such as the portal.
+    /// Whether anything runs that starts programs. Otherwise looking rarely is
+    /// enough.
+    pub fn follow_closely(closely: bool) {
+        if CLOSELY.swap(closely, Ordering::AcqRel) != closely && closely {
+            if let Some(Some(follower)) = FOLLOWER.get() {
+                follower.unpark();
+            }
+        }
+    }
+
+    /// A program of Burin's own that is not the session's, such as the portal.
     pub fn leave_alone(pid: u32) {
-        with_session(|session| session.left_alone.insert(pid as i32));
+        with_session(|session| session.leave_alone(pid as i32));
     }
 
     /// End everything noted, and what those programs started. Without
@@ -108,24 +137,30 @@ mod imp {
             table::all().into_iter().filter_map(Program::read).any(|p| {
                 p.parent == 1
                     && p.started > me.started
-                    && !session.left_alone.contains(&p.pid)
+                    && !session.left_alone.contains(&p)
+                    && !session.programs.contains(&p)
                     && table::directory(p.pid).is_some_and(|at| at.starts_with(&root))
             })
         })
     }
 
     impl Session {
+        /// The follower may have noted it since it started.
+        fn leave_alone(&mut self, pid: i32) {
+            self.programs.retain(|p| p.pid != pid && p.group != pid);
+            self.groups.remove(&pid);
+            self.left_alone.extend(Program::read(pid));
+        }
+
         /// Note the session's programs, handing each running one to `each`
         /// before looking at what it started. `me` is the process whose
         /// children count.
         fn look(&mut self, me: Option<i32>, groups: bool, mut each: impl FnMut(Program)) {
             self.programs.retain(Program::is_running);
+            self.left_alone.retain(Program::is_running);
             let mut next: Vec<Program> = self.programs.iter().copied().collect();
             if let Some(me) = me {
-                next.extend(
-                    started_by(me)
-                        .filter(|p| p.group == p.pid && !self.left_alone.contains(&p.pid)),
-                );
+                next.extend(started_by(me).filter(|p| p.group == p.pid));
             }
             if groups && !self.groups.is_empty() {
                 let members = table::in_groups(&self.groups);
@@ -138,6 +173,7 @@ mod imp {
                 // program that lost its own.
                 if program.pid <= 1
                     || program.pid == own_pid()
+                    || self.left_alone.contains(&program)
                     || !program.is_running()
                     || !seen.insert(program)
                 {
@@ -153,17 +189,42 @@ mod imp {
         }
 
         fn end(&mut self, me: Option<i32>) {
+            self.stop(me, false);
+            self.wait_for_git(me, GIT_FINISHES);
+            for git in self.git() {
+                git.signal(libc::SIGTERM);
+            }
+            self.wait_for_git(me, GIT_CLEANS_UP);
+            self.stop(me, true);
+        }
+
+        fn git(&self) -> Vec<Program> {
+            let running = self.programs.iter().filter(|p| p.is_running());
+            running.filter(|p| table::is_git(p.pid)).copied().collect()
+        }
+
+        /// A hook or another program it starts meanwhile still ends at once.
+        fn wait_for_git(&mut self, me: Option<i32>, longest: Duration) {
+            let end = Instant::now() + longest;
+            while !self.git().is_empty() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+                self.stop(me, false);
+            }
+        }
+
+        fn stop(&mut self, me: Option<i32>, git_too: bool) {
             // Paused first: a paused program can't start another one and keeps
             // its number. A second look finds what was starting meanwhile.
             for _ in 0..3 {
                 let mut paused = Vec::new();
                 if let Some(me) = me {
                     let servers = started_by(me)
-                        .filter(|p| !self.left_alone.contains(&p.pid) && !table::is_git(p.pid));
+                        // Burin's own Git calls, which no reply started.
+                        .filter(|p| !table::is_git(p.pid));
                     self.programs.extend(servers);
                 }
                 self.look(me, true, |program| {
-                    if program.pause() {
+                    if (git_too || !table::is_git(program.pid)) && program.pause() {
                         paused.push(program);
                     }
                 });
@@ -189,7 +250,6 @@ mod imp {
         use super::*;
         use std::os::unix::process::CommandExt;
         use std::process::{Child, Command, Stdio};
-        use std::time::Instant;
 
         fn shell(script: &str, directory: &Path, own_group: bool) -> Child {
             let mut command = Command::new("/bin/sh");
@@ -235,15 +295,18 @@ mod imp {
             let mut running = shell("sleep 60 & echo $! > running; wait", temp.path(), true);
             let mut left = shell("sleep 61 & echo $! > left; sleep 1", temp.path(), true);
             let mut person = shell("exec sleep 62", temp.path(), false);
-            let mut portal = shell("exec sleep 63", temp.path(), true);
-            session.left_alone.insert(portal.id() as i32);
+            let mut portal = shell("sleep 63 & echo $! > server; wait", temp.path(), true);
             let (running_child, left_behind) = (written(&at("running")), written(&at("left")));
+            let portal_child = written(&at("server"));
             // Only this test's programs; others run in the same process.
             let keep = |session: &mut Session| {
-                let mine = [running.id() as i32, left.id() as i32];
+                let mine = [&running, &left, &portal].map(|child| child.id() as i32);
                 session.groups.retain(|group| mine.contains(group));
                 session.programs.retain(|p| mine.contains(&p.group));
             };
+            session.look(Some(own_pid()), true, |_| {});
+            assert!(session.programs.contains(&portal_child), "noted first");
+            session.leave_alone(portal.id() as i32);
             session.look(Some(own_pid()), true, |_| {});
             keep(&mut session);
             assert!(left.wait().unwrap().success());
@@ -258,6 +321,8 @@ mod imp {
             assert!(!running.wait().unwrap().success());
             assert!(person.try_wait().unwrap().is_none());
             assert!(portal.try_wait().unwrap().is_none());
+            assert!(portal_child.is_running());
+            portal_child.signal(libc::SIGKILL);
             for child in [&mut person, &mut portal] {
                 child.kill().unwrap();
                 child.wait().unwrap();
@@ -425,8 +490,6 @@ mod table {
             }
         }
 
-        /// Burin's own git calls are short, and one that is killed leaves its
-        /// lock file in the repository.
         pub fn is_git(pid: i32) -> bool {
             info::<libc::proc_bsdinfo>(pid, libc::PROC_PIDTBSDINFO).is_some_and(|info| {
                 info.pbi_comm[..4]
@@ -514,7 +577,6 @@ mod table {
             }
         }
 
-        /// As on macOS.
         pub fn is_git(pid: i32) -> bool {
             std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|name| name == "git\n")
         }

@@ -215,6 +215,9 @@ impl App {
     /// away, and if so stop the reply as `/trust revoke` does here. Returns
     /// whether it did.
     pub fn check_workspace_trust(&mut self, transport: &dyn AcpClientTransport) -> bool {
+        burin_tui_util::started_programs::follow_closely(
+            self.turn_in_flight() || self.background_commands.any_running(),
+        );
         let watch = match &mut self.trust_watch {
             Some(watch) if watch.project_root() == self.project_root => watch,
             slot => slot.insert(TrustWatch::new(&self.project_root)),
