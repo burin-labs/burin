@@ -779,7 +779,8 @@ public class AgentPipelineRunner {
                 return .failed(HarnPromptFailureNotice.message(
                     for: terminal,
                     lastProviderError: bridge.trace.lastProviderFailureMessage,
-                    keyRejection: bridge.trace.lastKeyRejection
+                    keyRejection: bridge.trace.lastKeyRejection,
+                    budgetStop: hostServer.latestBudgetStop
                 ))
             }
             return .failed("Harn returned no terminal outcome (exit \(receipt.exitCode)): \(stderr.prefix(500))")

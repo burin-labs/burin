@@ -2998,6 +2998,11 @@
 "Speed %lld of 5, cost %lld of 5%@" = "速度 %1$lld / 5、コスト %2$lld / 5%3$@";
 "Speed %lld of 5, cost %lld of 5, %@" = "速度 %1$lld / 5、コスト %2$lld / 5、%3$@";
 "Spending limit:" = "使用上限:";
+"Spending limit per session:" = "セッションごとの使用上限:";
+"In US dollars. When a session reaches this amount, the agent stops. Raise the limit, then send a message to continue. A reply that is already running keeps the old limit." = "米ドル単位です。セッションがこの金額に達すると、エージェントは停止します。続けるには、上限を引き上げてからメッセージを送信してください。実行中の返信には以前の上限が適用されます。";
+"Limit spending per session" = "セッションごとの使用額を制限";
+"No limit" = "上限なし";
+"Change spending limit" = "使用上限を変更";
 "Split Down" = "下に分割";
 "Split Editor Down" = "エディタを下に分割";
 "Split Editor Right" = "エディタを右に分割";

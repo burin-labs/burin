@@ -619,7 +619,8 @@ extension ConversationManager {
                 HarnPromptFailureNotice.failure(
                     for: $0,
                     lastProviderError: bridge.trace.lastProviderFailureMessage,
-                    keyRejection: bridge.trace.lastKeyRejection
+                    keyRejection: bridge.trace.lastKeyRejection,
+                    budgetStop: hostServer.latestBudgetStop
                 )
             } ?? HarnTurnFailure(message: pipelineFailureMessage(for: vmBridge, exitCode: exitCode))
             HarnSessionRegistry.shared.updateState(id: harnSessionId, state: .failed, failureReason: failure.message)

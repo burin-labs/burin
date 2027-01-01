@@ -2998,6 +2998,11 @@
 "Speed %lld of 5, cost %lld of 5%@" = "Speed %1$lld of 5, cost %2$lld of 5%3$@";
 "Speed %lld of 5, cost %lld of 5, %@" = "Speed %1$lld of 5, cost %2$lld of 5, %3$@";
 "Spending limit:" = "Spending limit:";
+"Spending limit per session:" = "Spending limit per session:";
+"In US dollars. When a session reaches this amount, the agent stops. Raise the limit, then send a message to continue. A reply that is already running keeps the old limit." = "In US dollars. When a session reaches this amount, the agent stops. Raise the limit, then send a message to continue. A reply that is already running keeps the old limit.";
+"Limit spending per session" = "Limit spending per session";
+"No limit" = "No limit";
+"Change spending limit" = "Change spending limit";
 "Split Down" = "Split Down";
 "Split Editor Down" = "Split Editor Down";
 "Split Editor Right" = "Split Editor Right";

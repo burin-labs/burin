@@ -260,13 +260,24 @@ final class HarnPromptFailureNoticeTests: XCTestCase {
         }
     }
 
-    func testABudgetStopSaysWhatRanOutAndWhatToDo() {
-        let notice = HarnPromptFailureNotice.message(
-            for: outcome(.policyBudget, reason: "max_iterations", owner: .policy)
+    /// Every limit used to read "ran out of steps"; only the spending limit has a setting.
+    func testALimitStopNamesItsLimitAndOffersTheSettingForSpending() {
+        var stop = HarnAgentEventBudgetExhausted(maxIterations: 25)
+        stop.limitValue = 1
+        stop.sessionCostUsd = 0.98
+        func failure(_ reason: String, _ stop: HarnAgentEventBudgetExhausted?) -> HarnTurnFailure {
+            HarnPromptFailureNotice.failure(for: outcome(.policyBudget, reason: reason, owner: .policy), budgetStop: stop)
+        }
+        XCTAssertEqual(
+            failure("total_cost", stop),
+            HarnTurnFailure(message: "Stopped at the $1.00 session limit ($0.98 spent). Raise the limit to continue.", remedy: .spendingLimit)
         )
-
-        XCTAssertEqual(notice, "The task ran out of steps before finishing. Narrow the task, then retry.")
-        XCTAssertFalse(notice.contains("max_iterations"))
+        XCTAssertEqual(failure("total_budget_usd", nil), HarnTurnFailure(message: "Stopped at a session limit.", remedy: .spendingLimit))
+        XCTAssertEqual(failure("max_iterations", stop), HarnTurnFailure(message: "Stopped after 25 steps. Say continue to give it more."))
+        for reason in ["unpriced_call", "llm_tokens", "deadline", "circuit_breaker", "max_verify_attempts"] {
+            XCTAssertNil(failure(reason, stop).remedy, reason)
+            XCTAssertFalse(failure(reason, stop).message.contains("steps"), reason)
+        }
     }
 
     func testAProviderFailureNamesTheProviderAndARetryPath() {
@@ -356,11 +367,11 @@ final class HarnPromptFailureNoticeTests: XCTestCase {
             XCTAssertTrue(notice.localizedCaseInsensitiveContains("groq"), notice)
             XCTAssertFalse(notice.contains("HTTP 401"), notice)
             XCTAssertFalse(notice.hasSuffix(")"), "the sentence already names the provider: \(notice)")
-            XCTAssertTrue(failure.opensKeySettings, notice)
+            XCTAssertEqual(failure.remedy, .providerKeys, notice)
         }
-        XCTAssertFalse(
+        XCTAssertNil(
             HarnPromptFailureNotice.failure(for: outcome(.providerError, reason: "rate_limit", terminalClass: .rateLimited))
-                .opensKeySettings,
+                .remedy,
             "a remedy outside the key settings offers no way there"
         )
         XCTAssertFalse(
