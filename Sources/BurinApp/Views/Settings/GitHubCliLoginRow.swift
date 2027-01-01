@@ -12,7 +12,7 @@ struct GitHubCliLoginRow: View {
                 SettingsRegistry.gitHubCliLogin,
                 title: CatalogCopyL10n.text(SettingsRegistry.gitHubCliLogin.title),
                 subtitle: CatalogCopyL10n.text(SettingsRegistry.gitHubCliLogin.help),
-                isOn: Binding(get: { isAllowed }, set: save)
+                isOn: Binding(get: { isAllowed }, set: { save($0) })
             )
             if let saveProblem {
                 Text(saveProblem).font(.caption).foregroundColor(BurinColors.warning)
