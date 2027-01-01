@@ -372,6 +372,8 @@ final class ChatHistoryService: ObservableObject {
         let stage: DeletionStage
         /// Turns that panes stopped for it. They may write until they have ended.
         var stoppedTurns: [Task<Void, Never>] = []
+        /// Goal commands that Harn has not finished yet.
+        var goalWrites: [Task<Void, Never>] = []
 
         init(chatID: UUID?, sessionID: String?, stage: DeletionStage) {
             self.chatID = chatID
@@ -513,11 +515,13 @@ final class ChatHistoryService: ObservableObject {
     /// store has removed it. `deletions` tells everyone who shows it.
     func deleteConversation(id: UUID) {
         let chat = conversation(id: id), sessionID = chat?.canonicalSessionID
-        deletions.send(.init(chatID: id, sessionID: sessionID, stage: .started))
+        let started = Deletion(chatID: id, sessionID: sessionID, stage: .started)
+        deletions.send(started)
         guard let chat, let sessionID else { return removeRow(id: id) }
         let retry: @MainActor () -> Void = { [weak self] in self?.deleteConversation(id: id) }
         Task {
             do {
+                for write in started.goalWrites { await write.value }
                 try await write { try await $0.deleteCanonicalSession(sessionID: sessionID) }
             } catch {
                 chatHistoryLogger.error(
@@ -562,7 +566,7 @@ final class ChatHistoryService: ObservableObject {
         deletions.send(started)
         let receipt = try await NativeHistoryRetention.clear(
             projectRoot: projectRoot,
-            afterTurns: started.stoppedTurns
+            afterTurns: started.stoppedTurns + started.goalWrites
         )
         SpotlightIndexingService.shared.removeAllConversations(projectRoot: projectRoot)
         // A reload keeps chats the store does not list, and these were deleted.

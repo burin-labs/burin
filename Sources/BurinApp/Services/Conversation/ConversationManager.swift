@@ -77,7 +77,11 @@ class ConversationManager: ObservableObject {
     }
     /// `/goal set` and `/goal clear` typed while a turn holds the session's run,
     /// in order. They are written once the turn ends.
-    var deferredSessionGoalCommands: [[String]] = []
+    var deferredSessionGoalCommands: [SessionGoalCommand] = []
+    /// The latest goal written for each goal id, finished or not. A deletion waits for it.
+    static var sessionGoalWrites: [String: Task<Void, Never>] = [:]
+    /// Runs one goal command in Harn and returns its answer.
+    var sessionGoalRun = ConversationManager.runSessionGoal
 
     var canSteerActiveRun: Bool {
         guard isProcessing else { return false }
@@ -140,6 +144,8 @@ class ConversationManager: ObservableObject {
     var representedSessionID: String?
     /// A chat whose next read replaces the partial transcript shown here.
     var chatToShowWhole: UUID?
+    /// Which chat this pane shows. New each time it shows another one, also when
+    /// neither has a session or a saved row yet.
     var draftConversationID = UUID()
     /// The saved chat last restored here or created for a message. Read
     /// `savedChatID` instead, which also covers side chats.

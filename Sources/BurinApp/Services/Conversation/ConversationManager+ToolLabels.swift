@@ -73,9 +73,8 @@ extension ConversationManager {
         pendingPlannerQuestion = nil
         plannerQuestionContinuation?.resume(returning: nil)
         plannerQuestionContinuation = nil
-        activeSessionGoal = nil
+        leaveChat()
         representedSessionID = nil
-        draftConversationID = UUID()
         savedConversationID = nil
         conversationLogID = nil
         companionStoreRoot = nil

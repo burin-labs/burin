@@ -57,9 +57,36 @@ extension ConversationManager {
         return savedConversationID ?? chatHistory.activeConversationId
     }
 
+    /// The pane is about to show another chat, or none.
+    func leaveChat() {
+        draftConversationID = UUID()
+        activeSessionGoal = nil
+    }
+
+    /// Asks for something and shows the answer, unless the pane has moved on to
+    /// another chat by then. Everything a pane shows late goes through here.
+    @discardableResult
+    func answer<Answer>(
+        from ask: @escaping @MainActor () async -> Answer,
+        show: @escaping @MainActor (Answer) -> Void
+    ) -> Task<Void, Never> {
+        let chat = draftConversationID
+        return Task { @MainActor [weak self] in
+            let answer = await ask()
+            guard chat == self?.draftConversationID else { return }
+            show(answer)
+        }
+    }
+
     /// Lets go of a deleted chat, in the main pane, a side pane or another window.
     /// A running turn stops first: it would write the chat back.
     func followDeletion(_ deletion: ChatHistoryService.Deletion) {
+        if deletion.stage == .started {
+            // A goal written after the deletion would bring the chat back.
+            let ids = [deletion.sessionID, deletion.chatID?.uuidString].compactMap { $0 }
+            deletion.goalWrites += Self.sessionGoalWrites
+                .filter { ids.isEmpty || ids.contains($0.key) }.map(\.value)
+        }
         if let chat = deletion.chatID {
             let showsSession = deletion.sessionID.map { $0 == representedSessionID } ?? false
             guard showsSession || savedChatID == chat else { return }
@@ -93,6 +120,10 @@ extension ConversationManager {
 
     /// Adopt the selected session before asynchronous transcript loading begins.
     func prepareTranscriptRestore(sessionID: String?, conversationID: UUID? = nil) {
+        // Another window can move the selection, and then nothing cleared the pane.
+        let showsAnotherChat = savedConversationID.map { $0 != conversationID ?? $0 } ?? false
+        let leavesSession = representedSessionID.map { $0 != sessionID } ?? false
+        if showsAnotherChat || leavesSession { leaveChat() }
         if let conversationID { savedConversationID = conversationID }
         let sessionChanged = representedSessionID != sessionID
         if representedSessionID != sessionID {

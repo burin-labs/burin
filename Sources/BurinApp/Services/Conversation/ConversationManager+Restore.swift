@@ -26,39 +26,20 @@ extension ConversationManager {
             keepFirstMessageCount = nil
         }
 
-        Task { [weak self] in
+        answer(from: { () -> ToolCallRestoreNoticeResult in
             do {
                 let summary = try await bridge.restoreToolCall(
                     toolCallId: toolCallId,
                     mode: mode,
                     keepFirstMessageCount: keepFirstMessageCount
                 )
-                await MainActor.run {
-                    guard let self else { return }
-                    if let summary {
-                        self.appendToolCallRestoreNotice(
-                            toolCallId: toolCallId,
-                            mode: mode,
-                            result: .completed(summary)
-                        )
-                    } else {
-                        self.appendToolCallRestoreNotice(
-                            toolCallId: toolCallId,
-                            mode: mode,
-                            result: .unavailable
-                        )
-                    }
-                }
+                return summary.map { .completed($0) } ?? .unavailable
             } catch {
-                await MainActor.run {
-                    self?.appendToolCallRestoreNotice(
-                        toolCallId: toolCallId,
-                        mode: mode,
-                        result: .failed(error.localizedDescription)
-                    )
-                }
+                return .failed(error.localizedDescription)
             }
-        }
+        }, show: { [weak self] result in
+            self?.appendToolCallRestoreNotice(toolCallId: toolCallId, mode: mode, result: result)
+        })
     }
 
     private func appendToolCallRestoreNotice(

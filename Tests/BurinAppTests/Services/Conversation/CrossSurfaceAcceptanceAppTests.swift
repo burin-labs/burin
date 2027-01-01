@@ -176,7 +176,7 @@ final class CrossSurfaceAcceptanceAppTests: XCTestCase {
         let users = manager.entries.suffix(from: baselineEntryCount).filter { $0.kind == .userMessage }
         XCTAssertEqual(users.map(\.text), ["report only the test result"], "only a set has a steer form")
         XCTAssertEqual(
-            manager.deferredSessionGoalCommands,
+            manager.deferredSessionGoalCommands.map(\.args),
             [["set", "report", "only", "the", "test", "result", "--verify", "make", "test"], ["clear"]]
         )
 
