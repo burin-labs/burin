@@ -12,7 +12,10 @@ use crate::paths;
 
 mod filesystem_arguments;
 mod runtime_projection;
-pub use runtime_projection::{configured_http_authorization, runtime_server_configs};
+pub use runtime_projection::{
+    configured_http_authorization, local_server_programs, runtime_server_configs,
+    LocalServerProgram,
+};
 
 pub const MCP_ALLOWLIST_SCHEMA_VERSION: u32 = 1;
 

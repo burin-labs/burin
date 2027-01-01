@@ -3,6 +3,7 @@
 //  burin
 //
 
+import BurinCore
 import SwiftUI
 import os
 import AppKit
@@ -62,10 +63,10 @@ extension CodeEditorView {
                 }
             },
             onBreakpointToggle: { line in
-                toggleBreakpoint(at: line, showSuppressionToast: false)
+                toggleBreakpoint(at: line, saysWhyNot: false)
             },
             onBreakpointCommand: { line in
-                toggleBreakpoint(at: line, showSuppressionToast: true)
+                toggleBreakpoint(at: line, saysWhyNot: true)
             },
             onEditorAction: handleEditorAction,
             gutterData: gutterData,
@@ -75,15 +76,15 @@ extension CodeEditorView {
         )
     }
 
-    private func toggleBreakpoint(at line: Int, showSuppressionToast: Bool) {
+    private func toggleBreakpoint(at line: Int, saysWhyNot: Bool) {
         let eligibility = BreakpointSupportPolicy.eligibility(
             forFilePath: filePath,
             languageId: language,
             displayName: ProjectStateManager.shared.effectiveDisplayName(forPath: filePath)
         )
         guard eligibility.isAllowed else {
-            if showSuppressionToast, let reason = eligibility.reason {
-                NotificationManager.shared.addNotification(.info(reason))
+            if saysWhyNot, let reason = eligibility.reason {
+                HoverTooltipWindow.showAnswer(reason)
             }
             return
         }
@@ -396,7 +397,7 @@ extension CodeEditorView {
     func runProbeTypecheck(selectedText: String, line: Int) {
         let trimmed = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            NotificationManager.shared.addNotification(.info("Select code before running a probe"))
+            HoverTooltipWindow.showAnswer(HarnProbeServiceError.emptyFragment.localizedDescription)
             return
         }
         let projectRoot = EditorStateProvider.shared.projectRoot.trimmingCharacters(in: .whitespacesAndNewlines)

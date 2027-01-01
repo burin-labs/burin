@@ -102,6 +102,7 @@ fn runtime_pipeline_input_defaults_to_false_and_task_round_trips() {
     assert_eq!(input["selected_model"], json!("gpt-4.1"));
     assert_eq!(input["selected_tool_format"], json!("native"));
     assert_eq!(input["interactive_user_present"], json!(false));
+    assert_eq!(input["question_ui_available"], json!(false));
     assert_eq!(input["selected_model_context_window"], json!(123_000));
     assert!(input.get("selected_reasoning_effort").is_none());
     assert_eq!(input["dry_run"], json!(false));

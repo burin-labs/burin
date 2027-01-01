@@ -39,6 +39,7 @@ extension HarnHostServer {
             applyToolCallAudit(event)
         case .boundaryFailure, .feedbackInjected, .budgetCircuitBreaker, .budgetExhausted,
              .loopStuck, .daemonWatchdogTripped:
+            if case .budgetExhausted(let stop) = event.payload { recordBudgetStop(stop) }
             surfaceAgentEventBanner(event)
         case .judgeDecision, .judgeStarted, .reservedTerminalVerify:
             applyReviewActivity(event)

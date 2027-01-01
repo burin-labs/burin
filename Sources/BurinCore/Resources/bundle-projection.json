@@ -1353,6 +1353,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/test-credit/not-verified.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/host/prompts/workspace-glob/stopped-after-reaching-limit-there-may.harn.prompt"
     },
     {
@@ -1424,6 +1429,11 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/host/test-authority.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/test-credit.harn"
     },
     {
       "kind": "resource",

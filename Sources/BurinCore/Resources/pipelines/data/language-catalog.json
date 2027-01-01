@@ -568,6 +568,11 @@
     "resolveExtensions": [
       "cs"
     ],
+    "nonTestCommands": [
+      "dotnet build",
+      "dotnet format",
+      "dotnet restore"
+    ],
     "testCommands": {
       "dotnet": "dotnet test"
     },
@@ -679,6 +684,12 @@
     ],
     "resolveExtensions": [
       "dart"
+    ],
+    "nonTestCommands": [
+      "dart analyze",
+      "dart format",
+      "flutter analyze",
+      "flutter build"
     ],
     "testCommands": {
       "flutter": "flutter test",
@@ -819,6 +830,11 @@
     "resolveExtensions": [
       "ex",
       "exs"
+    ],
+    "nonTestCommands": [
+      "mix compile",
+      "mix format",
+      "mix credo"
     ],
     "testCommands": {
       "mix": "mix test"
@@ -1000,6 +1016,13 @@
     ],
     "resolveExtensions": [
       "go"
+    ],
+    "nonTestCommands": [
+      "go build",
+      "go vet",
+      "go fmt",
+      "gofmt",
+      "golangci-lint"
     ],
     "testCommands": {
       "go": "go test -json ./..."
@@ -1314,6 +1337,10 @@
     "resolveExtensions": [
       "java"
     ],
+    "nonTestCommands": [
+      "mvn compile",
+      "google-java-format"
+    ],
     "testCommands": {
       "maven": "mvn test",
       "gradle": "gradle cleanTest test --rerun-tasks"
@@ -1381,6 +1408,9 @@
       "build.gradle.kts",
       "gradlew",
       "gradlew.bat"
+    ],
+    "generatedDirectoryNames": [
+      ".gradle"
     ],
     "testDirectoryNames": [
       "test",
@@ -1629,6 +1659,31 @@
       "jsx",
       "mjs",
       "cjs"
+    ],
+    "nonTestCommands": [
+      "npm install",
+      "npm run build",
+      "npm run lint",
+      "npm run typecheck",
+      "pnpm install",
+      "pnpm run build",
+      "pnpm run lint",
+      "pnpm run typecheck",
+      "yarn install",
+      "yarn run build",
+      "yarn run lint",
+      "yarn run typecheck",
+      "npm ci",
+      "yarn build",
+      "yarn lint",
+      "pnpm build",
+      "pnpm lint",
+      "tsc",
+      "npx tsc",
+      "eslint",
+      "npx eslint",
+      "prettier",
+      "npx prettier"
     ],
     "testCommands": {
       "vitest": "npx vitest run",
@@ -2118,6 +2173,12 @@
     "resolveExtensions": [
       "php"
     ],
+    "nonTestCommands": [
+      "composer install",
+      "php -l",
+      "phpcs",
+      "./vendor/bin/phpcs"
+    ],
     "testCommands": {
       "phpunit": "./vendor/bin/phpunit",
       "pest": "./vendor/bin/pest"
@@ -2392,6 +2453,20 @@
     "resolveExtensions": [
       "py"
     ],
+    "nonTestCommands": [
+      "ruff",
+      "black",
+      "isort",
+      "mypy",
+      "flake8",
+      "python -m ruff",
+      "python -m black",
+      "python -m isort",
+      "python -m mypy",
+      "python -m py_compile",
+      "pip install",
+      "python -m pip install"
+    ],
     "testCommands": {
       "pytest": "python -m pytest",
       "unittest": "python -m unittest discover"
@@ -2460,6 +2535,12 @@
       "pyproject.toml",
       "setup.py",
       "setup.cfg"
+    ],
+    "generatedDirectoryNames": [
+      "__pycache__",
+      ".pytest_cache",
+      ".mypy_cache",
+      ".ruff_cache"
     ],
     "testDirectoryNames": [
       "tests",
@@ -2786,6 +2867,11 @@
     "resolveExtensions": [
       "rb"
     ],
+    "nonTestCommands": [
+      "bundle install",
+      "bundle exec rubocop",
+      "rubocop"
+    ],
     "testCommands": {
       "rspec": "bundle exec rspec",
       "minitest": "bundle exec ruby -Itest"
@@ -2950,6 +3036,31 @@
           },
           {
             "kind": "unstructured",
+            "detectRegexes": [
+              "Summary \\[\\s*[0-9.]+s\\]\\s+[0-9/]+ tests? run:"
+            ],
+            "passedPatterns": [
+              "Summary \\[\\s*[0-9.]+s\\]\\s+[0-9/]+ tests? run: (\\d+) passed"
+            ],
+            "failedPatterns": [
+              "Summary \\[\\s*[0-9.]+s\\]\\s+[0-9/]+ tests? run: [^\\n]*?(\\d+) failed"
+            ],
+            "errorPatterns": [
+              "Summary \\[\\s*[0-9.]+s\\]\\s+[0-9/]+ tests? run: [^\\n]*?(\\d+) timed out"
+            ],
+            "timePatterns": [
+              "Summary \\[\\s*([0-9.]+s)\\]"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*(?:FAIL|TIMEOUT|ABORT|SIG[A-Z]+) \\[[^\\]]*\\]\\s+(?:\\(\\s*\\d+/\\d+\\)\\s+)?(\\S.*?)\\s*$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          },
+          {
+            "kind": "unstructured",
             "countAggregation": "sum",
             "detectContainsAny": [
               "test result:"
@@ -2983,6 +3094,13 @@
     ],
     "resolveExtensions": [
       "rs"
+    ],
+    "nonTestCommands": [
+      "cargo fmt",
+      "cargo clippy",
+      "cargo build",
+      "cargo check",
+      "rustfmt"
     ],
     "testCommands": {
       "cargo": "cargo test"
@@ -3527,6 +3645,11 @@
     "resolveExtensions": [
       "swift"
     ],
+    "nonTestCommands": [
+      "swift build",
+      "swiftformat",
+      "swiftlint"
+    ],
     "testCommands": {
       "swift": "swift test"
     },
@@ -3615,6 +3738,9 @@
     "projectChecks": [{"manifest": "Package.swift", "test": "swift test", "build": "swift build"}],
     "packageManifests": [
       "Package.swift"
+    ],
+    "generatedDirectoryNames": [
+      ".build"
     ],
     "testDirectoryNames": [
       "Tests"
@@ -3941,6 +4067,9 @@
     "testHelperNames": [],
     "resolveExtensions": [
       "zig"
+    ],
+    "nonTestCommands": [
+      "zig fmt"
     ],
     "testCommands": {
       "zig": "zig build test --summary all"
