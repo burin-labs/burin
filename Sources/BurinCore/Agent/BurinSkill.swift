@@ -217,15 +217,6 @@ extension YAMLNode {
         return result
     }
     var stringListValue: [String]? { listValue?.compactMap { $0.stringValue } }
-    var scalarOrStringListValue: [String]? {
-        if let list = stringListValue {
-            return list
-        }
-        if let value = stringValue, !value.isEmpty {
-            return [value]
-        }
-        return nil
-    }
 
     var jsonValue: JSONValue {
         if null != nil {

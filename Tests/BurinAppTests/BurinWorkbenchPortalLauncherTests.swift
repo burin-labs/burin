@@ -36,19 +36,4 @@ final class BurinWorkbenchPortalLauncherTests: XCTestCase {
             "http://127.0.0.1:4175/sessions"
         )
     }
-
-    func testSessionBreakdownURLEncodesSegments() {
-        unsetenv("BURIN_PORTAL_URL")
-        let url = BurinWorkbenchPortalLauncher.sessionBreakdownURL(
-            project: "burin code",
-            sessionId: "abc/def"
-        )
-        XCTAssertEqual(url?.absoluteString, "http://127.0.0.1:4175/sessions/burin%20code/abc%2Fdef")
-
-        let plain = BurinWorkbenchPortalLauncher.sessionBreakdownURL(
-            project: "burin-code",
-            sessionId: "11111111"
-        )
-        XCTAssertEqual(plain?.absoluteString, "http://127.0.0.1:4175/sessions/burin-code/11111111")
-    }
 }

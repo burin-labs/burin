@@ -211,30 +211,6 @@ public final class HarnSessionBundleService: @unchecked Sendable {
         )
     }
 
-    public func validateBundle(
-        bundlePath: String,
-        projectRoot: String,
-        allowUnsafeSecretMarkers: Bool = false,
-        timeoutSeconds: TimeInterval = 30
-    ) async throws -> HarnSessionBundleOperationResult {
-        var arguments = ["session", "validate", bundlePath, "--json"]
-        if allowUnsafeSecretMarkers {
-            arguments.append("--allow-unsafe-secret-markers")
-        }
-        let processResult = try await run(arguments: arguments, projectRoot: projectRoot, timeoutSeconds: timeoutSeconds)
-        return HarnSessionBundleOperationResult(
-            outputPath: nil,
-            summary: try? Self.parseBundleSummary(
-                String(
-                    contentsOfFile: Self.absolutePath(bundlePath, projectRoot: projectRoot),
-                    encoding: .utf8
-                )
-            ),
-            stdout: processResult.stdout,
-            stderr: processResult.stderr
-        )
-    }
-
     public static func parseBundleSummary(_ content: String) throws -> HarnSessionBundleSummary {
         guard let data = content.data(using: .utf8) else {
             throw HarnSessionBundleServiceError.invalidBundle("content is not UTF-8")

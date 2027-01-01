@@ -61,7 +61,6 @@ public final class HarnRunSessionViewLoader: @unchecked Sendable {
         let data = try runViewData(
             path: path,
             projectRoot: projectRoot,
-            forceSession: false,
             timeoutSeconds: timeoutSeconds
         )
         return try decodeRunView(data)
@@ -72,7 +71,7 @@ public final class HarnRunSessionViewLoader: @unchecked Sendable {
     ) async throws -> HarnRunView {
         try await Task.detached(priority: .utility) {
             let data = try self.runViewData(
-                path: sessionID, projectRoot: projectRoot, forceSession: false, fromSession: true, timeoutSeconds: timeoutSeconds
+                path: sessionID, projectRoot: projectRoot, fromSession: true, timeoutSeconds: timeoutSeconds
             )
             return try self.decodeRunView(data)
         }.value
@@ -81,24 +80,6 @@ public final class HarnRunSessionViewLoader: @unchecked Sendable {
     private func decodeRunView(_ data: Data) throws -> HarnRunView {
         do {
             return try HarnRunView.decodeV1(data)
-        } catch {
-            throw HarnRunSessionViewLoaderError.invalidOutput(error.localizedDescription)
-        }
-    }
-
-    public func sessionView(
-        path: String,
-        projectRoot: String,
-        timeoutSeconds: TimeInterval = 30
-    ) throws -> HarnSessionView {
-        let data = try runViewData(
-            path: path,
-            projectRoot: projectRoot,
-            forceSession: true,
-            timeoutSeconds: timeoutSeconds
-        )
-        do {
-            return try HarnSessionView.decodeV1(data)
         } catch {
             throw HarnRunSessionViewLoaderError.invalidOutput(error.localizedDescription)
         }
@@ -114,32 +95,18 @@ public final class HarnRunSessionViewLoader: @unchecked Sendable {
         }.value
     }
 
-    public func sessionViewAsync(
-        path: String,
-        projectRoot: String,
-        timeoutSeconds: TimeInterval = 30
-    ) async throws -> HarnSessionView {
-        try await Task.detached(priority: .utility) {
-            try self.sessionView(path: path, projectRoot: projectRoot, timeoutSeconds: timeoutSeconds)
-        }.value
-    }
-
     private func runViewData(
         path: String,
         projectRoot: String,
-        forceSession: Bool,
         fromSession: Bool = false,
         timeoutSeconds: TimeInterval
     ) throws -> Data {
         guard let binaryPath = binaryResolver(config) else {
             throw HarnRunSessionViewLoaderError.harnBinaryNotFound
         }
-        var arguments = fromSession
+        let arguments = fromSession
             ? ["runs", "view", "--from-session", path, "--session-root", projectRoot, "--json"]
             : ["runs", "view", path, "--json"]
-        if forceSession {
-            arguments.insert("--session", at: 3)
-        }
         let environment = HarnVMBridge.runtimeEnvironment(
             projectRoot: projectRoot,
             baseEnvironment: config.extraEnvironment
