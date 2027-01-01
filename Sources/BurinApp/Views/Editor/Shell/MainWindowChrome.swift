@@ -25,6 +25,13 @@ final class WindowButtonSpace: ObservableObject {
 extension NSWindow {
     /// True for a window that holds a project, not Settings or a panel.
     var isProjectWindow: Bool { toolbar?.identifier == MainWindowChrome.toolbarIdentifier }
+
+    /// True while the person works in a different project window. Its editors
+    /// can still move, when that window edits a file both show.
+    var isBehindAnotherProject: Bool {
+        guard let key = NSApp.keyWindow, key !== self else { return false }
+        return key.isProjectWindow
+    }
 }
 
 /// Merges the pane headers into the system title bar.
@@ -38,9 +45,10 @@ struct MainWindowChrome: NSViewRepresentable {
     let representedPath: String?
     let backgroundColor: Color
     let headersFillTitleBar: Bool
-    let documents: [DocumentModel]
+    let documents: OpenDocuments
     let buttonSpace: WindowButtonSpace
     let conversation: ConversationManager
+    var didMove: (NSWindow?) -> Void = { _ in }
 
     func makeNSView(context: Context) -> BindingView { BindingView() }
 
@@ -53,6 +61,8 @@ struct MainWindowChrome: NSViewRepresentable {
         view.headersFillTitleBar = headersFillTitleBar
         view.buttonSpace = buttonSpace
         view.conversation = conversation
+        view.didMove = didMove
+        if let window = view.window { didMove(window) }
         view.apply()
         view.follow(documents)
     }
@@ -63,12 +73,16 @@ struct MainWindowChrome: NSViewRepresentable {
         var headersFillTitleBar = true
         weak var buttonSpace: WindowButtonSpace?
         weak var conversation: ConversationManager?
-        private var documents: [DocumentModel] = []
+        var didMove: (NSWindow?) -> Void = { _ in }
+        private var documents: OpenDocuments?
+        private var openings: AnyCancellable?
         private var edits: AnyCancellable?
         private var windowEvents: Set<AnyCancellable> = []
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            documents?.isInWindow = window != nil
+            didMove(window)
             apply()
             showEdited()
             observeWindow()
@@ -92,19 +106,23 @@ struct MainWindowChrome: NSViewRepresentable {
         }
 
         /// The close button shows a dot while any open file has unsaved edits.
-        func follow(_ documents: [DocumentModel]) {
-            guard Set(documents.map(ObjectIdentifier.init)) != Set(self.documents.map(ObjectIdentifier.init)) else {
-                return
-            }
+        func follow(_ documents: OpenDocuments) {
+            guard documents !== self.documents else { return }
             self.documents = documents
-            edits = Publishers.MergeMany(documents.map(\.objectWillChange))
+            if window != nil { documents.isInWindow = true }
+            openings = documents.changes.sink { [weak self] in self?.followEdits() }
+            followEdits()
+        }
+
+        private func followEdits() {
+            edits = Publishers.MergeMany((documents?.all.values).map(Array.init)?.map(\.objectWillChange) ?? [])
                 .debounce(for: .milliseconds(100), scheduler: DispatchQueue.main)
                 .sink { [weak self] _ in self?.showEdited() }
             showEdited()
         }
 
         private func showEdited() {
-            window?.isDocumentEdited = documents.contains(where: \.hasUnsavedChanges)
+            window?.isDocumentEdited = documents?.all.values.contains(where: \.hasUnsavedChanges) ?? false
         }
 
         private func observeWindow() {

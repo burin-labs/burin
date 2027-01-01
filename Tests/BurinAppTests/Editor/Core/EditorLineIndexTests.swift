@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import SwiftUI
 import XCTest
@@ -122,6 +123,9 @@ final class EditorLineIndexTests: XCTestCase {
         open(String(repeating: "let é = \"👍\"\r\nplain ascii line\n", count: 40))
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        let canPaste = pasteboard.setString("x", forType: .string)
+        XCTAssertTrue(canPaste, "This login has no clipboard, as over ssh. Pasting was not tested; every other edit was.")
         var counts: [String: Int] = [:]
         var readsWhileTyping = 0
         for step in 0..<5_000 {
@@ -156,10 +160,11 @@ final class EditorLineIndexTests: XCTestCase {
                 textView.insertText(piece, replacementRange: NSRange(location: NSNotFound, length: 0))
             case ..<94:
                 kind = "paste"
+                guard canPaste else { break }
                 pasteboard.clearContents()
                 pasteboard.setString(piece + "pasted\n" + piece, forType: .string)
                 textView.setSelectedRange(span)
-                XCTAssertTrue(textView.readSelection(from: pasteboard))
+                XCTAssertTrue(textView.readSelection(from: pasteboard), "the paste was refused")
             case ..<98:
                 kind = "compose"
                 textView.setSelectedRange(NSRange(location: at, length: 0))

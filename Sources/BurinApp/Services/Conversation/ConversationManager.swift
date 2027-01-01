@@ -291,9 +291,11 @@ class ConversationManager: ObservableObject {
             .filter { $0.isScoped(to: activeFilePath, projectRoot: projectRoot) }
             .map { $0.asPersonaManifest() }
         var seen = Set<String>()
-        availablePersonas = (baseAvailablePersonas + scopedRepoAgents).filter { manifest in
+        let personas = (baseAvailablePersonas + scopedRepoAgents).filter { manifest in
             seen.insert(manifest.id).inserted
         }
+        // Runs on every file switch, and publishing redraws the assistant.
+        if personas != availablePersonas { availablePersonas = personas }
     }
 
     private func updateRepoAgentDiagnostics(_ issues: [RepoAgentValidationIssue]) {

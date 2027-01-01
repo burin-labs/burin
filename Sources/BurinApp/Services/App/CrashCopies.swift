@@ -3,7 +3,7 @@
 //  burin
 //
 //  Copies of unsaved text, so that a crash loses none. They are offered when
-//  their project is next opened. A copy goes away only when its text is safe
+//  a project they were open in is next opened. A copy goes away only when its text is safe
 //  elsewhere or the person discards it.
 //
 //  All are kept in Burin's own folder. In the project they could end up in a
@@ -26,7 +26,7 @@ final class CrashCopies: @unchecked Sendable {
     private struct Copy: Codable {
         var path: String
         /// One spelling for each folder, whatever links lead to it.
-        var project: String?
+        var projects: Set<String>
         var isDraft: Bool
         var writtenAt: Date
         /// What the file held when the edits were made, as a digest.
@@ -40,7 +40,7 @@ final class CrashCopies: @unchecked Sendable {
     /// A document's text, taken on the main thread.
     private struct Unsaved: Sendable {
         let path: String
-        let project: String?
+        let projects: Set<String>
         let isDraft: Bool
         let text: String
         let savedText: String
@@ -53,7 +53,7 @@ final class CrashCopies: @unchecked Sendable {
     private let folder: URL
     private let queue = DispatchQueue(label: "burin.crash-copies", qos: .utility)
     /// What this run has written. Only used on `queue`.
-    private var written: [URL: (path: String, text: String)] = [:]
+    private var written: [URL: Unsaved] = [:]
 
     init(folder: URL) {
         self.folder = folder
@@ -64,7 +64,7 @@ final class CrashCopies: @unchecked Sendable {
     @MainActor
     func update(_ unsaved: [DocumentModel]) {
         let unsaved = unsaved.filter { !$0.isUntitledDraft || !$0.content.isEmpty }.map {
-            Unsaved(path: $0.filePath, project: $0.project, isDraft: $0.isUntitledDraft, text: $0.content, savedText: $0.savedContent)
+            Unsaved(path: $0.filePath, projects: $0.projects, isDraft: $0.isUntitledDraft, text: $0.content, savedText: $0.savedContent)
         }
         queue.async { self.write(unsaved) }
     }
@@ -123,10 +123,11 @@ final class CrashCopies: @unchecked Sendable {
         // Two windows can hold different edits to one file.
         while taken.contains(where: { $0.lastPathComponent == name + ".burin-unsaved" }) { name += "-2" }
         let url = folder.appendingPathComponent(name + ".burin-unsaved")
-        if written[url]?.text.isSameText(as: unsaved.text) == true, FileManager.default.fileExists(atPath: url.path) { return url }
+        if let last = written[url], last.text.isSameText(as: unsaved.text), last.projects == unsaved.projects,
+           FileManager.default.fileExists(atPath: url.path) { return url }
 
         let copy = Copy(
-            path: unsaved.path, project: unsaved.project.map(Self.key), isDraft: unsaved.isDraft, writtenAt: Date(),
+            path: unsaved.path, projects: Set(unsaved.projects.map(Self.key)), isDraft: unsaved.isDraft, writtenAt: Date(),
             savedText: Self.digest(unsaved.savedText), session: session,
             process: ProcessInfo.processInfo.processIdentifier, text: unsaved.text
         )
@@ -137,7 +138,7 @@ final class CrashCopies: @unchecked Sendable {
             let new = url.appendingPathExtension("new")
             guard FileManager.default.createFile(atPath: new.path, contents: try JSONEncoder().encode(copy), attributes: [.posixPermissions: 0o600]),
                   rename(new.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
-            written[url] = (unsaved.path, unsaved.text)
+            written[url] = unsaved
             return url
         } catch {
             crashCopiesLog.error("Failed to write a copy: \(error.localizedDescription)")
@@ -156,7 +157,7 @@ final class CrashCopies: @unchecked Sendable {
                 crashCopiesLog.error("Failed to read \(url.path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
                 return nil
             }
-            guard copy.project == nil || copy.project == key, copy.session != session, !isStillRunning(copy) else { return nil }
+            guard copy.projects.isEmpty || copy.projects.contains(key), copy.session != session, !isStillRunning(copy) else { return nil }
             let onDisk = try? String(contentsOfFile: copy.path, encoding: .utf8)
             if onDisk?.isSameText(as: copy.text) == true {
                 remove(url)

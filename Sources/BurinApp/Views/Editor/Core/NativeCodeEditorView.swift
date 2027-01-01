@@ -222,7 +222,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.enableGhostText = enableGhostText
 
         // Each of these restyles the whole document, even when nothing changed.
-        if didFontChange { documentView.keepingPlace { textView.font = font } }
+        if didFontChange { documentView.keepingPlace { textView.font = font; return [] } }
         if didTextColorChange {
             textView.textColor = textColor
             context.coordinator.gutterView?.currentLineColor = textColor
@@ -798,22 +798,46 @@ final class NativeEditorDocumentView: NSView {
         heldLine?.position = nil
     }
 
-    /// Runs a change that leaves the document without layout, such as new text
-    /// or a new font, and puts the same line back at the top of the view.
-    func keepingPlace(_ change: () -> Void) {
-        guard let coordinator = textView.editorCoordinator else { return change() }
+    /// Runs a change that moves the lines on screen, such as new text, a new
+    /// font or a fold, and puts the same line back at the top of the view. The
+    /// change returns the text it replaced, first to last and by its old place,
+    /// which can move that line.
+    func keepingPlace(_ change: () -> [TextReplacement]) {
+        guard let coordinator = textView.editorCoordinator else { return _ = change() }
         let top = hasTextWithoutLayout ? heldLine : topVisibleLine()
         let line = top.map { max(0, coordinator.lineIndex.lineCount(startingBefore: $0.character + 1) - 1) }
-        let column = top.flatMap { top in line.map { top.character - coordinator.currentLineStarts[$0] } }
+        let oldStarts = coordinator.currentLineStarts
+        let column = top.flatMap { top in line.map { top.character - oldStarts[$0] } }
         placeText {
-            change()
-            guard let top, let line, let column, textLength > 0 else { return heldLine = nil }
+            let replaced = change()
+            guard let top, var line, var column, textLength > 0 else { return heldLine = nil }
+            var offset = top.offset
             let starts = coordinator.currentLineStarts
+            func newLine(at character: Int) -> Int {
+                max(0, coordinator.lineIndex.lineCount(startingBefore: character + 1) - 1)
+            }
+            func moved(_ character: Int) -> Int {
+                replaced.reversed().reduce(NSRange(location: character, length: 0)) { $0.moved(by: $1) }.location
+            }
+            // Text above grew or shrank. Inside replaced text no line is the
+            // same one, so there the line number has to do, counted from where
+            // that text now starts.
+            if let around = replaced.first(where: { $0.range.location <= top.character && top.character < NSMaxRange($0.range) }) {
+                let oldFirstLine = oldStarts.count { $0 <= around.range.location } - 1
+                line += newLine(at: moved(around.range.location)) - oldFirstLine
+            } else if !replaced.isEmpty {
+                line = newLine(at: moved(top.character))
+                column = moved(top.character) - starts[line]
+            } else if let start = coordinator.foldedLineRanges.start(ofFoldHiding: line) {
+                (line, column, offset) = (start, 0, 0)
+            }
             let start = starts[min(line, starts.count - 1)]
             let end = line + 1 < starts.count ? starts[line + 1] : textLength
             let character = min(start + column, max(start, end - 1), textLength - 1)
-            heldLine = HeldLine(character: character, offset: top.offset, position: nil)
+            heldLine = HeldLine(character: character, offset: offset, position: nil)
             putHeldLineAtTop()
+            // Nothing is left to move it, and a later edit must not bring it back.
+            if !hasTextWithoutLayout { heldLine = nil }
         }
     }
 

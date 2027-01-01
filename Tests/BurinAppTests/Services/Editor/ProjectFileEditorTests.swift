@@ -7,18 +7,15 @@ import XCTest
 @MainActor
 final class ProjectFileEditorTests: XCTestCase {
     private var directory: URL!
-    private var previousDocuments: [String: DocumentModel] = [:]
+    private let documents = OpenDocuments()
 
     override func setUpWithError() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("file editor \(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        previousDocuments = UnsavedChangesManager.shared.openDocuments
-        UnsavedChangesManager.shared.openDocuments = [:]
     }
 
     override func tearDownWithError() throws {
-        UnsavedChangesManager.shared.openDocuments.values.forEach { $0.stopWatching() }
-        UnsavedChangesManager.shared.openDocuments = previousDocuments
+        documents.closeAll()
         try FileManager.default.removeItem(at: directory)
     }
 
@@ -30,7 +27,7 @@ final class ProjectFileEditorTests: XCTestCase {
 
     func testACleanTabIsChangedAndSaved() throws {
         let path = try file("old\n")
-        let document = open(path)
+        let document = try open(path)
         rename(path, line: 0, from: 0)
         XCTAssertEqual(document.content, "new\n")
         XCTAssertFalse(document.hasUnsavedChanges)
@@ -39,7 +36,7 @@ final class ProjectFileEditorTests: XCTestCase {
 
     func testATabWithUnsavedEditsKeepsThemAndStaysUnsaved() throws {
         let path = try file("old\n")
-        let document = open(path)
+        let document = try open(path)
         document.change(to: "typed\nold\n", basedOn: document.content)
         rename(path, line: 1, from: 0)
         XCTAssertEqual(document.content, "typed\nnew\n")
@@ -50,7 +47,7 @@ final class ProjectFileEditorTests: XCTestCase {
 
     func testACleanTabWhoseFileChangedOnDiskOverwritesNothing() throws {
         let path = try file("old\n")
-        let document = open(path)
+        let document = try open(path)
         try "from elsewhere\n".write(toFile: path, atomically: true, encoding: .utf8)
         rename(path, line: 0, from: 0)
         XCTAssertEqual(document.content, "new\n")
@@ -70,7 +67,7 @@ final class ProjectFileEditorTests: XCTestCase {
     /// An agent's change used to replace the tab's text, unsaved edits and all.
     func testAFileAnAgentChangedNeverReplacesUnsavedEdits() throws {
         let path = try file("old\n")
-        let document = open(path)
+        let document = try open(path)
         document.change(to: "typed\n", basedOn: document.content)
         try "agent\n".write(toFile: path, atomically: true, encoding: .utf8)
         document.readDiskChange()
@@ -86,7 +83,7 @@ final class ProjectFileEditorTests: XCTestCase {
 
     func testReplaceInProjectChangesTheOpenTextWhereverItHasMoved() async throws {
         let path = try file("old\n")
-        let document = open(path)
+        let document = try open(path)
         document.change(to: "typed old\n\nold\n", basedOn: document.content)
         let search = try await searchForOld()
         XCTAssertEqual(search.resultCount, 1)
@@ -122,7 +119,7 @@ final class ProjectFileEditorTests: XCTestCase {
         let closed = try file("old\n")
         let tab = try file("old\n")
         let untouched = try file("old\n")
-        let document = open(tab)
+        let document = try open(tab)
         Thread.sleep(forTimeInterval: 0.02)
         let requestedAt = Date()
         Thread.sleep(forTimeInterval: 0.02)
@@ -167,11 +164,7 @@ final class ProjectFileEditorTests: XCTestCase {
         return path
     }
 
-    private func open(_ path: String) -> DocumentModel {
-        let document = DocumentModel(filePath: path)
-        UnsavedChangesManager.shared.openDocuments[path] = document
-        return document
-    }
+    private func open(_ path: String) throws -> DocumentModel { try documents.open(path) }
 
     private func disk(_ path: String) throws -> String { try String(contentsOfFile: path, encoding: .utf8) }
 }

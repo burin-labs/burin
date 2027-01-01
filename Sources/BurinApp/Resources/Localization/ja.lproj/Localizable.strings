@@ -2057,6 +2057,7 @@
 "Omitted" = "省略";
 "On" = "オン";
 "On a timer" = "タイマーで";
+"On another computer" = "別のコンピュータ上";
 "On this Mac" = "このMac上";
 "On this Mac only" = "この Mac のみ";
 "On-device — runs locally, free, no data leaves your Mac." = "端末上で動作 — ローカルで実行され、無料で、データが Mac から外に出ることはありません。";
@@ -2749,6 +2750,7 @@
 "Runs" = "実行";
 "Runs appear after a trigger dispatches." = "トリガーがディスパッチされると、実行が表示されます。";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "すべてを自動で実行します。確認はありません。最速モード — エージェントを完全に信頼します。";
+"Runs on %@, not on this Mac." = "このMacではなく%1$@で実行されます。";
 "Runs on the local %@ provider." = "ローカルの %1$@ プロバイダー上で動作します。";
 "Runtime" = "ランタイム";
 "Runtime environment" = "実行環境";
@@ -3633,6 +3635,7 @@
 "off" = "オフ";
 "ok" = "OK";
 "on" = "オン";
+"on another computer" = "別のコンピュータ上";
 "on this Mac" = "この Mac 上で";
 "over budget" = "予算超過";
 "p50 %@" = "p50 %1$@";

@@ -295,7 +295,7 @@ extension EditorView {
         .sheet(isPresented: $showRecoveryPrompt) {
             RecoveryPromptView(
                 files: recoverableFiles,
-                warning: { $0.warning(openDocuments: documentsInTheWay) },
+                warning: { $0.warning(openDocuments: OpenDocuments.everywhere) },
                 onRestore: { restoreRecoveredFiles($0, of: recoverableFiles) },
                 onDiscard: { CrashCopies.shared.discard(recoverableFiles) }
             )

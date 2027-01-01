@@ -2057,6 +2057,7 @@
 "Omitted" = "생략됨";
 "On" = "켬";
 "On a timer" = "타이머 기준";
+"On another computer" = "다른 컴퓨터에서";
 "On this Mac" = "이 Mac에서";
 "On this Mac only" = "이 Mac에서만";
 "On-device — runs locally, free, no data leaves your Mac." = "기기 내 — 로컬에서 실행되며, 무료이고, 데이터가 Mac을 벗어나지 않습니다.";
@@ -2749,6 +2750,7 @@
 "Runs" = "실행";
 "Runs appear after a trigger dispatches." = "트리거가 실행된 후 실행 항목이 나타납니다.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "모든 것을 자동으로 실행합니다. 확인 없음. 가장 빠른 모드 — 에이전트를 완전히 신뢰합니다.";
+"Runs on %@, not on this Mac." = "이 Mac이 아니라 %1$@에서 실행됩니다.";
 "Runs on the local %@ provider." = "로컬 %1$@ 제공자에서 실행됩니다.";
 "Runtime" = "런타임";
 "Runtime environment" = "런타임 환경";
@@ -3633,6 +3635,7 @@
 "off" = "끔";
 "ok" = "확인";
 "on" = "켬";
+"on another computer" = "다른 컴퓨터에서";
 "on this Mac" = "이 Mac에서";
 "over budget" = "예산 초과";
 "p50 %@" = "p50 %1$@";

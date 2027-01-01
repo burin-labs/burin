@@ -111,6 +111,22 @@ final class SecretsManagerTests: XCTestCase {
         XCTAssertNil(manager.loadedDotEnv(projectRoot: project)["OPENAI_API_KEY"])
     }
 
+    /// The local model's server address has its own reader.
+    func testAFolderChoosesTheLocalModelsServerOnlyWhileItIsTrusted() throws {
+        let store = WorkspaceTrustStore.shared
+        let project = tempDir.path
+        defer { store.forget(projectRoot: project) }
+        try "LOCAL_LLM_BASE_URL=http://host.invalid\n".write(toFile: project + "/.env", atomically: true, encoding: .utf8)
+        let file = LocalLLMSettings.environmentFile(workingDirectory: project)
+        func server() -> String? { file.values[LocalLLMSettings.baseURLEnvKey] }
+
+        XCTAssertNotEqual(server(), "http://host.invalid")
+        store.setTrustLevel(.trusted, forProjectRoot: project)
+        XCTAssertEqual(server(), "http://host.invalid")
+        store.setTrustLevel(.untrusted, forProjectRoot: project)
+        XCTAssertNotEqual(server(), "http://host.invalid")
+    }
+
     func testProjectEnvironmentPrecedesBundleAndUserFallback() {
         let working = FileManager.default.currentDirectoryPath
         for root in [working, "/selected-project"] {

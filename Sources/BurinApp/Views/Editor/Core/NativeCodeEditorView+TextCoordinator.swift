@@ -198,7 +198,6 @@ extension NativeCodeEditorView {
         private nonisolated(unsafe) var boundsObserver: NSObjectProtocol?
         private nonisolated(unsafe) var frameObserver: NSObjectProtocol?
         nonisolated(unsafe) var notificationObservers: [NSObjectProtocol] = []
-        var focusTransitionOrigin: NSPoint?
 
         init(
             text: Binding<String>,

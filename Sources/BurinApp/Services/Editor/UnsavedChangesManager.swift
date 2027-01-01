@@ -12,8 +12,8 @@ import AppKit
 final class UnsavedChangesManager: ObservableObject {
     static let shared = UnsavedChangesManager()
 
-    /// Registered open documents (set by EditorView)
-    var openDocuments: [String: DocumentModel] = [:]
+    /// The open documents of every window.
+    var openDocuments: [String: DocumentModel] { OpenDocuments.everywhere }
 
     var unsavedDocuments: [(path: String, doc: DocumentModel)] {
         openDocuments.compactMap { (path, doc) in
@@ -76,8 +76,8 @@ final class UnsavedChangesManager: ObservableObject {
 
     /// Keeps a copy of every unsaved text, in case Burin crashes, unless the
     /// person turned that off.
-    func updateCrashCopies() {
-        CrashCopies.shared.update(AutoSaveService.shared.isEnabled ? unsavedDocuments.map(\.doc) : [])
+    func updateCrashCopies(_ copies: CrashCopies = .shared) {
+        copies.update(AutoSaveService.shared.isEnabled ? unsavedDocuments.map(\.doc) : [])
     }
 
     private init() {}

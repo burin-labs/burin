@@ -149,6 +149,11 @@ struct FoldedLineRanges {
         hidden.reduce(line) { $0 - max(0, min($1.upperBound, line) - $1.lowerBound) }
     }
 
+    /// The line a fold that hides `line` starts on, which stays on screen.
+    func start(ofFoldHiding line: Int) -> Int? {
+        hidden.first { $0.contains(line) }.map { max(0, $0.lowerBound - 1) }
+    }
+
     func line(atRow row: Int) -> Int {
         var line = row
         for range in hidden {

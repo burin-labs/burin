@@ -1,3 +1,4 @@
+#if DEBUG // uses applyTestState, which release builds leave out
 import AcceptanceSupport
 import AppKit
 import SwiftUI
@@ -110,7 +111,7 @@ final class ProjectSidebarNavigationTests: XCTestCase {
         _ store: HarnOrchestratorSidebarStore, _ selection: Binding<ProjectSidebarTab>
     ) -> ProjectSidebarView {
         ProjectSidebarView(
-            fileSystem: FileSystemModel(), selectedFilePath: .constant(nil), highlightedDirectoryPath: .constant(nil),
+            fileSystem: FileSystemModel(), selection: SelectedFile(), highlightedDirectoryPath: .constant(nil),
             orchestratorStore: store, proposalStore: WorkflowProposalSidebarStore(), taskStore: BackgroundTaskStore(),
             crystallizationStore: CrystallizationInboxStore(), sliceService: FlowSliceService(), selectedTab: selection)
     }
@@ -127,3 +128,4 @@ final class ProjectSidebarNavigationTests: XCTestCase {
             allowsReplay: false, allowsDrop: false)
     }
 }
+#endif

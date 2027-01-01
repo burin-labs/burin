@@ -43,12 +43,6 @@ final class EditorTabLifetimeTests: XCTestCase {
         weak var closedCoordinator: NativeCodeEditorView.Coordinator?
         weak var closedHighlighter: MultiLanguageHighlighter?
         weak var closedDocument: DocumentModel?
-        // SwiftUI keeps the values the window's alerts were first built with, and
-        // with them the documents open at that moment. That is one fixed set for
-        // each window; every document opened later must go with its tab. So the
-        // window has to be finished before the next file opens.
-        try open("zero.swift")
-        settle(hosting)
         try open("first.swift")
         try autoreleasepool {
             let view = try XCTUnwrap(editor(showing: "first.swift"))
@@ -98,10 +92,8 @@ final class EditorTabLifetimeTests: XCTestCase {
         settle(other)
 
         try ProjectFileEditor.change(path("first.swift")) { $0.replacingOccurrences(of: "unsaved", with: "renamed") }
-        XCTExpectFailure("Each window still replaces the shared list of open files with its own.") {
-            XCTAssertEqual(document.content, "let renamed = 1\n")
-        }
-        document.undoManager.undo()
+        XCTAssertEqual(document.content, "let renamed = 1\n")
+        document.discardEdits()
     }
 
     private func path(_ name: String) -> String { directory.appendingPathComponent(name).path }

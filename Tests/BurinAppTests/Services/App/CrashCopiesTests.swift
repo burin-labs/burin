@@ -36,6 +36,17 @@ final class CrashCopiesTests: XCTestCase {
         await assertLeft(["typed in two"], in: two)
     }
 
+    func testAFileOpenInTwoProjectsIsOfferedInBoth() async throws {
+        let document = document("a.txt", in: one, typed: "typed")
+        copies.update([document])
+        await assertLeft([], in: two)
+        // The text is the same, but the copy has to say so.
+        document.projects.insert(two)
+        copies.update([document])
+        await assertLeft(["typed"], in: one)
+        await assertLeft(["typed"], in: two)
+    }
+
     /// A folder from elsewhere must not say what Burin restores, or to which file.
     func testCopiesInsideAProjectAreNotRead() async throws {
         copies.update([document("a.txt", in: one, typed: "typed")])
@@ -218,7 +229,7 @@ final class CrashCopiesTests: XCTestCase {
 
     private func document(_ name: String, in project: String, typed: String) -> DocumentModel {
         let document = DocumentModel(filePath: project + "/" + name)
-        document.project = project
+        document.projects = [project]
         document.change(to: typed, basedOn: document.content)
         return document
     }

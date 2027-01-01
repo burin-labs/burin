@@ -569,6 +569,69 @@ extension ModelRegistryTests {
         XCTAssertEqual(model?.name, "qwen2.5-coder-32b")
     }
 
+    /// The model list is cached, so a save has to show on the caller's next line.
+    func testASavedLocalModelIsListedAtOnce() {
+        let registry = ModelRegistry(defaults: defaults, providerRegistry: .bundledCatalogRegistry())
+        XCTAssertFalse(registry.allModels.contains { $0.id == "qwen-saved-later" })
+        var redraws = 0
+        let observer = registry.objectWillChange.sink { redraws += 1 }
+        defer { observer.cancel() }
+
+        LocalLLMSettings.saveConfiguration(
+            baseURL: "http://127.0.0.1:8000", modelID: "qwen-saved-later", userDefaults: defaults
+        )
+        XCTAssertTrue(registry.allModels.contains { $0.id == "qwen-saved-later" })
+        XCTAssertGreaterThan(redraws, 0)
+    }
+
+    /// The label is kept between redraws, so everything a turn's destination
+    /// depends on has to clear it.
+    func testAServerOnAnotherComputerIsNeverCalledThisMac() async {
+        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer { UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
+        func save(_ address: String) {
+            // A turn reads the app's own settings; this registry hears of a save to its suite.
+            UserDefaults.standard.setVolatileDomain(
+                arguments.merging([LocalLLMSettings.baseURLDefaultsKey: address]) { $1 }, forName: UserDefaults.argumentDomain
+            )
+            LocalLLMSettings.saveConfiguration(baseURL: address, modelID: "qwen-local", userDefaults: defaults)
+        }
+        let registry = ModelRegistry(defaults: defaults, providerRegistry: .bundledCatalogRegistry())
+        await registry.waitForSelection()
+        save("http://127.0.0.1:8000")
+        registry.selectModel(LLMModel(id: "qwen-local", name: "Qwen", provider: .local, capabilities: []))
+        XCTAssertEqual(registry.selectedRoute(in: nil).supply, .local)
+        XCTAssertNil(registry.selectedRoute(in: nil).serverHost)
+
+        for address in ["http://192.168.1.50:8000", "http://studio.local:8000/v1"] {
+            save(address)
+            XCTAssertNotNil(registry.selectedRoute(in: nil).serverHost, address)
+            XCTAssertFalse(registry.selectedRoute(in: nil).shortLabel.contains("this Mac"), address)
+        }
+        save("http://localhost:8000")
+        XCTAssertNil(registry.selectedRoute(in: nil).serverHost)
+    }
+
+    func testAKeyInTheProjectsOwnFileChangesItsRouteAndNoOther() async throws {
+        let catalog = ProviderRegistry.bundledCatalogRegistry()
+        let registry = ModelRegistry(defaults: defaults, providerRegistry: catalog)
+        await registry.waitForSelection()
+        XCTAssertTrue(registry.modelsForProvider(.groq).contains { registry.selectModel($0) }, "every model is retired")
+        let key = try XCTUnwrap(catalog.provider(named: "groq")?.authEnvKeys.first)
+        XCTAssertEqual(registry.selectedProvider, .groq)
+        let project = tempDirectory.path
+        try XCTSkipIf(registry.selectedRoute(in: project).supply != .unavailable, "this machine has a key for the provider")
+
+        let changed = expectation(forNotification: WatchedEnvFile.didChange, object: nil) { _ in
+            registry.selectedRoute(in: project).supply == .direct
+        }
+        // A reference, because tests turn the system's key store off.
+        try "\(key)=\(HarnProviderCredentialBroker.referencePrefix)fixture\n"
+            .write(toFile: project + "/.env", atomically: true, encoding: .utf8)
+        await fulfillment(of: [changed], timeout: 10)
+        XCTAssertEqual(registry.selectedRoute(in: nil).supply, .unavailable)
+    }
+
     func testSwitchingProviderRepairsToAvailableModel() {
         let registry = ModelRegistry(defaults: defaults, providerRegistry: .bundledCatalogRegistry())
         let source = registry.modelsForProvider(.ollama).first!

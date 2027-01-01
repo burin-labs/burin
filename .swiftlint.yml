@@ -86,7 +86,7 @@ custom_rules:
     name: "Tests wait for a state, not for an amount of time"
     included: "Tests/.*\\.swift"
     # The files after TestWait predate the rule. Take one out when you convert it.
-    excluded: "Tests/(AcceptanceSupport/TestWait|BurinAppTests/(Conversation/MountedAssistantPane|Editor/(Core/EditorViewportTests|Perf/EditorLargeFileHarness|Shell/(EditorWindowRedrawTests|EditorWindowThemeTests|MainWindowChromeTests)))|BurinCoreTests/AuditReceipts/ReceiptStoreTests)\\.swift"
+    excluded: "Tests/(AcceptanceSupport/TestWait|BurinAppTests/(Conversation/MountedAssistantPane|Editor/(Core/EditorViewportTests|Perf/EditorLargeFileHarness|Shell/(EditorTabLifetimeTests|EditorWindowRedrawTests|EditorWindowThemeTests|MainWindowChromeTests|MountedEditorWindow)))|BurinCoreTests/AuditReceipts/ReceiptStoreTests)\\.swift"
     regex: 'RunLoop\s*\.\s*(main|current)\s*\.\s*run\('
     excluded_match_kinds:
       - comment

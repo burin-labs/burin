@@ -29,12 +29,12 @@ enum ProjectFileEditor {
 
     /// What a person would see: the open tab's text, or the file's.
     static func text(of path: String) throws -> String {
-        try openDocument(path)?.content ?? String(contentsOfFile: path, encoding: .utf8)
+        try OpenDocuments.document(at: path)?.content ?? String(contentsOfFile: path, encoding: .utf8)
     }
 
     @discardableResult
     static func change(_ path: String, _ edit: (String) throws -> String) throws -> Outcome {
-        if let document = openDocument(path) { return try document.change(edit) }
+        if let document = OpenDocuments.document(at: path) { return try document.change(edit) }
         let before = try String(contentsOfFile: path, encoding: .utf8)
         let after = try edit(before)
         guard !after.isSameText(as: before) else { return .unchanged }
@@ -70,16 +70,8 @@ enum ProjectFileEditor {
     }
 
     private static func changeDate(of path: String) throws -> Date {
-        if let document = openDocument(path) { return document.contentChangedAt }
+        if let document = OpenDocuments.document(at: path) { return document.contentChangedAt }
         let file = URL(fileURLWithPath: path).resolvingSymlinksInPath()
         return try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast
-    }
-
-    private static func openDocument(_ path: String) -> DocumentModel? {
-        let documents = UnsavedChangesManager.shared.openDocuments
-        if let document = documents[path] { return document }
-        // Servers report resolved paths.
-        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-        return documents.first { URL(fileURLWithPath: $0.key).resolvingSymlinksInPath().path == resolved }?.value
     }
 }

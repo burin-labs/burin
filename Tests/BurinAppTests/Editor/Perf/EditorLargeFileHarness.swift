@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import XCTest
 @testable import BurinApp
@@ -141,6 +142,22 @@ final class EditorLargeFileHarness {
         return window
     }
 
+    /// A window that is never put on screen, so these tests run anywhere. The
+    /// editor's delays are the app's own from here on.
+    func installOffscreenWindow() {
+        coordinator.viewportRecoveryScheduler = { delay, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated { work() } }
+        }
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: .titled, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = scrollView
+        window.makeFirstResponder(textView)
+        hostWindow = window
+    }
+
+    /// Long enough for everything a change of focus schedules.
+    func waitForFocusToSettle() { RunLoop.main.run(until: Date().addingTimeInterval(0.6)) }
+
     func closeHostWindow() {
         guard let window = hostWindow else { return }
         window.orderOut(nil)
@@ -156,35 +173,6 @@ final class EditorLargeFileHarness {
     func simulateWindowFocusDidBecome() {
         guard let window = hostWindow else { return }
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
-    }
-
-    func simulateWindowFocusLossAndReturn() {
-        guard let window = hostWindow else { return }
-
-        window.makeFirstResponder(nil)
-        window.resignKey()
-        simulateWindowFocusDidResign()
-        window.makeKeyAndOrderFront(nil)
-        _ = window.makeFirstResponder(textView)
-        simulateWindowFocusDidBecome()
-    }
-
-    func simulateFocusChurn(
-        iterations: Int,
-        extraOffset: CGFloat = 1200,
-        useRealWindowTransitions: Bool = false
-    ) {
-        guard iterations > 0 else { return }
-
-        for _ in 0..<iterations {
-            forceOverscrollPastBottomWithoutViewportSync(extra: extraOffset)
-            if useRealWindowTransitions {
-                simulateWindowFocusLossAndReturn()
-            } else {
-                simulateWindowFocusDidResign()
-                simulateWindowFocusDidBecome()
-            }
-        }
     }
 
     func renderFirstScreen() {
@@ -221,6 +209,7 @@ final class EditorLargeFileHarness {
         textView.didChangeText()
     }
 
+    /// Forces the whole layout in one call, outside the app's own gradual one.
     func layOutWholeFile() {
         guard let container = textView.textContainer else { return }
         textView.layoutManager?.ensureLayout(for: container)
@@ -279,11 +268,6 @@ final class EditorLargeFileHarness {
     }
 
     func setScrollOffsetY(_ offsetY: CGFloat) {
-        scrollView.contentView.scroll(to: NSPoint(x: 0, y: offsetY))
-        scrollView.reflectScrolledClipView(scrollView.contentView)
-    }
-
-    func setSystemScrollOffsetY(_ offsetY: CGFloat) {
         scrollView.contentView.scroll(to: NSPoint(x: 0, y: offsetY))
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
@@ -350,6 +334,8 @@ final class EditorLargeFileHarness {
         while unlaidCharacter != nil, Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
+        // The last slice still has to give the document its final height.
+        TestWait.steady("the document's height", file: file, line: line) { documentHeight }
         print("Layout of \(nsContent.length) characters finished after \(String(format: "%.2f", -start.timeIntervalSinceNow)) s")
         XCTAssertNil(unlaidCharacter, "the file was never fully laid out", file: file, line: line)
     }

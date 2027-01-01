@@ -13,8 +13,9 @@ final class IDEEditingIntegrationTests: XCTestCase {
         let original = "local\n"
         let disk = "incoming\n"
         try original.write(to: file, atomically: true, encoding: .utf8)
-        let document = DocumentModel(filePath: file.path)
-        defer { document.stopWatching() }
+        let documents = OpenDocuments()
+        let document = try documents.open(file.path)
+        defer { documents.closeAll() }
         document.change(to: "unsaved local edits", basedOn: document.content)
         try disk.write(to: file, atomically: true, encoding: .utf8)
         document.conflict = FileConflict(filePath: file.path, localContent: document.content,
@@ -23,7 +24,7 @@ final class IDEEditingIntegrationTests: XCTestCase {
         XCTAssertEqual(document.content, "unsaved local edits")
         document.change(to: original, basedOn: document.content)
         XCTAssertTrue(document.hasUnsavedChanges)
-        document.project = directory.path
+        document.projects = [directory.path]
         func run() -> CrashCopies { CrashCopies(folder: directory.appendingPathComponent("copies")) }
         let copies = run()
         copies.update([document])

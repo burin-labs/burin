@@ -99,31 +99,22 @@ extension EditorView {
     /// Ensure a document is loaded and tracked for the given path.
     @discardableResult
     private func ensureDocumentLoaded(for path: String) -> Bool {
-        if openDocuments[path] == nil {
-            let doc = DocumentModel(filePath: path)
-            if let error = doc.lastError {
-                NotificationManager.shared.addNotification(.error("Could not open \(doc.fileName)", detail: error))
-                if selectedFilePath == path { selectedFilePath = openTabPaths.last }
-                return false
-            }
-            doc.project = fileSystem.rootPath
-            openDocuments[path] = doc
+        do {
+            let document = try openDocuments.open(path)
+            if let root = fileSystem.rootPath { document.projects.insert(root) }
+        } catch {
+            NotificationManager.shared.addNotification(.error("Could not open \(error.fileName)", detail: error.reason))
+            if selectedFilePath == path { selectedFilePath = openTabPaths.last }
+            return false
         }
         if !openTabPaths.contains(path) { openTabPaths.append(path) }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
         return true
-    }
-
-    /// Open documents that a restored one could replace. An untitled file's
-    /// name can also be in use in another window.
-    var documentsInTheWay: [String: DocumentModel] {
-        openDocuments.merging(UnsavedChangesManager.shared.openDocuments.filter(\.value.isUntitledDraft)) { own, _ in own }
     }
 
     func restoreRecoveredFiles(_ files: [RecoverableFile], of offered: [RecoverableFile]) {
         var restored: [String] = []
         for file in files {
-            let path = file.destination(openDocuments: documentsInTheWay)
+            let path = file.destination(openDocuments: OpenDocuments.everywhere)
             openFile(at: path)
             guard let doc = openDocuments[path] else { continue }
             // One step, so that Undo brings back what was there.
@@ -134,7 +125,6 @@ extension EditorView {
             restored.append(path)
         }
         if let first = restored.first { selectedFilePath = first }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
         // The text has a new copy before the old one goes.
         UnsavedChangesManager.shared.updateCrashCopies()
         CrashCopies.shared.restored(files, of: offered)
@@ -191,9 +181,7 @@ extension EditorView {
         openTabPaths.removeAll { $0 == path }
         pinnedTabPaths.remove(path)
         if previewTabPath == path { previewTabPath = nil }
-        openDocuments[path]?.stopWatching()
-        openDocuments.removeValue(forKey: path)
-        UnsavedChangesManager.shared.openDocuments = openDocuments
+        openDocuments.close(path)
         if selectedFilePath == path { selectedFilePath = openTabPaths.last }
         tabCloseRequest?.paths.removeAll { $0 == path }
     }
@@ -258,7 +246,8 @@ extension EditorView {
         let path = UntitledFilePlanner.nextUntitledPath(
             selectedFilePath: resolvedSelectedPath,
             projectRoot: fileSystem.rootPath,
-            openDocumentPaths: Set(openDocuments.keys)
+            // A name in use in another window would open that window's file.
+            openDocumentPaths: Set(OpenDocuments.everywhere.keys)
         )
         openFile(at: path)
         openDocuments[path]?.markAsUnsavedDraft()
@@ -273,7 +262,8 @@ extension EditorView {
         let path = UntitledFilePlanner.nextUntitledPath(
             selectedFilePath: resolvedSelectedPath,
             projectRoot: fileSystem.rootPath,
-            openDocumentPaths: Set(openDocuments.keys),
+            // A name in use in another window would open that window's file.
+            openDocumentPaths: Set(OpenDocuments.everywhere.keys),
             preferredExtension: ext
         )
         openFile(at: path)
@@ -303,7 +293,7 @@ extension EditorView {
     // MARK: - Save All
 
     func saveAllOpenFiles() {
-        let draftPaths = openDocuments.compactMap { path, doc in
+        let draftPaths = openDocuments.all.compactMap { path, doc in
             doc.hasUnsavedChanges && doc.isUntitledDraft ? path : nil
         }
         if let firstDraftPath = draftPaths.first {
@@ -314,7 +304,7 @@ extension EditorView {
                 )
             }
         }
-        for (path, doc) in openDocuments where doc.hasUnsavedChanges && !doc.isUntitledDraft {
+        for (path, doc) in openDocuments.all where doc.hasUnsavedChanges && !doc.isUntitledDraft {
             Task { await saveWithFormatting(doc: doc, path: path) }
         }
     }
@@ -366,9 +356,9 @@ extension EditorView {
     }
 
     private func remapDraftDocument(from oldPath: String, to newPath: String) {
-        guard let doc = openDocuments.removeValue(forKey: oldPath) else { return }
+        guard let doc = openDocuments[oldPath] else { return }
         doc.prepareForFirstSave(at: newPath)
-        openDocuments[newPath] = doc
+        openDocuments.rename(oldPath, to: newPath)
         openTabPaths = openTabPaths.map { $0 == oldPath ? newPath : $0 }
         tabCloseRequest?.paths = tabCloseRequest?.paths.map { $0 == oldPath ? newPath : $0 } ?? []
 
@@ -386,7 +376,6 @@ extension EditorView {
         if let session = mergeConflictSessions.removeValue(forKey: oldPath) {
             mergeConflictSessions[newPath] = session
         }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
         editorActionsLogger.info(
             "Promoted untitled draft from \(oldPath, privacy: .private(mask: .hash)) to \(newPath, privacy: .private(mask: .hash))"
         )

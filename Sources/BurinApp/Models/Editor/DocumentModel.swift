@@ -272,8 +272,8 @@ class DocumentModel: ObservableObject {
     /// Compared once per change to either side, not on every read.
     private var differsFromDisk = false
     @Published var isUntitledDraft: Bool = false
-    /// The root of the project it was opened in.
-    var project: String?
+    /// The roots of the projects it was opened in. Two windows can show one file.
+    var projects: Set<String> = []
     @Published var isSaving: Bool = false
     @Published var lastError: String?
 

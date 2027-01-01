@@ -2057,6 +2057,7 @@
 "Omitted" = "Опущено";
 "On" = "Вкл.";
 "On a timer" = "По таймеру";
+"On another computer" = "На другом компьютере";
 "On this Mac" = "На этом Mac";
 "On this Mac only" = "Только на этом Mac";
 "On-device — runs locally, free, no data leaves your Mac." = "На устройстве — работает локально, бесплатно, данные не покидают ваш Mac.";
@@ -2749,6 +2750,7 @@
 "Runs" = "Запуски";
 "Runs appear after a trigger dispatches." = "Запуски появляются после отправки триггера.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "Всё выполняется автоматически. Без подтверждений. Самый быстрый режим — полностью доверяйте агенту.";
+"Runs on %@, not on this Mac." = "Работает на %1$@, а не на этом Mac.";
 "Runs on the local %@ provider." = "Работает на локальном провайдере %1$@.";
 "Runtime" = "Среда выполнения";
 "Runtime environment" = "Среда выполнения";
@@ -3632,6 +3634,7 @@
 "off" = "выкл";
 "ok" = "ок";
 "on" = "вкл";
+"on another computer" = "на другом компьютере";
 "on this Mac" = "на этом Mac";
 "over budget" = "превышен бюджет";
 "p50 %@" = "p50 %1$@";
