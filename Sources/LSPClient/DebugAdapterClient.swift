@@ -392,6 +392,7 @@ public actor DebugAdapterClient {
     }
 
     public var isRunning: Bool { process?.isRunning == true }
+    public var processIdentifier: Int32? { process?.processIdentifier }
 
     // MARK: - DAP Requests
 

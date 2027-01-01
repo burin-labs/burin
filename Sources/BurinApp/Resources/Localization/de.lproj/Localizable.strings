@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "Vertraue diesem Ordner, um Git hier zu verwenden.";
 "Trust this folder to run its code." = "Vertraue diesem Ordner, um seinen Code auszuführen.";
+"Burin stopped debugging because the folder is no longer trusted." = "Burin hat das Debugging beendet, weil dem Ordner nicht mehr vertraut wird.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin hat diese Antwort angehalten, weil dem Ordner nicht mehr vertraut wird.";
+"The model returned no code for %@. Nothing was changed." = "Das Modell hat keinen Code für %@ geliefert. Es wurde nichts geändert.";
+"Burin could not edit %@. Nothing was changed." = "Burin konnte %@ nicht bearbeiten. Es wurde nichts geändert.";
+"Burin stopped this edit because the folder is no longer trusted." = "Burin hat diese Bearbeitung angehalten, weil dem Ordner nicht mehr vertraut wird.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Der Code in %@ hat sich geändert, während Burin gearbeitet hat. Es wurde nichts ersetzt.";
 "Open %@ to accept this edit. Nothing was replaced." = "Öffne %@, um diese Bearbeitung zu übernehmen. Es wurde nichts ersetzt.";
 "A server it started in the background may still be running." = "Ein im Hintergrund gestarteter Server läuft möglicherweise noch.";

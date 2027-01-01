@@ -6,6 +6,7 @@ final class HarnTurnAdmission: @unchecked Sendable {
         var id: UUID?
         var stopped = false
         var retired = false
+        var isParentWanted: (@Sendable () -> Bool)?
     }
 
     private let state = MutexBox(initialState: State())
@@ -36,6 +37,14 @@ final class HarnTurnAdmission: @unchecked Sendable {
 
     func accepts(_ id: UUID?) -> Bool {
         state.withLock { $0.id == id && !$0.stopped && !$0.retired }
+    }
+
+    /// For a run that another one started, as with `run_pipeline`.
+    func belongs(to parent: (@Sendable () -> Bool)?) { state.withLock { $0.isParentWanted = parent } }
+
+    /// Whether the turn may still change anything: it goes on, and so does the one it belongs to.
+    func isWanted(_ id: UUID?) -> Bool {
+        accepts(id) && state.withLock { $0.isParentWanted }?() != false
     }
 
     /// The launch/write either precedes an accepted Stop or refuses after it.

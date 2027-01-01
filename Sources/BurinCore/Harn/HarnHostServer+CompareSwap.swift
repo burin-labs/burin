@@ -26,8 +26,8 @@ extension HarnHostServer {
     }
 
     private func compareSwapFallback(path: String, content: String, expectedHash: String) -> FileWriteOutcome {
-        fileMutationFallbackLock.withLock { _ in
-            do {
+        do {
+            return try changingFiles {
                 let place = try ToolPath(path, roots: environment.allProjectRoots)
                 return try CoreToolExecutor.compareSwap(
                     content, at: place, path: path, expectedHash: expectedHash
@@ -35,9 +35,9 @@ extension HarnHostServer {
                     let written = try place.write(Data(content.utf8))
                     return "Wrote \(OutputManager.lineCount(content)) lines to \(path)\(written.note)"
                 }
-            } catch {
-                return .failed(BlockingPathComponentError.message(error, context: "failed to write \(path)"))
             }
+        } catch {
+            return .failed(BlockingPathComponentError.message(error, context: "failed to write \(path)"))
         }
     }
 
