@@ -68,6 +68,16 @@ public struct ShardedMetadataStorage: MetadataStorageBackend {
             ?? (projectRoot as NSString).appendingPathComponent(".harn/\(DirectoryMetadataStore.fileName)")
     }
 
+    /// Names the path rules the saved text belongs to. Preparing the state folder
+    /// discards text that was saved under other rules (`saved_text.rs`).
+    static func savedTextRules(projectRoot: String) -> Data? {
+        guard metadataStorageExists(projectRoot: projectRoot)
+            || FileManager.default.fileExists(atPath: ScanResultCache.persistedPath(projectRoot: projectRoot))
+        else { return nil }
+        let state = prepareDefaultHarnStateDirectory(projectRoot: projectRoot)
+        return FileManager.default.contents(atPath: (state as NSString).appendingPathComponent("saved-text-rules"))
+    }
+
     static func metadataStorageExists(projectRoot: String) -> Bool {
         let fm = FileManager.default
         return fm.fileExists(atPath: metadataDir(projectRoot: projectRoot))

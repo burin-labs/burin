@@ -806,7 +806,7 @@ struct ArtifactCardView: View {
                     NotificationCenter.default.post(
                         name: .openFileInEditor,
                         object: nil,
-                        userInfo: ["filePath": artifact.filePath]
+                        userInfo: ["filePath": artifact.filePath, Notification.isFromPerson: true]
                     )
                 }, label: {
                     Image(systemName: "arrow.up.right.square")
@@ -933,6 +933,7 @@ class ArtifactManager: ObservableObject {
 
 extension Notification.Name {
     static let toggleAgentMode = Notification.Name("burin.toggleAgentMode")
+    /// `userInfo` says which file, and `isFromPerson` when the person asked for it.
     static let openFileInEditor = Notification.Name("burin.openFileInEditor")
     static let revealDirectoryInTree = Notification.Name("burin.revealDirectoryInTree")
     /// Transcript → `.harn.prompt` template navigation (#95). Payload:
@@ -952,4 +953,9 @@ private func shortenPath(_ path: String) -> String {
         return components.suffix(3).joined(separator: "/")
     }
     return path
+}
+
+extension Notification {
+    /// In `userInfo`: the person chose the file, so its editor gets the keyboard.
+    static let isFromPerson = "isFromPerson"
 }

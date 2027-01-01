@@ -293,9 +293,6 @@ final class TestRunnerService: ObservableObject {
             let result = await executeProcess(command: command, workingDirectory: projectRoot)
             lastOutput = result.output
             runStatus = result.exitCode == 0 ? .passed : .failed(result.output)
-
-            // After test run completes, refresh coverage data
-            CoverageService.shared.collect()
         }
     }
 

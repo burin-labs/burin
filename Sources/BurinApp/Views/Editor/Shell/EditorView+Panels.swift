@@ -18,12 +18,13 @@ extension EditorView {
             themeManager: themeManager,
             openDocuments: openDocuments,
             activeFilePath: selectedFilePath,
+            selection: services.selection,
             onNavigate: { navPath, navLine in
                 DispatchQueue.main.async {
                     if let current = selectedFilePath {
                         navigationHistory.push(NavigationLocation(filePath: current, line: caret.line))
                     }
-                    selectedFilePath = navPath
+                    openToType(navPath)
                     navigationHistory.push(NavigationLocation(filePath: navPath, line: navLine))
                 }
                 if let line = navLine {
@@ -172,7 +173,7 @@ extension EditorView {
                     fileTree: fileTreePanel,
                     assistant: llmPanel,
                     center: centerColumn.background(colors.editorBackground),
-                    debugSidebar: DebugSidebarView(debugManager: debugManager, selectedFilePath: selectedFileBinding)
+                    debugSidebar: DebugSidebarView(debugManager: debugManager, selectedFilePath: chosenFile())
                         .background(colors.panelBackground),
                     sessions: AgentSessionsPane().background(colors.panelBackground)
                 )
@@ -224,7 +225,7 @@ extension EditorView {
                         isPresented: $showCommandPalette,
                         mode: $commandPaletteMode,
                         fileSystem: fileSystem,
-                        selectedFilePath: selectedFileBinding,
+                        selectedFilePath: chosenFile(isFromClosingField: true),
                         extensionCommands: extensionRegistry.commands,
                         agentManifests: conversation.availablePersonas,
                         onExtensionCommand: { cmd in
@@ -251,7 +252,7 @@ extension EditorView {
             if showSymbolSearch {
                 SymbolSearchView(
                     isPresented: $showSymbolSearch,
-                    selectedFilePath: selectedFileBinding
+                    selectedFilePath: chosenFile(isFromClosingField: true)
                 )
             }
 
