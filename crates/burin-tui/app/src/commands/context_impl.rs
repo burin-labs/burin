@@ -625,8 +625,9 @@ impl CommandContext for AppCommandContext<'_> {
 
     fn trust_action(&mut self, args: &[String]) -> CommandResult {
         // The effective policy is rebuilt from the ledger at each approval and
-        // at each turn's `runtime.pipeline_input`, so the grant applies to the
-        // next turn without a restart. Nothing here caches it.
+        // at each turn's `runtime.pipeline_input`. The engine's own limits are
+        // not, so a changed answer starts it again.
+        let was_trusted = self.app.project_programs_allowed();
         let local_args = PermissionActionArgs::from_tokens(args);
         let notice = burin_tui_permissions::run_trust(&self.app.project_root, &local_args)
             .map_err(|error| {
@@ -636,6 +637,7 @@ impl CommandContext for AppCommandContext<'_> {
                     .unwrap_or(&message)
                     .to_string()
             })?;
+        self.app.follow_workspace_trust(was_trusted);
         Ok(Some(notice))
     }
 

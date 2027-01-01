@@ -24,6 +24,7 @@ fn clear_opens_a_fresh_session_before_sending_more_work() {
     let mut app = App::new();
     app.session_id = Some("old-session".into());
     app.workspace_checkpoint_on_new = true;
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&app.project_root);
     app.timeline
         .append_message(MessageRole::User, "old message");
     run_command(&mut app, &transport, "/clear").unwrap();
