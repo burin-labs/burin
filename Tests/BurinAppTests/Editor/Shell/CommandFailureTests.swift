@@ -53,6 +53,12 @@ final class CommandFailureTests: XCTestCase {
             XCTAssertTrue(shown.contains(title), "\(shown)")
             XCTAssertTrue(shown.contains { $0.contains("not a git repository") }, "\(shown)")
         }
+        WorkspaceTrustStore.shared.forget(projectRoot: folder.path)
+        window.shownSheet = nil
+        NotificationCenter.default.post(name: .gitPush, object: nil)
+        TestWait.until("that the folder is not trusted") { window.shownSheet != nil }
+        let shown = window.shownSheet?.contentView.map(labels) ?? []
+        XCTAssertTrue(shown.contains(GitService.needsTrustMessage), "\(shown)")
         XCTAssertEqual(NotificationManager.shared.notifications.count, notices, "said twice")
     }
 
@@ -72,7 +78,14 @@ final class CommandFailureTests: XCTestCase {
         let lock = folder.appendingPathComponent(".git/index.lock")
         try Data().write(to: lock)
 
+        WorkspaceTrustStore.shared.forget(projectRoot: folder.path)
         open(GitCommitView(gitService: git, commitMessage: "First"))
+        await press("Commit")
+        await TestWait.until("that the folder is not trusted", lastSeen: "\(texts())") {
+            shows("Commit failed\n\(GitService.needsTrustMessage)")
+        }
+
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: folder.path)
         await press("Commit")
         await TestWait.until("why the commit failed", lastSeen: "\(texts())") { shows("Commit failed") && shows("index.lock") }
 

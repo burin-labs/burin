@@ -18,22 +18,24 @@ extension GitService {
         return parseStatusOutput(output)
     }
 
-    func stage(files: [String]) async throws {
+    /// Throws Git's own reason. The caller's title says what failed.
+    private func change(_ arguments: [String]) async throws {
         guard let root = projectRoot else { throw GitError.noProjectRoot }
-        let result = await runGitWithStatus(["add"] + files, at: root)
-        if result.exitCode != 0 { throw GitError.commandFailed("git add failed: \(result.stderr)") }
+        let result = await runGitWithStatus(arguments, at: root)
+        // "Nothing to commit" comes as normal output.
+        if result.exitCode != 0 { throw GitError.commandFailed(result.stderr.isEmpty ? result.stdout : result.stderr) }
+    }
+
+    func stage(files: [String]) async throws {
+        try await change(["add"] + files)
     }
 
     func stageAll() async throws {
-        guard let root = projectRoot else { throw GitError.noProjectRoot }
-        let result = await runGitWithStatus(["add", "-A"], at: root)
-        if result.exitCode != 0 { throw GitError.commandFailed("git add -A failed: \(result.stderr)") }
+        try await change(["add", "-A"])
     }
 
     func unstage(files: [String]) async throws {
-        guard let root = projectRoot else { throw GitError.noProjectRoot }
-        let result = await runGitWithStatus(["reset", "HEAD", "--"] + files, at: root)
-        if result.exitCode != 0 { throw GitError.commandFailed("git reset failed: \(result.stderr)") }
+        try await change(["reset", "HEAD", "--"] + files)
     }
 
     /// Commit the staged index. `author` (a `Name <email>` string) routes
@@ -41,25 +43,19 @@ extension GitService {
     /// bot mode to author as the Burin agent; `nil` keeps the repo's
     /// configured author.
     func commit(message: String, author: String? = nil) async throws {
-        guard let root = projectRoot else { throw GitError.noProjectRoot }
         var args = ["commit", "-m", message]
         if let author, !author.isEmpty {
             args += ["--author", author]
         }
-        let result = await runGitWithStatus(args, at: root)
-        if result.exitCode != 0 { throw GitError.commandFailed("git commit failed: \(result.stderr)") }
+        try await change(args)
     }
 
     func push() async throws {
-        guard let root = projectRoot else { throw GitError.noProjectRoot }
-        let result = await runGitWithStatus(["push"], at: root)
-        if result.exitCode != 0 { throw GitError.commandFailed("git push failed: \(result.stderr)") }
+        try await change(["push"])
     }
 
     func pull() async throws {
-        guard let root = projectRoot else { throw GitError.noProjectRoot }
-        let result = await runGitWithStatus(["pull"], at: root)
-        if result.exitCode != 0 { throw GitError.commandFailed("git pull failed: \(result.stderr)") }
+        try await change(["pull"])
     }
 
     func diff(for file: String, staged: Bool = false) async -> String {
@@ -90,9 +86,7 @@ extension GitService {
     }
 
     func discardChanges(filePath: String) async throws {
-        guard let root = projectRoot else { throw GitError.noProjectRoot }
-        let result = await runGitWithStatus(["checkout", "--", filePath], at: root)
-        if result.exitCode != 0 { throw GitError.commandFailed("git checkout failed: \(result.stderr)") }
+        try await change(["checkout", "--", filePath])
     }
 
     // MARK: - Project Diff View Helpers
