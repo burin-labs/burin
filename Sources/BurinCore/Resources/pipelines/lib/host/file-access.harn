@@ -262,7 +262,7 @@ type OwnPlace = {folder: string, reached: bool}
  *
  * `project` is the opened project when Burin keeps it in its own folder.
  */
-type OwnPlaces = {folder: OwnPlace, closed: list<OwnPlace>, project: string?}
+type OwnPlaces = {folder: OwnPlace, closed: list<OwnPlace>, root: string, project: string?}
 
 /** `path` as written inside `folder`, whatever its case, or nil when it names another place. */
 fn named_inside(fs: HarnessFs, path: string, folder: string) -> string? {
@@ -270,18 +270,31 @@ fn named_inside(fs: HarnessFs, path: string, folder: string) -> string? {
   return info?.recovered_root_drift ? nil : info?.workspace_path
 }
 
-/** Where `path` lies inside one of Burin's folders, or nil. Throws when it can't be told. */
-fn place_in_own(fs: HarnessFs, path: string, place: OwnPlace) -> string? {
-  if place.reached {
-    return resolved_place(fs, path, place.folder)
+/**
+ * Where `path` lies inside one of Burin's folders, or nil.
+ *
+ * Throws when it can't be told, such as for a link in the project `root` that
+ * leads out of this run's reach. The app can know folders beside the project
+ * that the run can't reach, so a path written outside `root` goes by its name.
+ */
+fn place_in_own(fs: HarnessFs, path: string, place: OwnPlace, root: string) -> string? {
+  const found = try {
+    resolved_place(fs, path, place.reached ? place.folder : path)
   }
-  // Without access only the names are left. A path whose target this run can't
-  // follow either may be a link into the folder, so this throws for it.
+  if place.reached && !is_err(found) {
+    return unwrap(found)
+  }
   const named = named_inside(fs, path, place.folder)
-  if named == nil {
-    resolved_place(fs, path, path)
+  if named != nil || !is_err(found) {
+    return named
   }
-  return named
+  const access = try {
+    fs.workspace_canonicalize_existing(path, path)
+  }
+  if is_err(access) && root != "" && named_inside(fs, path, root) == nil {
+    return nil
+  }
+  throw unwrap_err(found)
 }
 
 fn own_places(harness: Harness) -> OwnPlaces {
@@ -302,22 +315,22 @@ fn own_places(harness: Harness) -> OwnPlaces {
   )
   const root = host_project_root(harness)
   const inner = root == "" ? nil : try {
-    place_in_own(fs, root, own)
+    place_in_own(fs, root, own, root)
   } catch {
     nil
   }
   const parts = (inner ?? "").split("/")
   const depth = OWN_PROJECTS[parts[0]]
   const kept = depth != nil && len(parts) >= depth && !parts[depth - 1].starts_with(".")
-  return {folder: own, closed: [place(settings)], project: kept ? root : nil}
+  return {folder: own, closed: [place(settings)], root: root, project: kept ? root : nil}
 }
 
 /** Whether a call may not use `full`. Throws when the path can't be resolved. */
 fn is_closed(fs: HarnessFs, places: OwnPlaces, full: string, reads: bool) -> bool {
-  if places.closed.any({ place -> place_in_own(fs, full, place) != nil }) {
+  if places.closed.any({ place -> place_in_own(fs, full, place, places.root) != nil }) {
     return true
   }
-  const inner = place_in_own(fs, full, places.folder)
+  const inner = place_in_own(fs, full, places.folder, places.root)
   if inner == nil
     || (places.project != nil && resolved_place(fs, full, to_string(places.project)) != nil) {
     return false
