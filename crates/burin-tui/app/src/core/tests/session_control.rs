@@ -292,6 +292,8 @@ async fn a_steer_waits_until_a_parked_prompt_reaches_the_wire() {
     app.composer.set_text("run the tests");
     submit_prompt(&mut app, &transport).expect("submit prompt");
     assert!(app.turn_in_flight());
+    let saved = requests.try_recv().expect("save request");
+    assert_eq!(saved["method"], json!("session/save_prompt"));
     assert!(app.turn_waiting_for_checkpoint());
 
     let path = test_socket_path("checkpoint-steer");
@@ -335,6 +337,8 @@ async fn a_stop_is_refused_until_a_parked_prompt_reaches_the_wire() {
     app.composer.set_text("run the tests");
     submit_prompt(&mut app, &transport).expect("submit prompt");
     assert!(app.turn_in_flight());
+    let saved = requests.try_recv().expect("save request");
+    assert_eq!(saved["method"], json!("session/save_prompt"));
     assert!(app.turn_waiting_for_checkpoint());
 
     let path = test_socket_path("checkpoint-stop");

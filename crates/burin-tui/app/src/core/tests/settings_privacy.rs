@@ -107,6 +107,8 @@ fn enter_during_a_privacy_edit_sends_once_the_new_runtime_is_ready() {
     assert!(super::super::actions::submit_held_prompt(&mut app, &transport).unwrap());
     super::super::actions::settle_pending_checkpoint_submission(&mut app, &transport)
         .expect("checkpoint settles");
+    let saved = requests.try_recv().expect("the held message is stored");
+    assert_eq!(saved["method"], json!("session/save_prompt"));
     let prompt = requests.try_recv().expect("the held message is sent");
     assert_eq!(prompt["method"], json!("session/prompt"));
     assert!(app.composer.text().is_empty());

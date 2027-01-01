@@ -45,6 +45,13 @@ impl Transport for CompletingTransport {
                 }})
                 .to_string(),
             )?;
+        } else if request["method"] == "session/save_prompt" {
+            self.frames.send(
+                json!({"jsonrpc":"2.0", "id":request["id"], "result": {
+                    "saved": true, "messageIndex": 1
+                }})
+                .to_string(),
+            )?;
         }
         Ok(())
     }
@@ -100,17 +107,18 @@ async fn terminal_response_inside_input_burst_starts_the_next_prompt_instead_of_
             .collect::<Vec<_>>(),
         [
             burin_tui_protocol::method::SESSION_PROMPT,
+            "session/save_prompt",
             burin_tui_protocol::method::SESSION_PROMPT
         ],
         "the buffered terminal receipt must decide the next input's turn; {requests:#?}"
     );
     assert_eq!(requests[0]["params"]["delivery"], "steer");
     assert!(
-        requests[1]["params"].get("delivery").is_none(),
+        requests[2]["params"].get("delivery").is_none(),
         "the second input starts a turn of its own"
     );
     assert_eq!(
-        requests[1]["params"]["prompt"][0]["text"],
+        requests[2]["params"]["prompt"][0]["text"],
         "Run the recovery control."
     );
     assert!(app.pending_steering.is_empty());
