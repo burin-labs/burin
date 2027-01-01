@@ -26,7 +26,7 @@ final class WorktreeProjectTests: XCTestCase {
         defer { UserDefaults.standard.set(saved, forKey: key) }
 
         repository = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Repository-\(UUID().uuidString)").resolvingSymlinksInPath()
+            .appendingPathComponent("Repository-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: repository, withIntermediateDirectories: true)
         try git("init", "-q", "-b", "main")
         try git("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "First")
@@ -36,9 +36,12 @@ final class WorktreeProjectTests: XCTestCase {
 
         let conversation = window.services.conversation
         TestWait.until("the worktree") { conversation.worktreeInfo != nil }
-        XCTAssertEqual(conversation.worktreeInfo, WorktreeContext(
-            isWorktree: true, mainRepoPath: repository.path, baseBranch: "main", worktreeBranch: "feature"
-        ))
+        // Git writes the real path: /private/var, not /var.
+        let realPath = try repository.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath
+        XCTAssertEqual(conversation.worktreeInfo?.isWorktree, true)
+        XCTAssertEqual(conversation.worktreeInfo?.mainRepoPath, realPath)
+        XCTAssertEqual(conversation.worktreeInfo?.baseBranch, "main")
+        XCTAssertEqual(conversation.worktreeInfo?.worktreeBranch, "feature")
     }
 
     private func git(_ arguments: String...) throws {
