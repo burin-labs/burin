@@ -1,3 +1,4 @@
+import AcceptanceSupport
 @testable import BurinCore
 import XCTest
 @testable import BurinApp
@@ -253,7 +254,9 @@ final class FolderTrustTakenAwayTests: XCTestCase {
     /// A conversation whose replies run in a stand-in instead of Burin's own
     /// program, with no model behind it.
     private func startableConversation() async throws -> (ConversationManager, StandIn) {
-        // The list of models comes from the real program, which the stand-in replaces below.
+        // The list of models comes from the real program, which needs a Mac that can confine it.
+        // The stand-in replaces that program below.
+        try SubprocessIntegrationTestSupport.requireOptIn()
         try await ProviderRegistry.shared.prepareDefaultSelection()
         let standIn = try StandIn(in: scratch)
         let program = standIn.folder.appendingPathComponent("burin")
