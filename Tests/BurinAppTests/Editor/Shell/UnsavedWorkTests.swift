@@ -711,6 +711,10 @@ extension UnsavedWorkTests {
     /// The app says when it is done. The limit only ends a hang. It counts the
     /// turns the app got, not time: a busy machine can pause it for minutes.
     private func wait(turns: Int = 3000, until isDone: () -> Bool) {
-        for _ in 0..<turns where !isDone() { settle(0.1) }
+        for _ in 0..<turns {
+            // Never asked again after that: asking may itself open a project.
+            if isDone() { return }
+            settle(0.1)
+        }
     }
 }
