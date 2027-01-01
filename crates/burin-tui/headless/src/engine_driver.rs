@@ -431,6 +431,11 @@ pub fn run_agent_turn(
     {
         eprintln!("{notice}");
     }
+    if let Some(notice) =
+        burin_tui_util::lifecycle_hooks::not_run_here_notice(&canonical_project_root)
+    {
+        eprintln!("{notice}");
+    }
     let python_environment_startup = engine_config.python_environment_startup();
     if let Some(notice) = python_environment_startup
         .as_ref()

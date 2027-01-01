@@ -1,5 +1,5 @@
-//! A scripted run says once, on stderr, that its records folder is a link, and
-//! keeps stdout for the result.
+//! A scripted run says once, on stderr, what the person should know about its
+//! project, and keeps stdout for the result.
 #![cfg(unix)]
 
 use serde_json::{json, Value};
@@ -13,6 +13,30 @@ fn a_scripted_run_names_a_linked_records_folder_once_on_stderr() {
     std::fs::create_dir(&project).unwrap();
     std::fs::create_dir(&other).unwrap();
     std::os::unix::fs::symlink(&other, project.join(".burin")).unwrap();
+
+    says_once_on_stderr(&temp, &project, "does not write its records through links");
+}
+
+#[test]
+fn a_scripted_run_says_once_on_stderr_that_hooks_do_not_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(project.join(".burin")).unwrap();
+    std::fs::write(
+        project.join(".burin/settings.json"),
+        r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"touch hook-ran"}]}]}}"#,
+    )
+    .unwrap();
+
+    says_once_on_stderr(
+        &temp,
+        &project,
+        "A hook that blocks a tool there blocks nothing here.",
+    );
+    assert!(!project.join("hook-ran").exists());
+}
+
+fn says_once_on_stderr(temp: &tempfile::TempDir, project: &std::path::Path, notice: &str) {
     let catalog: Value = serde_json::from_str(include_str!(
         "../../../../Sources/BurinCore/Resources/provider-catalog/provider-catalog.json"
     ))
@@ -49,9 +73,9 @@ fn a_scripted_run_names_a_linked_records_folder_once_on_stderr() {
         }
     }
     command
-        .current_dir(&project)
+        .current_dir(project)
         .args(["headless", "--project"])
-        .arg(&project)
+        .arg(project)
         .args(["--print-json", "agent", "--model", &route])
         .args(["--approve", "auto", "--trust-workspace", "--no-web"])
         .args(["--timeout", common::AGENT_TEST_TIMEOUT_SECONDS])
@@ -70,8 +94,8 @@ fn a_scripted_run_names_a_linked_records_folder_once_on_stderr() {
     let output = command.output().expect("run the product");
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let _: Value = serde_json::from_slice(&output.stdout).expect("stdout holds only the result");
-    let notice = "does not write its records through links";
+    let _: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("stdout holds only the result: {error}\n{stderr}"));
     assert_eq!(stderr.matches(notice).count(), 1, "{stderr}");
     assert!(!String::from_utf8_lossy(&output.stdout).contains(notice));
 }
