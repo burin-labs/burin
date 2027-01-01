@@ -19,8 +19,6 @@
  * child surfaces select from); Harn resolves the resulting module cycle.
  */
 import { agent_progress } from "std/agent/progress"
-import { agent_fanout } from "std/agent/workers"
-import { sub_agent_run } from "std/agents"
 import {
   FLOOR_LANE_DELEGATED_TARGET_SCOPED,
   delegated_floor_system_prompt,
@@ -28,10 +26,10 @@ import {
 import { capability_policy_for_role } from "../capabilities/roles"
 import { skill_registry_from_host } from "../host/adapter"
 import { host_resolve_workspace_path, host_workspace_file_exists } from "../host/workspace"
+import { run_helper_agent, run_helper_agents } from "../runtime/helper-agent"
 import { apply_selected_model } from "../runtime/model-selection"
 import { terminal_wrapup_loop_options } from "../runtime/terminal-wrapup"
 import { as_dict, as_list } from "../types/coerce"
-import { burin_tool_caller } from "./middleware"
 import { path_normalize } from "./path-utils"
 import { select_tools } from "./surface"
 
@@ -110,7 +108,6 @@ pub fn subagent_child_opts(harness: Harness, category: string) -> dict {
     harness,
     {
       tools: select_tools(harness, tool_names),
-      tool_caller: burin_tool_caller(harness),
       policy: capability_policy_for_role(
         harness.obs,
         subagent_capability_role(category),
@@ -161,7 +158,7 @@ pub fn subagent_handler_result(harness: Harness, params: dict) -> ToolHandlerDis
     tool_names,
   )
   const run_options: any = subagent_child_opts(harness, category) + {system: sub_system}
-  const result = sub_agent_run(harness, sub_user_prompt, run_options)
+  const result = run_helper_agent(harness, sub_user_prompt, run_options)
   if !(result?.ok ?? false) {
     const category_label = result.error?.category ?? "runtime"
     const message = to_string(result.error?.message ?? "subagent failed").trim()
@@ -427,7 +424,6 @@ pub fn dispatch_child_opts(harness: Harness, item: dict, sub_system: string) -> 
     harness,
     {
       tools: select_tools(harness, tool_names),
-      tool_caller: burin_tool_caller(harness),
       policy: capability_policy_for_role(
         harness.obs,
         "subagent_implementer",
@@ -1220,7 +1216,7 @@ pub fn dispatch_handler_result(harness: Harness, params: dict) -> ToolHandlerDis
       ]
   }
   dispatch_emit_progress(harness, snapshot_items, nil)
-  const results = agent_fanout(harness, requests, {max_parallel: max_parallel})
+  const results = run_helper_agents(harness, requests, {max_parallel: max_parallel})
   // Merge integrity: agent_fanout returns one result per request in input order.
   // A length mismatch means a child result was dropped or duplicated in the join,
   // so the per-unit report below would silently mis-attribute results. Surface it

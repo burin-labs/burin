@@ -471,3 +471,34 @@ pipeline test_a_helper_agent_follows_the_same_rules(harness: Harness) {
     },
   )
 }
+
+/** Who may start an agent, and what gives that agent Burin's tool caller. */
+const AGENT_STARTERS: dict<string, string> = {
+  "lib/runtime/helper-agent.harn": "adds the caller itself",
+  "lib/agent/session_goal_loop.harn": "runs the options that lib/runtime/agent-loop.harn built",
+}
+
+pipeline test_only_checked_modules_start_an_agent(harness: Harness) {
+  const root = path_join(harness.fs.source_dir(), "../../pipelines")
+  const prefix = "${root}/"
+  const start =
+    "(^|[^`_A-Za-z0-9])(agent_loop|agent_preset|agent_fanout|sub_agent_run|spawn_agent)\\("
+  let found: list<string> = []
+  for file in harness.fs.glob("**/*.harn", {base: root}) {
+    const path = file.replace(prefix, "")
+    for line in harness.fs.read_text(starts_with(path, "/") ? path : path_join(root, path)).split(
+      "\n",
+    ) {
+      const text = line.trim()
+      if text.starts_with("//") || text.starts_with("*") || text.starts_with("/*") {
+        continue
+      }
+      if regex_match(start, text) != nil && !found.contains(path) {
+        found = found + [path]
+      }
+    }
+  }
+  assert_eq(found.sorted(), keys(AGENT_STARTERS).sorted())
+  const main_loop = harness.fs.read_text(path_join(root, "lib/runtime/agent-loop.harn"))
+  assert(main_loop.contains("tool_caller: burin_tool_caller(harness)"))
+}

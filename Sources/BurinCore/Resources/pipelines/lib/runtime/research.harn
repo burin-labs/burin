@@ -1,12 +1,11 @@
-import { sub_agent_run } from "std/agents"
 import "../capabilities/roles"
 import "../context/primitives/mod"
 import { build_task_artifacts_from_base_ctx } from "../context/task-context"
 import "../host/adapter"
 import "../host/runtime"
-import { burin_tool_caller } from "../tools/middleware"
 import "../tools/surface"
 import { parse_json_or_nil } from "../types/coerce"
+import { run_helper_agent } from "./helper-agent"
 import { final_response_marker } from "completion-final-response"
 import "model-selection"
 import "pipeline"
@@ -483,7 +482,7 @@ fn run_research_coordinator(
     ),
   )
     + {system: research_coordinator_system()}
-  const result = sub_agent_run(
+  const result = run_helper_agent(
     harness,
     research_coordinator_prompt(task, planning_targets, config),
     coordinator_options,
@@ -519,7 +518,6 @@ fn run_research_worker(
     apply_model_role_defaults(
       {
         tools: worker_tools,
-        tool_caller: burin_tool_caller(harness),
         allowed_tools: tool_names,
         policy: capability_policy_for_role(
           harness.obs,
@@ -548,7 +546,7 @@ fn run_research_worker(
     ),
   )
     + {system: research_worker_system(config)}
-  const result = sub_agent_run(
+  const result = run_helper_agent(
     harness,
     research_worker_prompt(task, action, facts, config),
     worker_options,
@@ -592,7 +590,7 @@ fn run_research_synthesis(harness: Harness, task: string, queue_result: dict) ->
     ),
   )
     + {system: research_synthesis_system()}
-  const result = sub_agent_run(
+  const result = run_helper_agent(
     harness,
     research_synthesis_prompt(task, queue_result),
     synthesis_options,

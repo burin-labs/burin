@@ -8,12 +8,10 @@
 // read-only sub-agent at the same time, and what they report reaches the lead
 // reviewer as candidates. The lead stays the only writer of the receipt and
 // decides every candidate itself.
-import { sub_agent_run } from "std/agents"
 import { omit } from "std/json"
 import "../capabilities/roles"
 import { bundled_skill_registry } from "../host/adapter"
 import { host_pipeline_input, host_read_resource } from "../host/runtime"
-import { burin_tool_caller } from "../tools/middleware"
 import "../tools/surface"
 import { as_dict, as_list } from "../types/coerce"
 import { ReviewChangedFile } from "../types/review-changed-file"
@@ -26,6 +24,7 @@ import {
   ReviewOwnershipReaderWork,
   ReviewOwnershipRegistry,
 } from "../types/review-ownership"
+import { run_helper_agent } from "./helper-agent"
 import { review_diff_byte_count } from "./review-diff-completeness"
 import {
   normalize_review_ownership_registry,
@@ -686,7 +685,7 @@ pub fn review_parallel_subagents(
           "review child input has ${bytes} bytes; limit is ${REVIEW_READER_INPUT_BYTES}. Direct patch reading is required.",
       }
     } else {
-      sub_agent_run(harness, task, child_options + {agent_await_resumption_enabled: false})
+      run_helper_agent(harness, task, child_options + {agent_await_resumption_enabled: false})
     }
   }
   let outcomes: list<dict> = []
@@ -765,7 +764,6 @@ pub fn review_parallel_readers(
     harness,
     {
       tools: select_tools(harness, READER_TOOL_NAMES),
-      tool_caller: burin_tool_caller(harness),
       allowed_tools: READER_TOOL_NAMES,
       policy: capability_policy_for_role(
         harness.obs,
