@@ -2496,7 +2496,7 @@
 "Remove from conversation" = "Rimuovi dalla conversazione";
 "Remove from recent projects" = "Rimuovi dai progetti recenti";
 "Remove only" = "Rimuovi solo";
-"Remove saved sessions and tool output older than this window when a project opens." = "Rimuovi le sessioni salvate e l’output degli strumenti più vecchi di questa finestra quando si apre un progetto.";
+"When a project opens, remove chats not used for this long and tool output written before then." = "All’apertura di un progetto, rimuove le chat non usate per questo periodo e l’output degli strumenti precedente.";
 "Remove selected configuration" = "Rimuovi configurazione selezionata";
 "Remove signer" = "Rimuovi firmatario";
 "Remove the attached MCP resource from this message" = "Rimuovi la risorsa MCP allegata da questo messaggio";
@@ -2788,7 +2788,7 @@
 "Saved keys could not be checked in Keychain. Check that Burin can access Keychain, then retry." = "Impossibile verificare le chiavi salvate in Portachiavi. Controlla che Burin possa accedere a Portachiavi, quindi riprova.";
 "Saved memory." = "Memoria salvata.";
 "Saved rewind content is damaged." = "Il contenuto di rewind salvato è danneggiato.";
-"Saved sessions, tool results, diffs, and prompt history stay on this Mac. The retention sweep runs before this project’s history is opened." = "Le sessioni salvate, i risultati degli strumenti, i diff e la cronologia dei prompt restano su questo Mac. La pulizia di conservazione viene eseguita prima dell'apertura della cronologia di questo progetto.";
+"Saved chats, tool results, diffs, and prompt history stay on this Mac. A chat is removed once it has not been used for the chosen time. Tool results, diffs, and logs go by when they were written." = "Le chat salvate, i risultati degli strumenti, i diff e la cronologia dei prompt restano su questo Mac. Una chat viene rimossa quando non è stata usata per il tempo scelto. Per i risultati degli strumenti, i diff e i log conta quando sono stati scritti.";
 "Saved to" = "Salvato in";
 "Saved workspace checkpoint is damaged." = "Il checkpoint dell'area di lavoro salvato è danneggiato.";
 "Saved your change in this window. The current run could not receive it and has been stopped. Send another message to retry." = "Hai salvato la modifica in questa finestra. L'esecuzione corrente non ha potuto riceverla ed è stata interrotta. Invia un altro messaggio per riprovare.";

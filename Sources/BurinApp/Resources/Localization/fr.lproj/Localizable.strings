@@ -2496,7 +2496,7 @@
 "Remove from conversation" = "Supprimer de la conversation";
 "Remove from recent projects" = "Supprimer des projets récents";
 "Remove only" = "Supprimer uniquement";
-"Remove saved sessions and tool output older than this window when a project opens." = "Supprimer les sessions enregistrées et les sorties d’outil plus anciennes que cette fenêtre lorsqu’un projet s’ouvre.";
+"When a project opens, remove chats not used for this long and tool output written before then." = "À l’ouverture d’un projet, supprimer les discussions inutilisées depuis cette durée et les sorties d’outils plus anciennes.";
 "Remove selected configuration" = "Supprimer la configuration sélectionnée";
 "Remove signer" = "Supprimer le signataire";
 "Remove the attached MCP resource from this message" = "Supprimer la ressource MCP jointe de ce message";
@@ -2788,7 +2788,7 @@
 "Saved keys could not be checked in Keychain. Check that Burin can access Keychain, then retry." = "Les clés enregistrées n’ont pas pu être vérifiées dans le Trousseau. Vérifiez que Burin peut accéder au Trousseau, puis réessayez.";
 "Saved memory." = "Mémoire enregistrée.";
 "Saved rewind content is damaged." = "Le contenu de rembobinage enregistré est endommagé.";
-"Saved sessions, tool results, diffs, and prompt history stay on this Mac. The retention sweep runs before this project’s history is opened." = "Les sessions enregistrées, les résultats d’outils, les diffs et l’historique des invites restent sur ce Mac. Le balayage de rétention s’exécute avant l’ouverture de l’historique de ce projet.";
+"Saved chats, tool results, diffs, and prompt history stay on this Mac. A chat is removed once it has not been used for the chosen time. Tool results, diffs, and logs go by when they were written." = "Les discussions enregistrées, les résultats d’outils, les diffs et l’historique des prompts restent sur ce Mac. Une discussion est supprimée lorsqu’elle n’a pas été utilisée pendant la durée choisie. Pour les résultats d’outils, les diffs et les journaux, c’est leur date d’écriture qui compte.";
 "Saved to" = "Enregistré dans";
 "Saved workspace checkpoint is damaged." = "Le point de contrôle de l’espace de travail enregistré est endommagé.";
 "Saved your change in this window. The current run could not receive it and has been stopped. Send another message to retry." = "Votre modification a été enregistrée dans cette fenêtre. L’exécution en cours n’a pas pu la recevoir et a été arrêtée. Envoyez un autre message pour réessayer.";

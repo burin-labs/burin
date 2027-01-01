@@ -2496,7 +2496,7 @@
 "Remove from conversation" = "从对话中移除";
 "Remove from recent projects" = "从最近项目中移除";
 "Remove only" = "仅移除";
-"Remove saved sessions and tool output older than this window when a project opens." = "当项目打开时，移除早于此窗口的已保存会话和工具输出。";
+"When a project opens, remove chats not used for this long and tool output written before then." = "打开项目时，移除在此期限内未使用的聊天以及更早写入的工具输出。";
 "Remove selected configuration" = "移除所选配置";
 "Remove signer" = "移除签名者";
 "Remove the attached MCP resource from this message" = "从此消息中移除已附加的 MCP 资源";
@@ -2788,7 +2788,7 @@
 "Saved keys could not be checked in Keychain. Check that Burin can access Keychain, then retry." = "无法在钥匙串中检查已保存的密钥。请检查 Burin 是否可访问钥匙串，然后重试。";
 "Saved memory." = "已保存记忆。";
 "Saved rewind content is damaged." = "已保存的回放内容已损坏。";
-"Saved sessions, tool results, diffs, and prompt history stay on this Mac. The retention sweep runs before this project’s history is opened." = "已保存的会话、工具结果、差异和提示历史会保留在这台 Mac 上。保留清理会在打开此项目历史记录之前运行。";
+"Saved chats, tool results, diffs, and prompt history stay on this Mac. A chat is removed once it has not been used for the chosen time. Tool results, diffs, and logs go by when they were written." = "已保存的聊天、工具结果、差异和提示历史会保留在这台 Mac 上。聊天在所选时间内未使用时会被移除。工具结果、差异和日志按写入时间计算。";
 "Saved to" = "已保存到";
 "Saved workspace checkpoint is damaged." = "已保存的工作区检查点已损坏。";
 "Saved your change in this window. The current run could not receive it and has been stopped. Send another message to retry." = "已在此窗口保存您的更改。当前运行无法接收该更改，已被停止。请发送另一条消息重试。";

@@ -1836,6 +1836,7 @@ dependencies = [
  "ratatui",
  "regex",
  "reqwest",
+ "rusqlite",
  "rusty-fork",
  "serde",
  "serde_json",

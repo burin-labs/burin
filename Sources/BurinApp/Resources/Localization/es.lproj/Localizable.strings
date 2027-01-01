@@ -2496,7 +2496,7 @@
 "Remove from conversation" = "Eliminar de la conversación";
 "Remove from recent projects" = "Eliminar de proyectos recientes";
 "Remove only" = "Eliminar solo";
-"Remove saved sessions and tool output older than this window when a project opens." = "Eliminar las sesiones guardadas y la salida de herramientas anteriores a esta ventana cuando se abra un proyecto.";
+"When a project opens, remove chats not used for this long and tool output written before then." = "Al abrir un proyecto, eliminar los chats que no se han usado durante este tiempo y la salida de herramientas anterior.";
 "Remove selected configuration" = "Eliminar configuración seleccionada";
 "Remove signer" = "Eliminar firmante";
 "Remove the attached MCP resource from this message" = "Eliminar el recurso MCP adjunto de este mensaje";
@@ -2788,7 +2788,7 @@
 "Saved keys could not be checked in Keychain. Check that Burin can access Keychain, then retry." = "No se pudieron verificar las claves guardadas en Keychain. Comprueba que Burin pueda acceder a Keychain y vuelve a intentarlo.";
 "Saved memory." = "Memoria guardada.";
 "Saved rewind content is damaged." = "El contenido guardado de rebobinado está dañado.";
-"Saved sessions, tool results, diffs, and prompt history stay on this Mac. The retention sweep runs before this project’s history is opened." = "Las sesiones guardadas, los resultados de herramientas, los diffs y el historial de prompts permanecen en este Mac. La limpieza de retención se ejecuta antes de que se abra el historial de este proyecto.";
+"Saved chats, tool results, diffs, and prompt history stay on this Mac. A chat is removed once it has not been used for the chosen time. Tool results, diffs, and logs go by when they were written." = "Los chats guardados, los resultados de herramientas, los diffs y el historial de prompts permanecen en este Mac. Un chat se elimina cuando no se ha usado durante el tiempo elegido. Para los resultados de herramientas, los diffs y los registros cuenta cuándo se escribieron.";
 "Saved to" = "Guardado en";
 "Saved workspace checkpoint is damaged." = "El punto de control del espacio de trabajo guardado está dañado.";
 "Saved your change in this window. The current run could not receive it and has been stopped. Send another message to retry." = "Se guardó tu cambio en esta ventana. La ejecución actual no pudo recibirlo y se ha detenido. Envía otro mensaje para reintentar.";
