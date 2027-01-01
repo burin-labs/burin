@@ -207,20 +207,6 @@ final class BurinCredentialClient: BurinCredentialProviding {
         await persistStagedSet(account, value: value, generation: generation)
     }
 
-    /// Stages the cache synchronously for Harn's synchronous host store, then
-    /// persists on the serial write queue without waiting on an outstanding read.
-    func setInBackground(_ account: String, value: String) {
-        guard !account.isEmpty else { return }
-        guard !value.isEmpty else {
-            deleteInBackground(account)
-            return
-        }
-        let generation = cache.withLock { $0.beginMutation(for: account, optimisticValue: value) }
-        Task { @MainActor in
-            await persistStagedSet(account, value: value, generation: generation)
-        }
-    }
-
     private func persistStagedSet(_ account: String, value: String, generation: UInt64) async {
         _ = await performWriteBackend { $0.set(account, value: value) }
         cache.withLock { $0.finishMutation(for: account, expectedGeneration: generation) }
@@ -258,14 +244,6 @@ final class BurinCredentialClient: BurinCredentialProviding {
         guard !account.isEmpty else { return }
         let generation = cache.withLock { $0.beginMutation(for: account, optimisticValue: "") }
         await persistStagedDelete(account, generation: generation)
-    }
-
-    func deleteInBackground(_ account: String) {
-        guard !account.isEmpty else { return }
-        let generation = cache.withLock { $0.beginMutation(for: account, optimisticValue: "") }
-        Task { @MainActor in
-            await persistStagedDelete(account, generation: generation)
-        }
     }
 
     private func persistStagedDelete(_ account: String, generation: UInt64) async {

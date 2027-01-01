@@ -161,7 +161,7 @@ struct ToolCallDiffPeekView: View {
                 NotificationCenter.default.post(
                     name: .openFileInEditor,
                     object: nil,
-                    userInfo: ["filePath": peek.filePath]
+                    userInfo: ["filePath": peek.filePath, Notification.isFromPerson: true]
                 )
             } label: {
                 Label("Open in editor", systemImage: "arrow.up.right.square")

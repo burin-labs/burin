@@ -114,6 +114,7 @@ mod tests {
             "BURIN_PIPELINE",
         ]);
         let dir = tempfile::tempdir().expect("temp dir");
+        burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
         burin_tui_util::model_catalog::model_catalog_test_fixtures::write_fixture_catalog(
             &burin_tui_util::paths::project_provider_catalog_path(dir.path()),
             &serde_json::json!({

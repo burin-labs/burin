@@ -102,19 +102,6 @@ public final class ExtensionRegistry: ObservableObject {
         GlobMatcher(pattern: pattern, options: .matchBasename).matches(path)
     }
 
-    /// Enabled language contributions whose extension set or `when` matches.
-    public func languageContribution(forFile path: String)
-        -> (installed: InstalledExtension, contribution: Contribution)? {
-        for entry in contributions(ofKind: ContributionKind.language) {
-            let exts = entry.contribution.config["extensions"]?.stringArray ?? []
-            let matchesExt = exts.contains { (path as NSString).pathExtension == $0.replacingOccurrences(of: ".", with: "") }
-            let activation = entry.contribution.activation
-            let matchesWhen = activation.map { Self.glob($0, matches: path) } ?? false
-            if matchesExt || matchesWhen { return entry }
-        }
-        return nil
-    }
-
     // MARK: - Enable / disable
 
     public func setEnabled(_ extensionId: String, enabled: Bool) {
