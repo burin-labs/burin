@@ -87,10 +87,10 @@ extension EditorView {
             saveWorkspaceState()
             publishAutomationSnapshot()
         }
-        .onWindowCommand(.splitEditorRight) { _ in
+        .onWindowCommand(.splitEditorRight, when: selectedFilePath != nil) { _ in
             splitState.split(direction: .horizontal)
         }
-        .onWindowCommand(.splitEditorDown) { _ in
+        .onWindowCommand(.splitEditorDown, when: selectedFilePath != nil) { _ in
             splitState.split(direction: .vertical)
         }
     }
