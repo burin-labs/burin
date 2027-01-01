@@ -1,6 +1,8 @@
 "Trust this folder to use Git here." = "여기서 Git을 사용하려면 이 폴더를 신뢰하세요.";
 "Trust this folder to run its code." = "코드를 실행하려면 이 폴더를 신뢰하세요.";
 "Burin stopped this reply because the folder is no longer trusted." = "폴더를 더 이상 신뢰하지 않으므로 Burin이 이 답변을 중지했습니다.";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "Burin이 작업하는 동안 %@의 코드가 변경되었습니다. 바뀐 내용은 없습니다.";
+"Open %@ to accept this edit. Nothing was replaced." = "이 편집을 수락하려면 %@ 파일을 여세요. 바뀐 내용은 없습니다.";
 "A server it started in the background may still be running." = "백그라운드에서 시작한 서버가 아직 실행 중일 수 있습니다.";
 "Code intelligence is off until you trust it." = "신뢰할 때까지 코드 지원이 꺼져 있습니다.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "에이전트 질문, 승인, 완료되거나 실패하거나 놓친 워크플로 세션이 여기에 표시됩니다.";
@@ -298,7 +300,6 @@
 "Accepting…" = "수락 중…";
 "Accessibility" = "접근성";
 "Accessibility needs" = "접근성 요구 사항";
-"Account" = "계정";
 "Acknowledgements" = "감사의 말";
 "Act auto" = "자동 실행";
 "Act with approval" = "승인과 함께 실행";
@@ -355,7 +356,6 @@
 "Add your %@ API key in Settings to use this model." = "이 모델을 사용하려면 설정에서 %1$@ API 키를 추가하세요.";
 "Added" = "추가됨";
 "Adding…" = "추가하는 중…";
-"Adds a Live / Replay / Mock bar to the agent panel for deterministic runs. It stays visible whenever a non-live mode is active." = "결정적 실행을 위해 에이전트 패널에 Live / Replay / Mock 바를 추가합니다. non-live 모드가 활성화되어 있는 동안에는 항상 보입니다.";
 "Adds the Personas picker to the agent panel. Personas are saved agent setups you can reuse. A referenced persona always shows, even when this is off." = "에이전트 패널에 Personas 선택기를 추가합니다. Personas는 재사용할 수 있는 저장된 에이전트 설정입니다. 참조된 persona는 이 기능이 꺼져 있어도 항상 표시됩니다.";
 "Adjust the filters above to see more entries." = "더 많은 항목을 보려면 위 필터를 조정하세요.";
 "Admin merge" = "관리자 병합";
@@ -369,15 +369,11 @@
 "Agent model picker" = "에이전트 모델 선택기";
 "Agent pane layout" = "에이전트 패널 레이아웃";
 "Agent response complete." = "에이전트 응답이 완료되었습니다.";
-"Agent run mode" = "에이전트 실행 모드";
 "Agent sessions" = "에이전트 세션";
-"Agent testbench controls" = "에이전트 테스트벤치 컨트롤";
 "Agent timeline" = "에이전트 타임라인";
 "Agent tokens" = "에이전트 토큰";
 "Agent transcript" = "에이전트 대화 내용";
 "Agent-first mode" = "에이전트 우선 모드";
-"Agents off" = "에이전트 꺼짐";
-"Agents ready" = "에이전트 준비됨";
 "Agents will populate this timeline as they make autonomy decisions." = "에이전트는 자율성 결정을 내릴 때 이 타임라인을 채울 것입니다.";
 "All" = "전체";
 "All (%lld)" = "전체(%1$lld)";
@@ -416,7 +412,6 @@
 "Analyze conventions" = "관례 분석";
 "Analyze now" = "지금 분석";
 "Analyze requested." = "분석이 요청되었습니다.";
-"Annotations" = "주석";
 "Answer" = "답변";
 "Answer with selected choices" = "선택한 항목으로 답변";
 "Anthropic" = "Anthropic";
@@ -671,20 +666,15 @@
 "Child" = "자식";
 "Child tool operations" = "하위 도구 작업";
 "Child tools" = "하위 도구";
-"Choose %@" = "%1$@ 선택";
 "Choose %@ and add prompt to message" = "%1$@를 선택하고 메시지에 프롬프트 추가";
-"Choose Mock Fixture" = "모의 Fixture 선택";
-"Choose Replay Tape" = "Replay Tape 선택";
 "Choose System, Light, or Dark color scheme." = "시스템, 밝음 또는 어두움 색 구성표를 선택합니다.";
 "Choose a linked worktree, create a new worktree, or open git actions" = "연결된 워크트리를 선택하거나, 새 워크트리를 만들거나, git 작업을 여세요";
-"Choose a mock LLM fixture." = "모의 LLM Fixture를 선택하세요.";
 "Choose a model" = "모델 선택";
 "Choose a model size and how much time it spends reasoning." = "모델 크기와 추론에 사용하는 시간을 선택합니다.";
 "Choose a model to continue." = "계속하려면 모델을 선택하세요.";
 "Choose a name before creating this file on disk." = "디스크에 이 파일을 만들기 전에 이름을 선택하세요.";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "기본적으로 표시될 편집기 기능을 제어하는 프리셋을 선택하세요. 아래에서 개별 기능을 재정의할 수 있습니다.";
 "Choose a project folder to start browsing files" = "파일 탐색을 시작할 프로젝트 폴더를 선택하세요";
-"Choose a replay tape." = "Replay Tape를 선택하세요.";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "타임라인, 결과 요약, 생성된 아티팩트를 확인할 작업을 선택하세요.";
 "Choose an open file tab that is hidden beyond the tab bar" = "탭 바 너머에 숨겨진 열린 파일 탭을 선택하세요";
 "Choose template" = "템플릿 선택";
@@ -823,7 +813,6 @@
 "Connect or run an MCP server, then refresh the catalog." = "MCP 서버에 연결하거나 실행한 다음 카탈로그를 새로고침하세요.";
 "Connect to this Burin server?" = "이 Burin 서버에 연결하시겠습니까?";
 "Connected" = "연결됨";
-"Connected agents: %lld" = "연결된 에이전트: %1$lld";
 "Connected as %@" = "%1$@ 계정으로 연결됨";
 "Connected locally" = "로컬로 연결됨";
 "Connecting..." = "연결 중...";
@@ -1137,7 +1126,6 @@
 "Edit files yourself with AI guidance and review" = "AI의 안내와 검토를 받으며 직접 파일을 편집하세요";
 "Edit jumps" = "점프 편집";
 "Edit keybindings.json" = "keybindings.json 편집";
-"Edit path" = "경로 편집";
 "Edit source code. Multi-cursor selections are announced as they change." = "소스 코드를 편집합니다. 멀티 커서 선택은 변경될 때마다 알림으로 표시됩니다.";
 "Edit the file name before the first save" = "첫 저장 전에 파일 이름을 편집하세요";
 "Edit with Assistant..." = "Assistant로 편집...";
@@ -1274,7 +1262,6 @@
 "Failed to launch the Harn binary: %@" = "Harn 바이너리를 시작하지 못했습니다: %1$@";
 "Failed to load execution evidence." = "실행 증거 불러오기 실패.";
 "Failed to load timeline." = "타임라인 불러오기 실패.";
-"Failed to prepare replay fixture: %@" = "재생 픽스처 준비 실패: %1$@";
 "Failed to query trust records." = "신뢰 기록 조회 실패.";
 "Failed to stage: %@" = "스테이징 실패: %1$@";
 "Failed to start orchestrator: %@" = "오케스트레이터 시작 실패: %1$@";
@@ -1321,7 +1308,6 @@
 "Findings" = "발견 사항";
 "Fingerprint" = "지문";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "정확한 요청의 지문입니다. 재생된 호출은 이 값과 일치해야 합니다. 클릭하여 복사하세요.";
-"Finish editing path" = "경로 편집 완료";
 "Finish or stop the current run before forgetting its history." = "기록을 잊기 전에 현재 실행을 완료하거나 중지하세요.";
 "Finish setup without opening the demo project" = "데모 프로젝트를 열지 않고 설정 완료";
 "Finished" = "완료됨";
@@ -1573,7 +1559,6 @@
 "Invalid GitHub API URL" = "잘못된 GitHub API URL";
 "Invalid HITL MCP response payload." = "잘못된 HITL MCP 응답 페이로드입니다.";
 "Invalid HITL notification payload." = "잘못된 HITL 알림 페이로드입니다.";
-"Invalid JSON on line %lld." = "%1$lld행의 JSON이 잘못되었습니다.";
 "Invalid regex" = "유효하지 않은 정규식";
 "Invalid remote pointer URL." = "잘못된 원격 포인터 URL입니다.";
 "Invalid response from GitHub" = "GitHub에서 잘못된 응답";
@@ -1660,7 +1645,6 @@
 "Lines %lld-%lld" = "줄 %1$lld-%2$lld";
 "Lines %lld–%lld" = "줄 %1$lld–%2$lld";
 "Listening on device" = "기기에서 수신 대기 중";
-"Live" = "실시간";
 "Ln %lld" = "줄 %1$lld";
 "Ln %lld, Col %lld" = "줄 %1$lld, 열 %2$lld";
 "Load skill" = "기능 로드";
@@ -1767,9 +1751,6 @@
 "Missing approval" = "승인이 필요합니다";
 "Missing bundled HITL MCP server script." = "번들된 HITL MCP 서버 스크립트를 찾을 수 없습니다.";
 "Missing manifest secret env vars: %@" = "누락된 매니페스트 비밀 환경 변수: %1$@";
-"Mock" = "모의";
-"Mock LLM fixture not found." = "모의 LLM 픽스처를 찾을 수 없습니다.";
-"Mock fixture" = "모의 픽스처";
 "Modal" = "모달";
 "Mode" = "모드";
 "Model" = "모델";
@@ -1875,7 +1856,6 @@
 "No activity yet" = "아직 활동 없음";
 "No agent sessions yet" = "아직 에이전트 세션이 없습니다.";
 "No agent-authored workflow proposals waiting for review." = "검토 대기 중인 에이전트 작성 워크플로 제안이 없습니다.";
-"No annotations on this event." = "이 이벤트에는 주석이 없습니다.";
 "No approval blockers or dead-lettered events." = "승인 차단 사유나 dead-letter 처리된 이벤트가 없습니다.";
 "No artifacts recorded for this delegated task." = "이 위임된 작업에 대해 기록된 아티팩트가 없습니다.";
 "No auto-learned preferences saved yet." = "아직 저장된 자동 학습 기본 설정이 없습니다.";
@@ -1953,7 +1933,6 @@
 "No pending changes" = "보류 중인 변경 사항이 없습니다";
 "No pending fragments" = "보류 중인 조각이 없습니다";
 "No pending handoffs" = "보류 중인 전달이 없습니다";
-"No pending overlay writes at this point." = "이 시점에 보류 중인 오버레이 쓰기가 없습니다.";
 "No pending permission requests." = "보류 중인 권한 요청이 없습니다.";
 "No pending requests" = "보류 중인 요청이 없습니다";
 "No personas available" = "사용 가능한 페르소나가 없습니다";
@@ -2217,7 +2196,6 @@
 "Output tokens" = "출력 토큰";
 "Outside spend" = "외부 지출";
 "Outside the workspace" = "작업 영역 밖";
-"Overlay Diff" = "오버레이 차이";
 "Override" = "재정의";
 "Override drain decision" = "드레인 결정 재정의";
 "Override executable-file filtering and keep breakpoint controls enabled in docs, config, and other non-executable files." = "실행 파일 필터링을 재정의하고 문서, 설정 및 기타 비실행 파일에서 중단점 제어를 계속 활성화합니다.";
@@ -2260,7 +2238,6 @@
 "Path:" = "경로:";
 "Pause" = "일시 중지";
 "Pause all panes" = "모든 창 일시 중지";
-"Pause teaching replay" = "teaching replay 일시 중지";
 "Pause to evaluate" = "평가를 위해 일시 중지";
 "Paused" = "일시 중지됨";
 "Paused for subagent input" = "서브 에이전트 입력 대기 중";
@@ -2309,7 +2286,6 @@
 "Planned action" = "예정된 작업";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "에이전트 실행이 완료되거나 실패하거나 취소되면 미묘한 시스템 사운드를 재생합니다.";
 "Play sound" = "사운드 재생";
-"Play teaching replay" = "teaching replay 재생";
 "Port" = "포트";
 "Pre-flight" = "사전 점검";
 "Predicate" = "술어";
@@ -2342,7 +2318,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "개인정보 사용이 허용되었습니다. 이것이 모델에 연결할 수 있음을 의미하지는 않습니다.";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "개인정보: 제안 프롬프트는 %1$@로 전송됩니다. 제공업체의 데이터 정책을 확인하세요.";
 "Privacy: suggestions stay on this machine." = "개인정보: 제안은 이 기기에만 유지됩니다.";
-"Pro" = "Pro";
 "Proactive environment suggestions" = "선제적 환경 제안";
 "Probe Typecheck Selection" = "타입체크 선택 항목 조사";
 "Probe facts" = "사실 조사";
@@ -2464,7 +2439,6 @@
 "Refresh conventions" = "규칙 새로고침";
 "Refresh policy" = "정책 새로고침";
 "Refresh pull requests" = "풀 리퀘스트 새로고침";
-"Refresh replay tapes" = "재생 테이프 새로고침";
 "Refresh skill catalog" = "스킬 카탈로그 새로고침";
 "Region" = "지역";
 "Regular expression" = "정규식";
@@ -2557,9 +2531,6 @@
 "Replay event" = "이벤트 다시 재생";
 "Replay failed." = "리플레이에 실패했습니다.";
 "Replay of" = "재생 대상";
-"Replay tape" = "재생 테이프";
-"Replay tape has no LLM records." = "리플레이 테이프에 LLM 기록이 없습니다.";
-"Replay tape not found." = "리플레이 테이프를 찾을 수 없습니다.";
 "Reply" = "답장";
 "Reply..." = "답장...";
 "Repo" = "저장소";
@@ -2981,12 +2952,10 @@
 "Sibling-project detection" = "형제 프로젝트 감지";
 "Side effects" = "부작용";
 "Side-effect ceiling" = "부작용 상한";
-"Sign in to enable Pro features" = "Pro 기능을 사용하려면 로그인하세요";
-"Sign in to sync your settings across devices." = "기기 간에 설정을 동기화하려면 로그인하세요.";
 "Allow online AI?" = "온라인 AI를 허용할까요?";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "온라인 AI는 질문과 첨부된 파일을 받습니다. 이 선택은 설정에서 변경할 수 있습니다.";
 "Allow online AI" = "온라인 AI 허용";
-"Use AI paid for by Burin during the beta." = "베타 기간에는 Burin이 비용을 부담하는 AI를 사용합니다.";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "사용자의 키로 설정한 모델 제공업체를 사용합니다. 요금은 각 제공업체가 직접 청구합니다.";
 "Keep AI requests on this Mac." = "AI 요청을 이 Mac 안에서만 처리합니다.";
 "More privacy choices" = "추가 개인정보 보호 옵션";
 "Signer fingerprint" = "서명자 지문";
@@ -3163,7 +3132,6 @@
 "Task / prompt" = "작업 / 프롬프트";
 "Task title is required." = "작업 제목이 필요합니다.";
 "Tasks" = "작업";
-"Teaching Frame" = "학습 프레임";
 "Team" = "팀";
 "Teardown command" = "정리 명령";
 "Teardown commands" = "정리 명령들";
@@ -3180,8 +3148,6 @@
 "Test command" = "테스트 명령";
 "Test commands" = "테스트 명령들";
 "Test run" = "테스트 실행";
-"Testbench annotation header is invalid." = "테스트벤치 주석 헤더가 잘못되었습니다.";
-"Testbench annotation record is invalid." = "테스트벤치 주석 레코드가 잘못되었습니다.";
 "Testing…" = "테스트 중…";
 "Tests run: %lld" = "실행한 테스트: %1$lld";
 "Tests: %lld" = "테스트: %1$lld";
@@ -3270,7 +3236,6 @@
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "이 설정은 선택한 모델을 거부합니다. 카탈로그에는 해당 모델이 API 트래픽으로 학습한다는 기록이 있으며, 이를 중지할 수 있는 제어 기능이 없습니다. 요청을 보내려면 다른 모델을 선택하세요.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "이 프로젝트는 확장(%1$lld)을 권장합니다: %2$@. 검토하려면 Extensions → Marketplace를 여세요.";
 "This project requires the following tools:" = "이 프로젝트에는 다음 도구가 필요합니다:";
-"This recording has an invalid event." = "이 녹음에는 잘못된 이벤트가 있습니다.";
 "This recording is empty." = "이 녹음은 비어 있습니다.";
 "This recording kept only a fingerprint of the request, not the request itself." = "이 기록에는 요청 자체가 아니라 요청의 지문만 보관되어 있습니다.";
 "This recording's header is invalid." = "이 녹음의 헤더가 잘못되었습니다.";
@@ -3717,7 +3682,6 @@
 "validation ok" = "검증 성공";
 "value" = "값";
 "via %@, %@" = "via %1$@, %2$@";
-"vtime" = "vtime";
 "waiting for remote graph…" = "원격 그래프를 기다리는 중…";
 "warning" = "경고";
 "workspace, %@" = "작업공간, %1$@";
@@ -3932,18 +3896,13 @@
 "Type a check for this task, such as a test that fails today." = "이 작업에 맞는 검사를 입력하세요. 예: 지금은 실패하는 테스트.";
 "Passed before the agent worked" = "에이전트 작업 전부터 통과";
 "Permissions & privacy" = "권한 및 개인정보 보호";
-"Calls" = "호출";
-"Teaching" = "학습";
 "Model call" = "모델 호출";
 "No call ran live, so there are no new answers to compare." = "실시간으로 실행된 호출이 없어 비교할 새 답변이 없습니다.";
-"More for these runs" = "이 실행에 대한 추가 작업";
 "Close the new run form" = "새 실행 양식 닫기";
 "See every call, edit its prompt text, and replay with your edits." = "각 호출을 보고 프롬프트 텍스트를 편집한 뒤 편집 내용으로 다시 실행합니다.";
 "Click prompt text below to edit it." = "아래 프롬프트 텍스트를 클릭해 편집하세요.";
 "Open run" = "실행 열기";
 "This run has no model calls." = "이 실행에는 모델 호출이 없습니다.";
-"Show its events" = "이벤트 보기";
-"Show runs as" = "실행 표시 방식";
 "Call details" = "호출 세부 정보";
 "%lld prompt files" = "프롬프트 파일 %lld개";
 "Removed lines are the original's; added lines are the replay's." = "삭제된 줄은 원본, 추가된 줄은 다시 실행한 결과입니다.";
@@ -4013,3 +3972,7 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "‘%@’을(를) 삭제할 수 없습니다. 이 Mac에 그대로 저장되어 있습니다.";
 "“%@” could not be renamed." = "‘%@’의 이름을 변경할 수 없습니다.";
 "Loading messages…" = "메시지를 불러오는 중…";
+"This project uses prepared answers, not a model." = "이 프로젝트는 모델이 아니라 준비된 답변을 사용합니다.";
+"Use a real model" = "실제 모델 사용";
+"No file with prepared answers is set." = "준비된 답변 파일이 설정되지 않았습니다.";
+"The file with prepared answers is missing." = "준비된 답변 파일이 없습니다.";

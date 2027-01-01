@@ -35,10 +35,7 @@ pub use accessibility::{
     persist_accessibility_mode, AccessibilityMode, EnvProbe,
 };
 pub use activity::{activity_label, format_elapsed, TurnActivity};
-pub use advisory::{
-    advisory_label, advisory_lines, advisory_style, parse_runtime_advisory, user_message_text,
-    RuntimeAdvisory,
-};
+pub use advisory::user_message_text;
 pub use approval::{
     decision_response, permission_cancelled, permission_grant_option_id, permission_grant_response,
     permission_reject_option_id, permission_response, ApprovalExecutionContext, ApprovalOption,
@@ -63,16 +60,15 @@ pub use spend::{
 };
 pub use status_line::{separator as status_separator, Segment, SegmentKind, StatusLine};
 pub use termcaps::{
-    decode_kitty_modifiers, downsample, osc8, parse_kitty_csi_u, plain_link, process_env,
-    render_link, resolve_color_profile, resolve_color_profile_from_env,
-    should_enable_kitty_keyboard, should_enable_mouse, should_enable_sync_output,
-    supports_hyperlinks, supports_hyperlinks_from_env, ColorProfile, Env, KittyKeyEvent,
-    KittyModifiers, TerminalCapabilities, SYNC_BEGIN, SYNC_END,
+    downsample, osc8, plain_link, process_env, render_link, resolve_color_profile,
+    resolve_color_profile_from_env, should_enable_kitty_keyboard, should_enable_mouse,
+    should_enable_sync_output, supports_hyperlinks, supports_hyperlinks_from_env, ColorProfile,
+    Env, TerminalCapabilities,
 };
 pub use theme::{mode_accent, resolve_theme, resolve_theme_in_env, Palette, Theme};
 pub use tool_call::{
-    coalesced_read_row, compact_block, compact_row, is_transcript_read_only_tool, named_group_row,
-    result_preview, status_glyph, verbose_block, ToolCallView, ToolResultSpoolView, ToolStatus,
+    coalesced_read_row, compact_block, compact_row, named_group_row, result_preview, status_glyph,
+    verbose_block, ToolCallView, ToolResultSpoolView, ToolStatus,
 };
 pub use transcript::{
     render_transcript, transcript_text, visible_turns_from_env, TranscriptCache,
