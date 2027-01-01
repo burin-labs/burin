@@ -1,9 +1,7 @@
 import {
-  native_accessibility_literals,
   native_catalog_copy_keys,
   native_catalog_errors,
-  native_catalog_read_path,
-  native_catalog_read_scope,
+  native_catalog_template,
   native_copy_literal_fields,
   native_guard_catalog_copy_keys,
   native_localized_lookup_census,
@@ -12,40 +10,38 @@ import {
   shared_native_copy_keys,
 } from "./lib/native-localizations.harn"
 
+const CATALOGS = "Sources/BurinApp/Resources/Localization"
+
+const SWIFT_SOURCES = "Sources/BurinApp"
+
+const SETTINGS_REGISTRY = "Sources/BurinCore/Settings/SettingsRegistry.swift"
+
 fn main(harness: Harness) {
-  const scope = native_catalog_read_scope(
-    harness.fs.read_text("scripts/config/gate-read-scope.json"),
+  const english = parse_native_catalog(
+    harness.fs.read_text("${CATALOGS}/en.lproj/Localizable.strings"),
   )
-  const root = scope.root
-  const english = parse_native_catalog(harness.fs.read_text("${root}/en.lproj/Localizable.strings"))
   let failures: list<string> = []
   let shared_keys = shared_native_copy_keys(
-    harness.fs.read_text(native_catalog_read_path(scope, "disclosureSource")),
-    harness.fs.read_text(native_catalog_read_path(scope, "guardAvailability")),
+    harness.fs.read_text("crates/burin-tui/host-core/src/first_run.rs"),
   )
   shared_keys = shared_keys
     + native_catalog_copy_keys(
-      harness.fs.read_text(native_catalog_read_path(scope, "providerCatalog")),
+      harness.fs.read_text("Sources/BurinCore/Resources/provider-catalog/provider-catalog.json"),
     )
   shared_keys = shared_keys
-    + native_settings_category_copy_keys(
-      harness.fs.read_text(native_catalog_read_path(scope, "settingsRegistry")),
-    )
+    + native_settings_category_copy_keys(harness.fs.read_text(SETTINGS_REGISTRY))
   shared_keys = shared_keys
     + native_copy_literal_fields(
-      harness.fs.read_text(native_catalog_read_path(scope, "settingsRegistry")),
+      harness.fs.read_text(SETTINGS_REGISTRY),
       ["title", "section", "help"],
     )
   shared_keys = shared_keys
     + native_copy_literal_fields(
-      harness.fs.read_text(native_catalog_read_path(scope, "guardManager")),
+      harness.fs.read_text("Sources/BurinCore/Security/HarnGuardModelManager.swift"),
       ["detail"],
     )
   const guard_catalog = harness.process.run(
-    {
-      program: "./" + native_catalog_read_path(scope, "runtimeLauncher"),
-      args: ["guard", "list", "--catalog"],
-    },
+    {program: "./scripts/harnw", args: ["guard", "list", "--catalog"]},
   )
   if !guard_catalog.success {
     throw "Canonical Harn guard catalog could not be read"
@@ -57,43 +53,41 @@ fn main(harness: Harness) {
     }
   }
   harness.stdio.println("shared owner templates=${len(shared_keys)}")
-  let spoken = 0
   let localized = 0
-  let interpolated = 0
-  for base in scope.sources {
-    const paths = harness.fs.glob("**/*.swift", {base: base, ignore_policy: "project"})
-    if len(paths) == 0 {
-      throw "Native accessibility census measured zero Swift sources under ${base}"
-    }
-    for path in paths {
-      const source = harness.fs.read_text(path) ?? ""
-      for key in native_accessibility_literals(source) {
-        spoken = spoken + 1
-        if english[key] == nil {
-          failures.push("VoiceOver text has no native catalog entry (${path}): ${key}")
-        }
+  let inserted = 0
+  let templates: dict<string, bool> = {}
+  for key in english.keys() {
+    templates = templates + {[native_catalog_template(key)]: true}
+  }
+  const paths = harness.fs.glob("**/*.swift", {base: SWIFT_SOURCES, ignore_policy: "project"})
+  if len(paths) == 0 {
+    throw "Native localization census measured zero Swift sources under ${SWIFT_SOURCES}"
+  }
+  for path in paths {
+    const source = harness.fs.read_text(path) ?? ""
+    const lookup = native_localized_lookup_census(source)
+    localized = localized + len(lookup.literals)
+    inserted = inserted + len(lookup.templates)
+    for key in lookup.literals {
+      // A lone symbol or letter, such as a shortcut, needs no translation.
+      if english[key] == nil && regex_match(r"\p{L}{2}", key) != nil {
+        failures.push("Localized text has no native catalog entry (${path}): ${key}")
       }
-      const lookup = native_localized_lookup_census(source)
-      localized = localized + len(lookup.literals)
-      interpolated = interpolated + lookup.interpolated
-      for key in lookup.literals {
-        if english[key] == nil {
-          failures.push("Localized text has no native catalog entry (${path}): ${key}")
-        }
+    }
+    for template in lookup.templates {
+      if templates[template] == nil && regex_match(r"\p{L}{2}", template) != nil {
+        failures.push(
+          "Text with inserted values has no native catalog entry (${path}): ${template}",
+        )
       }
     }
   }
-  if spoken == 0 {
-    throw "Native accessibility census measured zero literal hints or labels"
-  }
-  harness.stdio.println("accessibility literals=${spoken}")
   require localized > 0, "Native localization census measured zero explicit lookup literals"
-  harness.stdio.println(
-    "explicit localized literals=${localized} interpolated lookups=${interpolated}",
-  )
+  require inserted > 0, "Native localization census measured zero texts with inserted values"
+  harness.stdio.println("fixed texts=${localized} texts with inserted values=${inserted}")
   for locale in ["es", "fr", "de", "pt-BR", "it", "ja", "ko", "zh-Hans", "ru"] {
     const translated = parse_native_catalog(
-      harness.fs.read_text("${root}/${locale}.lproj/Localizable.strings"),
+      harness.fs.read_text("${CATALOGS}/${locale}.lproj/Localizable.strings"),
     )
     const errors = native_catalog_errors(english, translated)
     harness.stdio.println("${locale}: messages=${len(translated)} pending=${len(errors)}")

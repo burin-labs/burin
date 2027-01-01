@@ -3,6 +3,8 @@ import {
   declared_session_goal_acceptance,
   declared_session_goal_objective,
   get_session_goal,
+  project_check_at_chat_start,
+  remember_project_check_at_chat_start,
   session_goal_id_from,
   session_goal_verify_command,
   session_goal_verify_command_is_declared,
@@ -336,6 +338,14 @@ pub fn seed_session_goal_verify_command(
   const sid = session_goal_id_from(harness.agent, input, session_id)
   if !sid {
     return nil
+  }
+  if project_check_at_chat_start(harness.runtime, sid) == nil {
+    const set = project_verify_set(harness)
+    const declared = project_verify_set_is_declared(set) ? project_verify_set_execution_command(
+      harness,
+      set,
+    ) : ""
+    remember_project_check_at_chat_start(harness.runtime, sid, declared)
   }
   // The declared objective lands first so every later branch — including the
   // early return below — stores and receipts the operator's words rather than

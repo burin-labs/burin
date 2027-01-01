@@ -47,7 +47,6 @@ Commands:
   plan-review             Review an editable markdown plan with the cross-family reviewer
   pr-monitor              Monitor pull request health
   triage                  Render a PR/issue triage feed report
-  repo-hud                Preview Project HUD context lines and fact diagnostics
   repl                    Run REPL-compatible commands
   sandbox                 Run commands inside the agent's sandbox and report what they can reach
   scan                    Scan the project workspace (drives the in-process harn engine)
@@ -114,7 +113,6 @@ Options:
 | [`plan-review`](#plan-review) | harn-delegated | Review an editable markdown plan. |
 | [`pr-monitor`](#pr-monitor) | harn-delegated | Monitor pull request health. |
 | [`triage`](#triage) | implemented | Render a PR/issue triage feed report. |
-| [`repo-hud`](#repo-hud) | harn-delegated | Preview Project HUD context lines and fact diagnostics. |
 | [`repl`](#repl) | harn-delegated | Run REPL-compatible commands. |
 | [`sandbox`](#sandbox) | engine-driven | Run commands inside the agent's sandbox and report what they can reach. |
 | [`scan`](#scan) | engine-driven | Scan the project workspace. |
@@ -1494,54 +1492,6 @@ Options:
           Print help
 ```
 
-### `repo-hud`
-
-```text
-Positionals are directories, defaulting to `.`. Note that a bare directory is consumed as the action verb, so use `repo-hud preview <dir>` to scope it. Flags: `--level <off|deterministic|stored_facts|path_scoped>`, `--entry-limit <n>` (default 8), `--line-budget <n>` (default 220). Shows exactly the Project HUD block that would be injected into the model's context, its token cost, and how fresh each fact is. Read-only.
-
-Usage: burin headless repo-hud [OPTIONS] [ACTION] [DIRECTORY]
-
-Arguments:
-  [ACTION]
-          Action to perform
-
-          [default: preview]
-          [possible values: preview]
-
-  [DIRECTORY]
-          Directory to inspect (defaults to the project root)
-
-Options:
-      --level <LEVEL>
-          Fact-detail level
-
-          [possible values: off, deterministic, stored_facts, path_scoped]
-
-  -p, --project <PROJECT>
-          Project root (defaults to CWD). Mirrors the TS `--project/-p` global
-
-      --entry-limit <ENTRY_LIMIT>
-          Maximum number of facts to include
-
-      --print-json
-          Emit compact single-line JSON instead of pretty-printed JSON
-
-      --line-budget <LINE_BUDGET>
-          Maximum rendered line budget
-
-      --trust-workspace
-          Acknowledge that this non-interactive invocation may execute workspace code and configuration. Default-off; no trust-ledger decision persists
-
-      --workspace-as-data
-          Read the workspace as data only, for a checkout you do not own. Refuses command, network, desktop-control and edit tools by policy, and loads no configuration from the workspace: no MCP servers, skills, permission policy, provider catalog or endpoints, `.env`, or `harn` binary
-
-      --ignore-workspace-config
-          Load no configuration from the workspace, while a trusted run may still execute its commands: no MCP servers, skills, permission policy, provider catalog or endpoints, `.env`, or `harn` binary come from it. For a checkout you run but do not let steer this process, such as a pull request reviewed while a model key is in the environment
-
-  -h, --help
-          Print help (see a summary with '-h')
-```
-
 ### `repl`
 
 ```text
@@ -1957,7 +1907,7 @@ Options:
 
 | Code | Meaning |
 | ---: | --- |
-| `0` | The command succeeded; for `agent`, the task completed. A run that changed no files and only reports a failing check also exits `0`. |
+| `0` | The command succeeded; for `agent`, it ended normally and its checks did not refuse the work. A run that a limit stopped also exits `0` if its checks had already passed. A run that changed no files and only reports a failing check also exits `0`. Exit `0` does not say the goal was met. The JSON `goal_outcome` stays `unknown` unless a run declares requirements, which no Burin mode does. Read `completed`, and the check results in `completion_receipt`. |
 | `1` | The command failed, or the agent stopped before completing the task. A run that changed files exits `1` while a check still fails. Read the JSON `terminal` record to tell a policy stop from a failure. |
 | `2` | The arguments were invalid; nothing ran. |
 | `70` | The agent ran but produced no final response. |

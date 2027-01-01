@@ -12,8 +12,11 @@
 import AppKit
 import SwiftUI
 
+/// A responder because macOS sends a tracking area's owner the methods of
+/// `NSResponder` by name. An owner without them raises an error at every event,
+/// which also ends an alert that opens under the pointer.
 @MainActor
-final class HoverEvalController: NSObject {
+final class HoverEvalController: NSResponder {
     private weak var textView: NSTextView?
     private var trackingArea: NSTrackingArea?
     // `nonisolated(unsafe)`: written only on the main actor; also read in
@@ -29,6 +32,8 @@ final class HoverEvalController: NSObject {
         popover.animates = false
         installTrackingArea()
     }
+
+    required init?(coder: NSCoder) { nil }
 
     // Plain (nonisolated) deinit on purpose: an `isolated`-annotated deinit aborts on
     // pre-macOS-26 Swift runtimes when the last release happens in a
@@ -54,7 +59,7 @@ final class HoverEvalController: NSObject {
         trackingArea = area
     }
 
-    @objc func mouseMoved(with event: NSEvent) {
+    override func mouseMoved(with event: NSEvent) {
         guard DebugManager.shared.isPaused, let textView else {
             cancel()
             return
@@ -63,7 +68,7 @@ final class HoverEvalController: NSObject {
         scheduleHover(at: location)
     }
 
-    @objc func mouseExited(with _: NSEvent) { cancel() }
+    override func mouseExited(with _: NSEvent) { cancel() }
 
     private func scheduleHover(at location: NSPoint) {
         debounceTimer?.invalidate()
@@ -75,7 +80,7 @@ final class HoverEvalController: NSObject {
     private func cancel() {
         debounceTimer?.invalidate()
         debounceTimer = nil
-        popover.performClose(nil)
+        if popover.isShown { popover.performClose(nil) }
         lastIdentifier = nil
     }
 

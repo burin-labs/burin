@@ -14,8 +14,7 @@ private let workspaceRuntimeLog = Logger(subsystem: "com.burin.code", category: 
 extension ConversationManager {
     func applyWorkspace(
         _ workspace: Workspace,
-        recreateToolExecutor: Bool,
-        announceOpenRecent: Bool = false
+        recreateToolExecutor: Bool
     ) {
         if self.workspace?.runtimeScope != workspace.runtimeScope, recreateToolExecutor || activeVMBridge == nil {
             workspaceRuntimeLog.info("retire runtime: workspace roots changed turnActive=\(self.activeVMBridge != nil, privacy: .public)")
@@ -40,13 +39,6 @@ extension ConversationManager {
         }
 
         let projectRoot = workspace.primary.path
-        if workspaceSideEffectsEnabled, announceOpenRecent {
-            NotificationCenter.default.post(
-                name: .openRecentProject,
-                object: nil,
-                userInfo: ["path": projectRoot]
-            )
-        }
         if recreateToolExecutor || toolExecutor == nil {
             toolExecutor = ToolExecutor(workspace: workspace)
         } else {

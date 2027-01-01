@@ -87,7 +87,8 @@ final class AgentFollowStateTests: XCTestCase {
     }
 
     func testFollowingWithAutoOpenOpensEditorOnActiveObservation() {
-        let state = AgentFollowState(projectRoot: "/repo", defaults: defaults)
+        let conversation = ConversationManager(defaults: defaults)
+        let state = AgentFollowState(projectRoot: "/repo", conversation: conversation, defaults: defaults)
         state.isFollowing = true
         state.autoOpen = true
 

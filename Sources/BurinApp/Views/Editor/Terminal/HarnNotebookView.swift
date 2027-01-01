@@ -189,6 +189,7 @@ struct NotebookCellView: View {
                 onFoldToggle: nil,
                 onRunTest: nil,
                 onEditorAction: nil,
+                isFocusedPane: false, // a cell is not the file in use
                 gutterData: gutterData
             )
             .frame(minHeight: 112)

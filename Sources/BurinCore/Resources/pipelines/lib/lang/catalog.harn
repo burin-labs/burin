@@ -970,6 +970,14 @@ pub fn framework_parser_catalog(harness: Harness) -> list {
   return parser_entries
 }
 
+/** True for a file in a folder that a language's own tools fill, such as `__pycache__`. */
+pub fn catalog_generated_path(harness: Harness, path: string) -> bool {
+  const folders = path.replace("\\", "/").split("/")
+  return language_profile_entries(harness).any(
+    { entry -> (entry?.generated_directory_names ?? []).any({ name -> folders.contains(name) }) },
+  )
+}
+
 /** Return all language package manifests plus framework hint paths used by enrichment. */
 pub fn catalog_enrichment_manifest_names(harness: Harness) -> list<string> {
   const profiles = language_profile_entries(harness)

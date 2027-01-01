@@ -111,7 +111,7 @@ fn run_repeating_model(
     "Fix the calculation and verify it",
     {verify_command: VERIFY_COMMAND},
   )
-  install_workflow_stage_sinks(harness, session_id, "agent")
+  install_workflow_stage_sinks(harness, session_id)
   return with_llm_script(
     harness.llm,
     repeated_calls(tool_name, max_iterations + 8),

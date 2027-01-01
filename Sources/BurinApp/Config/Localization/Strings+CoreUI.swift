@@ -154,6 +154,7 @@ extension L10n {
         static let agent = String(localized: "Agent")
         static let editor = String(localized: "Editor")
         static let modelsAndKeys = String(localized: "Models & keys")
+        static let changeSpendingLimit = String(localized: "Change spending limit")
         static let tools = String(localized: "Tools")
         static let permissions = String(localized: "Permissions")
         static let skillTrust = String(localized: "Skill trust")
@@ -214,5 +215,20 @@ extension L10n {
         static let collapsed = String(localized: "Collapsed")
         static func file(_ name: String) -> String { String(localized: "File: \(name)") }
         static func folder(_ name: String) -> String { String(localized: "Folder: \(name)") }
+    }
+}
+
+extension L10n {
+    enum LeaveProject {
+        static let unsavedChanges = String(localized: "You have unsaved changes")
+        static let changesWillBeLost = String(localized: "Your changes will be lost if you don’t save them.")
+        static let stillWorking = String(localized: "The assistant is still working")
+        static let stopsReply = String(localized: "The reply being written now will stop.")
+        static let stopReply = String(localized: "Stop Reply")
+        static let saveAll = String(localized: "Save All")
+        static let chooseAnotherPlace = String(localized: "Choose another name or folder, or cancel and save that file first.")
+        static func placeHasUnsavedChanges(_ fileName: String) -> String {
+            String(localized: "\(fileName) is open with unsaved changes")
+        }
     }
 }

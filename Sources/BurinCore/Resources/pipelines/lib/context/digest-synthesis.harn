@@ -395,6 +395,7 @@ fn deduplicate_digests(digests: list) -> list {
             language: first?.language,
             task_type: first?.task_type,
             directory: parent ? parent : nil,
+            source_directories: directories,
             body: promoted_body(to_string(first?.body ?? ""), parent),
             test_command: first?.test_command,
           },
