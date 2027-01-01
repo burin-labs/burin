@@ -216,8 +216,8 @@ public final class HooksEngine: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let settingsData = try encoder.encode(updated)
-        let directory = (settingsPath as NSString).deletingLastPathComponent
-        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        if scope == .user { return try ProjectHousekeeping.writeOwn(settingsData, to: settingsPath) }
+        try ProjectHousekeeping.makeFolder(".burin", in: projectRoot)
         try ProjectFile.write(settingsData, to: settingsPath, by: .person())
     }
 

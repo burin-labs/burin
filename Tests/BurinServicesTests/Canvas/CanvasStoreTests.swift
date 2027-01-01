@@ -2,7 +2,8 @@ import XCTest
 #if canImport(CoreGraphics)
 import CoreGraphics
 #endif
-@testable import CanvasCore
+import BurinServices
+import CanvasCore
 import CollaborationEngine
 
 final class CanvasStoreTests: XCTestCase {

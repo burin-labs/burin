@@ -3997,3 +3997,5 @@
 "Stop Reply" = "Arrêter la réponse";
 "%@ is open with unsaved changes" = "%1$@ est ouvert avec des modifications non enregistrées";
 "Choose another name or folder, or cancel and save that file first." = "Choisissez un autre nom ou dossier, ou annulez et enregistrez d’abord ce fichier.";
+"Burin can't save its data for this project" = "Burin ne peut pas enregistrer ses données pour ce projet";
+"%@ is a link. Replace it with a real folder." = "%1$@ est un lien. Remplacez-le par un vrai dossier.";

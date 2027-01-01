@@ -100,22 +100,17 @@ final class WorkerDirectiveStore {
     private func writeCancelMarker(for directive: WorkerDirective) throws {
         let url = cancelMarkerURL(for: directive.workerId)
         let payload = try encoder.encode(directive)
-        try payload.write(to: url, options: .atomic)
+        try ProjectHousekeeping.write(payload, to: path(of: url), in: projectRoot)
     }
 
     private func appendLine(data: Data, to url: URL) throws {
         var line = data
         line.append(0x0A) // newline
 
-        if FileManager.default.fileExists(atPath: url.path) {
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: line)
-        } else {
-            try line.write(to: url, options: .atomic)
-        }
+        try ProjectHousekeeping.append(line, to: path(of: url), in: projectRoot)
     }
+
+    private func path(of url: URL) -> String { ".burin/worker-directives/\(url.lastPathComponent)" }
 
     private func sanitized(_ workerId: String) -> String {
         workerId

@@ -188,13 +188,7 @@ public final class DashboardHostService: @unchecked Sendable {
             return error("Dashboard task card not found: \(cardID)")
         }
 
-        let manifestURL = try store.widgetManifestURL(widgetID: widgetID)
-        try fileManager.createDirectory(
-            at: manifestURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        let manifestData = try jsonData(from: manifest, prettyPrinted: true)
-        try manifestData.write(to: manifestURL, options: .atomic)
+        try store.saveWidgetManifest(jsonData(from: manifest, prettyPrinted: true), widgetID: widgetID)
 
         let manifestPath = "widgets/\(widgetID)/manifest.json"
         var card = match.card

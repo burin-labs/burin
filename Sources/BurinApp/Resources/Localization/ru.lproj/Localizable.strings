@@ -3996,3 +3996,5 @@
 "Stop Reply" = "Остановить ответ";
 "%@ is open with unsaved changes" = "Файл %1$@ открыт и содержит несохранённые изменения";
 "Choose another name or folder, or cancel and save that file first." = "Выберите другое имя или папку либо отмените и сначала сохраните этот файл.";
+"Burin can't save its data for this project" = "Burin не может сохранить свои данные для этого проекта";
+"%@ is a link. Replace it with a real folder." = "%1$@ является ссылкой. Замените её обычной папкой.";

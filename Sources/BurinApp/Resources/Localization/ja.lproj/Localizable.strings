@@ -3997,3 +3997,5 @@
 "Stop Reply" = "返信を停止";
 "%@ is open with unsaved changes" = "%1$@ は未保存の変更がある状態で開いています";
 "Choose another name or folder, or cancel and save that file first." = "別の名前またはフォルダを選ぶか、キャンセルして先にそのファイルを保存してください。";
+"Burin can't save its data for this project" = "Burin はこのプロジェクトのデータを保存できません";
+"%@ is a link. Replace it with a real folder." = "%1$@ はリンクです。実際のフォルダーに置き換えてください。";

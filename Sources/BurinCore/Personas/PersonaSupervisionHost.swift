@@ -20,6 +20,7 @@ public enum PersonaSupervisionError: Error, LocalizedError, Equatable {
     case invalidJSON(String)
     case fixtureNotFound(String)
     case fixtureDecodeFailed(String)
+    case stateFolderUnusable(String)
 
     public var errorDescription: String? {
         switch self {
@@ -35,6 +36,8 @@ public enum PersonaSupervisionError: Error, LocalizedError, Equatable {
             return "Persona trigger fixture not found: \(path)"
         case .fixtureDecodeFailed(let detail):
             return "Persona trigger fixture decode failed: \(detail)"
+        case .stateFolderUnusable(let detail):
+            return "Persona state cannot be kept: \(detail)"
         }
     }
 }
@@ -192,6 +195,16 @@ public final class PersonaSupervisionHost: @unchecked Sendable {
         return .success(PersonaSupervisionLocator(personaName: personaName, manifestPath: path))
     }
 
+    private func prepareStateDirectory(projectRoot: String?) throws -> String {
+        let folder = stateDirectoryResolver(projectRoot)
+        if let projectRoot, !projectRoot.isEmpty, folder.hasPrefix(projectRoot + "/") {
+            try ProjectHousekeeping.makeFolder(String(folder.dropFirst(projectRoot.count + 1)), in: projectRoot)
+        } else {
+            try fileManager.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        }
+        return folder
+    }
+
     // MARK: - Read-only commands
 
     public func list(projectRoot: String?) -> Result<[[String: Any]], PersonaSupervisionError> {
@@ -212,11 +225,10 @@ public final class PersonaSupervisionHost: @unchecked Sendable {
         guard !manifests.isEmpty else {
             return .failure(.manifestNotFound("no harn.toml found for project '\(projectRoot ?? "(none)")'"))
         }
-        let stateDirectory = stateDirectoryResolver(projectRoot)
-        try? fileManager.createDirectory(
-            atPath: stateDirectory,
-            withIntermediateDirectories: true
-        )
+        let stateDirectory: String
+        do { stateDirectory = try prepareStateDirectory(projectRoot: projectRoot) } catch {
+            return .failure(.stateFolderUnusable(error.localizedDescription))
+        }
         var seenNames = Set<String>()
         var personas: [[String: Any]] = []
         var lastError: PersonaSupervisionError?
@@ -466,11 +478,10 @@ public final class PersonaSupervisionHost: @unchecked Sendable {
             return .failure(.manifestNotFound("no harn.toml found for project '\(projectRoot ?? "(none)")'"))
         }
 
-        let stateDirectory = stateDirectoryResolver(projectRoot)
-        try? fileManager.createDirectory(
-            atPath: stateDirectory,
-            withIntermediateDirectories: true
-        )
+        let stateDirectory: String
+        do { stateDirectory = try prepareStateDirectory(projectRoot: projectRoot) } catch {
+            return .failure(.stateFolderUnusable(error.localizedDescription))
+        }
 
         let result = runner(binaryPath, manifestPath, stateDirectory, arguments, environment())
         if result.exitCode != 0 {
