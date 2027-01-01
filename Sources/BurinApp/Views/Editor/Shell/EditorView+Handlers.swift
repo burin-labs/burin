@@ -355,6 +355,9 @@ extension EditorView {
         .onWindowCommand(.openFolder) { _ in
             fileSystem.openFolderDialog()
         }
+        .onWindowCommand(.openRecentProject) { notification in
+            if let path = notification.userInfo?["path"] as? String { fileSystem.openFolder(at: path) }
+        }
         .onWindowCommand(.newProject) { _ in
             showNewProjectWizard = true
         }
