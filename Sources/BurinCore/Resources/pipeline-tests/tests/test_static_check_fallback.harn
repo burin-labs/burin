@@ -440,6 +440,24 @@ pipeline test_static_check_fallback_captures_fatal_error(harness: Harness, task:
   )
 }
 
+/** An error that quotes the source is an error, not a missing compiler. */
+pipeline test_an_error_quoting_command_not_found_is_reported(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      exec_mock(
+        "/work/app.c:3:5: error: use of undeclared identifier 'foo'\n    3 | foo(\"command not found\");\n",
+        1,
+      ),
+    ],
+    { _ ->
+      const result = static_check_fallback(harness, "/work/app.c", "c")
+      assert(result.available, json_stringify(result))
+      assert_eq(result.error_count, 1, json_stringify(result))
+    },
+  )
+}
+
 /**
  * An unresolved-`#include` fatal with no `compile_commands.json` to resolve
  * project headers must SKIP rather than emit a misleading finding — the
