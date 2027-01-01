@@ -10,6 +10,7 @@ extension TwoProjectsTests {
     /// The person types a goal while a reply arrives and leaves the chat. Harn
     /// writes the goal when the turn ends, and the pane shows another chat then.
     func testAGoalHeldDuringAReplyGoesToTheChatItWasTypedIn() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         for opensNewChat in [false, true] {
             let pane = try await open("set-\(opensNewChat)")
             let other = try await chat("The other chat", in: pane)
@@ -32,6 +33,7 @@ extension TwoProjectsTests {
     }
 
     func testAGoalClearedDuringAReplyIsClearedInItsOwnChatOnly() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         for opensNewChat in [false, true] {
             let pane = try await open("clear-\(opensNewChat)")
             let other = try await chat("The other chat", in: pane)
@@ -50,6 +52,7 @@ extension TwoProjectsTests {
 
     /// Both windows show one project, so they share its list and its selection.
     func testATurnTakesItsGoalFromItsOwnWindowsChat() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         let first = try await open("alpha")
         let second = try await open("alpha")
         XCTAssertTrue(first.history === second.history)
@@ -142,6 +145,7 @@ extension TwoProjectsTests {
     }
 
     func testALateGoalIsNotShownInAnotherChat() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         for deletes in [true, false] {
             let pane = try await open("late-\(deletes)")
             let other = try await chat("The other chat", in: pane)
@@ -149,17 +153,19 @@ extension TwoProjectsTests {
             try await setGoal(in: pane.manager)
             let run = pane.manager.sessionGoalRun
             holdsGoal = true
-            var asked = 0
+            var asked = 0, late = 0, arrived = 0
             pane.manager.sessionGoalRun = { root, args, session in
                 asked += 1
                 let answer = await run(root, args, session)
+                if answer?.contains("Ship it") == true { late += 1 }
                 while self.holdsGoal { try? await Task.sleep(for: .milliseconds(20)) }
+                arrived += 1
                 return answer
             }
             pane.manager.refreshSessionGoalBanner()
             pane.manager.handleGoalCommand("/goal show")
-            try await waitUntil("the questions") { asked == 2 }
-            await settle(2)
+            // The chat may ask once more by itself: its goal is newer than its first question.
+            try await waitUntil("the goal in every answer") { asked >= 2 && late == asked }
             // Only the answers asked for before count from here on.
             pane.manager.sessionGoalRun = { _, _, _ in nil }
             if deletes {
@@ -169,6 +175,7 @@ extension TwoProjectsTests {
                 pane.panel.switchToChat(other)
             }
             holdsGoal = false
+            try await waitUntil("the late answers") { arrived == asked }
             await settle(1)
             XCTAssertNil(pane.manager.activeSessionGoal)
             XCTAssertEqual(lateLines(in: pane), [], "the answer is for the other chat")
@@ -182,6 +189,7 @@ extension TwoProjectsTests {
 
     /// Harn has not written the goal yet when its chat is deleted.
     func testAGoalStillBeingWrittenDoesNotBringADeletedChatBack() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         for leavesFirst in [false, true] {
             let pane = try await open("write-\(leavesFirst)")
             let other = try await chat("The other chat", in: pane)
@@ -258,6 +266,7 @@ extension TwoProjectsTests {
 /// the person types goes to the chat of the window they type in.
 extension TwoProjectsTests {
     func testAGoalInABlankChatStaysOutOfTheOtherWindowsChat() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         for hasRow in [false, true] {
             let (blank, other) = try await blankWindowBesideAChat("goal-\(hasRow)", hasRow: hasRow)
             blank.manager.handleGoalCommand("/goal set Ship it")
@@ -357,6 +366,7 @@ extension TwoProjectsTests {
 extension TwoProjectsTests {
     /// Opening a chat asks for its goal. That answer can come after the person has set one.
     func testAnOlderAnswerDoesNotHideANewGoal() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         for asks in [{ (pane: Pane) in pane.manager.refreshSessionGoalBanner() },
                      { (pane: Pane) in pane.manager.handleGoalCommand("/goal show") }] {
             let pane = try await open("older-\(panes.count)")

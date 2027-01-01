@@ -118,7 +118,7 @@ enum AssistiveCommandRouter {
         guard let resolved = resolveProjectScopedPath(path) else {
             return
         }
-        var userInfo: [String: Any] = ["filePath": resolved]
+        var userInfo: [String: Any] = ["filePath": resolved, Notification.isFromPerson: true]
         if let lineText = components.queryItems?.first(where: { $0.name == "line" })?.value,
            let line = Int(lineText) {
             userInfo["line"] = line

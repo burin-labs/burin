@@ -10,7 +10,7 @@ extension SettingsL10n {
         static let onboardingTitle = String(localized: "Allow online AI?")
         static let onboardingHelp = String(localized: "Online AI receives your question and the files included with it. You can change this choice in Settings.")
         static let onlineTitle = String(localized: "Allow online AI")
-        static let onlineHelp = String(localized: "Use AI paid for by Burin during the beta.")
+        static let onlineHelp = String(localized: "Use the model providers you set up with your own keys. Each provider bills you directly.")
         static let deviceOnlyHelp = String(localized: "Keep AI requests on this Mac.")
         static let advancedChoices = String(localized: "More privacy choices")
         static let tabTitle = String(localized: "Privacy")

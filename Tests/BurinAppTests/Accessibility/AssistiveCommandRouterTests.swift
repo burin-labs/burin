@@ -64,6 +64,7 @@ final class AssistiveCommandRouterTests: XCTestCase {
         ) { notification in
             XCTAssertEqual(notification.userInfo?["filePath"] as? String, expectedPath)
             XCTAssertEqual(notification.userInfo?["line"] as? Int, 12)
+            XCTAssertEqual(notification.userInfo?[Notification.isFromPerson] as? Bool, true, "typing goes to the file")
             expectation.fulfill()
         }
 

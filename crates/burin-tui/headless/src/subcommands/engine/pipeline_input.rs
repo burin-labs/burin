@@ -561,6 +561,7 @@ mod tests {
                 source: diff_path.display().to_string(),
                 base_task: None,
                 max_diff_bytes: 0,
+                protected: burin_tui_util::protected_paths::ProtectedPaths::default(),
             },
         )
         .expect("the workflow's materialized diff builds a context")
@@ -793,6 +794,7 @@ exit 0
                 base_task: None,
                 trigger_comment: None,
                 max_diff_bytes: 0,
+                protected: burin_tui_util::protected_paths::ProtectedPaths::default(),
             },
         )
         .expect("a fetched pull request builds a context");

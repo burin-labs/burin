@@ -8,6 +8,7 @@ import {
   host_codeindex_path_to_id,
 } from "../host/codeindex"
 import { load_scan_result_for_enrichment } from "../host/enrichment-strategy"
+import { may_show_file } from "../host/file-access"
 import { host_read_text } from "../host/workspace"
 import { CHURN_FACTS_CALL_ROLE } from "../runtime/call-roles"
 import { cached_structured_call } from "../runtime/llm-caller"
@@ -140,6 +141,9 @@ fn outline_symbols(code_index: HarnessCodeIndex, file_id: int, max_items: int = 
 
 /** Build one code-index-backed anchor for a file, or nil when the index cannot verify it. */
 pub fn churn_grounded_anchor_for_file(harness: Harness, path: string) -> dict? {
+  if !may_show_file(harness, path) {
+    return nil
+  }
   const file_id = host_codeindex_path_to_id(pick(harness, ["env", "code_index"]), path)
   if file_id == nil {
     return nil

@@ -491,8 +491,8 @@ final class TwoProjectsTests: XCTestCase {
         let path = HarnCanonicalSessionStore(projectRoot: pane.folder).databaseURL.path
         XCTAssertEqual(sqlite3_open_v2(path, &database, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         defer { sqlite3_close(database) }
-        // Harn may be writing to it.
-        sqlite3_busy_timeout(database, 5_000)
+        // Burin may be writing right now, and its own reads wait for that too.
+        sqlite3_busy_timeout(database, 5000)
         var statement: OpaquePointer?
         XCTAssertEqual(sqlite3_prepare_v2(database, sql, -1, &statement, nil), SQLITE_OK)
         defer { sqlite3_finalize(statement) }
@@ -650,6 +650,7 @@ extension TwoProjectsTests {
     }
 
     func testLeavingAChatKeepsItsGoal() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         let pane = try await open("alpha")
         let first = try await chat("With a goal", in: pane)
         try await setGoal(in: pane.manager)
@@ -672,6 +673,7 @@ extension TwoProjectsTests {
 
     /// What a deleted chat was written back as: a cleared goal and no message.
     func testAChatWithOnlyAClearedGoalIsNotListed() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         let pane = try await open("alpha")
         try await chat("A real chat", in: pane)
         let real = try XCTUnwrap(pane.manager.representedSessionID)
