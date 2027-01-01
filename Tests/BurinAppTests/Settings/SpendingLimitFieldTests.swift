@@ -66,8 +66,8 @@ final class SpendingLimitFieldTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentViewController = NSHostingController(
             rootView: SpendingLimitSettingsRow().environment(\.locale, Locale(identifier: region)))
-        TestWait.until("the amount's field") { field() != nil }
-        let field = try XCTUnwrap(field())
+        TestWait.until("the amount's field") { amountField() != nil }
+        let field = try XCTUnwrap(amountField())
         XCTAssertTrue(window.makeFirstResponder(field))
         let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
         editor.selectAll(nil)
@@ -83,7 +83,7 @@ final class SpendingLimitFieldTests: XCTestCase {
         return field
     }
 
-    private func field() -> NSTextField? {
+    private func amountField() -> NSTextField? {
         func search(_ view: NSView) -> NSTextField? {
             if let field = view as? NSTextField, field.isEditable { return field }
             return view.subviews.lazy.compactMap(search).first
