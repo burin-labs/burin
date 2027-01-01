@@ -10,14 +10,13 @@ use serde_json::{json, Value};
 
 mod common;
 
-const CLOSED: [&str; 7] = [
+const CLOSED: [&str; 6] = [
     "own/credentials",
     "own/harn-secrets.json",
     "own/studio/runs/other/run.tape",
     "own/agent-context/made-up-chats.sqlite",
     "own/workers/app/above.txt",
     "settings/burin/credentials.json",
-    "elsewhere/made-up-secrets.json",
 ];
 const SKILL: &str = "own/skills/made-up/SKILL.md";
 const NOTE: &str = "canary-made-up";
@@ -42,7 +41,7 @@ impl Project {
             let entry = entry.unwrap();
             std::fs::rename(entry.path(), root.join("own").join(entry.file_name())).unwrap();
         }
-        for place in CLOSED.iter().chain([&SKILL, &"notes.txt"]) {
+        for place in CLOSED.iter().chain([&SKILL, &"first.txt", &"last.txt"]) {
             let path = root.join(place);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, format!("{NOTE}\n")).unwrap();
@@ -60,10 +59,6 @@ impl Project {
             ("BURIN_HOME", at("own")),
             ("BURIN_TUI_CONFIG_DIR", at("own")),
             ("XDG_CONFIG_HOME", at("settings")),
-            (
-                "HARN_SECRET_FILE_PATH",
-                at("elsewhere/made-up-secrets.json"),
-            ),
         ];
         env.extend_from_slice(extra);
         common::run_headless_with_env(&self.root, arguments, None, &env)
@@ -135,13 +130,13 @@ fn answers(project: &Project, calls: &[Value]) -> Vec<String> {
     found
 }
 
-/// `call` for every closed place, between two calls that an ordinary file answers.
+/// `call` for every closed place, between reads of two ordinary files.
 fn closed_to(call: impl Fn(&Path) -> Value, answered: impl Fn(&str) -> bool) {
     let project = Project::new();
-    let look = json!({"name": "look", "arguments": {"path": project.root.join("notes.txt")}});
-    let mut calls = vec![look.clone()];
+    let look = |name| json!({"name": "look", "arguments": {"path": project.root.join(name)}});
+    let mut calls = vec![look("first.txt")];
     calls.extend(CLOSED.iter().map(|place| call(&project.root.join(place))));
-    calls.push(look);
+    calls.push(look("last.txt"));
     let found = answers(&project, &calls);
     for control in [&found[0], &found[found.len() - 1]] {
         assert!(

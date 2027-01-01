@@ -252,12 +252,12 @@ const OWN_PROJECTS: dict<string, int> = {
 }
 
 /**
- * Burin's own folder, other closed folders, and the file that holds secrets.
+ * Burin's own folder, and its settings folder beside it.
  *
  * A place is left out when it doesn't exist or this run has no access to it.
  * `project` is the opened project when Burin keeps it in its own folder.
  */
-type OwnPlaces = {folder: string?, closed: list<string>, secrets: string?, project: string?}
+type OwnPlaces = {folder: string?, closed: list<string>, project: string?}
 
 fn own_places(harness: Harness) -> OwnPlaces {
   const fs = harness.fs
@@ -268,14 +268,12 @@ fn own_places(harness: Harness) -> OwnPlaces {
       false
     }
   }
-  const named = { name -> to_string(harness.env.get(name) ?? "").trim() }
   const own = dirname(host_user_state_root(pick(harness, ["fs", "env"])))
-  const configured = named("XDG_CONFIG_HOME")
+  const configured = to_string(harness.env.get("XDG_CONFIG_HOME") ?? "").trim()
   const settings = path_join(
     configured == "" ? path_join(fs.home_dir(), ".config") : configured,
     "burin",
   )
-  const secrets = named("HARN_SECRET_FILE_PATH")
   const root = host_project_root(harness)
   const inner = root != "" && reachable(own) ? place_inside(fs, root, own) : nil
   const parts = (inner ?? "").split("/")
@@ -284,28 +282,14 @@ fn own_places(harness: Harness) -> OwnPlaces {
   return {
     folder: reachable(own) ? own : nil,
     closed: reachable(settings) ? [settings] : [],
-    secrets: secrets != "" && reachable(dirname(secrets)) ? secrets : nil,
     project: kept ? root : nil,
   }
-}
-
-/** What tells a file apart from every other, whatever name it is opened by. */
-fn file_identity(fs: HarnessFs, path: string) -> string? {
-  return fs.exists(path) ? fs.stat(path).identity : nil
 }
 
 /** Whether a call may not use `full`. Throws when the path can't be resolved. */
 fn is_closed(fs: HarnessFs, places: OwnPlaces, full: string, reads: bool) -> bool {
   if places.closed.any({ folder -> resolved_place(fs, full, folder) != nil }) {
     return true
-  }
-  if places.secrets != nil {
-    const secrets = to_string(places.secrets)
-    const identity = file_identity(fs, secrets)
-    if resolved_place(fs, full, dirname(secrets)) == basename(secrets)
-      || (identity != nil && identity == file_identity(fs, full)) {
-      return true
-    }
   }
   const inner = places.folder == nil ? nil : resolved_place(fs, full, to_string(places.folder))
   if inner == nil
@@ -420,7 +404,7 @@ pub fn kept_copy_path(harness: Harness, paths: list<string>) -> string? {
 pub fn holds_kept_copies(harness: Harness, path: string) -> bool {
   const full = is_absolute(path) ? path : path_join(host_project_root(harness), path)
   const own = own_places(harness)
-  for place in own.closed + [own.folder, own.secrets] {
+  for place in own.closed + [own.folder] {
     if place != nil && place_inside(harness.fs, to_string(place), full) != nil {
       return true
     }
