@@ -445,7 +445,9 @@ public final class HarnVMBridge: @unchecked Sendable {
                 self.nextRequestId += 1
                 let responseId = JsonRpcId.int(requestId)
                 let request = ACPRequest(id: requestId, method: method, params: params)
-                self.pendingResponses[responseId] = PendingResponse(method: method, continuation: continuation)
+                self.pendingResponses[responseId] = PendingResponse(
+                    method: method, continuation: continuation, isOwedTime: self.isPersonAsked
+                )
                 if var delivery {
                     delivery.requestId = responseId
                     self.pendingDeliveries.append(delivery)
