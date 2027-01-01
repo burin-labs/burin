@@ -351,6 +351,45 @@ final class UnsavedWorkTests: XCTestCase {
 
     // MARK: - Closing
 
+    /// The question opens under the pointer, which then leaves the editor. An
+    /// owner that can't take that event ended the question, and Burin with it.
+    func testEveryPointerAreaTakesItsEvents() throws {
+        let window = try open("one")
+        try openFile("one/notes.txt", in: window)
+        func areas(_ view: NSView) -> [NSTrackingArea] { view.trackingAreas + view.subviews.flatMap(areas) }
+        func owners() -> [(NSObject, NSTrackingArea.Options)] {
+            areas(window.window.contentView?.superview ?? NSView()).compactMap { area in
+                (area.owner as? NSObject).map { ($0, area.options) }
+            }
+        }
+        wait { owners().contains { $0.0 is HoverEvalController } }
+
+        for (owner, options) in owners() {
+            var selectors: [Selector] = []
+            if options.contains(.mouseEnteredAndExited) {
+                selectors += [#selector(NSResponder.mouseEntered(with:)), #selector(NSResponder.mouseExited(with:))]
+            }
+            if options.contains(.mouseMoved) { selectors.append(#selector(NSResponder.mouseMoved(with:))) }
+            if options.contains(.cursorUpdate) { selectors.append(#selector(NSResponder.cursorUpdate(with:))) }
+            for selector in selectors { XCTAssertTrue(owner.responds(to: selector), "\(type(of: owner)) \(selector)") }
+        }
+
+        let hover = try XCTUnwrap(owners().first { $0.0 is HoverEvalController }?.0 as? NSResponder)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            let number = window.window.windowNumber
+            return try XCTUnwrap(type == .mouseMoved
+                ? .mouseEvent(
+                    with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: number,
+                    context: nil, eventNumber: 0, clickCount: 0, pressure: 0)
+                : .enterExitEvent(
+                    with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: number,
+                    context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        }
+        hover.mouseEntered(with: try event(.mouseEntered))
+        hover.mouseMoved(with: try event(.mouseMoved))
+        hover.mouseExited(with: try event(.mouseExited))
+    }
+
     func testTheCloseButtonAsksAboutUnsavedWork() throws {
         let window = try open("one")
         try edit(window, "one/notes.txt")
