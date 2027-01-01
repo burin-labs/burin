@@ -743,7 +743,8 @@ extension ConversationManager {
         objectWillChange.send()
         projectCancellables = [
             chatHistory.objectWillChange.sink { [weak self] in self?.objectWillChange.send() },
-            chatHistory.canonicalTimelineHydrations.sink { [weak self] in self?.applyCanonicalHydration($0) }
+            chatHistory.canonicalTimelineHydrations.sink { [weak self] in self?.applyCanonicalHydration($0) },
+            chatHistory.deletions.sink { [weak self] in self?.followDeletion($0) }
         ]
     }
 }

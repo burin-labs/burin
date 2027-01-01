@@ -133,17 +133,14 @@ extension LLMPanelView {
         )
     }
 
-    func closeChat(_ id: UUID) {
-        let wasActive = chatHistory.activeConversationId == id
-        // A running turn would go on writing to the chat.
-        if wasActive, conversation.isProcessing { conversation.cancelCurrentOperation() }
-        chatHistory.deleteConversation(id: id) {
-            guard wasActive else { return }
-            conversation.clearConversation()
-            inputText = ""
-            attachedImages = []
-            isProcessingAttachment = false
-        }
+    func closeChat(_ id: UUID) { chatHistory.deleteConversation(id: id) }
+
+    /// A deleted chat takes its draft with it, but only while it is the open one.
+    func followDeletion(_ deletion: ChatHistoryService.Deletion) {
+        guard conversation.usesChatHistorySessionGoal, deletion.stage == .finished(wasOpen: true) else { return }
+        inputText = ""
+        attachedImages = []
+        isProcessingAttachment = false
     }
 
     func switchMode(to mode: ChatMode) {

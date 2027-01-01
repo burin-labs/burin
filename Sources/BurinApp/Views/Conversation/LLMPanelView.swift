@@ -63,7 +63,7 @@ struct LLMPanelView: View {
     @StateObject var secrets = SecretsManager.shared
     @StateObject var costTracker = CostTracker.shared
     @StateObject var testbenchRunSettings = TestbenchRunSettingsStore.shared
-    @StateObject var composer = ComposerState()
+    @StateObject var composer: ComposerState
     @StateObject var voiceDictation = VoiceDictationService()
     // Seed from the last known value so Ollama models don't flash as "locked" on first open
     // before the async probe completes. Nil only when we've never successfully probed.
@@ -81,7 +81,6 @@ struct LLMPanelView: View {
     /// Observed through `conversation`, which can move to another project.
     var chatHistory: ChatHistoryService { conversation.chatHistory }
     @StateObject var sessionInspector = HarnSessionInspector.shared
-    @State var attachedImages: [Data] = []   // images to send (PNG data)
     @State var isProcessingAttachment = false
     @State var isTurnRewindPickerPresented = false
     @State var showDelegatedTaskExplorer = false
@@ -122,8 +121,10 @@ struct LLMPanelView: View {
         isFocusedPane: (() -> Bool)? = nil,
         dispatcherMode: Bool = false,
         openDispatcherSessionDrawer: (() -> Void)? = nil,
-        onCreateTaskFromChat: ((DashboardChatTaskRequest) -> Void)? = nil
+        onCreateTaskFromChat: ((DashboardChatTaskRequest) -> Void)? = nil,
+        composer: @autoclosure @escaping () -> ComposerState = ComposerState()
     ) {
+        self._composer = StateObject(wrappedValue: composer())
         self.conversation = conversation
         self._runtime = ObservedObject(wrappedValue: conversation.runtimeState)
         self._transcriptStore = ObservedObject(wrappedValue: conversation.transcriptStore)
@@ -154,6 +155,11 @@ struct LLMPanelView: View {
     var inputText: String {
         get { composer.draft.text }
         nonmutating set { composer.draft.text = newValue }
+    }
+
+    var attachedImages: [Data] {
+        get { composer.images }
+        nonmutating set { composer.images = newValue }
     }
 
     var mentionManager: MentionAutocompleteManager { composer.mentions }
@@ -421,6 +427,7 @@ struct LLMPanelView: View {
             )
             restoreActiveConversationIfNeeded()
         }
+        .onReceive(chatHistory.deletions, perform: followDeletion)
         .onChange(of: chatHistory.activeConversationId) {
             if !dispatcherMode {
                 restoreActiveConversationIfNeeded(force: true)
