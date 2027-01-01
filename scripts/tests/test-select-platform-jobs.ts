@@ -115,7 +115,6 @@ test("macOS TUI PR proof follows the runtime owner and app dependency closure", 
     "Sources/BurinCore/Resources/pipelines/lib/runtime/workflow/completion-attempt.harn",
     "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-shards/gate-decision.harn",
     "Sources/BurinCore/Resources/pipelines/lib/runtime/repository-commit-checks.harn",
-    "Sources/BurinCore/Resources/pipelines/lib/runtime/repository-commit-checks-unmeasured.harn.prompt",
   ];
   for (const path of affected) assert.equal(requiresMacosPullRequestProof([path], registry), true, path);
   for (const path of [

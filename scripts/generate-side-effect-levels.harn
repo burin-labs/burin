@@ -7,7 +7,11 @@ pub type SideEffectLadder = {
   levels: list<SideEffectLevelRow>,
 }
 
-type ProjectionScope = {files: {rustProjection: string, harnProjection: string}}
+const RUST_PROJECTION =
+  "crates/burin-tui/permissions/src/permission_policy/side_effect_levels_generated.rs"
+
+const HARN_PROJECTION =
+  "Sources/BurinCore/Resources/pipelines/lib/capabilities/side_effect_levels_generated.harn"
 
 pub fn side_effect_ladder(value: unknown) -> SideEffectLadder {
   const model = schema_expect(value, SideEffectLadder)
@@ -100,26 +104,27 @@ pub fn render_side_effect_harn(model: SideEffectLadder) -> string {
 
 fn main(harness: Harness) {
   const root = path_normalize(path_join(harness.fs.source_dir(), ".."))
-  const scopes = json_parse(
-    harness.fs.read_text(path_join(root, "scripts/config/gate-read-scope.json")),
-  )
-  const scope = schema_parse(
-    scopes.gates["generate-side-effect-levels"],
-    schema_of(ProjectionScope),
-  )?
   const built = harness.process.run(
     {
-      program: "make",
-      args: ["--silent", "run", "ARGS=--quiet -p burin-tui-protocol --example side_effect_levels"],
-      cwd: root,
+      program: "cargo",
+      args: [
+        "run",
+        "--locked",
+        "--quiet",
+        "-p",
+        "burin-tui-protocol",
+        "--example",
+        "side_effect_levels",
+      ],
+      cwd: path_join(root, "crates/burin-tui"),
       sandbox_profile: "unrestricted",
     },
   )
   require built.success, "side-effect protocol export failed: " + built.stderr
   const model = side_effect_ladder(json_parse(built.stdout))
   const outputs = [
-    {path: scope.files.rustProjection, source: render_side_effect_rust(model)},
-    {path: scope.files.harnProjection, source: render_side_effect_harn(model)},
+    {path: RUST_PROJECTION, source: render_side_effect_rust(model)},
+    {path: HARN_PROJECTION, source: render_side_effect_harn(model)},
   ]
   for output in outputs {
     const path = path_join(root, output.path)

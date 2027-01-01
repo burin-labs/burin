@@ -100,16 +100,7 @@ fn diagnostics_summary(diagnostics: list) -> string {
  */
 fn full_agent_prompt(fs: HarnessFs) -> string {
   let sections: list = []
-  const partials = [
-    "@partials/agent-web-tools.harn.prompt",
-    "@partials/edit-action-catalog.harn.prompt",
-    "@partials/edit-examples-generic.harn.prompt",
-    "@partials/fix-system.harn.prompt",
-    "@partials/grounding.harn.prompt",
-    "@partials/planner.harn.prompt",
-    "@partials/tool-call-syntax.harn.prompt",
-    "@partials/tool-examples.harn.prompt",
-  ]
+  const partials = ["@partials/agent-web-tools.harn.prompt", "@partials/grounding.harn.prompt"]
   for asset in partials {
     const body = fs.render_prompt(asset, {})
     if body {

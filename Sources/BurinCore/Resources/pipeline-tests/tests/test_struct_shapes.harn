@@ -150,6 +150,19 @@ pipeline test_runtime_host_results_are_structs(harness: Harness) {
   assert(paths.state_root != "", "runtime paths must expose a state root")
 }
 
+/** A numeric string names a line, as the number does; only other text is an anchor. */
+pipeline test_numeric_string_range_end_is_not_a_text_anchor(task: any) {
+  for raw in [12, "12", " 12 ", "+12"] {
+    const request = edit_dispatch_request_from_value({range_start: 3, range_end: raw})
+    assert_eq(request.range_end, 12, "range_end ${json_stringify(raw)}")
+    assert_eq(request.range_end_anchor, "", "anchor for ${json_stringify(raw)}")
+  }
+  for raw in ["def nextThing", "12abc", "+"] {
+    const request = edit_dispatch_request_from_value({range_start: 3, range_end: raw})
+    assert_eq(request.range_end_anchor, raw, "text end is kept as an anchor")
+  }
+}
+
 pipeline test_edit_host_and_checkpoint_shapes_are_structs() {
   const edit_request: EditDispatchRequest = edit_dispatch_request_from_value(
     {path: "Sources/Foo.swift", old: "before", new: "after"},

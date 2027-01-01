@@ -77,8 +77,6 @@ pub fn run(cli: Cli) -> i32 {
     // Name this process on every mutation receipt it goes on to write.
     burin_tui_util::mutation_receipt::declare_invocation("headless", command_name(&cli.command));
     let project_root = resolve_project_root(&cli);
-    ensure_harn_providers_config(&project_root);
-    model_selection_config::apply_persisted_process_environment();
     let print_json = cli.print_json;
     // One resolution of the invocation's workspace-trust posture, handed to
     // every surface that evaluates permission policy (bc#7536). `None` means
@@ -95,6 +93,10 @@ pub fn run(cli: Cli) -> i32 {
     if explicit_trust == Some(TrustLevel::Trusted) {
         burin_tui_util::workspace_trust::declare_trusted_for_run(&project_root);
     }
+    // After the trust posture, which decides whether the folder's own provider
+    // settings count.
+    ensure_harn_providers_config(&project_root);
+    model_selection_config::apply_persisted_process_environment();
 
     // `serve`/`attach` own their stdout/stderr and return an exit code directly
     // (`serve` prints a banner / metadata after the child is listening; `attach`
@@ -450,6 +452,40 @@ mod tests {
             Ok("fixture-deep")
         );
         assert!(std::env::var("BURIN_HARN_STEP_JUDGE_JSON").is_err());
+    }
+
+    #[test]
+    fn trust_for_a_run_comes_before_the_folders_provider_settings() {
+        let _guard = EnvGuard::new(&[
+            "BURIN_HOME",
+            "HARN_HOST_PROVIDERS_CONFIG",
+            "BURIN_PROVIDERS_CONFIG",
+            "HARN_LLM_PROVIDER",
+            "HARN_LLM_MODEL",
+        ]);
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("BURIN_HOME", home.path());
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let providers = root.join("Sources/BurinCore/Resources/providers.toml");
+        std::fs::create_dir_all(providers.parent().unwrap()).unwrap();
+        std::fs::write(&providers, "[providers]\n").unwrap();
+        for trust_workspace in [false, true] {
+            std::env::remove_var("HARN_HOST_PROVIDERS_CONFIG");
+            run(Cli {
+                project: Some(root.to_string_lossy().into_owned()),
+                print_json: true,
+                trust_workspace,
+                workspace_as_data: false,
+                ignore_workspace_config: false,
+                command: Command::Version,
+            });
+            let used = std::env::var_os("HARN_HOST_PROVIDERS_CONFIG");
+            assert_eq!(
+                used.is_some_and(|path| path == providers.as_os_str()),
+                trust_workspace
+            );
+        }
     }
 
     #[test]

@@ -117,7 +117,8 @@ fn skill_catalog_with_body_mode(project_root: &str, body_mode: SkillBodyMode) ->
     let bundled = resolve_bundled_skills_root(project_root);
     discover_skill_catalog(
         SkillCatalogRoots {
-            project: crate::workspace_authority::project_config_readable().then_some(project_root),
+            project: crate::workspace_authority::project_config_readable(project_root)
+                .then_some(project_root),
             home: home.as_deref(),
             burin_home: burin_home.as_deref(),
             bundled: bundled.as_deref(),
@@ -342,7 +343,9 @@ fn resolve_bundled_skills_root(project_root: &Path) -> Option<PathBuf> {
         .join("BurinCore")
         .join("Resources")
         .join("skills");
-    if project_relative.is_dir() && crate::workspace_authority::project_config_readable() {
+    if project_relative.is_dir()
+        && crate::workspace_authority::project_config_readable(project_root)
+    {
         return Some(paths::normalize(project_relative));
     }
     for candidate in paths::bundled_resource_candidates("skills", "skills") {
