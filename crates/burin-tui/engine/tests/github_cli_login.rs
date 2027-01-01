@@ -4,7 +4,8 @@
 //! The `gh` on the host PATH is a native stand-in, since Harn grants nothing to a
 //! script, that prints a fake token for `gh auth token`, counts those reads, and
 //! otherwise reports whether a granted login arrived. A second `gh` in the
-//! project, first on PATH, records whether it ever ran.
+//! project, first on PATH, records whether it ever ran. `App` is the Mac app's
+//! way in: the same engine over a pipe.
 
 #![cfg(unix)]
 
@@ -15,9 +16,12 @@ use std::time::Duration;
 use burin_tui_engine::{
     await_response, decode_frame, initialize_params, session_new_params_with_environment,
     session_prompt_params, session_set_mode_params, AcpClientTransport, ChannelTransport,
-    EngineConfig, LocalHostResponder, RenderEvent, Transport,
+    EngineConfig, HostResponder, HostResponse, LocalHostResponder, RenderEvent, Transport,
 };
 use burin_tui_util::completion_control::call_progress_visible_delta;
+use burin_tui_util::github_cli_login::{load, question, GithubCliLoginDecision};
+use burin_tui_util::localization::Locale;
+use harn_vm::security::{EnvironmentPolicyKind, GrantAudience, GrantSourceSpec, GrantSpec};
 use serde_json::Value;
 use tokio::time::{timeout_at, Instant};
 
@@ -60,6 +64,10 @@ fn main() {{
             .create(true).append(true).open({counter:?}).unwrap();
         writeln!(counter, "read").unwrap();
         println!("{TOKEN}");
+        return;
+    }}
+    if args == ["config", "get", "user", "--host", "github.com"] {{
+        println!("made-up-account");
         return;
     }}
     let stored = std::env::var("GH_CONFIG_DIR").ok()
@@ -192,7 +200,102 @@ fn files_containing(root: &Path, needle: &str) -> Vec<PathBuf> {
     found
 }
 
+/// A chat over a pipe, as the Mac app starts it.
+struct App {
+    /// `None` starts it without `--github-login`.
+    language: Option<Locale>,
+    /// What the person answers when asked.
+    answer: Value,
+}
+
+struct PipeTransport {
+    input: std::sync::Mutex<std::io::PipeWriter>,
+    frames: Option<tokio::sync::mpsc::UnboundedReceiver<String>>,
+    next_id: std::sync::atomic::AtomicU64,
+}
+
+impl PipeTransport {
+    fn spawn(pipeline: String, config: EngineConfig, language: Option<Locale>) -> Self {
+        use std::io::BufRead as _;
+        let (engine_input, input) = std::io::pipe().unwrap();
+        let (output, engine_output) = std::io::pipe().unwrap();
+        std::thread::spawn(move || {
+            burin_tui_engine::serve_acp_lines(
+                Some(pipeline),
+                config,
+                language,
+                std::io::BufReader::new(engine_input),
+                engine_output,
+            )
+            .expect("serve the app");
+        });
+        let (sender, frames) = tokio::sync::mpsc::unbounded_channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(output).lines() {
+                let _ = sender.send(line.unwrap());
+            }
+        });
+        Self {
+            input: std::sync::Mutex::new(input),
+            frames: Some(frames),
+            next_id: std::sync::atomic::AtomicU64::new(1),
+        }
+    }
+}
+
+impl Transport for PipeTransport {
+    fn send(&self, request: Value) -> anyhow::Result<()> {
+        use std::io::Write as _;
+        writeln!(self.input.lock().unwrap(), "{request}")?;
+        Ok(())
+    }
+    fn take_frames(&mut self) -> Option<tokio::sync::mpsc::UnboundedReceiver<String>> {
+        self.frames.take()
+    }
+}
+
+impl AcpClientTransport for PipeTransport {
+    fn next_id(&self) -> u64 {
+        self.next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+    /// What the app declares: each of its variables by name, and nothing about `gh`.
+    fn session_environment_policy(&self) -> burin_tui_engine::AcpSessionEnvironmentConfig {
+        burin_tui_engine::AcpSessionEnvironmentConfig {
+            kind: EnvironmentPolicyKind::Granted,
+            grants: ["PATH", "HOME", "HARN_PROJECT_ROOT"]
+                .map(|name| GrantSpec {
+                    name: format!("burin-env:{name}"),
+                    source: GrantSourceSpec::Env { var: name.into() },
+                    expose_as_env: Some(name.into()),
+                    for_command: None,
+                    expose_to: GrantAudience::Session,
+                })
+                .to_vec(),
+        }
+    }
+}
+
+/// Answers the question the way the person does, and the rest as a local host.
+struct Person {
+    host: LocalHostResponder,
+    answer: Value,
+    asked: std::sync::Mutex<Vec<Value>>,
+}
+
+impl HostResponder for Person {
+    fn respond(&self, method: &str, params: &Value) -> HostResponse {
+        if method == burin_tui_protocol::method::GITHUB_LOGIN_QUESTION {
+            self.asked.lock().unwrap().push(params.clone());
+            return HostResponse::Ok(self.answer.clone());
+        }
+        self.host.respond(method, params)
+    }
+}
+
 struct Probe {
+    questions: Vec<Value>,
+    saved: Option<GithubCliLoginDecision>,
     project_gh_ran: bool,
     frames_with_token: usize,
     frames_with_gh_output: usize,
@@ -261,6 +364,20 @@ async fn run_probe(inherited: bool, decision: Option<&str>) -> Probe {
 }
 
 async fn run_probe_on(base: EngineConfig, inherited: bool, decision: Option<&str>) -> Probe {
+    run_probe_in(base, inherited, decision, true, None).await
+}
+
+async fn run_app_probe(app: App, decision: Option<&str>, trusted: bool) -> Probe {
+    run_probe_in(EngineConfig::default(), false, decision, trusted, Some(app)).await
+}
+
+async fn run_probe_in(
+    base: EngineConfig,
+    inherited: bool,
+    decision: Option<&str>,
+    trusted: bool,
+    app: Option<App>,
+) -> Probe {
     let host_path = host_path();
     let guard = common::EnvGuard::new(&[
         "PATH",
@@ -325,17 +442,41 @@ async fn run_probe_on(base: EngineConfig, inherited: bool, decision: Option<&str
     // Inside the scanned workspace, so a per-spawn login file left behind counts.
     guard.set("HARN_HOME", workspace.path().join("harn-home"));
     guard.remove("GH_TOKEN");
+    burin_tui_permissions::run_trust(
+        project.to_str().unwrap(),
+        &burin_tui_permissions::ActionArgs {
+            action: Some(if trusted { "grant" } else { "revoke" }.to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
 
     let pipeline = workspace.path().join("probe.harn");
     std::fs::write(&pipeline, probe_pipeline(&gh, &project)).unwrap();
     let mut config = base.with_project_root(project.to_str().unwrap());
     config.extra_trusted_github_cli_directory = Some(host_bin.clone());
     burin_tui_engine::relax_sandbox_profile_for_host(&mut config.sandbox);
-    let mut transport =
-        ChannelTransport::spawn_with_config(Some(pipeline.display().to_string()), config)
-            .expect("spawn engine");
+    let pipeline = pipeline.display().to_string();
+    let over_a_pipe = app.is_some();
+    let (mut transport, answer): (Box<dyn AcpClientTransport>, Value) = match app {
+        Some(app) => (
+            Box::new(PipeTransport::spawn(pipeline, config, app.language)),
+            app.answer,
+        ),
+        None => (
+            Box::new(
+                ChannelTransport::spawn_with_config(Some(pipeline), config).expect("spawn engine"),
+            ),
+            Value::Null,
+        ),
+    };
+    let transport = transport.as_mut();
     let mut frames = transport.take_frames().unwrap();
-    let responder = LocalHostResponder::new();
+    let responder = Person {
+        host: LocalHostResponder::new(),
+        answer,
+        asked: std::sync::Mutex::default(),
+    };
 
     // The policy every TUI session/new declares: the operator's environment,
     // granted name by name.
@@ -358,7 +499,7 @@ async fn run_probe_on(base: EngineConfig, inherited: bool, decision: Option<&str
     let id = transport
         .request("initialize", initialize_params())
         .unwrap();
-    await_response(&mut frames, &transport, &responder, id, STARTUP)
+    await_response(&mut frames, transport, &responder, id, STARTUP)
         .await
         .expect("initialize");
     let id = transport
@@ -367,7 +508,7 @@ async fn run_probe_on(base: EngineConfig, inherited: bool, decision: Option<&str
             session_new_params_with_environment(project.to_str().unwrap(), &policy),
         )
         .unwrap();
-    let session = await_response(&mut frames, &transport, &responder, id, STARTUP)
+    let session = await_response(&mut frames, transport, &responder, id, STARTUP)
         .await
         .expect("session/new");
     let session_id = session["sessionId"].as_str().unwrap().to_string();
@@ -378,7 +519,7 @@ async fn run_probe_on(base: EngineConfig, inherited: bool, decision: Option<&str
             session_set_mode_params(&session_id, "code"),
         )
         .unwrap();
-    await_response(&mut frames, &transport, &responder, id, STARTUP)
+    await_response(&mut frames, transport, &responder, id, STARTUP)
         .await
         .expect("session/set_mode");
     let prompt_id = transport
@@ -404,9 +545,10 @@ async fn run_probe_on(base: EngineConfig, inherited: bool, decision: Option<&str
             RenderEvent::HostRequest { id, method, params } => transport
                 .pump_host_request(&responder, id, &method, &params)
                 .unwrap(),
-            RenderEvent::Notification { method, .. }
+            RenderEvent::Notification { method, params }
                 if method == burin_tui_protocol::method::GITHUB_LOGIN_USED =>
             {
+                assert_eq!(params["text"], "GitHub access used your gh login");
                 notices += 1;
             }
             RenderEvent::AgentMessageChunk { text: chunk, .. } => text = chunk,
@@ -423,9 +565,14 @@ async fn run_probe_on(base: EngineConfig, inherited: bool, decision: Option<&str
             _ => {}
         }
     }
-    let _ = transport.shutdown();
+    if !over_a_pipe {
+        let _ = transport.stop_for_reconfiguration();
+    }
     let report: Value = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}"));
+    let questions = std::mem::take(&mut *responder.asked.lock().unwrap());
     Probe {
+        questions,
+        saved: load(),
         project_gh_ran: project_gh_marker.exists(),
         frames_with_token,
         frames_with_gh_output,
@@ -478,6 +625,10 @@ async fn an_allowed_login_reaches_gh_alone_on_a_harn_that_carries_it() {
         return;
     }
     assert_eq!(probe.gh_grants, 1);
+    assert_login_reached_gh_alone(&probe);
+}
+
+fn assert_login_reached_gh_alone(probe: &Probe) {
     for name in ["first", "second"] {
         assert!(
             probe.stdout(name).contains("gh-grant=match"),
@@ -491,6 +642,69 @@ async fn an_allowed_login_reaches_gh_alone_on_a_harn_that_carries_it() {
     );
     assert_eq!(probe.notices, 1, "one first-use notice");
     probe.assert_nothing_else_holds_the_login();
+}
+
+/// In the Mac app the first chat asks, and "Allow" already counts for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_in_the_app_asks_once_and_gives_an_allowed_login_to_gh_alone() {
+    let english = question(Locale::En);
+    let app = App {
+        language: Some(Locale::En),
+        answer: english.allow.into(),
+    };
+    let probe = run_app_probe(app, None, true).await;
+    assert_eq!(probe.questions.len(), 1);
+    assert_eq!(
+        probe.questions[0]["question"],
+        format!("{}\n\n{}", english.title, english.detail)
+    );
+    assert_eq!(probe.saved, Some(GithubCliLoginDecision::Allowed));
+    assert_login_reached_gh_alone(&probe);
+
+    // The saved answer is not asked about again.
+    let app = App {
+        language: Some(Locale::En),
+        answer: Value::Null,
+    };
+    let probe = run_app_probe(app, Some("allowed"), true).await;
+    assert!(probe.questions.is_empty());
+    assert_login_reached_gh_alone(&probe);
+}
+
+/// Closing the question saves nothing. "Not now" is saved. Neither gives a login.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_in_the_app_gets_no_login_without_an_allow() {
+    for (answer, saved) in [
+        (Value::Null, None),
+        (
+            question(Locale::De).not_now.into(),
+            Some(GithubCliLoginDecision::Declined),
+        ),
+    ] {
+        let app = App {
+            language: Some(Locale::De),
+            answer,
+        };
+        let probe = run_app_probe(app, None, true).await;
+        assert_eq!(probe.questions.len(), 1);
+        assert_eq!(probe.saved, saved);
+        assert_no_login_reached_gh(&probe);
+    }
+}
+
+/// An allowed login stays away from an untrusted folder, and from a program
+/// that did not say a person is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_allowed_login_stays_out_of_untrusted_folders_and_unattended_runs() {
+    for (language, trusted) in [(Some(Locale::En), false), (None, true)] {
+        let app = App {
+            language,
+            answer: Value::Null,
+        };
+        let probe = run_app_probe(app, Some("allowed"), trusted).await;
+        assert!(probe.questions.is_empty());
+        assert_no_login_reached_gh(&probe);
+    }
 }
 
 fn assert_launcher_secret_redacted(probe: &Probe) {

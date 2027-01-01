@@ -55,6 +55,9 @@ extension HarnVMBridge {
                 return sessionId == nil
             }
             return matchesSession(incoming) && matchesPrompt(request.params)
+        case HarnHostServer.gitHubLoginQuestionMethod:
+            // Asked while the chat opens, so there is no session yet.
+            return sessionId == nil
         default:
             // Harn binds its owning session at the shared HostBridge.call
             // boundary, including legacy builtin and skill delegates.
@@ -67,6 +70,7 @@ extension HarnVMBridge {
         // Process diagnostics have no session presentation or authority.
         if method == "log" || method == "progress" { return true }
         guard turnAdmission.currentID != nil else { return false }
+        if method == HarnHostServer.gitHubLoginUsedMethod { return true }
         let incoming = params?.objectValue?["sessionId"]?.stringValue
         if method == HarnProtocolConstants.harnAgentEventMethod {
             return matchesSession(incoming) && matchesPrompt(params)

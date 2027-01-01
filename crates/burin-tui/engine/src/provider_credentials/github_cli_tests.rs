@@ -117,6 +117,65 @@ async fn nothing_answers_the_login_reference_until_a_session_declares_it() {
     assert!(ran.exists());
 }
 
+/// Nobody is asked about a login that does not exist. Finding out never asks
+/// `gh` for the token.
+#[test]
+fn the_question_needs_a_signed_in_gh() {
+    let guard = burin_tui_util::test_env::EnvGuard::new(&["BURIN_SKIP_KEYCHAIN", "BURIN_HOME"]);
+    guard.set("BURIN_SKIP_KEYCHAIN", "1");
+    for (account, offered) in [("echo made-up-account", true), ("exit 1", false)] {
+        let root = tempfile::tempdir().unwrap();
+        guard.set("BURIN_HOME", root.path().join("home"));
+        let log = root.path().join("calls");
+        let bin = stand_in_gh(
+            root.path(),
+            &format!("echo \"$*\" >> {}\n{account}", log.display()),
+        );
+        let launch = prepared(root.path(), format!("{}:/usr/bin:/bin", bin.display()), &[]);
+        assert_eq!(login(&launch).can_be_offered(), offered);
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "config get user --host github.com\n"
+        );
+    }
+}
+
+/// Changing the answer or taking the folder's trust away ends the login in a
+/// chat that already has it.
+#[tokio::test]
+async fn an_open_chat_loses_the_login_when_the_person_takes_it_back() {
+    use burin_tui_util::github_cli_login::{save, GithubCliLoginDecision};
+    let guard = burin_tui_util::test_env::EnvGuard::new(&["BURIN_SKIP_KEYCHAIN", "BURIN_HOME"]);
+    guard.set("BURIN_SKIP_KEYCHAIN", "1");
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("home")).unwrap();
+    guard.set("BURIN_HOME", root.path().join("home"));
+    let bin = stand_in_gh(root.path(), &format!("echo {TOKEN}"));
+    let launch = prepared(root.path(), format!("{}:/usr/bin:/bin", bin.display()), &[]);
+    let trust = |action: &str| {
+        burin_tui_permissions::run_trust(
+            root.path().join("project").to_str().unwrap(),
+            &burin_tui_permissions::ActionArgs {
+                action: Some(action.to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let provider = launch.provider_credentials.clone().unwrap();
+    trust("grant");
+    save(GithubCliLoginDecision::Allowed).unwrap();
+    assert!(login(&launch).grant().is_some());
+    assert!(provider.get(&login_id()).await.is_ok());
+
+    save(GithubCliLoginDecision::Declined).unwrap();
+    assert!(provider.get(&login_id()).await.is_err());
+    save(GithubCliLoginDecision::Allowed).unwrap();
+    assert!(provider.get(&login_id()).await.is_ok());
+    trust("revoke");
+    assert!(provider.get(&login_id()).await.is_err());
+}
+
 /// A project cannot supply its own `gh`, even first on PATH: it never runs, and
 /// the login comes from the trusted directory further along. A `gh` nowhere
 /// trusted gets no grant.

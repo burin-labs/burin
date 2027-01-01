@@ -174,6 +174,11 @@ public final class HarnHostServer: Sendable {
         }
     }
 
+    /// Burin's own messages about the person's GitHub login, in the words the
+    /// terminal app uses. `crates/burin-tui/protocol/src/method.rs` names both.
+    static let gitHubLoginQuestionMethod = "burin/githubLoginQuestion"
+    static let gitHubLoginUsedMethod = "$/githubLoginUsed"
+
     // MARK: - Request Dispatch
 
     // swiftlint:disable:next cyclomatic_complexity
@@ -203,6 +208,9 @@ public final class HarnHostServer: Sendable {
             return handleFSWriteFile(params: request.params)
         case "fs/list_directory":
             return handleFSListDirectory(params: request.params)
+        case Self.gitHubLoginQuestionMethod:
+            let question = AgentQuestionRequest(arguments: request.params?.objectValue ?? [:])
+            return await delegate.agentDidAskQuestion(question).map(ACPValue.string) ?? .null
         case "session/list":
             return .object(["sessions": .array([])])
         case "skill/match":
@@ -227,6 +235,10 @@ public final class HarnHostServer: Sendable {
             handleSliceUpdated(params: params)
         case "flow/slice_withdrawn":
             handleSliceWithdrawn(params: params)
+        case Self.gitHubLoginUsedMethod:
+            if let text = params?["text"]?.stringValue {
+                delegate.agentDidReceiveNotice(TranscriptNotice(text: text, level: .info))
+            }
         default:
             break
         }

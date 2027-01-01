@@ -428,6 +428,16 @@ public enum SettingsRegistry {
         defaultValue: .string("preview")
     )
 
+    public static let gitHubCliLogin = SettingDescriptor(
+        key: "githubCliLogin.decision",
+        category: .agent,
+        title: "Use your GitHub login for gh commands",
+        help: "Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats.",
+        keywords: ["github", "gh", "login", "sign in", "issues", "pull requests", "private repositories"],
+        valueType: .bool,
+        defaultValue: .bool(false)
+    )
+
     public static let recoveryCopies = SettingDescriptor(
         key: "burin_autoSaveEnabled",
         category: .editor,
@@ -446,6 +456,7 @@ public enum SettingsRegistry {
         sessionNames,
         fileTreeCaptions,
         rewindConfirmation,
+        gitHubCliLogin,
         recoveryCopies,
         enableWebTools,
         defaultWorkspaceMountMode,

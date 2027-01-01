@@ -648,8 +648,8 @@ pub(in crate::core) fn dismiss_modal(
             handle_stop_card_choice(app, transport, STOP_CARD_STOP);
             return Ok(());
         }
-        // The login question shares the trust card's sentinel. It says Esc denies
-        // and asks once, so Esc saves that answer rather than asking next session.
+        // The login question shares the trust card's sentinel. Esc is no answer:
+        // nothing is saved, and the next session may ask again.
         if pending
             .request
             .options
@@ -657,7 +657,6 @@ pub(in crate::core) fn dismiss_modal(
             .any(|option| option.id == burin_tui_render::GITHUB_LOGIN_ALLOW)
         {
             app.approval = None;
-            handle_github_login_choice(app, false);
             app.offer_model_suggestion();
             return Ok(());
         }

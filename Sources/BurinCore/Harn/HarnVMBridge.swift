@@ -282,7 +282,8 @@ public final class HarnVMBridge: @unchecked Sendable {
         }
         let policy = try launchProcessSynchronously(
             args: launcher.acpArguments(pipelinePath: pipelinePath, mode: mode, workspaceRoot: workspaceRoot,
-                                        extraWriteRoots: config.extraWriteRoots),
+                                        extraWriteRoots: config.extraWriteRoots,
+                                        gitHubLoginLanguage: config.gitHubLoginLanguage),
             purpose: .agent, workspaceRoot: workspaceRoot
         )
         turnLifecycleLog.info("start: runtime launched (pid \(process.processIdentifier)); initializing")
