@@ -29,7 +29,7 @@ final class DocumentSyntaxTests: XCTestCase {
             window.open(name)
             TestWait.until("the colors of \(name)") { window.textView.map { color(at: 0, in: $0) != nil } ?? false }
             autoreleasepool {
-                weak var text = window.textView?.textStorage
+                weak let text = window.textView?.textStorage
                 texts.append { text }
             }
         }
@@ -58,6 +58,23 @@ final class DocumentSyntaxTests: XCTestCase {
         }
         TestWait.until("the trees of closed files freed") { trees.allSatisfy { $0.wasMain.withLock { $0 } != nil } }
         XCTAssertEqual(trees.map { $0.wasMain.withLock { $0 } }, [false, false], "freeing a tree held up the main thread")
+    }
+
+    func testClosingAWindowFreesItsDocumentsAndTrees() throws {
+        weak var document: DocumentModel?
+        weak var syntax: DocumentSyntax?
+        try autoreleasepool {
+            let window = try MountedEditorWindow(files: ["only.c": large("int", lines: 300)])
+            window.settle(1)
+            window.open("only.c")
+            document = window.services.documents.all[window.path("only.c")]
+            syntax = document?.syntax
+            XCTAssertNotNil(syntax)
+            window.close()
+        }
+        TestWait.until("the closed window's file freed", lastSeen: "document \(document != nil), tree \(syntax != nil)") {
+            autoreleasepool { _ = OpenDocuments.everywhere; return document == nil && syntax == nil }
+        }
     }
 
     func testAnAnswerForOlderTextIsNotUsed() {
@@ -123,19 +140,57 @@ final class DocumentSyntaxTests: XCTestCase {
     func testOnlyTheTreesUsedLastAreKept() {
         // Room for two of the three hidden files.
         let memory = SyntaxTreeMemory(limit: 250_000)
-        let files = (1...3).map { _ in DocumentSyntax(longestWait: 5) }
+        let files = (1...3).map { _ in DocumentSyntax(longestWait: 30) }
         let codes = (1...3).map { "int file\($0);\n" + String(repeating: "\n", count: 1_800 + $0) }
         let range = NSRange(location: 0, length: 5)
-        for (syntax, code) in zip(files, codes) {
-            autoreleasepool {
-                let pane = NSObject()
-                XCTAssertNotNil(syntax.spans(for: code, language: "c", in: range, viewer: pane))
-                memory.didUse(syntax)
+        func show() {
+            for (syntax, code) in zip(files, codes) {
+                autoreleasepool {
+                    let pane = NSObject()
+                    XCTAssertNotNil(syntax.spans(for: code, language: "c", in: range, viewer: pane))
+                    memory.add(syntax)
+                }
             }
         }
-        memory.didUse(DocumentSyntax())
-        for (syntax, code) in zip(files, codes) { _ = syntax.spans(for: code, language: "c", in: range, viewer: viewer) }
+        show()
+        memory.trim(to: 250_000)
+        show()
+        TestWait.until("the dropped tree back") { fullParses(of: codes[0]) == 2 }
         XCTAssertEqual(codes.map(fullParses), [2, 1, 1])
+        // What macOS asks for when memory runs out.
+        memory.trim(to: 0)
+        show()
+        TestWait.until("every tree back") { codes.map(fullParses) == [3, 2, 2] }
+    }
+
+    /// A hidden file whose tree had to go comes back in its last colors, not
+    /// in none, and is right again once it has been parsed.
+    func testADroppedFileComesBackInItsLastColors() {
+        let memory = SyntaxTreeMemory(limit: 0)
+        let syntax = DocumentSyntax(longestWait: 30)
+        let code = large("int", lines: 6_000)
+        let far = NSRange(location: 100_000, length: 4_000)
+        var expected: [SyntaxSpan]?
+        autoreleasepool {
+            let pane = NSObject()
+            expected = syntax.spans(for: code, language: "c", in: far, viewer: pane)
+            memory.add(syntax)
+        }
+        memory.trim(to: 0)
+        let isGone = MutexBox(initialState: false)
+        syntax.inspectTree { tree in isGone.withLock { $0 = tree == nil } }
+        TestWait.until("the tree dropped") { isGone.withLock { $0 } }
+        TestWait.oneTurn()
+
+        syntax.longestWait = 0
+        var caughtUp = 0
+        let updates = syntax.didCatchUp.sink { caughtUp += 1 }
+        defer { updates.cancel() }
+        XCTAssertEqual(syntax.spans(for: code, language: "c", in: far, viewer: viewer), expected)
+        XCTAssertEqual(syntax.spans(for: code, language: "c", in: NSRange(location: 0, length: 3), viewer: viewer)?.first?.token, .type)
+        XCTAssertNil(syntax.spans(for: "x" + code, language: "c", in: far, viewer: viewer), "colors of another text")
+        TestWait.until("the file parsed again") { caughtUp == 1 }
+        XCTAssertEqual(fullParses(of: code), 2)
     }
 
     // MARK: -

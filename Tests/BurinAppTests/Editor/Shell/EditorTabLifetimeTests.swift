@@ -65,7 +65,7 @@ final class EditorTabLifetimeTests: XCTestCase {
         XCTAssertNil(closedView, "the view outlives switching away")
         XCTAssertNil(closedStorage, "the text and its layout outlive switching away")
         until("the text freed") { freeing.wasMain.withLock { $0 } != nil }
-        XCTAssertEqual(freeing.wasMain.withLock { $0 }, false, "freeing the text held up the main thread")
+        XCTAssertEqual(freeing.wasMain.withLock { $0 }, true, "TextKit's objects must be freed on the main thread")
         XCTAssertNil(closedCoordinator, "the coordinator outlives switching away")
         XCTAssertNotNil(closedSyntax, "switching away dropped the syntax tree")
 

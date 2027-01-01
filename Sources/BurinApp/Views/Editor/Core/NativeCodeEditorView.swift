@@ -310,20 +310,6 @@ struct NativeCodeEditorView: NSViewRepresentable {
     // Coordinator is defined in NativeCodeEditorView+TextCoordinator.swift
 }
 
-/// Frees a text storage, and the layout manager it keeps, a moment after the
-/// view that held it and not on the main thread. For a large file that takes
-/// several milliseconds, which would hold up drawing the next one.
-final class LateRelease {
-    private nonisolated(unsafe) let storage: NSTextStorage
-
-    init(_ storage: NSTextStorage) { self.storage = storage }
-
-    deinit {
-        nonisolated(unsafe) let storage = storage
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2) { withExtendedLifetime(storage) {} }
-    }
-}
-
 final class NativeEditorTextView: NSTextView {
     weak var editorCoordinator: NativeCodeEditorView.Coordinator?
     fileprivate var lateRelease: LateRelease?
@@ -678,6 +664,8 @@ final class NativeEditorDocumentView: NSView {
     private var lastMeasuredContentHeight: CGFloat = 0
     /// Until this is false again the document's height is partly a guess.
     private(set) var isFillingLayout = false
+    /// When something other than a layout slice last kept the main thread busy.
+    private var lastOtherWork: TimeInterval = 0
     private var isPlacingText = false
     /// The line at the top of the view, kept there while layout is unfinished.
     /// Nil at the very top of the document.
@@ -781,21 +769,25 @@ final class NativeEditorDocumentView: NSView {
         scheduleLayoutSlice()
     }
 
+    /// Slices follow each other at once only while nothing else wants the main
+    /// thread. Otherwise they stay short and leave time between them, for a
+    /// frame that is due, wherever in the app it is.
     private func scheduleLayoutSlice() {
-        let slice: @MainActor @Sendable () -> Void = { [weak self] in self?.layOutSlice() }
-        if isReaderActive {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.004, execute: slice)
-        } else {
-            // No timer: macOS can hold those back in an app that is not in front.
-            DispatchQueue.main.async(execute: slice)
+        let sliceEnd = ProcessInfo.processInfo.systemUptime
+        // Anything else that was waiting, such as drawing, runs before this.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - sliceEnd > 0.001 { self.lastOtherWork = now }
+            // No timer otherwise: macOS can hold one back for a tenth of a second
+            // or more in an app that is not in front.
+            guard self.isMainThreadShared else { return self.layOutSlice() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.004) { [weak self] in self?.layOutSlice() }
         }
     }
 
-    /// Whether someone typed, scrolled or moved the mouse here a moment ago.
-    /// Then slices stay short and leave time between them.
-    private var isReaderActive: Bool {
-        guard let event = NSApp.currentEvent else { return false }
-        return ProcessInfo.processInfo.systemUptime - event.timestamp < 0.3
+    private var isMainThreadShared: Bool {
+        EditorInput.isRecent || ProcessInfo.processInfo.systemUptime - lastOtherWork < 0.3
     }
 
     private func layOutSlice() {
@@ -805,7 +797,7 @@ final class NativeEditorDocumentView: NSView {
         }
         var isAdvancing = false
         placeText {
-            isAdvancing = layOutText(within: isReaderActive ? 0.003 : 0.006)
+            isAdvancing = layOutText(within: isMainThreadShared ? 0.003 : 0.006)
             putHeldLineAtTop()
         }
         if isAdvancing, hasTextWithoutLayout {
