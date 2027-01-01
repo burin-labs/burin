@@ -5,6 +5,7 @@
 //  Multi-root workspace model.
 //
 
+import BurinCore
 import Foundation
 import CryptoKit
 
@@ -120,7 +121,7 @@ public struct Workspace: Codable, Equatable, Identifiable, Sendable {
         }
 
         let path = openFiles[index].path
-        try content.write(toFile: path, atomically: true, encoding: .utf8)
+        try ProjectFile.write(content, to: path, by: .person())
         openFiles[index].content = content
         openFiles[index].hasUnsavedChanges = false
     }

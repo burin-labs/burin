@@ -18,22 +18,24 @@ extension GitService {
         return parseStatusOutput(output)
     }
 
-    func stage(files: [String]) async throws {
+    /// Throws Git's own reason. The caller's title says what failed.
+    private func change(_ arguments: [String]) async throws {
         guard let root = projectRoot else { throw GitError.noProjectRoot }
-        let result = await runGitWithStatus(["add"] + files, at: root)
-        if result.exitCode != 0 { throw GitError.commandFailed("git add failed: \(result.stderr)") }
+        let result = await runGitWithStatus(arguments, at: root)
+        // "Nothing to commit" comes as normal output.
+        if result.exitCode != 0 { throw GitError.commandFailed(result.stderr.isEmpty ? result.stdout : result.stderr) }
+    }
+
+    func stage(files: [String]) async throws {
+        try await change(["add"] + files)
     }
 
     func stageAll() async throws {
-        guard let root = projectRoot else { throw GitError.noProjectRoot }
-        let result = await runGitWithStatus(["add", "-A"], at: root)
-        if result.exitCode != 0 { throw GitError.commandFailed("git add -A failed: \(result.stderr)") }
+        try await change(["add", "-A"])
     }
 
     func unstage(files: [String]) async throws {
-        guard let root = projectRoot else { throw GitError.noProjectRoot }
-        let result = await runGitWithStatus(["reset", "HEAD", "--"] + files, at: root)
-        if result.exitCode != 0 { throw GitError.commandFailed("git reset failed: \(result.stderr)") }
+        try await change(["reset", "HEAD", "--"] + files)
     }
 
     /// Commit the staged index. `author` (a `Name <email>` string) routes
@@ -41,25 +43,19 @@ extension GitService {
     /// bot mode to author as the Burin agent; `nil` keeps the repo's
     /// configured author.
     func commit(message: String, author: String? = nil) async throws {
-        guard let root = projectRoot else { throw GitError.noProjectRoot }
         var args = ["commit", "-m", message]
         if let author, !author.isEmpty {
             args += ["--author", author]
         }
-        let result = await runGitWithStatus(args, at: root)
-        if result.exitCode != 0 { throw GitError.commandFailed("git commit failed: \(result.stderr)") }
+        try await change(args)
     }
 
     func push() async throws {
-        guard let root = projectRoot else { throw GitError.noProjectRoot }
-        let result = await runGitWithStatus(["push"], at: root)
-        if result.exitCode != 0 { throw GitError.commandFailed("git push failed: \(result.stderr)") }
+        try await change(["push"])
     }
 
     func pull() async throws {
-        guard let root = projectRoot else { throw GitError.noProjectRoot }
-        let result = await runGitWithStatus(["pull"], at: root)
-        if result.exitCode != 0 { throw GitError.commandFailed("git pull failed: \(result.stderr)") }
+        try await change(["pull"])
     }
 
     func diff(for file: String, staged: Bool = false) async -> String {
@@ -76,12 +72,6 @@ extension GitService {
         return output.isEmpty ? nil : output
     }
 
-    func diffCached(filePath: String) async -> String? {
-        guard let root = projectRoot else { return nil }
-        let output = await runGit(["diff", "--cached", "--", filePath], at: root)
-        return output.isEmpty ? nil : output
-    }
-
     func showFile(atCommit commit: String, filePath: String) async -> String? {
         guard let root = projectRoot else { return nil }
         let result = await runGitWithStatus(["show", "\(commit):\(filePath)"], at: root)
@@ -90,9 +80,7 @@ extension GitService {
     }
 
     func discardChanges(filePath: String) async throws {
-        guard let root = projectRoot else { throw GitError.noProjectRoot }
-        let result = await runGitWithStatus(["checkout", "--", filePath], at: root)
-        if result.exitCode != 0 { throw GitError.commandFailed("git checkout failed: \(result.stderr)") }
+        try await change(["checkout", "--", filePath])
     }
 
     // MARK: - Project Diff View Helpers
@@ -143,59 +131,6 @@ extension GitService {
         guard let root = projectRoot else { return }
         let relative = filePath.replacingOccurrences(of: root + "/", with: "")
         _ = await runGitWithStatus(["checkout", "--", relative], at: root)
-    }
-
-    // MARK: - Merge branch info
-
-    func getMergeBranches(at projectRoot: String) async -> (current: String, incoming: String) {
-        let current = await getCurrentBranch(at: projectRoot)
-
-        if let incoming = extractIncomingFromMergeMsg(projectRoot: projectRoot) {
-            return (current: current, incoming: incoming)
-        }
-
-        if let incoming = await extractIncomingFromMergeHead(projectRoot: projectRoot) {
-            return (current: current, incoming: incoming)
-        }
-
-        return (current: current, incoming: "incoming")
-    }
-
-    private func extractIncomingFromMergeMsg(projectRoot: String) -> String? {
-        let mergeMsgPath = projectRoot + "/.git/MERGE_MSG"
-        let mergeMsg: String
-        do {
-            mergeMsg = try String(contentsOfFile: mergeMsgPath, encoding: .utf8)
-        } catch CocoaError.fileReadNoSuchFile {
-            return nil
-        } catch {
-            gitServiceLogger.error("Failed to read MERGE_MSG at \(mergeMsgPath): \(error.localizedDescription)")
-            return nil
-        }
-        guard
-              let firstLine = mergeMsg.components(separatedBy: "\n").first,
-              let startQuote = firstLine.range(of: "'"),
-              let endQuote = firstLine.range(of: "'", range: startQuote.upperBound..<firstLine.endIndex) else {
-            return nil
-        }
-        return String(firstLine[startQuote.upperBound..<endQuote.lowerBound])
-    }
-
-    private func extractIncomingFromMergeHead(projectRoot: String) async -> String? {
-        let mergeHeadPath = projectRoot + "/.git/MERGE_HEAD"
-        let mergeHead: String
-        do {
-            mergeHead = try String(contentsOfFile: mergeHeadPath, encoding: .utf8)
-        } catch CocoaError.fileReadNoSuchFile {
-            return nil
-        } catch {
-            gitServiceLogger.error("Failed to read MERGE_HEAD at \(mergeHeadPath): \(error.localizedDescription)")
-            return nil
-        }
-        let sha = mergeHead.trimmingCharacters(in: .whitespacesAndNewlines)
-        let nameRevOutput = await runGit(["name-rev", "--name-only", sha], at: projectRoot)
-        let incoming = nameRevOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-        return incoming.isEmpty ? nil : incoming
     }
 
     // MARK: - Status Parsing

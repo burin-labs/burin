@@ -196,6 +196,8 @@ async fn held_retirement_then_quit(second_ctrl_c: bool) {
         continue_notice: None,
         runtime_stderr_degraded: None,
         first_run_hosted_credential: false,
+        first_run_asks_destination: false,
+        awaits_folder_keys: false,
     };
     let (key_tx, key_rx) = mpsc::unbounded_channel();
     let key = |code, modifiers| {

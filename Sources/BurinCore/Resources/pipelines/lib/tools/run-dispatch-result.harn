@@ -188,7 +188,7 @@ pub fn os_permission_refusal_resource(text: string) -> string? {
     haystack,
   )
     ?? []
-  const named_path = to_string(quoted_captures[0]?.groups?[0] ?? "").trim()
+  const named_path = to_string(quoted_captures[0]?.groups?.[0] ?? "").trim()
   if named_path {
     return named_path
   }
@@ -419,7 +419,32 @@ fn network_failure_endpoint(text: string) -> string? {
     ?? first_failure_endpoint(SSH_FAILURE_SHAPES, text)
 }
 
-fn first_failure_endpoint(shapes: list<string>, text: string) -> string? {
+/** The system refusing a connection to this computer, in the words of Go, Node and libpq. */
+const LOCAL_REFUSAL_SHAPES: list<string> = [
+  r"(?i)dial (?:tcp|udp)[46]? (\S{1,300}?): connect: operation not permitted",
+  r"(?i)\bconnect EPERM (\S{1,300})",
+  r"(?i)connection to server at \x22([^\x22]{1,253})\x22[^\n]*operation not permitted",
+  r"(?i)failed to connect to ([^\s:]{1,253})[^\n]*operation not permitted",
+]
+
+/**
+ * The local endpoint the sandbox kept a command from, or `nil`. A refusal the
+ * system names is one. A connection that merely failed is one only when Harn
+ * reports that the run was granted no route to this computer, because a stopped
+ * server reads the same.
+ */
+pub fn blocked_local_endpoint(text: string, network: SandboxNetworkGrants?) -> string? {
+  guard network != nil && !network.direct_network else {
+    return nil
+  }
+  const refused = first_failure_endpoint(LOCAL_REFUSAL_SHAPES, text, true)
+  if refused != nil || network.tcp_loopback != false {
+    return refused
+  }
+  return first_failure_endpoint(NETWORK_FAILURE_SHAPES, text, true)
+}
+
+fn first_failure_endpoint(shapes: list<string>, text: string, local: bool = false) -> string? {
   const haystack = to_string(text ?? "")
   guard haystack else {
     return nil
@@ -429,7 +454,7 @@ fn first_failure_endpoint(shapes: list<string>, text: string) -> string? {
     // read on its own rather than chained with `??`.
     const groups = (regex_captures(shape, haystack) ?? [])[0]?.groups ?? []
     const endpoint = to_string(groups[0] ?? "").trim()
-    if endpoint && !network_endpoint_is_loopback(endpoint) {
+    if endpoint && network_endpoint_is_loopback(endpoint) == local {
       return endpoint
     }
   }

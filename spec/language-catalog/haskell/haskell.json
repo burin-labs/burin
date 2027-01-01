@@ -94,7 +94,17 @@
         "kind": "deterministic_in_place",
         "check": "ormolu --mode check $FILE",
         "apply": "ormolu --mode inplace $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?ormolu['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       }
     ]
   }

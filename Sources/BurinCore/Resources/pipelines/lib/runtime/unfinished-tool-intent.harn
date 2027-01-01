@@ -5,23 +5,6 @@ import {
 } from "./completion-judge"
 
 /**
- * The name the recovery for this detection reports itself under (bc#4420).
- *
- * The detector shipped without one, so a turn that stated an intent, emitted no
- * tool call, and ended was recovered but counted nowhere: telemetry keys on a
- * verdict's `kind`/`feedback_kind`, and this verdict carried neither. That made
- * the stop shape unmeasurable, which in turn made the meter lever the issue
- * describes impossible to evaluate.
- *
- * It lives beside the detector rather than in a stop-reason vocabulary on
- * purpose. This is a loop-recovery event, not a terminal: the loop continues
- * after it fires. `stop-reasons.harn` names reasons a run ENDS, and
- * `TurnStopClass` in the TUI is an exhaustive match over Harn's generated
- * terminal classes, so a burin loop-recovery name belongs in neither.
- */
-pub const STOPPED_WITH_INTENT: string = "stopped_with_intent"
-
-/**
  * Language-agnostic structural evidence that assistant text describes or
  * contains a tool call which the runtime did not parse.
  *

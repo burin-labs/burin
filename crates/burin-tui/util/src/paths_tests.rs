@@ -138,6 +138,7 @@ fn make_pipelines_root(dir: &Path) -> PathBuf {
 }
 
 fn make_repo_pipelines(repo: &Path) -> PathBuf {
+    crate::workspace_trust::declare_trusted_for_run(&repo.to_string_lossy());
     make_pipelines_root(&repo.join(REPO_PIPELINES_REL))
 }
 
@@ -1128,6 +1129,7 @@ fn resolve_provider_catalog_prefers_project_fixture() {
         "BURIN_PIPELINE",
     ]);
     let dir = tempfile::TempDir::new().unwrap();
+    crate::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
     let catalog = dir.path().join(REPO_PROVIDER_CATALOG_REL);
     std::fs::create_dir_all(catalog.parent().unwrap()).unwrap();
     std::fs::write(&catalog, "{}").unwrap();
@@ -1149,6 +1151,7 @@ fn ensure_harn_providers_config_layers_project_overlay_below_user_config() {
     std::env::set_var("HARN_PROVIDERS_CONFIG", "/user/providers.toml");
     std::env::remove_var("BURIN_PROVIDERS_CONFIG");
     let dir = tempfile::TempDir::new().unwrap();
+    crate::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
     let providers = dir.path().join(REPO_PROVIDERS_TOML_REL);
     std::fs::create_dir_all(providers.parent().unwrap()).unwrap();
     std::fs::write(&providers, "[providers]\n").unwrap();
@@ -1429,4 +1432,25 @@ fn an_unusable_pin_is_not_reported_as_the_step_that_won() {
         .find(|ignored| ignored.name == "BURIN_PIPELINE_DIR")
         .unwrap_or_else(|| panic!("{found:?}"));
     assert!(ignored.reason.contains("project root marker"), "{found:?}");
+}
+
+/// Harn reads provider settings once, so a folder trusted later needs a new
+/// start of Burin, and the person is told so.
+#[test]
+fn trusting_a_folder_with_provider_settings_asks_for_a_restart() {
+    let _guard = EnvGuard::new(&["HARN_HOST_PROVIDERS_CONFIG", "BURIN_PROVIDERS_CONFIG"]);
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path().to_string_lossy().into_owned();
+    let providers = dir.path().join(REPO_PROVIDERS_TOML_REL);
+    std::fs::create_dir_all(providers.parent().unwrap()).unwrap();
+    std::fs::write(&providers, "[providers]\n").unwrap();
+
+    ensure_harn_providers_config(&root);
+    assert_ne!(
+        std::env::var_os("HARN_HOST_PROVIDERS_CONFIG").map(PathBuf::from),
+        Some(std::fs::canonicalize(&providers).unwrap())
+    );
+    assert!(!providers_config_needs_restart(&root));
+    crate::workspace_trust::declare_trusted_for_run(&root);
+    assert!(providers_config_needs_restart(&root));
 }

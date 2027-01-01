@@ -168,8 +168,6 @@ struct TokenSnapshot: Equatable {
     let conversationOutputTokens: Int
     let perModelTopUsage: [ModelUsageRow]
 
-    var sessionTotalTokens: Int { sessionInputTokens + sessionOutputTokens }
-
     static let empty = TokenSnapshot(
         sessionInputTokens: 0,
         sessionOutputTokens: 0,

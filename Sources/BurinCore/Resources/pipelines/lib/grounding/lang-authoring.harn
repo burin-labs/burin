@@ -22,8 +22,7 @@ import { disclosure_trailer } from "std/context/disclosure"
  * The body comes straight from `bundled_skill_registry()` — the SAME registry the
  * teaser cards and `load_skill` resolve against, whose entries carry the SKILL.md
  * markdown body in their `prompt` field (see `lib/host/adapter.harn`). There is no
- * second per-language corpus to drift: the redundant `partials/lang/<id>.harn.prompt`
- * files for the skill-backed languages were deleted in favor of this path.
+ * second per-language corpus to drift.
  *
  * ── Language-agnostic dispatch (no per-case logic) ──
  *

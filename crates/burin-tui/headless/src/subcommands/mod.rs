@@ -9,7 +9,7 @@
 //! - **engine-driven** — drive the in-process Harn engine (agent, scan,
 //!   permissions).
 //! - **harn-delegated** — thin `harn`-exec shims via [`harn_driver`]
-//!   (context, eval, import, learn, librarian, plan-review, pr-monitor, repo-hud, setup,
+//!   (context, eval, import, learn, librarian, plan-review, pr-monitor, setup,
 //!   teardown, path-metadata, subagents, repl, persona, merge-captain, agents).
 //! - **local** — pure-Rust local-subsystem ports with no harn/engine:
 //!   `keys` (provider credentials through the canonical host store);
@@ -49,8 +49,7 @@ pub use channels::run_channels;
 pub use checkpoints::run_checkpoint;
 pub use delegated::{
     run_agents, run_context, run_import, run_learn, run_librarian, run_memory, run_merge_captain,
-    run_path_metadata, run_persona, run_plan_review, run_pr_monitor, run_repl, run_repo_hud,
-    run_subagents,
+    run_path_metadata, run_persona, run_plan_review, run_pr_monitor, run_repl, run_subagents,
 };
 pub use engine::{run_agent, run_scan};
 pub use keys::run_keys;

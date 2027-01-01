@@ -51,8 +51,11 @@ open class CoreToolExecutor {
     /// Apple-platform only — Linux/Windows route deletes through the
     /// project-local `.burin/trash/` fallback in `CoreToolExecutor+FileOps`
     /// and never invoke this handler.
-    public var trashHandler: (URL) throws -> Void = { url in
-        try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+    /// Returns where the item is now, so that it can be put back.
+    public var trashHandler: (URL) throws -> URL? = { url in
+        var trashed: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
+        return trashed as URL?
     }
     #endif
 
@@ -317,16 +320,17 @@ open class CoreToolExecutor {
     }
 
     static func validateResolvedPath(_ resolved: String, roots: [String]) -> String? {
-        guard !roots.isEmpty else {
-            return "Path '\(resolved)' cannot be validated because no project root is configured."
+        roots.contains { pathIsContained(resolved, inRoot: $0) } ? nil : outsideMessage(resolved, roots: roots)
+    }
+
+    static func outsideMessage(_ path: String, roots: [String]) -> String {
+        guard let root = roots.first else {
+            return "Path '\(path)' cannot be validated because no project root is configured."
         }
-        for root in roots where pathIsContained(resolved, inRoot: root) {
-            return nil // safe
+        guard roots.count == 1 else {
+            return "Path '\(path)' is outside all project directories. File operations are restricted to: \(roots.joined(separator: ", "))."
         }
-        if roots.count > 1 {
-            return "Path '\(resolved)' is outside all project directories. File operations are restricted to: \(roots.joined(separator: ", "))."
-        }
-        return "Path '\(resolved)' is outside the project directory. File operations are restricted to the project root (\(roots[0]))."
+        return "Path '\(path)' is outside the project directory. File operations are restricted to the project root (\(root))."
     }
 
     public static func pathIsContained(_ path: String, inRoot root: String) -> Bool {
@@ -340,33 +344,15 @@ open class CoreToolExecutor {
     }
 
     private static func canonicalPathForContainment(_ path: String) -> String {
-        return canonicalPathForContainment(path, symlinkBudget: 40)
-    }
-
-    private static func canonicalPathForContainment(_ path: String, symlinkBudget: Int) -> String {
-        guard symlinkBudget > 0 else {
-            return "/.burin-invalid-symlink-loop"
+        guard let real = ProjectFile.realPath(path) else { return "/.burin-invalid-symlink-loop" }
+        // As the disk spells it: a Mac volume usually takes any case.
+        var there = real, missing: [String] = []
+        while there != "/", !FileManager.default.fileExists(atPath: there) {
+            missing.append((there as NSString).lastPathComponent)
+            there = (there as NSString).deletingLastPathComponent
         }
-        let fm = FileManager.default
-        let normalized = (path as NSString).standardizingPath
-        if let destination = try? fm.destinationOfSymbolicLink(atPath: normalized) {
-            let parent = (normalized as NSString).deletingLastPathComponent
-            let target = (destination as NSString).isAbsolutePath
-                ? destination
-                : (parent as NSString).appendingPathComponent(destination)
-            return canonicalPathForContainment(target, symlinkBudget: symlinkBudget - 1)
-        }
-        if fm.fileExists(atPath: normalized) {
-            return URL(fileURLWithPath: normalized).resolvingSymlinksInPath().path
-        }
-        let parent = (normalized as NSString).deletingLastPathComponent
-        guard parent != normalized, !parent.isEmpty else {
-            return normalized
-        }
-        let canonicalParent = canonicalPathForContainment(parent, symlinkBudget: symlinkBudget)
-        return ((canonicalParent as NSString)
-            .appendingPathComponent((normalized as NSString).lastPathComponent) as NSString)
-            .standardizingPath
+        there = (try? URL(fileURLWithPath: there).resourceValues(forKeys: [.canonicalPathKey]).canonicalPath) ?? there
+        return missing.reversed().reduce(there) { ($0 as NSString).appendingPathComponent($1) }
     }
 
     public func getChangeSummary() -> String? {

@@ -158,30 +158,6 @@ extension LLMPanelView {
         }
     }
 
-    /// SF Symbol icon for each provider (used as placeholder until brand logos are approved)
-    static func providerIcon(_ provider: LLMProviderType) -> String {
-        provider.iconName
-    }
-
-    /// Strip redundant suffixes from model names for cleaner display.
-    /// Ollama models have "(local)" appended — the section header already says "Ollama (local)".
-    static func cleanModelName(_ name: String, provider: LLMProviderType) -> String {
-        if provider == .ollama || provider == .local {
-            return name.replacingOccurrences(of: " (local)", with: "")
-        }
-        return name
-    }
-
-    /// Add a provider suffix when multiple models collapse to the same display name.
-    static func displayModelName(_ model: LLMModel, among models: [LLMModel]) -> String {
-        let cleaned = cleanModelName(model.name, provider: model.provider)
-        let duplicateCount = models.filter {
-            cleanModelName($0.name, provider: $0.provider) == cleaned
-        }.count
-        guard duplicateCount > 1 else { return cleaned }
-        return "\(cleaned) (\(model.provider.rawValue))"
-    }
-
     // MARK: - Image Drag & Drop
 
     func handleImageDrop(providers: [NSItemProvider]) -> Bool {

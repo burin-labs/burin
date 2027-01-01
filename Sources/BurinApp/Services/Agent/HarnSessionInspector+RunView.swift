@@ -47,11 +47,6 @@ extension HarnSessionInspector {
         )
     }
 
-    static func metadataFromRunView(path: String, projectRoot: String) -> HarnSessionMetadata? {
-        guard let view = runView(path: path, projectRoot: projectRoot) else { return nil }
-        return metadata(from: view, persistedPath: path)
-    }
-
     static func metadata(from view: HarnRunView, persistedPath: String) -> HarnSessionMetadata {
         let visibleText = sanitizedVisibleText(view.visibleText ?? "").nilIfEmpty
         return HarnSessionMetadata(
