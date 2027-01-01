@@ -516,7 +516,7 @@ extension CodeEditorView {
             if let edit = await lspManager.rename(path: path, line: line, character: character, newName: renameNewName) {
                 // Apply the edits
                 await MainActor.run {
-                    applyWorkspaceEdit(edit)
+                    ProjectFileEditor.apply(edit)
                 }
             }
         }
@@ -524,71 +524,4 @@ extension CodeEditorView {
         renameNewName = ""
         pendingRenameAction = nil
     }
-
-    private func applyWorkspaceEdit(_ edit: LSPWorkspaceEdit) {
-        for (uri, textEdits) in edit.changes {
-            let editPath = uri.hasPrefix("file://") ? String(uri.dropFirst(7)) : uri
-
-            // If editing the current document, update in-memory
-            if editPath == filePath {
-                let content = document.content
-                let lines = content.components(separatedBy: "\n")
-                var mutableLines = lines
-
-                // Apply in reverse to preserve positions
-                let sorted = textEdits.sorted { a, b in
-                    if a.range.start.line != b.range.start.line {
-                        return a.range.start.line > b.range.start.line
-                    }
-                    return a.range.start.character > b.range.start.character
-                }
-
-                for te in sorted {
-                    let sl = te.range.start.line
-                    guard sl < mutableLines.count else { continue }
-                    if sl == te.range.end.line {
-                        var line = mutableLines[sl]
-                        let startIdx = line.index(line.startIndex, offsetBy: min(te.range.start.character, line.count))
-                        let endIdx = line.index(line.startIndex, offsetBy: min(te.range.end.character, line.count))
-                        line.replaceSubrange(startIdx..<endIdx, with: te.newText)
-                        mutableLines[sl] = line
-                    }
-                }
-
-                document.change(to: mutableLines.joined(separator: "\n"), basedOn: content)
-            } else {
-                // Edit other files on disk
-                if let data = FileManager.default.contents(atPath: editPath),
-                   var content = String(data: data, encoding: .utf8) {
-                    let lines = content.components(separatedBy: "\n")
-                    var mutableLines = lines
-
-                    let sorted = textEdits.sorted { a, b in
-                        a.range.start.line > b.range.start.line ||
-                        (a.range.start.line == b.range.start.line && a.range.start.character > b.range.start.character)
-                    }
-
-                    for te in sorted {
-                        let sl = te.range.start.line
-                        guard sl < mutableLines.count else { continue }
-                        if sl == te.range.end.line {
-                            var line = mutableLines[sl]
-                            let startIdx = line.index(line.startIndex, offsetBy: min(te.range.start.character, line.count))
-                            let endIdx = line.index(line.startIndex, offsetBy: min(te.range.end.character, line.count))
-                            line.replaceSubrange(startIdx..<endIdx, with: te.newText)
-                            mutableLines[sl] = line
-                        }
-                    }
-
-                    content = mutableLines.joined(separator: "\n")
-                    do {
-                        try content.write(toFile: editPath, atomically: true, encoding: .utf8)
-                    } catch {
-                        editorHelpersLogger.error("Failed to write text edits to \(editPath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-                    }
-                }
-            }
-        }
-    }
-
 }

@@ -10,10 +10,13 @@ final class CanonicalHydrationHTTPClient: HarnAgentsHTTPClient, @unchecked Senda
     private let boundaries: Data?
     private let beforeBoundary: (@MainActor @Sendable () async throws -> Void)?
 
-    init(timeline: Data, boundaries: Data? = nil,
+    private let history: ChatHistoryService?
+
+    init(timeline: Data, boundaries: Data? = nil, history: ChatHistoryService? = nil,
          beforeBoundary: (@MainActor @Sendable () async throws -> Void)? = nil) {
         self.timeline = timeline
         self.boundaries = boundaries
+        self.history = history
         self.beforeBoundary = beforeBoundary
     }
 
@@ -31,8 +34,8 @@ final class CanonicalHydrationHTTPClient: HarnAgentsHTTPClient, @unchecked Senda
         let isTimeline = url.path.hasSuffix("/timeline")
         if !isTimeline {
             try await beforeBoundary?()
-            let visible = await MainActor.run {
-                !(ChatHistoryService.shared.conversations.first?.messages.isEmpty ?? true)
+            let visible = await MainActor.run { [history] in
+                !(history?.conversations.first?.messages.isEmpty ?? true)
             }
             lock.withLock { visibleAtBoundary = visible }
         }

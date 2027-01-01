@@ -51,9 +51,9 @@ let binary = try SubprocessIntegrationTestSupport.requireResolved(
 let harness = TestbenchHarness(binaryPath: binary)
 ```
 
-The required `swift test` lane keeps deterministic typed-command contract
-tests. The dedicated `swift-integration` lane sets
-`BURIN_RUN_HARN_SUBPROCESS_TESTS=1` and owns canonical live-runtime proofs.
+A plain `make swift-test` keeps to deterministic typed-command contract tests.
+`make swift-test-all` sets `BURIN_RUN_HARN_SUBPROCESS_TESTS=1` and also runs the
+canonical live-runtime proofs. Run it before a merge, because CI does not.
 
 To opt into those subprocess tests locally, run from the repository root:
 

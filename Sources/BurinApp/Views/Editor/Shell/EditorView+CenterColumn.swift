@@ -19,7 +19,7 @@ extension EditorView {
             if showProjectSearch, let root = fileSystem.rootPath {
                 ProjectSearchView(
                     isPresented: $showProjectSearch,
-                    selectedFilePath: $selectedFilePath,
+                    selectedFilePath: selectedFileBinding,
                     projectRoot: root,
                     onEditAll: { results, query in
                         if let doc = MultibufferService.shared.createFromSearchResults(results, query: query) {
@@ -48,7 +48,12 @@ extension EditorView {
             if debugBar.isVisible(isDebugging: debugManager.isDebugging) {
                 WorkbenchDebugBar(
                     debugManager: debugManager,
-                    showSessionPane: $showSessionPane,
+                    showSessionPane: Binding {
+                        showSessionPane
+                    } set: { isShown in
+                        showSessionPane = isShown
+                        if isShown { paneSizes.askedFor = .sessions }
+                    },
                     onPlay: { triggerDebugForActiveFile() },
                     onRerun: { rerunLastDebug() },
                     canPlay: isActiveFileDebuggable
@@ -278,7 +283,7 @@ extension EditorView {
                         tabManager: terminalTabManager
                     )
                 case .problems:
-                    ProblemPanelView(diagnosticsManager: diagnosticsManager, selectedFilePath: $selectedFilePath)
+                    ProblemPanelView(diagnosticsManager: diagnosticsManager, selectedFilePath: selectedFileBinding)
                 case .output:
                     HarnLogsView()
                 }

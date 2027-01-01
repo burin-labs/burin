@@ -293,8 +293,8 @@ struct CodeEditorView: View {
                 lineCount = lineIndex.starts(for: document.content).count
 
                 // Open document in LSP
-                Task {
-                    await lspManager.openDocument(path: filePath, content: document.content)
+                Task { [lspManager, filePath, content = document.content] in
+                    await lspManager.openDocument(path: filePath, content: content)
                 }
 
                 // Compute initial git gutter
@@ -304,7 +304,7 @@ struct CodeEditorView: View {
             }
             .onDisappear {
                 deferredAnalysisTask?.cancel()
-                Task {
+                Task { [lspManager, filePath] in
                     await lspManager.closeDocument(path: filePath)
                 }
                 gitGutter.clearGutter(forFile: filePath)

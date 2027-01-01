@@ -245,7 +245,7 @@ public enum TreeSitterLanguage: String, CaseIterable, Sendable {
         }
     }
 
-    /// The SwiftPM package (and target) name, which names its resource bundle.
+    /// The grammar's target, which names its resource bundle.
     private var packageName: String {
         switch self {
         case .typescript, .tsx: return "TreeSitterTypeScript"
@@ -303,8 +303,16 @@ struct SyntaxQueryFile: Hashable, Sendable {
     let directory: String
     let file: String
 
+    /// The grammars that share the package `TreeSitterGrammars`. Every other
+    /// grammar is a package of its own, named after its target.
+    private static let sharedPackage: Set<String> = [
+        "TreeSitterCPP", "TreeSitterCSharp", "TreeSitterKotlin", "TreeSitterPHP", "TreeSitterRuby",
+        "TreeSitterScala", "TreeSitterSql", "TreeSitterTSX", "TreeSitterTypeScript"
+    ]
+
     init(_ package: String, target: String? = nil, _ file: String, directory: String = "queries") {
-        bundle = "\(package)_\(target ?? package)"
+        let target = target ?? package
+        bundle = "\(Self.sharedPackage.contains(target) ? "TreeSitterGrammars" : package)_\(target)"
         self.directory = directory
         self.file = file
     }

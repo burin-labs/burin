@@ -7,17 +7,20 @@ import AcceptanceSupport
 @MainActor
 final class ChatHistoryTests: XCTestCase {
     private var tempProjectRoot: URL?
+    /// Held here: a project lives only while something uses it.
+    private var project: ProjectServices!
 
     override func tearDown() async throws {
         if let tempProjectRoot {
             try? FileManager.default.removeItem(at: tempProjectRoot)
         }
         tempProjectRoot = nil
+        project = nil
         try await super.tearDown()
     }
 
     func testCreateConversation() {
-        let service = ChatHistoryService.shared
+        let service = ChatHistoryService(projectRoot: nil)
         let id = service.createConversation(title: "Test Chat")
         XCTAssertEqual(service.activeConversationId, id)
         XCTAssertTrue(service.conversations.contains(where: { $0.id == id }))
@@ -26,14 +29,14 @@ final class ChatHistoryTests: XCTestCase {
     }
 
     func testDeleteConversation() {
-        let service = ChatHistoryService.shared
+        let service = ChatHistoryService(projectRoot: nil)
         let id = service.createConversation(title: "To Delete")
         service.deleteConversation(id: id)
         XCTAssertFalse(service.conversations.contains(where: { $0.id == id }))
     }
 
     func testRenameConversation() {
-        let service = ChatHistoryService.shared
+        let service = ChatHistoryService(projectRoot: nil)
         let id = service.createConversation(title: "Old Name")
         service.renameConversation(id: id, title: "New Name")
         XCTAssertEqual(service.conversations.first(where: { $0.id == id })?.title, "New Name")
@@ -78,8 +81,9 @@ final class ChatHistoryTests: XCTestCase {
             ["session-native"]
         )
 
-        let service = ChatHistoryService.shared
-        await service.configure(projectRoot: projectRoot.path)
+        project = .at(projectRoot.path)
+        let service = project.chatHistory
+        await service.load()
 
         let conversation = try XCTUnwrap(service.conversations.first)
         XCTAssertEqual(conversation.history.harnSessionId, "session-native")
@@ -118,11 +122,12 @@ extension ChatHistoryTests {
         let database = try openCanonicalSessionDatabase(at: projectRoot)
         defer { sqlite3_close(database) }
         _ = try seedCanonicalSessionDatabase(database, projectRoot: projectRoot)
-        let service = ChatHistoryService.shared
-        await service.configure(projectRoot: projectRoot.path)
+        project = .at(projectRoot.path)
+        let service = project.chatHistory
+        await service.load()
         let selected = service.activeConversationId
         let golden = try loadSessionTimelineGoldenFixture()
-        let stub = CanonicalHydrationHTTPClient(timeline: try JSONEncoder().encode(golden))
+        let stub = CanonicalHydrationHTTPClient(timeline: try JSONEncoder().encode(golden), history: service)
         let client = LocalAgentServerClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: stub)
 
         await service.hydrateCanonicalSessionTimelines(client: client, projectRoot: projectRoot.path)
@@ -148,8 +153,9 @@ extension ChatHistoryTests {
         let database = try openCanonicalSessionDatabase(at: projectRoot)
         defer { sqlite3_close(database) }
         _ = try seedCanonicalSessionDatabase(database, projectRoot: projectRoot)
-        let service = ChatHistoryService.shared
-        await service.configure(projectRoot: projectRoot.path)
+        project = .at(projectRoot.path)
+        let service = project.chatHistory
+        await service.load()
         let selected = try XCTUnwrap(service.activeConversationId)
         XCTAssertTrue(service.restoreEntries(for: selected).isEmpty)
         let pane = try CanonicalHydrationPane(projectRoot: projectRoot.path)
@@ -188,8 +194,9 @@ extension ChatHistoryTests {
         let database = try openCanonicalSessionDatabase(at: projectRoot)
         defer { sqlite3_close(database) }
         _ = try seedCanonicalSessionDatabase(database, projectRoot: projectRoot)
-        let service = ChatHistoryService.shared
-        await service.configure(projectRoot: projectRoot.path)
+        project = .at(projectRoot.path)
+        let service = project.chatHistory
+        await service.load()
         let caller = UUID()
         let anchor = HarnHistoryAnchor(sessionId: "session-native", sourceEventId: "acknowledged-source")
         var golden = try loadSessionTimelineGoldenFixture()
@@ -237,7 +244,7 @@ extension ChatHistoryTests {
     private func verifyCanonicalRefreshOrdering(
         _ manager: ConversationManager, projectRoot: URL, timeline: HarnSessionTimelineSnapshot, boundaries: Data
     ) async throws {
-        let service = ChatHistoryService.shared
+        let service = manager.chatHistory
         let selected = try XCTUnwrap(service.activeConversationId)
         let checkpointID = try XCTUnwrap(manager.entries.first?.historyAnchor)
         let timelineData = try JSONEncoder().encode(timeline)
@@ -261,7 +268,7 @@ extension ChatHistoryTests {
     private func verifyCanonicalAuthorityChanges(
         _ manager: ConversationManager, projectRoot: URL, timeline: HarnSessionTimelineSnapshot, boundaries: Data
     ) async throws {
-        let service = ChatHistoryService.shared
+        let service = manager.chatHistory
         let selected = try XCTUnwrap(service.activeConversationId)
         let checkpointID = try XCTUnwrap(manager.entries.first?.historyAnchor)
         let anchor = try XCTUnwrap(manager.entries.first?.historyAnchor)
@@ -320,7 +327,7 @@ extension ChatHistoryTests {
                            "refreshing history must not interrupt the Native rewind action")
         }
         let client = LocalAgentServerClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: unavailable)
-        await ChatHistoryService.shared.hydrateCanonicalSessionTimelines(client: client, projectRoot: projectRoot.path)
+        await manager.chatHistory.hydrateCanonicalSessionTimelines(client: client, projectRoot: projectRoot.path)
         XCTAssertEqual(unavailable.paths.count, 2, "idle timeline and unavailable boundary request must both fire")
         XCTAssertNil(manager.entries.first?.historyAnchor, "idle hydration must still withdraw unavailable rewind authority")
         await manager.prepareTurnRewind(entryId: try XCTUnwrap(manager.entries.first?.id))
@@ -332,8 +339,9 @@ extension ChatHistoryTests {
         let database = try openCanonicalSessionDatabase(at: projectRoot)
         defer { sqlite3_close(database) }
         _ = try seedCanonicalSessionDatabase(database, projectRoot: projectRoot)
-        let service = ChatHistoryService.shared
-        await service.configure(projectRoot: projectRoot.path)
+        project = .at(projectRoot.path)
+        let service = project.chatHistory
+        await service.load()
         let selected = try XCTUnwrap(service.activeConversationId)
         let suite = "CanonicalHydrationControls-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(TestUserDefaults.suite(suite))
@@ -345,6 +353,7 @@ extension ChatHistoryTests {
         for control in ["processing", "foreign-project", "side-pane", "newer-entries", "stale-selection"] {
             manager.isProcessing = false
             manager.usesChatHistorySessionGoal = true
+            manager.openProject(projectRoot.path)
             manager.projectRoot = projectRoot.path
             manager.entries = []
             service.activeConversationId = selected
@@ -379,15 +388,16 @@ extension ChatHistoryTests {
         let history = try JSONDecoder().decode(HarnCanonicalHistoryBoundaries.self, from: Data(
             "{\"tip\":\(boundary),\"positions\":[{\"source_event_id\":\"opaque-acknowledged-source\",\"origin_session_id\":\"saved-session\",\"before_boundary\":\(boundary),\"boundary\":\(boundary)}]}".utf8
         ))
-        XCTAssertNil(ChatHistoryService.shared.savedMessages(from: [node]).first?.historyAnchor,
+        let service = ChatHistoryService(projectRoot: nil)
+        XCTAssertNil(service.savedMessages(from: [node]).first?.historyAnchor,
                      "a timeline record reference alone cannot authorize canonical rewind")
         XCTAssertEqual(
-            ChatHistoryService.shared.savedMessages(from: [node], history: history).first?.historyAnchor,
+            service.savedMessages(from: [node], history: history).first?.historyAnchor,
             HarnHistoryAnchor(sessionId: "saved-session", sourceEventId: "opaque-acknowledged-source")
         )
         link.kind = "source"
         node.links = [link]
-        XCTAssertNil(ChatHistoryService.shared.savedMessages(from: [node], history: history).first?.historyAnchor)
+        XCTAssertNil(service.savedMessages(from: [node], history: history).first?.historyAnchor)
     }
 
     func testCanonicalHistoryReloadPreservesActiveSourceWhenANewerForkSortsFirst() async throws {
@@ -395,8 +405,9 @@ extension ChatHistoryTests {
         let database = try openCanonicalSessionDatabase(at: projectRoot)
         defer { sqlite3_close(database) }
         let timestamp = try seedCanonicalSessionDatabase(database, projectRoot: projectRoot)
-        let service = ChatHistoryService.shared
-        await service.configure(projectRoot: projectRoot.path)
+        project = .at(projectRoot.path)
+        let service = project.chatHistory
+        await service.load()
         let sourceId = try XCTUnwrap(service.activeConversationId)
         XCTAssertEqual(service.activeCanonicalSessionID(), "session-native")
         try execute(database, """
@@ -429,7 +440,7 @@ extension ChatHistoryTests {
             from: Data("{\"kind\":\"message\",\"targetId\":\"\(callerID.uuidString)\"}".utf8)
         )
         node.links = [messageLink]
-        let service = ChatHistoryService.shared
+        let service = ChatHistoryService(projectRoot: nil)
         let original = try XCTUnwrap(service.savedMessages(from: [node]).first)
         XCTAssertEqual(original.callerMessageId, callerID.uuidString)
         XCTAssertNotEqual(original.id, callerID)
@@ -452,7 +463,7 @@ extension ChatHistoryTests {
         second.id = "session:foreign:source:second-user-event"
         second.name = "A distinct user event"
         second.order += 1
-        let service = ChatHistoryService.shared
+        let service = ChatHistoryService(projectRoot: nil)
         let messages = service.savedMessages(from: [first, second])
         XCTAssertEqual(messages.count, 2, "the canonical projection must be reached")
         XCTAssertEqual(messages.map(\.callerMessageId), [foreignID.uuidString, foreignID.uuidString])
@@ -465,7 +476,7 @@ extension ChatHistoryTests {
 
     func testCanonicalHydrationKeepsCallerLinksSeparateFromRowIdentities() throws {
         var node = try XCTUnwrap(loadSessionTimelineGoldenFixture().nodes.first)
-        let service = ChatHistoryService.shared
+        let service = ChatHistoryService(projectRoot: nil)
         let projectedID = try XCTUnwrap(service.savedMessages(from: [node]).first?.id)
         let callerID = UUID()
         for kind in ["source_event", "tool_call"] {
@@ -498,8 +509,9 @@ extension ChatHistoryTests {
             .appendingPathComponent("burin-checkpoint-anchor-\(UUID().uuidString)", isDirectory: true)
         tempProjectRoot = projectRoot
 
-        let service = ChatHistoryService.shared
-        await service.configure(projectRoot: projectRoot.path)
+        project = .at(projectRoot.path)
+        let service = project.chatHistory
+        await service.load()
         let conversationId = service.createConversation(title: "Checkpoint anchors")
         defer { service.deleteConversation(id: conversationId) }
 
@@ -528,8 +540,9 @@ extension ChatHistoryTests {
             .appendingPathComponent("burin-immediate-save-\(UUID().uuidString)", isDirectory: true)
         tempProjectRoot = projectRoot
 
-        let service = ChatHistoryService.shared
-        await service.configure(projectRoot: projectRoot.path)
+        project = .at(projectRoot.path)
+        let service = project.chatHistory
+        await service.load()
         let id = service.createConversation(title: "Quit Flush")
         defer { service.deleteConversation(id: id) }
 
@@ -550,7 +563,7 @@ extension ChatHistoryTests {
             .appendingPathComponent("burin-context-\(UUID().uuidString)", isDirectory: true)
         tempProjectRoot = projectRoot
 
-        let service = ChatHistoryService.shared
+        let service = ChatHistoryService(projectRoot: nil)
         service.autoSaveAgentContext(
             filesModified: ["Sources/App/main.swift"],
             summary: "Added logging.",

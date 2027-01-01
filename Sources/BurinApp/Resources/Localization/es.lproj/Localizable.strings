@@ -2064,6 +2064,7 @@
 "Omitted" = "Omitido";
 "On" = "Activado";
 "On a timer" = "Con temporizador";
+"On another computer" = "En otro ordenador";
 "On this Mac" = "En este Mac";
 "On this Mac only" = "Solo en este Mac";
 "On-device — runs locally, free, no data leaves your Mac." = "En el dispositivo — se ejecuta localmente, gratis, no salen datos de tu Mac.";
@@ -2758,6 +2759,7 @@
 "Runs" = "Ejecuciones";
 "Runs appear after a trigger dispatches." = "Las ejecuciones aparecen después de que un activador las despacha.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "Ejecuta todo automáticamente. Sin confirmaciones. Modo más rápido: confía plenamente en el agente.";
+"Runs on %@, not on this Mac." = "Se ejecuta en %1$@, no en este Mac.";
 "Runs on the local %@ provider." = "Se ejecuta en el proveedor local %1$@.";
 "Runtime" = "Tiempo de ejecución";
 "Runtime environment" = "Entorno de ejecución";
@@ -3644,6 +3646,7 @@
 "off" = "desactivado";
 "ok" = "ok";
 "on" = "activado";
+"on another computer" = "en otro ordenador";
 "on this Mac" = "en este Mac";
 "over budget" = "por encima del presupuesto";
 "p50 %@" = "p50 %1$@";
@@ -4006,3 +4009,7 @@
 "Toggle Comment" = "Alternar comentario";
 "Could not refresh your chats" = "No se pudieron actualizar tus chats";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Es posible que falten chats o que estén desactualizados. El chat abierto no se ve afectado.";
+"This chat’s messages could not be loaded. They are still saved on this Mac." = "No se pudieron cargar los mensajes de este chat. Siguen guardados en este Mac.";
+"“%@” could not be deleted. It is still saved on this Mac." = "No se pudo eliminar «%@». Sigue guardado en este Mac.";
+"“%@” could not be renamed." = "No se pudo cambiar el nombre de «%@».";
+"Loading messages…" = "Cargando mensajes…";

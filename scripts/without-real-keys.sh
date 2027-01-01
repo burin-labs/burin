@@ -31,6 +31,8 @@ while IFS= read -r name; do
     # Some of these name a settings or key file of the person. Of the paths,
     # only those to a program, its source or a cache are kept.
     HARN_CONFIG_*) continue ;;
+    # Temporary files of scripts/test-cross-process-metadata.sh.
+    BURIN_METADATA_INTEROP_*) ;;
     BURIN_*BIN | BURIN_*BINARY | BURIN_*SOURCE* | BURIN_*REPO* | BURIN_*CACHE* | HARN_BIN | HARN_BINARY | HARN_CACHE_DIR) ;;
     BURIN_* | HARN_*) case "${!name}" in */* | '~'*) continue ;; esac ;;
     PROPTEST_*) ;;
