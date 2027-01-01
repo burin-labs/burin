@@ -27,10 +27,11 @@ struct HarnIPCInvocationFiles {
     /// directory, which is this type.
     ///
     /// The bypass is reached only when staging fell back to the OS temporary
-    /// directory because the caller had no project root. Harn's workspace
-    /// sandbox cannot read that directory, so a confined run cannot load its
-    /// own invocation input. Every caller that passes a project root stages
-    /// under `<projectRoot>/.burin/ipc` and runs confined.
+    /// directory because the caller had no project root, or one that is not
+    /// trusted. Harn's workspace sandbox cannot read that directory, so a
+    /// confined run cannot load its own invocation input. Every caller that
+    /// passes a trusted project root stages under `<projectRoot>/.burin/ipc`
+    /// and runs confined.
     func runArguments() -> [String] {
         var arguments = ["run"]
         if requiresSandboxBypass {
@@ -126,7 +127,9 @@ enum HarnIPCInvocationStaging {
     }
 
     private static func prepareBaseDirectory(projectRoot: String) -> BaseDirectory? {
-        if projectRoot.isEmpty {
+        // Harn takes its settings from the nearest `harn.toml` above the script,
+        // so a helper for a folder that is not trusted is staged outside it.
+        if projectRoot.isEmpty || !WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot) {
             return BaseDirectory(
                 url: FileManager.default.temporaryDirectory,
                 requiresSandboxBypass: true,

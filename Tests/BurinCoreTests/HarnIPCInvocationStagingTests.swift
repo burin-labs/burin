@@ -8,6 +8,7 @@ final class HarnIPCInvocationStagingTests: XCTestCase {
         super.setUp()
         tempDir = NSTemporaryDirectory() + "harn-ipc-staging-\(UUID().uuidString)"
         try? FileManager.default.createDirectory(atPath: tempDir, withIntermediateDirectories: true)
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: tempDir)
     }
 
     override func tearDown() {
@@ -46,6 +47,20 @@ final class HarnIPCInvocationStagingTests: XCTestCase {
             files.directory.hasPrefix(FileManager.default.temporaryDirectory.path),
             files.directory
         )
+    }
+
+    func testStagesOutsideAFolderThatIsNotTrusted() throws {
+        WorkspaceTrustStore.shared.setTrustLevel(.untrusted, forProjectRoot: tempDir)
+        let files = try XCTUnwrap(HarnIPCInvocationStaging.writeInvocation(
+            projectRoot: tempDir,
+            directoryPrefix: "test-invocation",
+            pipelineSource: "pipeline default(task: any) {}",
+            inputData: Data(#"{"ok":true}"#.utf8)
+        ))
+        defer { files.cleanup() }
+
+        XCTAssertFalse(files.directory.hasPrefix(tempDir), files.directory)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: burinDirectory.path))
     }
 
     func testStagesBundledInvocationSourceUnderProjectRoot() throws {
@@ -89,6 +104,7 @@ final class HarnIPCInvocationStagingTests: XCTestCase {
     func testStagesInvocationWhenProjectRootDoesNotExist() throws {
         let missingRoot = URL(fileURLWithPath: tempDir, isDirectory: true)
             .appendingPathComponent("missing-root", isDirectory: true)
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: missingRoot.path)
         let files = try XCTUnwrap(HarnIPCInvocationStaging.writeInvocation(
             projectRoot: missingRoot.path,
             directoryPrefix: "test-invocation",
