@@ -179,6 +179,19 @@ struct EditorView: View {
 
     var unsavedAlertPath: String? { tabCloseRequest?.paths.first }
 
+    private func windowChrome(showing path: String?) -> some View {
+        MainWindowChrome(
+            title: MainWindowTitle.text(projectName: fileSystem.rootPath == nil ? nil : fileSystem.projectName, filePath: path),
+            representedPath: path ?? fileSystem.rootPath,
+            backgroundColor: colors.panelBackground,
+            headersFillTitleBar: !isAgentMode,
+            documents: openDocuments,
+            buttonSpace: services.windowButtonSpace,
+            conversation: conversation,
+            didMove: { [weak services] window in services?.window = window }
+        )
+    }
+
     #if DEBUG
     /// How often the window's root body ran. Tests assert that caret moves,
     /// streamed replies and divider drags leave it alone.
@@ -233,18 +246,7 @@ struct EditorView: View {
             editorModeContent
         }
         .approvalSheet(observer: conversation.approvalObserver)
-        .background(FollowingFile(selection: services.selection) { path in
-            MainWindowChrome(
-                title: MainWindowTitle.text(projectName: fileSystem.rootPath == nil ? nil : fileSystem.projectName, filePath: path),
-                representedPath: path ?? fileSystem.rootPath,
-                backgroundColor: colors.panelBackground,
-                headersFillTitleBar: !isAgentMode,
-                documents: openDocuments,
-                buttonSpace: services.windowButtonSpace,
-                conversation: conversation,
-                didMove: { [weak services] window in services?.window = window }
-            )
-        })
+        .background(FollowingFile(selection: services.selection, content: windowChrome(showing:)))
         .onReceive(NotificationCenter.default.publisher(for: .settingsDidClose)) { _ in
             checkEnrichmentNeeded()
         }
