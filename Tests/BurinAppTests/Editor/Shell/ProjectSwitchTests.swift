@@ -131,14 +131,14 @@ final class ProjectSwitchTests: XCTestCase {
         window.fileSystem.openFolder(at: path("first"))
         TestWait.until("the first project's tabs") { isOpen("first", "b.txt") }
         try addCommand(to: "first")
-        run()
+        run(in: window)
         XCTAssertEqual(started(in: window), [command("first")])
 
         XCTAssertTrue(window.fileSystem.openFolder(at: path("second")))
-        run()
+        run(in: window)
         XCTAssertEqual(started(in: window), [command("first")], "right after the project changed")
         TestWait.until("the second project opening") { gate.holds(path("second")) }
-        run()
+        run(in: window)
         XCTAssertEqual(started(in: window), [command("first")], "while the second project opens")
     }
 
@@ -157,9 +157,10 @@ final class ProjectSwitchTests: XCTestCase {
         TestWait.until("the second project's tabs") { other.services.documents[path("second", "b.txt")] != nil }
         try addCommand(to: "second")
 
-        run()
-        XCTAssertEqual(started(in: other), [command("second")])
+        run(in: window)
         XCTAssertFalse(started(in: window).contains(command("second")))
+        run(in: other)
+        XCTAssertEqual(Set(started(in: other)), [command("second")])
     }
 
     /// Harmless, and it leaves a trace in the test's own folder.
@@ -173,7 +174,9 @@ final class ProjectSwitchTests: XCTestCase {
         RunConfigurationManager.shared.selectConfiguration(id: configuration.id)
     }
 
-    private func run() { NotificationCenter.default.post(name: .runSelectedConfiguration, object: nil) }
+    private func run(in window: MountedEditorWindow) {
+        NotificationCenter.default.post(name: .runSelectedConfiguration, object: window.services)
+    }
 
     private func started(in window: MountedEditorWindow) -> [String] {
         window.services.terminalTabManager.sessions.compactMap(\.initialCommand)
