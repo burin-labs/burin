@@ -409,8 +409,9 @@ final class ProjectFileTests: XCTestCase {
                     XCTAssertTrue(moved.0, "\(what): \(moved.1)")
                     XCTAssertNil(target("linked"), what)
                     XCTAssertEqual(target("renamed"), destination, what)
-                    try fm.moveItem(atPath: root + "/renamed", toPath: root + "/linked")
+                    for rest in ["linked", "renamed"] { try? fm.removeItem(atPath: root + "/" + rest) }
 
+                    try link("linked", to: destination)
                     let deleted = try await call(host, "delete", ["path": path])
                     XCTAssertTrue(deleted.0, "\(what): \(deleted.1)")
                     XCTAssertNil(target("linked"), what)
