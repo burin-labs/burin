@@ -1,0 +1,13 @@
+[
+  "Saving conversations: failed. {reason}",
+  "Sign-in: checking {provider}",
+  "Sign-in: could not reach {provider}. Check that you are online and the address is right.",
+  "Sign-in: no key for {provider}. Run /keys set {id} to add one.",
+  "Sign-in: not checked, because your privacy setting blocks {provider}. Run /setup privacy to change it.",
+  "Sign-in: {provider} accepts your key.",
+  "Sign-in: {provider} answered with status {status}. Try again later, or check your key.",
+  "Sign-in: {provider} answers, but does not say whether your key works.",
+  "Sign-in: {provider} answers.",
+  "Sign-in: {provider} cannot be checked from here. Send a message to test it.",
+  "Sign-in: {provider} refused your key (status {status}). Run /keys set {id} to replace it."
+]

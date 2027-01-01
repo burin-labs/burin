@@ -533,6 +533,9 @@ final class IDEAgentDelegate: AgentDelegate {
         return await manager.requestPlannerQuestion(question.question, type: question.type, options: question.options, multiple: question.multiple)
     }
 
+    @MainActor
+    func agentCanAskQuestion() async -> Bool { ownsTurn && manager != nil }
+
     // MARK: - Tool approval
 
     @MainActor

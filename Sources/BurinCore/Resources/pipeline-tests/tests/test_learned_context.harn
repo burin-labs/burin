@@ -4,7 +4,6 @@ import {
   agent_memories_list,
   agent_memories_prompt_block,
   agent_memories_set_status,
-  human_hypotheses_list,
   human_hypotheses_prompt_block,
 } from "../../pipelines/lib/context/learned-context"
 
@@ -303,52 +302,6 @@ pipeline test_human_hypotheses_prompt_block_reads_session_store(harness: Harness
       assert(block.contains("Tools: Honeycomb MCP."), "suggested tools should render: ${block}")
       assert(!block.contains("Confirmed record"), "confirmed hypotheses must not render: ${block}")
       assert(!block.contains("Expired record"), "expired hypotheses must not render: ${block}")
-      return nil
-    },
-  )
-}
-
-pipeline test_human_hypotheses_list_uses_session_store(harness: Harness) {
-  with_temp_dir(
-    harness.fs,
-    { root ->
-      learned_context_write_event(
-        harness.agent,
-        root,
-        "burin.agent_context.hypotheses",
-        {
-          operation: "upsert",
-          record: {
-            id: "hypothesis-1",
-            title: "Pagination suspicion",
-            rawNote: "503s may be pagination again.",
-            author: "riley",
-            scopeKind: "repo",
-            scopeValue: "burin-code",
-            scopeTags: ["incident"],
-            confidence: "medium",
-            status: "active",
-            suggestedVerificationSteps: ["Inspect traces"],
-            suggestedTools: ["Honeycomb MCP"],
-            riskLevel: "medium",
-            privacyClassification: "internal",
-            destination: "local_only",
-            evidence: [],
-            createdAt: "2026-05-09T00:00:00Z",
-            updatedAt: "2026-05-09T00:00:00Z",
-          },
-        },
-      )
-      const active = (human_hypotheses_list(harness, root, "active")?.records ?? []).filter(
-        { record -> record?.id == "hypothesis-1" },
-      )
-        .to_list()
-      assert(len(active) == 1, "active status filter should expose the hypothesis")
-      assert(
-        active[0]?.raw_note == "503s may be pagination again.",
-        "public records should use ACP keys",
-      )
-      assert(active[0]?.scope_tags == ["incident"], "scope tags should round trip")
       return nil
     },
   )

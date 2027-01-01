@@ -1,0 +1,8 @@
+{
+  "Burin could not tell whether the goal was met.": "Burin 无法判断目标是否达成。",
+  "Goal met.": "目标已达成。",
+  "Goal not met.": "目标未达成。",
+  "Goal not met: {met} of {required} requirements.": "目标未达成：{required} 项要求中完成 {met} 项。",
+  "Goal partly met.": "目标部分达成。",
+  "Goal partly met: {met} of {required} requirements.": "目标部分达成：{required} 项要求中完成 {met} 项。"
+}

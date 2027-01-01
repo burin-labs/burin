@@ -1,6 +1,7 @@
 import AcceptanceSupport
 import XCTest
 @testable import BurinCore
+import BurinHostCoreBindings
 
 /// bc#8381: the IDE spawns a runtime and speaks ACP to it. Which runtime it
 /// spawns decides whether the run reaches Burin's sandbox profile resolver at
@@ -24,10 +25,7 @@ final class HarnRuntimeLauncherTests: XCTestCase {
         try "import pathlib\npathlib.Path(\(marker)).write_text('spawned')\n\(fakeHarnScript())"
             .write(to: script, atomically: true, encoding: .utf8)
         try "fn main(harness: Harness) {}".write(to: pipeline, atomically: true, encoding: .utf8)
-        let launcher = try XCTUnwrap(HarnVMBridge.findRuntimeLauncher(
-            config: HarnVMConfig(binaryPath: "/usr/bin/python3", searchPATH: false)
-        ))
-        XCTAssertEqual(launcher.kind, .harn)
+        let launcher = HarnRuntimeLauncher(kind: .harn, binaryPath: "/usr/bin/python3")
         let owner = HarnWorkspaceRuntime()
         defer { owner.retire() }
         let config = HarnVMConfig(
@@ -66,23 +64,24 @@ final class HarnRuntimeLauncherTests: XCTestCase {
         XCTAssertNil(try readJSONRPCRequest(in: log, method: "session/prompt"))
     }
 
-    func testInvalidBurinOverrideDoesNotFallBackToHarn() throws {
-        let key = HarnVMBridge.burinRuntimeOverrideEnv
-        let previous = ProcessInfo.processInfo.environment[key]
-        setenv(key, "/missing-burin-runtime-\(UUID().uuidString)", 1)
-        defer {
-            if let previous { setenv(key, previous, 1) } else { unsetenv(key) }
-        }
-        let config = HarnVMConfig(searchPATH: false)
-        _ = try XCTUnwrap(HarnVMBridge.findPreferredHarnBinary(config: config, preferGuardNeural: false))
-        XCTAssertNil(HarnVMBridge.findRuntimeLauncher(config: config))
+    /// Plain Harn is there, and named as well, and still no chat runs on it.
+    func testWithoutBurinsOwnProgramNothingServesAChat() throws {
+        let missing = "/missing-burin-runtime-\(UUID().uuidString)"
+        let set = [HarnVMBridge.burinRuntimeOverrideEnv: missing, "BURIN_HARN_BINARY": "/usr/bin/true"]
+        let previous = set.keys.map { ($0, ProcessInfo.processInfo.environment[$0]) }
+        set.forEach { setenv($0.key, $0.value, 1) }
+        defer { for (key, value) in previous { if let value { setenv(key, value, 1) } else { unsetenv(key) } } }
+        XCTAssertEqual(HarnVMBridge.findHarnBinary(config: HarnVMConfig()), "/usr/bin/true")
+        XCTAssertNil(HarnVMBridge.findRuntimeLauncher())
+        let message = HarnPromptFailureNotice.ownProgramMissingMessage(isFromSource: true)
+        XCTAssertTrue(message.contains("`make swift-build`"), message)
     }
 
     func testBurinRuntimeServesThroughAcpServe() {
         let launcher = HarnRuntimeLauncher(kind: .burin, binaryPath: "/tmp/burin-cli")
         XCTAssertEqual(
             launcher.acpArguments(pipelinePath: "/pipelines/mode/auto.harn"),
-            ["acp-serve", "/pipelines/mode/auto.harn"]
+            ["acp-serve", "--app-version", burinVersion(), "/pipelines/mode/auto.harn"]
         )
     }
 
@@ -93,7 +92,7 @@ final class HarnRuntimeLauncherTests: XCTestCase {
         let launcher = HarnRuntimeLauncher(kind: .burin, binaryPath: "/tmp/burin-cli")
         XCTAssertEqual(
             launcher.acpArguments(pipelinePath: "/auto.harn", mode: "review"),
-            ["acp-serve", "--mode", "review", "/auto.harn"]
+            ["acp-serve", "--app-version", burinVersion(), "--mode", "review", "/auto.harn"]
         )
     }
 
@@ -103,7 +102,7 @@ final class HarnRuntimeLauncherTests: XCTestCase {
         let launcher = HarnRuntimeLauncher(kind: .burin, binaryPath: "/tmp/burin-cli")
         XCTAssertEqual(
             launcher.acpArguments(pipelinePath: "/auto.harn", mode: "   "),
-            ["acp-serve", "/auto.harn"]
+            ["acp-serve", "--app-version", burinVersion(), "/auto.harn"]
         )
     }
 
@@ -126,7 +125,7 @@ final class HarnRuntimeLauncherTests: XCTestCase {
                 args,
                 kind == .harn
                     ? ["serve", "acp", "--confine-workspace", "/actual/project", "/stage/pipelines/mode/auto.harn"]
-                    : ["acp-serve", "/stage/pipelines/mode/auto.harn"]
+                    : ["acp-serve", "--app-version", burinVersion(), "/stage/pipelines/mode/auto.harn"]
             )
             XCTAssertEqual(
                 launcher.admittingBundledAssets(in: args, readOnlyPipelinesRoot: "/stage/pipelines"),
@@ -153,31 +152,6 @@ final class HarnRuntimeLauncherTests: XCTestCase {
             burinArgs
         )
     }
-
-    /// An explicitly named Harn binary must not be silently replaced by the
-    /// Burin runtime. An override nobody can observe is worse than no
-    /// override.
-    func testAnExplicitBinaryPathKeepsTheHarnRuntime() throws {
-        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("burin-8381-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let harn = directory.appendingPathComponent("harn")
-        XCTAssertTrue(
-            FileManager.default.createFile(
-                atPath: harn.path,
-                contents: Data(),
-                attributes: [.posixPermissions: 0o755]
-            ),
-            "the fixture runtime must exist, or the resolver is choosing between one candidate"
-        )
-
-        let launcher = HarnVMBridge.findRuntimeLauncher(
-            config: HarnVMConfig(binaryPath: harn.path, searchPATH: false)
-        )
-        XCTAssertEqual(launcher?.kind, .harn)
-        XCTAssertEqual(launcher?.binaryPath, harn.path)
-    }
 }
 
 extension HarnVMBridgeIntegrationTests {
@@ -185,7 +159,7 @@ extension HarnVMBridgeIntegrationTests {
     func testStagedBurinAgentResolvesTheCatalogDefaultToolFormat() async throws {
         try SubprocessIntegrationTestSupport.requireOptIn()
         _ = try SubprocessIntegrationTestSupport.requireResolved(HarnVMBridge.findBurinRuntimeBinary(), named: "burin-cli")
-        let launcher = try XCTUnwrap(HarnVMBridge.findRuntimeLauncher(config: HarnVMConfig()))
+        let launcher = try XCTUnwrap(HarnVMBridge.findRuntimeLauncher())
         XCTAssertEqual(launcher.kind, .burin)
         let defaultRoute = try await ProviderRegistry.bundledCatalogRegistry().defaultModel(for: .catalog)
         let route = try XCTUnwrap(defaultRoute)

@@ -15,8 +15,6 @@ import {
 } from "./connected-services"
 import * as duffel from "harn-duffel-connector/default"
 
-pub type FlightReadAction = "places" | "search" | "offers" | "offer" | "orders" | "order"
-
 const FLIGHT_READ_METHODS: dict<string, string> = {
   places: "places.list",
   search: "offer_requests.create",

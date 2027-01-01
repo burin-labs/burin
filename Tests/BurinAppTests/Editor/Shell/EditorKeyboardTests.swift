@@ -90,8 +90,7 @@ final class EditorKeyboardTests: XCTestCase {
         try chooseInSidebar("third.go")
         TestWait.until("the preview tab replaced") { self.frameOfTab("other.go") == nil }
 
-        try send([.leftMouseDown, .leftMouseUp], toTab: "third.go")
-        try send([.leftMouseDown, .leftMouseUp], toTab: "third.go", clickCount: 2)
+        try send([.leftMouseDown, .leftMouseUp], toTab: "third.go", clicks: 2)
         try chooseInSidebar("other.go")
         XCTAssertNotNil(frameOfTab("third.go"), "the double click did not keep the tab")
     }
@@ -316,21 +315,23 @@ final class EditorKeyboardTests: XCTestCase {
 
     private func click(_ tab: String) throws { try send([.leftMouseDown, .leftMouseUp], toTab: tab) }
 
-    /// Each drag event is 30 points further down, off the tab bar.
-    private func send(_ types: [NSEvent.EventType], toTab name: String, clickCount: Int = 1) throws {
+    /// Each drag event is 30 points further down, off the tab bar. The tab is
+    /// found once, before the first click: two clicks far apart are no double click.
+    private func send(_ types: [NSEvent.EventType], toTab name: String, clicks: Int = 1) throws {
         window.takePresses()
         let host = try XCTUnwrap(window.hosting.window)
         TestWait.until("the tab") { self.frameOfTab(name) != nil }
         let tab = try XCTUnwrap(frameOfTab(name))
         var place = host.convertPoint(fromScreen: CGPoint(x: tab.midX, y: tab.midY))
-        for type in types {
+        for (click, type) in (1...clicks).flatMap({ click in types.map { (click, $0) } }) {
             if type == .leftMouseDragged { place.y -= 30 }
             host.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
                 with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: clickCount, pressure: 1
+                windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: click, pressure: 1
             )))
-            window.settle(0.1)
+            window.settle(clicks == 1 ? 0.1 : 0.02)
         }
+        window.settle(0.1)
     }
 
     /// The breadcrumbs and the sidebar show the name too, below the tab bar.

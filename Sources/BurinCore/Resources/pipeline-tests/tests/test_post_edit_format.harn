@@ -514,6 +514,33 @@ pipeline test_python_project_asks_for_a_formatter(
   )
 }
 
+/** Other languages' formatters are the project's choice too: each place it can ask. */
+@test(cases: [{name: "clang_format", args: ["new.cpp", ".clang-format", "", true]}, {name: "clang_format_underscore", args: ["new.c", "_clang-format", "", true]}, {name: "clang_format_hook", args: ["new.cpp", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: clang-format\n", true]}, {name: "rubocop", args: ["new.rb", ".rubocop.yml", "", true]}, {name: "rubocop_config_dir", args: ["new.rb", ".config/rubocop/config.yml", "", true]}, {name: "rubocop_hook", args: ["new.rb", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: rubocop\n", true]}, {name: "php_cs_fixer", args: ["new.php", ".php-cs-fixer.dist.php", "", true]}, {name: "swiftformat", args: ["new.swift", ".swiftformat", "", true]}, {name: "swiftformat_hook", args: ["new.swift", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: swiftformat\n", true]}, {name: "ktlint_setting", args: ["new.kt", ".editorconfig", "[*.kt]\nktlint_code_style = ktlint_official\n", true]}, {name: "ktlint_hook", args: ["new.kt", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: ktlint\n", true]}, {name: "plain_editorconfig", args: ["new.kt", ".editorconfig", "[*.kt]\nindent_size = 4\n# ktlint_code_style\n", false]}, {name: "google_java_format_hook", args: ["new.java", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: google-java-format\n", true]}, {name: "styler_hook", args: ["new.R", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: style-files\n", true]}, {name: "ormolu_hook", args: ["new.hs", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: ormolu\n", true]}, {name: "unasked_c", args: ["new.c", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: trailing-whitespace\n", false]}, {name: "unasked_cpp", args: ["new.cpp", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: trailing-whitespace\n", false]}, {name: "unasked_rb", args: ["new.rb", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: trailing-whitespace\n", false]}, {name: "unasked_php", args: ["new.php", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: trailing-whitespace\n", false]}, {name: "unasked_swift", args: ["new.swift", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: trailing-whitespace\n", false]}, {name: "unasked_kt", args: ["new.kt", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: trailing-whitespace\n", false]}, {name: "unasked_java", args: ["new.java", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: trailing-whitespace\n", false]}, {name: "unasked_r", args: ["new.R", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: trailing-whitespace\n", false]}, {name: "unasked_hs", args: ["new.hs", ".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: trailing-whitespace\n", false]}])
+pipeline test_project_asks_for_its_language_formatter(
+  harness: Harness,
+  edited: string,
+  setting: string,
+  text: string,
+  asked: bool,
+) {
+  with_pipeline_test_temp_dir(
+    pick(harness, ["fs", "random"]),
+    "post-edit-formatter-setting",
+    { dir ->
+      const root = repo_root(harness.fs)
+      const setting_path = path_join(root, dir, setting)
+      harness.fs.mkdir(dirname(setting_path))
+      harness.fs.write_text(setting_path, text)
+      harness.fs.mkdir(path_join(root, dir, "src"))
+      const baseline = capture_post_edit_format_baseline(harness, path_join(dir, "src", edited))
+      assert_eq(
+        baseline.formatters.map({ entry -> entry.reason }).to_list(),
+        [asked ? "new_file" : "not_declared"],
+      )
+    },
+  )
+}
+
 /** A formatter that ran out of time is there, so the next edit asks it again. */
 pipeline test_a_slow_formatter_is_asked_again(harness: Harness) {
   const slow = {

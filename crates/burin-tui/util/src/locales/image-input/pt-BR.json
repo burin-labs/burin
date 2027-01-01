@@ -1,0 +1,6 @@
+{
+  "Removed the attached images.": "Imagens anexadas removidas.",
+  "The current model": "O modelo atual",
+  "{current} cannot see images. Your image is still attached. Choose a model that can with /model, or type /image remove.": "{current} não consegue ver imagens. Sua imagem continua anexada. Escolha com /model um modelo que consiga ou digite /image remove.",
+  "{current} cannot see images. Your image is still attached. Press Ctrl+P to switch to {label}, or type /image remove.": "{current} não consegue ver imagens. Sua imagem continua anexada. Pressione Ctrl+P para mudar para {label} ou digite /image remove."
+}

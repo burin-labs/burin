@@ -22,6 +22,10 @@ pub(super) struct DrainedPromptTurn {
     /// a turn it ended, and carrying the count is what keeps the extension
     /// visible: a silently longer window and a quick one read the same.
     pub(super) tool_call_inactivity_extensions: u32,
+    /// Whether the last frame showed the run moving, which restarts the limit.
+    pub(super) last_frame_was_progress: bool,
+    /// Calls to a model on this computer that have produced nothing yet.
+    pub(super) local_calls_reading: std::collections::BTreeSet<String>,
 }
 
 impl DrainedPromptTurn {

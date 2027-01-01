@@ -867,17 +867,6 @@ struct ArtifactCardView: View {
         .shadow(color: .black.opacity(0.05), radius: 4, y: 2)
     }
 
-    private func numberedContent(_ content: String) -> AttributedString {
-        let lines = content.components(separatedBy: "\n")
-        let lineNumWidth = String(lines.count).count
-        var result = ""
-        for (i, line) in lines.enumerated() {
-            let num = String(i + 1).padding(toLength: lineNumWidth, withPad: " ", startingAt: 0)
-            result += "\(num)  \(line)\n"
-        }
-        return AttributedString(result)
-    }
-
     private func shortenPath(_ path: String) -> String {
         let components = path.components(separatedBy: "/")
         if components.count > 3 {
@@ -895,28 +884,8 @@ class ArtifactManager: ObservableObject {
 
     @Published var artifacts: [FileArtifact] = []
 
-    /// Map from ChatEntry ID to artifact IDs shown after that entry
-    private var entryArtifactMap: [UUID: [UUID]] = [:]
-
-    func addArtifact(_ artifact: FileArtifact, afterEntry entryId: UUID? = nil) {
-        artifacts.append(artifact)
-        if let entryId = entryId {
-            entryArtifactMap[entryId, default: []].append(artifact.id)
-        }
-    }
-
-    func addArtifacts(_ newArtifacts: [FileArtifact], afterEntry entryId: UUID? = nil) {
-        artifacts.append(contentsOf: newArtifacts)
-        if let entryId = entryId {
-            entryArtifactMap[entryId, default: []].append(contentsOf: newArtifacts.map(\.id))
-        }
-    }
-
     func removeArtifact(id: UUID) {
         artifacts.removeAll { $0.id == id }
-        for key in entryArtifactMap.keys {
-            entryArtifactMap[key]?.removeAll { $0 == id }
-        }
     }
 
     func updateContent(id: UUID, content: String) {
@@ -927,12 +896,6 @@ class ArtifactManager: ObservableObject {
 
     func clearAll() {
         artifacts.removeAll()
-        entryArtifactMap.removeAll()
-    }
-
-    func artifactsForToolCall(entryId: UUID) -> [FileArtifact] {
-        guard let ids = entryArtifactMap[entryId] else { return [] }
-        return ids.compactMap { id in artifacts.first(where: { $0.id == id }) }
     }
 
     private init() {}
