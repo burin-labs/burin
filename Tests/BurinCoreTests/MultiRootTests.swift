@@ -73,7 +73,8 @@ final class MultiRootTests: XCTestCase {
         for (link, target) in [
             ("/project/file", own + "/config.json"), ("/beside/folder", own), ("/beside/settings", settings),
             ("/beside/later", own + "/later.json"), ("/beside/twice", home + "/beside/folder"),
-            ("/beside/ordinary", home + "/project"), ("/worker", worker)
+            ("/beside/ordinary", home + "/project"), ("/worker", worker),
+            ("/.burin/skills/other", own + "/config.json"), ("/.burin/skills/same", own + "/skills/a")
         ] {
             try fm.createSymbolicLink(atPath: home + link, withDestinationPath: target)
         }
@@ -84,12 +85,16 @@ final class MultiRootTests: XCTestCase {
         }
         for path in [
             "/project/file", "/beside/folder/config.json", "/beside/folder/skills/new.md",
-            "/beside/settings/credentials.json", "/beside/later", "/beside/twice/new.json", "/worker/file.txt"
+            "/beside/settings/credentials.json", "/beside/later", "/beside/twice/new.json", "/worker/file.txt",
+            "/.burin/skills/other"
         ] {
             XCTAssertTrue(refusal(path, "/project")?.contains("Burin's own folder") == true, path)
         }
         // Written names are left to the pipeline's rule, ordinary links stay usable.
-        for path in ["/.burin/skills/a/SKILL.md", "/beside/ordinary/new.txt", "/project/new/file.txt", "/beside/a.txt"] {
+        for path in [
+            "/.burin/skills/a/SKILL.md", "/.burin/skills/same/SKILL.md", "/beside/ordinary/new.txt",
+            "/project/new/file.txt", "/beside/a.txt"
+        ] {
             XCTAssertNil(refusal(path, "/project"), path)
         }
         // A project that Burin keeps in its folder, opened by either name.

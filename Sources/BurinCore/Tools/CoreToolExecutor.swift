@@ -336,20 +336,24 @@ open class CoreToolExecutor {
         return "Path '\(resolved)' is outside the project directory. File operations are restricted to the project root (\(roots[0]))."
     }
 
-    /// Whether `path` lies in one of Burin's folders under a name that doesn't say so.
+    /// Whether `path` lies in one of Burin's folders under a name that doesn't say so,
+    /// or that names another entry of that folder.
     ///
     /// What may be read under its own name is decided in `lib/host/file-access.harn`,
     /// which can't follow every link this process can.
     private static func linksInto(_ folder: String, path: String, project: String) -> Bool {
-        let inside = { (path: String, folder: String) in
-            (path.lowercased() + "/").hasPrefix(folder.lowercased() + "/")
+        func entry(_ path: String, in folder: String) -> String? {
+            let path = path.lowercased() + "/", folder = folder.lowercased() + "/"
+            return path.hasPrefix(folder) ? String(path.dropFirst(folder.count).prefix { $0 != "/" }) : nil
         }
         let place = canonicalPathForContainment(folder)
         let written = (path as NSString).standardizingPath
-        guard inside(canonicalPathForContainment(path), place),
-              !inside(written, (folder as NSString).standardizingPath), !inside(written, place) else { return false }
+        guard let found = entry(canonicalPathForContainment(path), in: place) else { return false }
+        let named = entry(written, in: (folder as NSString).standardizingPath) ?? entry(written, in: place)
         // An opened project that Burin keeps in its folder stays open under any name.
-        return !(inside(canonicalPathForContainment(project), place) && pathIsContained(path, inRoot: project))
+        let isInProject = entry(canonicalPathForContainment(project), in: place) != nil
+            && pathIsContained(path, inRoot: project)
+        return named != found && !isInProject
     }
 
     public static func pathIsContained(_ path: String, inRoot root: String) -> Bool {
