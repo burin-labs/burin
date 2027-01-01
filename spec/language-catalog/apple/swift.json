@@ -168,7 +168,19 @@
         "kind": "deterministic_in_place",
         "check": "swiftformat --lint $FILE",
         "apply": "swiftformat $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [
+            ".swiftformat"
+          ],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?swiftformat['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       }
     ],
     "toolchainVersion": {

@@ -283,6 +283,7 @@ fn main() -> Result<()> {
     // no profile (bc#8381). Intercepted here for the same reason `headless`
     // is: the interactive parser would reject the subcommand.
     if let Some(request) = acp_serve_request(std::env::args())? {
+        request.require_same_version(burin_tui_app::build_info::version())?;
         burin_tui_util::mutation_receipt::declare_invocation("ide", "");
         let engine_config =
             burin_tui_engine::EngineConfig::from_process_with_budget_sandbox_profile_and_mode(
@@ -1387,17 +1388,40 @@ fn send_all(
 /// then outlived its terminal with a core spinning. Handling the signal also
 /// replaces an abrupt kill with the ordinary quit, which stands down the turn
 /// and every child this session started.
+///
+/// The signal goes only to programs the terminal controls, so a Burin started
+/// without that link also has to look.
 #[cfg(unix)]
 fn spawn_hangup_watch(key_tx: mpsc::UnboundedSender<AppInput>) {
     use tokio::signal::unix::{signal, SignalKind};
     let Ok(mut hangup) = signal(SignalKind::hangup()) else {
         return;
     };
+    // Asked now, because Linux no longer calls a closed terminal one.
+    let reads_terminal = std::io::stdin().is_terminal();
     tokio::spawn(async move {
-        if hangup.recv().await.is_some() {
-            let _ = key_tx.send(AppInput::TerminalClosed);
+        let mut look = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tokio::select! {
+                _ = hangup.recv() => break,
+                _ = look.tick() => if reads_terminal && input_has_hung_up() { break },
+            }
         }
+        let _ = key_tx.send(AppInput::TerminalClosed);
     });
+}
+
+/// Whether the other end of the terminal Burin reads from has closed.
+#[cfg(unix)]
+fn input_has_hung_up() -> bool {
+    // macOS reports a hangup only when asked for it.
+    let mut input = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLHUP,
+        revents: 0,
+    };
+    // SAFETY: one valid entry, and no waiting.
+    unsafe { libc::poll(&mut input, 1, 0) == 1 && input.revents & libc::POLLHUP != 0 }
 }
 
 #[cfg(not(unix))]

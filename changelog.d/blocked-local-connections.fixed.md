@@ -1,0 +1,1 @@
+- When the sandbox keeps a command away from a server on your own computer, Burin now says so, instead of the server looking like it is down.

@@ -12,7 +12,10 @@ use crate::paths;
 
 mod filesystem_arguments;
 mod runtime_projection;
-pub use runtime_projection::{configured_http_authorization, runtime_server_configs};
+pub use runtime_projection::{
+    configured_http_authorization, local_server_programs, runtime_server_configs,
+    LocalServerProgram,
+};
 
 pub const MCP_ALLOWLIST_SCHEMA_VERSION: u32 = 1;
 
@@ -46,36 +49,6 @@ impl McpItemKind {
 impl fmt::Display for McpItemKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpAllowlistItem {
-    pub server: String,
-    pub kind: McpItemKind,
-    pub name: String,
-    pub enabled: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpAllowlist {
-    #[serde(default = "default_schema_version")]
-    pub schema_version: u32,
-    #[serde(default = "default_true")]
-    pub default_enabled: bool,
-    #[serde(default)]
-    pub items: Vec<McpAllowlistItem>,
-}
-
-impl Default for McpAllowlist {
-    fn default() -> Self {
-        Self {
-            schema_version: MCP_ALLOWLIST_SCHEMA_VERSION,
-            default_enabled: true,
-            items: Vec::new(),
-        }
     }
 }
 
@@ -185,14 +158,6 @@ impl McpStdioServerConfig {
             .collect::<Vec<_>>()
             .join(" ")
     }
-}
-
-fn default_schema_version() -> u32 {
-    MCP_ALLOWLIST_SCHEMA_VERSION
-}
-
-fn default_true() -> bool {
-    true
 }
 
 pub fn user_mcp_config_path() -> Result<PathBuf, String> {

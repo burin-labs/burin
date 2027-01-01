@@ -7,7 +7,7 @@ import { shell_words } from "../lang/runtime"
 import { shell_command_from_value } from "./run-command-normalize"
 import { burin_run_write_redirect_reason } from "./run-policy"
 import { command_policy_shell_parts } from "./shell-segments"
-import { command_policy_shell_segments } from "./shell-segments"
+import { command_policy_shell_segments, words_past_wrappers } from "./shell-segments"
 
 const READ_ONLY_PROGRAMS: list<string> = [
   "basename",
@@ -118,6 +118,51 @@ const WRITE_OR_EXEC_FLAGS: dict = {
   tree: ["-o", "-R"],
 }
 
+/**
+ * Programs that exist to change files. They stay refused on a turn that may
+ * run programs for their output but must not change files.
+ */
+const FILE_CHANGING_PROGRAMS: list<string> = [
+  "chmod",
+  "chown",
+  "cp",
+  "dd",
+  "install",
+  "ln",
+  "mkdir",
+  "mv",
+  "patch",
+  "rm",
+  "rmdir",
+  "rsync",
+  "tee",
+  "touch",
+  "truncate",
+  "unlink",
+]
+
+/**
+ * Git commands that rewrite the project's files. Committing or pushing what is
+ * already there changes none, so a person may ask for it and still forbid edits.
+ */
+const FILE_CHANGING_GIT_SUBCOMMANDS: list<string> = [
+  "am",
+  "apply",
+  "checkout",
+  "cherry-pick",
+  "clean",
+  "merge",
+  "mv",
+  "pull",
+  "rebase",
+  "reset",
+  "restore",
+  "revert",
+  "rm",
+  "stash",
+  "switch",
+]
+
 /** Programs whose second positional argument is an output file (`uniq in out`). */
 const POSITIONAL_OUTPUT_PROGRAMS: list<string> = ["uniq", "xxd"]
 
@@ -205,6 +250,57 @@ fn read_only_gh_segment(words: list<string>) -> bool {
   )
 }
 
+/** The git subcommand, past any global options and their values. */
+fn git_subcommand(words: list<string>) -> string {
+  let index = 1
+  while index < len(words) && words[index].starts_with("-") {
+    index = index + (["-C", "-c", "--git-dir", "--work-tree"].contains(words[index]) ? 2 : 1)
+  }
+  return words[index] ?? ""
+}
+
+/** Flags after which `find` and `fd` name a program to run on each match. */
+const FIND_EXEC_FLAGS: list<string> = [
+  "-X",
+  "-exec",
+  "-execdir",
+  "-ok",
+  "-okdir",
+  "-x",
+  "--exec",
+  "--exec-batch",
+]
+
+/** Why a command run for its output would change files, or nil. */
+fn file_changing_words_refusal(wrapped: list<string>) -> string? {
+  const words = words_past_wrappers(wrapped)
+  const program = (words[0] ?? "").split("/").last() ?? ""
+  const script = shell_command_from_value(words)
+  if ["bash", "sh", "zsh"].contains(program) && len(script) < len(join(words, " ")) {
+    return burin_read_only_command_refusal(script, true)
+  }
+  const edits_in_place = ["sed", "gsed", "perl", "ruby"].contains(program)
+    && words.any({ word -> word_matches_flag(word, "-i") || word.starts_with("--in-place") })
+  if FILE_CHANGING_PROGRAMS.contains(program) || edits_in_place {
+    return "`${program}` changes files"
+  }
+  if program == "git" {
+    const subcommand = git_subcommand(words)
+    const writes = FILE_CHANGING_GIT_SUBCOMMANDS.contains(subcommand)
+      || words.any({ word -> word_matches_flag(word, "--output") })
+    return writes ? "`git ${subcommand}` changes files" : nil
+  }
+  if program == "find" || program == "fd" {
+    for index in 1..len(words) {
+      if FIND_EXEC_FLAGS.contains(words[index]) {
+        return file_changing_words_refusal(words[index + 1:len(words)])
+      }
+    }
+  }
+  const flag = write_or_exec_flag(program, words)
+  return flag == nil ? nil : "`${program} ${flag}` can write a file"
+}
+
 fn read_only_segment_refusal(segment: string) -> string? {
   for word in shell_words(segment) {
     if regex_match(r"^[A-Za-z_][A-Za-z0-9_]*=", word) == nil {
@@ -248,14 +344,17 @@ fn read_only_segment_refusal(segment: string) -> string? {
 /**
  * Why `command` is refused on a turn that must not change files, or nil when
  * every simple command in it only reads. Substitution and backgrounding run
- * code the allowlist cannot see, so they are refused outright.
+ * code the allowlist cannot see, so they are refused outright. With
+ * `runs_programs` the person needs a program's output, so a program is refused
+ * only when it is known to change files.
  */
-pub fn burin_read_only_command_refusal(command: string) -> string? {
+pub fn burin_read_only_command_refusal(command: string, runs_programs: bool = false) -> string? {
   const text = (command ?? "").trim()
   if text == "" {
     return nil
   }
-  if text.contains("$(") || text.contains("`") || text.contains("<(") || text.contains(">(") {
+  if !runs_programs
+    && (text.contains("$(") || text.contains("`") || text.contains("<(") || text.contains(">(")) {
     return "command substitution can run commands that change files"
   }
   const redirect = burin_run_write_redirect_reason(text)
@@ -263,7 +362,11 @@ pub fn burin_read_only_command_refusal(command: string) -> string? {
     return "output redirection would write a file"
   }
   for segment in command_policy_shell_segments(text) {
-    const refusal = read_only_segment_refusal(segment)
+    const refusal = if runs_programs {
+      file_changing_words_refusal(shell_words(segment))
+    } else {
+      read_only_segment_refusal(segment)
+    }
     if refusal != nil {
       return refusal
     }
@@ -271,43 +374,43 @@ pub fn burin_read_only_command_refusal(command: string) -> string? {
   return nil
 }
 
-fn read_only_run_entry_refusal(entry: any) -> string? {
+fn read_only_run_entry_refusal(entry: any, runs_programs: bool) -> string? {
   if type_of(entry) == "string" {
-    return burin_read_only_command_refusal(entry)
+    return burin_read_only_command_refusal(entry, runs_programs)
   }
   guard type_of(entry) == "dict" else {
     return "a `run` entry must name its command"
   }
-  if entry?.input_env != nil {
+  if entry?.input_env != nil && !runs_programs {
     return "named environment inputs can override inspection programs or their helpers"
   }
   if type_of(entry?.argv) == "list" {
-    return burin_read_only_command_refusal(shell_command_from_value(entry.argv))
+    return burin_read_only_command_refusal(shell_command_from_value(entry.argv), runs_programs)
   }
   const command = to_string(entry?.command ?? "").trim()
   if command {
-    return burin_read_only_command_refusal(command)
+    return burin_read_only_command_refusal(command, runs_programs)
   }
-  if to_string(entry?.intent ?? "").trim() {
+  if !runs_programs && to_string(entry?.intent ?? "").trim() {
     return "`intent` runs the project's build, test, or lint, which can write files"
   }
   return nil
 }
 
 /** The refusal for a whole `run` call, covering `command`, `argv`, `intent`, and `commands`. */
-pub fn burin_read_only_run_args_refusal(args: dict) -> string? {
-  if args?.input_env != nil {
+pub fn burin_read_only_run_args_refusal(args: dict, runs_programs: bool = false) -> string? {
+  if args?.input_env != nil && !runs_programs {
     return "named environment inputs can override inspection programs or their helpers"
   }
   if type_of(args?.commands) == "list" {
     for entry in args.commands {
-      const refusal = read_only_run_entry_refusal(entry)
+      const refusal = read_only_run_entry_refusal(entry, runs_programs)
       if refusal != nil {
         return refusal
       }
     }
   }
-  return read_only_run_entry_refusal(args ?? {})
+  return read_only_run_entry_refusal(args ?? {}, runs_programs)
 }
 
 /**

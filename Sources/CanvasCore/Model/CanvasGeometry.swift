@@ -11,5 +11,4 @@ import CoreGraphics
 // ambiguity once Foundation started re-exporting CGPoint/CGSize/CGRect.
 public typealias CanvasFloat = CGFloat
 public typealias CanvasPoint = CGPoint
-public typealias CanvasSize = CGSize
 public typealias CanvasRect = CGRect

@@ -8,26 +8,6 @@
  * `execution-profile.harn`; everything narrower than it lives here.
  */
 /**
- * The read-only stance an agent-mode task can request: agent mode's reads with
- * every write, execution, and delegation tool withheld.
- */
-pub const AGENT_READONLY_TOOL_NAMES: list<string> = [
-  "look",
-  "search",
-  "scan_workspace",
-  "glob",
-  "bundle",
-  "code_bundle",
-  "web_search",
-  "web_fetch",
-  "current_model",
-  "current_provider",
-  "current_context_window",
-  "current_harn_version",
-  "current_harness",
-]
-
-/**
  * Plan mode (#411) is the read surface plus two plan-mode-specific tools:
  * `emit_plan` (terminal — surfaces the structured plan to the host's
  * plan-approval UI and ends the turn) and `save_user_pref` (durable preference

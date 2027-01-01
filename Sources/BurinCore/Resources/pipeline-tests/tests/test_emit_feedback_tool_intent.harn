@@ -15,7 +15,6 @@
 //     succeeded, or when the shared structural signature is absent.
 //   - At most once per run.
 //   - The shared detector is pure over its text input and live tool registry.
-import "../../pipelines/lib/context/prompt-format"
 import {
   emit_feedback_tool_intent_reset,
 } from "../../pipelines/lib/runtime/emit-feedback-tool-intent"

@@ -29,22 +29,6 @@ final class GuardModelSettingsStore: ObservableObject {
         }
     }
 
-    func install(model: HarnGuardModelInfo, projectRoot: String) {
-        operationModelID = model.id
-        message = "Installing \(model.displayName) \(formattedSizePhrase(model.estimatedSizeBytes))"
-        Task {
-            do {
-                let result = try await manager.install(modelID: model.id, projectRoot: normalized(projectRoot))
-                message = result.output.isEmpty ? "Installed \(model.displayName)." : result.output
-                let next = try await manager.snapshot(projectRoot: normalized(projectRoot))
-                applySnapshot(next, projectRoot: projectRoot)
-            } catch {
-                message = error.localizedDescription
-            }
-            operationModelID = nil
-        }
-    }
-
     func remove(model: HarnGuardModelInfo, projectRoot: String) {
         operationModelID = model.id
         message = "Removing \(model.displayName)."
@@ -79,7 +63,6 @@ final class GuardModelSettingsStore: ObservableObject {
 
     private func applySnapshot(_ next: HarnGuardModelSnapshot, projectRoot: String) {
         snapshot = next
-        HarnGuardModelSnapshotCache.store(next, projectRoot: normalized(projectRoot))
     }
 
     private func normalized(_ projectRoot: String) -> String? {
@@ -92,58 +75,8 @@ struct GuardModelSettingsPanel: View {
     @ObservedObject var store: GuardModelSettingsStore
     let projectRoot: String
 
-    @AppStorage(SecurityDetectionMode.guardModelDefaultsKey)
-    private var selectedGuardModelID = HarnGuardModelManager.recommendedModelID
-
-    @State private var installConfirmation: HarnGuardModelInfo?
-
     private var models: [HarnGuardModelInfo] {
         store.snapshot?.models ?? []
-    }
-
-    private var neuralRuntimeFeatureEnabled: Bool {
-        FeatureFlags.shared.variant("security.guard_neural_runtime", fallback: "off").isOn
-    }
-
-    private var neuralCompanionPresent: Bool {
-        HarnVMBridge.findGuardNeuralCompanion() != nil
-    }
-
-    private var availability: HarnGuardModelAvailability {
-        HarnGuardModelAvailability.resolve(
-            preferredModelID: selectedGuardModelID,
-            models: models,
-            neuralRuntimeFeatureEnabled: neuralRuntimeFeatureEnabled,
-            neuralCompanionPresent: neuralCompanionPresent
-        )
-    }
-
-    private var runtimeState: (label: String, color: Color) {
-        switch availability.neuralRuntime {
-        case .featureFlagOff:
-            return (String(localized: "Model checking is turned off"), BurinColors.textMuted)
-        case .companionMissing:
-            return (String(localized: "Model checking isn't included in this build"), BurinColors.warning)
-        case .available:
-            return (String(localized: "Model checking is ready"), BurinColors.success)
-        }
-    }
-
-    private var activeModelPickerEnabled: Bool {
-        !availability.selectableModels.isEmpty && availability.isNeuralRuntimeUsable
-    }
-
-    /// Sentinel so the active picker can show `None` when preference is not runnable.
-    private static let noneActiveModelTag = "__burin_guard_active_none__"
-
-    private var activePickerSelection: Binding<String> {
-        Binding(
-            get: { availability.effectiveActiveModelID ?? Self.noneActiveModelTag },
-            set: { newValue in
-                guard newValue != Self.noneActiveModelTag else { return }
-                selectedGuardModelID = newValue
-            }
-        )
     }
 
     var body: some View {
@@ -165,31 +98,6 @@ struct GuardModelSettingsPanel: View {
                 .controlSize(.small)
                 .disabled(store.isLoading || store.operationModelID != nil)
             }
-
-            HStack(spacing: 8) {
-                Text(runtimeState.label)
-                    .font(.burin(BurinFontSize.label, weight: .medium))
-                    .foregroundColor(runtimeState.color)
-
-                if let stateDirectory = store.snapshot?.stateDirectory {
-                    Text(stateDirectory)
-                        .font(.burin(BurinFontSize.label))
-                        .foregroundColor(BurinColors.textMuted)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-
-            activeModelRow
-
-            // Always offer the preference picker so a different catalog/gated
-            // model can be designated before install without changing Active.
-            preferredModelRow
-
-            Text(NSLocalizedString(availability.fallbackProtectionSummary, comment: "Guard runtime availability"))
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(BurinColors.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
 
             if store.isLoading {
                 HStack(spacing: 8) {
@@ -221,80 +129,6 @@ struct GuardModelSettingsPanel: View {
         .onChange(of: projectRoot) { _, newValue in
             store.refresh(projectRoot: newValue)
         }
-        .confirmationDialog(
-            "Install guard model?",
-            isPresented: installConfirmationPresented,
-            titleVisibility: .visible
-        ) {
-            if let model = installConfirmation {
-                Button("Accept \(model.licenseId) and Install") {
-                    store.install(model: model, projectRoot: projectRoot)
-                    installConfirmation = nil
-                }
-            }
-            Button("Cancel", role: .cancel) {
-                installConfirmation = nil
-            }
-        } message: {
-            if let model = installConfirmation {
-                Text(installConfirmationMessage(model))
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var activeModelRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Active model")
-                .font(.burin(BurinFontSize.label, weight: .medium))
-
-            if activeModelPickerEnabled {
-                Picker("Active model", selection: activePickerSelection) {
-                    if availability.effectiveActiveModelID == nil {
-                        Text("None").tag(Self.noneActiveModelTag)
-                    }
-                    ForEach(availability.selectableModels) { model in
-                        Text(modelPickerLabel(model)).tag(model.id)
-                    }
-                }
-                .pickerStyle(.menu)
-                .settingsPicker()
-            } else {
-                Text("None")
-                    .font(.burin(BurinFontSize.label, weight: .medium))
-                    .foregroundColor(BurinColors.textMuted)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var preferredModelRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Preferred model after installation")
-                .font(.burin(BurinFontSize.label, weight: .medium))
-
-            Picker("Preferred model after installation", selection: $selectedGuardModelID) {
-                ForEach(models) { model in
-                    Text(preferredPickerLabel(model)).tag(model.id)
-                }
-                if !models.contains(where: { $0.id == selectedGuardModelID }) {
-                    Text(selectedGuardModelID).tag(selectedGuardModelID)
-                }
-            }
-            .pickerStyle(.menu)
-            .settingsPicker()
-        }
-    }
-
-    private var installConfirmationPresented: Binding<Bool> {
-        Binding(
-            get: { installConfirmation != nil },
-            set: { isPresented in
-                if !isPresented {
-                    installConfirmation = nil
-                }
-            }
-        )
     }
 
     private func guardModelRow(_ model: HarnGuardModelInfo) -> some View {
@@ -341,6 +175,8 @@ struct GuardModelSettingsPanel: View {
             Spacer()
 
             HStack(spacing: 6) {
+                // No model can be added: chats run on Burin's own program,
+                // which doesn't include them.
                 if model.isInstalled {
                     Button(action: { store.verify(projectRoot: projectRoot) }, label: {
                         Label("Verify", systemImage: "checkmark.shield")
@@ -348,38 +184,11 @@ struct GuardModelSettingsPanel: View {
                     Button(action: { store.remove(model: model, projectRoot: projectRoot) }, label: {
                         Label("Remove", systemImage: "trash")
                     })
-                } else {
-                    Button(action: { installConfirmation = model }, label: {
-                        Label("Install", systemImage: "arrow.down.circle")
-                    })
                 }
             }
             .controlSize(.small)
             .disabled(store.operationModelID != nil)
         }
-    }
-
-    private func modelPickerLabel(_ model: HarnGuardModelInfo) -> String {
-        String(localized: "\(model.displayName) (installed, verified)")
-    }
-
-    private func preferredPickerLabel(_ model: HarnGuardModelInfo) -> String {
-        if model.isInstalled {
-            switch model.integrity {
-            case .ok:
-                return String(localized: "\(model.displayName) (installed, verified)")
-            case .failed:
-                return String(localized: "\(model.displayName) (installed, failed verification)")
-            case .unknown:
-                return String(localized: "\(model.displayName) (installed)")
-            case .notInstalled:
-                return String(localized: "\(model.displayName) (not installed)")
-            }
-        }
-        if model.isGated {
-            return String(localized: "\(model.displayName) (not installed, gated)")
-        }
-        return String(localized: "\(model.displayName) (not installed)")
     }
 
     private func statusLabel(_ model: HarnGuardModelInfo) -> String {
@@ -407,19 +216,6 @@ struct GuardModelSettingsPanel: View {
             return BurinColors.textMuted
         }
     }
-
-    private func installConfirmationMessage(_ model: HarnGuardModelInfo) -> String {
-        let size = model.estimatedSizeBytes.map(formatBytes) ?? "model files"
-        if model.isGated {
-            return "This downloads \(size) after you have access to \(model.licenseId) terms."
-        }
-        return "This downloads \(size) under the \(model.licenseId) license."
-    }
-}
-
-private func formattedSizePhrase(_ bytes: Int64?) -> String {
-    guard let bytes else { return "" }
-    return "(\(formatBytes(bytes)))"
 }
 
 private func formatBytes(_ bytes: Int64) -> String {

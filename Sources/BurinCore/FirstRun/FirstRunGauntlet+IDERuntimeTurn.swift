@@ -76,12 +76,7 @@ extension FirstRunGauntlet {
     static func runIDERuntimeTurn(
         projectRoot: String, environment: [String: String], verifyCommand: String, timeoutSeconds: Double
     ) async -> IDERuntimeTurn {
-        // The harn-binary stage pins bare Harn for the run, and an explicit
-        // Harn wins runtime selection. The IDE never sets it.
-        let pinnedHarn = ProcessInfo.processInfo.environment["BURIN_HARN_BINARY"]
-        unsetenv("BURIN_HARN_BINARY")
-        defer { if let pinnedHarn { setenv("BURIN_HARN_BINARY", pinnedHarn, 1) } }
-        guard let launcher = HarnVMBridge.findRuntimeLauncher(config: HarnVMConfig()), launcher.kind == .burin else {
+        guard let launcher = HarnVMBridge.findRuntimeLauncher() else {
             return .runtimeUnresolved
         }
         guard let pipeline = HarnVMBridge.resolvePipeline(

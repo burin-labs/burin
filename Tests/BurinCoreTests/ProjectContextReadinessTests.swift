@@ -83,7 +83,6 @@ final class ProjectContextReadinessTests: XCTestCase {
         XCTAssertTrue(readiness.traceArtifacts.contains { $0.id == "librarian:table-tests" })
         XCTAssertTrue(readiness.oneLineSummary.contains("Context ready"))
         XCTAssertEqual(readiness.personSummary, "Burin knows this project.")
-        XCTAssertTrue(readiness.renderCompactText().contains("Loaded context artifacts:"))
     }
 
     func testUnavailableScanCannotRenderAsComplete() {
@@ -203,7 +202,6 @@ final class ProjectContextReadinessTests: XCTestCase {
         XCTAssertFalse(readiness.ready)
         XCTAssertEqual(readiness.executionReadiness, "ready_with_gaps")
         XCTAssertTrue(readiness.gaps.contains { $0.contains("Retry 1 enrichment gap") })
-        XCTAssertTrue(readiness.renderCompactText().contains("/context retry"))
     }
 
     func testCaptureReportsStaleGeneratedDigestsFromManifest() throws {
@@ -306,7 +304,6 @@ final class ProjectContextReadinessTests: XCTestCase {
         XCTAssertTrue(readiness.staleComponents.contains("Directory context"))
         XCTAssertTrue(readiness.gaps.contains { $0.contains("Review 1 stale or unverified directory-context claim") })
         XCTAssertTrue(readiness.oneLineSummary.contains("drift=1"))
-        XCTAssertTrue(readiness.renderCompactText().contains("Directory context drift: 1"))
         XCTAssertEqual(readiness.intakeStatusACP()["context_digest_drift_count"]?.intValue, 1)
     }
 
