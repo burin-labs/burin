@@ -225,7 +225,10 @@ fn spawn_portal(portal_root: &Path) -> Result<Option<u32>, String> {
     supervisor::configure_detached(&mut command);
     command
         .spawn()
-        .map(|child| Some(child.id()))
+        .map(|child| {
+            burin_tui_util::started_programs::leave_alone(child.id());
+            Some(child.id())
+        })
         .map_err(|error| {
             burin_tui_util::localized_format!(
                 "Could not start the Burin Workbench portal: {error}",

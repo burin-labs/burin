@@ -478,8 +478,9 @@ fn write_discovery(plan: &ServerPlan, pid: Option<u32>) -> Result<()> {
         "pid": pid,
         "updated_at": now_iso(),
     });
-    if let Some(parent) = plan.discovery_file.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("mkdir {}", parent.display()))?;
+    if let Some(project_root) = plan.discovery_file.parent().and_then(Path::parent) {
+        burin_tui_util::burin_dir::ensure_project_burin_dir(project_root)
+            .with_context(|| format!("create {}/.burin", project_root.display()))?;
     }
     let text = format!("{}\n", serde_json::to_string_pretty(&payload)?);
     write_private_atomic(&plan.discovery_file, text.as_bytes())

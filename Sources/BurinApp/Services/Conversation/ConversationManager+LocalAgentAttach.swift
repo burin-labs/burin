@@ -408,7 +408,7 @@ extension ConversationManager {
         }
     }
 
-    private func appendConversationSystemEntry(_ text: String, level: TranscriptNoticeLevel = .info) {
+    func appendConversationSystemEntry(_ text: String, level: TranscriptNoticeLevel = .info) {
         let entry = ChatEntry.turnOutcomeNotice(text, level: level)
         tree.append(entry: entry, parentId: nil)
         appendConversationLogEntry(entry)

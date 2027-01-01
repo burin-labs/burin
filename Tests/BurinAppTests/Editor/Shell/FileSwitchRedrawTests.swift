@@ -1,4 +1,5 @@
 import AcceptanceSupport
+import Combine
 import SwiftUI
 import XCTest
 @testable import BurinApp
@@ -31,14 +32,31 @@ final class FileSwitchRedrawTests: XCTestCase {
         waitUntilIdle()
     }
 
+    /// A program that describes the sidebar's files can start long after launch,
+    /// and each start makes the app choose its model again. That redraws the
+    /// assistant too, so a switch counts only if the choice stayed untouched.
     func testSwitchingFilesLeavesTheOtherPanesAlone() throws {
         try openWindow()
-        let redraws = redraws {
-            for step in 0..<6 { window.open(step.isMultiple(of: 2) ? "one.txt" : "two.txt") }
+        var modelChanges = 0
+        let watch = ModelRegistry.shared.objectWillChange.sink { modelChanges += 1 }
+        defer { watch.cancel() }
+        var (counted, disturbed) = (0, 0)
+        var total: [String: Int] = [:]
+        while counted < 6 {
+            modelChanges = 0
+            let redraws = redraws { window.open((counted + disturbed).isMultiple(of: 2) ? "one.txt" : "two.txt") }
+            guard modelChanges == 0 else {
+                disturbed += 1
+                guard disturbed < 12 else { return XCTFail("switching files keeps changing the model choice") }
+                waitUntilIdle()
+                continue
+            }
+            total.merge(redraws, uniquingKeysWith: +)
+            counted += 1
         }
         for view in Self.quietPanes {
             XCTAssertGreaterThan(BodyCounts.counts[view, default: 0], 0, "\(view) was never on screen")
-            XCTAssertEqual(redraws[view], 0, "\(view) redrew while switching files")
+            XCTAssertEqual(total[view], 0, "\(view) redrew while switching files")
         }
     }
 

@@ -735,7 +735,7 @@
   "Loading Harn session timeline...": "正在加载 Harn 会话时间线...",
   "Loading session {label}.": "正在加载会话 {label}。",
   "Local .harnpack bundle path": "本地 .harnpack 捆绑包路径",
-  "Local session history for this project is kept for {} days, then removed at the next session start.": "此项目的本地会话历史会保留 {0} 天，然后会在下一次会话开始时移除。",
+  "Chats in this project are kept for {} days after their last use, then removed at the next session start.": "此项目的聊天会在最后一次使用后保留 {0} 天，然后在下一次会话开始时移除。",
   "Log a free-form feedback note for the session.": "为该会话记录一条自由格式的反馈备注。",
   "MCP catalog": "MCP 目录",
   "MCP: ": "MCP： ",
@@ -1738,8 +1738,8 @@
   "git commands": "git 命令",
   "history cleanup could not start; project history was left unchanged": "历史清理无法启动；项目历史保持不变",
   "history retention is off (retentionDays = 0)": "历史保留已关闭（retentionDays = 0）",
-  "history retention: nothing older than {} days to remove": "历史保留：没有早于 {0} 天的内容可删除",
-  "history retention: removed {} session(s), {} tool result file(s), {} diff file(s), and {} conversation log(s) older than {} days": "历史保留：已移除 {0} 个会话、{1} 个工具结果文件、{2} 个差异文件以及 {3} 个早于 {4} 天的对话日志",
+  "history retention: nothing unused for {} days to remove": "历史保留：没有已 {0} 天未使用的内容可删除",
+  "history retention: removed {} session(s), {} tool result file(s), {} diff file(s), and {} conversation log(s) not used for {} days": "历史保留：已移除 {4} 天未使用的 {0} 个会话、{1} 个工具结果文件、{2} 个差异文件以及 {3} 个对话日志",
   "idle": "空闲",
   "indexed files: {files}": "已索引文件：{files}",
   "input:\n{input}": "输入：\n{input}",
@@ -2083,5 +2083,7 @@
   "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "未安装任何更新。如果是下载安装的，请从 https://github.com/burin-labs/burin-releases/releases 获取最新版本，解压适用于你平台的压缩包，然后替换整个已安装的软件包。如果 burin 是通过包管理器安装的，请使用同一个包管理器更新。",
   "{summary}. Not removed: {}": "{summary}。未移除：{0}",
   "{} is a link; replace it with a real folder": "{0} 是链接；请将其替换为真实文件夹",
-  "{} has files Burin did not write": "{0} 包含并非由 Burin 写入的文件"
+  "{} has files Burin did not write": "{0} 包含并非由 Burin 写入的文件",
+  "Burin stopped this reply because the folder is no longer trusted.": "由于该文件夹不再受信任，Burin 已停止此回复。",
+  "A server it started in the background may still be running.": "在后台启动的服务器可能仍在运行。"
 }

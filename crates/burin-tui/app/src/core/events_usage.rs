@@ -64,6 +64,10 @@ pub(super) fn append_usage_delta(app: &mut App, params: &Value, current: UsageTo
     };
     let path = project_usage_store_path(&app.project_root);
     if let Err(error) = append_project_record(&app.project_root, &record) {
+        // Startup named the linked folder; repeating it every turn adds nothing.
+        if burin_tui_util::burin_dir::linked_folder(&app.project_root, "").is_some() {
+            return;
+        }
         app.set_ui_notice_sticky(Some(format!(
             "Could not write usage record to {}: {error}",
             path.display()

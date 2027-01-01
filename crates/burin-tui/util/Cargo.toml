@@ -125,6 +125,7 @@ burin-tui-util = { path = ".", features = [
     "test-backend",
     "test-support",
 ] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 rusty-fork = "0.3.1"
 toml = "1.1"
 url = "2"
