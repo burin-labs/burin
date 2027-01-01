@@ -402,6 +402,18 @@ public actor LanguageServerClient {
         )
     }
 
+    /// Brings the open documents up to date with their files, so that an answer
+    /// does not name places in an earlier text.
+    public func sendChangesOnDisk(except unsaved: Set<String>) async {
+        for (uri, sent) in openDocuments where !unsaved.contains(uri) {
+            if let text = try? String(contentsOfFile: LSPFileURI.filePath(from: uri), encoding: .utf8) {
+                try? await updateDocument(uri: uri, content: text, version: sent.version)
+            } else {
+                try? await closeDocument(uri: uri)
+            }
+        }
+    }
+
     public func closeDocument(uri: String) async throws {
         guard isRunning, let connection else { return }
         openDocuments.removeValue(forKey: uri)
