@@ -356,7 +356,6 @@
 "Add your %@ API key in Settings to use this model." = "Ajoutez votre clé API %1$@ dans Réglages pour utiliser ce modèle.";
 "Added" = "Ajouté";
 "Adding…" = "Ajout en cours…";
-"Adds a Live / Replay / Mock bar to the agent panel for deterministic runs. It stays visible whenever a non-live mode is active." = "Ajoute une barre Live / Replay / Mock au panneau de l’agent pour des exécutions déterministes. Elle reste visible dès qu’un mode non live est actif.";
 "Adds the Personas picker to the agent panel. Personas are saved agent setups you can reuse. A referenced persona always shows, even when this is off." = "Ajoute le sélecteur de personas au panneau de l’agent. Les personas sont des configurations d’agent enregistrées que vous pouvez réutiliser. Une persona référencée s’affiche toujours, même lorsque cette option est désactivée.";
 "Adjust the filters above to see more entries." = "Ajustez les filtres ci-dessus pour voir plus d'entrées.";
 "Admin merge" = "Fusion administrateur";
@@ -370,9 +369,7 @@
 "Agent model picker" = "Sélecteur de modèle de l’agent";
 "Agent pane layout" = "Disposition du panneau de l’agent";
 "Agent response complete." = "Réponse de l’agent terminée.";
-"Agent run mode" = "Mode d’exécution de l’agent";
 "Agent sessions" = "Sessions de l’agent";
-"Agent testbench controls" = "Commandes du banc de test de l’agent";
 "Agent timeline" = "Chronologie de l'agent";
 "Agent tokens" = "Jetons de l'agent";
 "Agent transcript" = "Transcription de l'agent";
@@ -415,7 +412,6 @@
 "Analyze conventions" = "Analyser les conventions";
 "Analyze now" = "Analyser maintenant";
 "Analyze requested." = "Analyse demandée.";
-"Annotations" = "Annotations";
 "Answer" = "Réponse";
 "Answer with selected choices" = "Répondre avec les choix sélectionnés";
 "Anthropic" = "Anthropic";
@@ -670,20 +666,15 @@
 "Child" = "Enfant";
 "Child tool operations" = "Opérations des outils enfants";
 "Child tools" = "Outils enfants";
-"Choose %@" = "Choisir %1$@";
 "Choose %@ and add prompt to message" = "Choisir %1$@ et ajouter l'invite au message";
-"Choose Mock Fixture" = "Choisir un mock de fixture";
-"Choose Replay Tape" = "Choisir un ruban de replay";
 "Choose System, Light, or Dark color scheme." = "Choisissez le jeu de couleurs Système, Clair ou Sombre.";
 "Choose a linked worktree, create a new worktree, or open git actions" = "Choisissez un worktree lié, créez un nouveau worktree ou ouvrez les actions git";
-"Choose a mock LLM fixture." = "Choisir une fixture LLM factice.";
 "Choose a model" = "Choisir un modèle";
 "Choose a model size and how much time it spends reasoning." = "Choisissez une taille de modèle et le temps qu'il consacre au raisonnement.";
 "Choose a model to continue." = "Choisissez un modèle pour continuer.";
 "Choose a name before creating this file on disk." = "Choisissez un nom avant de créer ce fichier sur le disque.";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "Choisissez un préréglage qui contrôle quelles fonctionnalités de l’éditeur sont visibles par défaut. Vous pouvez remplacer individuellement les fonctionnalités ci-dessous.";
 "Choose a project folder to start browsing files" = "Choisissez un dossier de projet pour commencer à parcourir les fichiers";
-"Choose a replay tape." = "Choisir un ruban de replay.";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "Choisissez une tâche pour examiner sa chronologie, son résumé de résultats et les artefacts produits.";
 "Choose an open file tab that is hidden beyond the tab bar" = "Choisissez un onglet de fichier ouvert qui est masqué au-delà de la barre d’onglets";
 "Choose template" = "Choisir un modèle";
@@ -1133,7 +1124,6 @@
 "Edit files yourself with AI guidance and review" = "Modifiez les fichiers vous-même avec l’assistance et la relecture de l’IA";
 "Edit jumps" = "Modifier les sauts";
 "Edit keybindings.json" = "Modifier keybindings.json";
-"Edit path" = "Modifier le chemin";
 "Edit source code. Multi-cursor selections are announced as they change." = "Modifier le code source. Les sélections multi-cursor sont annoncées lorsqu’elles changent.";
 "Edit the file name before the first save" = "Modifier le nom du fichier avant la première sauvegarde";
 "Edit with Assistant..." = "Modifier avec l’assistant...";
@@ -1270,7 +1260,6 @@
 "Failed to launch the Harn binary: %@" = "Échec du lancement du binaire Harn : %1$@";
 "Failed to load execution evidence." = "Échec du chargement des preuves d’exécution.";
 "Failed to load timeline." = "Échec du chargement de la chronologie.";
-"Failed to prepare replay fixture: %@" = "Échec de la préparation de la fixture de relecture : %1$@";
 "Failed to query trust records." = "Échec de la requête des enregistrements de confiance.";
 "Failed to stage: %@" = "Échec de la mise en staging : %1$@";
 "Failed to start orchestrator: %@" = "Échec du démarrage de l’orchestrateur : %1$@";
@@ -1317,7 +1306,6 @@
 "Findings" = "Constatations";
 "Fingerprint" = "Empreinte";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Empreinte de la requête exacte. Un appel rejoué doit y correspondre. Cliquez pour copier.";
-"Finish editing path" = "Terminer la modification du chemin";
 "Finish or stop the current run before forgetting its history." = "Terminez ou arrêtez l’exécution en cours avant d’oublier son historique.";
 "Finish setup without opening the demo project" = "Terminer la configuration sans ouvrir le projet de démonstration";
 "Finished" = "Terminé";
@@ -1569,7 +1557,6 @@
 "Invalid GitHub API URL" = "URL de l’API GitHub invalide";
 "Invalid HITL MCP response payload." = "Charge utile de réponse HITL MCP invalide.";
 "Invalid HITL notification payload." = "Charge utile de notification HITL invalide.";
-"Invalid JSON on line %lld." = "JSON invalide à la ligne %1$lld.";
 "Invalid regex" = "Expression régulière invalide";
 "Invalid remote pointer URL." = "URL du pointeur distant non valide.";
 "Invalid response from GitHub" = "Réponse invalide de GitHub";
@@ -1656,7 +1643,6 @@
 "Lines %lld-%lld" = "Lignes %1$lld-%2$lld";
 "Lines %lld–%lld" = "Lignes %1$lld–%2$lld";
 "Listening on device" = "À l’écoute sur l’appareil";
-"Live" = "En direct";
 "Ln %lld" = "Ligne %1$lld";
 "Ln %lld, Col %lld" = "Ligne %1$lld, Col %2$lld";
 "Load skill" = "Charger la compétence";
@@ -1763,9 +1749,6 @@
 "Missing approval" = "Approbation manquante";
 "Missing bundled HITL MCP server script." = "Script de serveur MCP HITL intégré manquant.";
 "Missing manifest secret env vars: %@" = "Variables d'environnement secrètes du manifeste manquantes : %1$@";
-"Mock" = "Faux";
-"Mock LLM fixture not found." = "Fixture de LLM factice introuvable.";
-"Mock fixture" = "Fixture factice";
 "Modal" = "Modale";
 "Mode" = "Mode";
 "Model" = "Modèle";
@@ -1872,7 +1855,6 @@
 "No activity yet" = "Aucune activité pour l’instant";
 "No agent sessions yet" = "Aucune session d’agent pour l’instant";
 "No agent-authored workflow proposals waiting for review." = "Aucune proposition de workflow rédigée par un agent en attente de révision.";
-"No annotations on this event." = "Aucune annotation sur cet événement.";
 "No approval blockers or dead-lettered events." = "Aucun blocage d’approbation ni événement en lettres mortes.";
 "No artifacts recorded for this delegated task." = "Aucun artefact enregistré pour cette tâche déléguée.";
 "No auto-learned preferences saved yet." = "Aucune préférence auto-apprise enregistrée pour l’instant.";
@@ -1948,7 +1930,6 @@
 "No pending changes" = "Aucun changement en attente";
 "No pending fragments" = "Aucun fragment en attente";
 "No pending handoffs" = "Aucun relais en attente";
-"No pending overlay writes at this point." = "Aucune écriture de superposition en attente à ce stade.";
 "No pending permission requests." = "Aucune demande d’autorisation en attente.";
 "No pending requests" = "Aucune demande en attente";
 "No personas available" = "Aucune personnalité disponible";
@@ -2210,7 +2191,6 @@
 "Output tokens" = "Jetons de sortie";
 "Outside spend" = "Dépense externe";
 "Outside the workspace" = "En dehors de l'espace de travail";
-"Overlay Diff" = "Diff de superposition";
 "Override" = "Remplacer";
 "Override drain decision" = "Remplacer la décision de vidage";
 "Override executable-file filtering and keep breakpoint controls enabled in docs, config, and other non-executable files." = "Remplacer le filtrage des fichiers exécutables et conserver les contrôles de point d'arrêt activés dans la documentation, la configuration et les autres fichiers non exécutables.";
@@ -2253,7 +2233,6 @@
 "Path:" = "Chemin :";
 "Pause" = "Pause";
 "Pause all panes" = "Mettre tous les volets en pause";
-"Pause teaching replay" = "Mettre en pause la relecture pédagogique";
 "Pause to evaluate" = "Mettre en pause pour évaluer";
 "Paused" = "En pause";
 "Paused for subagent input" = "En pause en attente de l’entrée du sous-agent";
@@ -2302,7 +2281,6 @@
 "Planned action" = "Action prévue";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "Jouez un son système discret lorsqu'une exécution d'agent se termine, échoue ou est annulée.";
 "Play sound" = "Jouer le son";
-"Play teaching replay" = "Lire la relecture pédagogique";
 "Port" = "Port";
 "Pre-flight" = "Pré-vol";
 "Predicate" = "Prédicat";
@@ -2454,7 +2432,6 @@
 "Refresh conventions" = "Actualiser les conventions";
 "Refresh policy" = "Actualiser la politique";
 "Refresh pull requests" = "Actualiser les demandes de tirage";
-"Refresh replay tapes" = "Actualiser les bandes de relecture";
 "Refresh skill catalog" = "Actualiser le catalogue de compétences";
 "Region" = "Région";
 "Regular expression" = "Expression régulière";
@@ -2547,9 +2524,6 @@
 "Replay event" = "Rejouer l’événement";
 "Replay failed." = "La relecture a échoué.";
 "Replay of" = "Relecture de";
-"Replay tape" = "Bande de relecture";
-"Replay tape has no LLM records." = "La bande de relecture ne contient aucun enregistrement LLM.";
-"Replay tape not found." = "Bande de relecture introuvable.";
 "Reply" = "Répondre";
 "Reply..." = "Répondre...";
 "Repo" = "Dépôt";
@@ -3150,7 +3124,6 @@
 "Task / prompt" = "Tâche / invite";
 "Task title is required." = "Le titre de la tâche est requis.";
 "Tasks" = "Tâches";
-"Teaching Frame" = "Cadre pédagogique";
 "Team" = "Équipe";
 "Teardown command" = "Commande de démontage";
 "Teardown commands" = "Commandes de démontage";
@@ -3167,8 +3140,6 @@
 "Test command" = "Commande de test";
 "Test commands" = "Commandes de test";
 "Test run" = "Exécution de test";
-"Testbench annotation header is invalid." = "L’en-tête de l’annotation du banc d’essai n’est pas valide.";
-"Testbench annotation record is invalid." = "L’enregistrement de l’annotation du banc d’essai n’est pas valide.";
 "Testing…" = "Test en cours…";
 "Tests run: %lld" = "Tests exécutés : %1$lld";
 "Tests: %lld" = "Tests : %1$lld";
@@ -3257,7 +3228,6 @@
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Cette posture refuse le modèle sélectionné : le catalogue indique qu’il s’entraîne sur le trafic API et n’offre aucun contrôle pour l’empêcher. Choisissez un autre modèle pour envoyer des requêtes.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Ce projet recommande des extensions (%1$lld) : %2$@. Ouvrez Extensions → Marketplace pour les consulter.";
 "This project requires the following tools:" = "Ce projet nécessite les outils suivants :";
-"This recording has an invalid event." = "Cet enregistrement a un événement invalide.";
 "This recording is empty." = "Cet enregistrement est vide.";
 "This recording kept only a fingerprint of the request, not the request itself." = "Cet enregistrement n’a conservé qu’une empreinte de la requête, pas la requête elle-même.";
 "This recording's header is invalid." = "L’en-tête de cet enregistrement est invalide.";
@@ -3703,7 +3673,6 @@
 "validation ok" = "validation réussie";
 "value" = "valeur";
 "via %@, %@" = "via %1$@, %2$@";
-"vtime" = "vtime";
 "waiting for remote graph…" = "en attente du graphe distant…";
 "warning" = "avertissement";
 "workspace, %@" = "espace de travail, %1$@";
@@ -3918,18 +3887,13 @@
 "Type a check for this task, such as a test that fails today." = "Saisissez une vérification propre à cette tâche, par exemple un test qui échoue aujourd'hui.";
 "Passed before the agent worked" = "Réussie avant le travail de l'agent";
 "Permissions & privacy" = "Autorisations et confidentialité";
-"Calls" = "Appels";
-"Teaching" = "Apprentissage";
 "Model call" = "Appel au modèle";
 "No call ran live, so there are no new answers to compare." = "Aucun appel n'a été exécuté en direct : il n'y a pas de nouvelles réponses à comparer.";
-"More for these runs" = "Plus d'options pour ces exécutions";
 "Close the new run form" = "Fermer le formulaire de nouvelle exécution";
 "See every call, edit its prompt text, and replay with your edits." = "Voyez chaque appel, modifiez le texte de son prompt et relancez avec vos modifications.";
 "Click prompt text below to edit it." = "Cliquez sur le texte du prompt ci-dessous pour le modifier.";
 "Open run" = "Ouvrir l'exécution";
 "This run has no model calls." = "Cette exécution n'a aucun appel au modèle.";
-"Show its events" = "Afficher ses événements";
-"Show runs as" = "Afficher les exécutions en";
 "Call details" = "Détails de l'appel";
 "%lld prompt files" = "%lld fichiers de prompt";
 "Removed lines are the original's; added lines are the replay's." = "Les lignes supprimées sont celles de l'original ; les lignes ajoutées sont celles de la relance.";
@@ -3999,3 +3963,7 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "Impossible de supprimer « %@ ». L’élément est toujours enregistré sur ce Mac.";
 "“%@” could not be renamed." = "Impossible de renommer « %@ ».";
 "Loading messages…" = "Chargement des messages…";
+"This project uses prepared answers, not a model." = "Ce projet utilise des réponses préparées, pas un modèle.";
+"Use a real model" = "Utiliser un vrai modèle";
+"No file with prepared answers is set." = "Aucun fichier de réponses préparées n’est défini.";
+"The file with prepared answers is missing." = "Le fichier de réponses préparées est introuvable.";
