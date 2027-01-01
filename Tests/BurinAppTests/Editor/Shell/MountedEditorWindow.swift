@@ -38,7 +38,7 @@ final class MountedEditorWindow {
             launchOptions: FirstRunLaunchOptions(arguments: []),
             services: services
         ))
-        window = NSWindow(
+        window = KeyWindow(
             contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800),
             // Made now, though never shown: a click is sent to a window by its number.
             styleMask: [.titled, .resizable], backing: .buffered, defer: false
@@ -92,6 +92,11 @@ final class MountedEditorWindow {
         }
         return search(hosting)
     }
+}
+
+/// A window that isn't in front takes a first click for itself.
+private final class KeyWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
 }
 
 extension DocumentModel {

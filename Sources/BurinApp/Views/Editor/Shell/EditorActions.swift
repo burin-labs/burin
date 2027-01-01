@@ -98,7 +98,7 @@ extension EditorView {
 
     /// Ensure a document is loaded and tracked for the given path.
     @discardableResult
-    private func ensureDocumentLoaded(for path: String) -> Bool {
+    func ensureDocumentLoaded(for path: String) -> Bool {
         do {
             let document = try openDocuments.open(path)
             if let root = fileSystem.rootPath { document.projects.insert(root) }

@@ -242,6 +242,8 @@ final class EditorKeyboardTests: XCTestCase {
         TestWait.until("the tab") { self.frameOfTab(name) != nil }
         let tab = try XCTUnwrap(frameOfTab(name))
         var place = host.convertPoint(fromScreen: CGPoint(x: tab.midX, y: tab.midY))
+        let frame = host.contentView?.superview
+        FileHandle.standardError.write(Data("PROBE \(place) \(host.frame) key \(host.isKeyWindow) visible \(host.isVisible) n \(host.windowNumber) tab \(tab) hit \(String(describing: frame?.hitTest(place)))\n".utf8))
         for type in types {
             if type == .leftMouseDragged { place.y -= 30 }
             host.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
@@ -303,17 +305,18 @@ final class EditorKeyboardTests: XCTestCase {
         return field
     }
 
-    private func typeTheStartOfAName(in editor: NativeEditorTextView) {
+    private func typeTheStartOfAName(in editor: NativeEditorTextView, line: UInt = #line) {
+        TestWait.until("the language server", line: line) { !self.elements("Jump to symbol beta").isEmpty }
         editor.window?.makeFirstResponder(editor)
         editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
         editor.insertText("\nalph", replacementRange: NSRange(location: NSNotFound, length: 0))
     }
 
-    private func showCompletions() throws -> NativeCodeEditorView.Coordinator {
+    private func showCompletions(line: UInt = #line) throws -> NativeCodeEditorView.Coordinator {
         let editor = try XCTUnwrap(editorShowing("main.go"))
         let coordinator = try XCTUnwrap(editor.editorCoordinator)
-        typeTheStartOfAName(in: editor)
-        TestWait.until("the completion list") { coordinator.autocompletePopup.isVisible }
+        typeTheStartOfAName(in: editor, line: line)
+        TestWait.until("the completion list", line: line) { coordinator.autocompletePopup.isVisible }
         return coordinator
     }
 }

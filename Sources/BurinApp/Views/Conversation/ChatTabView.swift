@@ -32,7 +32,7 @@ struct ChatTabView: View {
 
     @State private var isHovering = false
     @State private var isHoveringClose = false
-    @State private var didTriggerMouseDown = false
+    @GestureState private var hasSelected = false
 
     private let tabHeight: CGFloat = 22
     /// Long titles truncate here; the full title is in the tab's help.
@@ -84,12 +84,10 @@ struct ChatTabView: View {
         .simultaneousGesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { _ in
-                    guard !didTriggerMouseDown, !isEditing, !isHoveringClose else { return }
-                    didTriggerMouseDown = true
-                    onSelect()
+                    if !hasSelected, !isEditing, !isHoveringClose { onSelect() }
                 }
-                .onEnded { _ in
-                    didTriggerMouseDown = false
+                .updating($hasSelected) { _, hasSelected, _ in
+                    if !isEditing, !isHoveringClose { hasSelected = true }
                 }
         )
         .onTapGesture(count: 2) {

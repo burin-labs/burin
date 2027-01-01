@@ -529,7 +529,8 @@ struct FileNodeView: View {
     @State private var showDeleteConfirm = false
     @State private var inputName = ""
     @State private var isHovered = false
-    @State private var didFirePress = false
+    /// Goes back to false when the press ends, and when the scroll view takes it over.
+    @GestureState private var hasFired = false
     @State private var operationError: String?
 
     /// Whether this node is inside the highlighted directory (the target or a descendant)
@@ -642,16 +643,10 @@ struct FileNodeView: View {
             }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        // Fire on mouseDown for instant feedback — no waiting
-                        // for double-tap disambiguation like .onTapGesture does.
-                        guard !didFirePress else { return }
-                        didFirePress = true
-                        activateNode()
-                    }
-                    .onEnded { _ in
-                        didFirePress = false
-                    }
+                    // Fire on mouseDown for instant feedback — no waiting
+                    // for double-tap disambiguation like .onTapGesture does.
+                    .onChanged { _ in if !hasFired { activateNode() } }
+                    .updating($hasFired) { _, hasFired, _ in hasFired = true }
             )
             .contextMenu {
                 if node.isDirectory {
