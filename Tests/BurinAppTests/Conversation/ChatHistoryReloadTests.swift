@@ -491,7 +491,11 @@ final class ChatHistoryReloadTests: XCTestCase {
         _ = WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: project.path)
         services = .at(project.path)
         await history.load()
-        XCTAssertTrue(history.conversations.isEmpty)
+        // A project without chats begins one. The tests begin their own.
+        XCTAssertEqual(history.conversations.map(\.id), [history.activeConversationId])
+        XCTAssertEqual(history.conversations.map(\.messages.count), [0])
+        history.conversations = []
+        history.activeConversationId = nil
         try await mount()
     }
 

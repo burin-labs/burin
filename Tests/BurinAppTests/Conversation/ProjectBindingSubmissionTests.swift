@@ -269,12 +269,14 @@ final class ProjectBindingSubmissionTests: XCTestCase {
             return []
         }, retentionSweeper: { _, _ in throw NSError(domain: "unused-retention", code: 1) })
         await service.load()
+        let begun = service.conversations.map(\.id)
+        XCTAssertEqual(begun.count, 1, "a project without chats begins one")
         let draft = service.createConversation(title: "First prompt awaiting canonical admission")
 
         await service.load()
 
         XCTAssertEqual(reads.withLock { $0 }, 1)
         XCTAssertEqual(service.activeConversationId, draft)
-        XCTAssertEqual(service.conversations.map(\.id), [draft])
+        XCTAssertEqual(service.conversations.map(\.id), [draft] + begun)
     }
 }
