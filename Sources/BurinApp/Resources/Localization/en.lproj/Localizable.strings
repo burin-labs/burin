@@ -4008,3 +4008,5 @@
 "The assistant is still working" = "The assistant is still working";
 "The reply being written now will stop." = "The reply being written now will stop.";
 "Stop Reply" = "Stop Reply";
+"%@ is open with unsaved changes" = "%1$@ is open with unsaved changes";
+"Choose another name or folder, or cancel and save that file first." = "Choose another name or folder, or cancel and save that file first.";

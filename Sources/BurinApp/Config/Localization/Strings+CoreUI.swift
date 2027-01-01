@@ -225,5 +225,9 @@ extension L10n {
         static let stopsReply = String(localized: "The reply being written now will stop.")
         static let stopReply = String(localized: "Stop Reply")
         static let saveAll = String(localized: "Save All")
+        static let chooseAnotherPlace = String(localized: "Choose another name or folder, or cancel and save that file first.")
+        static func placeHasUnsavedChanges(_ fileName: String) -> String {
+            String(localized: "\(fileName) is open with unsaved changes")
+        }
     }
 }

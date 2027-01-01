@@ -4008,3 +4008,5 @@
 "The assistant is still working" = "アシスタントはまだ作業中です";
 "The reply being written now will stop." = "作成中の返信は停止します。";
 "Stop Reply" = "返信を停止";
+"%@ is open with unsaved changes" = "%1$@ は未保存の変更がある状態で開いています";
+"Choose another name or folder, or cancel and save that file first." = "別の名前またはフォルダを選ぶか、キャンセルして先にそのファイルを保存してください。";

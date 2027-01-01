@@ -4008,3 +4008,5 @@
 "The assistant is still working" = "L’assistente è ancora al lavoro";
 "The reply being written now will stop." = "La risposta in corso di scrittura verrà interrotta.";
 "Stop Reply" = "Interrompi risposta";
+"%@ is open with unsaved changes" = "%1$@ è aperto con modifiche non salvate";
+"Choose another name or folder, or cancel and save that file first." = "Scegli un altro nome o un’altra cartella, oppure annulla e salva prima quel file.";

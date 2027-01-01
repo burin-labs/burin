@@ -47,6 +47,10 @@ final class UnsavedWorkTests: XCTestCase {
     private var asked: [(files: [String], stopsReply: Bool)] = []
     private var answer = LeaveProjectQuestion.Answer.cancel
     private let ask = LeaveProjectQuestion.ask
+    private var places: [String?] = []
+    private var refused: [String] = []
+    private let chooseLocation = LeaveProjectQuestion.chooseLocation
+    private let refuseLocation = LeaveProjectQuestion.refuseLocation
 
     override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory
@@ -66,6 +70,8 @@ final class UnsavedWorkTests: XCTestCase {
 
     override func tearDown() async throws {
         LeaveProjectQuestion.ask = ask
+        LeaveProjectQuestion.chooseLocation = chooseLocation
+        LeaveProjectQuestion.refuseLocation = refuseLocation
         for window in windows {
             window.window.close()
             window.window.contentView = nil
@@ -216,6 +222,75 @@ final class UnsavedWorkTests: XCTestCase {
         }
         XCTAssertNil(start(in: nil))
         XCTAssertEqual(start(in: path("one")), path("one"))
+    }
+
+    func testAnUntitledFileNeverTakesThePlaceOfUnsavedEdits() throws {
+        let window = try open("one")
+        try refuses(draftOf: window, over: window)
+    }
+
+    func testAnUntitledFileNeverTakesThePlaceOfUnsavedEditsInAnotherWindow() throws {
+        let window = try open("one")
+        try refuses(draftOf: window, over: open("one"))
+    }
+
+    private func refuses(draftOf window: TestWindow, over other: TestWindow, line: UInt = #line) throws {
+        let taken = try edit(other, "one/notes.txt")
+        let draft = try newFile(in: window)
+        choose([path("one/notes.txt"), path("one/chosen.txt")])
+        XCTAssertTrue(LeaveProjectQuestion.saveUntitled(draft), line: line)
+        XCTAssertEqual(refused, ["notes.txt"], line: line)
+        XCTAssertEqual(text("one/chosen.txt"), "a draft", line: line)
+        XCTAssertEqual(text("one/notes.txt"), "saved", line: line)
+        XCTAssertTrue(other.services.documents.all[path("one/notes.txt")] === taken, line: line)
+        XCTAssertEqual(unsaved(other), ["edited"], line: line)
+    }
+
+    func testARefusedPlaceAndThenCancelKeepsTheWindowAndBothTexts() throws {
+        let first = try open("one")
+        let other = try open("one")
+        try edit(other, "one/notes.txt")
+        let draft = try newFile(in: first)
+        choose([path("one/notes.txt"), nil])
+        answer = .save
+        XCTAssertFalse(first.services.mayCloseWindow())
+        XCTAssertEqual(refused, ["notes.txt"])
+        XCTAssertTrue(draft.isUntitledDraft)
+        XCTAssertEqual(unsaved(first), ["a draft"])
+        XCTAssertEqual(unsaved(other), ["edited"])
+        XCTAssertEqual(text("one/notes.txt"), "saved")
+    }
+
+    func testAFileSavedOverAnOpenOneIsWhatItsTabShows() throws {
+        let window = try open("one")
+        try replaces(draftOf: window, over: window)
+    }
+
+    func testAFileSavedOverOneOpenInAnotherWindowIsWhatItsTabShows() throws {
+        let window = try open("one")
+        try replaces(draftOf: window, over: open("one"))
+    }
+
+    private func replaces(draftOf window: TestWindow, over other: TestWindow, line: UInt = #line) throws {
+        try openFile("one/notes.txt", in: other)
+        let draft = try newFile(in: window)
+        let untitled = draft.filePath
+        // The folder chosen is a link, so the path differs from the tab's.
+        let link = directory.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: URL(fileURLWithPath: path("one")))
+        choose([link.appendingPathComponent("notes.txt").path])
+        XCTAssertTrue(LeaveProjectQuestion.saveUntitled(draft), line: line)
+        // Long enough for a watcher to report the write.
+        settle(1)
+        XCTAssertEqual(refused, [], line: line)
+        XCTAssertEqual(text("one/notes.txt"), "a draft", line: line)
+        for shown in [window, other] {
+            XCTAssertTrue(shown.services.documents.all[path("one/notes.txt")] === draft, line: line)
+            XCTAssertNil(shown.services.documents.all[untitled], line: line)
+        }
+        XCTAssertEqual(draft.content, "a draft", line: line)
+        XCTAssertNil(draft.conflict, line: line)
+        XCTAssertFalse(draft.hasUnsavedChanges, line: line)
     }
 
     func testADraftSavedBeforeTheSecondIsCancelledHasItsNewNameEverywhere() throws {
@@ -490,6 +565,29 @@ final class UnsavedWorkTests: XCTestCase {
         settle(1)
         XCTAssertEqual(UnsavedChangesManager.shared.unsavedDocuments.map(\.doc.content), ["edited"])
         XCTAssertNil(OpenDocuments.document(at: path("one/more.txt")), "its saved files are no longer open")
+    }
+}
+
+// MARK: - What the user does, and what there is then
+
+extension UnsavedWorkTests {
+    private func newFile(in window: TestWindow) throws -> DocumentModel {
+        ProjectWindows.shared.bringToFront(window.window)
+        NotificationCenter.default.post(name: .newFile, object: nil)
+        func drafts() -> [DocumentModel] { window.services.documents.all.values.filter(\.isUntitledDraft) }
+        wait { !drafts().isEmpty }
+        let draft = try XCTUnwrap(drafts().first)
+        draft.change(to: "a draft", basedOn: draft.content)
+        return draft
+    }
+
+    /// What the user chooses in the save panel, one after the other; nil cancels.
+    private func choose(_ places: [String?]) {
+        self.places = places
+        LeaveProjectQuestion.chooseLocation = { [unowned self] _ in
+            self.places.removeFirst().map { URL(fileURLWithPath: $0) }
+        }
+        LeaveProjectQuestion.refuseLocation = { [unowned self] in refused.append($0) }
     }
 
     private func path(_ name: String) -> String { directory.appendingPathComponent(name).path }

@@ -4007,3 +4007,5 @@
 "The assistant is still working" = "Ассистент ещё работает";
 "The reply being written now will stop." = "Ответ, который сейчас пишется, будет остановлен.";
 "Stop Reply" = "Остановить ответ";
+"%@ is open with unsaved changes" = "Файл %1$@ открыт и содержит несохранённые изменения";
+"Choose another name or folder, or cancel and save that file first." = "Выберите другое имя или папку либо отмените и сначала сохраните этот файл.";
