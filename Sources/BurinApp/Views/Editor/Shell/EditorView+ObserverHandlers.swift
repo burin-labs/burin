@@ -62,6 +62,8 @@ extension EditorView {
         )) {
             await openInitialProjectLandingIfNeeded()
         }
+        isOpeningProject = false
+        saveWorkspaceState()
 
         if let newRoot {
             let left = await CrashCopies.shared.left(in: newRoot)

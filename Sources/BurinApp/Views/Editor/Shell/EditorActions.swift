@@ -616,7 +616,8 @@ extension EditorView {
     }
 
     func saveWorkspaceState() {
-        guard let workspace = fileSystem.workspace else { return }
+        // Until a project is open, this would save over the tabs it is about to restore.
+        guard let workspace = fileSystem.workspace, !isOpeningProject else { return }
         workspaceManager.save(state: currentWorkspaceState(), for: workspace)
         UnsavedChangesManager.shared.updateCrashCopies()
     }
@@ -625,6 +626,8 @@ extension EditorView {
         guard let workspace = fileSystem.workspace,
               let state = workspaceManager.load(for: workspace) else { return false }
         let root = workspace.primary.path
+        // Opening a project takes a while. A file chosen meanwhile stays on screen.
+        let chosen = selectedFilePath
 
         paneSizes.fileTree = CGFloat(state.fileTreeWidth)
         paneSizes.assistant = CGFloat(state.llmPanelWidth)
@@ -637,7 +640,7 @@ extension EditorView {
         for path in state.openTabPaths {
             openFile(at: path)
         }
-        if let selected = state.selectedFilePath ?? state.openTabPaths.first {
+        if chosen == nil, let selected = state.selectedFilePath ?? state.openTabPaths.first {
             selectedFilePath = selected
         }
 
@@ -654,7 +657,7 @@ extension EditorView {
                 }
             }
             // Scroll the selected file to its saved cursor position
-            if let selected = selectedFilePath,
+            if chosen == nil, let selected = selectedFilePath,
                let line = state.tabState(for: selected)?.cursorPosition {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     NotificationCenter.default.post(
@@ -673,6 +676,11 @@ extension EditorView {
             if state.isHomeTabActive == true {
                 activateHomeDashboard()
             }
+        }
+        if let chosen {
+            selectedFilePath = chosen
+            activeCanvasId = nil
+            isHomeTabActive = false
         }
         return true
     }
