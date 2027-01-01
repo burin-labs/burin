@@ -146,7 +146,7 @@ final class ProjectGitTests: XCTestCase {
 
     /// The atlas pipeline lists files and status with its own Git calls.
     func testABundledPipelineOnlyReadsUntilTheFolderIsTrusted() async throws {
-        try XCTSkipIf(HarnVMBridge.findHarnBinary(config: HarnVMConfig()) == nil, "No Harn runtime.")
+        try SubprocessIntegrationTestSupport.requireOptIn()
         _ = try await ArchitectureAtlasService.shared.atlas(projectRoot: root, force: true)
         XCTAssertEqual(helpersThatRan(), [])
         let scan = await HarnHostlibScanner(projectRoot: root).scan()
