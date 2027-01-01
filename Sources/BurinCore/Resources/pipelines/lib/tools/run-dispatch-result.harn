@@ -427,20 +427,32 @@ const LOCAL_REFUSAL_SHAPES: list<string> = [
   r"(?i)failed to connect to ([^\s:]{1,253})[^\n]*operation not permitted",
 ]
 
+/** `certain` is false when a stopped server would have read the same. */
+pub type BlockedLocalConnection = {endpoint: string, certain: bool}
+
 /**
- * The local endpoint the sandbox kept a command from, or `nil`. A refusal the
- * system names is one. A connection that merely failed is one only when the run
- * was granted no route to this computer, because a stopped server reads the same.
+ * The local connection the sandbox kept a command from, or `nil`. It is certain
+ * when the system named a refusal, or the run was granted no route to this
+ * computer. A run that may reach only its own servers leaves it open: the server
+ * was there before the run, or it is not running.
  */
-pub fn blocked_local_endpoint(text: string, network: SandboxNetworkGrants?) -> string? {
+pub fn blocked_local_connection(
+  text: string,
+  network: SandboxNetworkGrants?,
+) -> BlockedLocalConnection? {
   guard network != nil && !network.direct_network else {
     return nil
   }
   const refused = first_failure_endpoint(LOCAL_REFUSAL_SHAPES, text, true)
-  if refused != nil || network.tcp_loopback != false {
-    return refused
+  if refused != nil {
+    return {endpoint: refused, certain: true}
   }
-  return first_failure_endpoint(NETWORK_FAILURE_SHAPES, text, true)
+  const failed = first_failure_endpoint(NETWORK_FAILURE_SHAPES, text, true)
+  const own_servers_only = network.tcp_loopback == true && network.managed_proxy
+  guard failed != nil && (network.tcp_loopback == false || own_servers_only) else {
+    return nil
+  }
+  return {endpoint: failed, certain: !own_servers_only}
 }
 
 fn first_failure_endpoint(shapes: list<string>, text: string, local: bool = false) -> string? {

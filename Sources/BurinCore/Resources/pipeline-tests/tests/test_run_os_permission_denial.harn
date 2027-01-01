@@ -876,12 +876,7 @@ pipeline test_a_missing_sandbox_report_is_unknown_not_unconfined() {
 }
 
 /** One failed command, explained under the network it was granted. */
-fn explained(
-  harness: Harness,
-  output: string,
-  grants: {direct_network: bool, tcp_loopback: bool, managed_proxy: bool}?,
-  exit_code: int = 1,
-) -> string {
+fn explained(harness: Harness, output: string, grants: dict?, exit_code: int = 1) -> string {
   const sandbox = grants == nil ? {
     kind: "sandbox-exec",
     enforced: true,
@@ -938,17 +933,28 @@ pipeline test_a_local_server_that_is_down_is_not_called_blocked(harness: Harness
     "curl: (7) Failed to connect to localhost port 3000 after 0 ms: Couldn't connect to server\n"
   for grants in [
     {direct_network: true, tcp_loopback: false, managed_proxy: false},
-    {direct_network: false, tcp_loopback: true, managed_proxy: true},
+    {direct_network: false, tcp_loopback: true, managed_proxy: false},
+    {direct_network: false, managed_proxy: true},
     nil,
   ] {
-    assert(!explained(harness, down, grants).contains(LOCAL_BLOCK), json_stringify(grants))
+    assert_eq(explained(harness, down, grants), down, json_stringify(grants))
   }
   const closed = {direct_network: false, tcp_loopback: false, managed_proxy: true}
-  assert(!explained(harness, down, closed, 0).contains(LOCAL_BLOCK), "a command that succeeded")
-  assert(
-    !explained(harness, "expected localhost to equal example.org\n", closed).contains(LOCAL_BLOCK),
-    "a test that only names the host",
+  assert_eq(explained(harness, down, closed, 0), down, "a command that succeeded")
+  const named = "expected localhost to equal example.org\n"
+  assert_eq(explained(harness, named, closed), named, "a test that only names the host")
+}
+
+/** A run that may reach only its own servers hears both possibilities, not a verdict. */
+pipeline test_an_unreachable_local_server_is_open_with_local_networking(harness: Harness) {
+  const text = explained(
+    harness,
+    "curl: (7) Failed to connect to localhost port 3000 after 0 ms: Couldn't connect to server\n",
+    {direct_network: false, tcp_loopback: true, managed_proxy: true},
   )
+  assert(!text.contains(LOCAL_BLOCK), text)
+  assert(text.contains("If the server at localhost was already running before this run"), text)
+  assert(text.contains("If this run started it, check that it is still running"), text)
 }
 
 /** With local networking allowed, a refusal the system names is still a refusal. */

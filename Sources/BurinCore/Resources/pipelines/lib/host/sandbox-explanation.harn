@@ -1,6 +1,6 @@
 import {
   ProcessEgressPosture,
-  blocked_local_endpoint,
+  blocked_local_connection,
   network_failure_is_ssh,
   os_permission_refusal_resource,
   sandbox_denial_side_channel,
@@ -24,14 +24,14 @@ pub fn explain_sandbox_refusal(
 ) -> RunDispatchResult {
   const denial = dispatch.denial
   const local = if run_command_status_is_terminal_failure(dispatch.run_outcome.command_status) {
-    blocked_local_endpoint(dispatch.text, network)
+    blocked_local_connection(dispatch.text, network)
   } else {
     nil
   }
   if local != nil {
     const note = fs.render_prompt(
       "prompts/sandbox-local-connection.harn.prompt",
-      {endpoint: local, granted: network?.tcp_loopback == true},
+      local + {granted: network?.tcp_loopback == true},
     )
     return dispatch + {text: "${note.trim()}\n\n${dispatch.text}"}
   }
