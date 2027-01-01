@@ -396,9 +396,18 @@ pub fn linked_folder(
     None
 }
 
+/// The files in `.burin` that a session adds to.
+const ADDED_TO: &[&str] = &[
+    "usage.ndjson",
+    "input-history.ndjson",
+    "followups.ndjson",
+    "lane-receipts.ndjson",
+];
+
 /// What to tell a person once when a folder Burin keeps its records in is a
 /// link, and what that means for them. Checkpoints belong to the repository, so
-/// its top folder counts too. Shared context may be linked; Burin only reads it.
+/// its top folder counts too. So does a file there that a session adds to.
+/// Shared context may be linked; Burin only reads it.
 #[must_use]
 pub fn linked_records_notice(project_root: impl AsRef<Path>) -> Option<String> {
     let project_root = project_root.as_ref();
@@ -428,6 +437,13 @@ pub fn linked_records_notice(project_root: impl AsRef<Path>) -> Option<String> {
             named.push(link);
         }
     }
+    let folders = named.len();
+    if all.is_none() {
+        let files = ADDED_TO
+            .iter()
+            .filter_map(|name| linked_folder(project_root, name));
+        named.extend(files);
+    }
     if named.is_empty() {
         return None;
     }
@@ -451,10 +467,15 @@ pub fn linked_records_notice(project_root: impl AsRef<Path>) -> Option<String> {
     if linked_folder(project_root, "agents").is_some() {
         notice.push_str(" Other sessions can't reach this one.");
     }
-    notice.push_str(if names.len() == 1 {
-        " Replace the link with a real folder."
-    } else {
-        " Replace each link with a real folder."
+    if names.len() > folders {
+        notice.push_str(" What it would add to a linked file is not saved.");
+    }
+    notice.push_str(match (names.len(), folders) {
+        (1, 1) => " Replace the link with a real folder.",
+        (1, _) => " Replace the link with a real file.",
+        (_, 0) => " Replace each link with a real file.",
+        (several, folders) if several == folders => " Replace each link with a real folder.",
+        _ => " Replace each link with a real folder or file.",
     });
     Some(notice)
 }
