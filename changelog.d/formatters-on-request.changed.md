@@ -1,0 +1,1 @@
+- After an edit, Burin runs clang-format, RuboCop, PHP-CS-Fixer, SwiftFormat, ktlint, google-java-format, styler, Ormolu, Black and isort only in projects that ask for them with a settings file or a pre-commit hook.
