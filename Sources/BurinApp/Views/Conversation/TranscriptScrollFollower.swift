@@ -29,8 +29,9 @@ final class TranscriptScrollFollower: ObservableObject {
     private var isResizing = false
     /// Scrolls to a row, also one that is not laid out.
     var scrollToRow: ((String) -> Void)?
-    /// The message being jumped to, and how many turns the list has to stay still.
-    private var jump: (row: String, turns: Int, start: TimeInterval)?
+    /// The message being jumped to, until the list stays still there.
+    private var jump: (row: String, start: TimeInterval)?
+    private var stillTurns = 0
 
     func attach(to scrollView: NSScrollView) {
         guard self.scrollView !== scrollView else { return }
@@ -71,11 +72,10 @@ final class TranscriptScrollFollower: ObservableObject {
     /// the rows it reached, which moves the list again. So ask until it stays still.
     func jump(to row: String) {
         if isFollowing { isFollowing = false }
-        jump = (row, Self.stillTurns, ProcessInfo.processInfo.systemUptime)
+        jump = (row, ProcessInfo.processInfo.systemUptime)
+        stillTurns = 0
         keepJumping()
     }
-
-    private static let stillTurns = 5
 
     private func keepJumping() {
         guard let now = jump else { return }
@@ -87,9 +87,8 @@ final class TranscriptScrollFollower: ObservableObject {
         let before = geometry
         scrollToRow?(now.row)
         scrollView?.window?.contentView?.layoutSubtreeIfNeeded()
-        let isStill = before.map { $0 == geometry } ?? false
-        jump?.turns = isStill ? now.turns - 1 : Self.stillTurns
-        if jump?.turns == 0 {
+        stillTurns = geometry == before ? stillTurns + 1 : 0
+        if stillTurns == 5 {
             jump = nil
             offsetChanged()
         } else {
