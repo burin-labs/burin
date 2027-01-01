@@ -1352,7 +1352,6 @@
   "This conversation could not be saved: {error}. Save location: {} (session {session_id}).": "无法保存此会话：{error}。保存位置：{0}（会话 {session_id}）。",
   "This offline session contains one recorded example. Start a supported local model and restart Burin for live work.": "此离线会话包含一个已记录示例。请启动受支持的本地模型并重启 Burin 以进行实时工作。",
   "This posture refuses the selected model: it trains on API traffic and offers no control to stop it.": "此姿态拒绝所选模型：它在 API 流量上训练，并且没有停止它的控制手段。",
-  "This removes {scope}, plus the spooled tool results, diffs, and prompt history under this project's .burin folder. It cannot be undone. Run /retention clear confirm to proceed.": "这将删除 {scope}，以及本项目 .burin 文件夹下缓存的工具结果、差异和提示历史。此操作无法撤销。请运行 /retention clear confirm 继续。",
   "This service does not provide an interactive setup flow.": "此服务不提供交互式设置流程。",
   "This turn could not update the saved conversation. Your last saved copy is session {session_id} at {}.": "此轮无法更新已保存的对话。你最后保存的副本是会话 {session_id}，位于 {0}。",
   "Timeline": "时间线",
@@ -2083,5 +2082,13 @@
   "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "未安装任何更新。如果是下载安装的，请从 https://github.com/burin-labs/burin-releases/releases 获取最新版本，解压适用于你平台的压缩包，然后替换整个已安装的软件包。如果 burin 是通过包管理器安装的，请使用同一个包管理器更新。",
   "{summary}. Not removed: {}": "{summary}。未移除：{0}",
   "{} is a link; replace it with a real folder": "{0} 是链接；请将其替换为真实文件夹",
-  "{} has files Burin did not write": "{0} 包含并非由 Burin 写入的文件"
+  "{} has files Burin did not write": "{0} 包含并非由 Burin 写入的文件",
+  "tool results, diffs, conversation logs, pasted text and images, refused edits, notes typed with /feedback, and prompt history": "工具结果、差异、会话日志、粘贴的文本和图片、被拒绝的编辑、用 /feedback 输入的备注以及提示历史",
+  "A conversation open in another window or in the Mac app goes too.": "在其他窗口或 Mac 应用中打开的对话也会被删除。",
+  "Checkpoints stay, so files can still be restored.": "检查点会保留，因此仍可恢复文件。",
+  "This removes {scope} in this project, along with {}. It cannot be undone. {} {} Run /retention clear confirm to proceed.": "这将删除本项目中{scope}，以及{0}。此操作无法撤销。{1}{2}请运行 /retention clear confirm 继续。",
+  "sessions clear removes every saved session in this project, along with {}. It cannot be undone. {} {} Re-run with --yes to confirm.": "sessions clear 会删除本项目中所有已保存的会话，以及{0}。此操作无法撤销。{1}{2}请加上 --yes 重新运行以确认。",
+  "The current conversation keeps its files. A file whose name does not say which conversation it belongs to stays if it changed since the current one began.": "当前会话会保留其文件。如果从文件名看不出它属于哪个会话，而它在当前会话开始后有过更改，则会保留。",
+  "{} has files the open conversation may still need": "{0} 中有打开的会话可能仍需要的文件",
+  "{} has files that match no saved conversation": "{0} 中有与任何已保存会话都不匹配的文件"
 }

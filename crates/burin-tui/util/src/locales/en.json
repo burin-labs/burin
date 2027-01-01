@@ -1352,7 +1352,6 @@
   "This conversation could not be saved: {error}. Save location: {} (session {session_id}).": "This conversation could not be saved: {error}. Save location: {0} (session {session_id}).",
   "This offline session contains one recorded example. Start a supported local model and restart Burin for live work.": "This offline session contains one recorded example. Start a supported local model and restart Burin for live work.",
   "This posture refuses the selected model: it trains on API traffic and offers no control to stop it.": "This posture refuses the selected model: it trains on API traffic and offers no control to stop it.",
-  "This removes {scope}, plus the spooled tool results, diffs, and prompt history under this project's .burin folder. It cannot be undone. Run /retention clear confirm to proceed.": "This removes {scope}, plus the spooled tool results, diffs, and prompt history under this project's .burin folder. It cannot be undone. Run /retention clear confirm to proceed.",
   "This service does not provide an interactive setup flow.": "This service does not provide an interactive setup flow.",
   "This turn could not update the saved conversation. Your last saved copy is session {session_id} at {}.": "This turn could not update the saved conversation. Your last saved copy is session {session_id} at {0}.",
   "Timeline": "Timeline",
@@ -2083,5 +2082,13 @@
   "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.",
   "{summary}. Not removed: {}": "{summary}. Not removed: {0}",
   "{} is a link; replace it with a real folder": "{0} is a link; replace it with a real folder",
-  "{} has files Burin did not write": "{0} has files Burin did not write"
+  "{} has files Burin did not write": "{0} has files Burin did not write",
+  "tool results, diffs, conversation logs, pasted text and images, refused edits, notes typed with /feedback, and prompt history": "tool results, diffs, conversation logs, pasted text and images, refused edits, notes typed with /feedback, and prompt history",
+  "A conversation open in another window or in the Mac app goes too.": "A conversation open in another window or in the Mac app goes too.",
+  "Checkpoints stay, so files can still be restored.": "Checkpoints stay, so files can still be restored.",
+  "This removes {scope} in this project, along with {}. It cannot be undone. {} {} Run /retention clear confirm to proceed.": "This removes {scope} in this project, along with {0}. It cannot be undone. {1} {2} Run /retention clear confirm to proceed.",
+  "sessions clear removes every saved session in this project, along with {}. It cannot be undone. {} {} Re-run with --yes to confirm.": "sessions clear removes every saved session in this project, along with {0}. It cannot be undone. {1} {2} Re-run with --yes to confirm.",
+  "The current conversation keeps its files. A file whose name does not say which conversation it belongs to stays if it changed since the current one began.": "The current conversation keeps its files. A file whose name does not say which conversation it belongs to stays if it changed since the current one began.",
+  "{} has files the open conversation may still need": "{0} has files the open conversation may still need",
+  "{} has files that match no saved conversation": "{0} has files that match no saved conversation"
 }

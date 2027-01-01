@@ -1352,7 +1352,6 @@
   "This conversation could not be saved: {error}. Save location: {} (session {session_id}).": "Questa conversazione non può essere salvata: {error}. Percorso di salvataggio: {0} (sessione {session_id}).",
   "This offline session contains one recorded example. Start a supported local model and restart Burin for live work.": "Questa sessione offline contiene un esempio registrato. Avvia un modello locale supportato e riavvia Burin per il lavoro in tempo reale.",
   "This posture refuses the selected model: it trains on API traffic and offers no control to stop it.": "Questa postura rifiuta il modello selezionato: si addestra sul traffico API e non offre alcun controllo per fermarlo.",
-  "This removes {scope}, plus the spooled tool results, diffs, and prompt history under this project's .burin folder. It cannot be undone. Run /retention clear confirm to proceed.": "Questo rimuove {scope}, oltre ai risultati degli strumenti accodati, ai diff e alla cronologia del prompt nella cartella .burin di questo progetto. Non può essere annullato. Esegui /retention clear confirm per procedere.",
   "This service does not provide an interactive setup flow.": "Questo servizio non fornisce un flusso di configurazione interattivo.",
   "This turn could not update the saved conversation. Your last saved copy is session {session_id} at {}.": "Questo turno non ha potuto aggiornare la conversazione salvata. La tua ultima copia salvata è la sessione {session_id} in {0}.",
   "Timeline": "Cronologia",
@@ -2083,5 +2082,13 @@
   "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "Nessun aggiornamento installato. Per un'installazione scaricata, ottieni l'ultima versione da https://github.com/burin-labs/burin-releases/releases, estrai l'archivio per la tua piattaforma e sostituisci l'intero pacchetto installato. Se burin è stato installato da un gestore di pacchetti, aggiornalo con lo stesso gestore di pacchetti.",
   "{summary}. Not removed: {}": "{summary}. Non rimosso: {0}",
   "{} is a link; replace it with a real folder": "{0} è un collegamento; sostituirlo con una cartella reale",
-  "{} has files Burin did not write": "{0} contiene file non scritti da Burin"
+  "{} has files Burin did not write": "{0} contiene file non scritti da Burin",
+  "tool results, diffs, conversation logs, pasted text and images, refused edits, notes typed with /feedback, and prompt history": "i risultati degli strumenti, i diff, i registri delle conversazioni, i testi e le immagini incollati, le modifiche rifiutate, le note scritte con /feedback e la cronologia del prompt",
+  "A conversation open in another window or in the Mac app goes too.": "Viene eliminata anche una conversazione aperta in un'altra finestra o nell'app per Mac.",
+  "Checkpoints stay, so files can still be restored.": "I checkpoint restano, quindi i file si possono ancora ripristinare.",
+  "This removes {scope} in this project, along with {}. It cannot be undone. {} {} Run /retention clear confirm to proceed.": "Questo rimuove {scope} in questo progetto, insieme a quanto segue: {0}. Non può essere annullato. {1} {2} Esegui /retention clear confirm per procedere.",
+  "sessions clear removes every saved session in this project, along with {}. It cannot be undone. {} {} Re-run with --yes to confirm.": "sessions clear rimuove tutte le sessioni salvate in questo progetto, insieme a quanto segue: {0}. Non può essere annullato. {1} {2} Esegui di nuovo con --yes per confermare.",
+  "The current conversation keeps its files. A file whose name does not say which conversation it belongs to stays if it changed since the current one began.": "La conversazione attuale mantiene i suoi file. Un file il cui nome non indica a quale conversazione appartiene resta se è cambiato dopo l’inizio di quella attuale.",
+  "{} has files the open conversation may still need": "{0} contiene file di cui la conversazione aperta può avere ancora bisogno",
+  "{} has files that match no saved conversation": "{0} contiene file che non corrispondono a nessuna conversazione salvata"
 }

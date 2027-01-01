@@ -1352,7 +1352,6 @@
   "This conversation could not be saved: {error}. Save location: {} (session {session_id}).": "Esta conversa não pôde ser salva: {error}. Local de salvamento: {0} (sessão {session_id}).",
   "This offline session contains one recorded example. Start a supported local model and restart Burin for live work.": "Esta sessão offline contém um exemplo gravado. Inicie um modelo local compatível e reinicie o Burin para trabalho ao vivo.",
   "This posture refuses the selected model: it trains on API traffic and offers no control to stop it.": "Esta postura recusa o modelo selecionado: ele é treinado no tráfego da API e não oferece controle para impedir isso.",
-  "This removes {scope}, plus the spooled tool results, diffs, and prompt history under this project's .burin folder. It cannot be undone. Run /retention clear confirm to proceed.": "Isso remove {scope}, além dos resultados de ferramentas em fila, diffs e histórico de prompt dentro da pasta .burin deste projeto. Isso não pode ser desfeito. Execute /retention clear confirm para prosseguir.",
   "This service does not provide an interactive setup flow.": "Este serviço não fornece um fluxo interativo de configuração.",
   "This turn could not update the saved conversation. Your last saved copy is session {session_id} at {}.": "Esta rodada não pôde atualizar a conversa salva. Sua última cópia salva é a sessão {session_id} em {0}.",
   "Timeline": "Linha do tempo",
@@ -2083,5 +2082,13 @@
   "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "Nenhuma atualização foi instalada. Para uma instalação baixada, obtenha a versão mais recente em https://github.com/burin-labs/burin-releases/releases, extraia o arquivo da sua plataforma e substitua o pacote instalado completo. Se um gerenciador de pacotes instalou o burin, atualize-o com esse mesmo gerenciador de pacotes.",
   "{summary}. Not removed: {}": "{summary}. Não removido: {0}",
   "{} is a link; replace it with a real folder": "{0} é um link; substitua-o por uma pasta real",
-  "{} has files Burin did not write": "{0} contém arquivos que o Burin não gravou"
+  "{} has files Burin did not write": "{0} contém arquivos que o Burin não gravou",
+  "tool results, diffs, conversation logs, pasted text and images, refused edits, notes typed with /feedback, and prompt history": "os resultados de ferramentas, os diffs, os registros de conversas, os textos e imagens colados, as edições recusadas, as notas escritas com /feedback e o histórico de prompt",
+  "A conversation open in another window or in the Mac app goes too.": "Uma conversa aberta em outra janela ou no app para Mac também é removida.",
+  "Checkpoints stay, so files can still be restored.": "Os checkpoints permanecem, então os arquivos ainda podem ser restaurados.",
+  "This removes {scope} in this project, along with {}. It cannot be undone. {} {} Run /retention clear confirm to proceed.": "Isso remove {scope} neste projeto, junto com {0}. Isso não pode ser desfeito. {1} {2} Execute /retention clear confirm para prosseguir.",
+  "sessions clear removes every saved session in this project, along with {}. It cannot be undone. {} {} Re-run with --yes to confirm.": "sessions clear remove todas as sessões salvas neste projeto, junto com {0}. Isso não pode ser desfeito. {1} {2} Execute novamente com --yes para confirmar.",
+  "The current conversation keeps its files. A file whose name does not say which conversation it belongs to stays if it changed since the current one began.": "A conversa atual mantém seus arquivos. Um arquivo cujo nome não diz a qual conversa pertence permanece se mudou desde o início da atual.",
+  "{} has files the open conversation may still need": "{0} tem arquivos de que a conversa aberta ainda pode precisar",
+  "{} has files that match no saved conversation": "{0} tem arquivos que não correspondem a nenhuma conversa salva"
 }
