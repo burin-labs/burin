@@ -23,14 +23,8 @@ public protocol AgentDelegate: AnyObject, Sendable {
     /// A tool call started streaming
     func agentDidStartToolCall(id: String, name: String, nodeId: UUID)
 
-    /// Tool input JSON accumulated
-    func agentDidAccumulateToolInput(_ partial: String, nodeId: UUID)
-
     /// Tool call input complete, about to execute
     func agentDidCompleteToolInput(id: String, name: String, input: [String: Any], nodeId: UUID)
-
-    /// A tool produced a live output line (streaming commands)
-    func agentDidReceiveToolProgress(_ line: String, toolNodeId: UUID)
 
     /// A tool call finished executing
     func agentDidFinishToolCall(id: String, name: String, result: String, isError: Bool, nodeId: UUID)
@@ -39,9 +33,6 @@ public protocol AgentDelegate: AnyObject, Sendable {
 
     /// A new LLM turn started (iteration N)
     func agentDidStartIteration(_ iteration: Int)
-
-    /// The LLM finished streaming (before tool execution)
-    func agentDidReceiveWebSearchResult(url: String, title: String, snippet: String)
 
     /// The agent loop completed
     func agentDidComplete(summary: String?)
@@ -249,12 +240,9 @@ public extension AgentDelegate {
     func agentDidReceiveTextDelta(_ delta: String, nodeId: UUID) {}
     func agentDidReceiveThinkingDelta(_ delta: String, nodeId: UUID) {}
     func agentDidStartToolCall(id: String, name: String, nodeId: UUID) {}
-    func agentDidAccumulateToolInput(_ partial: String, nodeId: UUID) {}
     func agentDidCompleteToolInput(id: String, name: String, input: [String: Any], nodeId: UUID) {}
-    func agentDidReceiveToolProgress(_ line: String, toolNodeId: UUID) {}
     func agentDidFinishToolCall(id: String, name: String, result: String, isError: Bool, nodeId: UUID) {}
     func agentDidStartIteration(_ iteration: Int) {}
-    func agentDidReceiveWebSearchResult(url: String, title: String, snippet: String) {}
     func agentDidComplete(summary: String?) {}
     func agentDidCancel() {}
     func agentDidFail(error: String) {}

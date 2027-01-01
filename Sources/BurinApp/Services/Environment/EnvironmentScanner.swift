@@ -25,15 +25,6 @@ class EnvironmentScanner: ObservableObject {
     @Published var isScanning = false
     @Published var lastScanDate: Date?
 
-    var autoDetectEnabled: Bool {
-        get {
-            let key = "burin_envAutoDetect"
-            if UserDefaults.standard.object(forKey: key) == nil { return true }
-            return UserDefaults.standard.bool(forKey: key)
-        }
-        set { UserDefaults.standard.set(newValue, forKey: "burin_envAutoDetect") }
-    }
-
     private let core: EnvironmentScannerCore
     /// The whole-catalog detection. Injectable so a test can stand in a
     /// detector that could not run, which a real host rarely produces on cue.
@@ -63,15 +54,6 @@ class EnvironmentScanner: ObservableObject {
             lastScanDate = Date()
         } else {
             lastScanUnavailable = true
-        }
-    }
-
-    func scanSingle(toolId: String) async {
-        guard let result = await core.scan(toolId: toolId) else { return }
-        if let idx = tools.firstIndex(where: { $0.id == toolId }) {
-            tools[idx] = result
-        } else {
-            tools.append(result)
         }
     }
 

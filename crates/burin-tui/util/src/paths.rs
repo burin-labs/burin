@@ -347,7 +347,7 @@ pub fn resolve_pipeline_for_workspace(
     // Last resort: the legacy project-relative path. Only correct inside the
     // burin-code checkout; kept so an in-tree run never regresses. A data-only
     // workspace gets no pipeline rather than its own, so the run fails to load.
-    if !crate::workspace_authority::project_config_readable() {
+    if !crate::workspace_authority::project_config_readable(project_root.as_ref()) {
         return String::new();
     }
     format!(
@@ -582,7 +582,7 @@ fn search_pipelines_root(
     // 3) The caller's own workspace, when it is itself a burin-code checkout,
     //    and never when that workspace is only data.
     let project_root =
-        project_root.filter(|_| crate::workspace_authority::project_config_readable());
+        project_root.filter(|root| crate::workspace_authority::project_config_readable(root));
     if let Some(root) = project_root.and_then(find_repo_pipelines) {
         return Some((root, PipelineRootSource::ProjectRootWalk));
     }
@@ -805,13 +805,14 @@ pub fn resolve_provider_catalog_path(project_root: &str) -> PathBuf {
     if let Some(path) = provider_catalog_from_pipeline_env("BURIN_PIPELINE") {
         return path;
     }
-    // A data-only workspace never supplies the catalog: it decides which env
+    // Only a trusted workspace supplies the catalog: it decides which env
     // names are imported and where each model routes.
-    let project_relative = if crate::workspace_authority::project_config_readable() {
-        project_provider_catalog_path(project_root)
-    } else {
-        PathBuf::new()
-    };
+    let project_relative =
+        if crate::workspace_authority::project_config_readable(project_root.as_ref()) {
+            project_provider_catalog_path(project_root)
+        } else {
+            PathBuf::new()
+        };
     if project_relative.is_file() {
         return normalize(project_relative);
     }
@@ -834,15 +835,20 @@ pub fn resolve_providers_config_path(project_root: &str) -> PathBuf {
     if let Some(path) = non_empty_env_path("HARN_HOST_PROVIDERS_CONFIG") {
         return path;
     }
+    choose_providers_config_path(project_root)
+}
+
+fn choose_providers_config_path(project_root: &str) -> PathBuf {
     if let Some(path) = non_empty_env_path("BURIN_PROVIDERS_CONFIG") {
         return path;
     }
-    // A data-only workspace never supplies provider base URLs.
-    let project_relative = if crate::workspace_authority::project_config_readable() {
-        Path::new(project_root).join(REPO_PROVIDERS_TOML_REL)
-    } else {
-        PathBuf::new()
-    };
+    // Only a trusted workspace supplies provider base URLs.
+    let project_relative =
+        if crate::workspace_authority::project_config_readable(project_root.as_ref()) {
+            Path::new(project_root).join(REPO_PROVIDERS_TOML_REL)
+        } else {
+            PathBuf::new()
+        };
     if project_relative.is_file() {
         return normalize(project_relative);
     }
@@ -857,6 +863,19 @@ pub fn resolve_providers_config_path(project_root: &str) -> PathBuf {
     project_relative
 }
 
+/// The provider settings this process started with, when Burin chose them.
+static CHOSEN_PROVIDERS_CONFIG: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Whether the folder's trust has changed which provider settings apply. Harn
+/// reads them once per process, so only a new start of Burin follows.
+pub fn providers_config_needs_restart(project_root: &str) -> bool {
+    CHOSEN_PROVIDERS_CONFIG
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|chosen| *chosen != choose_providers_config_path(project_root))
+}
+
 /// Install `HARN_HOST_PROVIDERS_CONFIG` from the bundled Burin overlay when the
 /// host has not already chosen one. Harn layers the user's provider config above
 /// this file and owns validation; Burin only points the embedded runtime at the
@@ -869,6 +888,9 @@ pub fn ensure_harn_providers_config(project_root: &str) {
         return;
     }
     let path = resolve_providers_config_path(project_root);
+    *CHOSEN_PROVIDERS_CONFIG
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(path.clone());
     if path.is_file() {
         // SAFETY: callers invoke this during single-threaded process setup,
         // before spawning the embedded Harn engine.
