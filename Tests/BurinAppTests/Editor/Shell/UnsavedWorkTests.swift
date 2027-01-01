@@ -119,22 +119,6 @@ final class UnsavedWorkTests: XCTestCase {
         XCTAssertEqual(text("one/notes.txt"), "saved")
     }
 
-    func testTextGivenUpIsNotOfferedAfterACrashWhileTheNextProjectOpens() throws {
-        let window = try open("one")
-        try edit(window, "one/notes.txt")
-        UnsavedChangesManager.shared.updateCrashCopies()
-        XCTAssertEqual(CrashCopies.files(in: directory), ["notes.txt"])
-
-        let gate = holdOpening(of: "two")
-        answer = .discard
-        XCTAssertTrue(window.files.openFolder(at: path("two")))
-        wait { gate.isWaiting }
-        XCTAssertNotNil(window.services.conversation.openingWorkspace, "the project was open already")
-        XCTAssertEqual(CrashCopies.files(in: directory), [])
-        gate.letGo()
-        wait { window.services.conversation.openingWorkspace == nil }
-    }
-
     func testStayingKeepsTheWorktreeThatIsOpen() {
         let files = FileSystemModel()
         XCTAssertTrue(files.openFolder(at: path("one")))

@@ -62,6 +62,7 @@ final class EditorServices: ObservableObject {
         // about those nobody was asked about.
         if didAnswerForEdits {
             documents.closeAll()
+            // Nor may a crash offer them again.
             UnsavedChangesManager.shared.updateCrashCopies()
         }
         documents.isInWindow = false
