@@ -198,6 +198,8 @@ final class TwoProjectsTests: XCTestCase {
     /// the retention setting, which can keep everything for good.
     func testDeletingAChatRemovesItsMessagesAtOnce() async throws {
         let alpha = try await open("alpha")
+        // 0 is the setting's "Keep forever".
+        _ = try await NativeHistoryRetention.setRetentionDays(0, projectRoot: alpha.manager.projectRoot)
         try await send("A private question", in: alpha)
         XCTAssertEqual(try sessions(holding: "A private question", in: alpha).count, 1)
         alpha.panel.closeChat(try XCTUnwrap(alpha.manager.savedChatID))

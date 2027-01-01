@@ -618,6 +618,7 @@ extension ChatHistoryReloadTests {
             throw XCTSkip("Needs two processes; see the comment above.")
         }
         let record = URL(fileURLWithPath: folder).appendingPathComponent("sessions.json")
+        let openChats = URL(fileURLWithPath: folder).appendingPathComponent("open-chats.json")
         let shared = URL(fileURLWithPath: folder).resolvingSymlinksInPath().appendingPathComponent("project")
         guard let data = try? Data(contentsOf: record) else {
             try await open(at: shared)
@@ -628,11 +629,15 @@ extension ChatHistoryReloadTests {
             try await send("Side question", in: side)
             _ = try await CompanionWorkspaces.canonicalClient(projectRoot: shared.path).listSessions(limit: 1)
             try JSONEncoder().encode([manager.representedSessionID, side.representedSessionID]).write(to: record)
-            UserDefaults.standard.synchronize()
+            // Each test process has its own settings, so these are carried over by hand.
+            let settings = UserDefaults.standard.dictionary(forKey: "burin_lastOpenChatSessions") as? [String: String]
+            try JSONEncoder().encode(XCTUnwrap(settings)).write(to: openChats)
             kill(getpid(), SIGKILL)
             return
         }
         let sessions = try JSONDecoder().decode([String].self, from: data)
+        let settings = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: openChats))
+        UserDefaults.standard.set(settings, forKey: "burin_lastOpenChatSessions")
         project = shared
         services = .at(shared.path)
         try await mount()
