@@ -1,4 +1,5 @@
 #if canImport(Darwin)
+import AcceptanceSupport
 @testable import BurinCore
 import XCTest
 
@@ -33,7 +34,7 @@ final class RunningProjectProgramsTests: XCTestCase {
         trap '' TERM HUP INT
         perl -e 'setpgrp(0, 0); $SIG{TERM} = "IGNORE"; open(F, ">", "below"); print F $$; close F; sleep 60' &
         echo $$ > self
-        while :; do sleep 0.05; done
+        while \(StandInProgram.testIsRunning); do sleep 0.05; done
         """
         return Task.detached {
             Result {

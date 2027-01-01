@@ -60,7 +60,7 @@ final class FolderTrustTakenAwayTests: XCTestCase {
 
         def start(loop):
             program = subprocess.Popen(
-                ["/bin/sh", "-c", "trap '' TERM HUP INT; while :; do " + loop + " sleep 0.05; done"],
+                ["/bin/sh", "-c", "trap '' TERM HUP INT; while \(StandInProgram.testIsRunning); do " + loop + " sleep 0.05; done"],
                 cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
             threading.Thread(target=program.wait, daemon=True).start()
             note("programs.txt", program.pid)
@@ -283,7 +283,7 @@ final class FolderTrustTakenAwayTests: XCTestCase {
         let (manager, standIn) = try await startableConversation()
         let (waiting, goOn) = (standIn.folder.appendingPathComponent("waiting"), standIn.folder.appendingPathComponent("go-on"))
         let hook = standIn.folder.appendingPathComponent("hook.sh")
-        try "#!/bin/sh\ntrap '' TERM HUP INT\necho $$ > '\(waiting.path)'\nwhile [ ! -e '\(goOn.path)' ]; do sleep 0.05; done\n"
+        try "#!/bin/sh\ntrap '' TERM HUP INT\necho $$ > '\(waiting.path)'\nwhile [ ! -e '\(goOn.path)' ] && \(StandInProgram.testIsRunning); do sleep 0.05; done\n"
             .write(to: hook, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
         let settings = project("one").appendingPathComponent(".burin/settings.json")
