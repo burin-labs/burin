@@ -105,8 +105,12 @@ final class CommandFailureTests: XCTestCase {
     func testRunWithoutAConfigurationOpensTheWindowThatMakesOne() {
         let environment = ["BURIN_UI_AUTOMATION": "1", "BURIN_UI_TEST_PROJECT_PATH": folder.path]
         let saved = ProcessInfo.processInfo.environment
+        let manager = RunConfigurationManager.shared
+        let (configurations, selected) = (manager.configurations, manager.selectedConfigId)
         for (key, value) in environment { setenv(key, value, 1) }
         defer {
+            manager.configurations = configurations
+            manager.selectedConfigId = selected
             for key in environment.keys {
                 if let value = saved[key] { setenv(key, value, 1) } else { unsetenv(key) }
             }
@@ -118,7 +122,7 @@ final class CommandFailureTests: XCTestCase {
         ))
         TestWait.until("the project open") { fileSystem.rootPath != nil }
         TestWait.steady("the window's texts", turns: 30) { texts() }
-        RunConfigurationManager.shared.configurations = []
+        manager.configurations = []
         window.shownSheet = nil
 
         NotificationCenter.default.post(name: .runSelectedConfiguration, object: nil)
