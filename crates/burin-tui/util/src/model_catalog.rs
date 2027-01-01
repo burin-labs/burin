@@ -846,7 +846,7 @@ mod model_catalog_selector_routes;
 
 pub use model_catalog_selector_routes::{
     build_selector_routes, render_selector_routes, SelectorRoute, SelectorRoutes,
-    SELECTOR_ROUTES_REL, SELECTOR_ROUTES_SCHEMA,
+    SELECTOR_ROUTES_SCHEMA,
 };
 
 #[cfg(test)]

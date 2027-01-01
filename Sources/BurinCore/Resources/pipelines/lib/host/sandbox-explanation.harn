@@ -1,6 +1,7 @@
 import {
   ProcessEgressPosture,
   network_failure_is_ssh,
+  os_permission_refusal_resource,
   sandbox_denial_side_channel,
 } from "../tools/run-dispatch-result"
 import { as_dict } from "../types/coerce"
@@ -33,10 +34,23 @@ pub fn explain_sandbox_refusal(
     || sandbox_denial_side_channel(as_dict(denial)) != "" {
     return dispatch
   }
+  // Harn names no path for an inferred refusal, but the command's error often
+  // does. Any program can print any path, so the note names it and never puts
+  // it in a command. The startup notice has that, for a link the host resolved.
+  const reported = if refusal.mechanism == "local_socket" {
+    ""
+  } else {
+    denial.resource ?? os_permission_refusal_resource(dispatch.text) ?? ""
+  }
+  const printable = !regex_match(r"[`\p{C}]", reported)
   const note = fs.render_prompt(
     "prompts/sandbox-file-access.harn.prompt",
     {
-      resource: denial.resource ?? "",
+      resource: if printable {
+        reported
+      } else {
+        ""
+      },
       inferred: refusal.observability == "inferred",
       mechanism: refusal.mechanism,
     },

@@ -90,9 +90,8 @@ pub use binary::{
     ResolvedHarnBinary, LINKED_HARN_ENV,
 };
 pub use child::{
-    drain, install_child_runner, run_harn_child, run_harn_child_with, spawn_harn_child,
-    spawn_harn_child_with, ChildRunner, LaunchCredentials, ModelPipelineInvocation,
-    ModelPipelineRunner, StreamingChild,
+    drain, install_child_runner, run_harn_child, run_harn_child_with, spawn_harn_child_with,
+    ChildRunner, LaunchCredentials, ModelPipelineInvocation, ModelPipelineRunner, StreamingChild,
 };
 pub use invocation::{
     agents_native_args, env_pipeline_args, memory_action_writes, merge_captain_native_args,

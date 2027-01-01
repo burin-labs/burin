@@ -1055,6 +1055,10 @@ async fn run_ui_with_input(
     config_notices.extend(burin_tui_util::burin_dir::linked_records_notice(
         &app.project_root,
     ));
+    // A hook that should block something protects nobody if it never runs.
+    config_notices.extend(burin_tui_util::lifecycle_hooks::not_run_here_notice(
+        app.project_root.as_ref(),
+    ));
     if let Some(bad) = unrecognized_mid_turn_delivery {
         config_notices.push(format!(
             "tui.session.midTurnDelivery is {bad:?}, which is not one of steer, \

@@ -11,7 +11,7 @@ cp "${ROOT}/scripts/dev-setup.sh" "${ROOT}/scripts/build-tree-seed.sh" \
   "${ROOT}/scripts/tui-cargo.sh" "${ROOT}/scripts/lint-swift.ts" "${ROOT}/scripts/build-slot.sh" "${REPO}/scripts/"
 cp "${ROOT}/scripts/lib/build-slot-lock.py" "${REPO}/scripts/lib/"
 cp "${ROOT}/scripts/release/harn-payload-identity.ts" "${REPO}/scripts/release/"
-cp "${ROOT}/scripts/lib/harn-cargo-lock.ts" "${ROOT}/scripts/lib/harn-version.ts" "${REPO}/scripts/lib/"
+cp "${ROOT}/scripts/lib/harn-version.ts" "${REPO}/scripts/lib/"
 cp "${ROOT}/.harn-version" "${REPO}/"
 if [[ -f "${ROOT}/.harn-revision" ]]; then cp "${ROOT}/.harn-revision" "${REPO}/"; fi
 
