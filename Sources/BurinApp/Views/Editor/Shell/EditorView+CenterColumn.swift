@@ -278,10 +278,7 @@ extension EditorView {
             Group {
                 switch bottomPanelTab {
                 case .terminal:
-                    TerminalPaneView(
-                        projectRoot: fileSystem.rootPath,
-                        tabManager: terminalTabManager
-                    )
+                    TerminalPaneView(tabManager: terminalTabManager)
                 case .problems:
                     ProblemPanelView(diagnosticsManager: diagnosticsManager, selectedFilePath: chosenFile())
                 case .output:

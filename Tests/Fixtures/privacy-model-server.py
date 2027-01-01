@@ -59,7 +59,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_error(409, "provider request differs from the fixture plan")
                 return
             response = response_plan[index]["response"]
-        if request.get("stream"):
+        if self.path == "/api/chat":  # Ollama's own form
+            body = json.dumps({
+                "model": request.get("model"), "message": response["choices"][0]["message"],
+                "done": True, "done_reason": "stop", "prompt_eval_count": 3, "eval_count": 2
+            }).encode() + b"\n"
+            content_type = "application/x-ndjson"
+        elif request.get("stream"):
             chunks = [
                 {"id": "privacy-proof", "object": "chat.completion.chunk",
                  "choices": [{"index": 0, "delta": {

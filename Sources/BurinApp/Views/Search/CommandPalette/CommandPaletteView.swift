@@ -26,7 +26,7 @@ struct CommandPaletteView: View {
     @StateObject var state = CommandPaletteState()
     /// Read once per opening, so a debugger that pauses meanwhile cannot move
     /// another command under the selection.
-    @State private var debugCommands = PaletteAction.availableDebugCommands()
+    @State private var available = PaletteAction.availableCommands()
 
     private var maxResults: Int { state.maxResults }
 
@@ -43,7 +43,7 @@ struct CommandPaletteView: View {
         buildCommandPaletteActions(
             extensionCommands: extensionCommands,
             agentManifests: agentManifests,
-            debugCommands: debugCommands
+            available: available
         )
     }
 

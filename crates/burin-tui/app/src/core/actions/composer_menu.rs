@@ -4,9 +4,6 @@ use burin_tui_widgets::{ListPicker, PickerItem};
 
 use crate::core::app::{App, ComposerMenu, ComposerMenuKind};
 
-const FILE_PICKER_VISIBLE_ROWS: usize = 6;
-const SLASH_PICKER_VISIBLE_ROWS: usize = 6;
-
 pub(super) fn refresh_composer_menu(app: &mut App) {
     if app.pending_credential_entry.is_some() || app.draft_behind_question.is_some() {
         app.composer_menu = None;
@@ -22,7 +19,7 @@ pub(super) fn refresh_composer_menu(app: &mut App) {
                 let items = files
                     .into_iter()
                     .map(|path| PickerItem::new(path.clone(), path));
-                ListPicker::new(items.collect()).with_visible_window(FILE_PICKER_VISIBLE_ROWS)
+                ListPicker::new(items.collect())
             }
         };
         picker.set_query(active.query);
@@ -35,8 +32,7 @@ pub(super) fn refresh_composer_menu(app: &mut App) {
     }
 
     if let Some(query) = app.composer.slash_query() {
-        let mut picker = ListPicker::new(slash_picker_items(&app.custom_commands))
-            .with_visible_window(SLASH_PICKER_VISIBLE_ROWS);
+        let mut picker = ListPicker::new(slash_picker_items(&app.custom_commands));
         picker.set_query(query);
         app.composer_menu = Some(ComposerMenu {
             kind: ComposerMenuKind::SlashCommand,
