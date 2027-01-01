@@ -242,8 +242,6 @@ final class EditorKeyboardTests: XCTestCase {
         TestWait.until("the tab") { self.frameOfTab(name) != nil }
         let tab = try XCTUnwrap(frameOfTab(name))
         var place = host.convertPoint(fromScreen: CGPoint(x: tab.midX, y: tab.midY))
-        let frame = host.contentView?.superview
-        FileHandle.standardError.write(Data("PROBE \(place) \(host.frame) key \(host.isKeyWindow) visible \(host.isVisible) n \(host.windowNumber) tab \(tab) hit \(String(describing: frame?.hitTest(place)))\n".utf8))
         for type in types {
             if type == .leftMouseDragged { place.y -= 30 }
             host.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(

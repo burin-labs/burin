@@ -606,6 +606,7 @@ extension EditorView {
             showMinimap: true,
             splitPanes: nil,
             pinnedTabPaths: Array(pinnedTabPaths),
+            previewTabPath: previewTabPath,
             tabStates: tabStates,
             openCanvasIds: openCanvases.map { $0.canvasId },
             activeCanvasId: activeCanvasId,
@@ -659,8 +660,12 @@ extension EditorView {
         fileSystem.restoreExpandedDirectories(state.expandedDirectoryPaths)
 
         // Restore open tabs and selected file
-        for path in state.openTabPaths {
-            openFile(at: path)
+        // One preview at a time: what the person looks at now comes first.
+        let openedMeanwhile = openTabPaths
+        for path in state.openTabPaths where path != state.previewTabPath { openFile(at: path) }
+        if let preview = state.previewTabPath, state.openTabPaths.contains(preview),
+           previewTabPath == nil, !openedMeanwhile.contains(preview), ensureDocumentLoaded(for: preview) {
+            previewTabPath = preview
         }
         if canSelect, let selected = state.selectedFilePath ?? state.openTabPaths.first {
             selectedFilePath = selected

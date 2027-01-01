@@ -32,7 +32,6 @@ struct ChatTabView: View {
 
     @State private var isHovering = false
     @State private var isHoveringClose = false
-    @GestureState private var hasSelected = false
 
     private let tabHeight: CGFloat = 22
     /// Long titles truncate here; the full title is in the tab's help.
@@ -81,15 +80,7 @@ struct ChatTabView: View {
         .padding(.vertical, 2)
         .burinTabChrome(isActive: isActive, isHovered: isHovering)
         .onHover { isHovering = $0 }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    if !hasSelected, !isEditing, !isHoveringClose { onSelect() }
-                }
-                .updating($hasSelected) { _, hasSelected, _ in
-                    if !isEditing, !isHoveringClose { hasSelected = true }
-                }
-        )
+        .onPress { if !isEditing, !isHoveringClose { onSelect() } }
         .onTapGesture(count: 2) {
             editText = conv.title
             isEditing = true

@@ -41,7 +41,7 @@ final class MountedEditorWindow {
             services: services,
             fileSystem: fileSystem
         ))
-        window = KeyWindow(
+        window = FrontWindow(
             contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800),
             // Made now, though never shown: a click is sent to a window by its number.
             styleMask: [.titled, .resizable], backing: .buffered, defer: false
@@ -98,7 +98,7 @@ final class MountedEditorWindow {
 }
 
 /// A window that isn't in front takes a first click for itself.
-private final class KeyWindow: NSWindow {
+final class FrontWindow: NSWindow {
     override var isKeyWindow: Bool { true }
 }
 
