@@ -10,7 +10,8 @@ import os
 private let contentViewObserversLogger = Logger(subsystem: "com.burin.code", category: "ContentViewObservers")
 
 extension EditorView {
-    /// Configure everything a newly opened project needs.
+    /// Configure everything a newly opened project needs, in the editor and in
+    /// agent mode.
     ///
     /// A project is open as soon as its files are. Its chats and its commands
     /// come when they come: both can take long, or never answer.
@@ -43,7 +44,7 @@ extension EditorView {
         } ?? false
         if let newRoot { bringBackProjectTabs(of: newRoot) }
         applyAutomationBootstrapIfNeeded()
-        if !isFileComing { await openInitialProjectLandingIfNeeded(opening, of: newRoot) }
+        if !isFileComing, !isAgentMode { await openInitialProjectLandingIfNeeded(opening, of: newRoot) }
         guard isStill(opening, newRoot) else { return }
 
         if let newRoot {
@@ -123,6 +124,7 @@ extension EditorView {
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()
         recentProjects.recordProject(path: root, name: workspace.primary.displayName)
+        Task { await detectWorktree(of: root) }
         canvasStore = getOrCreateCanvasStore(projectRoot: root)
         extensionRegistry.scan(projectRoot: root, workspaceTrust: trustLevel)
         for entry in extensionRegistry.contributions(ofKind: ContributionKind.theme) {
