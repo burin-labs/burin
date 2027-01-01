@@ -26,6 +26,7 @@ pub(super) fn entries(
         .map(|model| ((model.provider.as_str(), model.id.as_str()), model))
         .collect();
     let mut seen = HashSet::new();
+    let mut rows = HashMap::new();
     let mut entries = Vec::new();
 
     for variant in catalog
@@ -46,6 +47,7 @@ pub(super) fn entries(
                 label: variant.label.clone(),
                 base_detail: variant_picker_detail(variant, provider, model),
                 provider_id: &variant.provider,
+                model_id: &variant.model_id,
                 provider,
                 model,
                 is_preset: true,
@@ -63,6 +65,16 @@ pub(super) fn entries(
         if !seen.insert(alias.name.clone()) {
             continue;
         }
+        // One row per provider and model; further names only help to find it.
+        let row = (alias.provider.as_str(), alias.model_id.as_str());
+        if let Some(&index) = rows.get(&row) {
+            let entry: &mut ModelPickerEntry = &mut entries[index];
+            entry.aliases.push(alias.name.clone());
+            entry.keywords.push(' ');
+            entry.keywords.push_str(&alias.name);
+            continue;
+        }
+        rows.insert(row, entries.len());
         let provider = providers.get(alias.provider.as_str()).copied();
         let model = models
             .get(&(alias.provider.as_str(), alias.model_id.as_str()))
@@ -81,6 +93,7 @@ pub(super) fn entries(
                 label,
                 base_detail: picker_detail(alias, provider, model),
                 provider_id: &alias.provider,
+                model_id: &alias.model_id,
                 provider,
                 model,
                 is_preset: false,
@@ -123,6 +136,7 @@ struct EntryDraft<'a> {
     label: String,
     base_detail: String,
     provider_id: &'a str,
+    model_id: &'a str,
     provider: Option<&'a CatalogProvider>,
     model: Option<&'a CatalogModel>,
     is_preset: bool,
@@ -135,16 +149,7 @@ fn build_entry(draft: EntryDraft<'_>, readiness: &PickerHostReadiness) -> ModelP
         classify_availability(draft.provider_id, draft.provider, readiness);
     let reasoning_label = draft.model.and_then(reasoning_summary);
     let logical_model = draft.model.and_then(|model| model.logical_model.clone());
-    let model_id = draft.model.map(|model| model.id.as_str()).unwrap_or("");
-    let served_route = format!(
-        "{}:{}",
-        draft.provider_id,
-        if model_id.is_empty() {
-            draft.selector.as_str()
-        } else {
-            model_id
-        }
-    );
+    let served_route = format!("{}:{}", draft.provider_id, draft.model_id);
     let badge = availability.badge_label().to_string();
     let mut detail_parts = Vec::new();
     detail_parts.push(provider_display.clone());
@@ -177,6 +182,11 @@ fn build_entry(draft: EntryDraft<'_>, readiness: &PickerHostReadiness) -> ModelP
     });
 
     ModelPickerEntry {
+        aliases: if draft.is_preset {
+            Vec::new()
+        } else {
+            vec![draft.selector.clone()]
+        },
         selector: draft.selector,
         label: draft.label,
         detail,

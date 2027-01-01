@@ -8,9 +8,6 @@ final class LSPRPCTests: XCTestCase {
         var definitionLocations: [LSPLocation] = []
         var referenceLocations: [LSPLocation] = []
         var hoverResult: LSPHoverResult?
-        var renameEdit: LSPWorkspaceEdit?
-        var codeActionResults: [LSPCodeAction] = []
-        var symbolResults: [LSPSymbolInfo] = []
         var diagnosticsByPath: [String: [LSPDiagnostic]] = [:]
         var lastDiagnosticsPath: String?
         var serverExtensions: Set<String> = []
@@ -30,18 +27,6 @@ final class LSPRPCTests: XCTestCase {
         var hoverResult: LSPHoverResult? {
             get { state.withLock { $0.hoverResult } }
             set { state.withLock { $0.hoverResult = newValue } }
-        }
-        var renameEdit: LSPWorkspaceEdit? {
-            get { state.withLock { $0.renameEdit } }
-            set { state.withLock { $0.renameEdit = newValue } }
-        }
-        var codeActionResults: [LSPCodeAction] {
-            get { state.withLock { $0.codeActionResults } }
-            set { state.withLock { $0.codeActionResults = newValue } }
-        }
-        var symbolResults: [LSPSymbolInfo] {
-            get { state.withLock { $0.symbolResults } }
-            set { state.withLock { $0.symbolResults = newValue } }
         }
         var diagnosticsByPath: [String: [LSPDiagnostic]] {
             get { state.withLock { $0.diagnosticsByPath } }
@@ -79,18 +64,6 @@ final class LSPRPCTests: XCTestCase {
             hoverResult
         }
 
-        func rename(path: String, line: Int, character: Int, newName: String) async -> LSPWorkspaceEdit? {
-            renameEdit
-        }
-
-        func codeActions(path: String, range: LSPRange, diagnostics: [LSPDiagnostic]) async -> [LSPCodeAction] {
-            codeActionResults
-        }
-
-        func workspaceSymbols(query: String) async -> [LSPSymbolInfo] {
-            symbolResults
-        }
-
         func diagnostics(path: String) async {
             lastDiagnosticsPath = path
         }
@@ -106,36 +79,6 @@ final class LSPRPCTests: XCTestCase {
         func hasServer(forPath path: String) -> Bool {
             hasServer(forExtension: (path as NSString).pathExtension.lowercased())
         }
-    }
-
-    func testWorkspaceSymbolsUseHostShape() async {
-        let manager = FakeManager()
-        manager.symbolResults = [
-            LSPSymbolInfo(
-                name: "Widget",
-                kind: 5,
-                location: LSPLocation(
-                    uri: "file:///tmp/project/src/widget.ts",
-                    range: LSPRange(
-                        start: LSPPosition(line: 3, character: 2),
-                        end: LSPPosition(line: 3, character: 8)
-                    )
-                )
-            )
-        ]
-
-        let result = await LSPRPC.handle(
-            op: "workspace_symbol",
-            args: ["query": .string("Widget")],
-            projectRoot: "/tmp/project",
-            manager: manager
-        )
-
-        XCTAssertEqual(result.objectValue?["success"]?.boolValue, true)
-        let first = result.objectValue?["symbols"]?.arrayValue?.first?.objectValue
-        XCTAssertEqual(first?["name"]?.stringValue, "Widget")
-        XCTAssertEqual(first?["line"]?.intValue, 4)
-        XCTAssertEqual(first?["col"]?.intValue, 3)
     }
 
     func testReferenceZeroIsDistinctFromUnavailableServer() async {
@@ -186,42 +129,7 @@ final class LSPRPCTests: XCTestCase {
         XCTAssertEqual(first?["severity_label"]?.stringValue, "ERROR")
     }
 
-    func testRenameSerializesWorkspaceEditToOneBasedRanges() async {
-        let manager = FakeManager()
-        manager.renameEdit = LSPWorkspaceEdit(changes: [
-            "file:///tmp/project/src/widget.ts": [
-                LSPTextEdit(
-                    range: LSPRange(
-                        start: LSPPosition(line: 1, character: 0),
-                        end: LSPPosition(line: 1, character: 6)
-                    ),
-                    newText: "Renamed"
-                )
-            ]
-        ])
-
-        let result = await LSPRPC.handle(
-            op: "rename",
-            args: [
-                "path": .string("src/widget.ts"),
-                "line": .int(2),
-                "col": .int(1),
-                "new_name": .string("Renamed")
-            ],
-            projectRoot: "/tmp/project",
-            manager: manager
-        )
-
-        XCTAssertEqual(result.objectValue?["success"]?.boolValue, true)
-        let changes = result.objectValue?["changes"]?.objectValue
-        let first = changes?["file:///tmp/project/src/widget.ts"]?.arrayValue?.first?.objectValue
-        XCTAssertEqual(first?["start_line"]?.intValue, 2)
-        XCTAssertEqual(first?["start_col"]?.intValue, 1)
-        XCTAssertEqual(first?["end_col"]?.intValue, 7)
-        XCTAssertEqual(first?["new_text"]?.stringValue, "Renamed")
-    }
-
-    func testRenameRejectsASymbolCursorMismatchBeforeAskingTheServer() async throws {
+    func testReferencesRejectASymbolCursorMismatchBeforeAskingTheServer() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("burin-lsp-position-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -233,19 +141,9 @@ final class LSPRPCTests: XCTestCase {
         XCTAssertFalse(LSPSourcePosition.names("old_name", in: "😀 old_name_suffix", line: 0, character: 5))
 
         let manager = FakeManager()
-        manager.renameEdit = LSPWorkspaceEdit(changes: [
-            source.absoluteString: [LSPTextEdit(
-                range: LSPRange(
-                    start: LSPPosition(line: 0, character: 3),
-                    end: LSPPosition(line: 0, character: 11)
-                ),
-                newText: "renamed"
-            )]
-        ])
         let base: [String: ACPValue] = [
             "path": .string("sample.vendor"),
             "line": .int(1),
-            "new_name": .string("renamed"),
             "expected_symbol": .string("old_name")
         ]
         manager.serverExtensions = ["vendor"]
@@ -260,75 +158,5 @@ final class LSPRPCTests: XCTestCase {
             projectRoot: root.path, manager: manager
         )
         XCTAssertEqual(correctReference.objectValue?["success"]?.boolValue, true)
-        let wrong = await LSPRPC.handle(
-            op: "rename", args: base.merging(["col": .int(1)]) { _, new in new },
-            projectRoot: root.path, manager: manager
-        )
-        XCTAssertEqual(wrong.objectValue?["success"]?.boolValue, false)
-        XCTAssertEqual(wrong.objectValue?["position_mismatch"]?.boolValue, true)
-
-        let correct = await LSPRPC.handle(
-            op: "rename", args: base.merging(["col": .int(4)]) { _, new in new },
-            projectRoot: root.path, manager: manager
-        )
-        XCTAssertEqual(correct.objectValue?["success"]?.boolValue, true)
-    }
-
-    func testDecodeHelpersRoundTripHostShape() {
-        let locations = LSPRPC.decodeLocations(.object([
-            "locations": .array([
-                .object([
-                    "path": .string("/tmp/project/src/widget.ts"),
-                    "line": .int(4),
-                    "col": .int(3)
-                ])
-            ])
-        ]))
-        XCTAssertEqual(locations.first?.filePath, "/tmp/project/src/widget.ts")
-        XCTAssertEqual(locations.first?.range.start.line, 3)
-        XCTAssertEqual(locations.first?.range.start.character, 2)
-
-        let hover = LSPRPC.decodeHover(.object(["contents": .string("hello")]))
-        XCTAssertEqual(hover?.contents, "hello")
-
-        let diagnostics = LSPRPC.decodeDiagnostics(.object([
-            "diagnostics": .array([
-                .object([
-                    "line": .int(2),
-                    "severity": .int(1),
-                    "message": .string("Missing import")
-                ])
-            ])
-        ]))
-        XCTAssertEqual(diagnostics.first?.range.start.line, 1)
-        XCTAssertEqual(diagnostics.first?.message, "Missing import")
-
-        let edit = LSPRPC.decodeWorkspaceEdit(.object([
-            "changes": .object([
-                "/tmp/project/src/widget.ts": .array([
-                    .object([
-                        "start_line": .int(2),
-                        "start_col": .int(1),
-                        "end_line": .int(2),
-                        "end_col": .int(7),
-                        "new_text": .string("Renamed")
-                    ])
-                ])
-            ])
-        ]))
-        XCTAssertEqual(edit?.changes["file:///tmp/project/src/widget.ts"]?.first?.newText, "Renamed")
-
-        let actions = LSPRPC.decodeCodeActions(.object([
-            "actions": .array([
-                .object([
-                    "title": .string("Add import"),
-                    "kind": .string("quickfix"),
-                    "is_preferred": .bool(true)
-                ])
-            ])
-        ]))
-        XCTAssertEqual(actions.first?.title, "Add import")
-        XCTAssertEqual(actions.first?.kind, "quickfix")
-        XCTAssertEqual(actions.first?.isPreferred, true)
     }
 }

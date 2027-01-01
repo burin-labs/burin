@@ -306,7 +306,8 @@ final class TestRunnerService: ObservableObject {
                     arguments: ["-c", command],
                     currentDirectory: workingDirectory,
                     environment: env,
-                    timeout: nil
+                    timeout: nil,
+                    fromProject: workingDirectory
                 ) {
                 case .success(let result):
                     continuation.resume(returning: (result.stdout + result.stderr, result.exitCode))

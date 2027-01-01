@@ -753,9 +753,11 @@ enum PRMonitorHostShell {
 
     static func runShell(_ command: String, currentDirectory: String) async -> Result {
         #if os(Windows)
-        return await run(executable: "cmd.exe", arguments: ["/C", command], currentDirectory: currentDirectory)
+        return await run(executable: "cmd.exe", arguments: ["/C", command], currentDirectory: currentDirectory, fromProject: currentDirectory)
         #else
-        return await run(executable: "/bin/sh", arguments: ["-lc", command], currentDirectory: currentDirectory)
+        return await run(
+            executable: "/bin/sh", arguments: ["-lc", command], currentDirectory: currentDirectory, fromProject: currentDirectory
+        )
         #endif
     }
 
@@ -774,10 +776,16 @@ enum PRMonitorHostShell {
     }
 
     static func run(
-        executable: String, arguments: [String], currentDirectory: String, environment: [String: String]? = nil
+        executable: String, arguments: [String], currentDirectory: String, environment: [String: String]? = nil,
+        fromProject folder: String? = nil
     ) async -> Result {
-        await withCheckedContinuation { continuation in
+        let isWanted = HostRequest.isWanted
+        return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
+                if isWanted?() == false {
+                    continuation.resume(returning: Result(exitCode: 1, output: HostRequest.stopped))
+                    return
+                }
                 #if os(Windows)
                 let resolvedExecutable = executable
                 let resolvedArguments = arguments
@@ -792,7 +800,8 @@ enum PRMonitorHostShell {
                         currentDirectory: currentDirectory,
                         environment: environment,
                         timeout: nil,
-                        standardInput: .inherit
+                        standardInput: .inherit,
+                        fromProject: folder
                     )
                     let output = [
                         result.stdout,

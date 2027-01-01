@@ -34,6 +34,77 @@ final class NativeHistoryRetentionTests: XCTestCase {
         XCTAssertEqual(status.lastReceipt?.projectRoot, projectRoot)
     }
 
+    func testClearingWaitsForTheStoppedTurnsAndForTheProject() async throws {
+        let calls = Calls()
+        var turnEnded = false
+        let turn = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            turnEnded = true
+        }
+        let receipt = try await clear(after: [turn], calls: calls) { $0 > 2 }
+        XCTAssertTrue(turnEnded, "the turn may write until it has ended")
+        XCTAssertEqual(receipt.outcome, .cleared)
+        let count = await calls.count
+        XCTAssertEqual(count, 3, "refused twice, then free")
+    }
+
+    func testClearingSaysWhenTheProjectStaysInUse() async throws {
+        do {
+            _ = try await clear(after: [], calls: Calls()) { _ in false }
+            XCTFail("the project was never free")
+        } catch {
+            XCTAssertEqual(error as? NativeHistoryRetentionError, .historyInUse)
+            XCTAssertEqual(error.localizedDescription, SettingsL10n.Privacy.historyInUse)
+        }
+    }
+
+    func testClearingDeletesNothingWhileAStoppedTurnStillRuns() async throws {
+        let calls = Calls()
+        let turn = Task { @MainActor in
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+        }
+        defer { turn.cancel() }
+        do {
+            _ = try await clear(after: [turn], calls: calls) { _ in true }
+            XCTFail("the turn never ended")
+        } catch {
+            XCTAssertEqual(error as? NativeHistoryRetentionError, .historyInUse)
+        }
+        let count = await calls.count
+        XCTAssertEqual(count, 0)
+    }
+
+    private actor Calls {
+        private(set) var count = 0
+        func next() -> Int {
+            count += 1
+            return count
+        }
+    }
+
+    private func clear(
+        after turns: [Task<Void, Never>],
+        calls: Calls,
+        isFree: @escaping @Sendable (Int) -> Bool
+    ) async throws -> NativeHistoryRetentionReceipt {
+        try await NativeHistoryRetention.clear(
+            projectRoot: "/tmp/native-retention-clear",
+            afterTurns: turns,
+            patience: .seconds(2),
+            binaryResolver: { "/tmp/burin-cli" },
+            commandRunner: { _, _, root, _, _ in
+                let free = await isFree(calls.next())
+                let errors = free ? "" : #""history maintenance: retryable backend contention (project_lease_held)""#
+                return BoundedCLIProcessResult(
+                    output: """
+                    {"schema_version":1,"outcome":"\(free ? "cleared" : "blocked")","project_root":"\(root)","retention_days":0,"summary":"","errors":[\(errors)]}
+                    """,
+                    exitCode: 0
+                )
+            }
+        )
+    }
+
     func testNativeSweepExecutesTheHeadlessContractAndDecodesItsReceipt() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("burin-native-retention-\(UUID().uuidString)", isDirectory: true)

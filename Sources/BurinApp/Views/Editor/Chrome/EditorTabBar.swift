@@ -79,14 +79,10 @@ extension EditorView {
                         .frame(height: geo.size.height)
                         .background(
                             GeometryReader { contentGeo in
-                                Color.clear.onAppear {
-                                    tabBarOverflows = contentGeo.size.width > geo.size.width + 1
-                                }
-                                .onChange(of: contentGeo.size.width) { _, newWidth in
-                                    tabBarOverflows = newWidth > geo.size.width + 1
-                                }
-                                .onChange(of: geo.size.width) { _, newOuterWidth in
-                                    tabBarOverflows = contentGeo.size.width > newOuterWidth + 1
+                                let widths = TabStripWidths(tabs: contentGeo.size.width, strip: geo.size.width)
+                                Color.clear.onChange(of: widths, initial: true) { _, widths in
+                                    fitTabs(widths)
+                                    if let selectedFilePath { proxy.scrollTo(selectedFilePath, anchor: .center) }
                                 }
                             }
                         )
@@ -150,7 +146,7 @@ extension EditorView {
                         Observing(worktreeSyncStatusStore) { store in
                             Observing(RunConfigurationManager.shared) { configurations in
                                 runMenu(
-                                    configurations.configurationToRun(activeFilePath: selectedFilePath),
+                                    configurations.configurationToRun(in: fileSystem.rootPath, activeFilePath: selectedFilePath),
                                     syncStatus: store.status(for: fileSystem.rootPath)
                                 )
                             }
@@ -189,14 +185,30 @@ extension EditorView {
     private struct RunMenuInputs: Equatable {
         let configuration: RunConfiguration?
         let syncStatus: WorktreeSyncProgress?
+        let isCompact: Bool
+    }
+
+    private struct TabStripWidths: Equatable {
+        let tabs: CGFloat
+        let strip: CGFloat
+    }
+
+    private func fitTabs(_ widths: TabStripWidths) {
+        tabBarOverflows = widths.tabs > widths.strip + 1
+        // The room the tabs would have with the text in place, so that hiding
+        // the text can't bring it back.
+        let room = widths.strip - (isRunMenuCompact ? runMenuTextWidth : 0)
+        isRunMenuCompact = widths.tabs > room + 1
     }
 
     private func runMenu(_ configuration: RunConfiguration?, syncStatus: WorktreeSyncProgress?) -> some View {
-        RedrawBoundary(inputs: RunMenuInputs(configuration: configuration, syncStatus: syncStatus)) {
+        RedrawBoundary(inputs: RunMenuInputs(configuration: configuration, syncStatus: syncStatus, isCompact: isRunMenuCompact)) {
             RunConfigDropdown(
                 configManager: RunConfigurationManager.shared,
                 runnableConfig: configuration,
                 syncStatus: syncStatus,
+                isCompact: isRunMenuCompact,
+                onTextWidth: { runMenuTextWidth = $0 },
                 onRun: launchRunConfiguration,
                 onEditConfigurations: { showRunConfigurationEditor = true }
             )

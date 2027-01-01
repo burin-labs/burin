@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "Confie nesta pasta para usar o Git aqui.";
 "Trust this folder to run its code." = "Confie nesta pasta para executar o código dela.";
+"Burin stopped debugging because the folder is no longer trusted." = "O Burin interrompeu a depuração porque a pasta não é mais confiável.";
 "Burin stopped this reply because the folder is no longer trusted." = "O Burin interrompeu esta resposta porque a pasta não é mais confiável.";
+"The model returned no code for %@. Nothing was changed." = "O modelo não retornou código para %@. Nada foi alterado.";
+"Burin could not edit %@. Nothing was changed." = "O Burin não conseguiu editar %@. Nada foi alterado.";
+"Burin stopped this edit because the folder is no longer trusted." = "O Burin interrompeu esta edição porque a pasta não é mais confiável.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "O código em %@ mudou enquanto o Burin trabalhava. Nada foi substituído.";
 "Open %@ to accept this edit. Nothing was replaced." = "Abra %@ para aceitar esta edição. Nada foi substituído.";
 "A server it started in the background may still be running." = "Um servidor iniciado em segundo plano ainda pode estar em execução.";
@@ -863,7 +867,6 @@
 "Copy message only" = "Copiar apenas a mensagem";
 "Copy receipt id" = "Copiar ID do recibo";
 "Copy request ID %@" = "Copiar ID da solicitação %1$@";
-"Copy request JSON for this call" = "Copiar JSON da solicitação para esta chamada";
 "Copy row" = "Copiar linha";
 "Copy run as JSON Lines" = "Copiar execução como JSON Lines";
 "Copy session ID" = "Copiar ID da sessão";
@@ -897,6 +900,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "Não foi possível salvar as opções de privacidade. Verifique se o arquivo de configurações do Burin é gravável.";
 "Could not save your note: no session is running." = "Não foi possível salvar sua nota: nenhuma sessão está em execução.";
 "Could not save your note: this agent does not support audit notes." = "Não foi possível salvar sua nota: este agente não suporta notas de auditoria.";
+"Burin can't save its data for this project" = "O Burin não consegue salvar os dados dele para este projeto";
+"%@ is a link. Replace it with a real folder." = "%1$@ é um link. Substitua-o por uma pasta real.";
 "Could not write theme file: %@" = "Não foi possível gravar o arquivo de tema: %1$@";
 "Couldn't load the marketplace" = "Não foi possível carregar o marketplace";
 "Craft what you love." = "Crie o que você ama.";
@@ -1276,7 +1281,7 @@
 "Files: %lld" = "Arquivos: %1$lld";
 "Files: %lld, +%lld / -%lld" = "Arquivos: %1$lld, +%2$lld / -%3$lld";
 "Fill %lld/%lld" = "Preencher %1$lld/%2$lld";
-"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day." = "Preencha as lacunas nas descrições do repositório. Desativado por padrão; as chamadas do modelo são limitadas a $0.25 por projeto por dia.";
+"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model." = "Preencha as lacunas nas descrições do repositório. Desativado por padrão; as chamadas do modelo são limitadas a $0.25 por projeto por dia. Ao abrir um projeto confiável, nomes de arquivos, caminhos e trechos curtos são enviados ao modelo escolhido.";
 "Filter" = "Filtrar";
 "Filter files..." = "Filtrar arquivos...";
 "Filter locals" = "Filtrar locais";
@@ -1299,7 +1304,6 @@
 "Findings" = "Descobertas";
 "Fingerprint" = "Impressão digital";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Impressão digital da solicitação exata. Uma chamada reproduzida deve corresponder a ela. Clique para copiar.";
-"Finish or stop the current run before forgetting its history." = "Conclua ou pare a execução atual antes de esquecer seu histórico.";
 "Finish setup without opening the demo project" = "Concluir a configuração sem abrir o projeto de demonstração";
 "Finished" = "Concluído";
 "Finishing dictation" = "Finalizando ditado";
@@ -1815,6 +1819,7 @@
 "New Terminal Tab" = "Nova Aba do Terminal";
 "New approval requests will appear here." = "Novas solicitações de aprovação aparecerão aqui.";
 "New chat" = "Novo chat";
+"Outline" = "Esboço";
 "Switch conversation" = "Trocar de conversa";
 "New file" = "Novo arquivo";
 "New name" = "Novo nome";
@@ -2015,7 +2020,6 @@
 "OAuth secret reference" = "Referência do segredo OAuth";
 "OK" = "OK";
 "OTLP endpoint:" = "Endpoint OTLP:";
-"OUTLINE" = "ESBOÇO";
 "OUTPUT" = "SAÍDA";
 "Objective" = "Objetivo";
 "Occurrences" = "Ocorrências";
@@ -2300,7 +2304,6 @@
 "Previous match" = "Correspondência anterior";
 "Previous response variant" = "Variante de resposta anterior";
 "Previous tab" = "Aba anterior";
-"Print or Save as PDF…" = "Imprimir ou Salvar como PDF…";
 "Priority" = "Prioridade";
 "Privacy" = "Privacidade";
 "Privacy is allowed; this does not confirm that the model is reachable." = "A privacidade é permitida; isso não confirma que o modelo esteja acessível.";
@@ -3222,11 +3225,12 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "Esta escolha de modelo e as chaves de API salvas são compartilhadas com o terminal Burin e com execuções sem interface gráfica neste Mac.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "Este modelo está ativo, mas o Burin não pôde salvá-lo para sessões futuras: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "Este modelo é executado neste Mac. Nada é enviado a um provedor e não há custo por token.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "Isso remove permanentemente deste Mac as sessões salvas, os resultados de ferramentas, os diffs e o histórico de prompts deste projeto.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "Isso remove permanentemente deste Mac as sessões salvas, os resultados de ferramentas, os diffs e o histórico de prompts deste projeto. As respostas ainda em andamento neste projeto serão interrompidas.";
 "This persona produces no typed handoffs." = "Esta persona não produz entregas digitadas.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Esta postura recusa o modelo selecionado: o catálogo registra que ele treina com tráfego de API e não oferece nenhum controle para impedir isso. Escolha outro modelo para enviar solicitações.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Este projeto recomenda extensões (%1$lld): %2$@. Abra Extensões → Marketplace para revisar.";
 "This project requires the following tools:" = "Este projeto requer as seguintes ferramentas:";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "O histórico deste projeto ainda está em uso, então nada foi excluído. Aguarde um momento e tente novamente.";
 "This recording is empty." = "Esta gravação está vazia.";
 "This name is in use, so it opens under a new one." = "Este nome já está em uso, então o arquivo será aberto com um novo.";
 "This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back." = "Este arquivo está aberto com outras alterações não salvas. A restauração as substitui, e Desfazer as traz de volta.";
@@ -3942,7 +3946,7 @@
 "Live rule diagnostics" = "Diagnósticos de regras em tempo real";
 "Run workspace rule packs as inline diagnostics and quick fixes." = "Executa os pacotes de regras do espaço de trabalho como diagnósticos em linha e correções rápidas.";
 "Fill gaps with a model" = "Preencher lacunas com um modelo";
-"Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac." = "Desativado até você ativar. Modelos na nuvem recebem trechos curtos de arquivos; modelos locais ficam neste Mac.";
+"Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac." = "Desativado até você ativar. Ao abrir um projeto confiável, nomes de arquivos, caminhos e trechos curtos são enviados ao modelo escolhido. Modelos locais ficam neste Mac.";
 "Keep for this project" = "Manter para este projeto";
 "Don’t keep" = "Não manter";
 "Not kept yet" = "Ainda não mantida";
@@ -3985,6 +3989,8 @@
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "Não foi possível carregar as mensagens desta conversa. Elas continuam salvas neste Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "Não foi possível excluir “%@”. O item continua salvo neste Mac.";
 "“%@” could not be renamed." = "Não foi possível renomear “%@”.";
+"The goal could not be saved." = "Não foi possível salvar o objetivo.";
+"The rating could not be saved." = "Não foi possível salvar a avaliação.";
 "Loading messages…" = "Carregando mensagens…";
 "Breakpoints aren't available in %@ files because this file type is not executable." = "Pontos de interrupção não estão disponíveis em arquivos %@ porque esse tipo de arquivo não é executável.";
 "This tab is pinned. Unpin it to close it." = "Esta aba está fixada. Desafixe-a para fechá-la.";
@@ -3997,5 +4003,9 @@
 "Stop Reply" = "Interromper resposta";
 "%@ is open with unsaved changes" = "%1$@ está aberto com alterações não salvas";
 "Choose another name or folder, or cancel and save that file first." = "Escolha outro nome ou pasta, ou cancele e salve esse arquivo primeiro.";
-"Burin can't save its data for this project" = "O Burin não consegue salvar os dados dele para este projeto";
-"%@ is a link. Replace it with a real folder." = "%1$@ é um link. Substitua-o por uma pasta real.";
+"Burin could not tell whether the goal was met." = "O Burin não conseguiu saber se o objetivo foi cumprido.";
+"Goal met." = "Objetivo cumprido.";
+"Goal not met." = "Objetivo não cumprido.";
+"Goal not met: %lld of %lld requirements." = "Objetivo não cumprido: %1$lld de %2$lld requisitos.";
+"Goal partly met." = "Objetivo parcialmente cumprido.";
+"Goal partly met: %lld of %lld requirements." = "Objetivo parcialmente cumprido: %1$lld de %2$lld requisitos.";

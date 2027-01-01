@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "Trust this folder to use Git here.";
 "Trust this folder to run its code." = "Trust this folder to run its code.";
+"Burin stopped debugging because the folder is no longer trusted." = "Burin stopped debugging because the folder is no longer trusted.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin stopped this reply because the folder is no longer trusted.";
+"The model returned no code for %@. Nothing was changed." = "The model returned no code for %@. Nothing was changed.";
+"Burin could not edit %@. Nothing was changed." = "Burin could not edit %@. Nothing was changed.";
+"Burin stopped this edit because the folder is no longer trusted." = "Burin stopped this edit because the folder is no longer trusted.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "The code in %@ changed while Burin was working. Nothing was replaced.";
 "Open %@ to accept this edit. Nothing was replaced." = "Open %@ to accept this edit. Nothing was replaced.";
 "A server it started in the background may still be running." = "A server it started in the background may still be running.";
@@ -863,7 +867,6 @@
 "Copy message only" = "Copy message only";
 "Copy receipt id" = "Copy receipt id";
 "Copy request ID %@" = "Copy request ID %1$@";
-"Copy request JSON for this call" = "Copy request JSON for this call";
 "Copy row" = "Copy row";
 "Copy run as JSON Lines" = "Copy run as JSON Lines";
 "Copy session ID" = "Copy session ID";
@@ -897,6 +900,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "Could not save privacy choices. Check that your Burin settings file is writable.";
 "Could not save your note: no session is running." = "Could not save your note: no session is running.";
 "Could not save your note: this agent does not support audit notes." = "Could not save your note: this agent does not support audit notes.";
+"Burin can't save its data for this project" = "Burin can't save its data for this project";
+"%@ is a link. Replace it with a real folder." = "%1$@ is a link. Replace it with a real folder.";
 "Could not write theme file: %@" = "Could not write theme file: %1$@";
 "Couldn't load the marketplace" = "Couldn't load the marketplace";
 "Craft what you love." = "Craft what you love.";
@@ -1276,7 +1281,7 @@
 "Files: %lld" = "Files: %1$lld";
 "Files: %lld, +%lld / -%lld" = "Files: %1$lld, +%2$lld / -%3$lld";
 "Fill %lld/%lld" = "Fill %1$lld/%2$lld";
-"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day." = "Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day.";
+"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model." = "Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model.";
 "Filter" = "Filter";
 "Filter files..." = "Filter files...";
 "Filter locals" = "Filter locals";
@@ -1299,7 +1304,6 @@
 "Findings" = "Findings";
 "Fingerprint" = "Fingerprint";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Fingerprint of the exact request. A replayed call must match it. Click to copy.";
-"Finish or stop the current run before forgetting its history." = "Finish or stop the current run before forgetting its history.";
 "Finish setup without opening the demo project" = "Finish setup without opening the demo project";
 "Finished" = "Finished";
 "Finishing dictation" = "Finishing dictation";
@@ -1815,6 +1819,7 @@
 "New Terminal Tab" = "New Terminal Tab";
 "New approval requests will appear here." = "New approval requests will appear here.";
 "New chat" = "New chat";
+"Outline" = "Outline";
 "Switch conversation" = "Switch conversation";
 "New file" = "New file";
 "New name" = "New name";
@@ -2015,7 +2020,6 @@
 "OAuth secret reference" = "OAuth secret reference";
 "OK" = "OK";
 "OTLP endpoint:" = "OTLP endpoint:";
-"OUTLINE" = "OUTLINE";
 "OUTPUT" = "OUTPUT";
 "Objective" = "Objective";
 "Occurrences" = "Occurrences";
@@ -2300,7 +2304,6 @@
 "Previous match" = "Previous match";
 "Previous response variant" = "Previous response variant";
 "Previous tab" = "Previous tab";
-"Print or Save as PDF…" = "Print or Save as PDF…";
 "Priority" = "Priority";
 "Privacy" = "Privacy";
 "Privacy is allowed; this does not confirm that the model is reachable." = "Privacy is allowed; this does not confirm that the model is reachable.";
@@ -3222,11 +3225,12 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "This model is active, but Burin couldn't save it for future sessions: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped.";
 "This persona produces no typed handoffs." = "This persona produces no typed handoffs.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "This project recommends extensions (%1$lld): %2$@. Open Extensions → Marketplace to review.";
 "This project requires the following tools:" = "This project requires the following tools:";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "This project’s history is still in use, so nothing was deleted. Wait a moment and try again.";
 "This recording is empty." = "This recording is empty.";
 "This name is in use, so it opens under a new one." = "This name is in use, so it opens under a new one.";
 "This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back." = "This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back.";
@@ -3942,7 +3946,7 @@
 "Live rule diagnostics" = "Live rule diagnostics";
 "Run workspace rule packs as inline diagnostics and quick fixes." = "Run workspace rule packs as inline diagnostics and quick fixes.";
 "Fill gaps with a model" = "Fill gaps with a model";
-"Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac." = "Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac.";
+"Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac." = "Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac.";
 "Keep for this project" = "Keep for this project";
 "Don’t keep" = "Don’t keep";
 "Not kept yet" = "Not kept yet";
@@ -3985,6 +3989,8 @@
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "This chat’s messages could not be loaded. They are still saved on this Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "“%@” could not be deleted. It is still saved on this Mac.";
 "“%@” could not be renamed." = "“%@” could not be renamed.";
+"The goal could not be saved." = "The goal could not be saved.";
+"The rating could not be saved." = "The rating could not be saved.";
 "Loading messages…" = "Loading messages…";
 "Breakpoints aren't available in %@ files because this file type is not executable." = "Breakpoints aren't available in %@ files because this file type is not executable.";
 "This tab is pinned. Unpin it to close it." = "This tab is pinned. Unpin it to close it.";
@@ -3997,5 +4003,9 @@
 "Stop Reply" = "Stop Reply";
 "%@ is open with unsaved changes" = "%1$@ is open with unsaved changes";
 "Choose another name or folder, or cancel and save that file first." = "Choose another name or folder, or cancel and save that file first.";
-"Burin can't save its data for this project" = "Burin can't save its data for this project";
-"%@ is a link. Replace it with a real folder." = "%1$@ is a link. Replace it with a real folder.";
+"Burin could not tell whether the goal was met." = "Burin could not tell whether the goal was met.";
+"Goal met." = "Goal met.";
+"Goal not met." = "Goal not met.";
+"Goal not met: %lld of %lld requirements." = "Goal not met: %1$lld of %2$lld requirements.";
+"Goal partly met." = "Goal partly met.";
+"Goal partly met: %lld of %lld requirements." = "Goal partly met: %1$lld of %2$lld requirements.";

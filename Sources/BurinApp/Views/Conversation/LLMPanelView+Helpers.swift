@@ -154,9 +154,8 @@ extension LLMPanelView {
     func newChat() {
         if conversation.usesChatHistorySessionGoal {
             saveCurrentConversationImmediately()
-            chatHistory.createConversation()
         }
-        conversation.clearConversation()
+        conversation.startNewChat()
         conversation.currentRunRecordPath = nil
         conversation.taskState.clear()
     }
