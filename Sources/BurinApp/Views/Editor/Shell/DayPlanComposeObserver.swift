@@ -21,7 +21,7 @@ struct ComposeDayPlanObserverModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onReceive(NotificationCenter.default.publisher(for: .composeDayPlan)) { _ in
+            .onWindowCommand(.composeDayPlan) { _ in
                 viewModel.bind(to: conversation)
                 viewModel.configure(projectRoot: projectRoot)
                 isPresented = true

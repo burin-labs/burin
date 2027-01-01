@@ -60,11 +60,12 @@ private struct HarnContextDigestRecord: Decodable {
     let language: String
     let taskType: String
     let directory: String?
+    let sourceDirectories: [String]?
     let body: String
     let testCommand: String?
 
     private enum CodingKeys: String, SnakeCaseCodingKey {
-        case id, name, language, directory, body, taskType, testCommand
+        case id, name, language, directory, sourceDirectories, body, taskType, testCommand
     }
 
     var contextDigest: ContextDigest {
@@ -74,6 +75,7 @@ private struct HarnContextDigestRecord: Decodable {
             language: language,
             taskType: taskType,
             directory: directory,
+            sourceDirectories: sourceDirectories,
             body: body,
             testCommand: testCommand
         )
@@ -106,6 +108,12 @@ public final class ContextDigestGenerator {
         behaviorNotes: [String: [String]],
         scanResult: ScanResult?
     ) async -> [ContextDigest] {
+        // A file edited after the scan is not in the summary, so the summary is
+        // as old as its scan.
+        var factsReadAt = Date()
+        if let scannedAt = scanResult?.project.lastScannedAt, scannedAt > .distantPast {
+            factsReadAt = min(factsReadAt, scannedAt)
+        }
         let input = Self.synthesisInput(
             metadataStore: metadataStore,
             behaviorNotes: behaviorNotes,
@@ -120,7 +128,7 @@ public final class ContextDigestGenerator {
             return []
         case .digests(let digests):
             ContextDigestFileSyncer(projectRoot: projectRoot, digestsDir: digestsDir)
-                .sync(digests, metadataStore: metadataStore)
+                .sync(digests, metadataStore: metadataStore, generatedAt: factsReadAt)
             return digests
         }
     }

@@ -1,0 +1,62 @@
+/**
+ * One program that answers in the chat "reopened-chat" and prints what the tool result check saw.
+ */
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec } from "std/agent/options"
+import { with_llm_script } from "std/testing"
+import { install_workflow_stage_sinks } from "../../pipelines/lib/runtime/workflow/mod"
+import { loop_key } from "../../pipelines/lib/runtime/workflow/tool-outcome-state"
+import { with_empty_project } from "./empty_project_fixture"
+
+const SESSION = "reopened-chat"
+
+fn stored(runtime: HarnessRuntime, kind: string) -> any {
+  return runtime.store_get(loop_key(SESSION, kind))
+}
+
+fn answer(harness: Harness, call_id: string) -> int {
+  const before = to_int(stored(harness.runtime, "tool_activity_epoch")) ?? 0
+  install_workflow_stage_sinks(harness, SESSION)
+  const tools = tool_define(
+    tool_registry(),
+    "look",
+    "Inspect a file.",
+    {
+      parameters: {path: {type: "string"}},
+      handler: { _args -> "a + b" },
+      annotations: {kind: "read", side_effect_level: "read_only"},
+    },
+  )
+  const options: AgentSpec = {
+    provider: "mock",
+    model: "mock-model",
+    session_id: SESSION,
+    max_iterations: 2,
+    tools: tools,
+    tool_format: "native",
+  }
+  const _ = with_llm_script(
+    harness.llm,
+    [
+      {text: "", tool_calls: [{id: call_id, name: "look", arguments: {path: "src/calc.py"}}]},
+      {text: "It adds."},
+    ],
+    { _ -> agent_loop(harness, "What does it do?", "Answer.", options) },
+  )
+  return (to_int(stored(harness.runtime, "tool_activity_epoch")) ?? 0) - before
+}
+
+fn main(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [{capability: "runtime", method: "pipeline_input", repeat: true, result: {task: "x"}}],
+    { _ ->
+      const id = harness.random.uuid()
+      const seen = [answer(harness, id + "-1"), answer(harness, id + "-2")]
+      const waiting = len(keys(stored(harness.runtime, "pending") ?? {}))
+      // A program that ends in the middle of a call leaves the call behind.
+      harness.runtime.store_set(loop_key(SESSION, "pending"), {cut_off: {tool_name: "look"}})
+      harness.stdio.println("RESULT ${json_stringify({seen: seen, waiting: waiting})}")
+    },
+  )
+}

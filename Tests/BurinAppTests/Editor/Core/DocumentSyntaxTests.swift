@@ -82,9 +82,9 @@ final class DocumentSyntaxTests: XCTestCase {
         let other = try MountedEditorWindow(beside: window)
         defer { other.close() }
         other.settle(1)
-        // A request to open a file reaches every window.
         window.open("both.c")
-        TestWait.until("the file in the other window") { other.textView != nil }
+        other.open("both.c")
+        TestWait.until("the file in both windows") { window.textView != nil && other.textView != nil }
         let syntax = try XCTUnwrap(window.services.documents.all[window.path("both.c")]).syntax
         XCTAssertTrue(try other.services.documents.open(window.path("both.c")).syntax === syntax)
         TestWait.until("the tree") { hasTree(syntax) }

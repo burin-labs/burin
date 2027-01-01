@@ -487,7 +487,7 @@ final class IDEAgentDelegate: AgentDelegate {
 
     func agentDidFail(_ failure: HarnTurnFailure) {
         let entry = ChatEntry.turnOutcomeNotice(
-            "Error: \(failure.message)", level: .error, opensKeySettings: failure.opensKeySettings
+            "Error: \(failure.message)", level: .error, remedy: failure.remedy
         )
         enqueueUpdate { [weak self] in
             self?.releaseCardApprovalsAtTurnEnd()
@@ -532,6 +532,9 @@ final class IDEAgentDelegate: AgentDelegate {
         guard ownsTurn, let manager else { return nil }
         return await manager.requestPlannerQuestion(question.question, type: question.type, options: question.options, multiple: question.multiple)
     }
+
+    @MainActor
+    func agentCanAskQuestion() async -> Bool { ownsTurn && manager != nil }
 
     // MARK: - Tool approval
 

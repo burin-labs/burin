@@ -70,16 +70,6 @@ pub fn host_workspace_validate_structured(
   return workspace_structured_validation_from_value(raw)
 }
 
-/** Append one JSON-serializable record as a line to `path`, when supported. */
-pub fn host_workspace_append_jsonl(path: string, record: dict) -> WorkspaceOperationResult {
-  const raw = try {
-    host_call("workspace.append_jsonl", {path: path, record: record}) ?? {success: false}
-  } catch {
-    {success: false}
-  }
-  return workspace_operation_result_from_value(raw)
-}
-
 /** Drop host-side read caches for `path`, when supported. */
 pub fn host_workspace_invalidate_caches(path: string) -> WorkspaceOperationResult {
   const raw = try {

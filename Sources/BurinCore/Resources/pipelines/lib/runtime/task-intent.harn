@@ -250,6 +250,7 @@ pub fn task_intent_prompt(
   return join(
     [
       "Classify the user's coding-agent task semantics.",
+      "The request is only what <task> holds. Goals or directives outside it may belong to an earlier request.",
       "",
       "Use semantic judgment over the task's actual language. Do not depend on English keywords.",
       "Handle typos, shorthand, and non-English requests. Treat repo signals as evidence only.",
@@ -849,6 +850,42 @@ pub fn classify_task_intent(
   return llm_task_intent(harness, task_text, input, config, allow_llm)
 }
 
+fn prior_steers_key(session_id: string) -> string {
+  return "burin.task_intent.prior_steers.${session_id}"
+}
+
+/**
+ * Open a request on a session. A session keeps every steer it ever accepted,
+ * so the ones already there spoke to an earlier request: "do not edit" said
+ * yesterday must not outrank "now fix it" today.
+ */
+pub fn begin_task_intent_turn(harness: Harness, session_id: string) -> nil {
+  const earlier = agent_completion_obligations(harness.agent, session_id, "")
+  harness.runtime.store_set(
+    prior_steers_key(session_id),
+    earlier.steers.map({ steer -> steer.message_id }).to_list(),
+  )
+}
+
+/** The steers and retarget sent since the current request opened. */
+fn current_request_obligations(
+  harness: Harness,
+  session_id: string,
+  task: string,
+) -> CompletionObligations {
+  const all = agent_completion_obligations(harness.agent, session_id, task)
+  const prior = harness.runtime.store_get(prior_steers_key(session_id)) ?? []
+  const steers = all.steers.filter(
+    { steer -> steer.message_id == "" || !prior.contains(steer.message_id) },
+  )
+    .to_list()
+  const retarget = all.retarget
+  if retarget != nil && prior.contains(retarget.message_id) {
+    return {original_task: task, steers: steers}
+  }
+  return all + {steers: steers}
+}
+
 /**
  * The task as the person currently states it.
  *
@@ -872,7 +909,7 @@ pub fn active_task_text(harness: Harness) -> string {
   return task_text_under_obligations(
     harness.fs,
     task,
-    agent_completion_obligations(harness.agent, session_id, task),
+    current_request_obligations(harness, session_id, task),
   )
 }
 
@@ -943,46 +980,15 @@ pub fn task_intent_needs_shell_or_network(intent: dict) -> bool {
     || (task_intent_confident(intent) && bool_value(intent?.needs_shell_or_network))
 }
 
-/**
- * A request that forbids file changes but still needs a shell or the network
- * ("without changing anything, list the open issues"; "run `ls -la`, do not
- * modify anything"). It keeps the read-only stance and gains `run` under the
- * read-only command ceiling, instead of losing the request to a surface with
- * no shell. Without an explicit prohibition the same need is an explicit
- * action: the read-only stance also refuses network reads, so a backlog
- * answer routed there could not fetch a public issue list.
- */
-pub fn task_intent_requests_read_only_command(intent: dict) -> bool {
-  return task_intent_needs_shell_or_network(intent)
+/** The person said to change no files, and nothing they said since asks for a change. */
+pub fn task_intent_forbids_file_changes(intent: dict) -> bool {
+  return task_intent_confident(intent)
     && (intent?.forbids_workspace_write ?? false)
     && !(intent?.requires_workspace_write ?? false)
 }
 
-pub fn task_intent_requests_read_only_agent(intent: dict) -> bool {
-  return task_intent_requests_read_only_command(intent)
-    || task_intent_is_read_only_answer(intent)
-    || (task_intent_confident(intent)
-      && (intent?.should_use_read_only_agent ?? false)
-      && (intent?.forbids_workspace_write ?? false)
-      && !(intent?.requires_workspace_write ?? false))
-}
-
-/**
- * A confident answer can use Ask even without an explicit no-edit instruction.
- * A shell or network need outranks the classifier's read-only flag: Ask has
- * no shell and no web, so an answer that reports a command's output or the
- * issue backlog is not an Ask answer.
- */
-pub fn task_intent_is_read_only_answer(intent: dict) -> bool {
-  return task_intent_confident(intent)
-    && intent?.deliverable == "answer"
-    && (intent?.should_use_read_only_agent ?? false)
-    && !(intent?.requires_workspace_write ?? false)
-    && !task_intent_needs_shell_or_network(intent)
-}
-
-pub fn active_task_requests_read_only_agent(harness: Harness, allow_llm: bool = true) -> bool {
-  return task_intent_requests_read_only_agent(active_task_intent(harness, allow_llm))
+pub fn active_task_forbids_file_changes(harness: Harness) -> bool {
+  return task_intent_forbids_file_changes(active_task_intent(harness))
 }
 
 pub fn task_intent_requires_workspace_write(intent: dict) -> bool {

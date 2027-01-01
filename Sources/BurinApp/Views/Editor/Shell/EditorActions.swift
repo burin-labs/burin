@@ -169,9 +169,7 @@ extension EditorView {
 
     func closeTab(path: String) {
         if pinnedTabPaths.contains(path) {
-            NotificationManager.shared.addNotification(
-                .info("Tab is pinned — unpin it first to close")
-            )
+            HoverTooltipWindow.showAnswer(String(localized: "This tab is pinned. Unpin it to close it."))
             return
         }
         requestTabClosures([path])
@@ -358,8 +356,15 @@ extension EditorView {
     private func remapDraftDocument(from oldPath: String, to newPath: String) {
         guard let doc = openDocuments[oldPath] else { return }
         doc.prepareForFirstSave(at: newPath)
-        openDocuments.rename(oldPath, to: newPath)
-        openTabPaths = openTabPaths.map { $0 == oldPath ? newPath : $0 }
+        OpenDocuments.rename(oldPath, to: newPath)
+        editorActionsLogger.info(
+            "Promoted untitled draft from \(oldPath, privacy: .private(mask: .hash)) to \(newPath, privacy: .private(mask: .hash))"
+        )
+    }
+
+    /// A draft got its name, here or in the question asked before closing.
+    func followRename(from oldPath: String, to newPath: String) {
+        openTabPaths = openTabPaths.filter { $0 != newPath }.map { $0 == oldPath ? newPath : $0 }
         tabCloseRequest?.paths = tabCloseRequest?.paths.map { $0 == oldPath ? newPath : $0 } ?? []
 
         if pinnedTabPaths.contains(oldPath) {
@@ -376,9 +381,10 @@ extension EditorView {
         if let session = mergeConflictSessions.removeValue(forKey: oldPath) {
             mergeConflictSessions[newPath] = session
         }
-        editorActionsLogger.info(
-            "Promoted untitled draft from \(oldPath, privacy: .private(mask: .hash)) to \(newPath, privacy: .private(mask: .hash))"
-        )
+        // At once: the window or Burin may close right after this.
+        if let workspace = fileSystem.workspace, restoredRoot == workspace.primary.path {
+            workspaceManager.saveImmediately(state: currentWorkspaceState(), for: workspace)
+        }
     }
 
     // MARK: - Utilities
@@ -565,7 +571,7 @@ extension EditorView {
                 }
                 NotificationManager.shared.addNotification(.success("Pushed successfully"))
             } catch {
-                NotificationManager.shared.addNotification(.error("Push failed", detail: error.localizedDescription))
+                showFailure(String(localized: "Push failed"), error)
             }
         }
     }
@@ -579,9 +585,20 @@ extension EditorView {
                 }
                 NotificationManager.shared.addNotification(.success("Pulled successfully"))
             } catch {
-                NotificationManager.shared.addNotification(.error("Pull failed", detail: error.localizedDescription))
+                showFailure(String(localized: "Pull failed"), error)
             }
         }
+    }
+
+    /// For something the person asked for, over the window they asked in.
+    private func showFailure(_ title: String, _ error: Error) {
+        guard let window = services.window else {
+            return NotificationManager.shared.addNotification(.error(title, detail: error.localizedDescription))
+        }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = error.localizedDescription
+        alert.beginSheetModal(for: window)
     }
 
     // MARK: - Workspace State Persistence
@@ -631,6 +648,7 @@ extension EditorView {
                 workspaceManager.saveImmediately(state: currentWorkspaceState(), for: workspace)
             }
             resetEditorStateForWorkspaceSwitch()
+            gitHubService.leave(workspace.primary.path)
         }
         restoredRoot = nil
     }
@@ -763,7 +781,8 @@ extension EditorView {
         guard canLaunchProjectCommand() else { return }
         let manager = RunConfigurationManager.shared
         guard let config = manager.configurationToRun(activeFilePath: selectedFilePath) else {
-            NotificationManager.shared.addNotification(.info("No run configuration is available for this project."))
+            // Where one is made.
+            if fileSystem.rootPath == nil { NSSound.beep() } else { showRunConfigurationEditor = true }
             return
         }
         launchRunConfiguration(config)

@@ -14,6 +14,9 @@ pub mod message_receipt;
 pub mod metadata_line;
 pub mod route_readiness;
 
+/// What the model reads when the person closes a question or stops the turn.
+pub const QUESTION_NO_ANSWER: &str = "The person closed the question without an answer. This is not permission. Do not do anything that needed a yes. Continue only with work that does not depend on the answer, or stop and say what you need to know.";
+
 // Identity is projected mechanically from Harn's generated owning schema.
 include!(concat!(env!("OUT_DIR"), "/catalog_identity.rs"));
 

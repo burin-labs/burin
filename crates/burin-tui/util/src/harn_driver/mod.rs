@@ -7,7 +7,7 @@
 //! - **pipeline** ([`run_pipeline`]) — `harn run <pipeline.harn> -- <args>` with
 //!   a `BURIN_PIPELINE_INPUT_JSON` env carrying the structured pipeline input,
 //!   then unwrap the `--json` envelope into its inner `data`. Used by `context`,
-//!   `eval`, `import`, `learn`, `librarian`, `pr-monitor`, `repo-hud`, `setup`,
+//!   `eval`, `import`, `learn`, `librarian`, `pr-monitor`, `setup`,
 //!   `teardown`, `path-metadata`, and `subagents`. The pipeline path for
 //!   a subcommand comes from the dispatch manifest ([`pipeline_for`]), the Rust
 //!   port of `tui/src/headless/pipeline-dispatch.ts`.
@@ -660,6 +660,7 @@ pub(crate) mod test_support {
         auth_env: &[&str],
         base_url_env: Option<&str>,
     ) {
+        crate::workspace_trust::declare_trusted_for_run(&project.to_string_lossy());
         crate::model_catalog::model_catalog_test_fixtures::write_fixture_catalog(
             &crate::paths::project_provider_catalog_path(project),
             &json!({

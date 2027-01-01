@@ -135,28 +135,6 @@ class ConversationTree: ObservableObject {
         return nodeId
     }
 
-    /// Add an alternative sibling response (for retry). Returns the new node's ID.
-    @discardableResult
-    func addSibling(entry: ChatEntry, siblingOf siblingId: UUID) -> UUID {
-        guard let sibling = nodes[siblingId], let parentId = sibling.parentId else {
-            // No parent — replace at root level
-            return append(entry: entry, parentId: nil)
-        }
-
-        let nodeId = entry.id
-        let node = ChatNode(id: nodeId, parentId: parentId, entry: entry)
-        nodes[nodeId] = node
-
-        if var parent = nodes[parentId] {
-            parent.children.append(nodeId)
-            parent.activeChildIndex = parent.children.count - 1
-            nodes[parentId] = parent
-        }
-
-        invalidate()
-        return nodeId
-    }
-
     /// Switch the active child at a branch point
     func switchBranch(nodeId: UUID, childIndex: Int) {
         guard var node = nodes[nodeId] else { return }
@@ -190,66 +168,10 @@ class ConversationTree: ObservableObject {
         return (current: idx + 1, total: parent.children.count)
     }
 
-    /// Build the API message history from the active path
-    func buildMessageHistory() -> [[String: Any]] {
-        var history: [[String: Any]] = []
-        for node in activePath() {
-            switch node.entry.kind {
-            case .userMessage:
-                history.append(["role": "user", "content": node.entry.text])
-            case .assistantText, .plannerQuestion, .plannerPlan:
-                if !node.entry.text.isEmpty {
-                    history.append(["role": "assistant", "content": node.entry.text])
-                }
-            case .toolCall, .thinkingStep, .subAgentActivity, .explorationResult, .pipelinePhase,
-                 .artifact:
-                break
-            }
-        }
-        return history
-    }
-
     /// Find the active leaf node
     private func activeLeaf() -> ChatNode? {
         let path = activePath()
         return path.last
-    }
-
-    /// Find the first node in the active path that starts an assistant turn
-    /// (the first assistant entry after the last user message)
-    func firstAssistantNodeInLastTurn() -> ChatNode? {
-        let path = activePath()
-        // Walk backwards to find the last user message, then return the node after it
-        guard let lastUserIdx = path.lastIndex(where: { $0.entry.kind == .userMessage }) else { return nil }
-        let assistantIdx = lastUserIdx + 1
-        guard assistantIdx < path.count else { return nil }
-        return path[assistantIdx]
-    }
-
-    /// Remove all nodes from the active path after a given node (for retry/rollback)
-    func removeActiveDescendants(of nodeId: UUID) {
-        guard var node = nodes[nodeId] else { return }
-        // Recursively remove active descendants
-        func removeDescendants(from id: UUID) {
-            guard let n = nodes[id] else { return }
-            for childId in n.children {
-                removeDescendants(from: childId)
-                nodes.removeValue(forKey: childId)
-                streamingMessages.removeValue(forKey: childId)
-            }
-        }
-        // Only remove the currently active branch's descendants
-        if !node.children.isEmpty {
-            let activeIdx = min(node.activeChildIndex, node.children.count - 1)
-            let activeChildId = node.children[activeIdx]
-            removeDescendants(from: activeChildId)
-            nodes.removeValue(forKey: activeChildId)
-            streamingMessages.removeValue(forKey: activeChildId)
-            node.children.remove(at: activeIdx)
-            node.activeChildIndex = max(0, node.children.count - 1)
-            nodes[nodeId] = node
-        }
-        invalidate()
     }
 
     /// Clear the entire tree
@@ -311,11 +233,6 @@ class ConversationTree: ObservableObject {
     /// Find the last node in the active path matching a predicate
     func lastActiveNode(where predicate: (ChatNode) -> Bool) -> ChatNode? {
         return activePath().last(where: predicate)
-    }
-
-    /// Find the first node in the active path matching a predicate
-    func firstActiveNode(where predicate: (ChatNode) -> Bool) -> ChatNode? {
-        return activePath().first(where: predicate)
     }
 
     /// Find the index of a node in the active path

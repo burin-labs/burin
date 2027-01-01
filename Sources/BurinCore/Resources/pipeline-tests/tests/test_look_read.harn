@@ -30,7 +30,7 @@ import {
   score_symbol,
   split_identifier_tokens,
 } from "../../pipelines/lib/host/look"
-import { scored_look_result_from_value, sort_scored } from "../../pipelines/lib/host/look-scoring"
+import { ScoredLookResult, sort_scored } from "../../pipelines/lib/host/look-scoring"
 import {
   host_read_text,
   host_record_session_edit,
@@ -76,13 +76,22 @@ pipeline test_score_symbol_kind_boosts(task: any) {
   )
 }
 
+fn scored_symbol(name: string, score: int) -> ScoredLookResult {
+  return ScoredLookResult {
+    name: name,
+    kind: "",
+    file_path: "",
+    line: 0,
+    signature: "",
+    container: "",
+    importance: 0.0,
+    ref_count: 0,
+    score: score,
+  }
+}
+
 pipeline test_sort_scored_descending(task: any) {
-  const s = sort_scored(
-    [{name: "A", score: 50}, {name: "B", score: 90}, {name: "C", score: 70}].map(
-      { raw -> scored_look_result_from_value(raw) },
-    )
-      .to_list(),
-  )
+  const s = sort_scored([scored_symbol("A", 50), scored_symbol("B", 90), scored_symbol("C", 70)])
   assert(s[0]?.name == "B" && s[1]?.name == "C" && s[2]?.name == "A", "descending by score")
 }
 

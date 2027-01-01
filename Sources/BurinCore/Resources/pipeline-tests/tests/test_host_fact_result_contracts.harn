@@ -13,7 +13,6 @@ import {
   WorkspaceOperationResult,
   WorkspaceStructuredValidationResult,
   host_delete_file,
-  host_workspace_append_jsonl,
   host_workspace_invalidate_caches,
   host_workspace_validate_structured,
   host_write_file,
@@ -54,12 +53,6 @@ pipeline test_host_fact_result_contracts_are_live_at_their_owners(harness: Harne
       },
       {
         capability: "workspace",
-        method: "append_jsonl",
-        unregistered_ok: true,
-        result: {success: true},
-      },
-      {
-        capability: "workspace",
         method: "invalidate_caches",
         unregistered_ok: true,
         result: {success: true},
@@ -92,12 +85,7 @@ pipeline test_host_fact_result_contracts_are_live_at_their_owners(harness: Harne
         validation.available && !validation.valid && validation.error == "bad json",
         "the host message reaches the typed validation error steel thread",
       )
-      const appended: WorkspaceOperationResult = host_workspace_append_jsonl(
-        "facts.jsonl",
-        {ok: true},
-      )
       const invalidated: WorkspaceOperationResult = host_workspace_invalidate_caches("src/main.py")
-      assert(appended.success, "append result reaches its typed host producer")
       assert(invalidated.success, "invalidation result reaches its typed host producer")
       return nil
     },

@@ -146,6 +146,8 @@ extension NativeCodeEditorView {
         var foldedLines: Set<Int> = []
         var lastAppliedFoldedLines: Set<Int> = []
         var editorActionHandler: ((EditorAction) -> Void)?
+        var isFocusedPane = true
+        var onFocus: (() -> Void)?
         var breakpointCommandHandler: ((Int) -> Void)?
         let syntax: DocumentSyntax
         /// Nil once the editor is gone.
@@ -312,6 +314,7 @@ extension NativeCodeEditorView {
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
+                    if let window = self?.textView?.window { HoverTooltipWindow.dismiss(in: window) }
                     self?.documentView?.clampScrollOffsetToDocumentBounds()
                     self?.documentView?.showTextAtScrollPosition()
                     self?.scheduleViewportHighlighting()
@@ -377,7 +380,7 @@ extension NativeCodeEditorView {
             localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
                 if self?.usesDefinitionHover(event.modifierFlags) != true {
                     self?.clearCmdHoverUnderline()
-                    HoverTooltipWindow.dismiss()
+                    if HoverTooltipWindow.current?.isAtCaret != true { HoverTooltipWindow.dismiss() }
                 }
                 return event
             }

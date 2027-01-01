@@ -120,7 +120,7 @@ struct AgentMessageBubble: View {
                     .accessibilityLabel(
                         L10n.Chat.noticeAccessibility(String(NoticeLinkText.attributed(entry.text).characters))
                     )
-                NoticeKeySettingsButton(entry: entry)
+                NoticeActions(entry: entry)
             }
             .frame(maxWidth: 700, alignment: .leading)
 
@@ -131,16 +131,25 @@ struct AgentMessageBubble: View {
     }
 }
 
-/// The way to the key settings under a failed turn whose fix is there.
-struct NoticeKeySettingsButton: View {
+/// The next step under a failed turn: the setting that fixes it.
+struct NoticeActions: View {
     let entry: ChatEntry
 
     var body: some View {
-        if entry.notice?.opensKeySettings == true {
-            BurinActionButton(title: L10n.Settings.modelsAndKeys, isCompact: true) {
-                NotificationCenter.default.post(name: .openSettings, object: SettingsDestination.apiKeys)
-            }
-            .accessibilityHint("Open model and API key settings")
+        switch entry.notice?.remedy {
+        case .providerKeys:
+            settingsButton(L10n.Settings.modelsAndKeys, opens: .apiKeys)
+                .accessibilityHint("Open model and API key settings")
+        case .spendingLimit:
+            settingsButton(L10n.Settings.changeSpendingLimit, opens: .spendingLimit)
+        case nil:
+            EmptyView()
+        }
+    }
+
+    private func settingsButton(_ title: String, opens destination: SettingsDestination) -> some View {
+        BurinActionButton(title: title, isCompact: true) {
+            NotificationCenter.default.post(name: .openSettings, object: destination)
         }
     }
 }
@@ -858,17 +867,6 @@ struct ArtifactCardView: View {
         .shadow(color: .black.opacity(0.05), radius: 4, y: 2)
     }
 
-    private func numberedContent(_ content: String) -> AttributedString {
-        let lines = content.components(separatedBy: "\n")
-        let lineNumWidth = String(lines.count).count
-        var result = ""
-        for (i, line) in lines.enumerated() {
-            let num = String(i + 1).padding(toLength: lineNumWidth, withPad: " ", startingAt: 0)
-            result += "\(num)  \(line)\n"
-        }
-        return AttributedString(result)
-    }
-
     private func shortenPath(_ path: String) -> String {
         let components = path.components(separatedBy: "/")
         if components.count > 3 {
@@ -886,28 +884,8 @@ class ArtifactManager: ObservableObject {
 
     @Published var artifacts: [FileArtifact] = []
 
-    /// Map from ChatEntry ID to artifact IDs shown after that entry
-    private var entryArtifactMap: [UUID: [UUID]] = [:]
-
-    func addArtifact(_ artifact: FileArtifact, afterEntry entryId: UUID? = nil) {
-        artifacts.append(artifact)
-        if let entryId = entryId {
-            entryArtifactMap[entryId, default: []].append(artifact.id)
-        }
-    }
-
-    func addArtifacts(_ newArtifacts: [FileArtifact], afterEntry entryId: UUID? = nil) {
-        artifacts.append(contentsOf: newArtifacts)
-        if let entryId = entryId {
-            entryArtifactMap[entryId, default: []].append(contentsOf: newArtifacts.map(\.id))
-        }
-    }
-
     func removeArtifact(id: UUID) {
         artifacts.removeAll { $0.id == id }
-        for key in entryArtifactMap.keys {
-            entryArtifactMap[key]?.removeAll { $0 == id }
-        }
     }
 
     func updateContent(id: UUID, content: String) {
@@ -918,12 +896,6 @@ class ArtifactManager: ObservableObject {
 
     func clearAll() {
         artifacts.removeAll()
-        entryArtifactMap.removeAll()
-    }
-
-    func artifactsForToolCall(entryId: UUID) -> [FileArtifact] {
-        guard let ids = entryArtifactMap[entryId] else { return [] }
-        return ids.compactMap { id in artifacts.first(where: { $0.id == id }) }
     }
 
     private init() {}

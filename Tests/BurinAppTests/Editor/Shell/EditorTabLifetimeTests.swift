@@ -93,6 +93,7 @@ final class EditorTabLifetimeTests: XCTestCase {
         otherWindow.contentView = other
         defer { otherWindow.contentView = nil }
         settle(other)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
         try open("second.swift")
         settle(other)
 
