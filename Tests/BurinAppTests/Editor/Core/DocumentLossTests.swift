@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import SwiftUI
 import BurinCore
@@ -598,7 +599,15 @@ final class DocumentLossTests: XCTestCase {
         XCTAssertFalse(document.hasUnsavedChanges, line: line)
     }
 
-    private func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.002)) }
+    /// Lets the editors take in what changed. That is queued on the main run
+    /// loop, and can queue more once.
+    private func settle() {
+        for _ in 0..<2 {
+            let ran = expectation(description: "what was queued has run")
+            RunLoop.main.perform { ran.fulfill() }
+            wait(for: [ran], timeout: 60)
+        }
+    }
 
     /// A text view and its coordinator, with an undo history as in a window.
     @MainActor

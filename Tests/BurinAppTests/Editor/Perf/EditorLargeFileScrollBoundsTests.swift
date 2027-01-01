@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import XCTest
 import BurinCore
 @testable import BurinApp
@@ -105,8 +106,7 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         harness.textView.setSelectedRange(NSRange(location: 0, length: 0))
         XCTAssertNotNil(harness.unlaidCharacter)
         harness.textView.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        XCTAssertEqual(harness.visibleLines.lowerBound, 1)
+        TestWait.until("the caret's line on screen", lastSeen: "\(harness.visibleLines)") { harness.visibleLines.lowerBound == 1 }
     }
 
     /// A busy Mac can spend a jump's whole time allowance at once, and the steps
@@ -206,8 +206,8 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         XCTAssertNil(harness.unlaidCharacter)
 
         harness.setScrollOffsetY(1000)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-        XCTAssertEqual(harness.currentScrollOffsetY, 1000, accuracy: 1)
+        let place = TestWait.steady("the scroll place", turns: 30) { harness.currentScrollOffsetY }
+        XCTAssertEqual(place, 1000, accuracy: 1)
     }
 
     /// Wrapped lines and folds make position and line number drift apart.

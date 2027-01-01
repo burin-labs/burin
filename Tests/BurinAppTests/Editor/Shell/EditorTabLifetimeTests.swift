@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import SwiftUI
 import XCTest
 @testable import BurinApp
@@ -25,7 +26,7 @@ final class EditorTabLifetimeTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = hosting
         hosting.frame = frame
-        settle(1)
+        settle(hosting)
     }
 
     override func tearDown() async throws {
@@ -44,8 +45,10 @@ final class EditorTabLifetimeTests: XCTestCase {
         weak var closedDocument: DocumentModel?
         // SwiftUI keeps the values the window's alerts were first built with, and
         // with them the documents open at that moment. That is one fixed set for
-        // each window; every document opened later must go with its tab.
+        // each window; every document opened later must go with its tab. So the
+        // window has to be finished before the next file opens.
         try open("zero.swift")
+        settle(hosting)
         try open("first.swift")
         try autoreleasepool {
             let view = try XCTUnwrap(editor(showing: "first.swift"))
@@ -60,16 +63,18 @@ final class EditorTabLifetimeTests: XCTestCase {
             XCTAssertTrue(document.saveNow())
         }
         try open("second.swift")
-        settle(3)
+        until("the closed editor freed", lastSeen: """
+            view \(closedView != nil), text \(closedStorage != nil), coordinator \(closedCoordinator != nil), tree \(closedHighlighter != nil)
+            """) { closedView == nil && closedStorage == nil && closedCoordinator == nil && closedHighlighter == nil }
         XCTAssertNil(closedView, "the view outlives switching away")
         XCTAssertNil(closedStorage, "the text and its layout outlive switching away")
         XCTAssertNil(closedCoordinator, "the coordinator outlives switching away")
         XCTAssertNil(closedHighlighter, "the syntax tree outlives switching away")
 
         NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": path("first.swift")])
-        settle(1)
+        until("the file again") { editor(showing: "first.swift") != nil }
         NotificationCenter.default.post(name: .closeTab, object: nil)
-        settle(3)
+        until("the document freed") { closedDocument == nil }
         XCTAssertFalse(UnsavedChangesManager.shared.openDocuments.keys.contains { $0.hasSuffix("first.swift") }, "the tab never closed")
         XCTAssertNil(closedDocument, "the document outlives its tab")
     }
@@ -88,11 +93,9 @@ final class EditorTabLifetimeTests: XCTestCase {
         otherWindow.isReleasedWhenClosed = false
         otherWindow.contentView = other
         defer { otherWindow.contentView = nil }
-        other.layoutSubtreeIfNeeded()
-        settle(1)
+        settle(other)
         try open("second.swift")
-        other.layoutSubtreeIfNeeded()
-        settle(1)
+        settle(other)
 
         try ProjectFileEditor.change(path("first.swift")) { $0.replacingOccurrences(of: "unsaved", with: "renamed") }
         XCTExpectFailure("Each window still replaces the shared list of open files with its own.") {
@@ -107,8 +110,7 @@ final class EditorTabLifetimeTests: XCTestCase {
         let text = (1...3000).map { "let \(name.prefix(5))\($0) = \($0)" }.joined(separator: "\n")
         try text.write(toFile: path(name), atomically: true, encoding: .utf8)
         NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": path(name)])
-        settle(2)
-        XCTAssertNotNil(editor(showing: name), "\(name) never opened")
+        until("\(name) open") { editor(showing: name) != nil }
     }
 
     private func editor(showing name: String) -> NativeEditorTextView? {
@@ -119,12 +121,25 @@ final class EditorTabLifetimeTests: XCTestCase {
         return find(in: hosting)
     }
 
-    private func settle(_ seconds: TimeInterval) {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
+    private func until(
+        _ what: String, line: UInt = #line, lastSeen: @autoclosure () -> String = "", _ reached: () -> Bool
+    ) {
+        TestWait.until(what, line: line, lastSeen: lastSeen()) {
+            // What a look at the views leaves behind must not keep them alive.
             autoreleasepool {
                 hosting.layoutSubtreeIfNeeded()
-                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                return reached()
+            }
+        }
+    }
+
+    /// A window has no state that says it has finished building its views.
+    private func settle(_ window: NSView) {
+        func count(_ view: NSView) -> Int { view.subviews.reduce(1) { $0 + count($1) } }
+        TestWait.steady("the window's views", turns: 30) {
+            autoreleasepool {
+                window.layoutSubtreeIfNeeded()
+                return count(window)
             }
         }
     }
