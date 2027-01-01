@@ -109,7 +109,7 @@ final class HarnHostServerTerminalInjectionTests: XCTestCase {
         let handlers = makeServer(projectRoot: sessionRoot, trusted: false).workflowHostHandlers()
         for method in ["inspect_bundle", "inspect_proposal", "run_bundle", "shadow", "patch"] {
             let handler = try XCTUnwrap(handlers[method], method)
-            let answer = await handler(.object(["project_root": .string(scratch.root.path)]))
+            let answer = try await handler(.object(["project_root": .string(scratch.root.path)]))
             XCTAssertEqual(
                 answer.objectValue?["error"]?.stringValue, FolderNotTrusted().errorDescription, method
             )
