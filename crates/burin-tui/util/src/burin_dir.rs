@@ -367,6 +367,29 @@ pub fn ensure_project_burin_subdir(
     Ok(target)
 }
 
+/// The first of `.burin` and the folders of `relative` in it that is a link.
+/// Nothing may be deleted through one: what lies behind it is not this project's.
+#[must_use]
+pub fn linked_folder(
+    project_root: impl AsRef<Path>,
+    relative: impl AsRef<Path>,
+) -> Option<PathBuf> {
+    let mut folder = project_burin_dir(project_root);
+    let is_link = |folder: &Path| {
+        fs::symlink_metadata(folder).is_ok_and(|metadata| metadata.file_type().is_symlink())
+    };
+    if is_link(&folder) {
+        return Some(folder);
+    }
+    for name in relative.as_ref() {
+        folder.push(name);
+        if is_link(&folder) {
+            return Some(folder);
+        }
+    }
+    None
+}
+
 /// First line of the generated marker; also the ownership sentinel.
 #[must_use]
 pub fn marker_header() -> &'static str {
