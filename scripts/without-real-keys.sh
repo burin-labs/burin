@@ -3,8 +3,9 @@
 # `make test` and `make swift-test` use it.
 #
 # The command gets an empty home, where Burin also looks for its settings, and
-# only the variables named below. Cargo keeps its own home for compiling; the programs it runs are
-# not told where that is. CI has nobody's keys, and runs the command as it is.
+# only the variables named below. Cargo keeps its own home for compiling; the
+# programs it runs are not told where that is. CI has nobody's keys, and runs
+# the command as it is.
 set -u
 
 [ -z "${CI:-}" ] || exec "$@"
@@ -27,7 +28,12 @@ while IFS= read -r name; do
     PATH | TMPDIR | USER | LOGNAME | SHELL | TERM | LANG | LC_* | TZ) ;;
     CARGO_* | RUST* | SCCACHE_* | CC | CXX | CFLAGS | CXXFLAGS | DEVELOPER_DIR | SDKROOT | PKG_CONFIG* | MAKE*) ;;
     GIT_CONFIG_COUNT | GIT_CONFIG_KEY_* | GIT_CONFIG_VALUE_*) ;;
-    BURIN_* | HARN_* | PROPTEST_*) ;;
+    # Some of these name a settings or key file of the person. Of the paths,
+    # only those to a program, its source or a cache are kept.
+    HARN_CONFIG_*) continue ;;
+    BURIN_*BIN | BURIN_*BINARY | BURIN_*SOURCE* | BURIN_*REPO* | BURIN_*CACHE* | HARN_BIN | HARN_BINARY | HARN_CACHE_DIR) ;;
+    BURIN_* | HARN_*) case "${!name}" in */* | '~'*) continue ;; esac ;;
+    PROPTEST_*) ;;
     *) continue ;;
   esac
   pass+=("$name=${!name}")

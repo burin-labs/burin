@@ -54,7 +54,7 @@ fn finds_the_planted_key(change: impl FnOnce(&mut Command)) -> bool {
     let project = tempfile::tempdir().unwrap();
     let settings = outside.path().join(".burin");
     std::fs::create_dir(&settings).unwrap();
-    std::fs::write(settings.join(".env"), "OPENAI_API_KEY=made-up\n").unwrap();
+    std::fs::write(settings.join(".env"), "OPENROUTER_API_KEY=made-up\n").unwrap();
     std::fs::write(
         settings.join("config.json"),
         r#"{"privacy":{"inferenceReach":"anyHosted","allowTrainingDiscounts":true}}"#,
@@ -85,7 +85,7 @@ fn finds_the_planted_key(change: impl FnOnce(&mut Command)) -> bool {
         .unwrap();
     let text = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.status.success() || text.contains("OPENAI_API_KEY"),
+        output.status.success() || text.contains("OPENROUTER_API_KEY"),
         "{text}"
     );
     output.status.success()
