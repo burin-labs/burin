@@ -96,14 +96,14 @@ pub fn cleared_with_sessions() -> &'static str {
     crate::localization::translate("tool results, diffs, conversation logs, pasted text and images, refused edits, notes typed with /feedback, and prompt history")
 }
 
-/// What a clear leaves, so that nobody expects it to take back changes.
+/// Chats another program has open are not protected, so the question says so.
 pub fn clear_reaches_open_conversations() -> &'static str {
     crate::localization::translate(
         "A conversation open in another window or in the Mac app goes too.",
     )
 }
 
-#[must_use]
+/// What a clear leaves, so that nobody expects it to take back changes.
 pub fn clear_keeps_checkpoints() -> &'static str {
     crate::localization::translate("Checkpoints stay, so files can still be restored.")
 }
