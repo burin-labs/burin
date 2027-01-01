@@ -301,7 +301,7 @@ public actor DebugAdapterClient {
         let handle = stdoutPipe.fileHandleForReading
         readTask = Task { [weak self] in
             while !Task.isCancelled {
-                let data = handle.availableData
+                let data = handle.nextOutput()
                 if data.isEmpty {
                     try? await Task.sleep(nanoseconds: 10_000_000)
                     continue
@@ -369,10 +369,7 @@ public actor DebugAdapterClient {
     /// the loop; teardown terminates the process to force that EOF.
     private func drainTask(handle: FileHandle) -> Task<Void, Never> {
         Task.detached {
-            while !Task.isCancelled {
-                let data = handle.availableData
-                if data.isEmpty { break }
-            }
+            handle.discardOutput()
         }
     }
 

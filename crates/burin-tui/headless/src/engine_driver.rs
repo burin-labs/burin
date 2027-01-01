@@ -407,7 +407,13 @@ pub fn run_agent_turn(
         .enable_all()
         .build()
         .context("build driver runtime")?;
-    let mut signals = OperatorSignals::install(&runtime, runtime_config.controller_lifeline())?;
+    // An answer given for this run alone does not follow the ledger.
+    let trust = runtime_config
+        .explicit_workspace_trust
+        .is_none()
+        .then(|| burin_tui_util::workspace_trust::TrustWatch::new(project_root));
+    let mut signals =
+        OperatorSignals::install(&runtime, runtime_config.controller_lifeline(), trust)?;
     let canonical_project_root =
         std::fs::canonicalize(project_root).unwrap_or_else(|_| PathBuf::from(project_root));
     let canonical_project_root_text = canonical_project_root.to_string_lossy().into_owned();
@@ -425,6 +431,10 @@ pub fn run_agent_turn(
         eprintln!("{notice}");
     }
     if let Some(notice) = engine_config.project_policy_notice() {
+        eprintln!("{notice}");
+    }
+    if let Some(notice) = burin_tui_util::burin_dir::linked_records_notice(&canonical_project_root)
+    {
         eprintln!("{notice}");
     }
     let python_environment_startup = engine_config.python_environment_startup();

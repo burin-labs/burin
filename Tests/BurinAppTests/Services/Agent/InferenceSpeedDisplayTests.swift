@@ -24,13 +24,9 @@ final class InferenceSpeedDisplayTests: XCTestCase {
     ]
 
     private func assertForcedRestoreClearsSpeed(_ manager: ConversationManager) {
-        let history = ChatHistoryService.shared
-        let previousID = history.activeConversationId
+        let history = manager.chatHistory
         let savedID = history.createConversation(title: "Inference speed restore test")
-        defer {
-            history.deleteConversation(id: savedID)
-            history.activeConversationId = previousID
-        }
+        defer { history.deleteConversation(id: savedID) }
         let panel = LLMPanelView(conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore())
         panel.restoreActiveConversationIfNeeded(force: true)
         XCTAssertEqual(history.activeConversationId, savedID, "the selected saved conversation was restored")

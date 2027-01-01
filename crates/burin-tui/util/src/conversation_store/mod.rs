@@ -186,14 +186,8 @@ pub fn conversation_persistence_selftest(project_root: &str) -> Result<(), Strin
 /// session database. Feedback writes use this path directly, so a healthy
 /// SQLite store cannot prove that feedback snapshots will persist.
 fn feedback_sidecar_write_readback_selftest(project_root: &str) -> Result<()> {
-    let directory = crate::session_catalog::conversations_dir(project_root);
-    std::fs::create_dir_all(&directory).with_context(|| {
-        format!(
-            "create feedback persistence directory {}",
-            directory.display()
-        )
-    })?;
-    private_state::restrict_dir_to_owner(&directory);
+    let directory = crate::burin_dir::ensure_project_burin_subdir(project_root, "conversations")
+        .context("create feedback persistence directory")?;
 
     let probe_name = format!(
         ".persistence-probe-{}-{}",

@@ -1,4 +1,5 @@
 import Foundation
+import AcceptanceSupport
 import XCTest
 import BurinCore
 @testable import BurinApp
@@ -63,10 +64,7 @@ final class ProjectBindingSubmissionTests: XCTestCase {
 
     func testDelayedHistoryProjectionCannotReplaceAnAdmittingFirstPrompt() {
         let manager = ConversationManager()
-        let history = ChatHistoryService.shared
-        let previousID = history.activeConversationId
-        defer { history.activeConversationId = previousID }
-        history.activeConversationId = nil
+        XCTAssertNil(manager.chatHistory.activeConversationId)
         let prompt = ChatEntry(kind: .userMessage, text: "The first prompt is already admitted")
         manager.entries = [prompt]
         manager.admittingTurn = true
@@ -264,48 +262,32 @@ final class ProjectBindingSubmissionTests: XCTestCase {
         XCTAssertFalse(queued.isCurrent(generation: afterStop))
     }
 
-    func testOldHistoryFailureCannotClearTheNewProjectsConversation() async {
-        let entered = expectation(description: "Old project history read reached its loader")
-        let release = DispatchSemaphore(value: 0)
-        let service = ChatHistoryService(canonicalSessionLoader: { _ in
-            entered.fulfill()
-            _ = release.wait(timeout: .now() + 5)
-            throw NSError(domain: "project-binding-test", code: 1)
-        }, retentionSweeper: { _ in throw NSError(domain: "unused-retention", code: 1) })
-        service.projectRoot = "/tmp/first"
-        let loading = Task { await service.loadConversations() }
-        await fulfillment(of: [entered], timeout: 3)
-
-        let newID = UUID()
-        service.projectRoot = "/tmp/second"
-        service.conversations = [SavedConversation(id: newID, title: "New project", messages: [])]
-        service.activeConversationId = newID
-        release.signal()
-        await loading.value
-
-        XCTAssertEqual(service.activeConversationId, newID)
-        XCTAssertEqual(service.conversations.map(\.id), [newID])
+    func testAProjectWithoutChatsBeginsOneForAllItsWindows() async {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let service = ChatHistoryService(projectRoot: root, canonicalSessionLoader: { _ in [] }, retentionSweeper: { _, _ in
+            throw NSError(domain: "unused-retention", code: 1)
+        })
+        service.loadInBackground()
+        service.loadInBackground()
+        await TestWait.until("the chat") { !service.conversations.isEmpty }
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(service.conversations.map(\.id), [service.activeConversationId])
     }
 
     func testRepeatedProjectConfigurationPreservesTheUnsavedFirstConversation() async {
         let reads = MutexBox(initialState: 0)
-        let service = ChatHistoryService(canonicalSessionLoader: { _ in
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let service = ChatHistoryService(projectRoot: root, canonicalSessionLoader: { _ in
             reads.withLock { $0 += 1 }
             return []
-        }, retentionSweeper: { _ in throw NSError(domain: "unused-retention", code: 1) })
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
-        await service.configure(projectRoot: root)
+        }, retentionSweeper: { _, _ in throw NSError(domain: "unused-retention", code: 1) })
+        await service.load()
         let draft = service.createConversation(title: "First prompt awaiting canonical admission")
 
-        await service.configure(projectRoot: root)
+        await service.load()
 
         XCTAssertEqual(reads.withLock { $0 }, 1)
         XCTAssertEqual(service.activeConversationId, draft)
         XCTAssertEqual(service.conversations.map(\.id), [draft])
-
-        await service.configure(projectRoot: root + "-other")
-        XCTAssertEqual(reads.withLock { $0 }, 2)
-        XCTAssertNil(service.activeConversationId)
-        XCTAssertTrue(service.conversations.isEmpty)
     }
 }

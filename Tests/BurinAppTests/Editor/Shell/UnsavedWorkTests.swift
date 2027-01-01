@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import BurinCore
 import SwiftUI
 import XCTest
@@ -19,7 +20,10 @@ final class UnsavedWorkTests: XCTestCase {
     private final class TestWindow {
         let window: DockableWindow
         let services = EditorServices()
-        let files = FileSystemModel()
+        let files = FileSystemModel(preferredLandingScanner: { root in
+            UnsavedWorkTests.gates.withLock { $0[root] }?.pass()
+            return nil
+        })
 
         init() {
             window = DockableWindow(
@@ -35,20 +39,10 @@ final class UnsavedWorkTests: XCTestCase {
         }
     }
 
-    /// Holds a project while it opens, until the test lets it go on.
-    private final class Gate: @unchecked Sendable {
-        private let lock = NSLock()
-        private var waits = false
-        private var isOpen = false
-        var isWaiting: Bool { lock.withLock { waits } }
-        func letGo() { lock.withLock { isOpen = true } }
-        func pass() async {
-            lock.withLock { waits = true }
-            while !lock.withLock({ isOpen }) { try? await Task.sleep(for: .milliseconds(10)) }
-        }
-    }
-
     private var windows: [TestWindow] = []
+    /// A project without saved tabs is open once Burin has looked for a file to
+    /// show first. A gate here holds that search.
+    nonisolated private static let gates = MutexBox<[String: OpeningGate]>(initialState: [:])
     private var directory: URL!
     private var asked: [(files: [String], stopsReply: Bool)] = []
     private var answer = LeaveProjectQuestion.Answer.cancel
@@ -78,6 +72,10 @@ final class UnsavedWorkTests: XCTestCase {
             window.services.documents.closeAll()
         }
         windows = []
+        Self.gates.withLock { gates in
+            gates.values.forEach { $0.letGo() }
+            gates = [:]
+        }
         UserDefaults.standard.set(false, forKey: SettingsRegistry.agentModeEnabled.key)
         try? FileManager.default.removeItem(at: directory)
     }
@@ -147,7 +145,7 @@ final class UnsavedWorkTests: XCTestCase {
         defer { conversation.runtimeState.isProcessing = false }
         XCTAssertEqual(window.files.reanchorWorkspace(to: path("two"), keepsReply: true), .reanchored)
         _ = conversation.reanchorWorkspace(path: path("two"), carryConversation: true, compactTranscript: false)
-        wait { ChatHistoryService.shared.projectRoot == self.path("two") }
+        wait { conversation.chatHistory.isFor(self.path("two")) }
         settle(2)
         XCTAssertTrue(asked.isEmpty)
         XCTAssertEqual(conversation.projectRoot, path("two"))
@@ -321,18 +319,11 @@ final class UnsavedWorkTests: XCTestCase {
     }
 
     func testAProjectThatFinishesOpeningLateLeavesTheNextOnesTabsAlone() throws {
-        for name in ["two", "three"] {
-            var tabs = WorkspaceState.empty
-            tabs.openTabPaths = [path(name + "/notes.txt")]
-            WorkspaceStateManager.shared.saveImmediately(state: tabs, for: Workspace(primaryPath: path(name)))
-        }
+        var tabs = WorkspaceState.empty
+        tabs.openTabPaths = [path("three/notes.txt")]
+        WorkspaceStateManager.shared.saveImmediately(state: tabs, for: Workspace(primaryPath: path("three")))
         let window = try open("one")
-        let (gate, sweep, slow) = (Gate(), ChatHistoryService.shared.retentionSweeper, path("two"))
-        defer { ChatHistoryService.shared.retentionSweeper = sweep }
-        ChatHistoryService.shared.retentionSweeper = { root in
-            if root == slow { await gate.pass() }
-            return try await sweep(root)
-        }
+        let gate = holdOpening(of: "two")
         XCTAssertTrue(window.files.openFolder(at: path("two")))
         wait { gate.isWaiting }
         XCTAssertTrue(window.files.openFolder(at: path("three")))
@@ -347,6 +338,52 @@ final class UnsavedWorkTests: XCTestCase {
         settle(2)
         let saved = WorkspaceStateManager.shared.load(for: Workspace(primaryPath: path("three")))?.openTabPaths ?? []
         XCTAssertEqual(Set(saved), [path("three/notes.txt"), path("three/more.txt")])
+    }
+
+    /// The second project once took over the first one's place in the opening.
+    /// The first then stayed "opening" for good, with every file asked of it.
+    func testAProjectFinishesOpeningWhileAnotherWindowOpensItsOwn() throws {
+        let gate = holdOpening(of: "one")
+        let first = try open("one")
+        wait { gate.isWaiting }
+        let request = ask(for: "one/more.txt", in: "one")
+        XCTAssertFalse(request.follow(in: first.services), "the project was open already")
+
+        let second = try open("two")
+        wait(turns: 300) { second.services.conversation.openingWorkspace == nil }
+        XCTAssertNil(second.services.conversation.openingWorkspace)
+        gate.letGo()
+        wait(turns: 300) { request.follow(in: first.services) }
+        XCTAssertNil(first.services.conversation.openingWorkspace, "the project never finished opening")
+        XCTAssertTrue(request.follow(in: first.services), request.report)
+    }
+
+    func testAFileOpensThoughTheChatsCannotBeLoaded() throws {
+        // Kept here, so that the window uses this one.
+        let services = ProjectServices.at(path("one"))
+        services.chatHistory.canonicalSessionLoader = { _ in throw CocoaError(.fileReadCorruptFile) }
+        try openFile("one/more.txt", in: try open("one"))
+        withExtendedLifetime(services) {}
+    }
+
+    func testAFileThatWaitsForItsProjectIsExplained() throws {
+        let patience = SystemIntegrationActionHandler.patience
+        SystemIntegrationActionHandler.patience = .milliseconds(200)
+        defer { SystemIntegrationActionHandler.patience = patience }
+        let gate = holdOpening(of: "one")
+        let window = try open("one")
+        let request = ask(for: "one/more.txt", in: "one")
+        func isSaid() -> Bool {
+            NotificationManager.shared.notifications.contains {
+                $0.message == "The project is still opening" && $0.detail == "more.txt opens when it is ready."
+            }
+        }
+        wait(turns: 300) { isSaid() }
+        XCTAssertTrue(isSaid())
+        XCTAssertFalse(request.follow(in: window.services))
+        gate.letGo()
+        wait(turns: 300) { request.follow(in: window.services) }
+        XCTAssertTrue(request.follow(in: window.services), request.report)
     }
 
     // MARK: - Closing
@@ -405,10 +442,13 @@ final class UnsavedWorkTests: XCTestCase {
         XCTAssertTrue(window.services.documents.isInWindow)
         XCTAssertEqual(asked.count, 2)
         XCTAssertEqual(unsaved(window), ["edited"])
+        UnsavedChangesManager.shared.updateCrashCopies()
+        XCTAssertEqual(CrashCopies.files(in: directory), ["notes.txt"])
 
         answer = .discard
         button.performClick(nil)
         settle(0.5)
+        XCTAssertEqual(CrashCopies.files(in: directory), [], "a crash would offer what was given up")
         XCTAssertFalse(window.services.documents.isInWindow)
         XCTAssertEqual(asked.count, 3)
         XCTAssertFalse(UnsavedChangesManager.shared.hasUnsavedChanges, "quitting would ask again")
@@ -454,6 +494,13 @@ final class UnsavedWorkTests: XCTestCase {
         window.services.documents.all.values.filter(\.hasUnsavedChanges).map(\.content)
     }
 
+    /// The project stays "opening" until the gate lets it go on.
+    private func holdOpening(of project: String) -> OpeningGate {
+        let gate = OpeningGate()
+        Self.gates.withLock { $0[path(project)] = gate }
+        return gate
+    }
+
     private func open(_ project: String) throws -> TestWindow {
         // A window takes requests from outside once it has started. Wait for
         // that: a slow one would do so after the next, and get its files.
@@ -480,25 +527,38 @@ final class UnsavedWorkTests: XCTestCase {
     @discardableResult
     private func openFile(_ name: String, in window: TestWindow) throws -> DocumentModel {
         XCTAssertTrue(window === windows.last)
-        let project = window.services.conversation.projectRoot
-        XCTAssertTrue(SystemIntegrationActionHandler.shared.handle(.openFile(path: path(name), projectPath: project)))
-        wait { window.services.documents.all[self.path(name)] != nil }
+        let request = ask(for: name, in: String(name.prefix { $0 != "/" }))
+        wait { request.follow(in: window.services) }
+        if window.services.documents.all[path(name)] == nil {
+            // Slow or lost? A slow one still opens the file.
+            request.note("the limit was reached")
+            wait(turns: 600) { request.follow(in: window.services) }
+            XCTFail("\(name) did not open in time. \(request.report)")
+        }
         return try XCTUnwrap(window.services.documents.all[path(name)])
+    }
+
+    /// Asks for a file as Finder does.
+    private func ask(for name: String, in project: String) -> FileRequest {
+        let request = FileRequest(file: path(name), windows: windows.map(\.services))
+        let action = SystemIntegrationAction.openFile(path: path(name), projectPath: path(project))
+        request.note(SystemIntegrationActionHandler.shared.handle(action) ? "a window took the request" : "no window took the request")
+        return request
     }
 
     private func settle(_ seconds: TimeInterval) {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
             autoreleasepool {
-                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                TestWait.oneTurn()
                 for window in windows { window.window.contentView?.layoutSubtreeIfNeeded() }
             }
         }
     }
 
-    /// The app says when it is done. The limit only ends a hang.
-    private func wait(until isDone: () -> Bool) {
-        let end = Date().addingTimeInterval(300)
-        while !isDone(), Date() < end { settle(0.1) }
+    /// The app says when it is done. The limit only ends a hang. It counts the
+    /// turns the app got, not time: a busy machine can pause it for minutes.
+    private func wait(turns: Int = 3000, until isDone: () -> Bool) {
+        for _ in 0..<turns where !isDone() { settle(0.1) }
     }
 }

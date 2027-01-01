@@ -24,15 +24,13 @@ final class IDEEditingIntegrationTests: XCTestCase {
         XCTAssertEqual(document.content, "unsaved local edits")
         document.change(to: original, basedOn: document.content)
         XCTAssertTrue(document.hasUnsavedChanges)
-        let recovery = UnsavedChangesManager.shared
-        let previousRoot = recovery.projectRoot
-        recovery.projectRoot = directory.path
-        defer {
-            recovery.clearCache()
-            recovery.projectRoot = previousRoot
-        }
-        recovery.cacheUnsavedContent()
-        XCTAssertEqual(recovery.restoreCachedContent(for: file.path), document.content)
+        document.projects = [directory.path]
+        func run() -> CrashCopies { CrashCopies(folder: directory.appendingPathComponent("copies")) }
+        let copies = run()
+        copies.update([document])
+        copies.finish()
+        let left = await run().left(in: directory.path)
+        XCTAssertEqual(left.map(\.cachedContent), [document.content])
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), disk)
         await document.save()
         XCTAssertFalse(document.hasUnsavedChanges)

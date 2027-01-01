@@ -82,11 +82,12 @@ final class CompanionWorkspaces {
             try HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: root)).listSessions()
         }.value
         guard stored.contains(where: { $0.id == id }) else { return nil }
+        ProjectServices.existing(at: root)?.chatHistory.cleanUp?.openedSessions.insert(id)
         let client = try await Self.canonicalClient(projectRoot: root)
         let timeline = try await client.fetchCanonicalSessionTimeline(sessionID: id)
         let history = try? await client.fetchCanonicalHistoryBoundaries(sessionID: id)
         guard let manager = newConversation(projectID: root) else { return nil }
-        let entries = ChatHistoryService.shared.restoreEntries(from: ChatHistoryService.shared.savedMessages(from: timeline.nodes, history: history))
+        let entries = manager.chatHistory.restoreEntries(from: manager.chatHistory.savedMessages(from: timeline.nodes, history: history))
         manager.entries = entries
         manager.restoreCanonicalTranscript(entries, sessionID: id)
         manager.rebuildMessageHistory()
@@ -94,15 +95,30 @@ final class CompanionWorkspaces {
         return manager
     }
 
+    /// The project's session server, started when it is not running. It only
+    /// reads and edits stored sessions, so it always runs the bundled pipeline:
+    /// opening a chat must not run code the project ships, trusted or not.
     static func canonicalClient(projectRoot: String) async throws -> LocalAgentServerClient {
         let profile = try PrivacyProfile.loadValidated()
-        let runtime = ExternalHarnRuntime()
         guard let binary = HarnVMBridge.findHarnBinary(config: HarnVMConfig()),
-              let pipeline = HarnVMBridge.resolvePipelineWithFallback(named: "mode/auto", projectRoot: projectRoot) else {
+              let pipeline = HarnVMBridge.resolvePipeline(
+                  named: "mode/auto", projectRoot: projectRoot, workspaceTrust: .untrusted
+              ) else {
             throw LocalAgentServerError.transport("The saved-session runtime is unavailable.")
         }
-        let handle = try await runtime.ensureRunning(plan: .init(workspaceRoot: projectRoot, pipelinePath: pipeline, harnBinaryPath: binary, privacyProfile: profile))
-        return handle.client
+        await ProjectServices.existing(at: projectRoot)?.chatHistory.cleanUp?.makeWay()
+        return try await ProjectSessionServer.shared.client(for: .init(
+            projectRoot: serverRoot(projectRoot), pipelinePath: pipeline, harnBinaryPath: binary, privacyProfile: profile
+        ))
+    }
+
+    static func stopServer(projectRoot: String) async {
+        await ProjectSessionServer.shared.stop(projectRoot: serverRoot(projectRoot))
+    }
+
+    /// One spelling per folder, however it was opened.
+    private static func serverRoot(_ projectRoot: String) -> String {
+        HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: projectRoot)).projectRoot.path
     }
 
     /// Answers an atlas request: the cached atlas at once when there is one and

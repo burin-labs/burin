@@ -4,6 +4,7 @@ import XCTest
 
 @MainActor
 final class OpenDocumentLifetimeTests: XCTestCase {
+    private var window: MountedEditorWindow!
     private var folder: URL!
 
     override func setUp() async throws {
@@ -15,10 +16,29 @@ final class OpenDocumentLifetimeTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        window?.close()
+        window = nil
         try? FileManager.default.removeItem(at: folder)
     }
 
     private func path(_ name: String) -> String { folder.appendingPathComponent(name).path }
+
+    func testTheFirstFileOpenedIsFreedWithItsTab() throws {
+        window = try MountedEditorWindow(files: ["first.txt": "first\n", "second.txt": "second\n"], opensProject: false)
+        window.settle(1)
+        weak var closed: DocumentModel?
+        autoreleasepool {
+            window.open("first.txt")
+            closed = OpenDocuments.document(at: window.path("first.txt"))
+        }
+        XCTAssertNotNil(closed)
+        window.open("second.txt")
+        window.open("first.txt")
+        NotificationCenter.default.post(name: .closeTab, object: nil)
+        window.wait(10) { closed == nil }
+        XCTAssertNil(OpenDocuments.document(at: window.path("first.txt")), "the tab never closed")
+        XCTAssertNil(closed, "the document outlives its tab")
+    }
 
     func testEveryWindowsDocumentsAreFoundAndAFileIsOneDocument() throws {
         let (first, second) = (OpenDocuments(), OpenDocuments())
@@ -45,8 +65,7 @@ final class OpenDocumentLifetimeTests: XCTestCase {
         weak var saved: DocumentModel?
         try autoreleasepool {
             let closing = OpenDocuments()
-            let edited = try closing.open(path("a.txt"))
-            edited.change(to: "unsaved", basedOn: edited.content)
+            try closing.open(path("a.txt")).change(to: "unsaved", basedOn: "a.txt")
             saved = try closing.open(path("b.txt"))
         }
         XCTAssertEqual(OpenDocuments.document(at: path("a.txt"))?.content, "unsaved", "quitting must still ask about it")
@@ -56,6 +75,22 @@ final class OpenDocumentLifetimeTests: XCTestCase {
         XCTAssertEqual(try next.open(path("a.txt")).content, "unsaved")
         next.closeAll()
         XCTAssertNil(OpenDocuments.document(at: path("a.txt")))
+    }
+
+    func testAClosedWindowsFilesAreNoLongerOpen() throws {
+        window = try MountedEditorWindow(files: ["saved.txt": "saved\n", "edited.txt": "edited\n"], opensProject: false)
+        window.settle(1)
+        window.open("saved.txt")
+        window.open("edited.txt")
+        let documents = window.services.documents
+        let (saved, edited) = (window.path("saved.txt"), window.path("edited.txt"))
+        documents.all[edited]?.change(to: "unsaved", basedOn: "edited\n")
+        XCTAssertNotNil(OpenDocuments.document(at: saved))
+        window.close()
+        XCTAssertNil(OpenDocuments.document(at: saved))
+        XCTAssertNotNil(OpenDocuments.document(at: edited))
+        documents.all[edited]?.discardEdits()
+        documents.closeAll()
     }
 
     func testAViewFollowsOnlyThePathItReads() throws {

@@ -22,7 +22,6 @@ struct EditorView: View {
     @StateObject var codeReviewService = CodeReviewService()
     @StateObject var pairReviewService = PairReviewService()
 
-    @State var selectedFilePath: String?
     @State var highlightedDirectoryPath: String?
     @State var openTabPaths: [String] = []
     @State var pinnedTabPaths: Set<String> = []
@@ -74,7 +73,7 @@ struct EditorView: View {
     @State var bottomPanelTab: BottomPanelTab = .terminal
 
     enum BottomPanelTab { case terminal, problems, output }
-    private static let initialLayout = LayoutPreference.load()
+    static var initialLayout = LayoutPreference.load()
     @State var showFileSidebar: Bool = EditorView.initialLayout.showFileSidebar
     @State var showTerminal: Bool = EditorView.initialLayout.showTerminal
     @State var showLLMPanel: Bool = EditorView.initialLayout.showLLMPanel

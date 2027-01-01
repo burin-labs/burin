@@ -37,7 +37,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -331,7 +331,7 @@ fn run_agent_configured(
     stalling_mcp_server: Option<&str>,
 ) -> Run {
     let process_lane = common::acquire_headless_process_lane();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     command
         .arg("headless")
         .arg("--project")

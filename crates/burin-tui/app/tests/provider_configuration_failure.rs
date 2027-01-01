@@ -1,8 +1,6 @@
 //! Provider preparation errors keep typed cause and exclude endpoint credentials.
 
 use serde_json::Value;
-#[cfg(unix)]
-use std::process::Command;
 
 mod common;
 
@@ -30,12 +28,13 @@ fn run_readiness_case(
     catalog: &std::path::Path,
     selector: Option<&str>,
 ) -> std::process::Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     command
         .env_clear()
         .env("HOME", root)
         .env("BURIN_HOME", root.join(".burin"))
         .env("BURIN_SKIP_KEYCHAIN", "1")
+        .env("BURIN_TEST_KEYS_ONLY", "1")
         .env("PATH", "/usr/bin:/bin")
         .env("BURIN_PROVIDER_CATALOG", catalog)
         .env("LOCAL_LLM_BASE_URL", "http://127.0.0.1:1")

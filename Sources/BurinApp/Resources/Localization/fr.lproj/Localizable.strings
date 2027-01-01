@@ -1,5 +1,9 @@
 "Trust this folder to use Git here." = "Faites confiance à ce dossier pour y utiliser Git.";
 "Trust this folder to run its code." = "Faites confiance à ce dossier pour exécuter son code.";
+"Burin stopped this reply because the folder is no longer trusted." = "Burin a arrêté cette réponse, car le dossier n’est plus approuvé.";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "Le code de %@ a changé pendant que Burin travaillait. Rien n’a été remplacé.";
+"Open %@ to accept this edit. Nothing was replaced." = "Ouvrez %@ pour accepter cette modification. Rien n’a été remplacé.";
+"A server it started in the background may still be running." = "Un serveur lancé en arrière-plan est peut-être encore en cours d’exécution.";
 "Code intelligence is off until you trust it." = "L'assistance au code est désactivée tant que vous ne lui faites pas confiance.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Les questions des agents, les approbations et les sessions de workflow terminées, échouées ou manquées apparaîtront ici.";
 "Back to Workflows" = "Retour aux workflows";
@@ -2056,6 +2060,7 @@
 "Omitted" = "Omis";
 "On" = "Activé";
 "On a timer" = "Sur minuterie";
+"On another computer" = "Sur un autre ordinateur";
 "On this Mac" = "Sur ce Mac";
 "On this Mac only" = "Sur ce Mac uniquement";
 "On-device — runs locally, free, no data leaves your Mac." = "Sur l’appareil — fonctionne localement, gratuit, aucune donnée ne quitte votre Mac.";
@@ -2495,7 +2500,7 @@
 "Remove from conversation" = "Supprimer de la conversation";
 "Remove from recent projects" = "Supprimer des projets récents";
 "Remove only" = "Supprimer uniquement";
-"Remove saved sessions and tool output older than this window when a project opens." = "Supprimer les sessions enregistrées et les sorties d’outil plus anciennes que cette fenêtre lorsqu’un projet s’ouvre.";
+"When a project opens, remove chats not used for this long and tool output written before then." = "À l’ouverture d’un projet, supprimer les discussions inutilisées depuis cette durée et les sorties d’outils plus anciennes.";
 "Remove selected configuration" = "Supprimer la configuration sélectionnée";
 "Remove signer" = "Supprimer le signataire";
 "Remove the attached MCP resource from this message" = "Supprimer la ressource MCP jointe de ce message";
@@ -2748,6 +2753,7 @@
 "Runs" = "Exécutions";
 "Runs appear after a trigger dispatches." = "Les exécutions apparaissent après le déclenchement d'un trigger.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "Exécute tout automatiquement. Aucune confirmation. Mode le plus rapide — faites entièrement confiance à l’agent.";
+"Runs on %@, not on this Mac." = "S’exécute sur %1$@, pas sur ce Mac.";
 "Runs on the local %@ provider." = "S’exécute sur le fournisseur local %1$@.";
 "Runtime" = "Temps d’exécution";
 "Runtime environment" = "Environnement d’exécution";
@@ -2786,7 +2792,7 @@
 "Saved keys could not be checked in Keychain. Check that Burin can access Keychain, then retry." = "Les clés enregistrées n’ont pas pu être vérifiées dans le Trousseau. Vérifiez que Burin peut accéder au Trousseau, puis réessayez.";
 "Saved memory." = "Mémoire enregistrée.";
 "Saved rewind content is damaged." = "Le contenu de rembobinage enregistré est endommagé.";
-"Saved sessions, tool results, diffs, and prompt history stay on this Mac. The retention sweep runs before this project’s history is opened." = "Les sessions enregistrées, les résultats d’outils, les diffs et l’historique des invites restent sur ce Mac. Le balayage de rétention s’exécute avant l’ouverture de l’historique de ce projet.";
+"Saved chats, tool results, diffs, and prompt history stay on this Mac. A chat is removed once it has not been used for the chosen time. Tool results, diffs, and logs go by when they were written." = "Les discussions enregistrées, les résultats d’outils, les diffs et l’historique des prompts restent sur ce Mac. Une discussion est supprimée lorsqu’elle n’a pas été utilisée pendant la durée choisie. Pour les résultats d’outils, les diffs et les journaux, c’est leur date d’écriture qui compte.";
 "Saved to" = "Enregistré dans";
 "Saved workspace checkpoint is damaged." = "Le point de contrôle de l’espace de travail enregistré est endommagé.";
 "Saved your change in this window. The current run could not receive it and has been stopped. Send another message to retry." = "Votre modification a été enregistrée dans cette fenêtre. L’exécution en cours n’a pas pu la recevoir et a été arrêtée. Envoyez un autre message pour réessayer.";
@@ -3630,6 +3636,7 @@
 "off" = "désactivé";
 "ok" = "ok";
 "on" = "activé";
+"on another computer" = "sur un autre ordinateur";
 "on this Mac" = "sur ce Mac";
 "over budget" = "au-delà du budget";
 "p50 %@" = "p50 %1$@";
@@ -3992,6 +3999,12 @@
 "Toggle Comment" = "Commenter/décommenter";
 "Could not refresh your chats" = "Impossible d’actualiser vos discussions";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Certaines discussions peuvent manquer ou ne pas être à jour. La discussion ouverte n’est pas affectée.";
+"Loading chats…" = "Chargement des discussions…";
+"Your saved chats could not be loaded. They are still on this Mac, and you can start a new one." = "Impossible de charger vos discussions enregistrées. Elles sont toujours sur ce Mac et vous pouvez en commencer une nouvelle.";
+"This chat’s messages could not be loaded. They are still saved on this Mac." = "Impossible de charger les messages de cette discussion. Ils sont toujours enregistrés sur ce Mac.";
+"“%@” could not be deleted. It is still saved on this Mac." = "Impossible de supprimer « %@ ». L’élément est toujours enregistré sur ce Mac.";
+"“%@” could not be renamed." = "Impossible de renommer « %@ ».";
+"Loading messages…" = "Chargement des messages…";
 "The assistant is still working" = "L’assistant travaille encore";
 "The reply being written now will stop." = "La réponse en cours de rédaction sera interrompue.";
 "Stop Reply" = "Arrêter la réponse";

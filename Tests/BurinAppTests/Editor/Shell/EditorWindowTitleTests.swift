@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import BurinCore
 import SwiftUI
 import XCTest
@@ -50,7 +51,7 @@ final class EditorWindowTitleTests: XCTestCase {
 
     func testTheTitleIsNeverDrawnOverTheHeaders() throws {
         let name = project.lastPathComponent
-        let first = openWindow()
+        let first = openedWindow()
         expectTitle(startingWith: name, in: first, "opening a project")
 
         for file in ["one.txt", "two.txt", "one.txt"] {
@@ -60,6 +61,7 @@ final class EditorWindowTitleTests: XCTestCase {
 
         let document = try XCTUnwrap(opened[0].documents.all.first { $0.key.hasSuffix("one.txt") }?.value)
         document.change(to: document.content + "edited", basedOn: document.content)
+        defer { document.discardEdits() }
         XCTAssertTrue(wait { first.isDocumentEdited })
         expectTitle("\(name) \u{2014} one.txt", in: first, "an unsaved edit")
 
@@ -71,7 +73,7 @@ final class EditorWindowTitleTests: XCTestCase {
         open("two.txt")
         expectTitle("\(name) \u{2014} two.txt", in: first, "leaving full screen")
 
-        let second = openWindow()
+        let second = openedWindow()
         expectTitle(startingWith: name, in: second, "a second window")
         open("one.txt")
         for window in windows { expectTitle("\(name) \u{2014} one.txt", in: window, "a switch with two windows") }
@@ -197,6 +199,14 @@ final class EditorWindowTitleTests: XCTestCase {
         XCTAssertTrue(wait(600) { SystemIntegrationActionHandler.shared.handle(action) })
     }
 
+    /// Waits for the project too, since its last tabs come back at the end.
+    private func openedWindow() -> TitleWindow {
+        let services = EditorServices()
+        let window = openWindow(services)
+        waitUntilOpened(project, services)
+        return window
+    }
+
     private func openWindow(_ services: EditorServices = EditorServices()) -> TitleWindow {
         // Not the window of the test before.
         SystemIntegrationActionHandler.shared.unregister()
@@ -249,7 +259,7 @@ final class EditorWindowTitleTests: XCTestCase {
     private func wait(_ seconds: TimeInterval = 30, until isDone: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(seconds)
         while !isDone(), Date() < end {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            TestWait.oneTurn()
             for window in windows { window.contentView?.layoutSubtreeIfNeeded() }
         }
         return isDone()

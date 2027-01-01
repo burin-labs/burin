@@ -6,6 +6,47 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 pub(super) fn create_dir_all_nofollow(path: &Path) -> io::Result<()> {
+    let (root, names) = split_nofollow(path)?;
+    let mut parents = vec![Directory::open(&root)?];
+    for name in names {
+        let child = parents
+            .last()
+            .expect("root directory")
+            .create_directory(name)?;
+        parents.push(child);
+    }
+    for parent in &parents {
+        parent.validate_current()?;
+    }
+    Ok(())
+}
+
+/// Create `relative` below an existing real folder, each level owner-only, with
+/// no link followed in `root` or below it. The mode is set on the open folder.
+pub(super) fn create_private_dirs_nofollow(root: &Path, relative: &Path) -> io::Result<()> {
+    let mut parents = vec![Directory::open_nofollow(root)?];
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a folder below the given one",
+            ));
+        };
+        let child = parents
+            .last()
+            .expect("given folder")
+            .create_directory(name)?;
+        child.restrict_to_owner();
+        parents.push(child);
+    }
+    for parent in &parents {
+        parent.validate_current()?;
+    }
+    Ok(())
+}
+
+/// The filesystem root of an absolute path, and the names below it.
+fn split_nofollow(path: &Path) -> io::Result<(PathBuf, Vec<&OsStr>)> {
     if !path.is_absolute()
         || path
             .components()
@@ -25,18 +66,7 @@ pub(super) fn create_dir_all_nofollow(path: &Path) -> io::Result<()> {
             _ => unreachable!("traversal was refused"),
         }
     }
-    let mut parents = vec![Directory::open(&root)?];
-    for name in names {
-        let child = parents
-            .last()
-            .expect("root directory")
-            .create_directory(name)?;
-        parents.push(child);
-    }
-    for parent in &parents {
-        parent.validate_current()?;
-    }
-    Ok(())
+    Ok((root, names))
 }
 
 #[derive(Debug)]
@@ -103,8 +133,84 @@ impl Directory {
         })
     }
 
+    /// Open an absolute directory one name at a time, following no link in any
+    /// of them and creating nothing.
+    pub(super) fn open_nofollow(path: &Path) -> io::Result<Self> {
+        let (root, names) = split_nofollow(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let Some((last, parents)) = names.split_last() else {
+                return Self::open(&root);
+            };
+            // Folders on the way need only be passable, not readable.
+            let mut handle = OpenOptions::new()
+                .read(true)
+                .custom_flags(SEARCH_ONLY | libc::O_CLOEXEC)
+                .open(&root)?;
+            for name in parents {
+                handle = open_child(&handle, name, SEARCH_ONLY)?;
+            }
+            Ok(Self {
+                path: path.to_path_buf(),
+                handle: open_child(&handle, last, libc::O_RDONLY | libc::O_DIRECTORY)?,
+            })
+        }
+        #[cfg(windows)]
+        {
+            // Every handle denies rename/deletion of its folder until the last
+            // one is open.
+            let mut parents = vec![Self::open(&root)?];
+            for name in names {
+                let path = parents.last().expect("root directory").path.join(name);
+                let handle = open_windows_directory_nofollow(&path)?;
+                parents.push(Self {
+                    requested_path: path.clone(),
+                    path,
+                    handle,
+                });
+            }
+            Ok(parents.pop().expect("root directory"))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (root, names);
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "opening a directory without following links is unsupported on this platform",
+            ))
+        }
+    }
+
     pub(super) fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Whether the name is itself a link, whatever it leads to.
+    pub(super) fn is_link(&self, name: &OsStr) -> io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let name = name_cstring(name)?;
+            let mut attributes = std::mem::MaybeUninit::<libc::stat>::uninit();
+            let status = unsafe {
+                libc::fstatat(
+                    self.handle.as_raw_fd(),
+                    name.as_ptr(),
+                    attributes.as_mut_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            if status != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mode = unsafe { attributes.assume_init().st_mode };
+            Ok(mode & libc::S_IFMT == libc::S_IFLNK)
+        }
+        #[cfg(not(unix))]
+        {
+            fs::symlink_metadata(self.path.join(name)).map(|metadata| metadata.is_symlink())
+        }
     }
 
     fn create_directory(&self, name: &OsStr) -> io::Result<Self> {
@@ -141,27 +247,13 @@ impl Directory {
         };
         #[cfg(windows)]
         let handle = {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::{
-                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-                FILE_SHARE_WRITE,
-            };
             // Every ancestor handle denies rename/deletion while this path is used.
             match fs::create_dir(&path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
-            let handle = OpenOptions::new()
-                .read(true)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                .open(&path)?;
-            let metadata = handle.metadata()?;
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err(io::Error::other("refuse symlink directory component"));
-            }
-            handle
+            open_windows_directory_nofollow(&path)?
         };
         #[cfg(not(any(unix, windows)))]
         return Err(io::Error::new(
@@ -438,6 +530,24 @@ fn open_windows_directory(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(windows)]
+fn open_windows_directory_nofollow(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let handle = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(path)?;
+    let metadata = handle.metadata()?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(io::Error::other("refuse symlink directory component"));
+    }
+    Ok(handle)
+}
+
+#[cfg(windows)]
 fn windows_identity(handle: &File) -> io::Result<(u32, u32, u32)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -454,6 +564,39 @@ fn windows_identity(handle: &File) -> io::Result<(u32, u32, u32)> {
         information.nFileIndexHigh,
         information.nFileIndexLow,
     ))
+}
+
+/// Opens a folder to go through it, without the right to list it.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const SEARCH_ONLY: libc::c_int = libc::O_SEARCH;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const SEARCH_ONLY: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "android"
+    ))
+))]
+const SEARCH_ONLY: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY;
+
+#[cfg(unix)]
+fn open_child(parent: &File, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let name = name_cstring(name)?;
+    let descriptor = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(descriptor) })
 }
 
 #[cfg(unix)]

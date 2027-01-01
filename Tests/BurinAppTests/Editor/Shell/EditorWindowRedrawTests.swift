@@ -14,12 +14,17 @@ final class EditorWindowRedrawTests: XCTestCase {
     private var window: NSWindow!
     private var directory: URL!
 
+    private var savedLayout: LayoutPreference!
+
     override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("EditorWindowRedraw-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = directory.appendingPathComponent("notes.txt")
         try "one\ntwo\nthree\n".write(to: file, atomically: true, encoding: .utf8)
 
+        // Every pane shows, whatever the last run or the person left.
+        savedLayout = EditorView.initialLayout
+        EditorView.initialLayout = LayoutPreference()
         services = EditorServices()
         hosting = NSHostingView(rootView: EditorView(
             initialProjectPath: nil,
@@ -47,6 +52,7 @@ final class EditorWindowRedrawTests: XCTestCase {
         hosting = nil
         services.documents.closeAll()
         services = nil
+        EditorView.initialLayout = savedLayout
         try FileManager.default.removeItem(at: directory)
     }
 
@@ -77,6 +83,7 @@ final class EditorWindowRedrawTests: XCTestCase {
 
     func testUnsavedEditMarksItsTabWithoutTheWindowBody() throws {
         let document = try XCTUnwrap(services.documents.all.first?.value)
+        defer { document.discardEdits() }
         NotificationCenter.default.post(name: .previewTabPromote, object: nil, userInfo: ["filePath": document.filePath])
         settle(0.5)
         try expect(bodies: 0, changing: tabBar) { step in document.change(to: document.content + "edit \(step)", basedOn: document.content) }

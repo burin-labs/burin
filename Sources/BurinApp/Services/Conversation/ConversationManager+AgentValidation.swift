@@ -86,7 +86,7 @@ extension ConversationManager {
         let settings = SessionTitleSettings.load()
         guard settings.mode != .off else { return }
         guard !titledConversationIDs.contains(convId) else { return }
-        if let current = ChatHistoryService.shared.conversation(id: convId)?.title,
+        if let current = chatHistory.conversation(id: convId)?.title,
            !SessionTitleNaming.isPlaceholder(current) {
             // Already named, by a person or by an earlier run. Leave it alone.
             titledConversationIDs.insert(convId)
@@ -95,7 +95,7 @@ extension ConversationManager {
 
         let openingMessage = ConversationTitleSupport.promptSeed(from: firstUserMsg)
         let recon = reconSummary()
-        let siblings = ChatHistoryService.shared.siblingTitles(excluding: convId)
+        let siblings = chatHistory.siblingTitles(excluding: convId)
         titledConversationIDs.insert(convId)
 
         let projectRoot = projectRoot
@@ -166,7 +166,7 @@ extension ConversationManager {
     /// Writes it as a DERIVED name, so the canonical store keeps a name the user
     /// pinned instead of taking this one.
     private func applyGeneratedTitle(_ title: String, convId: UUID) {
-        ChatHistoryService.shared.applyDerivedTitle(id: convId, title: title)
+        chatHistory.applyDerivedTitle(id: convId, title: title)
     }
 
     private func captureEditBatch() {
@@ -270,7 +270,7 @@ extension ConversationManager {
         }
         let lastAssistantText = entries.last(where: { $0.kind == .assistantText && !$0.text.isEmpty })?.text ?? ""
         let summary = String(lastAssistantText.prefix(500))
-        ChatHistoryService.shared.autoSaveAgentContext(
+        chatHistory.autoSaveAgentContext(
             filesModified: relativePaths,
             summary: summary,
             projectRoot: projectRoot

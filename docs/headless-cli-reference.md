@@ -1762,6 +1762,9 @@ Options:
   -y, --yes
           Confirm a destructive action (`clear`) without a prompt
 
+      --keep <SESSION_ID>
+          Session to keep however old it is (`sweep` only). Repeat for more.
+
   -o, --out <OUT>
           Output bundle path (`export`/`import`)
 

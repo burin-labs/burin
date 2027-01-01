@@ -31,8 +31,7 @@ extension EditorView {
         if oldWorkspace?.primary.path != newWorkspace?.primary.path { leaveProjectTabs(of: oldWorkspace) }
         let opening = beginOpening(newWorkspace?.primary.path)
         defer { finishOpening(opening) }
-        await configureConversation()
-        guard isStill(opening, newWorkspace?.primary.path) else { return }
+        configureConversation()
         configuredConversationRoot = newWorkspace?.primary.path
         guard let workspace = newWorkspace else { return }
         let root = workspace.primary.path
@@ -42,12 +41,7 @@ extension EditorView {
         if trustLevel.allowsProjectCapabilities {
             WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
         }
-        await ChatHistoryService.shared.configure(projectRoot: root)
-        guard isStill(opening, root),
-              ChatHistoryService.shared.projectRoot == root else { return }
-        if ChatHistoryService.shared.conversations.isEmpty {
-            ChatHistoryService.shared.createConversation()
-        }
+        conversation.chatHistory.loadInBackground()
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()
 
@@ -64,6 +58,7 @@ extension EditorView {
         // Detect worktree context and propagate to agent
         Task {
             let ctx = await gitService.detectWorktreeContext(at: root)
+            guard fileSystem.workspace?.primary.path == root else { return }
             if ctx.isWorktree, let mainPath = ctx.mainRepoPath {
                 conversation.worktreeInfo = WorktreeContext(
                     isWorktree: true,

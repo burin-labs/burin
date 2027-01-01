@@ -24,8 +24,10 @@ struct SessionDrawer: View {
 
             Divider()
 
+            ChatListStatus(chatHistory: chatHistory)
+
             if chatHistory.conversations.isEmpty {
-                emptyState
+                if chatHistory.listState == .loaded { emptyState } else { Spacer() }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
@@ -39,24 +41,7 @@ struct SessionDrawer: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .accessibilityIdentifier("dispatcher-session-drawer")
-        .confirmationDialog(
-            pendingDelete.map { L10n.Sessions.deleteTitle($0.title) } ?? L10n.Sessions.delete,
-            isPresented: Binding(
-                get: { pendingDelete != nil },
-                set: { if !$0 { pendingDelete = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let conversation = pendingDelete {
-                Button(L10n.Sessions.delete, role: .destructive) {
-                    onDelete(conversation.id)
-                    pendingDelete = nil
-                }
-            }
-            Button(L10n.Sessions.cancel, role: .cancel) { pendingDelete = nil }
-        } message: {
-            Text(L10n.Sessions.deleteMessage)
-        }
+        .confirmsDeletion(of: $pendingDelete, delete: onDelete)
     }
 
     private var header: some View {
@@ -245,5 +230,22 @@ struct SessionDrawer: View {
             return last.text
         }
         return L10n.Sessions.noMessages
+    }
+}
+
+extension View {
+    /// Asks before a saved chat and its messages are deleted.
+    func confirmsDeletion(of chat: Binding<SavedConversation?>, delete: @escaping (UUID) -> Void) -> some View {
+        confirmationDialog(
+            chat.wrappedValue.map { L10n.Sessions.deleteTitle($0.title) } ?? L10n.Sessions.delete,
+            isPresented: Binding(get: { chat.wrappedValue != nil }, set: { if !$0 { chat.wrappedValue = nil } }),
+            titleVisibility: .visible,
+            presenting: chat.wrappedValue
+        ) { chat in
+            Button(L10n.Sessions.delete, role: .destructive) { delete(chat.id) }
+            Button(L10n.Sessions.cancel, role: .cancel) {}
+        } message: { _ in
+            Text(L10n.Sessions.deleteMessage)
+        }
     }
 }

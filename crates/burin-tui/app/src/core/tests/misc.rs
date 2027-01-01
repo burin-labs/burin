@@ -29,6 +29,28 @@ fn startup_persistence_probe_sets_typed_failure_and_sticky_notice() {
         .is_some_and(|notice| matches!(notice.kind, burin_tui_state::NoticeKind::Sticky)));
 }
 
+/// The startup notice already names a linked folder, so this adds no second one.
+#[cfg(unix)]
+#[test]
+fn a_linked_records_folder_raises_no_second_persistence_notice() {
+    let root = crate::core::tests::canonical_tempdir().expect("tempdir");
+    let (project, other) = (root.path().join("project"), root.path().join("other"));
+    std::fs::create_dir(&project).expect("project");
+    std::fs::create_dir(&other).expect("other folder");
+    std::os::unix::fs::symlink(&other, project.join(".burin")).expect("link");
+    let mut app = App::new_with_project_root(project.to_string_lossy().to_string());
+    app.session_id = Some("session-linked-records".to_string());
+
+    app.initialize_session_persistence();
+
+    assert!(matches!(
+        app.persistence_state,
+        ConversationPersistenceState::Failed { .. }
+    ));
+    assert_eq!(app.notice_text(), None);
+    assert_eq!(std::fs::read_dir(&other).expect("other folder").count(), 0);
+}
+
 #[test]
 fn feedback_write_failure_sets_typed_failure_and_sticky_notice() {
     let root = crate::core::tests::canonical_tempdir().expect("tempdir");

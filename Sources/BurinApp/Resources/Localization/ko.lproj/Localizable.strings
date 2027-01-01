@@ -1,5 +1,9 @@
 "Trust this folder to use Git here." = "여기서 Git을 사용하려면 이 폴더를 신뢰하세요.";
 "Trust this folder to run its code." = "코드를 실행하려면 이 폴더를 신뢰하세요.";
+"Burin stopped this reply because the folder is no longer trusted." = "폴더를 더 이상 신뢰하지 않으므로 Burin이 이 답변을 중지했습니다.";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "Burin이 작업하는 동안 %@의 코드가 변경되었습니다. 바뀐 내용은 없습니다.";
+"Open %@ to accept this edit. Nothing was replaced." = "이 편집을 수락하려면 %@ 파일을 여세요. 바뀐 내용은 없습니다.";
+"A server it started in the background may still be running." = "백그라운드에서 시작한 서버가 아직 실행 중일 수 있습니다.";
 "Code intelligence is off until you trust it." = "신뢰할 때까지 코드 지원이 꺼져 있습니다.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "에이전트 질문, 승인, 완료되거나 실패하거나 놓친 워크플로 세션이 여기에 표시됩니다.";
 "Back to Workflows" = "워크플로로 돌아가기";
@@ -2056,6 +2060,7 @@
 "Omitted" = "생략됨";
 "On" = "켬";
 "On a timer" = "타이머 기준";
+"On another computer" = "다른 컴퓨터에서";
 "On this Mac" = "이 Mac에서";
 "On this Mac only" = "이 Mac에서만";
 "On-device — runs locally, free, no data leaves your Mac." = "기기 내 — 로컬에서 실행되며, 무료이고, 데이터가 Mac을 벗어나지 않습니다.";
@@ -2495,7 +2500,7 @@
 "Remove from conversation" = "대화에서 제거";
 "Remove from recent projects" = "최근 프로젝트에서 제거";
 "Remove only" = "제거만";
-"Remove saved sessions and tool output older than this window when a project opens." = "프로젝트가 열릴 때 이 기간보다 오래된 저장된 세션과 도구 출력을 제거합니다.";
+"When a project opens, remove chats not used for this long and tool output written before then." = "프로젝트를 열 때 이 기간 동안 사용하지 않은 채팅과 그 이전에 작성된 도구 출력을 제거합니다.";
 "Remove selected configuration" = "선택한 구성 제거";
 "Remove signer" = "서명자 제거";
 "Remove the attached MCP resource from this message" = "이 메시지에서 첨부된 MCP 리소스 제거";
@@ -2748,6 +2753,7 @@
 "Runs" = "실행";
 "Runs appear after a trigger dispatches." = "트리거가 실행된 후 실행 항목이 나타납니다.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "모든 것을 자동으로 실행합니다. 확인 없음. 가장 빠른 모드 — 에이전트를 완전히 신뢰합니다.";
+"Runs on %@, not on this Mac." = "이 Mac이 아니라 %1$@에서 실행됩니다.";
 "Runs on the local %@ provider." = "로컬 %1$@ 제공자에서 실행됩니다.";
 "Runtime" = "런타임";
 "Runtime environment" = "런타임 환경";
@@ -2786,7 +2792,7 @@
 "Saved keys could not be checked in Keychain. Check that Burin can access Keychain, then retry." = "저장된 키를 Keychain에서 확인할 수 없습니다. Burin이 Keychain에 접근할 수 있는지 확인한 후 다시 시도하세요.";
 "Saved memory." = "기억이 저장되었습니다.";
 "Saved rewind content is damaged." = "저장된 되감기 내용이 손상되었습니다.";
-"Saved sessions, tool results, diffs, and prompt history stay on this Mac. The retention sweep runs before this project’s history is opened." = "저장된 세션, 도구 결과, diff, 프롬프트 기록은 이 Mac에 유지됩니다. 보존 정리 작업은 이 프로젝트의 기록이 열리기 전에 실행됩니다.";
+"Saved chats, tool results, diffs, and prompt history stay on this Mac. A chat is removed once it has not been used for the chosen time. Tool results, diffs, and logs go by when they were written." = "저장된 채팅, 도구 결과, diff 및 프롬프트 기록은 이 Mac에 남습니다. 선택한 기간 동안 사용하지 않은 채팅은 제거됩니다. 도구 결과, diff 및 로그는 작성된 시점을 기준으로 합니다.";
 "Saved to" = "저장 위치";
 "Saved workspace checkpoint is damaged." = "저장된 작업 공간 체크포인트가 손상되었습니다.";
 "Saved your change in this window. The current run could not receive it and has been stopped. Send another message to retry." = "이 창의 변경 사항이 저장되었습니다. 현재 실행은 이를 받을 수 없어 중지되었습니다. 다시 시도하려면 새 메시지를 보내세요.";
@@ -3630,6 +3636,7 @@
 "off" = "끔";
 "ok" = "확인";
 "on" = "켬";
+"on another computer" = "다른 컴퓨터에서";
 "on this Mac" = "이 Mac에서";
 "over budget" = "예산 초과";
 "p50 %@" = "p50 %1$@";
@@ -3992,6 +3999,12 @@
 "Toggle Comment" = "주석 전환";
 "Could not refresh your chats" = "채팅을 새로 고칠 수 없습니다";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "일부 채팅이 누락되었거나 오래되었을 수 있습니다. 열려 있는 채팅에는 영향이 없습니다.";
+"Loading chats…" = "채팅을 불러오는 중…";
+"Your saved chats could not be loaded. They are still on this Mac, and you can start a new one." = "저장된 채팅을 불러올 수 없습니다. 채팅은 이 Mac에 그대로 있으며 새 채팅을 시작할 수 있습니다.";
+"This chat’s messages could not be loaded. They are still saved on this Mac." = "이 채팅의 메시지를 불러올 수 없습니다. 메시지는 이 Mac에 그대로 저장되어 있습니다.";
+"“%@” could not be deleted. It is still saved on this Mac." = "‘%@’을(를) 삭제할 수 없습니다. 이 Mac에 그대로 저장되어 있습니다.";
+"“%@” could not be renamed." = "‘%@’의 이름을 변경할 수 없습니다.";
+"Loading messages…" = "메시지를 불러오는 중…";
 "The assistant is still working" = "어시스턴트가 아직 작업 중입니다";
 "The reply being written now will stop." = "작성 중인 답변이 중지됩니다.";
 "Stop Reply" = "답변 중지";

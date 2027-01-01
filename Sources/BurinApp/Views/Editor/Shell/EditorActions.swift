@@ -48,6 +48,7 @@ extension EditorView {
 
     func saveWithFormatting(doc: DocumentModel, path: String) async {
         let formatter = FormatterService.shared
+        doc.willSave.send()
 
         // Trim trailing whitespace before saving
         if formatter.trimTrailingWhitespace {
@@ -99,7 +100,8 @@ extension EditorView {
     @discardableResult
     private func ensureDocumentLoaded(for path: String) -> Bool {
         do {
-            try openDocuments.open(path)
+            let document = try openDocuments.open(path)
+            if let root = fileSystem.rootPath { document.projects.insert(root) }
         } catch {
             NotificationManager.shared.addNotification(.error("Could not open \(error.fileName)", detail: error.reason))
             if selectedFilePath == path { selectedFilePath = openTabPaths.last }
@@ -109,24 +111,23 @@ extension EditorView {
         return true
     }
 
-    func restoreRecoveredFiles(_ files: [RecoverableFile]) {
+    func restoreRecoveredFiles(_ files: [RecoverableFile], of offered: [RecoverableFile]) {
+        var restored: [String] = []
         for file in files {
-            openFile(at: file.originalPath)
-            guard let doc = openDocuments[file.originalPath] else { continue }
+            let path = file.destination(openDocuments: OpenDocuments.everywhere)
+            openFile(at: path)
+            guard let doc = openDocuments[path] else { continue }
+            // One step, so that Undo brings back what was there.
             if !doc.content.isSameText(as: file.cachedContent) {
                 doc.change(to: file.cachedContent, basedOn: doc.content)
             }
+            if file.isDraft { doc.markAsUnsavedDraft() }
+            restored.append(path)
         }
-        if let first = files.first {
-            selectedFilePath = first.originalPath
-        }
-    }
-
-    func discardRecoveredFiles(_ files: [RecoverableFile]) {
-        for file in files {
-            guard let doc = openDocuments[file.originalPath] else { continue }
-            doc.reloadFromDiskSync()
-        }
+        if let first = restored.first { selectedFilePath = first }
+        // The text has a new copy before the old one goes.
+        UnsavedChangesManager.shared.updateCrashCopies()
+        CrashCopies.shared.restored(files, of: offered)
     }
 
     func openFile(at path: String) {
@@ -626,8 +627,7 @@ extension EditorView {
         guard let workspace = fileSystem.workspace else { return }
         // Until the last tabs are back, saving would lose them.
         if restoredRoot == workspace.primary.path { workspaceManager.save(state: currentWorkspaceState(), for: workspace) }
-        // Cache unsaved content for crash recovery
-        UnsavedChangesManager.shared.cacheUnsavedContent()
+        UnsavedChangesManager.shared.updateCrashCopies()
     }
 
     /// Keeps a project's tabs for next time and closes them.
@@ -709,13 +709,14 @@ extension EditorView {
         }
     }
 
-    func openInitialProjectLandingIfNeeded() async {
+    /// Meanwhile the person may open something, or another project, which has
+    /// nothing open either and must not get this one's file.
+    func openInitialProjectLandingIfNeeded(_ opening: UUID?, of root: String?) async {
         guard hasNothingOpen else { return }
 
-        if let preferred = await fileSystem.preferredLandingFilePath() {
-            // The scan yielded the main actor, so re-check that the user has
-            // not opened something in the meantime.
-            guard hasNothingOpen else { return }
+        let preferred = await fileSystem.preferredLandingFilePath()
+        guard isStill(opening, root), hasNothingOpen else { return }
+        if let preferred {
             openFile(at: preferred)
             selectedFilePath = preferred
             projectLandingSuggestions = []
@@ -723,7 +724,7 @@ extension EditorView {
         }
 
         let suggestions = await fileSystem.landingSuggestions(limit: 3)
-        guard hasNothingOpen else { return }
+        guard isStill(opening, root), hasNothingOpen else { return }
         projectLandingSuggestions = suggestions
     }
 
@@ -738,7 +739,7 @@ extension EditorView {
             && !isHomeTabActive
     }
 
-    func configureConversation() async {
+    func configureConversation() {
         guard let workspace = fileSystem.workspace else { return }
         let root = workspace.primary.path
         lspManager.configure(projectRoot: root)
@@ -756,9 +757,9 @@ extension EditorView {
         if !conversation.entries.isEmpty {
             conversation.compressHistoryIfNeeded()
         }
-        // Last, because it walks the project tree: everything above is cheap
-        // and should land before the launcher finishes detecting (bc#6610).
-        await RunConfigurationManager.shared.loadForProject(root)
+        // Nothing waits for these: the search walks the project and asks Harn,
+        // which may not answer. Saved commands are there at once.
+        Task { await RunConfigurationManager.shared.loadForProject(root) }
     }
 
     func launchPreferredRunConfiguration() {

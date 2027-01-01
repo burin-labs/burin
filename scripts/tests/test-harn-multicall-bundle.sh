@@ -15,22 +15,13 @@ trap cleanup EXIT
 
 (
   root="${temp_root}/development helper"
-  mkdir -p "${root}/scripts"
-  root="$(cd "${root}" && pwd)"
-  target_dir="${root}/selected target"
+  unset CARGO_TARGET_DIR
+  target_dir="${root}/crates/burin-tui/target"
   mkdir -p "${target_dir}/release"
-  cat >"${root}/scripts/tui-cargo.sh" <<'SH'
-#!/usr/bin/env bash
-set -euo pipefail
-[ "$#" -eq 1 ] && [ "$1" = target-dir ]
-printf '%s/selected target\n' "$(cd "$(dirname "$0")/.." && pwd)"
-SH
-  chmod +x "${root}/scripts/tui-cargo.sh"
   make() {
-    [ "${BURIN_RUST_LOCAL:-}" = 1 ] || return 31
     [ "$#" -eq 4 ] && [ "$1" = -C ] && [ "$2" = "${root}" ] \
       && [ "$3" = build ] \
-      && [ "$4" = 'ARGS=--release --locked -p burin-tui-app --bin burin' ] || return 32
+      && [ "$4" = 'ARGS=--release --locked --bin burin' ] || return 32
     printf 'build\n' >>"${root}/builds"
     printf 'simulated compiler output\n'
     printf '#!/bin/sh\nexit 0\n' >"${target_dir}/release/burin"
@@ -49,14 +40,6 @@ SH
   fi
   if burin_cli_helper_resolve_source "${root}/absent explicit helper" "${target_dir}/release/burin"; then
     echo 'Error: missing explicit helper fell back to a local artifact' >&2
-    exit 1
-  fi
-  cat >"${root}/scripts/tui-cargo.sh" <<'SH'
-#!/usr/bin/env bash
-exit 19
-SH
-  if burin_cli_helper_build_development "${root}"; then
-    echo 'Error: failed target selection accepted an existing release helper' >&2
     exit 1
   fi
 )

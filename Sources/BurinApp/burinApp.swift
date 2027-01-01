@@ -597,6 +597,8 @@ extension Notification.Name {
     static let editorCursorMoved = Notification.Name("burin.editorCursorMoved")
     static let editorVisibleRangeChanged = Notification.Name("burin.editorVisibleRangeChanged")
     static let editorContentDidChange = Notification.Name("burin.editorContentDidChange")
+    /// The language server now has the current text of `userInfo["filePath"]`: ask it again.
+    static let editorTextSettled = Notification.Name("burin.editorTextSettled")
     static let probeTypecheckSelection = Notification.Name("burin.probeTypecheckSelection")
 
     // MARK: - AI & Agent
@@ -777,10 +779,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             logger.info("Skipping UserNotifications setup because Burin is not running from an app bundle")
         }
 
-        // Crash detection: check before overwriting PID
-        CrashDetectionService.shared.checkForCrash()
-        CrashDetectionService.shared.writePID()
-
         // Start periodic auto-save
         AutoSaveService.shared.start()
 
@@ -865,13 +863,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // Stop auto-save and clear PID (graceful shutdown)
         AutoSaveService.shared.stop()
-        CrashDetectionService.shared.clearPID()
         WorkspaceStateManager.shared.finishSaving()
 
-        // Graceful shutdown should not create a new recovery session.
-        UnsavedChangesManager.shared.clearCache()
+        // Everything was saved, or the person chose not to.
+        CrashCopies.shared.update([])
+        CrashCopies.shared.finish()
 
         logSinkToken?.unregister()
         logSinkToken = nil

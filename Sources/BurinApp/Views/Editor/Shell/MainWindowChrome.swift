@@ -25,6 +25,13 @@ final class WindowButtonSpace: ObservableObject {
 extension NSWindow {
     /// True for a window that holds a project, not Settings or a panel.
     var isProjectWindow: Bool { toolbar?.identifier == MainWindowChrome.toolbarIdentifier }
+
+    /// True while the person works in a different project window. Its editors
+    /// can still move, when that window edits a file both show.
+    var isBehindAnotherProject: Bool {
+        guard let key = NSApp.keyWindow, key !== self else { return false }
+        return key.isProjectWindow
+    }
 }
 
 /// Merges the pane headers into the system title bar.
@@ -45,7 +52,7 @@ struct MainWindowChrome: NSViewRepresentable {
     let documents: OpenDocuments
     let buttonSpace: WindowButtonSpace
     let conversation: ConversationManager
-    var didMove: (NSWindow) -> Void = { _ in }
+    var didMove: (NSWindow?) -> Void = { _ in }
     var mayClose: () -> Bool = { true }
     var willClose: () -> Void = {}
 
@@ -64,6 +71,10 @@ struct MainWindowChrome: NSViewRepresentable {
         view.didMove = didMove
         view.mayClose = mayClose
         view.willClose = willClose
+        if let window = view.window {
+            conversation.isInWindow = true
+            didMove(window)
+        }
         view.apply()
         view.follow(documents)
     }
@@ -75,7 +86,7 @@ struct MainWindowChrome: NSViewRepresentable {
         var headersFillTitleBar = true
         weak var buttonSpace: WindowButtonSpace?
         weak var conversation: ConversationManager?
-        var didMove: (NSWindow) -> Void = { _ in }
+        var didMove: (NSWindow?) -> Void = { _ in }
         var mayClose: () -> Bool = { true }
         var willClose: () -> Void = {}
         private var systemClose: (target: AnyObject?, action: Selector?)?
@@ -87,6 +98,8 @@ struct MainWindowChrome: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             documents?.isInWindow = window != nil
+            conversation?.isInWindow = window != nil
+            didMove(window)
             apply()
             showEdited()
             observeWindow()
@@ -147,7 +160,6 @@ struct MainWindowChrome: NSViewRepresentable {
         private func observeWindow() {
             windowEvents = []
             guard let window else { return }
-            didMove(window)
             func on(_ name: Notification.Name, _ action: @escaping (BindingView, NSWindow) -> Void) {
                 // Naming the window as the publisher's object would keep it, and
                 // everything in it, alive after it closes.

@@ -26,6 +26,7 @@ final class EditorServices: ObservableObject {
     let autoSaveService = AutoSaveService.shared
 
     let documents = OpenDocuments()
+    let selection = SelectedFile()
     let caret = EditorCaret()
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
@@ -59,7 +60,11 @@ final class EditorServices: ObservableObject {
         if conversation.isProcessing { conversation.cancelCurrentOperation() }
         // Quitting must not ask again about edits just given up, but has to
         // about those nobody was asked about.
-        if didAnswerForEdits { documents.closeAll() }
+        if didAnswerForEdits {
+            documents.closeAll()
+            // Nor may a crash offer them again.
+            UnsavedChangesManager.shared.updateCrashCopies()
+        }
         documents.isInWindow = false
     }
 }
@@ -79,6 +84,11 @@ extension EditorView {
     var harnNotebookRunner: HarnNotebookRunner { services.harnNotebookRunner }
     var caret: EditorCaret { services.caret }
     var openDocuments: OpenDocuments { services.documents }
+    var selectedFilePath: String? {
+        get { services.selection.path }
+        nonmutating set { services.selection.path = newValue }
+    }
+    var selectedFileBinding: Binding<String?> { Bindable(services.selection).path }
     var paneSizes: WorkbenchPaneSizes { services.paneSizes }
 
     var secrets: SecretsManager { .shared }

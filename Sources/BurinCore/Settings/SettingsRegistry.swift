@@ -294,7 +294,7 @@ public enum SettingsRegistry {
         category: .privacy,
         section: "Local history",
         title: "Keep local project history",
-        help: "Remove saved sessions and tool output older than this window when a project opens.",
+        help: "When a project opens, remove chats not used for this long and tool output written before then.",
         keywords: ["history", "retention", "privacy", "delete", "forget", "sessions"],
         synonyms: ["clear history", "data retention", "forget project"],
         valueType: .integer,
