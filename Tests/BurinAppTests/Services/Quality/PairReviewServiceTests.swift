@@ -47,5 +47,18 @@ final class PairReviewServiceTests: XCTestCase {
 
         XCTAssertTrue(diff.contains("+++ b/prüfen.txt"), diff)
         XCTAssertTrue(diff.contains("+++ b/two words.txt"), diff)
+
+        // The person's own settings change neither the names nor the format.
+        for setting in [
+            ["diff.external", "echo"], ["color.ui", "always"], ["diff.noprefix", "true"],
+            ["diff.mnemonicPrefix", "true"]
+        ] {
+            _ = await git.runGit(["config"] + setting, at: root.path)
+            let plain = await git.runGit(["diff", "HEAD"], at: root.path)
+            XCTAssertNotEqual(plain, diff, "\(setting[0]) has to change a plain diff")
+            let same = await git.reviewDiff("HEAD", at: root.path)
+            XCTAssertEqual(same, diff, setting[0])
+            _ = await git.runGit(["config", "--unset", setting[0]], at: root.path)
+        }
     }
 }

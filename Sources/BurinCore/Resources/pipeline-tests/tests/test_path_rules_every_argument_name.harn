@@ -631,6 +631,17 @@ pipeline test_a_diff_with_unusual_names_follows_the_rules(harness: Harness) {
       assert(shown.contains("plan ü.txt") && shown.contains("plan y.txt"), shown)
       assert(shown.contains("text of offen ü.txt") && shown.contains("text of offen y.txt"), shown)
       assert(!shown.contains("text of mit"), "a name Git still quotes stays held back: " + shown)
+      // A tab in a name makes Git quote it, in the rename lines as well.
+      const moved = "diff --git \"a/team/a\\tb\" \"b/team/c\\td\"\nsimilarity index 50%\n"
+        + "rename from \"team/a\\tb\"\nrename to \"team/c\\td\"\n"
+      for names in ["", "--- \"a/team/a\\tb\"\n+++ \"b/team/c\\td\"\n"] {
+        const quoted = diff_to_show(harness, moved + names + "@@ -1 +1 @@\n+${MARK}")
+        assert(!quoted.contains(MARK) && quoted.contains("can't be checked"), quoted)
+      }
+      // Text that belongs to no file, as another diff program writes it.
+      const loose = diff_to_show(harness, "plan.txt --- Text\n1 ${MARK}\n" + diff)
+      assert(!loose.contains(MARK) && loose.contains("names no file"), loose)
+      assert(loose.contains("text of offen y.txt"), loose)
     },
   )
 }
@@ -672,6 +683,78 @@ pipeline test_an_instruction_link_out_of_the_project_is_named_and_not_read(harne
           assert(len(named) == 1 && named[0]?.path == "linked/AGENTS.md", text)
         },
       )
+    },
+  )
+}
+
+/** The instructions of a run for a person whose home folder is `home`. */
+fn instructions_with_home(harness: Harness, root: string, home: string) -> dict {
+  return with_capability_fixtures(
+    harness.testing,
+    [
+      // A new scope hides the outer one, so the run's rules are given again.
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {approval_policy: {rules: [PLAN_RULE]}},
+      },
+      {capability: "workspace", method: "project_root", result: root},
+      {capability: "fs", method: "home_dir", result: home},
+    ],
+    { _ -> hierarchical_agent_instructions_result(harness, 4000) },
+  )
+}
+
+pipeline test_personal_instructions_leave_the_projects_own_in_place(harness: Harness) {
+  in_project(
+    harness,
+    [PLAN_RULE],
+    { _call, root, _at ->
+      with_temp_dir(
+        harness.fs,
+        { home ->
+          harness.fs.mkdir(path_join(home, ".burin"))
+          harness.fs.write_text(path_join(home, ".burin/AGENTS.md"), "HOME-RULES\n")
+          harness.fs.write_text(path_join(home, ".burin/more.md"), "HOME-MORE\n")
+          harness.fs.write_text(
+            path_join(root, "AGENTS.md"),
+            "PROJECT-RULES\nAsk @someone or mail a@example.invalid\n",
+          )
+          sh(
+            harness,
+            root,
+            "ln -s AGENTS.md CLAUDE.md && mkdir big && head -c 4194400 /dev/zero | tr '\\0' x > big/AGENTS.md",
+          )
+          const plain = instructions_with_home(harness, root, home)
+          for text in ["PROJECT-RULES", "HOME-RULES"] {
+            assert(plain.rendered.contains(text), text + json_stringify(plain.sources))
+          }
+          harness.fs.write_text(path_join(home, ".burin/AGENTS.md"), "HOME-RULES\n@more.md\n")
+          const nested = instructions_with_home(harness, root, home)
+          for text in ["PROJECT-RULES", "HOME-RULES", "HOME-MORE"] {
+            assert(nested.rendered.contains(text), text + json_stringify(nested.sources))
+          }
+        },
+      )
+    },
+  )
+}
+
+pipeline test_a_personal_file_does_not_bring_in_a_protected_one(harness: Harness) {
+  in_project(
+    harness,
+    [PLAN_RULE],
+    { _call, root, _at ->
+      harness.fs.mkdir(path_join(root, ".burin"))
+      harness.fs.write_text(path_join(root, ".burin/AGENTS.md"), "HOME-RULES\n@step.md\n")
+      harness.fs.write_text(path_join(root, ".burin/step.md"), "STEP\n@../src/../plan.txt\n")
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "PROJECT-RULES for @someone\n")
+      // A personal file imports only from the home folder, so that holds the project here.
+      const given = instructions_with_home(harness, root, root)
+      const text = json_stringify(given)
+      assert(!text.contains(MARK), text)
+      assert(given.rendered.contains("PROJECT-RULES"), text)
+      assert(given.sources.any({ file -> file.skipped == "path_rule" }), text)
     },
   )
 }

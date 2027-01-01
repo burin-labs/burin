@@ -162,4 +162,17 @@ mod tests {
         assert!(!projected.contains("kept-"), "{projected}");
         assert!(projected.contains("shown-1") && projected.contains("shown-2"));
     }
+
+    #[test]
+    fn a_rename_with_quoted_names_follows_the_rules() {
+        // Git quotes a tab in every line that names the file, and bytes that aren't text.
+        let rename = |from: &str, to: &str| {
+            format!("diff --git \"a/{from}\" b/{to}\nsimilarity index 50%\nrename from \"{from}\"\nrename to {to}\n--- \"a/{from}\"\n+++ b/{to}\n@@ -1 +1 @@\n-old\n+kept\n")
+        };
+        let protected = ProtectedPaths::new(|path| path.starts_with("team/"));
+        for from in ["team/a\\tb.txt", "team/a\\\"b.txt", "team/a\\377.txt"] {
+            let projected = project_review_diff(&rename(from, "open.txt"), &protected);
+            assert!(!projected.contains("kept"), "{projected}");
+        }
+    }
 }

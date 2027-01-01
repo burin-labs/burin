@@ -199,7 +199,12 @@ pub fn diff_to_show(harness: Harness, diff: string) -> string {
   for lines in sections {
     const paths = diff_section_paths(lines)
     const header = lines[0] ?? ""
-    if header.starts_with("diff --git ") && len(paths) == 0 {
+    if !header.starts_with("diff --git ") {
+      // Text in front of the first file can't be assigned to one.
+      if join(lines, "").trim() != "" {
+        shown = shown + ["(Not shown, because this part of the diff names no file.)"]
+      }
+    } else if len(paths) == 0 {
       shown = shown + [header, "(Not shown, because the file's name can't be checked.)"]
     } else if paths.any({ path -> selection.withheld.contains(path) }) {
       const why =
@@ -212,16 +217,27 @@ pub fn diff_to_show(harness: Harness, diff: string) -> string {
   return join(shown, "\n")
 }
 
-/** Both names of one file in a diff. Its `---` and `+++` lines end a name clearly. */
+/**
+ * Both names of one file in a diff. Its `---` and `+++` lines end a name clearly.
+ *
+ * Empty when a name can't be read. Git puts quotes around a name with a tab or
+ * a quote in it, and the path rules don't know that spelling.
+ */
 fn diff_section_paths(lines: list<string>) -> list<string> {
   let paths: list<string> = []
   for line in lines {
     if line.starts_with("@@") {
       break
     }
+    if line.starts_with("--- \"") || line.starts_with("+++ \"") {
+      return []
+    }
     for mark in ["--- a/", "+++ b/", "rename from ", "rename to ", "copy from ", "copy to "] {
       if line.starts_with(mark) {
         const field = line.slice(len(mark)).split("\t")[0] ?? ""
+        if field.starts_with("\"") {
+          return []
+        }
         paths = paths + [field]
       }
     }

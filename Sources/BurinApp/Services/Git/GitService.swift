@@ -227,10 +227,16 @@ class GitService: ObservableObject {
         return await reviewDiff("\(baseBranch)...HEAD", at: root)
     }
 
-    /// A diff for a review. Names stay as written, because a path rule can't be
-    /// matched against a name that Git has escaped.
+    /// A diff for a review. Its format doesn't depend on the person's Git
+    /// settings, and names stay as written: a path rule is matched against them.
     func reviewDiff(_ range: String, at root: String) async -> String {
-        await runGit(["-c", "core.quotePath=false", "diff", range], at: root)
+        await runGit(
+            [
+                "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color",
+                "--src-prefix=a/", "--dst-prefix=b/", range
+            ],
+            at: root
+        )
     }
 
     func getAheadBehind(at path: String) async -> (Int, Int) {
