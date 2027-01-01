@@ -53,8 +53,8 @@ pub use density::TranscriptDensity;
 pub use messages::{DraftState, Message, MessageRole};
 pub use notice_class::{
     classify, notice_visible_at, NoticeClass, BURIN_APPROVAL_CODE, BURIN_FIRST_RUN_CODE,
-    BURIN_REFERENCE_CODE, BURIN_REVIEW_DETAIL_CODE, BURIN_STEER_ACCEPTED_CODE,
-    BURIN_TURN_CANCELLED_CODE,
+    BURIN_GOAL_OUTCOME_CODE, BURIN_REFERENCE_CODE, BURIN_REVIEW_DETAIL_CODE,
+    BURIN_STEER_ACCEPTED_CODE, BURIN_TURN_CANCELLED_CODE,
 };
 pub use queue::{ApprovalItem, ApprovalQueue};
 pub use review::{ReviewStore, StagedFile};
