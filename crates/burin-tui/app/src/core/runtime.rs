@@ -26,7 +26,7 @@ use tokio::time::{interval, Duration, MissedTickBehavior};
 
 use burin_tui_headless::control_socket::RemoteControl;
 
-use super::app::WaitingApproval;
+use super::approval::WaitingApproval;
 use super::metadata_preparation::{defer_host_request, DeferredHostReply};
 use render_request::RenderRequest;
 
@@ -538,7 +538,7 @@ where
     H: HostResponder,
 {
     let mut changed = false;
-    while app.approval.is_none() {
+    while !app.card_must_wait() {
         let Some(waiting) = app.waiting_approvals.pop_front() else {
             break;
         };
@@ -574,9 +574,16 @@ pub(super) fn stopped_turn_consent_reply(method: &str, params: &Value) -> Option
     if method == burin_tui_protocol::method::SESSION_REQUEST_PERMISSION {
         return Some(burin_tui_protocol::permission_cancelled_outcome());
     }
-    (method == "host/call"
-        && params.get("name").and_then(Value::as_str) == Some("permission.request"))
-    .then(|| json!({"approved": false, "reason": "the turn was stopped"}))
+    if method != "host/call" {
+        return None;
+    }
+    match params.get("name").and_then(Value::as_str) {
+        Some("permission.request") => {
+            Some(json!({"approved": false, "reason": "the turn was stopped"}))
+        }
+        Some("interaction.ask") => Some(json!(super::question::NO_ANSWER)),
+        _ => None,
+    }
 }
 
 fn handle_frame_render_request<H>(
@@ -715,7 +722,7 @@ where
             if app.request_waits(id, method, params) {
                 return Ok(RenderRequest::None);
             }
-            app.approval = Some(PendingApproval {
+            app.open_card(PendingApproval {
                 request,
                 state,
                 wire_id: id.clone(),
@@ -734,7 +741,6 @@ where
             // so the row's action clock is already running; stamp the card so
             // the user's deliberation is folded out of the shown duration.
             app.timeline.begin_tool_approval_wait(&fields.tool_call_id);
-            app.runtime.set_status(AgentStatus::AwaitingApproval);
             // The turn has parked waiting for the user's approval — surface an
             // opt-in "needs input" notification. This ignores the focus gate (a
             // parked prompt blocks progress even if the user is looking here).
@@ -751,6 +757,12 @@ where
         // and the model sees a trust-killing "approval unavailable" dump.
         if interactive && method == "host/call" {
             let call_name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            if call_name == "interaction.ask" {
+                if !app.request_waits(id, method, params) {
+                    app.open_question(id.clone(), params.get("args").unwrap_or(&Value::Null));
+                }
+                return Ok(RenderRequest::Immediate);
+            }
             if call_name == "permission.request" {
                 let args = params.get("args").cloned().unwrap_or(Value::Null);
                 let command = args
@@ -888,7 +900,7 @@ where
                 if app.request_waits(id, method, params) {
                     return Ok(RenderRequest::None);
                 }
-                app.approval = Some(PendingApproval {
+                app.open_card(PendingApproval {
                     request,
                     state: ApprovalState::new(),
                     wire_id: id.clone(),
@@ -915,7 +927,6 @@ where
                 if let Some(tool_call_id) = sole_running {
                     app.timeline.begin_tool_approval_wait(&tool_call_id);
                 }
-                app.runtime.set_status(AgentStatus::AwaitingApproval);
                 app.fire_notification(
                     burin_tui_util::notification_config::NotificationEvent::NeedsInput,
                     0,

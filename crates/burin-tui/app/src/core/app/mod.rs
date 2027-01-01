@@ -46,7 +46,6 @@ use super::plan_workspace::PlanWorkspace;
 pub use host_config::AppHostConfig;
 pub use mcp::{McpPickerEntry, PendingMcpAuth};
 
-pub(crate) use super::approval::WaitingApproval;
 pub use super::approval::{ApprovalReplyKind, CardApproval, PendingApproval};
 use super::model_picker::ModelPickerState;
 use super::overlay_data::{
@@ -328,8 +327,10 @@ pub struct App {
     /// interactive path; cleared once the user chooses (and the reply is sent).
     pub approval: Option<PendingApproval>,
     /// Cards that arrived while another was open, oldest first.
-    pub(crate) waiting_approvals: std::collections::VecDeque<WaitingApproval>,
-    pub(crate) approval_answered_at: Option<tokio::time::Instant>,
+    pub(crate) waiting_approvals: std::collections::VecDeque<super::approval::WaitingApproval>,
+    pub(crate) keys_ignored_since: Option<tokio::time::Instant>,
+    /// The message being written when a question took the message field.
+    pub(crate) draft_behind_question: Option<Composer>,
     /// Session-scoped approval rung used by the interactive permission path.
     ///
     /// A rung, not a bare `ApprovalMode`, because the mode alone cannot
@@ -878,7 +879,8 @@ impl App {
             mouse_available: false,
             approval: None,
             waiting_approvals: Default::default(),
-            approval_answered_at: None,
+            keys_ignored_since: None,
+            draft_behind_question: None,
             workspace_trust_prompted: false,
             github_login_can_be_offered: false,
             first_run_hosted_credential: false,

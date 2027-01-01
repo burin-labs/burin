@@ -14,6 +14,8 @@ pub enum ApprovalReplyKind {
     /// Burin `host/call` `permission.request` consent shape:
     /// `{ approved: bool, reason: string }`.
     CommandConsent,
+    /// `host/call` `interaction.ask`: the answer as text.
+    Question { multiple: bool },
 }
 
 /// A card that waits for the open one to be answered.
