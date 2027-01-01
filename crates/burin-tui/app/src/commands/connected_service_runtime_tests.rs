@@ -105,6 +105,7 @@ environments = ["test"]
     env.set("BURIN_HARN_BINARY", &binary);
     env.set("HARN_SECRET_PROVIDERS", "file");
     env.set("HARN_SECRET_FILE_PATH", &store);
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&root.path().to_string_lossy());
     let config = HostConfig::default().with_connected_services(root.path().to_str().unwrap());
     let responder = BurinHostResponder::with_config(root.path(), config);
     let startup = host_call(&responder, "runtime.pipeline_input", json!({}));

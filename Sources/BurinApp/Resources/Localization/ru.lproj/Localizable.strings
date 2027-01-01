@@ -1817,6 +1817,9 @@
 "Never refreshed" = "Никогда не обновлялось";
 "New" = "Новое";
 "New Canvas" = "Новый Canvas";
+"New commits arrived. Check that your line comments are still on the right lines." = "Появились новые коммиты. Проверьте, что комментарии всё ещё стоят на нужных строках.";
+"Files not shown by GitHub: %lld. You can comment or request changes, but not approve." = "Файлы, которые GitHub не показал: %1$lld. Можно оставить комментарий или запросить изменения, но не одобрить.";
+"The chat is busy. Try again when it has finished." = "Чат занят. Попробуйте снова, когда он закончит.";
 "New File" = "Новый файл";
 "New File..." = "Новый файл...";
 "New Folder" = "Новая папка";

@@ -660,6 +660,7 @@ pub(crate) mod test_support {
         auth_env: &[&str],
         base_url_env: Option<&str>,
     ) {
+        crate::workspace_trust::declare_trusted_for_run(&project.to_string_lossy());
         crate::model_catalog::model_catalog_test_fixtures::write_fixture_catalog(
             &crate::paths::project_provider_catalog_path(project),
             &json!({

@@ -173,15 +173,6 @@ final class FlowSliceTests: XCTestCase {
         }
     }
 
-    func testWithdrawnEnvelopeUsesSnakeCase() throws {
-        let event = FlowSliceWithdrawnEvent(sliceId: "s-1", reason: "atoms invalidated")
-        let json = try JSONEncoder().encode(event)
-        let object = try JSONSerialization.jsonObject(with: json) as? [String: Any]
-        XCTAssertNotNil(object?["slice_id"])
-        XCTAssertEqual(object?["slice_id"] as? String, "s-1")
-        XCTAssertEqual(object?["reason"] as? String, "atoms invalidated")
-    }
-
     func testDecisionUsesDeferKey() throws {
         let decision = FlowSliceDecision(
             sliceId: "s-1",

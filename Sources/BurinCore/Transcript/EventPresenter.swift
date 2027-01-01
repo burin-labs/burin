@@ -84,21 +84,6 @@ public enum EventPresenter {
 
     // MARK: - Rows
 
-    public enum Row: Sendable, Equatable {
-        case single(SingleRow)
-        case group(GroupRow)
-    }
-
-    public struct SingleRow: Sendable, Equatable {
-        public var call: ToolCallEntry
-        /// Trailing fragment merged from an adjacent diagnostics call.
-        public var diagnostics: String?
-        /// When this row is the recovery of an earlier failed call on
-        /// the same target, the failing call is attached so the renderer
-        /// can emit a multi-fragment line.
-        public var recoveredFrom: ToolCallEntry?
-    }
-
     public struct GroupRow: Sendable, Equatable {
         public var family: Family
         /// Server name when family is `.mcp`.
@@ -108,119 +93,6 @@ public enum EventPresenter {
         public var status: Status
         public var samples: [String]
         public var calls: [ToolCallEntry]
-    }
-
-    public struct Options: Sendable, Equatable {
-        public var debugMode: Bool
-        public init(debugMode: Bool) { self.debugMode = debugMode }
-    }
-
-    /// Walk a turn's tool calls in arrival order and produce the
-    /// presentation row sequence. Pure — no I/O.
-    ///
-    /// Calls with `lifecycle == .parseAborted` are dropped so the
-    /// presenter matches the existing TUI semantics (the store deletes
-    /// those entries on completion).
-    public static func presentTurn(
-        _ calls: [ToolCallEntry],
-        options: Options
-    ) -> [Row] {
-        let filtered = calls.filter { $0.lifecycle != .parseAborted }
-        var rows: [Row] = []
-        var i = 0
-        while i < filtered.count {
-            let call = filtered[i]
-            let fam = family(for: call)
-
-            if fam != .default && fam != .subagent && fam != .agentLifecycle {
-                let executor = call.executor
-                var streak: [ToolCallEntry] = [call]
-                var j = i + 1
-                while j < filtered.count {
-                    let next = filtered[j]
-                    if family(for: next) == fam
-                        && executorsMatch(executor, next.executor) {
-                        streak.append(next)
-                        j += 1
-                    } else {
-                        break
-                    }
-                }
-                if streak.count >= 2 {
-                    rows.append(.group(makeGroupRow(family: fam, calls: streak)))
-                    i = j
-                    continue
-                }
-            }
-
-            if call.lifecycle == .failed {
-                if let recoveryIdx = findRecoveryIndex(in: filtered, failedIndex: i) {
-                    let recovery = filtered[recoveryIdx]
-                    rows.append(.single(SingleRow(call: recovery, recoveredFrom: call)))
-                    i = recoveryIdx + 1
-                    continue
-                }
-            }
-
-            let isEdit = call.kind == .edit || editLikeNames.contains(call.name)
-            if isEdit, call.lifecycle == .completed {
-                let diag = collectDiagnostics(in: filtered, editIndex: i)
-                if let text = diag.text {
-                    rows.append(
-                        .single(SingleRow(call: call, diagnostics: text))
-                    )
-                    i = diag.consumedThrough + 1
-                    continue
-                }
-            }
-
-            rows.append(.single(SingleRow(call: call)))
-            i += 1
-        }
-        return rows
-    }
-
-    // MARK: - Agent event filter
-
-    public struct PresentableAgentEvent: Sendable, Equatable {
-        public var kind: String
-        public var verdict: String?
-        public var category: String?
-        public init(kind: String, verdict: String? = nil, category: String? = nil) {
-            self.kind = kind
-            self.verdict = verdict
-            self.category = category
-        }
-    }
-
-    public static func shouldPresent(
-        agentEvent event: PresentableAgentEvent,
-        debugMode: Bool
-    ) -> Bool {
-        if debugMode { return true }
-        switch event.kind {
-        case "judge_decision":
-            return event.verdict != "continue"
-        // The judge's opening half explains waiting, which the live review
-        // surface already shows. In the durable transcript it would announce
-        // every judge call, including the ones whose verdict is suppressed
-        // just below.
-        case "judge_started",
-             "typed_checkpoint",
-             "tool_call_audit",
-             "compass_routing_decision",
-             "control_outcome",
-             "input_guardrail_verdict",
-             "loop_control_decision",
-             "scope_classifier_verdict",
-             "iteration_start",
-             "iteration_end":
-            return false
-        case "log":
-            return event.category != "internal" && event.category != "phase"
-        default:
-            return true
-        }
     }
 
     // MARK: - Group label helpers
@@ -266,20 +138,6 @@ public enum EventPresenter {
             samples: samples,
             calls: calls
         )
-    }
-
-    public static func groupIcon(for row: GroupRow) -> String {
-        switch row.family {
-        case .agentLifecycle: return "⏸"
-        case .webSearch: return "🔎"
-        case .webFetch: return "🌐"
-        case .mcp: return "🔌"
-        case .lsp: return "🎯"
-        case .search: return "🔍"
-        case .lookup: return "📚"
-        case .subagent: return "↳"
-        default: return "•"
-        }
     }
 
     // MARK: - Agent lifecycle tool presentation
@@ -507,23 +365,6 @@ public enum EventPresenter {
 // MARK: - Internals
 
 extension EventPresenter {
-    static let editLikeNames: Set<String> = [
-        "edit",
-        "edit_file",
-        "write",
-        "write_file",
-        "patch_file",
-        "search_replace",
-        "apply_structured_edit",
-        "replace_symbol"
-    ]
-
-    static let diagnosticBearingNames: Set<String> = [
-        "lsp_diagnostics",
-        "inspect_test_results",
-        "diagnostics"
-    ]
-
     static let lifecycleHandleKeys = [
         "handle",
         "handle_id",
@@ -543,14 +384,6 @@ extension EventPresenter {
         switch executor {
         case .mcpServer(let name): return name
         default: return nil
-        }
-    }
-
-    static func executorsMatch(_ a: ACPToolExecutor?, _ b: ACPToolExecutor?) -> Bool {
-        switch (a, b) {
-        case (nil, nil): return true
-        case (.some(let x), .some(let y)): return x == y
-        default: return false
         }
     }
 
@@ -633,114 +466,6 @@ extension EventPresenter {
         return compact.count > maxLength
             ? String(compact.prefix(maxLength - 1)) + "…"
             : compact
-    }
-
-    static func findRecoveryIndex(
-        in calls: [ToolCallEntry],
-        failedIndex: Int
-    ) -> Int? {
-        let failed = calls[failedIndex]
-        guard let target = canonicalTarget(failed) else { return nil }
-        let end = min(calls.count, failedIndex + 4)
-        for k in (failedIndex + 1)..<end {
-            let candidate = calls[k]
-            if candidate.lifecycle != .completed { continue }
-            if canonicalTarget(candidate) == target { return k }
-        }
-        return nil
-    }
-
-    static func canonicalTarget(_ call: ToolCallEntry) -> String? {
-        switch call.kind {
-        case .some(let kind) where kind == .read || kind == .edit || kind == .delete:
-            guard let path = stringArg(call.rawInput, "path")
-                ?? stringArg(call.rawInput, "file") else { return nil }
-            return "\(kind.rawValue):\(path)"
-        case .some(.search):
-            guard let pat = stringArg(call.rawInput, "pattern")
-                ?? stringArg(call.rawInput, "query") else { return nil }
-            return "search:\(pat)"
-        case .some(.fetch):
-            guard let url = stringArg(call.rawInput, "url") else { return nil }
-            return "fetch:\(url)"
-        default:
-            return nil
-        }
-    }
-
-    struct DiagnosticMatch {
-        let text: String?
-        let consumedThrough: Int
-    }
-
-    static func collectDiagnostics(
-        in calls: [ToolCallEntry],
-        editIndex: Int
-    ) -> DiagnosticMatch {
-        let editCall = calls[editIndex]
-        let editedPath = stringArg(editCall.rawInput, "path")
-            ?? stringArg(editCall.rawInput, "file") ?? ""
-        let end = min(calls.count, editIndex + 4)
-        for k in (editIndex + 1)..<end {
-            let candidate = calls[k]
-            if !diagnosticBearingNames.contains(candidate.name) { continue }
-            if candidate.lifecycle != .completed { continue }
-            let candidatePath = stringArg(candidate.rawInput, "path")
-                ?? stringArg(candidate.rawInput, "file") ?? ""
-            if !editedPath.isEmpty, !candidatePath.isEmpty, candidatePath != editedPath {
-                continue
-            }
-            if let counts = readDiagnosticCounts(candidate.rawOutput) {
-                return DiagnosticMatch(text: formatCounts(counts), consumedThrough: k)
-            }
-        }
-        return DiagnosticMatch(text: nil, consumedThrough: editIndex)
-    }
-
-    struct DiagnosticCounts: Equatable {
-        var warnings: Int
-        var errors: Int
-    }
-
-    static func readDiagnosticCounts(_ raw: ACPValue?) -> DiagnosticCounts? {
-        guard let raw, let obj = raw.objectValue else { return nil }
-        let warnings = intArg(.object(obj), "warnings")
-            ?? intArg(.object(obj), "warning_count")
-            ?? 0
-        let errors = intArg(.object(obj), "errors")
-            ?? intArg(.object(obj), "error_count")
-            ?? 0
-        if warnings == 0 && errors == 0 {
-            if let arr = obj["diagnostics"]?.arrayValue {
-                var w = 0
-                var e = 0
-                for item in arr {
-                    if case .object(let dict) = item,
-                       let sev = dict["severity"]?.stringValue {
-                        if sev == "error" {
-                            e += 1
-                        } else if sev == "warning" {
-                            w += 1
-                        }
-                    }
-                }
-                if w == 0 && e == 0 { return nil }
-                return DiagnosticCounts(warnings: w, errors: e)
-            }
-            return nil
-        }
-        return DiagnosticCounts(warnings: warnings, errors: errors)
-    }
-
-    static func formatCounts(_ counts: DiagnosticCounts) -> String {
-        var parts: [String] = []
-        if counts.warnings > 0 {
-            parts.append(counts.warnings == 1 ? "1 warning" : "\(counts.warnings) warnings")
-        }
-        if counts.errors > 0 {
-            parts.append(counts.errors == 1 ? "1 error" : "\(counts.errors) errors")
-        }
-        return parts.joined(separator: ", ")
     }
 
     static func stringArg(_ value: ACPValue?, _ key: String) -> String? {

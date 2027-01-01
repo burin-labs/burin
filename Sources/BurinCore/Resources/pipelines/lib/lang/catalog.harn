@@ -281,12 +281,6 @@ pub fn language_catalog_profile(harness: Harness, language: string) -> dict {
   return language_catalog_profile_for_extension(harness, normalized)
 }
 
-/** Data-only diagnostic category rules consumed by the Harn recurring-diagnostic fold. */
-pub fn profile_diagnostic_categories(profile: dict) -> dict {
-  const categories = profile?.diagnosticCategories ?? profile?.diagnostic_categories ?? {}
-  return type_of(categories) == "dict" ? categories : {}
-}
-
 /**
  * Canonical catalog language id for any language token OR file extension —
  * the single catalog-owned answer to "are `py`, `python`, and `.py` the same
@@ -416,19 +410,6 @@ pub fn catalog_missing_dependency_recovery_clause(harness: Harness, language: st
   return profile_missing_dependency_recovery_clause(language_catalog_profile(harness, language))
 }
 
-/** Catalog-declared strategy-switch advisory after repeated manifest dependency failures. */
-pub fn profile_manifest_build_thrash_advisory(profile: dict) -> string {
-  return to_string(
-    profile?.manifest_build_thrash_advisory ?? profile?.manifestBuildThrashAdvisory ?? "",
-  )
-    .trim()
-}
-
-/** Catalog-declared strategy-switch advisory after repeated manifest dependency failures. */
-pub fn catalog_manifest_build_thrash_advisory(harness: Harness, language: string) -> string {
-  return profile_manifest_build_thrash_advisory(language_catalog_profile(harness, language))
-}
-
 /**
  * PURE profile-level reader for the standalone-file import-context POLICY — the
  * DATA declaration (`standaloneFileImportPolicy`, snake/camel) that this language
@@ -523,17 +504,6 @@ pub fn catalog_dicts_from(raw: any) -> list {
     return (raw ?? []).filter({ value -> type_of(value) == "dict" }).to_list()
   }
   return []
-}
-
-/** Return regex matchers that identify assertion statements across resolved language profiles. */
-pub fn catalog_assertion_matchers(harness: Harness) -> list {
-  let matchers: list = []
-  for entry in language_profile_entries(harness) {
-    for matcher in entry?.assertion_matchers ?? entry?.assertionMatchers ?? [] {
-      matchers = append_unique_catalog_string(matchers, to_string(matcher ?? ""))
-    }
-  }
-  return matchers
 }
 
 pub type FrameworkCounts = {
@@ -1065,21 +1035,6 @@ pub fn catalog_source_extensions_with_dots(harness: Harness) -> list {
     }
   }
   return dotted
-}
-
-/** Check whether a line matches a known failure regex for a framework. */
-pub fn framework_error_matches(harness: Harness, project_type: string, line: string) -> bool {
-  const record = lookup_framework(harness, project_type)
-  guard record else {
-    return false
-  }
-  const text = line ?? ""
-  for pattern in record?.error_regexes ?? [] {
-    if regex_match(pattern ?? "", text) {
-      return true
-    }
-  }
-  return false
 }
 
 fn int_from_unknown(value: unknown, default_value: int = -1) -> int {

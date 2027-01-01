@@ -2,7 +2,7 @@
 //
 // Coverage for `lib/eval/runner.harn` — the selector resolution, kind
 // normalization, command building, and artifact-path computation that
-// the `eval/run.harn` and `eval/testbench.harn` pipelines depend on.
+// the `eval/run.harn` pipeline depends on.
 // Replaces `Tests/BurinCoreTests/HarnEvalRunnerTests.swift` plus the
 // unit-test slice of the deleted Swift `HarnEvalRunner`.
 import {

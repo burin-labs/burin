@@ -1817,6 +1817,9 @@
 "Never refreshed" = "Nunca actualizado";
 "New" = "Nuevo";
 "New Canvas" = "Nuevo lienzo";
+"New commits arrived. Check that your line comments are still on the right lines." = "Hay commits nuevos. Comprueba que tus comentarios de línea sigan en las líneas correctas.";
+"Files not shown by GitHub: %lld. You can comment or request changes, but not approve." = "Archivos que GitHub no muestra: %1$lld. Puedes comentar o solicitar cambios, pero no aprobar.";
+"The chat is busy. Try again when it has finished." = "El chat está ocupado. Inténtalo de nuevo cuando termine.";
 "New File" = "Nuevo archivo";
 "New File..." = "Nuevo archivo...";
 "New Folder" = "Nueva carpeta";

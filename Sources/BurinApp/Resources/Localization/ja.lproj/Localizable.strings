@@ -1817,6 +1817,9 @@
 "Never refreshed" = "未更新";
 "New" = "新規";
 "New Canvas" = "新しいキャンバス";
+"New commits arrived. Check that your line comments are still on the right lines." = "新しいコミットがあります。行コメントが正しい行に付いているか確認してください。";
+"Files not shown by GitHub: %lld. You can comment or request changes, but not approve." = "GitHubが表示しないファイル: %1$lld。コメントや変更の依頼はできますが、承認はできません。";
+"The chat is busy. Try again when it has finished." = "チャットは処理中です。終わってからもう一度お試しください。";
 "New File" = "新規ファイル";
 "New File..." = "新規ファイル...";
 "New Folder" = "新規フォルダ";
