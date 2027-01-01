@@ -135,7 +135,7 @@ fn start_sign_in_check(app: &App, engine_request: Option<u64>) -> String {
     }
 }
 
-fn sign_in_result(project_root: &str, provider_id: &str, provider: &str) -> String {
+pub(crate) fn sign_in_result(project_root: &str, provider_id: &str, provider: &str) -> String {
     let catalog = ProviderCatalog::load_for_project(project_root);
     let auth = catalog
         .iter()

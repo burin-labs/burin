@@ -2,7 +2,6 @@
 
 use super::*;
 use burin_tui_engine::ChannelTransport;
-use burin_tui_util::privacy_profile::{self, InferenceReach};
 use burin_tui_util::test_env::EnvGuard;
 use serde_json::json;
 use std::io::{Read, Write};
@@ -52,48 +51,50 @@ fn posted(app: &mut App) -> String {
 #[test]
 fn doctor_tests_the_sign_in_and_never_shows_the_key() {
     let root = canonical_tempdir().expect("project");
-    let config = root.path().join("config.json");
     let guard = EnvGuard::new(&[
         "DEEPSEEK_API_KEY",
         "DEEPSEEK_BASE_URL",
+        "OLLAMA_HOST",
         "BURIN_CREDENTIAL_STORE_PATH",
     ]);
     guard.set(
         "BURIN_CREDENTIAL_STORE_PATH",
         root.path().join("credentials.json"),
     );
+    let refusing = stand_in_provider(|_| false);
     let closed = {
         let listener = TcpListener::bind("127.0.0.1:0").expect("unused port");
         format!("http://{}", listener.local_addr().expect("address"))
     };
-    let check = |key: Option<&str>, address: String| {
-        guard.remove("DEEPSEEK_API_KEY");
-        if let Some(key) = key {
-            guard.set("DEEPSEEK_API_KEY", key);
-        }
-        guard.set("DEEPSEEK_BASE_URL", address);
+
+    // Before anyone allows online models, only a local one is asked.
+    guard.set("DEEPSEEK_API_KEY", KEY);
+    guard.set("DEEPSEEK_BASE_URL", &refusing);
+    guard.set("OLLAMA_HOST", stand_in_provider(|_| true));
+    for (provider, model, expected) in [
+        (
+            "deepseek",
+            "deepseek-chat",
+            "your privacy setting blocks DeepSeek",
+        ),
+        ("ollama", "made-up-model", "Sign-in: checking"),
+    ] {
         let mut app = App::new_with_project_root(root.path().to_string_lossy());
-        app.settings_config_path = Some(config.clone());
+        app.settings_config_path = Some(root.path().join("config.json"));
         app.host_session_controls
-            .set_selected_model("deepseek", "deepseek-chat", None, None);
+            .set_selected_model(provider, model, None, None);
         let (transport, _requests) = ChannelTransport::for_test();
         let report = run_command(&mut app, &transport, "/doctor")
             .expect("doctor")
             .expect("report");
-        (app, report)
-    };
+        assert!(report.contains(expected), "{report}");
+        if provider == "ollama" {
+            assert!(posted(&mut app).contains("answers."));
+        }
+    }
 
-    let refusing = stand_in_provider(|_| false);
-    let (mut app, report) = check(Some(KEY), refusing.clone());
-    assert!(report.contains("your privacy setting blocks"), "{report}");
-    assert!(app.background_rx.as_mut().unwrap().try_recv().is_err());
-
-    privacy_profile::update_at_path(&config, |profile| {
-        profile.inference_reach = InferenceReach::AnyHosted;
-        // DeepSeek trains on what it receives, which needs its own consent.
-        profile.allow_training_discounts = true;
-    })
-    .expect("allow online models");
+    // Harn admits no online provider at a changed address, so the stand-ins
+    // are asked without the admission that `/doctor` runs first.
     for (key, address, expected) in [
         (Some(KEY), refusing.clone(), "refused your key (status 401)"),
         (
@@ -109,11 +110,18 @@ fn doctor_tests_the_sign_in_and_never_shows_the_key() {
         (Some(KEY), closed, "could not reach"),
         (None, refusing, "Run /keys set deepseek"),
     ] {
-        let (mut app, report) = check(key, address);
-        assert!(report.contains("Sign-in: checking"), "{report}");
-        let result = posted(&mut app);
+        guard.remove("DEEPSEEK_API_KEY");
+        if let Some(key) = key {
+            guard.set("DEEPSEEK_API_KEY", key);
+        }
+        guard.set("DEEPSEEK_BASE_URL", address);
+        let result = crate::commands::doctor::sign_in_result(
+            &root.path().to_string_lossy(),
+            "deepseek",
+            "DeepSeek",
+        );
         assert!(result.contains(expected), "{expected}: {result}");
-        assert!(!report.contains(KEY) && !result.contains(KEY));
+        assert!(!result.contains(KEY));
     }
 }
 

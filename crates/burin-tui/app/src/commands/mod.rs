@@ -61,7 +61,7 @@ mod account;
 pub(crate) mod checkpoint;
 mod connector_credentials;
 mod context_report;
-mod doctor;
+pub(crate) mod doctor;
 mod external_actions;
 mod lane;
 mod protected_profile;
