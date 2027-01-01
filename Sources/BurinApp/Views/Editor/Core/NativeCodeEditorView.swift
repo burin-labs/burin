@@ -197,6 +197,10 @@ struct NativeCodeEditorView: NSViewRepresentable {
         return scrollView
     }
 
+    static func dismantleNSView(_: NSScrollView, coordinator: Coordinator) {
+        coordinator.syntax.removeViewer(coordinator)
+    }
+
     // swiftlint:disable:next function_body_length
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = context.coordinator.textView,

@@ -15,8 +15,9 @@ import Foundation
 /// a small file, or a keystroke in a large one, has its colors at once, and
 /// anything slower is announced through `didCatchUp`.
 ///
-/// The document owns this, so showing its file again parses nothing. When a
-/// hidden file's tree had to go, its last colors are shown while it is parsed.
+/// The document owns this. A tree takes about 50 bytes for each character, so
+/// one that no editor shows is soon freed. When its file is shown again, it has
+/// its last colors at once and is parsed meanwhile.
 @MainActor
 final class DocumentSyntax {
     /// The longest the main thread waits for colors: half a frame at 60 Hz.
@@ -26,8 +27,6 @@ final class DocumentSyntax {
     /// the part on screen may have changed, and a late answer is never used.
     let didCatchUp = PassthroughSubject<Void, Never>()
 
-    fileprivate private(set) var lastUse: TimeInterval = 0
-    private var length = 0
     private var isBehind = false
     private var hasTree = false
     private var remembered: Remembered?
@@ -37,13 +36,17 @@ final class DocumentSyntax {
     var longestWait: TimeInterval
     private let viewers = NSHashTable<AnyObject>.weakObjects()
     private let worker: Worker
+    private let hiddenTime: TimeInterval
 
+    /// `hiddenTime` is how long a tree outlives the last editor that used it.
     /// `pause` is how long nobody types before the whole text is parsed again.
     nonisolated init(
         longestWait: TimeInterval = DocumentSyntax.longestWait, pause: TimeInterval = 0.5,
+        hiddenTime: TimeInterval = 1,
         fullParses: DispatchQueue = DispatchQueue(label: "com.burin.code.syntax.full", qos: .utility)
     ) {
         self.longestWait = longestWait
+        self.hiddenTime = hiddenTime
         worker = Worker(fullParses: fullParses, pause: pause)
         worker.didStartOver = { [weak self] in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.didCatchUp.send() } }
@@ -55,7 +58,7 @@ final class DocumentSyntax {
     /// Starts on a file that is about to be shown.
     func prepare(_ text: String, language: String) {
         guard MultiLanguageHighlighter.hasHighlighting(for: language) else { return }
-        noteUse(of: text)
+        hasTree = true
         worker.queue.async { [worker] in _ = worker.spans(for: text, language: language, in: NSRange(location: 0, length: 1)) }
     }
 
@@ -64,7 +67,7 @@ final class DocumentSyntax {
     func spans(for text: String, language: String, in range: NSRange, viewer: AnyObject) -> [SyntaxSpan]? {
         guard MultiLanguageHighlighter.hasHighlighting(for: language) else { return [] }
         viewers.add(viewer)
-        noteUse(of: text)
+        hasTree = true
         guard !isBehind else { return remembered?.spans(for: text, language: language, in: range) }
         let answer = MutexBox<[SyntaxSpan]>(initialState: [])
         let time = MutexBox<TimeInterval>(initialState: 0)
@@ -122,7 +125,7 @@ final class DocumentSyntax {
     /// It works in small parts, so an editor that asks meanwhile goes first. Nil
     /// when the editor's text changed since.
     func spans(for text: String, language: String, in range: NSRange) async -> [SyntaxSpan]? {
-        noteUse(of: text)
+        hasTree = true
         var spans: [SyntaxSpan] = []
         var start = range.location
         var edits: Int?
@@ -156,19 +159,13 @@ final class DocumentSyntax {
 
     // MARK: - Memory
 
-    private func noteUse(of text: String) {
-        length = text.utf16.count
-        hasTree = true
-        lastUse = ProcessInfo.processInfo.systemUptime
-        SyntaxTreeMemory.shared.add(self)
+    /// Call when an editor goes. Its file may be shown again right away.
+    func removeViewer(_ viewer: AnyObject) {
+        viewers.remove(viewer)
+        DispatchQueue.main.asyncAfter(deadline: .now() + hiddenTime) { [weak self] in
+            if let self, self.viewers.allObjects.isEmpty { self.freeTree() }
+        }
     }
-
-    /// Whether some pane shows the file.
-    fileprivate var isOnScreen: Bool { !viewers.allObjects.isEmpty }
-
-    /// Measured on C and Swift files of 1,000 to 50,000 lines: a tree takes 31
-    /// to 58 bytes for each character.
-    fileprivate var bytes: Int { hasTree ? length * 55 : 0 }
 
     /// Shows what owns the tree to `body`, on the queue it lives on.
     func inspectTree(_ body: @escaping @Sendable (AnyObject?) -> Void) { worker.inspect(body) }
@@ -306,50 +303,6 @@ final class DocumentSyntax {
                 // Stops a minimap halfway, which would build the tree again.
                 self.edits += 1
             }
-        }
-    }
-}
-
-/// Limits what the trees of open files that no pane shows may take. The ones
-/// used last stay.
-@MainActor
-final class SyntaxTreeMemory {
-    static let shared = SyntaxTreeMemory(limit: 64 << 20)
-
-    var limit: Int
-    private let used = NSHashTable<DocumentSyntax>.weakObjects()
-    private var isTrimScheduled = false
-    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
-
-    init(limit: Int) {
-        self.limit = limit
-        pressure.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.trim(to: 0) }
-        }
-        pressure.activate()
-    }
-
-    func add(_ syntax: DocumentSyntax) { used.add(syntax) }
-
-    /// Call when an editor's view goes. A moment later the rest of it has too.
-    func trimSoon() {
-        guard !isTrimScheduled else { return }
-        isTrimScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-            guard let self else { return }
-            self.isTrimScheduled = false
-            self.trim(to: self.limit)
-        }
-    }
-
-    func trim(to limit: Int) {
-        var total = 0
-        for hidden in used.allObjects.filter({ !$0.isOnScreen }).sorted(by: { $0.lastUse > $1.lastUse }) {
-            guard total + hidden.bytes > limit else {
-                total += hidden.bytes
-                continue
-            }
-            hidden.freeTree()
         }
     }
 }

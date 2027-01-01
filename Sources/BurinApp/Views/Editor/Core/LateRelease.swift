@@ -18,7 +18,6 @@ final class LateRelease {
             MainActor.assumeIsolated {
                 Self.waiting.append(storage)
                 Self.schedule()
-                SyntaxTreeMemory.shared.trimSoon()
             }
         }
     }

@@ -17,9 +17,9 @@ final class DocumentSyntaxTests: XCTestCase {
 
     override func tearDown() async throws { ParseTimeRecorder.shared.setEnabled(false) }
 
-    /// Going back and forth keeps one tree for each open file and one editor in
-    /// all. Closing the files gives the trees back.
-    func testSwitchingFilesParsesNothingAgainAndLeavesNothingBehind() throws {
+    /// Going back and forth keeps the tree and the editor of the file on screen,
+    /// and no others.
+    func testSwitchingFilesLeavesNothingBehind() throws {
         let codes = ["first.c": large("int", lines: 400), "second.c": large("long", lines: 300)]
         let window = try MountedEditorWindow(files: codes)
         defer { window.close() }
@@ -33,31 +33,27 @@ final class DocumentSyntaxTests: XCTestCase {
                 texts.append { text }
             }
         }
-        XCTAssertEqual(codes.values.map(fullParses), [1, 1])
         TestWait.until("the editors that were left freed", lastSeen: "\(texts.count { $0() != nil })") {
             autoreleasepool { texts.dropLast().allSatisfy { $0() == nil } }
         }
 
-        let trees = codes.keys.compactMap { name in
-            window.services.documents.all[window.path(name)].map { document in
-                let tree = FreeingThread()
-                let isWatched = MutexBox(initialState: false)
-                document.syntax.inspectTree { owner in
-                    if let owner { tree.watch(owner) }
-                    isWatched.withLock { $0 = owner != nil }
-                }
-                TestWait.until("the tree of \(name)") { isWatched.withLock { $0 } }
-                return tree
-            }
+        let documents = window.services.documents.all
+        let hidden = try XCTUnwrap(documents[window.path("second.c")]).syntax
+        TestWait.until("the hidden file's tree freed") { !self.hasTree(hidden) }
+        let tree = FreeingThread()
+        let isWatched = MutexBox(initialState: false)
+        try XCTUnwrap(documents[window.path("first.c")]).syntax.inspectTree { owner in
+            if let owner { tree.watch(owner) }
+            isWatched.withLock { $0 = owner != nil }
         }
-        XCTAssertEqual(trees.count, 2)
-        XCTAssertEqual(trees.map { $0.wasMain.withLock { $0 } }, [nil, nil], "an open file lost its tree")
+        TestWait.until("the tree of the file on screen") { isWatched.withLock { $0 } }
+        XCTAssertNil(tree.wasMain.withLock { $0 }, "the file on screen lost its tree")
         for _ in codes {
             NotificationCenter.default.post(name: .closeTab, object: nil)
             window.settle(0.5)
         }
-        TestWait.until("the trees of closed files freed") { trees.allSatisfy { $0.wasMain.withLock { $0 } != nil } }
-        XCTAssertEqual(trees.map { $0.wasMain.withLock { $0 } }, [false, false], "freeing a tree held up the main thread")
+        TestWait.until("the tree of the closed file freed") { tree.wasMain.withLock { $0 } != nil }
+        XCTAssertEqual(tree.wasMain.withLock { $0 }, false, "freeing a tree held up the main thread")
     }
 
     func testClosingAWindowFreesTheTreesOnlyItShowed() throws {
@@ -298,36 +294,36 @@ final class DocumentSyntaxTests: XCTestCase {
         XCTAssertNil(spans, "the minimap went on with an older text")
     }
 
-    func testOnlyTheTreesUsedLastAreKept() {
-        // Room for two of the three hidden files.
-        let memory = SyntaxTreeMemory(limit: 250_000)
-        let files = (1...3).map { _ in DocumentSyntax(longestWait: 30) }
-        let codes = (1...3).map { "int file\($0);\n" + String(repeating: "\n", count: 1_800 + $0) }
-        let range = NSRange(location: 0, length: 5)
-        func show() {
-            for (syntax, code) in zip(files, codes) {
-                autoreleasepool {
-                    let pane = NSObject()
-                    XCTAssertNotNil(syntax.spans(for: code, language: "c", in: range, viewer: pane))
-                    memory.add(syntax)
-                }
-            }
+    func testATreeLastsAsLongAsAnEditorShowsItsFile() {
+        let syntax = DocumentSyntax(longestWait: 30, hiddenTime: 0.05)
+        let code = large("int", lines: 300)
+        let panes = [NSObject(), NSObject()]
+        func show(in pane: NSObject) {
+            XCTAssertNotNil(syntax.spans(for: code, language: "c", in: NSRange(location: 0, length: 5), viewer: pane))
         }
-        show()
-        memory.trim(to: 250_000)
-        show()
-        TestWait.until("the dropped tree back") { fullParses(of: codes[0]) == 2 }
-        XCTAssertEqual(codes.map(fullParses), [2, 1, 1])
-        // What macOS asks for when memory runs out.
-        memory.trim(to: 0)
-        show()
-        TestWait.until("every tree back") { codes.map(fullParses) == [3, 2, 2] }
+        // Set after the syntax sets its own, so it ends later.
+        func waitForHiddenTime() {
+            var isOver = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { isOver = true }
+            TestWait.until("the hidden time over") { isOver }
+        }
+        panes.forEach(show)
+        syntax.removeViewer(panes[0])
+        waitForHiddenTime()
+        XCTAssertTrue(hasTree(syntax), "the other pane lost its colors' tree")
+        // Closed and shown again at once, as a split does.
+        syntax.removeViewer(panes[1])
+        show(in: panes[0])
+        waitForHiddenTime()
+        XCTAssertTrue(hasTree(syntax), "the file shown again lost its tree")
+        XCTAssertEqual(fullParses(of: code), 1)
+        syntax.removeViewer(panes[0])
+        TestWait.until("the hidden file's tree freed") { !self.hasTree(syntax) }
     }
 
-    /// A hidden file whose tree had to go comes back in its last colors, not
+    /// A file that was hidden for a while comes back in its last colors, not
     /// in none, and is right again once it has been parsed.
     func testADroppedFileComesBackInItsLastColors() {
-        let memory = SyntaxTreeMemory(limit: 0)
         let syntax = DocumentSyntax(longestWait: 30)
         let code = large("int", lines: 6_000)
         let far = NSRange(location: 100_000, length: 4_000)
@@ -335,9 +331,8 @@ final class DocumentSyntaxTests: XCTestCase {
         autoreleasepool {
             let pane = NSObject()
             expected = syntax.spans(for: code, language: "c", in: far, viewer: pane)
-            memory.add(syntax)
         }
-        memory.trim(to: 0)
+        syntax.freeTree()
         let isGone = MutexBox(initialState: false)
         syntax.inspectTree { tree in isGone.withLock { $0 = tree == nil } }
         TestWait.until("the tree dropped") { isGone.withLock { $0 } }
