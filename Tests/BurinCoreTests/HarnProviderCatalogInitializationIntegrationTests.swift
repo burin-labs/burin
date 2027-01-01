@@ -5,8 +5,7 @@ import XCTest
 
 extension HarnVMBridgeIntegrationTests {
     func testEffectiveCatalogUsesRuntimeOverlayPrecedenceWithoutExecutingPipeline() async throws {
-        let config = HarnVMConfig(timeoutSeconds: 30)
-        let launcher = try XCTUnwrap(HarnVMBridge.findRuntimeLauncher(config: config))
+        let launcher = try XCTUnwrap(HarnVMBridge.findRuntimeLauncher())
         let pipeline = try XCTUnwrap(HarnVMBridge.resolvePipeline(
             named: "mode/auto", projectRoot: packageRootURL().path
         ))

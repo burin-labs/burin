@@ -1957,8 +1957,8 @@ Options:
 
 | Code | Meaning |
 | ---: | --- |
-| `0` | The command succeeded; for `agent`, the task completed. |
-| `1` | The command failed, or the agent stopped before completing the task. Read the JSON `terminal` record to tell a policy stop from a failure. |
+| `0` | The command succeeded; for `agent`, the task completed. A run that changed no files and only reports a failing check also exits `0`. |
+| `1` | The command failed, or the agent stopped before completing the task. A run that changed files exits `1` while a check still fails. Read the JSON `terminal` record to tell a policy stop from a failure. |
 | `2` | The arguments were invalid; nothing ran. |
 | `70` | The agent ran but produced no final response. |
 | `129` | The launching terminal hung up (`SIGHUP`). |

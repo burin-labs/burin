@@ -340,11 +340,13 @@ pub mod exit {
     pub const CODES: &[ExitCode] = &[
         ExitCode {
             code: OK,
-            meaning: "The command succeeded; for `agent`, the task completed.",
+            meaning: "The command succeeded; for `agent`, the task completed. \
+                      A run that changed no files and only reports a failing check also exits `0`.",
         },
         ExitCode {
             code: ERROR,
             meaning: "The command failed, or the agent stopped before completing the task. \
+                      A run that changed files exits `1` while a check still fails. \
                       Read the JSON `terminal` record to tell a policy stop from a failure.",
         },
         ExitCode {

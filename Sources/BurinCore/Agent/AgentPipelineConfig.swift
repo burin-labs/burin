@@ -59,11 +59,6 @@ public struct AgentPipelineConfig {
     /// in effect without pushing an override.
     public var securityMode: SecurityDetectionMode?
 
-    /// Optional Harn guard catalog id to use when `securityMode == .localMl`.
-    /// Harn owns catalog resolution and falls back to its default when this is
-    /// unset.
-    public var securityGuardModel: String?
-
     /// Bundled Harn pipeline to run.
     public var pipelineName: String
 
@@ -102,7 +97,6 @@ public struct AgentPipelineConfig {
         approvalMode: PermissionApprovalMode = .auto,
         approvalResolver: PermissionApprovalResolver = .host,
         securityMode: SecurityDetectionMode? = nil,
-        securityGuardModel: String? = nil,
         pipelineName: String = "mode/auto",
         harnBinaryPath: String? = nil,
         contextWindow: Int? = nil,
@@ -125,7 +119,6 @@ public struct AgentPipelineConfig {
         self.approvalMode = approvalMode
         self.approvalResolver = approvalResolver
         self.securityMode = securityMode
-        self.securityGuardModel = securityGuardModel
         self.pipelineName = pipelineName
         self.harnBinaryPath = harnBinaryPath
         self.contextWindow = contextWindow
@@ -159,13 +152,6 @@ extension AgentPipelineConfig {
         case "local-ml": return .localMl
         default: return nil
         }
-    }
-
-    public func shouldPreferGuardNeuralRuntime(
-        featureFlags: FeatureFlags = .shared
-    ) -> Bool {
-        guard securityMode == .localMl else { return false }
-        return featureFlags.variant("security.guard_neural_runtime", fallback: "off").isOn
     }
 
     public func effectiveSelectedContextWindow(
