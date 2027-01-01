@@ -12,7 +12,7 @@ slot-schema contract that the prompt-size and feedback-envelope lanes target.
 - A **second, legacy** assembler (the builder/context world,
   `lib/context/builder-shards/system-prompt.harn::builder_build_system_prompt`
   → `@partials/agent-base-system.harn.prompt`) is still live **for the IDE's
-  ask and research modes only**.
+  ask mode only**.
 - The two diverge in persona, response-protocol source, and grounding wording.
   That divergence — plus a flat `partials/` directory mixing fragments from both
   worlds — is the confusion. The target is **one assembler, named slots,
@@ -24,14 +24,13 @@ slot-schema contract that the prompt-size and feedback-envelope lanes target.
 | --- | --- | --- | --- | --- |
 | **Unified loop** — `build_system_prompt_parts_for_turn` | `mode/auto` → `run_turn` | `unified_loop_persona_header()` ("the Burin assistant, the Burin Code coding agent") | **Harn stdlib** injects `## Response protocol` (`tool_contract_text_response_protocol.harn.prompt`) | TUI (all modes); IDE agent/plan/architect |
 | **Builder / question** — `builder_build_system_prompt` → `agent-base-system.harn.prompt` | `mode/ask` → `question.harn` | `agent-base-system` "senior engineering partner" (was **"Ness"**) | **Burin partial** `response-protocol.harn.prompt` | IDE **ask** mode only |
-| **Research / bootstrap** | `mode/research`, `mode/bootstrap` | own prompts | — | IDE research / no-project |
+| **Bootstrap** | `mode/bootstrap` | own prompts | — | IDE no-project |
 
 Host routing that keeps the builder world alive
 (`Sources/BurinApp/Services/Conversation/ConversationManager+PipelineResolution.swift`):
 
 ```text
 chatMode .ask       -> mode/ask       (builder world)
-chatMode .research  -> mode/research  (research world)
 !hasProjectOpen     -> mode/bootstrap (bootstrap world)
 .plan/.architect/.agent -> mode/auto  (unified loop)
 ```
@@ -188,7 +187,7 @@ static byte-signature guard is ours to add.
   the meter is *claiming* a convergence improvement (paired N≥5, CI lower bound
   `> 0`) — not landing. During a baseline-cohort window, prompt-byte merges to
   the agent surface queue or ride a flag.
-- IDE-only modes (ask/research/bootstrap) are **not** on the meter surface and
+- IDE-only modes (ask/bootstrap) are **not** on the meter surface and
   cut over independently — keep that diff mode-scoped so it ships on its own.
 
 ## Sources

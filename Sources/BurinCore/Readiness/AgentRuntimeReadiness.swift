@@ -262,7 +262,7 @@ public actor AgentRuntimeReadiness: ReadinessCheck {
         }
     }
 
-    /// The pipeline a first turn resolves to in every chat mode but research,
+    /// The pipeline a first turn resolves to in every chat mode,
     /// and the root of the import graph that covers the shared library.
     static let canonicalEntryPipeline = "mode/auto.harn"
 

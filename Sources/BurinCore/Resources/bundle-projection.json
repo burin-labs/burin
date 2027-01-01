@@ -703,11 +703,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/base-context.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/context/primitives/mod.harn"
     },
     {
@@ -2379,11 +2374,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/runtime/required-check-runs.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/runtime/research.harn"
     },
     {
       "kind": "resource",
@@ -4169,11 +4159,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/mode/plan-system.harn.prompt"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/mode/research.harn"
     },
     {
       "kind": "resource",
