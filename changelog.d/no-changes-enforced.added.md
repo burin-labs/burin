@@ -1,0 +1,1 @@
+- When you say not to change anything, Burin now refuses file changes until you say otherwise.
