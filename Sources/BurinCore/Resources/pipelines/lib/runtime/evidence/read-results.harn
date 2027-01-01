@@ -1,6 +1,7 @@
 import { workspace_runtime_path } from "../../context/workspace-ignore"
 import { output_body_has_failure_marker } from "../../host/failure-markers"
 import { test_outcome_is_non_authoritative } from "../../host/test-authority"
+import { printed_failures_outweigh_exit } from "../../host/test-output"
 import { catalog_generated_path } from "../../lang/catalog"
 import { tool_result_post_edit_check_status_from_record } from "../../tools/result-classify"
 import {
@@ -293,10 +294,13 @@ fn read_command(
   const is_declared = (tool == "verify" && (!command_text || !rules.declared_command))
     || completion_gate_command_satisfies_declared(harness, command_text, rules.declared_command)
   const trusted_check = tool == "verify" || (rules.declared_command != "" && is_declared)
+  const failures_outweigh = status == "succeeded"
+    && printed_failures_outweigh_exit(harness, command_text, claim.outcome)
   const tests_prove_nothing = test_outcome_is_non_authoritative(harness, claim.outcome, body)
   const has_failure_marker = status == "succeeded"
     && output_body_has_failure_marker(harness, body, "", claim.outcome)
-  const output_shows_failure = has_failure_marker && (!trusted_check || tests_prove_nothing)
+  const output_shows_failure = failures_outweigh
+    || (has_failure_marker && (!trusted_check || tests_prove_nothing))
   const classification = check_result(
     status,
     invalid_claim,
@@ -330,6 +334,7 @@ fn read_command(
     test_outcome: claim.outcome,
     trusted_exit_used: !invalid_claim && status == "succeeded" && trusted_check
       && !tests_prove_nothing
+      && !failures_outweigh
       && has_failure_marker,
     native_verification: clause_evidence.native,
     failed_clauses: clause_evidence.failures,

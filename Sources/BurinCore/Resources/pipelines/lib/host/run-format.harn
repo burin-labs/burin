@@ -14,8 +14,7 @@ import { format_command_result, format_test_result, inline_process_output } from
 import { ProcessExecutionResult } from "./process"
 import { check_was_set_by_person } from "./run-trust"
 import { explain_sandbox_refusal } from "./sandbox-explanation"
-import { test_credit_refusal } from "./test-credit"
-import { credited_test_result, parse_test_output } from "./test-output"
+import { credited_test_result } from "./test-output"
 import {
   TestResultArtifactSnapshot,
   output_with_test_result_artifacts,
@@ -146,14 +145,12 @@ pub fn agent_run_format_result(
       artifact_snapshot,
     )
     verification_body = raw_output ?? ""
-    const set_by_person = check_was_set_by_person(harness, command)
     credited_test_result(
-      harness.fs,
-      parse_test_output(harness, verification_body, exit_code, command),
+      harness,
+      command,
       verification_body,
       exit_code,
-      test_credit_refusal(harness, command, set_by_person),
-      set_by_person,
+      check_was_set_by_person(harness, command),
     )
   } else {
     nil

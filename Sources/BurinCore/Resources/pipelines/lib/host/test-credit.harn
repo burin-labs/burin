@@ -6,9 +6,9 @@ import { lookup_test_framework_for_command } from "../lang/test-command-catalog"
 import { ShellCommandPart, command_policy_shell_parts } from "../tools/shell-segments"
 
 /**
- * Why a command's test summary does not count: "" when it does, the exit status
- * says nothing about the tests, a part runs in the background, or another part
- * can print text of its own.
+ * Why a command's passing result does not count: "" when it does, another part
+ * can print text of its own, a part runs in the background, or the exit status
+ * had to decide and says nothing about the tests.
  */
 pub type TestCreditRefusal = "" | "exit_status" | "background" | "other_output"
 
@@ -148,38 +148,48 @@ fn exit_status_covers(command: string, parts: list<ShellCommandPart>, index: int
 }
 
 /**
- * Judge who could have printed this command's test summary. A command with one
- * part is its own author, as before.
+ * Judge a passing result of this command, in one order for everyone. A summary
+ * only the tests could have printed counts. Without one, the exit status has to
+ * speak for the tests, and it may do so only for a check the person set or a
+ * runner whose exit status is its proof.
  */
 pub fn test_credit_refusal(
   harness: Harness,
   command: string,
   set_by_person: bool,
+  has_summary: bool = true,
 ) -> TestCreditRefusal {
   const parts = command_policy_shell_parts(command)
   if len(parts) < 2 && !parts.any({ part -> part.separator == "&" }) {
     return ""
   }
-  let printers: list<string> = []
-  let tests = 0
+  let printers: list<int> = []
+  let tests: list<int> = []
   for {index, value: part} in parts.enumerate() {
-    const runs_tests = part_runs_tests(harness, part.command)
-    if runs_tests {
-      tests = tests + 1
-      if set_by_person && !exit_status_covers(command, parts, index) {
-        return "exit_status"
-      }
-    }
     const piped = index > 0 && parts[index - 1]?.separator == "|"
-    if runs_tests || !part_is_harmless(harness, part.command, piped) {
-      printers = printers + [part.command]
+    if part_runs_tests(harness, part.command) {
+      tests = tests + [index]
+      printers = printers + [index]
+    } else if !part_is_harmless(harness, part.command, piped) {
+      printers = printers + [index]
     }
   }
-  if parts.any({ part -> part.separator == "&" }) {
-    return "background"
+  const only_text = printers.any(
+    { index -> TEXT_PRINTERS.contains(part_words(parts[index].command)[0] ?? "") },
+  )
+  const refusal: TestCreditRefusal = if parts.any({ part -> part.separator == "&" }) {
+    "background"
+  } else if only_text
+    || (len(printers) > 1 && len(tests) < len(printers)) {
+    "other_output"
+  } else {
+    ""
   }
-  const only_text = printers.any({ part -> TEXT_PRINTERS.contains(part_words(part)[0] ?? "") })
-  return only_text || (len(printers) > 1 && tests < len(printers)) ? "other_output" : ""
+  if has_summary && (refusal == "" || !set_by_person) {
+    return refusal
+  }
+  const deciding = len(tests) > 0 ? tests : printers
+  return deciding.all({ index -> exit_status_covers(command, parts, index) }) ? refusal : "exit_status"
 }
 
 /** What to do about a summary that does not count, for the agent and the person. */

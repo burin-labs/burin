@@ -174,8 +174,8 @@ pipeline test_whose_summary_counts_for_the_agents_command(
   assert_eq(test_credit_refusal(harness, command, false), expected)
 }
 
-/** A check the person set: refused only when its exit status says nothing about the tests. */
-@test(cases: [{name: "chain", args: ["cd x && pytest", ""]}, {name: "by_path", args: [".venv/bin/pytest; echo done", "exit_status"]}, {name: "script", args: ["./prepare.sh && pytest", "other_output"]}, {name: "steps", args: ["./prepare.sh; pytest", "other_output"]}, {name: "pipefail", args: ["set -o pipefail; pytest | tail -5", ""]}, {name: "echo", args: ["pytest; echo done", "exit_status"]}, {name: "or_true", args: ["pytest || true", "exit_status"]}, {name: "instead", args: ["./skip.sh || pytest", "exit_status"]}, {name: "pipe", args: ["pytest | tail", "exit_status"]}, {name: "background", args: ["pytest & wait", "exit_status"]}, {name: "condition", args: ["if ./ready.sh; then pytest; fi", "exit_status"]}])
+/** A check the person set: its exit status decides only when no summary can. */
+@test(cases: [{name: "chain", args: ["cd x && pytest", ""]}, {name: "echo", args: [".venv/bin/pytest; echo done", ""]}, {name: "or_true", args: ["pytest || true", ""]}, {name: "pipe", args: ["pytest | tail", ""]}, {name: "script", args: ["./prepare.sh && pytest", "other_output"]}, {name: "steps", args: ["./prepare.sh; pytest", "other_output"]}, {name: "script_pipefail", args: ["set -o pipefail; ./prepare.sh; pytest | tail -5", "other_output"]}, {name: "server", args: ["./serve.sh & pytest", "background"]}, {name: "script_echo", args: ["./prepare.sh && pytest; echo done", "exit_status"]}, {name: "script_pipe", args: ["./prepare.sh; pytest | tail", "exit_status"]}, {name: "wrappers_echo", args: ["./prepare.sh && ./check.sh; echo done", "exit_status"]}, {name: "instead", args: ["./skip.sh || pytest", "exit_status"]}, {name: "background", args: ["pytest & wait", "exit_status"]}, {name: "condition", args: ["if ./ready.sh; then pytest; fi", "exit_status"]}])
 pipeline test_when_a_set_checks_exit_status_decides(
   harness: Harness,
   command: string,
@@ -203,9 +203,29 @@ pipeline test_a_set_check_passes_by_its_exit_status(harness: Harness) {
   assert_eq(none?.ok, false, json_stringify(none))
   const failing = gate_after(harness, "verify", FAKED, "echo '== 1 failed in 0.01s =='\n")
   assert_eq(failing?.ok, false, json_stringify(failing))
-  const masked = gate_after(harness, "verify", "./bin/pytest fixture.py; echo done", PASSES)
+  const masked = gate_after(harness, "verify", FAKED + "; echo done", PASSES)
   assert_eq(masked?.ok, false, json_stringify(masked))
   assert(masked.record.contains("even when the tests fail"), masked.record)
+}
+
+/** A summary only the tests could have printed counts for a set check too, pass or fail. */
+pipeline test_a_set_check_counts_by_its_own_summary(harness: Harness) {
+  const command = "./bin/pytest fixture.py; echo done"
+  const passed = gate_after(harness, "verify", command, PASSES)
+  assert_eq(passed?.ok, true, json_stringify(passed))
+  const failed = gate_after(harness, "verify", command, "echo '== 1 failed in 0.01s =='\n")
+  assert_eq(failed?.ok, false, json_stringify(failed))
+}
+
+/** With no summary at all, a masked exit status proves nothing for anyone. */
+pipeline test_a_masked_exit_status_without_a_summary_proves_nothing(harness: Harness) {
+  for set_by_person in [true, false] {
+    assert_eq(
+      test_credit_refusal(harness, "pytest; echo done", set_by_person, false),
+      "exit_status",
+    )
+    assert_eq(test_credit_refusal(harness, "cd x && pytest", set_by_person, false), "")
+  }
 }
 
 /** A check that arrived through a plan the agent wrote is the agent's own. */
