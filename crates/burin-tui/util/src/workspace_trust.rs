@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -37,12 +38,15 @@ pub fn allows_project_programs(directory: &Path) -> bool {
     if crate::workspace_authority::WorkspaceAuthority::current().is_data_only() {
         return false;
     }
-    let directory = directory.to_string_lossy();
+    trusted_for_run(directory)
+        || effective_workspace_trust(&directory.to_string_lossy(), None) == TrustLevel::Trusted
+}
+
+fn trusted_for_run(directory: &Path) -> bool {
     TRUSTED_FOR_RUN
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .contains(&workspace_trust_id(&directory))
-        || effective_workspace_trust(&directory, None) == TrustLevel::Trusted
+        .contains(&workspace_trust_id(&directory.to_string_lossy()))
 }
 
 // ---- workspace trust ---------------------------------------------------------
@@ -234,7 +238,11 @@ pub fn record_discovered_worktree_trust(
 }
 
 pub fn workspace_trust_level_at(project_root: &str, ledger_path: &Path) -> Option<TrustLevel> {
-    let entry = workspace_trust_record_at(ledger_path, project_root)?;
+    workspace_trust_level_in(&read_trust_ledger(ledger_path), project_root)
+}
+
+fn workspace_trust_level_in(ledger: &Value, project_root: &str) -> Option<TrustLevel> {
+    let entry = trust_entry_for_root(ledger.get("entries")?.as_array()?, project_root)?;
     match entry.get("trustLevel").and_then(Value::as_str) {
         Some("trusted") => Some(TrustLevel::Trusted),
         Some("untrusted") => Some(TrustLevel::Untrusted),
@@ -268,6 +276,74 @@ fn burin_provisioned_workspace_trust(project_root: &str) -> Option<TrustLevel> {
     let provisioned = crate::workspace_mode::default_assistant_workspace_root()?;
     let provisioned = normalized_project_root(&provisioned.to_string_lossy());
     (normalized_project_root(project_root) == provisioned).then_some(TrustLevel::Trusted)
+}
+
+/// How often a running reply looks at the trust ledger again.
+pub const TRUST_POLL: Duration = Duration::from_secs(1);
+/// How long an unreadable ledger may be a write in progress.
+const UNREADABLE_LEDGER_GRACE: Duration = Duration::from_secs(3);
+
+/// What to tell the person whose reply ended because of [`TrustWatch`]. Call it
+/// after [`crate::started_programs::end_all`].
+#[must_use]
+pub fn trust_taken_away_notice(project_root: &Path) -> String {
+    use crate::localization::translate;
+    let stopped = translate("Burin stopped this reply because the folder is no longer trusted.");
+    if crate::started_programs::may_have_left_one(project_root) {
+        let left = translate("A server it started in the background may still be running.");
+        return format!("{stopped} {left}");
+    }
+    stopped.to_string()
+}
+
+/// Notices that a folder's trust was taken away while a reply runs, which
+/// another window or another Burin app can do at any time. A reply keeps the
+/// permissions it started with, so its owner has to stop it.
+#[derive(Debug)]
+pub struct TrustWatch {
+    project_root: String,
+    trusted: bool,
+    unreadable_since: Option<Instant>,
+}
+
+impl TrustWatch {
+    pub fn new(project_root: &str) -> Self {
+        Self {
+            project_root: project_root.to_string(),
+            trusted: allows_project_programs(Path::new(project_root)),
+            unreadable_since: None,
+        }
+    }
+
+    pub fn project_root(&self) -> &str {
+        &self.project_root
+    }
+
+    /// Whether the folder was trusted and no longer is. True once per loss.
+    pub fn taken_away(&mut self) -> bool {
+        self.taken_away_at(&workspace_trust_path(), Instant::now())
+    }
+
+    fn taken_away_at(&mut self, ledger_path: &Path, now: Instant) -> bool {
+        // Trust given for this run only was never in the ledger.
+        if trusted_for_run(Path::new(&self.project_root)) {
+            return false;
+        }
+        let trusted = match read_trust_ledger_for_update(ledger_path) {
+            Ok(ledger) => {
+                self.unreadable_since = None;
+                !crate::workspace_authority::WorkspaceAuthority::current().is_data_only()
+                    && workspace_trust_level_in(&ledger, &self.project_root)
+                        .or_else(|| burin_provisioned_workspace_trust(&self.project_root))
+                        == Some(TrustLevel::Trusted)
+            }
+            Err(_) => {
+                let since = *self.unreadable_since.get_or_insert(now);
+                self.trusted && now.duration_since(since) < UNREADABLE_LEDGER_GRACE
+            }
+        };
+        std::mem::replace(&mut self.trusted, trusted) && !trusted
+    }
 }
 
 pub fn effective_workspace_trust(project_root: &str, explicit: Option<TrustLevel>) -> TrustLevel {
@@ -595,4 +671,94 @@ fn write_trust_ledger(path: &Path, ledger: &Value) -> Result<()> {
     let text = serde_json::to_string_pretty(ledger)?;
     burin_tui_durable_file::replace_private(path, text.as_bytes())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: &str = "2027-01-01T00:00:00Z";
+
+    /// A watch on a folder that `ledger` trusts.
+    fn watched(temp: &Path) -> (PathBuf, String, TrustWatch) {
+        let ledger = temp.join("workspace-trust.json");
+        let root = temp.join("project").to_string_lossy().into_owned();
+        std::fs::create_dir(&root).unwrap();
+        record_workspace_trust_at(&ledger, &root, TrustDecision::Trust, NOW).unwrap();
+        let watch = TrustWatch {
+            project_root: root.clone(),
+            trusted: true,
+            unreadable_since: None,
+        };
+        (ledger, root, watch)
+    }
+
+    #[test]
+    fn losing_trust_is_noticed_once_however_it_goes() {
+        for how in ["distrust", "forget", "file removed"] {
+            let temp = tempfile::tempdir().unwrap();
+            let (ledger, root, mut watch) = watched(temp.path());
+            let start = Instant::now();
+            assert!(!watch.taken_away_at(&ledger, start), "{how}");
+
+            match how {
+                "distrust" => {
+                    record_workspace_trust_at(&ledger, &root, TrustDecision::Distrust, NOW)
+                        .unwrap();
+                }
+                "forget" => {
+                    record_workspace_trust_at(&ledger, &root, TrustDecision::Forget, NOW).unwrap();
+                }
+                _ => std::fs::remove_file(&ledger).unwrap(),
+            }
+
+            assert!(watch.taken_away_at(&ledger, start), "{how}");
+            assert!(!watch.taken_away_at(&ledger, start), "{how}");
+        }
+    }
+
+    #[test]
+    fn other_changes_stop_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let (ledger, root, mut watch) = watched(temp.path());
+        let other = temp.path().join("other").to_string_lossy().into_owned();
+        let start = Instant::now();
+
+        record_workspace_trust_at(&ledger, &other, TrustDecision::Distrust, NOW).unwrap();
+        assert!(!watch.taken_away_at(&ledger, start), "another folder");
+
+        // Trust that arrives during a reply does not stop it either.
+        watch.trusted = false;
+        record_workspace_trust_at(&ledger, &root, TrustDecision::Trust, NOW).unwrap();
+        assert!(!watch.taken_away_at(&ledger, start), "trust gained");
+    }
+
+    #[test]
+    fn a_half_written_ledger_gets_a_moment_to_become_readable() {
+        let temp = tempfile::tempdir().unwrap();
+        let (ledger, _, mut watch) = watched(temp.path());
+        let whole = std::fs::read(&ledger).unwrap();
+        let start = Instant::now();
+        let late = start + UNREADABLE_LEDGER_GRACE;
+
+        std::fs::write(&ledger, &whole[..whole.len() / 2]).unwrap();
+        assert!(!watch.taken_away_at(&ledger, start));
+        std::fs::write(&ledger, &whole).unwrap();
+        assert!(!watch.taken_away_at(&ledger, late), "readable again");
+
+        std::fs::write(&ledger, "").unwrap();
+        assert!(!watch.taken_away_at(&ledger, late), "the wait starts anew");
+        assert!(watch.taken_away_at(&ledger, late + UNREADABLE_LEDGER_GRACE));
+    }
+
+    #[test]
+    fn trust_for_this_run_does_not_follow_the_ledger() {
+        let temp = tempfile::tempdir().unwrap();
+        let (ledger, root, mut watch) = watched(temp.path());
+        declare_trusted_for_run(&root);
+
+        record_workspace_trust_at(&ledger, &root, TrustDecision::Distrust, NOW).unwrap();
+
+        assert!(!watch.taken_away_at(&ledger, Instant::now()));
+    }
 }

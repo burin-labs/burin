@@ -46,3 +46,78 @@ fn burin_opens_its_credential_store_wherever_cargo_built_it() {
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus");
     assert_eq!(listed_backend(&mut command), "file");
 }
+
+/// Where a made-up key lies.
+enum Planted {
+    /// In the home, which is outside the temporary folder like a person's own.
+    Home,
+    /// In the project, which a test makes in the temporary folder.
+    Project,
+}
+
+/// Whether `burin` can use a hosted model, which here takes the planted key.
+fn finds_the_planted_key(planted: Planted, change: impl FnOnce(&mut Command)) -> bool {
+    let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let settings = outside.path().join(".burin");
+    std::fs::create_dir(&settings).unwrap();
+    let folder = match planted {
+        Planted::Home => settings.as_path(),
+        Planted::Project => project.path(),
+    };
+    std::fs::write(folder.join(".env"), "OPENAI_API_KEY=made-up\n").unwrap();
+    std::fs::write(
+        settings.join("config.json"),
+        r#"{"privacy":{"inferenceReach":"anyHosted","allowTrainingDiscounts":true}}"#,
+    )
+    .unwrap();
+    let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
+    command
+        .current_dir(project.path())
+        .env("HOME", outside.path())
+        .env("BURIN_HOME", &settings)
+        .env_remove("BURIN_TUI_CONFIG_DIR")
+        .env_remove("BURIN_EVAL_ENV_FILE")
+        .env_remove("BURIN_EVAL_DOTENV_PATH")
+        .env_remove("HARN_PROJECT_ROOT")
+        .env_remove("NEXTEST");
+    change(&mut command);
+    let output = command
+        .args(["headless", "--project"])
+        .arg(project.path())
+        .args([
+            "--print-json",
+            "resolve-model",
+            "--model",
+            "openai:gpt-5.6-luna",
+            "--require-credential",
+        ])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() || text.contains("OPENAI_API_KEY"),
+        "{text}"
+    );
+    output.status.success()
+}
+
+#[test]
+fn burin_finds_no_key_file_of_a_person_when_a_test_starts_it() {
+    assert!(!finds_the_planted_key(Planted::Home, |_| {}));
+    // Started by a person, the same program finds it.
+    assert!(finds_the_planted_key(Planted::Home, |command| {
+        command.env_remove("BURIN_TEST_KEYS_ONLY");
+    }));
+}
+
+/// Tests give `burin` a temporary folder of its own, beside their project.
+#[test]
+fn burin_with_its_own_temporary_folder_reads_only_the_keys_a_test_wrote() {
+    let own = tempfile::tempdir().unwrap();
+    let uses_own = |command: &mut Command| {
+        command.env("TMPDIR", own.path());
+    };
+    assert!(finds_the_planted_key(Planted::Project, uses_own));
+    assert!(!finds_the_planted_key(Planted::Home, uses_own));
+}

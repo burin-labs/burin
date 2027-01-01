@@ -119,6 +119,7 @@ fn pool_with(write: fn(&Path) -> PathBuf, tracked: &[&str]) -> Pool {
             .arg(&mock_path)
             .env("BURIN_PIPELINE_DIR", bundled_pipelines_dir())
             .env("BURIN_SKIP_KEYCHAIN", "1")
+            .env("BURIN_TEST_KEYS_ONLY", "1")
             .env("BURIN_PROVIDER_CATALOG", &catalog);
         with_hermetic_burin_home(command, &hermetic_project);
         with_hermetic_harn_roots(command, &hermetic_project);

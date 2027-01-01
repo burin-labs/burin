@@ -2090,5 +2090,7 @@
   "sessions clear removes every saved session in this project, along with {}. It cannot be undone. {} {} Re-run with --yes to confirm.": "sessions clear rimuove tutte le sessioni salvate in questo progetto, insieme a quanto segue: {0}. Non può essere annullato. {1} {2} Esegui di nuovo con --yes per confermare.",
   "The current conversation keeps its files. A file whose name does not say which conversation it belongs to stays if it changed since the current one began.": "La conversazione attuale mantiene i suoi file. Un file il cui nome non indica a quale conversazione appartiene resta se è cambiato dopo l’inizio di quella attuale.",
   "{} has files the open conversation may still need": "{0} contiene file di cui la conversazione aperta può avere ancora bisogno",
-  "{} has files that match no saved conversation": "{0} contiene file che non corrispondono a nessuna conversazione salvata"
+  "{} has files that match no saved conversation": "{0} contiene file che non corrispondono a nessuna conversazione salvata",
+  "Burin stopped this reply because the folder is no longer trusted.": "Burin ha interrotto questa risposta perché la cartella non è più attendibile.",
+  "A server it started in the background may still be running.": "Un server avviato in background potrebbe essere ancora in esecuzione."
 }
