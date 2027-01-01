@@ -36,3 +36,42 @@ private struct ObservedValueModifier<Object: ObservableObject, Value: Equatable>
         content.onChange(of: value(object)) { _, newValue in action(newValue) }
     }
 }
+
+/// Stops a parent's redraw at `content` until `inputs` change.
+///
+/// A pane built with closures or bindings never compares equal, so every redraw
+/// of the window would redraw it. `inputs` names what the pane takes from the
+/// window by value. Everything else must reach it through objects it observes
+/// or bindings, which keep working without the parent. Text size is always an
+/// input: fonts read it from user defaults, which no view observes.
+struct RedrawBoundary<Inputs: Equatable & Sendable, Content: View>: View, Equatable {
+    let inputs: Inputs
+    private let textSizes = BurinFontScaleArea.allCases.map { BurinUIFontScale.integerAdjustment(for: $0) }
+    let content: Content
+
+    init(inputs: Inputs, @ViewBuilder content: () -> Content) {
+        self.inputs = inputs
+        self.content = content()
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.inputs == rhs.inputs && lhs.textSizes == rhs.textSizes
+    }
+
+    var body: some View { content }
+}
+
+/// Counts how often view bodies run, in debug builds only, so a test can assert
+/// that an event leaves a pane alone.
+@MainActor
+enum BodyCounts {
+    #if DEBUG
+    private(set) static var counts: [String: Int] = [:]
+    #endif
+
+    static func note<V: View>(_ view: V.Type) {
+        #if DEBUG
+        counts[String(describing: view), default: 0] += 1
+        #endif
+    }
+}

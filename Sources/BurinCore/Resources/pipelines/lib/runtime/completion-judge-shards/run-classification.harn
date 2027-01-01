@@ -37,19 +37,6 @@ pub type CompletionGateFailureDiagnostic = {kind: CompletionGateFailureDiagnosti
 /** A verification failure's identity and whether it came from an assertion. */
 pub type FailedRunIdentity = {kind: "assertion" | "fallback", text: string}
 
-pub type CompletionGateParseStructuralDiagnosticProfile = {
-  active: bool,
-  path: string,
-  diagnostic_count: int,
-}
-
-pub type CompletionGatePersistentParseFailureState = {
-  streak: int,
-  path: string,
-  last_write_count: int,
-  diagnostic_count: int,
-}
-
 fn completion_gate_assertion_line_needles() -> list<string> {
   return [
     "xctassert",
@@ -187,10 +174,6 @@ pub fn verify_failure_cue_with_fixture_hint(
     {},
   )
   return "${cue}\n\n${generic}"
-}
-
-pub fn completion_gate_first_failing_display_line(harness: Harness, body: string) -> string {
-  return completion_gate_first_failure_diagnostic(harness, body).line
 }
 
 // `expected` is anchored to a comparison/mismatch idiom — a bare

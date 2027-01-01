@@ -94,6 +94,137 @@ final class LSPManagerRoutingTests: XCTestCase {
         XCTAssertTrue(closedAtTheEnd, fixtureEvidence(server.path))
     }
 
+    /// Keys are not sent one by one, but a request must never be answered for
+    /// text that is no longer on screen.
+    func testTypingIsSentAfterAPauseOrBeforeARequest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-lsp-typing-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try installFixtureServer(in: root)
+        var config = LSPLanguageConfig(languageId: "vendor", serverName: "typing",
+            candidates: [.init(server.path)], arguments: [], fileExtensions: ["vendor"])
+        config.scopeRoot = root.path
+        let manager = LSPManager(registry: LSPServerRegistry(configs: [config]))
+        manager.configure(projectRoot: root.path)
+        defer { manager.stopAll() }
+        let source = root.appendingPathComponent("source.vendor").path
+        try "on disk".write(toFile: source, atomically: true, encoding: .utf8)
+        var settled = 0
+        let observer = NotificationCenter.default.addObserver(forName: .editorTextSettled, object: nil, queue: nil) { note in
+            if note.userInfo?["filePath"] as? String == source { MainActor.assumeIsolated { settled += 1 } }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        func received() throws -> [[AnyHashable]] {
+            guard let data = FileManager.default.contents(atPath: server.path + ".changed") else { return [] }
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[AnyHashable]])
+        }
+
+        await manager.openDocument(path: source, content: "unsaved")
+        _ = await manager.findReferences(path: source, line: 0, character: 0)
+        XCTAssertEqual(try String(contentsOfFile: server.path + ".opened", encoding: .utf8), "unsaved")
+        XCTAssertEqual(try received(), [], "opening sends the text once")
+        XCTAssertGreaterThan(settled, 0)
+
+        // A request sends the latest text first, and only that.
+        settled = 0
+        for text in ["unsaved1", "unsaved12", "unsaved123"] { manager.updateDocument(path: source, content: text) }
+        manager.updateDocument(path: source, content: "unsaved123")
+        XCTAssertEqual(settled, 0)
+        _ = await manager.documentSymbolsHierarchical(path: source)
+        XCTAssertEqual(try received(), [[4, "unsaved123"]])
+        XCTAssertEqual(settled, 1)
+
+        // Otherwise a pause does.
+        manager.updateDocument(path: source, content: "paused")
+        for _ in 0..<200 where settled < 2 { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertEqual(settled, 2)
+        _ = await manager.findReferences(path: source, line: 0, character: 0)
+        XCTAssertEqual(try received(), [[4, "unsaved123"], [5, "paused"]])
+
+        // Closed and opened again before the server heard: versions still rise.
+        manager.updateDocument(path: source, content: "last words")
+        async let closing: Void = manager.closeDocument(path: source)
+        async let opening: Void = manager.openDocument(path: source, content: "reopened")
+        _ = await (closing, opening)
+        _ = await manager.findReferences(path: source, line: 0, character: 0)
+        let opened = try String(contentsOfFile: server.path + ".opened", encoding: .utf8)
+        let changes = try received()
+        XCTAssertTrue(opened == "reopened" || changes.last?.last == AnyHashable("reopened"), "\(opened) \(changes)")
+
+        // A tab that is replaced can appear before the old one has gone.
+        manager.updateDocument(path: source, content: "discarded")
+        await manager.openDocument(path: source, content: "opened first")
+        await manager.closeDocument(path: source)
+        _ = await manager.findReferences(path: source, line: 0, character: 0)
+        XCTAssertEqual(try received().last?.last, AnyHashable("opened first"))
+    }
+
+    /// If the two texts ever part, every later answer is about the wrong place.
+    func testTheServerHasTheEditorsTextAfterAThousandEditsFromTwoPanes() async throws {
+        for arguments in [["--edits"], []] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-lsp-edits-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let server = try installFixtureServer(in: root)
+            var config = LSPLanguageConfig(languageId: "vendor", serverName: "edits",
+                candidates: [.init(server.path)], arguments: arguments, fileExtensions: ["vendor"])
+            config.scopeRoot = root.path
+            let manager = LSPManager(registry: LSPServerRegistry(configs: [config]))
+            manager.configure(projectRoot: root.path)
+            defer { manager.stopAll() }
+            let source = root.appendingPathComponent("source.vendor").path
+            var text = "👍 let é = 1\r\nplain\n"
+            try text.write(toFile: source, atomically: true, encoding: .utf8)
+            func serversText() async throws -> [UInt8] {
+                _ = await manager.findReferences(path: source, line: 0, character: 0)
+                return Array(try XCTUnwrap(FileManager.default.contents(atPath: server.path + ".text")))
+            }
+
+            await manager.openDocument(path: source, content: text)
+            await manager.openDocument(path: source, content: text)
+            let pieces = ["x", "\n", "\r\n", "👍", "é", "e\u{301}", "👩‍👩‍👧", "a\nb", ""]
+            for step in 0..<1_000 {
+                var scalars = Array(text.unicodeScalars)
+                let start = Int.random(in: 0...scalars.count)
+                let end = min(scalars.count, start + Int.random(in: 0...3))
+                scalars.replaceSubrange(start..<end, with: pieces.randomElement()!.unicodeScalars)
+                text = String(String.UnicodeScalarView(scalars))
+                // Both panes report each change.
+                manager.updateDocument(path: source, content: text)
+                manager.updateDocument(path: source, content: text)
+                if step % 10 == 0 {
+                    let received = try await serversText()
+                    guard received == Array(text.utf8) else { return XCTFail("step \(step), \(arguments): \(fixtureEvidence(server.path))") }
+                }
+            }
+
+            // A server that restarts gets the current text, sent or not.
+            manager.updateDocument(path: source, content: text + "👍 unsent")
+            manager.restartServer(forExtension: "vendor")
+            try FileManager.default.removeItem(atPath: server.path + ".text")
+            for _ in 0..<200 where manager.activeServers["vendor"] != true { try await Task.sleep(for: .milliseconds(25)) }
+            let afterRestart = try await serversText()
+            XCTAssertEqual(afterRestart, Array((text + "👍 unsent").utf8))
+
+            // One pane closes with a change unsent; the other still needs it.
+            manager.updateDocument(path: source, content: text + "last")
+            await manager.closeDocument(path: source)
+            let afterOnePane = try await serversText()
+            XCTAssertEqual(afterOnePane, Array((text + "last").utf8))
+
+            // Saving sends it without waiting for a pause.
+            manager.updateDocument(path: source, content: text + "saved")
+            await manager.sendWaitingText(of: source)
+            func changes() throws -> String { try String(contentsOfFile: server.path + ".changed", encoding: .utf8) }
+            for _ in 0..<200 where try !changes().contains("saved") { try await Task.sleep(for: .milliseconds(25)) }
+            XCTAssertTrue(try changes().contains("saved"))
+
+            // The last pane closes: nothing is sent for a file that is closed.
+            manager.updateDocument(path: source, content: text + "never")
+            await manager.closeDocument(path: source)
+            try await Task.sleep(for: LSPManager.typingPause * 2)
+            XCTAssertFalse(try String(contentsOfFile: server.path + ".changed", encoding: .utf8).contains("never"))
+        }
+    }
+
     /// The server is one a person installed, not one the project supplies.
     func testServersWaitForTrustAndStopWhenItIsTakenAway() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-lsp-trust-\(UUID().uuidString)")
@@ -165,6 +296,45 @@ final class LSPManagerRoutingTests: XCTestCase {
         try await Task.sleep(for: .seconds(2))
         XCTAssertFalse(FileManager.default.fileExists(atPath: server.path + ".opened"), fixtureEvidence(server.path))
         XCTAssertFalse(manager.activeServers.values.contains(true))
+    }
+
+    /// A project's last tabs can be back before its servers are set up, and the
+    /// server of the project left may still be starting then.
+    func testTheNextProjectsOpenFileGetsItsServer() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-lsp-next-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (first, second) = (root.appendingPathComponent("first"), root.appendingPathComponent("second"))
+        let server = try installFixtureServer(in: second)
+        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
+        let slow = first.appendingPathComponent("slow")
+        try "#!/bin/sh\n: > \"$0.launched\"\nsleep 1\nexit 1\n".write(to: slow, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: slow.path)
+        let executables = [first.path: slow.path, second.path: server.path]
+        let manager = LSPManager(projectRegistry: { project in
+            LSPServerRegistry(configs: [LSPLanguageConfig(languageId: "vendor", serverName: "vendor",
+                candidates: executables[project].map { [.init($0)] } ?? [], arguments: [], fileExtensions: ["vendor"])])
+        })
+        defer { manager.stopAll() }
+
+        manager.configure(projectRoot: first.path)
+        let left = Task { await manager.openDocument(path: first.appendingPathComponent("a.vendor").path, content: "left") }
+        for _ in 0..<250 where !FileManager.default.fileExists(atPath: slow.path + ".launched") {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: slow.path + ".launched"))
+        await manager.closeDocument(path: first.appendingPathComponent("a.vendor").path)
+        let restored = Task { await manager.openDocument(path: second.appendingPathComponent("b.vendor").path, content: "restored") }
+        try await Task.sleep(for: .milliseconds(100))
+
+        manager.configure(projectRoot: second.path)
+        for _ in 0..<250 where !FileManager.default.fileExists(atPath: server.path + ".opened") {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(try? String(contentsOfFile: server.path + ".opened", encoding: .utf8), "restored", fixtureEvidence(server.path))
+        _ = await (left.value, restored.value)
+        try await Task.sleep(for: .seconds(1.5))
+        XCTAssertEqual(manager.activeServers, ["vendor": true])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: server.path + ".stopped"), fixtureEvidence(server.path))
     }
 
     /// The outline asks once, soon after a file opens. A file restored at

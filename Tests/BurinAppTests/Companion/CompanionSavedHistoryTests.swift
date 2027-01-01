@@ -14,7 +14,7 @@ final class CompanionSavedHistoryTests: XCTestCase {
             node("tool", category: "tool", role: "tool", text: "run"),
             node("assistant", category: "message", role: "assistant", text: "Implemented your sketch")
         ]
-        let history = ChatHistoryService.shared
+        let history = ChatHistoryService(projectRoot: nil)
         let saved = history.savedMessages(from: nodes)
         let restored = history.restoreEntries(from: saved)
         XCTAssertEqual(restored.count, 5, "canonical diagnostics remain available to the Mac's debug view")

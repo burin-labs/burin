@@ -6,6 +6,19 @@
 import SwiftUI
 import BurinCore
 
+/// The chats that get a tab. Drawing a tab for every chat ever kept made each
+/// redraw of the assistant slower with every chat; the menu lists them all.
+enum ChatTabPage {
+    static let size = 12
+
+    /// The page holding the active chat. Choosing another tab on it moves none
+    /// of them, so the last page is short rather than borrowing from the one before.
+    static func range(count: Int, active: Int?) -> Range<Int> {
+        let start = (active ?? 0) / size * size
+        return start..<min(count, start + size)
+    }
+}
+
 struct ChatTabView: View {
     let conv: SavedConversation
     let sessionMetadata: HarnSessionMetadata?
@@ -19,13 +32,13 @@ struct ChatTabView: View {
 
     @State private var isHovering = false
     @State private var isHoveringClose = false
-    @State private var didTriggerMouseDown = false
 
     private let tabHeight: CGFloat = 22
     /// Long titles truncate here; the full title is in the tab's help.
     private static let maxLabelWidth: CGFloat = 160
 
     var body: some View {
+        let _: Void = BodyCounts.note(Self.self)
         HStack(spacing: 6) {
             if isEditing {
                 TextField("", text: $editText, onCommit: {
@@ -67,17 +80,7 @@ struct ChatTabView: View {
         .padding(.vertical, 2)
         .burinTabChrome(isActive: isActive, isHovered: isHovering)
         .onHover { isHovering = $0 }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    guard !didTriggerMouseDown, !isEditing, !isHoveringClose else { return }
-                    didTriggerMouseDown = true
-                    onSelect()
-                }
-                .onEnded { _ in
-                    didTriggerMouseDown = false
-                }
-        )
+        .onPress { if !isEditing, !isHoveringClose { onSelect() } }
         .onTapGesture(count: 2) {
             editText = conv.title
             isEditing = true

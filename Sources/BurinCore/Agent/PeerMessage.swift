@@ -82,6 +82,10 @@ public struct PeerMessageStore: Sendable {
             .appendingPathComponent("agents", isDirectory: true)
     }
 
+    private func inboxPath(for session: String) -> String {
+        ".burin/agents/\(PeerPresenceStore.sanitize(session)).inbox"
+    }
+
     private func inboxDirURL(for session: String) -> URL {
         agentsDirURL.appendingPathComponent(
             "\(PeerPresenceStore.sanitize(session)).inbox",
@@ -108,6 +112,7 @@ public struct PeerMessageStore: Sendable {
     public func send(_ message: PeerMessage) -> String? {
         let dir = inboxDirURL(for: message.to)
         do {
+            if let link = ProjectHousekeeping.link(on: inboxPath(for: message.to), in: projectRoot) { throw link }
             try BurinGitignoreManager.ensureProjectBurinSubdirectory(
                 projectRoot: projectRoot,
                 relativePath: "agents"
@@ -125,6 +130,7 @@ public struct PeerMessageStore: Sendable {
     private func readInbox(for session: String) -> [(URL, PeerMessage)] {
         let dir = inboxDirURL(for: session)
         guard
+            ProjectHousekeeping.link(on: inboxPath(for: session), in: projectRoot) == nil,
             let entries = try? FileManager.default.contentsOfDirectory(
                 at: dir,
                 includingPropertiesForKeys: nil
@@ -152,7 +158,7 @@ public struct PeerMessageStore: Sendable {
         for (url, msg) in readInbox(for: session) {
             if let want = kind, msg.kind != want { continue }
             // Remove first so a crash mid-loop can't redeliver.
-            try? FileManager.default.removeItem(at: url)
+            try? ProjectHousekeeping.removeFile("\(inboxPath(for: session))/\(url.lastPathComponent)", in: projectRoot)
             delivered.append(msg)
         }
         return delivered

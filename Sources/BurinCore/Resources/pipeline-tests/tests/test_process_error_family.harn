@@ -1,4 +1,4 @@
-import { host_process_missing_program_from_error } from "../../pipelines/lib/host/process"
+import { host_process_missing_program_from_error } from "../../pipelines/lib/host/process-probe"
 
 pipeline test_missing_program_requires_the_io_error_family() {
   const source = {

@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import XCTest
 @testable import BurinApp
@@ -32,17 +33,13 @@ final class MinimapRenderingTests: XCTestCase {
         let first = try renderedImage(in: view)
 
         view.show(source("a\n"), themeColors: colors)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        TestWait.steady("the picture") { view.textImage.map(ObjectIdentifier.init) }
         XCTAssertTrue(view.textImage === first)
 
         view.show(source("a b\n"), themeColors: colors)
         view.show(source("a b c\n"), themeColors: colors)
-        let deadline = Date().addingTimeInterval(5)
         // The third cell pair is drawn only for the newest text.
-        while alpha(of: view.textImage, x: 2 + 4 * 4 + 1, in: view) == 0, Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-        }
-        XCTAssertGreaterThan(alpha(of: view.textImage, x: 2 + 4 * 4 + 1, in: view), 0)
+        TestWait.until("the newest text drawn") { alpha(of: view.textImage, x: 2 + 4 * 4 + 1, in: view) > 0 }
     }
 
     private func makeView(highlighter: MultiLanguageHighlighter) -> MinimapNSView {
@@ -58,10 +55,7 @@ final class MinimapRenderingTests: XCTestCase {
     }
 
     private func renderedImage(in view: MinimapNSView) throws -> CGImage {
-        let deadline = Date().addingTimeInterval(5)
-        while view.textImage == nil, Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-        }
+        TestWait.until("the minimap drawn") { view.textImage != nil }
         return try XCTUnwrap(view.textImage)
     }
 

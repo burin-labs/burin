@@ -29,6 +29,7 @@ struct WorkspaceState: Codable, Sendable {
     var showMinimap: Bool
     var splitPanes: [SplitPaneState]?
     var pinnedTabPaths: [String]?
+    var previewTabPath: String?
     var tabStates: [TabState]?
     var openCanvasIds: [String]?
     var activeCanvasId: String?
@@ -103,6 +104,8 @@ class WorkspaceStateManager {
     }
 
     func saveImmediately(state: WorkspaceState, for workspace: Workspace) {
+        // An older state still waiting would otherwise be written over this one.
+        saveDebounceTimers.removeValue(forKey: workspace.id)?.invalidate()
         performSave(state: state, for: workspace, async: false)
     }
 

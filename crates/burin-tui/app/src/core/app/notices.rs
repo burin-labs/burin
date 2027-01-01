@@ -5,7 +5,9 @@
 //! Split out of the former 2434-line `impl App` block; the state itself
 //! stays in [`super::App`].
 
+use burin_tui_engine::AcpClientTransport;
 use burin_tui_state::{MessageRole, StatusNotice};
+use burin_tui_util::workspace_trust::{trust_taken_away_notice, TrustWatch};
 
 // The state, the helper types, and the free functions these methods use
 // all live in the parent module.
@@ -193,14 +195,67 @@ impl App {
     /// Follow a change in the folder's trust. The engine starts with Git limits
     /// and without file checkpoints in a folder that is not trusted, so it
     /// starts again. A turn that is running when trust is given carries on and
-    /// asks for itself; one that is running when trust is taken away stops.
+    /// asks for itself, and the engine starts again after it; one that is
+    /// running when trust is taken away stops.
     pub fn follow_workspace_trust(&mut self, was_trusted: bool) {
+        // Handled here, so the watch starts over from the new answer.
+        self.trust_watch = None;
         let trusted = self.project_programs_allowed();
+        if was_trusted && !trusted {
+            burin_tui_util::started_programs::end_all();
+        }
+        if trusted != was_trusted
+            && burin_tui_util::paths::providers_config_needs_restart(&self.project_root)
+        {
+            self.timeline.push_notice(if trusted {
+                "Restart Burin to use this folder's provider settings."
+            } else {
+                "Restart Burin to stop using this folder's provider settings."
+            });
+        }
         if trusted == was_trusted || !self.restart_harn_supported || self.session_id.is_none() {
             return;
         }
-        if !trusted || !self.is_turn_active() {
+        self.restart_after_turn = trusted && self.is_turn_active();
+        if !self.restart_after_turn {
             self.restart_harn_requested = true;
+        }
+    }
+
+    /// Look whether another window or another Burin app took the folder's trust
+    /// away, and if so stop the reply as `/trust revoke` does here. Returns
+    /// whether it did.
+    pub fn check_workspace_trust(&mut self, transport: &dyn AcpClientTransport) -> bool {
+        burin_tui_util::started_programs::follow_closely(
+            self.turn_in_flight() || self.background_commands.any_running(),
+        );
+        let watch = match &mut self.trust_watch {
+            Some(watch) if watch.project_root() == self.project_root => watch,
+            slot => slot.insert(TrustWatch::new(&self.project_root)),
+        };
+        if !watch.taken_away() {
+            return false;
+        }
+        if self.turn_in_flight() {
+            // The engine also ends with the restart; its commands should not
+            // have to wait for that.
+            let _ = self.interrupt_in_flight(transport);
+            self.stopped_for_lost_trust = true;
+        } else {
+            self.announce_workspace_trust_state(true);
+        }
+        self.follow_workspace_trust(true);
+        if !self.restart_harn_requested {
+            self.tell_reply_stopped_for_lost_trust();
+        }
+        true
+    }
+
+    /// Say why the reply ended, if it ended for lost trust. Held back until the
+    /// engine is back, whose own notices would replace this one.
+    pub fn tell_reply_stopped_for_lost_trust(&mut self) {
+        if std::mem::take(&mut self.stopped_for_lost_trust) {
+            self.set_ui_notice_sticky(Some(trust_taken_away_notice(self.project_root.as_ref())));
         }
     }
 

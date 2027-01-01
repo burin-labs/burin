@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import SwiftUI
 import XCTest
 
@@ -43,11 +44,9 @@ final class TestProcessSettingsTests: XCTestCase {
         hosting.layoutSubtreeIfNeeded()
         XCTAssertEqual(seen.last, "none")
         UserDefaults.standard.set("changed", forKey: key)
-        let end = Date().addingTimeInterval(30)
-        while seen.last != "changed", Date() < end {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        TestWait.until("the changed setting in the view", lastSeen: seen.last ?? "nothing") {
             hosting.layoutSubtreeIfNeeded()
+            return seen.last == "changed"
         }
-        XCTAssertEqual(seen.last, "changed")
     }
 }

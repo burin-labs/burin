@@ -130,6 +130,7 @@ pub mod input_history;
 pub mod json;
 pub mod lane_config;
 pub mod legacy_env;
+pub mod lifecycle_hooks;
 #[cfg(feature = "local-agent-attach")]
 pub mod local_agent_attach;
 pub mod local_diff_context;
@@ -143,13 +144,16 @@ pub mod mutation_receipt;
 pub mod notification_config;
 #[cfg(feature = "notifications")]
 pub mod notification_delivery;
+pub mod open_chats;
 pub mod path_segment;
 pub mod paths;
 pub mod permissions_config;
 pub mod plan_review;
 pub mod privacy_profile;
 pub mod private_state;
+pub mod process_identity;
 pub mod product_info;
+pub mod protected_paths;
 pub mod provider_env;
 pub mod repo_command;
 pub mod review_artifact_path;
@@ -158,6 +162,7 @@ pub mod review_diff_render;
 pub mod review_repo_context;
 pub mod runtime_package;
 pub mod sandbox_roots;
+mod saved_text;
 pub mod secret_redaction;
 pub mod session_bundle_redaction;
 pub mod session_catalog;
@@ -173,6 +178,7 @@ pub mod skill_activation;
 mod skill_activation_dogfood;
 pub mod skill_catalog;
 pub mod skill_state;
+pub mod started_programs;
 #[cfg(feature = "support-report")]
 pub mod support_report;
 #[rustfmt::skip]

@@ -13,10 +13,7 @@ import XCTest
 
 @MainActor
 final class ConversationStreamingTests: XCTestCase {
-    /// Services that finish loading may redraw the pane once or twice while a
-    /// test runs. A redraw per step is the defect, so tests take many steps.
     private let steps = 30
-    private let unrelatedRedraws = 5
 
     // MARK: What redraws
 
@@ -26,21 +23,17 @@ final class ConversationStreamingTests: XCTestCase {
         pane.beginReply()
         pane.stream("First words")
         pane.settle()
-        ConversationRenderDiagnostics.reset()
         var windowUpdates = 0
         let observation = pane.manager.objectWillChange.sink { windowUpdates += 1 }
         defer { observation.cancel() }
 
-        for index in 0..<steps {
-            pane.stream(" and more \(index)")
-            pane.settle(passes: 2)
-        }
+        let run = try pane.steps(steps) { pane.stream(" and more \($0)") }
 
-        XCTAssertGreaterThanOrEqual(ConversationRenderDiagnostics.count(.messageRow), steps, "the reply redraws per flush")
-        XCTAssertLessThan(ConversationRenderDiagnostics.count(.transcript), unrelatedRedraws)
-        XCTAssertLessThan(ConversationRenderDiagnostics.count(.panel), unrelatedRedraws)
-        XCTAssertLessThan(windowUpdates, unrelatedRedraws)
-        XCTAssertEqual(pane.replyText, "First words" + (0..<steps).map { " and more \($0)" }.joined())
+        XCTAssertGreaterThanOrEqual(run.count(.messageRow), steps, "the reply redraws per flush")
+        XCTAssertEqual(run.count(.transcript), 0, "\(run)")
+        XCTAssertEqual(run.count(.panel), 0, "\(run)")
+        XCTAssertEqual(windowUpdates, 0, "\(run)")
+        XCTAssertEqual(pane.replyText, "First words" + (0..<run.all).map { " and more \($0)" }.joined())
         XCTAssertEqual(pane.manager.entries.last?.text, pane.replyText, "history and export read the same text")
     }
 
@@ -67,16 +60,12 @@ final class ConversationStreamingTests: XCTestCase {
         defer { pane.close() }
         pane.type("a")
         pane.settle()
-        ConversationRenderDiagnostics.reset()
 
-        for _ in 0..<steps {
-            pane.type("b")
-            pane.settle(passes: 2)
-        }
+        let run = try pane.steps(steps) { _ in pane.type("b") }
 
-        XCTAssertLessThan(ConversationRenderDiagnostics.count(.transcript), unrelatedRedraws)
-        XCTAssertLessThan(ConversationRenderDiagnostics.count(.panel), unrelatedRedraws)
-        XCTAssertTrue(pane.composerShows("a" + String(repeating: "\nb", count: steps)), "the draft must still reach the field")
+        XCTAssertEqual(run.count(.transcript), 0, "\(run)")
+        XCTAssertEqual(run.count(.panel), 0, "\(run)")
+        XCTAssertTrue(pane.composerShows("a" + String(repeating: "\nb", count: run.all)), "the draft must still reach the field")
     }
 
     // MARK: What it finally shows

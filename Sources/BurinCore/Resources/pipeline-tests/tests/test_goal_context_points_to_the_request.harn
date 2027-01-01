@@ -1,0 +1,151 @@
+// The model reads the person's request once.
+//
+// Seeding a check for a turn without a goal stores the whole request as the
+// goal's objective. The goal context then printed it a second time beside the
+// person's own message, in every project whose check the product finds.
+import { with_scenario, with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { get_session_goal } from "../../pipelines/lib/agent/session_goal"
+import {
+  request_still_in_session,
+  session_goal_context,
+} from "../../pipelines/lib/agent/session_goal_loop"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
+
+const REQUEST: string =
+  """Explain in one sentence what the zebra-counting module in src/zebra.py does.
+
+Answer Checklist:
+- The answer names the quagga fallback."""
+
+const JUSTFILE: string = "test:\n    pytest\n\nlint:\n    flake8\n"
+
+const WORKFLOW: string =
+  "name: test\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: just test\n      - run: just lint\n"
+
+fn copies(call: dict) -> int {
+  const text = to_string(call?.system ?? "") + "\n" + json_stringify(call?.messages ?? [])
+  return len(text.split("names the quagga fallback")) - 1
+}
+
+fn assert_request_is_sent_once(
+  harness: Harness,
+  name: string,
+  files: list,
+  input: dict,
+  check: string,
+) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const sid = "one-request-" + harness.random.uuid()
+      for file in files + [{name: "src/zebra.py", body: "def count():\n    return 1\n"}] {
+        harness.fs.mkdir(dirname(path_join(root, file.name)))
+        harness.fs.write_text(path_join(root, file.name), file.body)
+      }
+      host_project_root_reset_cache()
+      reset_bootstrap_cache("")
+      with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_project_mocks(root, {session_goal_id: sid} + input),
+          llm: [
+            {tool_calls: [{id: "read", name: "look", arguments: {file: "src/zebra.py"}}]},
+            {text: "It counts zebras.\n${done_sentinel()}"},
+          ],
+        },
+        { _ ->
+          run_turn(harness, {session_id: sid}, REQUEST, "agent")
+          const calls = harness.llm.mock_calls()
+          assert(len(calls) >= 2, "the turn must reach the model again after the read")
+          for call in calls[0:2] {
+            assert_eq(copies(call), 1, "${name}: ${json_stringify(call?.messages)}")
+            if check {
+              assert(
+                json_stringify(call?.messages).contains(check),
+                "the model must still read the check: ${json_stringify(call?.messages)}",
+              )
+            }
+          }
+          if check {
+            // Completion still judges against the whole request.
+            assert_eq(get_session_goal(harness.agent, sid).objective, REQUEST)
+          }
+        },
+      )
+      reset_session_goal(harness.agent, sid)
+      reset_bootstrap_cache("")
+      host_project_root_reset_cache()
+    },
+  )
+}
+
+pipeline test_a_turn_without_a_check_sends_the_request_once(harness: Harness) {
+  assert_request_is_sent_once(harness, "no check", [], {}, "")
+}
+
+pipeline test_a_turn_with_a_check_sends_the_request_once(harness: Harness) {
+  assert_request_is_sent_once(
+    harness,
+    "declared check set",
+    [{name: "Justfile", body: JUSTFILE}, {name: ".github/workflows/test.yml", body: WORKFLOW}],
+    {},
+    "just test && just lint",
+  )
+  assert_request_is_sent_once(
+    harness,
+    "launcher command",
+    [],
+    {verify_command: "just test"},
+    "just test",
+  )
+  assert_request_is_sent_once(
+    harness,
+    "found command",
+    [{name: "package.json", body: "{\"scripts\":{\"test\":\"vitest run\"}}\n"}],
+    {},
+    "npm test",
+  )
+}
+
+/** A goal from an earlier turn has no other owner in this request, so it is printed. */
+pipeline test_an_earlier_goal_is_printed_in_full(harness: Harness) {
+  const sid = "earlier-goal-" + harness.random.uuid()
+  const goal = seed_session_goal(harness.agent, sid, REQUEST, {verify_command: "just test"})
+  const context = session_goal_context(harness.fs, goal, true, "And now the lion module.")
+  assert(context.contains(REQUEST), context)
+  reset_session_goal(harness.agent, sid)
+}
+
+/**
+ * Compaction shortens a long request. From then on the goal context holds the
+ * only full copy, so it is printed again.
+ */
+pipeline test_the_goal_returns_when_compaction_shortened_the_request(harness: Harness) {
+  const request = REQUEST + "\n- The answer names one more animal." * 100
+  for content in [request, [{type: "text", text: request}]] {
+    const sid = harness.agent.open("compacted-goal-" + harness.random.uuid())
+    const goal = seed_session_goal(harness.agent, sid, request, {verify_command: "just test"})
+    harness.agent.inject(sid, {role: "user", content: content})
+    const held = request_still_in_session(harness.agent, sid, request)
+    assert(
+      !session_goal_context(harness.fs, goal, true, held).contains(request),
+      "the session still holds it",
+    )
+    for step in range(0, 12) {
+      harness.agent.inject(sid, {role: "assistant", content: "Step ${step}. " + "detail " * 200})
+    }
+    harness.agent.compact(sid, {compact_strategy: "truncate", keep_last: 1, token_threshold: 1})
+    const gone = request_still_in_session(harness.agent, sid, request)
+    assert(
+      session_goal_context(harness.fs, goal, true, gone).contains(request),
+      "the request must be printed again",
+    )
+    reset_session_goal(harness.agent, sid)
+    harness.agent.close(sid)
+  }
+}

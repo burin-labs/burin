@@ -317,11 +317,21 @@ fn first_dotenv_values(
     }
     dotenv_candidates(project_root)
         .into_iter()
+        .filter(|path| crate::process_identity::may_read_key_file(path))
         .find_map(|path| {
             let contents = std::fs::read_to_string(&path).ok()?;
             let values = parse_dotenv_contents(&contents, keys);
             (!values.is_empty()).then_some((path, values))
         })
+}
+
+/// Whether `project_root` has a `.env` that waits for the folder to be trusted.
+/// Looks only at whether the file exists.
+pub fn dotenv_awaits_trust(project_root: &str) -> bool {
+    let root = std::path::Path::new(project_root);
+    crate::workspace_authority::WorkspaceAuthority::current().reads_project_config()
+        && !crate::workspace_trust::allows_project_programs(root)
+        && root.join(".env").is_file()
 }
 
 /// Canonical explicit `.env` pointer, shared with the eval tooling
@@ -342,10 +352,10 @@ fn dotenv_candidates(project_root: &str) -> Vec<PathBuf> {
             break;
         }
     }
-    // A data-only workspace's `.env` could name an endpoint that receives the
-    // operator's own key, so it is never a candidate.
-    if crate::workspace_authority::project_config_readable() {
-        for root in project_roots(project_root) {
+    // A project's `.env` could name an endpoint that receives the person's own
+    // key, so it counts only while that folder is trusted.
+    for root in project_roots(project_root) {
+        if crate::workspace_authority::project_config_readable(&root) {
             candidates.push(root.join(".env"));
         }
     }
@@ -429,6 +439,7 @@ mod tests {
     #[test]
     fn child_environment_is_catalog_bounded_and_not_made_ambient() {
         let dir = tempfile::tempdir().unwrap();
+        crate::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
         let _env = EnvGuard::new(&[
             "BURIN_EVAL_ENV_FILE",
             "BURIN_EVAL_DOTENV_PATH",
@@ -466,15 +477,17 @@ mod tests {
 
         let child = catalog_child_environment(dir.path().to_str().unwrap(), &catalog);
 
-        assert_eq!(
+        crate::test_env::assert_key(
             child.get("BURIN_CHILD_TEST_API_KEY").map(String::as_str),
-            Some("child-only")
+            Some("child-only"),
+            "the key files",
         );
         assert!(!child.contains_key("UNRELATED_SECRET"));
         assert!(std::env::var_os("BURIN_CHILD_TEST_API_KEY").is_none());
-        assert_eq!(
+        crate::test_env::assert_key(
             child.get("BURIN_CHILD_TEST_SDK_TOKEN").map(String::as_str),
-            Some("sdk-token")
+            Some("sdk-token"),
+            "the key files",
         );
         assert_eq!(
             child
@@ -503,13 +516,15 @@ BAD_NEWLINE="bad\nsecret"
             &keys,
         );
 
-        assert_eq!(
+        crate::test_env::assert_key(
             parsed.get("OPENROUTER_API_KEY").map(String::as_str),
-            Some("sk-test")
+            Some("sk-test"),
+            "the key files",
         );
-        assert_eq!(
+        crate::test_env::assert_key(
             parsed.get("OPENROUTER_BASE_URL").map(String::as_str),
-            Some("https://openrouter.ai/api/v1")
+            Some("https://openrouter.ai/api/v1"),
+            "the key files",
         );
         assert!(!parsed.contains_key("BAD_NEWLINE"));
         assert!(!parsed.contains_key("UNRELATED_API_KEY"));
@@ -554,15 +569,17 @@ BAD_NEWLINE="bad\nsecret"
             Some(canonical_dir.path().join("canonical.env"))
         );
         assert_eq!(report.loaded, vec!["MOONSHOT_API_KEY".to_string()]);
-        assert_eq!(
+        crate::test_env::assert_key(
             std::env::var("MOONSHOT_API_KEY").as_deref(),
-            Ok("from-canonical")
+            Ok("from-canonical"),
+            "the key files",
         );
     }
 
     #[test]
     fn loader_preserves_existing_env_and_loads_missing_keys() {
         let dir = tempfile::tempdir().unwrap();
+        crate::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
         let _env = EnvGuard::new(&["BURIN_TEST_EXISTING", "BURIN_TEST_MISSING"]);
         std::env::set_var("BURIN_TEST_EXISTING", "from-process");
         std::fs::write(
@@ -619,12 +636,13 @@ BAD_NEWLINE="bad\nsecret"
             ],
         );
 
-        assert_eq!(
+        crate::test_env::assert_key(
             resolved,
             Some((
                 "SECOND_CONNECTOR_KEY".to_string(),
                 "from-canonical-second".to_string(),
-            ))
+            )),
+            "the key files",
         );
     }
 
@@ -649,17 +667,27 @@ BAD_NEWLINE="bad\nsecret"
         ]);
         std::env::set_var("HARN_PROJECT_ROOT", launch_project.path());
 
-        let resolved = dotenv_value_for_names(
-            assistant_workspace.path().to_str().unwrap(),
-            &["BURIN_TEST_ASSISTANT_REACH_KEY".to_string()],
-        );
-
+        let resolve = || {
+            dotenv_value_for_names(
+                assistant_workspace.path().to_str().unwrap(),
+                &["BURIN_TEST_ASSISTANT_REACH_KEY".to_string()],
+            )
+        };
         assert_eq!(
+            resolve(),
+            None,
+            "each folder's .env waits for its own trust"
+        );
+        crate::workspace_trust::declare_trusted_for_run(&launch_project.path().to_string_lossy());
+        let resolved = resolve();
+
+        crate::test_env::assert_key(
             resolved,
             Some((
                 "BURIN_TEST_ASSISTANT_REACH_KEY".to_string(),
                 "from-launch-project".to_string(),
-            ))
+            )),
+            "the key files",
         );
     }
 
@@ -668,7 +696,9 @@ BAD_NEWLINE="bad\nsecret"
     #[test]
     fn caller_root_dotenv_outranks_the_launch_project_dotenv() {
         let caller_root = tempfile::tempdir().unwrap();
+        crate::workspace_trust::declare_trusted_for_run(&caller_root.path().to_string_lossy());
         let launch_project = tempfile::tempdir().unwrap();
+        crate::workspace_trust::declare_trusted_for_run(&launch_project.path().to_string_lossy());
         std::fs::write(
             caller_root.path().join(".env"),
             "BURIN_TEST_ROOT_PRECEDENCE_KEY=from-caller-root\n",
@@ -691,12 +721,13 @@ BAD_NEWLINE="bad\nsecret"
             &["BURIN_TEST_ROOT_PRECEDENCE_KEY".to_string()],
         );
 
-        assert_eq!(
+        crate::test_env::assert_key(
             resolved,
             Some((
                 "BURIN_TEST_ROOT_PRECEDENCE_KEY".to_string(),
                 "from-caller-root".to_string(),
-            ))
+            )),
+            "the key files",
         );
     }
 
@@ -731,12 +762,13 @@ BAD_NEWLINE="bad\nsecret"
             &["BURIN_TEST_POINTER_WINS_KEY".to_string()],
         );
 
-        assert_eq!(
+        crate::test_env::assert_key(
             resolved,
             Some((
                 "BURIN_TEST_POINTER_WINS_KEY".to_string(),
                 "from-canonical".to_string(),
-            ))
+            )),
+            "the key files",
         );
     }
 }

@@ -12,7 +12,6 @@ import {
   readPinnedHarnRef,
 } from "./lib/harn-source-fetch.ts"
 import { assertProtocolMethodParity } from "./lib/protocol-method-parity.ts"
-import { applyCandidateRepairs, CANDIDATE_REPAIR_ENV } from "./lib/candidate-session-update-repair.ts"
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ROOT_DIR = path.resolve(SCRIPT_DIR, "..")
@@ -42,13 +41,9 @@ const TARGETS: Target[] = [
     source: "harn-protocol.rs",
     destination: "crates/burin-tui/protocol/src/harn_protocol_generated.rs",
   },
-  {
-    source: "harn-protocol.ts",
-    destination: "burin-portal/src/generated/harn-protocol.ts",
-  },
 ]
 
-// Swift, Rust, and TypeScript artifacts share this single-line header (see
+// Swift and Rust artifacts share this single-line header (see
 // `crates/harn-cli/src/commands/dump_protocol_artifacts.rs`). We verify the
 // downloaded text starts with it before vendoring to catch accidental
 // substitutions (404 HTML pages, wrong-tag tarballs, etc).
@@ -352,17 +347,6 @@ function main(): void {
       `hint: run \`node --experimental-strip-types --no-warnings scripts/generate-protocol-bindings.ts\`\n`,
     )
     process.exit(1)
-  }
-
-  // Later codegen writers compile these bindings, so candidate-only consumer
-  // cases must exist before this writer returns. Checks and prefetches never
-  // mutate consumers; normal generation has no candidate revision.
-  const candidateRevision = process.env[CANDIDATE_REPAIR_ENV]
-  if (!checkOnly && candidateRevision) {
-    const repair = applyCandidateRepairs(ROOT_DIR, candidateRevision)
-    process.stdout.write(repair.kinds.length === 0
-      ? `candidate session updates: ${repair.observedKinds.length} measured, no consumer repair needed\n`
-      : `candidate session updates need real consumer repair for: ${repair.kinds.join(", ")}\n`)
   }
 }
 

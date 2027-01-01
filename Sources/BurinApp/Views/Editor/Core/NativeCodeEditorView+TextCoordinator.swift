@@ -122,6 +122,15 @@ extension NativeCodeEditorView {
             }
         }
         private var documentChanges: AnyCancellable?
+        /// Set while this pane is the one that files open in.
+        weak var selection: SelectedFile? {
+            didSet {
+                guard selection !== oldValue else { return }
+                keyboardRequests = selection?.keyboardRequested.sink { [weak self] in self?.takeKeyboardSoon() }
+                if selection != nil { takeKeyboardSoon() }
+            }
+        }
+        private var keyboardRequests: AnyCancellable?
         /// While undo or redo, chosen in this editor, changes the document.
         var isGoingThroughHistory = false
         /// While the text view takes a change made outside it.
@@ -163,6 +172,8 @@ extension NativeCodeEditorView {
         var cmdHoverDefinitionTask: Task<Void, Never>?
         nonisolated(unsafe) var hoverTimer: Timer?
         var lastHoverCharIndex: Int = -1
+        /// A new number for each box asked for. An answer to an older one is dropped.
+        var hoverRequest = 0
         let autocompletePopup = AutocompletePopup()
         var completionDebounceTimer: Timer?
         var completionWordStart: Int = 0
@@ -198,7 +209,6 @@ extension NativeCodeEditorView {
         private nonisolated(unsafe) var boundsObserver: NSObjectProtocol?
         private nonisolated(unsafe) var frameObserver: NSObjectProtocol?
         nonisolated(unsafe) var notificationObservers: [NSObjectProtocol] = []
-        var focusTransitionOrigin: NSPoint?
 
         init(
             text: Binding<String>,
@@ -295,9 +305,11 @@ extension NativeCodeEditorView {
                 }
             }
 
+            // Not the scroll view's own frame: a scroll bar that takes up width
+            // leaves that alone and narrows only the part that shows text.
             frameObserver = NotificationCenter.default.addObserver(
                 forName: NSView.frameDidChangeNotification,
-                object: scrollView,
+                object: scrollView.contentView,
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {

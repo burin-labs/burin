@@ -22,6 +22,7 @@ extension NativeCodeEditorView.Coordinator {
     ) {
         guard editedMask.contains(.editedCharacters) else { return }
         lineIndex.applyEdit(editedRange: editedRange, changeInLength: delta, in: textStorage.mutableString)
+        documentView?.textDidChange(in: editedRange, changeInLength: delta)
     }
 
     /// The editor's text as a native string, converted at most once per edit.
@@ -62,14 +63,18 @@ extension NativeCodeEditorView.Coordinator {
         guard let textView, !isUpdatingFromTextView, !textView.hasMarkedText(),
               !documentText.isSameText(as: newText) else { return }
         guard currentText.isSameText(as: documentText) else { return catchUpSoon() }
-        var firstChange: NSRange?
+        var changes: [TextReplacement] = []
         if let documentView {
-            documentView.keepingPlace { firstChange = takeOutsideChange(newText) }
+            documentView.keepingPlace {
+                changes = takeOutsideChange(newText)
+                return changes
+            }
         } else {
-            firstChange = takeOutsideChange(newText)
+            changes = takeOutsideChange(newText)
         }
-        if let firstChange, isGoingThroughHistory {
+        if let first = changes.first, isGoingThroughHistory {
             // Show what it did. Other panes stay put.
+            let firstChange = NSRange(location: first.range.location, length: first.text.utf16.count)
             textView.setSelectedRange(NSRange(location: NSMaxRange(firstChange), length: 0))
             textView.scrollRangeToVisible(firstChange)
         }
@@ -88,13 +93,13 @@ extension NativeCodeEditorView.Coordinator {
 
     /// Makes the text view show `newText`, which came from outside: a reload, an
     /// agent, a rename, the other pane, undo. Only what differs is replaced.
-    /// Returns where the first change now is.
+    /// Returns what was replaced, first to last, by its place in the old text.
     @discardableResult
-    func takeOutsideChange(_ newText: String) -> NSRange? {
-        guard let textView else { return nil }
+    func takeOutsideChange(_ newText: String) -> [TextReplacement] {
+        guard let textView else { return [] }
         documentText = newText
         let changes = TextMerge.replacements(from: currentText, to: newText)
-        guard let first = changes.first else { return nil }
+        guard !changes.isEmpty else { return [] }
         // Last first, so that each change's place still counts from the old text.
         let selections = textView.burinSelectedRanges.map { changes.reversed().reduce($0) { $0.moved(by: $1) } }
         isTakingOutsideChange = true
@@ -110,7 +115,7 @@ extension NativeCodeEditorView.Coordinator {
         textView.breakUndoCoalescing()
         textView.setBurinSelectedRanges(selections)
         isTakingOutsideChange = false
-        return NSRange(location: first.range.location, length: first.text.utf16.count)
+        return changes
     }
 
     private func sendTextToDocument() {
@@ -119,7 +124,7 @@ extension NativeCodeEditorView.Coordinator {
         let base = documentText
         documentText = content
         isUpdatingFromTextView = true
-        if let document { document.change(to: content, basedOn: base, by: self) } else { text = content }
+        if let document { document.change(to: content, basedOn: base, by: lineIndex) } else { text = content }
         isUpdatingFromTextView = false
         if let document, !document.content.isSameText(as: content) { catchUpSoon() }
     }
@@ -152,15 +157,33 @@ extension NativeCodeEditorView.Coordinator {
         if selectedRanges.count > 1 || primarySelection.length > 0 || primarySelection.location != ghostTextInsertionLocation {
             dismissGhostText()
         }
+        closeCompletionsAwayFromTheirWord()
         validateNextEditSelection(selectedRanges)
 
         updateEditorStateProvider(from: textView, selections: selectedRanges)
+        postCaret(hasMoved: true)
+    }
 
-        let cursor = textView.lspPosition(at: primarySelection.location)
+    /// Not now: SwiftUI may still be putting the editor on screen.
+    func takeKeyboardSoon() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let textView, let window = textView.window,
+                  let request = selection?.takeKeyboardRequest(for: filePath) else { return }
+            if !request.isFromClosingField, let field = window.firstResponder as? NSTextView,
+               !(field is NativeEditorTextView), field.isEditable, !field.string.isEmpty { return }
+            textView.takeKeyboard()
+        }
+    }
+
+    /// An editor that has just come on screen has a caret too, or the status
+    /// bar would keep the last file's.
+    func postCaret(hasMoved: Bool) {
+        guard let textView, let window = textView.window else { return }
+        let cursor = textView.lspPosition(at: (textView.burinSelectedRanges.first ?? textView.selectedRange()).location)
         NotificationCenter.default.post(
             name: .editorCursorMoved,
-            object: nil,
-            userInfo: ["line": cursor.line + 1, "column": cursor.character + 1, "filePath": filePath ?? ""]
+            object: window,
+            userInfo: ["line": cursor.line + 1, "column": cursor.character + 1, "filePath": filePath ?? "", "hasMoved": hasMoved]
         )
     }
 
@@ -173,6 +196,7 @@ extension NativeCodeEditorView.Coordinator {
               primary.length > 0,
               NSMaxRange(primary) <= nsText.length else {
             MainActor.assumeIsolated {
+                guard textView.window?.isBehindAnotherProject != true else { return }
                 EditorStateProvider.shared.selections = editorSelections
                 EditorStateProvider.shared.selectedText = ""
             }
@@ -181,6 +205,7 @@ extension NativeCodeEditorView.Coordinator {
         }
         selectedText = nsText.substring(with: primary)
         MainActor.assumeIsolated {
+            guard textView.window?.isBehindAnotherProject != true else { return }
             EditorStateProvider.shared.selections = editorSelections
             EditorStateProvider.shared.selectedText = selectedText
         }
@@ -190,7 +215,7 @@ extension NativeCodeEditorView.Coordinator {
     private func postSelectionsChanged(_ ranges: [NSRange]) {
         NotificationCenter.default.post(
             name: .editorSelectionsChanged,
-            object: nil,
+            object: lineIndex,
             userInfo: [
                 "ranges": ranges,
                 "filePath": filePath ?? ""
@@ -328,23 +353,10 @@ extension NativeCodeEditorView.Coordinator {
             NotificationCenter.default.addObserver(
                 forName: .applyInlineEdit,
                 object: nil,
-                queue: .main
+                queue: nil
             ) { [weak self] notification in
-                let editedCode = notification.userInfo?["editedCode"] as? String
-                let range = notification.userInfo?["range"] as? NSRange
-                let targetPath = notification.userInfo?["filePath"] as? String
-                MainActor.assumeIsolated {
-                    guard let self,
-                          let textView = self.textView,
-                          let editedCode,
-                          let range
-                    else { return }
-                    if let targetPath, targetPath != self.filePath { return }
-                    if textView.shouldChangeText(in: range, replacementString: editedCode) {
-                        textView.replaceCharacters(in: range, with: editedCode)
-                        textView.didChangeText()
-                    }
-                }
+                guard let acceptance = notification.object as? InlineEditService.Acceptance else { return }
+                MainActor.assumeIsolated { self?.apply(acceptance) }
             }
         )
 
@@ -462,9 +474,8 @@ extension NativeCodeEditorView.Coordinator {
                           let currentWindow = self.textView?.window,
                           ObjectIdentifier(currentWindow) == windowID
                     else { return }
-                    self.captureAndPreserveFocusViewport()
+                    self.closeFloatingViews()
                     self.documentView?.clampScrollOffsetToDocumentBounds()
-                    self.restoreFocusViewportAfterDelay(count: 4, phase: 0, includeAnimationFrame: true)
                     DispatchQueue.main.async { [weak self] in
                         MainActor.assumeIsolated {
                             guard let self,
@@ -498,7 +509,6 @@ extension NativeCodeEditorView.Coordinator {
                                   ObjectIdentifier(nextWindow) == windowID
                             else { return }
                             self.refreshViewportAfterWindowActivation()
-                            self.restoreFocusViewportAfterDelay(count: 3, phase: 0, includeAnimationFrame: true)
                         }
                     }
                 }
@@ -509,9 +519,11 @@ extension NativeCodeEditorView.Coordinator {
     }
 }
 
-private extension NSRange {
+typealias TextReplacement = (range: NSRange, text: String)
+
+extension NSRange {
     /// Where the same text is once `change` has been made.
-    func moved(by change: (range: NSRange, text: String)) -> NSRange {
+    func moved(by change: TextReplacement) -> NSRange {
         let added = change.text.utf16.count
         func moved(_ position: Int) -> Int {
             if position <= change.range.location { return position }

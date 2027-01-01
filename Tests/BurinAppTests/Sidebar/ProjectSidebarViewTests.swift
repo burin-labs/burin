@@ -297,7 +297,7 @@ final class ProjectSidebarViewTests: XCTestCase {
 
         let view = ProjectSidebarView(
             fileSystem: fileSystem,
-            selectedFilePath: .constant(nil),
+            selection: SelectedFile(),
             highlightedDirectoryPath: .constant(nil),
             orchestratorStore: HarnOrchestratorSidebarStore(),
             proposalStore: WorkflowProposalSidebarStore(),

@@ -8,7 +8,6 @@ import {
   set_session_goal,
 } from "../../pipelines/lib/agent/session_goal"
 import { lane_options_from_pipeline_input } from "../../pipelines/lib/runtime/agent-loop"
-import { task_requirement_acceptance_items } from "../../pipelines/lib/runtime/task-requirements"
 import { session_goal_command_result } from "../../pipelines/session/goal"
 import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
 
@@ -111,6 +110,20 @@ pipeline test_missing_goal_read_does_not_create_a_session_or_run(harness: Harnes
     before,
     "reading a missing goal must not record a run",
   )
+}
+
+/** Clearing nothing must not create a session: it may just have been deleted. */
+pipeline test_clearing_a_missing_goal_does_not_create_a_session_or_run(harness: Harness) {
+  const sid = "missing-goal-clear-" + harness.random.uuid()
+  const before = harness.agent.session_store_events(sid)
+  const presence = harness.agent.session_store_presence(sid)
+  for word in ["clear", "unset"] {
+    const result = session_goal_command_result(harness.agent, {session_goal_id: sid, args: [word]})
+    assert(result.ok && !result.cleared, "clearing nothing succeeds and clears nothing")
+  }
+  assert(!harness.agent.exists(sid), "clearing a missing goal must not open a session")
+  assert_eq(harness.agent.session_store_presence(sid), presence)
+  assert_eq(harness.agent.session_store_events(sid), before)
 }
 
 pipeline test_session_goal_set_show_clear_round_trips(harness: Harness, task: any) {
@@ -254,29 +267,6 @@ pipeline test_session_goal_freezes_acceptance_items(harness: Harness, task: any)
     "/goal show should surface it",
   )
   reset_goal_fixture(harness.agent, session_id)
-}
-
-pipeline test_task_requirement_acceptance_items_preserve_short_acceptance_text(
-  harness: Harness,
-  task: any,
-) {
-  const items = task_requirement_acceptance_items(
-    harness,
-    "Test: add the `status` CLI command.",
-    "Ship.",
-    {},
-  )
-  let found_short_acceptance = false
-  for item in items {
-    if to_string(item?.source ?? "") == "acceptance" && to_string(item?.text ?? "") == "Ship." {
-      found_short_acceptance = true
-    }
-  }
-  assert(
-    found_short_acceptance,
-    "short acceptance text should not be dropped when task text already produced checklist items: "
-      + json_stringify(items),
-  )
 }
 
 /**

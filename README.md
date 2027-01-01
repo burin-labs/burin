@@ -55,12 +55,14 @@ IDE links the Rust host core from `crates/burin-tui`.
 
 ```bash
 ./scripts/fetch-harn.sh
-make swift-build                 # build the Rust host core and the IDE
-.build/debug/burin               # launch the IDE
-make swift-test                  # run the Swift tests
+make app                         # build "Burin Code.app"
+open "Burin Code.app"
 ```
 
-Use `make swift-build` for the first build. One grammar package fetches a
+To work on the IDE, `make swift-build` makes an unoptimized build at
+`.build/debug/burin`, and `make swift-test` runs the Swift tests.
+
+Use `make` for the first build. One grammar package fetches a
 submodule from an SSH address, and `make` maps it to HTTPS. A plain
 `swift build` or opening the package in Xcode fails at that point unless you
 have a GitHub SSH key.

@@ -151,7 +151,7 @@ extension ConversationManager {
         }
         payload["approval_policy"] = PermissionPolicyStore(
             projectRoot: projectRoot,
-            workspaceTrust: workspaceTrustResolver(projectRoot)
+            workspaceTrust: replyTrust?.level ?? workspaceTrustResolver(projectRoot)
         )
             .harnApprovalPolicy(mode: ApprovalMode.current.permissionApprovalMode, asksToTrust: true)
         payload["approval_resolver"] = .string(ApprovalMode.current.approvalResolver.rawValue)

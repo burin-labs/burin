@@ -130,7 +130,8 @@ fn run_case(external: bool, granted: bool, interpreter: Interpreter) -> (Value, 
         ])
         .env("BURIN_PIPELINE_DIR", common::bundled_pipelines_dir())
         .env("BURIN_TUI_ACP_TRACE", "1")
-        .env("BURIN_SKIP_KEYCHAIN", "1");
+        .env("BURIN_SKIP_KEYCHAIN", "1")
+        .env("BURIN_TEST_KEYS_ONLY", "1");
     if granted {
         command.arg("--read-root").arg(&environment);
     }
@@ -308,7 +309,8 @@ fn the_read_only_startup_probe_never_executes_an_untrusted_projects_commands() {
                 "PATH",
                 format!("{}:{}", tools.display(), std::env::var("PATH").unwrap()),
             )
-            .env("BURIN_SKIP_KEYCHAIN", "1");
+            .env("BURIN_SKIP_KEYCHAIN", "1")
+            .env("BURIN_TEST_KEYS_ONLY", "1");
         common::with_hermetic_harn_roots(&mut command, project.path());
         common::with_hermetic_git_config_block(&mut command);
         command

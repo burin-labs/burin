@@ -38,6 +38,8 @@ use serde_json::{json, Value};
 use tokio::time::{timeout, Instant};
 
 use burin_tui_session_core::{DeliveryOutcome, PendingDelivery};
+use burin_tui_util::started_programs;
+use burin_tui_util::workspace_trust::{trust_taken_away_notice, TrustWatch, TRUST_POLL};
 
 use crate::control_events::{stamp_delivery, SOURCE_REMOTE};
 use crate::control_socket::{ControlHandle, RemoteControl, RemoteControlKind};
@@ -154,6 +156,7 @@ pub(crate) struct OperatorSignals {
     inbox: tokio::sync::mpsc::UnboundedReceiver<&'static str>,
     cancelled: Arc<AtomicBool>,
     watcher: tokio::task::JoinHandle<()>,
+    trust_watcher: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl OperatorSignals {
@@ -163,9 +166,13 @@ impl OperatorSignals {
     /// closed its end). That is answered as a stop from the controller, the
     /// same stop its socket would have sent: a worker never outlives the
     /// coordinator that could answer it.
+    ///
+    /// `trust`: the folder whose trust this run depends on. Losing it stops the
+    /// run like a signal would.
     pub(crate) fn install(
         runtime: &tokio::runtime::Runtime,
         controller_lifeline: bool,
+        trust: Option<TrustWatch>,
     ) -> Result<Self> {
         let mut sources = {
             let _entered = runtime.enter();
@@ -197,6 +204,29 @@ impl OperatorSignals {
                     let _ = lifeline.send(CONTROLLER_EXIT);
                 })?;
         }
+        let trust_watcher = trust.map(|mut trust| {
+            started_programs::follow();
+            let (sender, token) = (sender.clone(), cancelled.clone());
+            runtime.spawn(async move {
+                let mut tick = tokio::time::interval(TRUST_POLL);
+                loop {
+                    tick.tick().await;
+                    if !trust.taken_away() {
+                        continue;
+                    }
+                    token.store(true, Ordering::Release);
+                    let _ = sender.send(TRUST_TAKEN_AWAY);
+                    started_programs::end_all();
+                    let notice = trust_taken_away_notice(trust.project_root().as_ref());
+                    eprintln!("{notice}");
+                    // What was about to start when the stop arrived.
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        started_programs::end_all();
+                    }
+                }
+            })
+        });
         let token = cancelled.clone();
         let watcher = runtime.spawn(async move {
             loop {
@@ -211,6 +241,7 @@ impl OperatorSignals {
             inbox,
             cancelled,
             watcher,
+            trust_watcher,
         })
     }
 
@@ -228,6 +259,7 @@ impl OperatorSignals {
                 inbox,
                 cancelled: Arc::new(AtomicBool::new(false)),
                 watcher: runtime.spawn(std::future::pending()),
+                trust_watcher: None,
             },
             sender,
         )
@@ -256,6 +288,9 @@ impl OperatorSignals {
 impl Drop for OperatorSignals {
     fn drop(&mut self) {
         self.watcher.abort();
+        if let Some(watcher) = &self.trust_watcher {
+            watcher.abort();
+        }
     }
 }
 
@@ -621,12 +656,15 @@ pub(crate) struct DrainProgress {
 const REMOTE_STOP: &str = "REMOTE_STOP";
 /// The signal name for a launcher that closed this run's standard input.
 const CONTROLLER_EXIT: &str = "CONTROLLER_EXIT";
+/// The signal name for a folder that stopped being trusted during the run.
+const TRUST_TAKEN_AWAY: &str = "TRUST_TAKEN_AWAY";
 
 fn operator_stop_reason(signal: &str) -> &'static str {
     match signal {
         "SIGTERM" => "interrupted_sigterm",
         REMOTE_STOP => "interrupted_remote_stop",
         CONTROLLER_EXIT => "interrupted_controller_exit",
+        TRUST_TAKEN_AWAY => "interrupted_trust_taken_away",
         _ => "interrupted_sigint",
     }
 }

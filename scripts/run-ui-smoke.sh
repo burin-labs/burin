@@ -249,7 +249,6 @@ consent_records.append({
         {
             "mode": "mock",
             "mockFixturePath": str(fixture_dst),
-            "replayTapePath": "",
         },
         indent=2,
         sort_keys=True,

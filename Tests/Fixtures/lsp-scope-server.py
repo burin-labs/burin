@@ -38,6 +38,26 @@ publish_marker(".started", "started")
 if "--fail-startup" in sys.argv:
     raise RuntimeError("controlled LSP startup failure")
 opened = set()
+text = ""
+
+
+def apply_change(text, change):
+    """Counts positions in UTF-16 units, as the protocol does."""
+    if "range" not in change:
+        return change["text"]
+    lines = text.split("\n")
+
+    def offset(position):
+        line = lines[position["line"]].encode("utf-16-le")
+        if position["character"] * 2 > len(line):
+            raise ValueError(f"{position} is past the end of its line")
+        return sum(len(line.encode("utf-16-le")) + 2 for line in lines[: position["line"]]) + position["character"] * 2
+
+    units = text.encode("utf-16-le")
+    start, end = offset(change["range"]["start"]), offset(change["range"]["end"])
+    return (units[:start] + change["text"].encode("utf-16-le") + units[end:]).decode("utf-16-le")
+
+
 while True:
     headers = {}
     line = sys.stdin.buffer.readline()
@@ -54,12 +74,23 @@ while True:
     if method == "textDocument/didOpen":
         opened.add(message["params"]["textDocument"]["uri"])
         publish_marker(".opened", message["params"]["textDocument"]["text"])
+        changes = []
+        text = message["params"]["textDocument"]["text"]
+    if method == "textDocument/didChange":
+        version = message["params"]["textDocument"]["version"]
+        changes += [[version, change["text"]] for change in message["params"]["contentChanges"]]
+        publish_marker(".changed", json.dumps(changes))
+        for change in message["params"]["contentChanges"]:
+            text = apply_change(text, change)
     if method == "textDocument/didClose":
         publish_marker(".closed", message["params"]["textDocument"]["uri"])
     if method == "exit":
         break
     if "id" in message:
-        result = {"capabilities": {}} if method == "initialize" else (
+        if method == "textDocument/references":
+            publish_marker(".text", text)
+        sync = {"textDocumentSync": 2} if "--edits" in sys.argv else {}
+        result = {"capabilities": sync} if method == "initialize" else (
             (None if message["params"]["position"]["character"] == 1 else [])
             if method == "textDocument/references" else None
         )

@@ -99,6 +99,19 @@ extension LLMPanelView {
         }
     }
 
+    /// An import fills the open chat. While that chat's own messages are not
+    /// loaded the result could not be saved, so say so instead of losing it.
+    var canTakeImport: Bool { unreadState == nil }
+
+    private func refusesImportWhileUnread() -> Bool {
+        guard !canTakeImport else { return false }
+        showSessionPortabilityMessage(
+            title: "This chat is not loaded yet",
+            message: "Wait until this chat’s messages appear, or start a new chat, then import the bundle again."
+        )
+        return true
+    }
+
     func importSessionBundle() {
         guard !conversation.projectRoot.isEmpty else {
             showSessionPortabilityMessage(
@@ -107,6 +120,7 @@ extension LLMPanelView {
             )
             return
         }
+        guard !refusesImportWhileUnread() else { return }
 
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
@@ -141,6 +155,8 @@ extension LLMPanelView {
                         projectRoot: projectRoot
                     ) ?? []
                     await MainActor.run {
+                        // Another chat may have been opened since.
+                        guard !refusesImportWhileUnread() else { return }
                         conversation.currentRunRecordPath = importedPath
                         if !restoredEntries.isEmpty {
                             conversation.entries = restoredEntries

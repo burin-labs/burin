@@ -68,7 +68,7 @@ extension ConversationManager {
     private func forgetStaleSubagent(_ intent: SubagentLifecycleControlIntent) {
         transcriptStore.apply(.removeSubagentSuspension(handle: intent.handle))
         if let id = savedChatID {
-            ChatHistoryService.shared.forgetChildHandle(for: id, handle: intent.handle)
+            chatHistory.forgetChildHandle(for: id, handle: intent.handle)
         }
     }
 

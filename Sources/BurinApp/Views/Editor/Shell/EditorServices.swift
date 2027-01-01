@@ -25,6 +25,10 @@ final class EditorServices: ObservableObject {
     /// Starts auto-save with the window.
     let autoSaveService = AutoSaveService.shared
 
+    /// The window showing these services, once it has one.
+    weak var window: NSWindow?
+    let documents = OpenDocuments()
+    let selection = SelectedFile()
     let caret = EditorCaret()
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
@@ -44,6 +48,17 @@ extension EditorView {
     var harnNotebook: HarnNotebook { services.harnNotebook }
     var harnNotebookRunner: HarnNotebookRunner { services.harnNotebookRunner }
     var caret: EditorCaret { services.caret }
+    var openDocuments: OpenDocuments { services.documents }
+    var selectedFilePath: String? {
+        get { services.selection.path }
+        nonmutating set { services.selection.path = newValue }
+    }
+    /// For lists the person chooses a file from.
+    func chosenFile(isFromClosingField: Bool = false) -> Binding<String?> {
+        let selection = services.selection
+        return Binding { selection.path } set: { selection.open($0, isFromClosingField: isFromClosingField) }
+    }
+    func openToType(_ path: String?) { services.selection.open(path) }
     var paneSizes: WorkbenchPaneSizes { services.paneSizes }
 
     var secrets: SecretsManager { .shared }

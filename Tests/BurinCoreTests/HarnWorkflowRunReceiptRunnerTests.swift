@@ -58,6 +58,31 @@ final class HarnWorkflowRunReceiptRunnerTests: XCTestCase {
         XCTAssertEqual(launched.withLock { $0 }, 2)
     }
 
+    /// The assistant names the folder a workflow runs for, so the session's own
+    /// folder must be trusted as well.
+    func testWorkflowsAskAboutTheSessionsFolderToo() async throws {
+        let scratch = try ScratchSpace()
+        let sessionRoot = scratch.root.path + "-session"
+        addTeardownBlock { scratch.cleanup() }
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: scratch.root.path)
+        WorkspaceTrustStore.shared.setTrustLevel(.untrusted, forProjectRoot: sessionRoot)
+        let delegate = MinimalAgentDelegate()
+        let context = AgentContext(projectRoot: sessionRoot, task: "test")
+        context.hostCallbacks = HostCallbackRegistry()
+        let server = HarnHostServer(
+            context: context, environment: MinimalAgentEnvironment(projectRoot: sessionRoot), delegate: delegate,
+            pipelineBridge: HarnPipelineBridge(agentDelegate: delegate, startTime: Date())
+        )
+        let handlers = server.workflowHostHandlers()
+        for method in ["inspect_bundle", "inspect_proposal", "run_bundle", "shadow", "patch"] {
+            let handler = try XCTUnwrap(handlers[method], method)
+            let answer = try await handler(.object(["project_root": .string(scratch.root.path)]))
+            XCTAssertEqual(
+                answer.objectValue?["error"]?.stringValue, FolderNotTrusted().errorDescription, method
+            )
+        }
+    }
+
     func testDecodesReceiptAndRendersCompactSummary() throws {
         let json = """
         {
