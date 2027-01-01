@@ -56,10 +56,6 @@ struct HandoffEnvelope: Codable, Equatable {
         targetAnchor.primary
     }
 
-    var sourcePrimaryPath: String {
-        sourceAnchor.primary
-    }
-
     func deepLinkURL() throws -> URL {
         let data = try Self.encoder.encode(self)
         let encoded = data.base64EncodedString()

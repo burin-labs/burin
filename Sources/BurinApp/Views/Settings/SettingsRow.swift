@@ -103,7 +103,6 @@ enum SettingsRow: String, CaseIterable {
     // Advanced
     case debugMode = "advanced.debug-mode"
     case dispatcherMode = "advanced.dispatcher-mode"
-    case agentTestbench = "advanced.agent-testbench"
     case showPersonas = "advanced.show-personas"
     case runtimeEnvironment = "advanced.runtime-environment"
     case showCostInChat = "advanced.show-cost-in-chat"
@@ -409,9 +408,6 @@ private extension SettingsRow {
         case .dispatcherMode:
             return SettingsRowCopy(category: .advanced, section: SettingsL10n.Costs.developer,
                                    title: SettingsL10n.Costs.dispatcherMode, help: SettingsL10n.Costs.dispatcherModeHelp)
-        case .agentTestbench:
-            return SettingsRowCopy(category: .advanced, section: SettingsL10n.Costs.developer,
-                                   title: SettingsL10n.Costs.agentTestbench, help: SettingsL10n.Costs.agentTestbenchHelp)
         case .showPersonas:
             return SettingsRowCopy(category: .advanced, section: SettingsL10n.Costs.developer,
                                    title: SettingsL10n.Costs.showPersonas, help: SettingsL10n.Costs.showPersonasHelp)

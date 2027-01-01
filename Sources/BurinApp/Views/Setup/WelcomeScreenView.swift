@@ -140,48 +140,48 @@ private struct WelcomeRecentProjectRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "folder.fill")
-                .font(.burin(BurinFontSize.headline))
-                .foregroundColor(BurinColors.accent.opacity(0.7))
-                .frame(width: 20)
+            HStack(spacing: 10) {
+                Image(systemName: "folder.fill")
+                    .font(.burin(BurinFontSize.headline))
+                    .foregroundColor(BurinColors.accent.opacity(0.7))
+                    .frame(width: 20)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(project.name)
-                    .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                    .foregroundColor(colors.panelForeground)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(project.name)
+                        .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
+                        .foregroundColor(colors.panelForeground)
+                        .lineLimit(1)
 
-                Text(RecentProjectsManager.displayPath(project.path))
-                    .font(.burin(BurinFontSize.body))
-                    .foregroundColor(colors.editorLineNumber)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(project.path)
+                    Text(RecentProjectsManager.displayPath(project.path))
+                        .font(.burin(BurinFontSize.body))
+                        .foregroundColor(colors.editorLineNumber)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(project.path)
+                }
+
+                Spacer()
+
+                Text(project.lastOpened.timeAgo())
+                    .font(.burin(BurinFontSize.label))
+                    .foregroundColor(colors.editorLineNumber.opacity(0.6))
             }
-
-            Spacer()
-
-            Text(RecentProjectsManager.relativeTime(from: project.lastOpened))
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(colors.editorLineNumber.opacity(0.6))
+            .padding(.leading, 12)
+            .padding(.vertical, 8)
+            .rowButton { onOpenProject(project.path) }
 
             BurinIconButton(title: L10n.Welcome.removeFromRecent, systemImage: "xmark",
                             help: "Remove this folder from Recent projects. Its files stay on disk.") {
                 onRemoveProject(project.path)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.trailing, 12)
         .background(
             RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous)
                 .fill(isHovered ? BurinColors.surfaceSubtle.opacity(0.7) : .clear)
         )
         .continuousCornerRadius(BurinCornerRadius.md)
         .animation(BurinMotion.quick, value: isHovered)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            onOpenProject(project.path)
-        }
         .onHover { hovering in
             isHovered = hovering
             if hovering {

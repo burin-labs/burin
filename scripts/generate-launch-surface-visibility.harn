@@ -1,17 +1,15 @@
 import { SurfaceVisibility, parse_surface_visibility } from "./lib/launch-surface-visibility"
 import { check_mode, sync_artifacts } from "./lib/repository-scripts"
 
-type Scope = {
-  files: {
-    policy: string,
-    catalog: string,
-    swiftProjection: string,
-    rustProjection: string,
-    siteProjection: string,
-  },
-}
-
 type Commands = {commands: list<{name: string, usage?: string}>}
+
+const POLICY = "spec/launch-surface-visibility.json"
+
+const COMMAND_CATALOG = "spec/slash-command-catalog.json"
+
+const SWIFT_PROJECTION = "Sources/BurinCore/Services/LaunchSurface.generated.swift"
+
+const RUST_PROJECTION = "crates/burin-tui/burin-feature-flags-rs/src/launch_surface_generated.rs"
 
 fn title(name: string) -> string {
   return name[:1].upper() + name[1:]
@@ -90,18 +88,10 @@ pub fn render_rust(policy: SurfaceVisibility) -> string {
     + "\n        }\n    }\n}\n\nimpl FeatureFlags {\n    pub fn is_surface_visible(&self, surface: LaunchSurface) -> bool { self.is_enabled(surface.flag_key()) }\n\n    pub fn is_command_visible(&self, name: &str) -> bool {\n        LaunchSurface::owning_command(name).is_none_or(|surface| self.is_surface_visible(surface))\n    }\n}\n"
 }
 
-fn read_scope(fs: HarnessFs, root: string) -> Scope {
-  const raw = json_parse(fs.read_text(path_join(root, "scripts/config/gate-read-scope.json")))
-  return schema_expect(raw.gates["launch-surface-visibility"], schema_of(Scope))
-}
-
 pub fn read_visibility(fs: HarnessFs, root: string) -> SurfaceVisibility {
-  const scope = read_scope(fs, root)
-  const policy = parse_surface_visibility(
-    json_parse(fs.read_text(path_join(root, scope.files.policy))),
-  )
+  const policy = parse_surface_visibility(json_parse(fs.read_text(path_join(root, POLICY))))
   const catalog = schema_expect(
-    json_parse(fs.read_text(path_join(root, scope.files.catalog))),
+    json_parse(fs.read_text(path_join(root, COMMAND_CATALOG))),
     schema_of(Commands),
   )
   for surface in policy.surfaces {
@@ -115,25 +105,13 @@ pub fn read_visibility(fs: HarnessFs, root: string) -> SurfaceVisibility {
 }
 
 fn main(harness: Harness) {
-  const policy_json = argv == ["--policy-json"]
-  const check = policy_json ? false : check_mode(argv)
-  const scope = read_scope(harness.fs, ".")
+  const check = check_mode(argv)
   const policy = read_visibility(harness.fs, ".")
-  // Standalone documentation consumers use the same validation and defaults.
-  if policy_json {
-    harness.stdio.println(json_stringify(policy))
-    return
-  }
-  const site =
-    "// Generated from spec/launch-surface-visibility.json. Do not edit.\nexport const launchSurfaces = "
-    + json_stringify_pretty(policy.surfaces.filter({ surface -> !surface.internalOnly }).to_list())
-    + " as const\n\nexport type LaunchSurfaceId = typeof launchSurfaces[number][\"id\"]\n\nexport function launchSurfaceFlag(id: LaunchSurfaceId): string {\n  const surface = launchSurfaces.find(surface => surface.id === id)\n  if (!surface) { throw new Error(\"Unknown launch surface\") }\n  return surface.flag\n}\n"
   if !sync_artifacts(
     pick(harness, ["fs", "stdio"]),
     [
-      {path: scope.files.swiftProjection, content: render_swift(policy)},
-      {path: scope.files.rustProjection, content: render_rust(policy)},
-      {path: scope.files.siteProjection, content: site},
+      {path: SWIFT_PROJECTION, content: render_swift(policy)},
+      {path: RUST_PROJECTION, content: render_rust(policy)},
     ],
     check,
   ) {

@@ -22,6 +22,7 @@ const PIN_KEYS: &[&str] = &[
 ];
 
 fn write_catalog(root: &Path, catalog: &ProviderCatalog) {
+    crate::workspace_trust::declare_trusted_for_run(&root.to_string_lossy());
     let path = crate::paths::project_provider_catalog_path(root);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::to_string(catalog).unwrap()).unwrap();

@@ -56,26 +56,34 @@ final class LanguageInferenceTests: XCTestCase {
 
     // MARK: - Content-based Detection
 
-    func testDetectSwiftFromContent() {
+    func testDetectSwiftFromContent() throws {
         let content = "import SwiftUI\nstruct MyView: View {\n    var body: some View { Text(\"hello\") }\n}"
-        let lang = LanguageInference.detectFromContent(content)
+        let lang = try detect(content)
         XCTAssertEqual(lang, "swift")
     }
 
-    func testDetectPythonFromShebang() {
+    func testDetectPythonFromShebang() throws {
         let content = "#!/usr/bin/env python3\nprint('hello')\n"
-        let lang = LanguageInference.detectFromContent(content)
+        let lang = try detect(content)
         XCTAssertEqual(lang, "python")
     }
 
-    func testDetectShellFromShebang() {
+    func testDetectShellFromShebang() throws {
         let content = "#!/bin/bash\necho hello\n"
-        let lang = LanguageInference.detectFromContent(content)
+        let lang = try detect(content)
         XCTAssertEqual(lang, "shell")
     }
 
-    func testDetectEmptyContent() {
-        let lang = LanguageInference.detectFromContent("")
+    func testDetectEmptyContent() throws {
+        let lang = try detect("")
         XCTAssertNil(lang)
+    }
+
+    /// Writes the text to a file whose name gives no hint, as the editor opens it.
+    private func detect(_ content: String) throws -> String? {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try content.write(to: file, atomically: true, encoding: .utf8)
+        return LanguageInference.detect(filePath: file.path)
     }
 }

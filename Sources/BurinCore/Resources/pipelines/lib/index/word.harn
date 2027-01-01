@@ -22,8 +22,8 @@ import { host_codeindex_id_to_path, host_codeindex_word_get } from "../host/code
 pub fn index_word_tokens(text: string) -> list<string> {
   let tokens: list = []
   let current = ""
-  // `split("")` brackets the characters with empty strings; an empty piece
-  // matches no class and would end every run, so the empties are dropped.
+  // Some Harn versions bracket the characters of `split("")` with empty
+  // strings. An empty piece matches no class and would end a run, so drop any.
   const characters = to_string(text ?? "").split("").filter(
     fn(piece: string) -> bool { return piece != "" },
   )

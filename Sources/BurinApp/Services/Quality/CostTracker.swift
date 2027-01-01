@@ -141,13 +141,6 @@ class CostTracker: ObservableObject {
     private(set) var currentRunCostUSD: Double = 0.0
     private var currentRunHasReportedCost = false
     private var currentRunCostIsPartial = false
-    private struct ExternalRunUsage {
-        var costUSD: Double
-        var inputTokens: Int
-        var outputTokens: Int
-    }
-    private var externalRunUsage: [String: ExternalRunUsage] = [:]
-    private var sessionHasExternalCost = false
     /// The latest canonical snapshot for each native run. Repeated reads replace
     /// the same snapshot instead of counting its earlier totals again.
     @Published private var nativeRunUsage: [String: HarnSessionUsage] = [:]
@@ -189,37 +182,6 @@ class CostTracker: ObservableObject {
         allTimeRequestCount += callDelta
     }
 
-    func recordExternalCost(sourceID: String, totalCostUSD: Double, inputTokens: Int = 0, outputTokens: Int = 0) {
-        let isFirstSnapshot = externalRunUsage[sourceID] == nil
-        let previous = externalRunUsage[sourceID] ?? ExternalRunUsage(
-            costUSD: 0,
-            inputTokens: 0,
-            outputTokens: 0
-        )
-        let next = ExternalRunUsage(
-            costUSD: max(previous.costUSD, totalCostUSD),
-            inputTokens: max(previous.inputTokens, inputTokens),
-            outputTokens: max(previous.outputTokens, outputTokens)
-        )
-        let costDelta = max(0, next.costUSD - previous.costUSD)
-        let inputDelta = max(0, next.inputTokens - previous.inputTokens)
-        let outputDelta = max(0, next.outputTokens - previous.outputTokens)
-        externalRunUsage[sourceID] = next
-        guard isFirstSnapshot || costDelta > 0 || inputDelta > 0 || outputDelta > 0 else { return }
-        sessionHasExternalCost = true
-        conversationHasReportedCost = true
-        currentRunHasReportedCost = true
-        allTimeHasReportedCost = true
-        sessionCostUSD += costDelta
-        allTimeCostUSD += costDelta
-        conversationCostUSD += costDelta
-        currentRunCostUSD += costDelta
-        conversationInputTokens += inputDelta
-        conversationOutputTokens += outputDelta
-        currentRunInputTokens += inputDelta
-        currentRunOutputTokens += outputDelta
-    }
-
     /// Call at the start of each agent run to reset per-run counters
     func beginAgentRun() {
         currentRunSteps = 0
@@ -237,8 +199,7 @@ class CostTracker: ObservableObject {
 
     /// Format the session cost for display
     var formattedCost: String {
-        let reported = sessionHasExternalCost
-            || nativeRunUsage.values.contains { $0.reportedCost != nil }
+        let reported = nativeRunUsage.values.contains { $0.reportedCost != nil }
         return formattedReportedCost(
             sessionCostUSD, reported: reported, partial: nativeRunUsage.values.contains(where: \.isCostPartial)
         )
@@ -275,7 +236,6 @@ class CostTracker: ObservableObject {
     /// Reset session stats but preserve all-time totals
     func resetSession() {
         sessionCostUSD = 0.0
-        sessionHasExternalCost = false
         perModelUsage.removeAll()
         nativeRunUsage.removeAll()
         conversationCostUSD = 0.0

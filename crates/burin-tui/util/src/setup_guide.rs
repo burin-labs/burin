@@ -742,6 +742,7 @@ mod tests {
     #[test]
     fn dotenv_key_satisfies_hosted_default() {
         let dir = tempfile::tempdir().unwrap();
+        crate::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
         let catalog = write_catalog(&dir);
         std::fs::write(dir.path().join(".env"), "OPENROUTER_API_KEY=from-dotenv\n").unwrap();
         let _env = EnvGuard::new(&[

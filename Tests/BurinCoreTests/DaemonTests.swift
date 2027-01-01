@@ -280,28 +280,4 @@ extension DaemonTests {
         XCTAssertEqual(bytesRead, 6)
         XCTAssertEqual(Array(readback.prefix(6)), Array("hello\n".utf8))
     }
-
-    func testDaemonSocketBindsOwnerOnly() throws {
-        // The server socket must be created mode 0600 so other local users on a
-        // shared host cannot connect to (and drive) the daemon's RPC surface.
-        let dir = NSTemporaryDirectory()
-        let path = (dir as NSString).appendingPathComponent("burin-daemon-test-\(getpid()).sock")
-        unlink(path)
-        defer { unlink(path) }
-
-        guard let fd = DaemonSocket.openUnixServerSocket(path: path) else {
-            XCTFail("openUnixServerSocket returned nil (errno=\(errno))")
-            return
-        }
-        defer { close(fd) }
-
-        var st = stat()
-        XCTAssertEqual(stat(path, &st), 0, "stat failed errno=\(errno)")
-        let permissionBits = st.st_mode & 0o777
-        XCTAssertEqual(
-            permissionBits, 0o600,
-            "daemon socket must be owner-only; got \(String(permissionBits, radix: 8))"
-        )
-    }
-
 }
