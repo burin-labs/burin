@@ -111,6 +111,37 @@ fn unavailable_automatic_local_route_offers_the_keyed_provider_default() {
         selected.provider, route.provider,
         "the offer must not select it"
     );
+
+    // The same key in the folder's own `.env` waits for trust: the folder
+    // opens, and trusting it brings the key, its questions and the offer.
+    env.remove("OPENAI_API_KEY");
+    std::fs::write(
+        project.path().join(".env"),
+        "OPENAI_API_KEY=sk-test-readiness-not-a-real-key\n",
+    )
+    .unwrap();
+    let root = project.path().to_str().unwrap();
+    assert!(matches!(
+        first_run::configure(root, None, false).unwrap().1,
+        first_run::LocalStartup::AwaitsFolderKeys
+    ));
+    let mut app = burin_tui_app::core::App::new_with_project_root(root.to_owned());
+    app.first_run_asks_destination = true;
+    app.awaits_folder_keys = true;
+    app.workspace_trust_prompted = true;
+    app.adopt_trusted_folder_keys();
+    assert!(app.model_suggestion.is_none() && !app.first_run_hosted_credential);
+    burin_tui_util::workspace_trust::declare_trusted_for_run(root);
+    app.adopt_trusted_folder_keys();
+    assert_eq!(
+        app.model_suggestion.map(|route| route.provider).as_deref(),
+        Some("openai")
+    );
+    assert!(app.first_run_hosted_credential, "asks where prompts may go");
+    assert!(
+        !app.workspace_trust_prompted,
+        "so that question can still be put"
+    );
 }
 
 #[test]

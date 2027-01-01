@@ -532,9 +532,9 @@ pub(super) const COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "/import-pack",
         aliases: &[],
-        summary: "Import or run a Harn pack bundle.",
+        summary: "Import a Harn pack bundle.",
         category: CommandCategory::Knowledge,
-        usage: "/import-pack <path> [--run]",
+        usage: "/import-pack <path>",
         status: CommandStatus::Supported,
         status_note: None,
         dispatch_class: CommandDispatchClass::InstantRead,

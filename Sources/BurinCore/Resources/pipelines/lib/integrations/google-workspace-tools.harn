@@ -14,14 +14,6 @@ import {
   connected_service_read,
 } from "./connected-services"
 
-pub type CalendarReadAction = "availability" | "events" | "event"
-
-pub type CalendarChangeAction = "create" | "update" | "delete"
-
-pub type EmailReadAction = "drafts" | "draft"
-
-pub type EmailChangeAction = "create_draft" | "update_draft" | "send_draft" | "send_message"
-
 const CALENDAR_READ_METHODS: dict<string, string> = {
   availability: "calendar.freebusy.query",
   events: "calendar.events.list",

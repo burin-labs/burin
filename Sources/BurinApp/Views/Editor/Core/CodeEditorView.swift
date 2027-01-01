@@ -32,7 +32,6 @@ struct CodeEditorView: View {
     /// The window this editor is in; an open file can change in one behind.
     @Environment(\.projectWindowServices) var projectWindow
     @State var lineCount = 1
-    @State var hoverPopover: String?
     @State var showRenameSheet = false
     @State var renameNewName = ""
     @State var pendingRenameAction: EditorAction?

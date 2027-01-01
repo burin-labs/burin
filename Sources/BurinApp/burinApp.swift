@@ -639,7 +639,6 @@ extension Notification.Name {
     static let getEditorSelectionForInlineEdit = Notification.Name("burin.getEditorSelectionForInlineEdit")
     static let editorSelectionForInlineEdit = Notification.Name("burin.editorSelectionForInlineEdit")
     static let applyInlineEdit = Notification.Name("burin.applyInlineEdit")
-    static let reviewWithAI = Notification.Name("burin.reviewWithAI")
 
     // MARK: - Menu names for editor and debugger commands
     // `MenuCommand` sends these to the focused editor or the debugger. Nothing

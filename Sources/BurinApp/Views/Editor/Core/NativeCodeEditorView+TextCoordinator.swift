@@ -300,6 +300,7 @@ extension NativeCodeEditorView {
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
+                    if let window = self?.textView?.window { HoverTooltipWindow.dismiss(in: window) }
                     self?.documentView?.clampScrollOffsetToDocumentBounds()
                     self?.documentView?.showTextAtScrollPosition()
                     self?.scheduleViewportHighlighting()
@@ -365,7 +366,7 @@ extension NativeCodeEditorView {
             localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
                 if self?.usesDefinitionHover(event.modifierFlags) != true {
                     self?.clearCmdHoverUnderline()
-                    HoverTooltipWindow.dismiss()
+                    if HoverTooltipWindow.current?.isAtCaret != true { HoverTooltipWindow.dismiss() }
                 }
                 return event
             }

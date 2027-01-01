@@ -774,12 +774,14 @@
 "Commit" = "Commit";
 "Commit & Push" = "Commit y Push";
 "Commit Changes" = "Confirmar cambios";
+"Commit failed" = "Error al hacer el commit";
 "Commit message" = "Mensaje del commit";
 "Commit message..." = "Mensaje del commit...";
 "Commit..." = "Commit...";
 "Commits" = "Commits";
 "Commits: %lld" = "Commits: %1$lld";
 "Committed to " = "Confirmado en ";
+"Committed, but the push failed" = "El commit se hizo, pero el envío falló";
 "Compact transcript before switching" = "Transcripción compacta antes de cambiar";
 "Compare" = "Comparar";
 "Compare conflict" = "Comparar conflicto";
@@ -1491,6 +1493,9 @@
 "Import community theme JSON files or share your own. Imported themes are stored under ~/.burin/themes/ and persist across launches." = "Importa archivos JSON de temas de la comunidad o comparte los tuyos. Los temas importados se almacenan en ~/.burin/themes/ y persisten entre inicios.";
 "Import context pack…" = "Importar paquete de contexto…";
 "Import failed" = "La importación falló";
+"Pack imported" = "Paquete importado";
+"The steps in this pack were not run." = "Los pasos de este paquete no se ejecutaron.";
+"Steps in this pack:" = "Pasos de este paquete:";
 "Import or export this chat, create a task from it, or clear it" = "Importa o exporta este chat, crea una tarea a partir de él o bórralo";
 "Import session bundle..." = "Importar paquete de sesión...";
 "Import theme..." = "Importar tema...";
@@ -1814,6 +1819,9 @@
 "Never refreshed" = "Nunca actualizado";
 "New" = "Nuevo";
 "New Canvas" = "Nuevo lienzo";
+"New commits arrived. Check that your line comments are still on the right lines." = "Hay commits nuevos. Comprueba que tus comentarios de línea sigan en las líneas correctas.";
+"Files not shown by GitHub: %lld. You can comment or request changes, but not approve." = "Archivos que GitHub no muestra: %1$lld. Puedes comentar o solicitar cambios, pero no aprobar.";
+"The chat is busy. Try again when it has finished." = "El chat está ocupado. Inténtalo de nuevo cuando termine.";
 "New File" = "Nuevo archivo";
 "New File..." = "Nuevo archivo...";
 "New Folder" = "Nueva carpeta";
@@ -1876,6 +1884,7 @@
 "No crystallization bundles" = "No hay paquetes de cristalización";
 "No custom themes imported yet." = "Aún no se han importado temas personalizados.";
 "No debug session" = "No hay sesión de depuración";
+"No definition found" = "No se encontró ninguna definición";
 "No delegated tasks" = "No hay tareas delegadas";
 "No diagnostics" = "No hay diagnósticos";
 "No directory context drift" = "No hay deriva en el contexto del directorio";
@@ -1899,6 +1908,7 @@
 "No harn.toml found in this workspace." = "No se encontró harn.toml en este espacio de trabajo.";
 "No hypothesis selected" = "No se ha seleccionado ninguna hipótesis";
 "No importable settings found for this editor." = "No se encontraron ajustes importables para este editor.";
+"No information" = "Sin información";
 "No inline diff summary" = "No hay resumen de diferencias en línea";
 "No inline preview available — this repair will be requested from the server." = "No hay vista previa en línea disponible — esta reparación se solicitará al servidor.";
 "No install recipe for %@ on this OS." = "No hay receta de instalación para %1$@ en este sistema operativo.";
@@ -1943,6 +1953,7 @@
 "No recorded model calls in this run." = "No hay llamadas al modelo registradas en esta ejecución.";
 "No recorded retry attempts." = "No hay intentos de reintento registrados.";
 "No recorded runs" = "No hay ejecuciones registradas";
+"No references found" = "No se encontró ninguna referencia";
 "No registered local triggers." = "No hay activadores locales registrados.";
 "No remembered rules at this layer yet." = "Aún no hay reglas recordadas en esta capa.";
 "No repair workers dispatched for this repo this sweep." = "No se despacharon trabajadores de reparación para este repositorio en este barrido.";
@@ -2350,12 +2361,14 @@
 "Publisher: %@" = "Editor: %1$@";
 "Publisher: %@ (first-party)" = "Editor: %1$@ (de primera parte)";
 "Pull" = "Extraer";
+"Pull failed" = "Error al extraer";
 "Pull request created." = "Solicitud de extracción creada.";
 "Pull requests" = "Solicitudes de extracción";
 "Pull requests panel" = "Panel de solicitudes de extracción";
 "Purge all" = "Purgar todo";
 "Purge all selected DLQ entries?" = "¿Purgar todas las entradas de DLQ seleccionadas?";
 "Push" = "Enviar";
+"Push failed" = "Error al enviar";
 "Pushed" = "Enviado";
 "Queries" = "Consultas";
 "Question" = "Pregunta";
@@ -2447,7 +2460,6 @@
 "Rejected (%lld)" = "Rechazado (%1$lld)";
 "Rejection reasons" = "Razones del rechazo";
 "Relaunch" = "Reiniciar";
-"Release %@" = "Liberar %1$@";
 "Release tag" = "Etiqueta de lanzamiento";
 "Reload" = "Recargar";
 "Reload changed files and branch status" = "Recargar archivos modificados y estado de la rama";
@@ -3011,6 +3023,7 @@
 "Stage All" = "Preparar todo";
 "Stage Changes" = "Preparar cambios";
 "Stage every unstaged file" = "Preparar cada archivo no preparado";
+"Stage failed" = "Error al preparar";
 "Stage file" = "Escenificar archivo";
 "Staged edits to the prompt files. The recorded run is unchanged until you keep them." = "Cambios preparados en los archivos de solicitud. La ejecución registrada no cambia hasta que los conserves.";
 "Staged files: %lld" = "Archivos preparados: %1$lld";
@@ -3336,6 +3349,7 @@
 "Unsafe checkpoint path: %@" = "Ruta de punto de control no segura: %1$@";
 "Unstage" = "Quitar del área de preparación";
 "Unstage All" = "Quitar todo del área de preparación";
+"Unstage failed" = "Error al quitar del área de preparación";
 "Unstage file" = "Quitar archivo del stage";
 "Unsupported handoff envelope kind: %@." = "Tipo de sobre de handoff no compatible: %1$@.";
 "Until %@" = "Hasta %1$@";

@@ -12,6 +12,8 @@ import SwiftUI
 final class EditorServices: ObservableObject {
     let conversation = ConversationManager()
     let gitService = GitService()
+    let gitHubService: GitHubService
+    let sessionReadiness: BurinSessionReadiness
     let terminalTabManager = TerminalTabManager()
     let ambientAdvisor = AmbientAdvisorController()
     let splitState = EditorSplitState()
@@ -87,12 +89,16 @@ final class EditorServices: ObservableObject {
         documents.isInWindow = false
     }
 
-    init() { conversation.windowServices = self }
+    init(gitHubService: GitHubService = GitHubService(), sessionReadiness: BurinSessionReadiness = .shared) {
+        (self.gitHubService, self.sessionReadiness) = (gitHubService, sessionReadiness)
+        conversation.windowServices = self
+    }
 }
 
 extension EditorView {
     var conversation: ConversationManager { services.conversation }
     var gitService: GitService { services.gitService }
+    var gitHubService: GitHubService { services.gitHubService }
     var terminalTabManager: TerminalTabManager { services.terminalTabManager }
     var ambientAdvisor: AmbientAdvisorController { services.ambientAdvisor }
     var splitState: EditorSplitState { services.splitState }

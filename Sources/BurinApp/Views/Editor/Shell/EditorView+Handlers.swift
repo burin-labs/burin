@@ -232,10 +232,6 @@ extension EditorView {
                 }
             }
         }
-        .onWindowCommand(.reviewWithAI) { notification in
-            guard let number = notification.userInfo?["prNumber"] as? Int else { return }
-            conversation.startReviewWithAITurn(prNumber: number)
-        }
         .onWindowCommand(.reviewBranch) { _ in
             codeReviewService.startReview(gitService: gitService)
         }

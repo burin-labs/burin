@@ -59,6 +59,20 @@ pipeline test_relative_test_discovery_lists_the_selected_project(harness: Harnes
             "recursive listing must include the project root",
           )
           assert(listing.contains("test_extra.py"), "recursive listing must reach nested tests")
+          assert_eq(
+            agent_glob(harness, {pattern: "**/*.py", limit: "all", max_depth: "deep"}),
+            glob,
+            "non-numeric glob bounds use the defaults",
+          )
+          assert_eq(
+            agent_recursive_listing(harness, {max_depth: "deep", line_cap: "all"}),
+            listing,
+            "non-numeric listing bounds use the defaults",
+          )
+          assert(
+            !agent_glob(harness, {pattern: "**/*.py", max_depth: "0"}).contains("test_extra.py"),
+            "a numeric string still bounds the depth",
+          )
         },
       )
     },
