@@ -1066,7 +1066,6 @@
 "Disabled" = "Desativado";
 "Disables prompt-injection defenses. Only safe for offline sessions with no untrusted inputs and no secrets present." = "Desativa as defesas contra injeção de prompt. Só é seguro para sessões offline, sem entradas não confiáveis e sem segredos presentes.";
 "Discard" = "Descartar";
-"Discard & Quit" = "Descartar e Sair";
 "Discard All" = "Descartar tudo";
 "Discard Changes" = "Descartar alterações";
 "Discard changes" = "Descartar alterações";
@@ -2766,7 +2765,6 @@
 "Sandboxed" = "Em sandbox";
 "Save" = "Salvar";
 "Save All" = "Salvar tudo";
-"Save All & Quit" = "Salvar tudo e sair";
 "Save File" = "Salvar arquivo";
 "Save New File" = "Salvar novo arquivo";
 "Save all" = "Salvar tudo";
@@ -3191,7 +3189,6 @@
 "The default. Reads and edits in this project go ahead on their own. A reviewer model approves routine commands and asks you about anything it will not approve. A project you have not trusted stays read-only." = "O padrão. Leituras e edições neste projeto prosseguem por conta própria. Um modelo revisor aprova comandos rotineiros e pergunta sobre qualquer coisa que ele não aprovará. Um projeto em que você ainda não confia permanece somente leitura.";
 "The editor is showing detected project values until the saved profile is fixed." = "O editor está mostrando os valores de projeto detectados até que o perfil salvo seja corrigido.";
 "The editor is showing detected sync paths until the saved manifest is fixed." = "O editor está mostrando os caminhos de sincronização detectados até que o manifesto salvo seja corrigido.";
-"The following files have unsaved changes:\n\n%@\n\nDo you want to save them before quitting?" = "Os seguintes arquivos têm alterações não salvas:\n\n%1$@\n\nDeseja salvá-los antes de sair?";
 "The function %@ will rewind to its entry point. Tool calls, file writes, or LLM round-trips already performed in this frame are not undone." = "A função %1$@ voltará ao seu ponto de entrada. Chamadas de ferramentas, gravações de arquivos ou round-trips de LLM já realizados neste quadro não são desfeitos.";
 "The handoff URL could not be created." = "A URL de handoff não pôde ser criada.";
 "The handoff URL is missing its envelope query parameter." = "O URL de handoff está sem o parâmetro de consulta envelope.";
@@ -3995,3 +3992,6 @@
 "Toggle Comment" = "Alternar Comentário";
 "Could not refresh your chats" = "Não foi possível atualizar suas conversas";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Algumas conversas podem estar ausentes ou desatualizadas. A conversa aberta não foi afetada.";
+"The assistant is still working" = "O assistente ainda está trabalhando";
+"The reply being written now will stop." = "A resposta que está sendo escrita será interrompida.";
+"Stop Reply" = "Interromper resposta";

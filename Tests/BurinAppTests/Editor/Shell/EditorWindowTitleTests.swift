@@ -20,11 +20,9 @@ final class EditorWindowTitleTests: XCTestCase {
 
     private var project: URL!
     private var windows: [TitleWindow] = []
-    private var savedArguments: [String: Any] = [:]
+    private var opened: [EditorServices] = []
 
     override func setUp() async throws {
-        savedArguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        saveAgentMode(false)
         project = FileManager.default.temporaryDirectory
             .appendingPathComponent("Title-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
@@ -36,12 +34,16 @@ final class EditorWindowTitleTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        for window in windows { window.contentView = nil }
+        for window in windows {
+            window.close()
+            window.contentView = nil
+        }
         windows = []
-        UnsavedChangesManager.shared.openDocuments = [:]
+        for services in opened { services.documents.closeAll() }
+        opened = []
         unsetenv("BURIN_UI_AUTOMATION")
         unsetenv("BURIN_UI_TEST_PROJECT_PATH")
-        UserDefaults.standard.setVolatileDomain(savedArguments, forName: UserDefaults.argumentDomain)
+        saveAgentMode(false)
         // The project scan may still be writing here, which makes this fail.
         try? FileManager.default.removeItem(at: project)
     }
@@ -56,8 +58,8 @@ final class EditorWindowTitleTests: XCTestCase {
             expectTitle("\(name) \u{2014} \(file)", in: first, "switching to \(file)")
         }
 
-        let document = try XCTUnwrap(UnsavedChangesManager.shared.openDocuments.first { $0.key.hasSuffix("one.txt") }?.value)
-        document.content += "edited"
+        let document = try XCTUnwrap(opened[0].documents.all.first { $0.key.hasSuffix("one.txt") }?.value)
+        document.change(to: document.content + "edited", basedOn: document.content)
         XCTAssertTrue(wait { first.isDocumentEdited })
         expectTitle("\(name) \u{2014} one.txt", in: first, "an unsaved edit")
 
@@ -187,7 +189,7 @@ final class EditorWindowTitleTests: XCTestCase {
     }
 
     private func openFiles() -> [String] {
-        UnsavedChangesManager.shared.openDocuments.keys.map { ($0 as NSString).lastPathComponent }.sorted()
+        opened[0].documents.all.keys.map { ($0 as NSString).lastPathComponent }.sorted()
     }
 
     private func openWindow(_ services: EditorServices = EditorServices()) -> TitleWindow {
@@ -202,6 +204,7 @@ final class EditorWindowTitleTests: XCTestCase {
         hosting.frame = frame
         window.shown = []
         windows.append(window)
+        opened.append(services)
         return window
     }
 
@@ -221,12 +224,8 @@ final class EditorWindowTitleTests: XCTestCase {
         NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
     }
 
-    /// Saved settings are shared by every test process running now. The argument
-    /// domain is this process's own and is read ahead of them.
     private func saveAgentMode(_ isOn: Bool) {
-        var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        arguments[SettingsRegistry.agentModeEnabled.key] = isOn
-        UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.set(isOn, forKey: SettingsRegistry.agentModeEnabled.key)
     }
 
     private func expectTitle(_ title: String, in window: TitleWindow, _ step: String, line: UInt = #line) {

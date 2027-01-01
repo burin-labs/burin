@@ -1066,7 +1066,6 @@
 "Disabled" = "Désactivé";
 "Disables prompt-injection defenses. Only safe for offline sessions with no untrusted inputs and no secrets present." = "Désactive les défenses contre l’injection de prompt. Uniquement sûr pour les sessions hors ligne sans entrées non fiables et sans secrets présents.";
 "Discard" = "Abandonner";
-"Discard & Quit" = "Abandonner et quitter";
 "Discard All" = "Tout abandonner";
 "Discard Changes" = "Abandonner les modifications";
 "Discard changes" = "Abandonner les modifications";
@@ -2766,7 +2765,6 @@
 "Sandboxed" = "En bac à sable";
 "Save" = "Enregistrer";
 "Save All" = "Tout enregistrer";
-"Save All & Quit" = "Tout enregistrer et quitter";
 "Save File" = "Enregistrer le fichier";
 "Save New File" = "Enregistrer un nouveau fichier";
 "Save all" = "Tout enregistrer";
@@ -3191,7 +3189,6 @@
 "The default. Reads and edits in this project go ahead on their own. A reviewer model approves routine commands and asks you about anything it will not approve. A project you have not trusted stays read-only." = "La valeur par défaut. Les lectures et les modifications dans ce projet se font de leur propre chef. Un modèle réviseur approuve les commandes courantes et vous demande confirmation pour tout ce qu’il n’approuvera pas. Un projet que vous n’avez pas approuvé reste en lecture seule.";
 "The editor is showing detected project values until the saved profile is fixed." = "L’éditeur affiche les valeurs de projet détectées jusqu’à ce que le profil enregistré soit corrigé.";
 "The editor is showing detected sync paths until the saved manifest is fixed." = "L’éditeur affiche les chemins de synchronisation détectés jusqu’à ce que le manifeste enregistré soit corrigé.";
-"The following files have unsaved changes:\n\n%@\n\nDo you want to save them before quitting?" = "Les fichiers suivants ont des modifications non enregistrées :\n\n%1$@\n\nVoulez-vous les enregistrer avant de quitter ?";
 "The function %@ will rewind to its entry point. Tool calls, file writes, or LLM round-trips already performed in this frame are not undone." = "La fonction %1$@ reviendra à son point d’entrée. Les appels d’outil, les écritures de fichiers ou les allers-retours avec le LLM déjà effectués dans ce cadre ne sont pas annulés.";
 "The handoff URL could not be created." = "L’URL de transfert n’a pas pu être créée.";
 "The handoff URL is missing its envelope query parameter." = "L’URL de transfert manque son paramètre de requête envelope.";
@@ -3995,3 +3992,6 @@
 "Toggle Comment" = "Commenter/décommenter";
 "Could not refresh your chats" = "Impossible d’actualiser vos discussions";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Certaines discussions peuvent manquer ou ne pas être à jour. La discussion ouverte n’est pas affectée.";
+"The assistant is still working" = "L’assistant travaille encore";
+"The reply being written now will stop." = "La réponse en cours de rédaction sera interrompue.";
+"Stop Reply" = "Arrêter la réponse";

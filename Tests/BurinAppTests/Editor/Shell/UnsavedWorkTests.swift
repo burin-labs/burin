@@ -1,0 +1,342 @@
+import BurinCore
+import SwiftUI
+import XCTest
+@testable import BurinApp
+
+/// No project goes away with unsaved work, or a reply being written, unasked:
+/// not when another replaces it, when its window closes, or when Burin quits.
+///
+/// The tests are synchronous: opening a project needs main-actor tasks to run,
+/// and none can while an `async` test pumps the run loop.
+@MainActor
+final class UnsavedWorkTests: XCTestCase {
+    private final class DockableWindow: NSWindow {
+        var isInDock = false
+        override var isMiniaturized: Bool { isInDock }
+    }
+
+    @MainActor
+    private final class TestWindow {
+        let window: DockableWindow
+        let services = EditorServices()
+        let files = FileSystemModel()
+
+        init() {
+            window = DockableWindow(
+                contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800),
+                styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: EditorView(
+                launchOptions: FirstRunLaunchOptions(arguments: []), services: self.services,
+                fileSystem: self.files
+            ))
+            window.contentView?.frame = CGRect(x: 0, y: 0, width: 1280, height: 800)
+        }
+    }
+
+    private var windows: [TestWindow] = []
+    private var directory: URL!
+    private var asked: [(files: [String], stopsReply: Bool)] = []
+    private var answer = LeaveProjectQuestion.Answer.cancel
+
+    override func setUp() async throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("UnsavedWork-\(UUID().uuidString)").resolvingSymlinksInPath()
+        for name in ["one", "two", "three"] {
+            let project = directory.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+            for file in ["notes.txt", "more.txt"] {
+                try "saved".write(to: project.appendingPathComponent(file), atomically: true, encoding: .utf8)
+            }
+        }
+        LeaveProjectQuestion.ask = { [unowned self] files, stopsReply in
+            asked.append((files, stopsReply))
+            return answer
+        }
+    }
+
+    override func tearDown() async throws {
+        for window in windows {
+            window.window.close()
+            window.window.contentView = nil
+            window.services.documents.closeAll()
+        }
+        windows = []
+        UserDefaults.standard.set(false, forKey: SettingsRegistry.agentModeEnabled.key)
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    // MARK: - Leaving a project
+
+    func testAnotherFolderDoesNotReplaceUnsavedWorkUnasked() throws {
+        let window = try open("one")
+        try edit(window, "one/notes.txt")
+        func openTwo() {
+            NotificationCenter.default.post(name: .openRecentProject, object: nil, userInfo: ["path": path("two")])
+            settle(1)
+        }
+
+        answer = .cancel
+        openTwo()
+        XCTAssertEqual(asked.map(\.files), [["notes.txt"]])
+        XCTAssertEqual(window.services.conversation.projectRoot, path("one"))
+        XCTAssertEqual(unsaved(window), ["edited"])
+
+        answer = .save
+        openTwo()
+        wait { window.services.conversation.projectRoot == self.path("two") }
+        XCTAssertEqual(text("one/notes.txt"), "edited")
+        XCTAssertEqual(window.services.conversation.projectRoot, path("two"))
+        XCTAssertEqual(asked.count, 2)
+    }
+
+    func testSwitchingProjectsInAgentModeAsksToo() throws {
+        let window = try open("one")
+        try edit(window, "one/notes.txt")
+        UserDefaults.standard.set(true, forKey: SettingsRegistry.agentModeEnabled.key)
+        NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
+        settle(0.5)
+        func openTwo() { _ = SystemIntegrationActionHandler.shared.handle(.openProject(path: path("two"))) }
+
+        openTwo()
+        settle(1)
+        XCTAssertEqual(asked.map(\.files), [["notes.txt"]])
+        XCTAssertEqual(window.services.conversation.projectRoot, path("one"))
+        XCTAssertEqual(unsaved(window), ["edited"])
+
+        answer = .discard
+        openTwo()
+        wait { window.services.conversation.projectRoot == self.path("two") }
+        XCTAssertEqual(window.services.conversation.projectRoot, path("two"))
+        wait { unsaved(window).isEmpty }
+        XCTAssertEqual(unsaved(window), [], "quitting would ask again")
+        XCTAssertEqual(text("one/notes.txt"), "saved")
+    }
+
+    func testStayingKeepsTheWorktreeThatIsOpen() {
+        let files = FileSystemModel()
+        XCTAssertTrue(files.openFolder(at: path("one")))
+        files.mayLeaveProject = { _ in false }
+        XCTAssertEqual(files.reanchorWorkspace(to: path("two"), keepsReply: false), .cancelled)
+        XCTAssertEqual(files.rootPath, path("one"))
+        XCTAssertEqual(files.workspace?.primary.path, path("one"))
+        files.mayLeaveProject = { _ in true }
+        XCTAssertEqual(files.reanchorWorkspace(to: path("two"), keepsReply: false), .reanchored)
+    }
+
+    func testAReplyThatGoesOnInTheOtherWorktreeIsNotAskedAbout() throws {
+        let window = try open("one")
+        let conversation = window.services.conversation
+        conversation.runtimeState.isProcessing = true
+        defer { conversation.runtimeState.isProcessing = false }
+        XCTAssertEqual(window.files.reanchorWorkspace(to: path("two"), keepsReply: true), .reanchored)
+        _ = conversation.reanchorWorkspace(path: path("two"), carryConversation: true, compactTranscript: false)
+        wait { ChatHistoryService.shared.projectRoot == self.path("two") }
+        settle(2)
+        XCTAssertTrue(asked.isEmpty)
+        XCTAssertEqual(conversation.projectRoot, path("two"))
+        XCTAssertTrue(conversation.isProcessing, "the reply stopped unasked")
+    }
+
+    func testAFileThatCannotBeSavedKeepsTheProjectOpen() throws {
+        let window = try open("one")
+        let document = try edit(window, "one/notes.txt")
+        // A folder in the file's place cannot be written over.
+        document.stopWatching()
+        try FileManager.default.removeItem(atPath: path("one/notes.txt"))
+        try FileManager.default.createDirectory(atPath: path("one/notes.txt/inside"), withIntermediateDirectories: true)
+        answer = .save
+        NotificationCenter.default.post(name: .openRecentProject, object: nil, userInfo: ["path": path("two")])
+        settle(1)
+        XCTAssertEqual(window.services.conversation.projectRoot, path("one"))
+        XCTAssertEqual(unsaved(window), ["edited"])
+    }
+
+    func testAReplyBeingWrittenIsNotStoppedUnasked() throws {
+        let window = try open("one")
+        window.services.conversation.runtimeState.isProcessing = true
+        answer = .cancel
+        NotificationCenter.default.post(name: .openRecentProject, object: nil, userInfo: ["path": path("two")])
+        settle(1)
+        XCTAssertEqual(asked.map(\.stopsReply), [true])
+        XCTAssertEqual(window.services.conversation.projectRoot, path("one"))
+        XCTAssertEqual(window.services.conversation.isProcessing, true)
+        window.services.conversation.runtimeState.isProcessing = false
+    }
+
+    func testTheQuestionNamesTheFilesAndWhatStops() {
+        let one = LeaveProjectQuestion.makeAlert(["notes.txt"], stopsReply: true)
+        XCTAssertTrue(one.messageText.contains("notes.txt"))
+        XCTAssertTrue(one.informativeText.contains(L10n.LeaveProject.stopsReply))
+        XCTAssertEqual(one.buttons.map(\.title), [L10n.Dialog.save, L10n.Dialog.cancel, L10n.Dialog.dontSave])
+        let many = LeaveProjectQuestion.makeAlert((1...11).map { "file\($0)" }, stopsReply: false)
+        XCTAssertTrue(many.informativeText.contains("file8"))
+        XCTAssertTrue(many.informativeText.contains("+3"))
+        XCTAssertFalse(many.informativeText.contains(L10n.LeaveProject.stopsReply))
+    }
+
+    func testAnUntitledFileAsksWhereAndCancellingKeepsIt() throws {
+        let window = try open("one")
+        let document = try edit(window, "one/notes.txt")
+        document.markAsUnsavedDraft()
+        let choose = LeaveProjectQuestion.chooseLocation
+        defer { LeaveProjectQuestion.chooseLocation = choose }
+        answer = .save
+        LeaveProjectQuestion.chooseLocation = { _ in nil }
+        XCTAssertEqual(window.services.mayCloseWindow(), false)
+        XCTAssertEqual(unsaved(window), ["edited"])
+
+        let chosen = directory.appendingPathComponent("chosen.txt")
+        LeaveProjectQuestion.chooseLocation = { _ in chosen }
+        XCTAssertEqual(window.services.mayCloseWindow(), true)
+        XCTAssertEqual(text("chosen.txt"), "edited")
+    }
+
+    func testQuittingAsksOnceForEveryWindow() throws {
+        let one = try open("one")
+        try edit(one, "one/notes.txt")
+        let two = try open("two")
+        try edit(two, "two/notes.txt")
+        one.window.isInDock = true
+        two.services.conversation.runtimeState.isProcessing = true
+        defer { two.services.conversation.runtimeState.isProcessing = false }
+
+        answer = .cancel
+        XCTAssertEqual(UnsavedChangesManager.shared.promptForUnsavedChanges(), .terminateCancel)
+        XCTAssertEqual(asked.count, 1)
+        XCTAssertEqual(asked.first?.stopsReply, true)
+        XCTAssertEqual(unsaved(one) + unsaved(two), ["edited", "edited"])
+
+        // One file that cannot be written stops the quit; the other is saved.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: path("two"))
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path("two")) }
+        answer = .save
+        XCTAssertEqual(UnsavedChangesManager.shared.promptForUnsavedChanges(), .terminateCancel)
+        XCTAssertEqual(text("one/notes.txt"), "edited")
+        XCTAssertEqual(unsaved(two), ["edited"])
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path("two"))
+        XCTAssertEqual(UnsavedChangesManager.shared.promptForUnsavedChanges(), .terminateNow)
+        XCTAssertEqual(text("two/notes.txt"), "edited")
+    }
+
+    func testQuittingNamesTheFilesOfEveryProject() throws {
+        try edit(open("one"), "one/notes.txt")
+        let two = try open("two")
+        try edit(two, "two/notes.txt")
+        try openFile("two/more.txt", in: two)
+
+        XCTAssertEqual(UnsavedChangesManager.shared.promptForUnsavedChanges(), .terminateCancel)
+        XCTAssertEqual(asked.map(\.files), [["one/notes.txt", "two/notes.txt"]])
+        answer = .save
+        XCTAssertEqual(UnsavedChangesManager.shared.promptForUnsavedChanges(), .terminateNow)
+        XCTAssertEqual(text("one/notes.txt"), "edited")
+        XCTAssertEqual(text("two/notes.txt"), "edited")
+    }
+
+    func testAFileInTwoWindowsIsAskedAboutWithTheLastOne() throws {
+        let first = try open("one")
+        let document = try edit(first, "one/notes.txt")
+        let last = try open("one")
+        XCTAssertTrue(try openFile("one/notes.txt", in: last) === document)
+        XCTAssertEqual(UnsavedChangesManager.shared.promptForUnsavedChanges(), .terminateCancel)
+        XCTAssertEqual(asked.map(\.files), [["notes.txt"]], "quitting asks about each file once")
+
+        first.window.standardWindowButton(.closeButton)?.performClick(nil)
+        settle(0.5)
+        XCTAssertEqual(asked.count, 1, "the other window still has the file")
+        XCTAssertEqual(unsaved(last), ["edited"])
+        XCTAssertFalse(last.services.mayLeaveProject())
+        XCTAssertEqual(asked.count, 2)
+    }
+
+    // MARK: - Closing
+
+    func testTheCloseButtonAsksAboutUnsavedWork() throws {
+        let window = try open("one")
+        try edit(window, "one/notes.txt")
+        var isClosed = false
+        let token = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: window.window, queue: nil
+        ) { _ in isClosed = true }
+        defer { NotificationCenter.default.removeObserver(token) }
+        let button = try XCTUnwrap(window.window.standardWindowButton(.closeButton))
+
+        answer = .cancel
+        button.performClick(nil)
+        settle(0.5)
+        XCTAssertFalse(isClosed)
+        XCTAssertEqual(unsaved(window), ["edited"])
+
+        answer = .discard
+        button.performClick(nil)
+        settle(0.5)
+        XCTAssertTrue(isClosed)
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertFalse(UnsavedChangesManager.shared.hasUnsavedChanges, "quitting would ask again")
+        XCTAssertEqual(text("one/notes.txt"), "saved")
+    }
+
+    /// Something other than the close button closed the window.
+    func testEditsNobodyWasAskedAboutStillCountWhenBurinQuits() throws {
+        let window = try open("one")
+        try edit(window, "one/notes.txt")
+        try openFile("one/more.txt", in: window)
+        window.window.close()
+        settle(1)
+        XCTAssertEqual(UnsavedChangesManager.shared.unsavedDocuments.map(\.doc.content), ["edited"])
+        XCTAssertNil(OpenDocuments.document(at: path("one/more.txt")), "its saved files are no longer open")
+    }
+
+    private func path(_ name: String) -> String { directory.appendingPathComponent(name).path }
+    private func text(_ name: String) -> String? { try? String(contentsOfFile: path(name), encoding: .utf8) }
+    private func unsaved(_ window: TestWindow) -> [String] {
+        window.services.documents.all.values.filter(\.hasUnsavedChanges).map(\.content)
+    }
+
+    private func open(_ project: String) throws -> TestWindow {
+        let window = TestWindow()
+        windows.append(window)
+        wait { window.services.window != nil }
+        XCTAssertTrue(window.files.openFolder(at: path(project)))
+        wait { window.services.conversation.projectRoot == self.path(project) }
+        XCTAssertEqual(window.services.conversation.projectRoot, path(project))
+        settle(1)
+        return window
+    }
+
+    @discardableResult
+    private func edit(_ window: TestWindow, _ name: String) throws -> DocumentModel {
+        let document = try openFile(name, in: window)
+        document.change(to: "edited", basedOn: document.content)
+        settle(0.3)
+        return document
+    }
+
+    /// Only the window opened last is asked, so the file opens in no other.
+    @discardableResult
+    private func openFile(_ name: String, in window: TestWindow) throws -> DocumentModel {
+        XCTAssertTrue(window === windows.last)
+        let project = window.services.conversation.projectRoot
+        XCTAssertTrue(SystemIntegrationActionHandler.shared.handle(.openFile(path: path(name), projectPath: project)))
+        wait { window.services.documents.all[self.path(name)] != nil }
+        return try XCTUnwrap(window.services.documents.all[path(name)])
+    }
+
+    private func settle(_ seconds: TimeInterval) {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            autoreleasepool {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                for window in windows { window.window.contentView?.layoutSubtreeIfNeeded() }
+            }
+        }
+    }
+
+    /// The app says when it is done. The limit only ends a hang.
+    private func wait(until isDone: () -> Bool) {
+        let end = Date().addingTimeInterval(300)
+        while !isDone(), Date() < end { settle(0.1) }
+    }
+}

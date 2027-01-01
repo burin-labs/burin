@@ -113,6 +113,12 @@ final class OpenDocuments {
         return windows.values.reduce(into: [:]) { $0.merge($1.documents) { first, _ in first } }
     }
 
+    /// The unsaved documents no other window shows, which go when this one lets go of them.
+    var unsavedOnlyHere: [DocumentModel] {
+        let others = Self.windows.filter { $0.key != id }.values.flatMap(\.documents.values)
+        return all.values.filter { document in document.hasUnsavedChanges && !others.contains { $0 === document } }
+    }
+
     /// Also matches the resolved path, which is what language servers report.
     static func document(at path: String) -> DocumentModel? {
         let documents = everywhere

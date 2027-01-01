@@ -247,8 +247,16 @@ struct EditorView: View {
             headersFillTitleBar: !isAgentMode,
             documents: openDocuments,
             buttonSpace: services.windowButtonSpace,
-            conversation: conversation
+            conversation: conversation,
+            didMove: { [weak services] in services?.window = $0 },
+            mayClose: { [weak services] in services?.mayCloseWindow() ?? true },
+            willClose: { [weak services] in services?.windowWillClose() }
         ))
+        .onAppear {
+            fileSystem.mayLeaveProject = { [weak services = self.services] in
+                services?.mayLeaveProject(keepsReply: $0) ?? true
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .settingsDidClose)) { _ in
             checkEnrichmentNeeded()
         }
