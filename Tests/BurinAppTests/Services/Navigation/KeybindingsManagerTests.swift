@@ -137,6 +137,17 @@ final class KeybindingsManagerTests: XCTestCase {
         XCTAssertTrue(display.contains("F"))
     }
 
+    func testDisplayStringUsesSymbolsForKeysWithoutALetter() throws {
+        func display(_ key: String) throws -> String {
+            let keystroke = try XCTUnwrap(CommandKey(key: key, flags: .command))
+            return Keybinding(keystroke: keystroke, action: .commandPalette).displayString
+        }
+        XCTAssertEqual(try display("up"), "⌘↑")
+        XCTAssertEqual(try display("enter"), "⌘↩")
+        XCTAssertEqual(try display("plus"), "⌘+")
+        XCTAssertEqual(try display("f8"), "⌘F8")
+    }
+
     func testInvalidSavedBindingsFallbackToDefaults() throws {
         try Data("not-json".utf8).write(to: URL(fileURLWithPath: fileStore.filePath))
         let manager = makeManager()

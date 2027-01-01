@@ -169,8 +169,8 @@ struct ProjectDiffView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(isSelected ? BurinColors.accentSubtle : Color.clear)
-        .contentShape(Rectangle())
-        .onTapGesture { model.selectFile(file) }
+        .rowButton { model.selectFile(file) }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .contextMenu {
             if file.isStaged {
                 Button("Unstage") { Task { await model.unstageFile(file) } }
