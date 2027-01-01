@@ -246,6 +246,13 @@ private func fakeHarnScriptPromptHandlers() -> String {
                         "pending": {"list": True, "revoke": True}},
                 }}}
             elif method == "session/new":
+                if os.environ.get("BURIN_FAKE_HARN_LOGIN_QUESTION"):
+                    print(json.dumps({"jsonrpc": "2.0", "id": "burin-github-login",
+                        "method": "burin/githubLoginQuestion", "params": {}}), flush=True)
+                    log.write(sys.stdin.readline())
+                    log.flush()
+                    if os.environ["BURIN_FAKE_HARN_LOGIN_QUESTION"] == "then-hang":
+                        continue
                 session_seq += 1
                 result = {"sessionId": session_identity(session_seq)}
             elif method == "session/close" and os.path.exists(os.environ.get("BURIN_FAKE_HARN_CLOSE_BARRIER", "")):

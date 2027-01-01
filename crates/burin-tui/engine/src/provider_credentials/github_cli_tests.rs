@@ -176,6 +176,72 @@ async fn an_open_chat_loses_the_login_when_the_person_takes_it_back() {
     assert!(provider.get(&login_id()).await.is_err());
 }
 
+/// Stop in the app, and a closed chat or window, close the program's input. With
+/// the question still open the program ends, saves nothing and opens no chat. As
+/// in Harn's own reader, a line that is not JSON is skipped.
+#[test]
+fn closing_the_input_ends_an_open_question_without_an_answer() {
+    let guard = burin_tui_util::test_env::EnvGuard::new(&[
+        "BURIN_SKIP_KEYCHAIN",
+        "BURIN_HOME",
+        "HARN_SECRET_PROVIDERS",
+        "HARN_STATE_DIR",
+        "GH_TOKEN",
+        "PATH",
+    ]);
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(root.path().join("home")).unwrap();
+    let bin = stand_in_gh(root.path(), "echo made-up-account");
+    guard.set("BURIN_SKIP_KEYCHAIN", "1");
+    guard.set("BURIN_HOME", root.path().join("home"));
+    guard.set("HARN_SECRET_PROVIDERS", "env");
+    guard.set("HARN_STATE_DIR", root.path().join("state"));
+    guard.remove("GH_TOKEN");
+    guard.set("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    burin_tui_permissions::run_trust(
+        project.to_str().unwrap(),
+        &burin_tui_permissions::ActionArgs {
+            action: Some("grant".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut config = crate::EngineConfig {
+        extra_trusted_github_cli_directory: Some(bin),
+        ..crate::EngineConfig::default()
+    }
+    .with_project_root(project.to_str().unwrap());
+    crate::relax_sandbox_profile_for_host(&mut config.sandbox);
+    let opens_a_chat = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "session/new",
+        "params": {"environmentPolicy": {"kind": "granted", "grants": []}},
+    });
+    let output = root.path().join("output");
+
+    crate::serve_acp_lines(
+        None,
+        config,
+        Some(burin_tui_util::localization::Locale::En),
+        std::io::Cursor::new(format!("not json\n{opens_a_chat}\n")),
+        std::fs::File::create(&output).unwrap(),
+    )
+    .unwrap();
+
+    let frames = std::fs::read_to_string(&output).unwrap();
+    let frames: Vec<serde_json::Value> = frames
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert_eq!(
+        frames[0]["method"],
+        burin_tui_protocol::method::GITHUB_LOGIN_QUESTION
+    );
+    assert_eq!(burin_tui_util::github_cli_login::load(), None);
+}
+
 /// A project cannot supply its own `gh`, even first on PATH: it never runs, and
 /// the login comes from the trusted directory further along. A `gh` nowhere
 /// trusted gets no grant.
