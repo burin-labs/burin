@@ -77,6 +77,50 @@ final class HarnWorkspacePrimitiveTests: XCTestCase {
         XCTAssertTrue((nulls[1] as? [String: Any])?["value"] is NSNull)
     }
 
+    /// What a reply asked for before it was stopped, and what comes only after that.
+    func testAStoppedReplyStartsNoProgram() async {
+        let folder: String = tempDir
+        for wanted in [true, false] {
+            let mark = "\(folder)/started-\(wanted)"
+            let isWanted: @Sendable () -> Bool = { wanted }
+            let started = await HostRequest.$isWanted.withValue(isWanted) {
+                await PRMonitorHostShell.run(executable: "touch", arguments: [mark], currentDirectory: folder)
+            }
+            XCTAssertEqual(started.exitCode == 0, wanted, started.output)
+            XCTAssertEqual(FileManager.default.fileExists(atPath: mark), wanted)
+        }
+    }
+
+    /// Features without a `CoreToolExecutor`, as an edit in a single file, change files this way.
+    func testAStoppedRunChangesNoFileWithoutAnExecutorEither() async throws {
+        let server = makeServer()
+        let folder = URL(fileURLWithPath: tempDir)
+        let old = CoreToolExecutor.contentHashLabel(Data("text".utf8))
+        let calls: [(String, [String: ACPValue])] = [
+            ("workspace.write_text", ["path": .string("sub/new.txt"), "content": .string("text")]),
+            ("workspace.compare_swap_text", [
+                "path": .string("old.txt"), "content": .string("changed"), "expected_hash": .string(old)
+            ]),
+            ("workspace.move", ["path": .string("old.txt"), "new_path": .string("sub/old.txt")]),
+            ("workspace.create_directory", ["path": .string("sub")]),
+            ("workspace.delete", ["path": .string("old.txt")])
+        ]
+        for (name, args) in calls {
+            for wanted in [false, true] {
+                for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+                    try FileManager.default.removeItem(at: file)
+                }
+                try "text".write(to: folder.appendingPathComponent("old.txt"), atomically: true, encoding: .utf8)
+                let isWanted: @Sendable () -> Bool = { wanted }
+                let answer = try await HostRequest.$isWanted.withValue(isWanted) { try await hostCall(server, name, args) }
+                XCTAssertEqual(answer["success"]?.boolValue, wanted, "\(name): \(answer)")
+                let files = try FileManager.default.subpathsOfDirectory(atPath: folder.path)
+                let text = try? String(contentsOf: folder.appendingPathComponent("old.txt"), encoding: .utf8)
+                XCTAssertEqual(files == ["old.txt"] && text == "text", !wanted, "\(name) \(wanted): \(files)")
+            }
+        }
+    }
+
     func testValidateStructuredAcceptsJSON() async throws {
         let result = try await hostCall(makeServer(), "workspace.validate_structured", [
             "content": .string("{\"a\": 1, \"b\": [1,2,3]}"),

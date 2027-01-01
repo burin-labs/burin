@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import BurinCore
 import SwiftUI
 import XCTest
@@ -20,6 +21,7 @@ final class EditorWindowTitleTests: XCTestCase {
 
     private var project: URL!
     private var windows: [TitleWindow] = []
+    private var opened: [EditorServices] = []
 
     override func setUp() async throws {
         project = FileManager.default.temporaryDirectory
@@ -33,8 +35,13 @@ final class EditorWindowTitleTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        for window in windows { window.contentView = nil }
+        for window in windows {
+            window.close()
+            window.contentView = nil
+        }
         windows = []
+        for services in opened { services.documents.closeAll() }
+        opened = []
         unsetenv("BURIN_UI_AUTOMATION")
         unsetenv("BURIN_UI_TEST_PROJECT_PATH")
         saveAgentMode(false)
@@ -52,7 +59,7 @@ final class EditorWindowTitleTests: XCTestCase {
             expectTitle("\(name) \u{2014} \(file)", in: first, "switching to \(file)")
         }
 
-        let document = try XCTUnwrap(UnsavedChangesManager.shared.openDocuments.first { $0.key.hasSuffix("one.txt") }?.value)
+        let document = try XCTUnwrap(opened[0].documents.all.first { $0.key.hasSuffix("one.txt") }?.value)
         document.change(to: document.content + "edited", basedOn: document.content)
         defer { document.discardEdits() }
         XCTAssertTrue(wait { first.isDocumentEdited })
@@ -131,7 +138,7 @@ final class EditorWindowTitleTests: XCTestCase {
         let services = EditorServices()
         let window = openWindow(services)
         waitUntilOpened(project, services)
-        XCTAssertTrue(SystemIntegrationActionHandler.shared.handle(.openProject(path: other.path)))
+        ask(.openProject(path: other.path))
         waitUntilOpened(other, services)
         setAgentMode(false)
         expectTitle("\(other.lastPathComponent) \u{2014} four.txt", in: window, "the other project")
@@ -147,7 +154,7 @@ final class EditorWindowTitleTests: XCTestCase {
         let window = openWindow(services)
         waitUntilOpened(project, services)
         let file = other.appendingPathComponent("five.txt").path
-        XCTAssertTrue(SystemIntegrationActionHandler.shared.handle(.openFile(path: file, projectPath: other.path)))
+        ask(.openFile(path: file, projectPath: other.path))
         waitUntilOpened(other, services)
         expectTitle("\(other.lastPathComponent) \u{2014} five.txt", in: window, "the file asked for")
         XCTAssertEqual(openFiles(), ["five.txt", "four.txt"])
@@ -184,8 +191,12 @@ final class EditorWindowTitleTests: XCTestCase {
     }
 
     private func openFiles() -> [String] {
-        // Unsaved edits of an earlier test's window count as open too.
-        UnsavedChangesManager.shared.openDocuments.keys.filter { $0.hasPrefix(project.path) }.map { ($0 as NSString).lastPathComponent }.sorted()
+        opened[0].documents.all.keys.map { ($0 as NSString).lastPathComponent }.sorted()
+    }
+
+    /// Asks the newest window, once it takes requests from outside.
+    private func ask(_ action: SystemIntegrationAction) {
+        XCTAssertTrue(wait(600) { SystemIntegrationActionHandler.shared.handle(action) })
     }
 
     /// Waits for the project too, since its last tabs come back at the end.
@@ -197,6 +208,8 @@ final class EditorWindowTitleTests: XCTestCase {
     }
 
     private func openWindow(_ services: EditorServices = EditorServices()) -> TitleWindow {
+        // Not the window of the test before.
+        SystemIntegrationActionHandler.shared.unregister()
         let hosting = NSHostingView(rootView: EditorView(
             initialProjectPath: project.path, launchOptions: FirstRunLaunchOptions(arguments: []), services: services
         ))
@@ -208,6 +221,7 @@ final class EditorWindowTitleTests: XCTestCase {
         hosting.frame = frame
         window.shown = []
         windows.append(window)
+        opened.append(services)
         return window
     }
 
@@ -245,7 +259,7 @@ final class EditorWindowTitleTests: XCTestCase {
     private func wait(_ seconds: TimeInterval = 30, until isDone: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(seconds)
         while !isDone(), Date() < end {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            TestWait.oneTurn()
             for window in windows { window.contentView?.layoutSubtreeIfNeeded() }
         }
         return isDone()

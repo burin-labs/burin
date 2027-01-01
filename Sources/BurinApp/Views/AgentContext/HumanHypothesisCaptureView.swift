@@ -68,7 +68,7 @@ struct HumanHypothesisCaptureObserverModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onReceive(NotificationCenter.default.publisher(for: .captureHumanHypothesis)) { notification in
+            .onWindowCommand(.captureHumanHypothesis) { notification in
                 guard let root = projectRoot else { return }
                 draft = HumanHypothesisCaptureDraftFactory.draft(
                     from: notification,

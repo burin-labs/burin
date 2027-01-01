@@ -62,10 +62,12 @@ public final class LightweightPipelineRunner {
         callbacks: [String: @Sendable ([String: HarnValue]) async throws -> HarnValue] = [:],
         timeout: TimeInterval = LightweightPipelineRunner.defaultTimeout
     ) async throws -> String? {
+        // Read before the pipeline is chosen, because a trusted folder can have its own.
+        let trustedProject = WorkspaceTrustStore.shared.trustedProject(containing: projectRoot)
         guard let pipelinePath = HarnVMBridge.resolvePipeline(
             named: pipeline,
             projectRoot: projectRoot,
-            workspaceTrust: workspaceTrust
+            workspaceTrust: workspaceTrust ?? (trustedProject == nil ? .untrusted : nil)
         ) else {
             writeToStandardError("[LightweightPipeline] \(pipeline).harn not found\n")
             throw HarnVMError.pipelineNotFound(pipeline)
@@ -75,7 +77,8 @@ public final class LightweightPipelineRunner {
             pipelineName: pipeline,
             input: input,
             callbacks: callbacks,
-            timeout: timeout
+            timeout: timeout,
+            trustedProject: trustedProject
         )
     }
 
@@ -88,19 +91,27 @@ public final class LightweightPipelineRunner {
         callbacks: [String: @Sendable ([String: HarnValue]) async throws -> HarnValue] = [:],
         timeout: TimeInterval = LightweightPipelineRunner.defaultTimeout
     ) async throws -> String? {
-        try Task.checkCancellation()
-        // Refuse before building a VM, host server and callback registry the
-        // staging step is certain to throw away. Without this every feature
-        // that polls a pipeline re-pays full setup on each attempt and reports
-        // the same unactionable failure.
-        if HarnVMBridge.bundledRuntimeIsMissing(forPipelineAt: pipelinePath) {
-            let notice = HarnPromptFailureNotice.message(for: .bundledRuntimeMissing)
-                ?? HarnVMError.bundledRuntimeMissing.localizedDescription
-            warningSink?(notice)
-            writeToStandardError("[LightweightPipeline] \(pipelineName) skipped: \(notice)\n")
-            throw HarnVMError.bundledRuntimeMissing
-        }
+        try await run(
+            pipelinePath: pipelinePath,
+            pipelineName: pipelineName,
+            input: input,
+            callbacks: callbacks,
+            timeout: timeout,
+            trustedProject: WorkspaceTrustStore.shared.trustedProject(containing: projectRoot)
+        )
+    }
 
+    /// With `trustedProject`, the run ends when that project is no longer trusted.
+    private func run( // swiftlint:disable:this function_parameter_count
+        pipelinePath: String,
+        pipelineName: String,
+        input: HarnValue?,
+        callbacks: [String: @Sendable ([String: HarnValue]) async throws -> HarnValue],
+        timeout: TimeInterval,
+        trustedProject: String?
+    ) async throws -> String? {
+        try Task.checkCancellation()
+        try refuseWithoutRuntime(for: pipelinePath, named: pipelineName)
         let runtimeEnvironment = HarnVMBridge.runtimeEnvironment(
             projectRoot: projectRoot,
             baseEnvironment: extraEnvironment
@@ -112,7 +123,8 @@ public final class LightweightPipelineRunner {
                 ? .inherited
                 : .granting(environmentVariables: runtimeEnvironment.keys),
             spendingLimits: spendingLimits,
-            extraWriteRoots: extraWriteRoots
+            extraWriteRoots: extraWriteRoots,
+            folderIsTrusted: trustedProject == nil ? false : nil
         )
 
         guard let binaryPath = HarnVMBridge.findHarnBinary(config: vmConfig) else {
@@ -154,12 +166,15 @@ public final class LightweightPipelineRunner {
                     task: pipelineName,
                     projectRoot: projectRoot,
                     resultSettlement: resultSettlement
-                ))
+                ), whileTrusted: trustedProject)
             } onCancel: {
                 turn.cancel()
             }
             MetadataStorage.shared.invalidate(projectRoot: projectRoot)
             return receipt.hostResult?.asString
+        } catch HarnVMError.trustTakenAway {
+            MetadataStorage.shared.invalidate(projectRoot: projectRoot)
+            throw HarnVMError.trustTakenAway
         } catch where Task.isCancelled {
             turn.cancel()
             _ = await bridge.waitForExit(timeout: 5)
@@ -170,6 +185,20 @@ public final class LightweightPipelineRunner {
             writeToStandardError("[LightweightPipeline] \(pipelineName) failed: \(error.localizedDescription)\n")
             MetadataStorage.shared.invalidate(projectRoot: projectRoot)
             throw error
+        }
+    }
+
+    /// Refuse before building a VM, host server and callback registry the
+    /// staging step is certain to throw away. Without this every feature
+    /// that polls a pipeline re-pays full setup on each attempt and reports
+    /// the same unactionable failure.
+    private func refuseWithoutRuntime(for pipelinePath: String, named name: String) throws {
+        if HarnVMBridge.bundledRuntimeIsMissing(forPipelineAt: pipelinePath) {
+            let notice = HarnPromptFailureNotice.message(for: .bundledRuntimeMissing)
+                ?? HarnVMError.bundledRuntimeMissing.localizedDescription
+            warningSink?(notice)
+            writeToStandardError("[LightweightPipeline] \(name) skipped: \(notice)\n")
+            throw HarnVMError.bundledRuntimeMissing
         }
     }
 

@@ -214,9 +214,11 @@ class HarnNotebookRunner: ObservableObject {
 
         // Build context
         let projectRoot = agentEnvironment?.projectRoot ?? FileManager.default.currentDirectoryPath
+        let trustedProject = WorkspaceTrustStore.shared.trustedProject(containing: projectRoot)
         let vmConfig = HarnVMConfig(
             timeoutSeconds: 30,
-            extraEnvironment: HarnVMBridge.runtimeEnvironment(projectRoot: projectRoot)
+            extraEnvironment: HarnVMBridge.runtimeEnvironment(projectRoot: projectRoot),
+            folderIsTrusted: trustedProject == nil ? false : nil
         )
         guard let binaryPath = HarnVMBridge.findHarnBinary(config: vmConfig) else {
             throw HarnRuntimeError.undefinedBuiltin("Harn VM binary not found")
@@ -265,7 +267,7 @@ class HarnNotebookRunner: ObservableObject {
             let receipt = try await turn.run(.init(
                 pipelinePath: cellFile, task: "notebook", projectRoot: projectRoot,
                 resultSettlement: resultSettlement
-            ))
+            ), whileTrusted: trustedProject)
             activeVMBridge = nil
             hostServer.flushPendingAssistantTranscript()
             try requireCellCompletion(receipt, stderr: vmBridge.stderrOutput)

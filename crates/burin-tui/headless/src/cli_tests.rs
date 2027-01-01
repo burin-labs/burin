@@ -118,7 +118,6 @@ fn parses_every_subcommand() {
         &["plan-review", "--title", "Ship"],
         &["pr-monitor", "123"],
         &["triage", "--feed", "triage.json"],
-        &["repo-hud"],
         &["repl"],
         &["sandbox", "probe", "--path", "/tmp"],
         &["scan"],
@@ -319,48 +318,6 @@ fn import_declares_its_source_and_only_supported_flag() {
             Cli::try_parse_from(std::iter::once("burin headless").chain(args.iter().copied()))
                 .is_err(),
             "accepted invalid import invocation: {args:?}"
-        );
-    }
-}
-
-#[test]
-fn repo_hud_preview_flags_are_typed() {
-    let parsed = parse(&[
-        "repo-hud",
-        "preview",
-        "src",
-        "--level",
-        "path_scoped",
-        "--entry-limit",
-        "8",
-        "--line-budget",
-        "220",
-    ]);
-    let Command::RepoHud(args) = parsed.command else {
-        panic!("expected repo-hud command");
-    };
-    assert_eq!(
-        args.to_passthrough().args,
-        [
-            "preview",
-            "src",
-            "--level",
-            "path_scoped",
-            "--entry-limit",
-            "8",
-            "--line-budget",
-            "220"
-        ]
-    );
-    for args in [
-        &["repo-hud", "--unknown"][..],
-        &["repo-hud", "preview", "src", "extra"][..],
-        &["repo-hud", "preview", "--level", "unknown"][..],
-    ] {
-        assert!(
-            Cli::try_parse_from(std::iter::once("burin headless").chain(args.iter().copied()))
-                .is_err(),
-            "accepted invalid repo-hud invocation: {args:?}"
         );
     }
 }

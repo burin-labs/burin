@@ -25,12 +25,6 @@ enum HarnDebugAdapterLocator {
             return bundled
         }
 
-        let home = NSHomeDirectory()
-        let candidates = [
-            "\(home)/.cargo/bin/harn-dap",
-            "/opt/homebrew/bin/harn-dap",
-            "/usr/local/bin/harn-dap"
-        ]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        return ExecutableResolver.resolve("harn-dap")
     }
 }

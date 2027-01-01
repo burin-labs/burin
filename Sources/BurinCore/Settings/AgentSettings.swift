@@ -201,4 +201,19 @@ public struct AgentSettings: Codable, Equatable, Sendable {
             mutate
         )
     }
+
+    /// Save the cost ceiling alone: the file's other values, a token ceiling
+    /// included, stay as they were written.
+    public static func saveMaxCostUsd(_ dollars: Double, path: String = configPath()) throws {
+        _ = try BurinConfigFile.update(
+            path: path, keyPath: [rootKey, "spendingLimits", "maxCostUsd"], defaultValue: Double?.none
+        ) { $0 = dollars }
+    }
+
+    /// Switch the ceilings on or off alone, keeping the amounts for later.
+    public static func saveSpendingLimitsEnabled(_ enabled: Bool, path: String = configPath()) throws {
+        _ = try BurinConfigFile.update(
+            path: path, keyPath: [rootKey, "spendingLimits", "enabled"], defaultValue: Bool?.none
+        ) { $0 = enabled }
+    }
 }

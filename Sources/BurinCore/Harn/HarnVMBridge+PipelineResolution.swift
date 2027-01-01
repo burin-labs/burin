@@ -229,6 +229,8 @@ extension HarnVMBridge {
             "harn-package-state",
             isDirectory: true
         )
+        // A caller's own file manager sees its own disk, so it shares no answer.
+        let complete = fileManager === FileManager.default ? CompleteBundles.shared : CompleteBundles()
         return BurinCoreResources.bundle.url(forResource: "harn-runtime", withExtension: "toml") != nil
             && fileManager.fileExists(
                 atPath: packageProjection.appendingPathComponent("project/harn.lock").path
@@ -238,10 +240,7 @@ extension HarnVMBridge {
                     .appendingPathComponent("state", isDirectory: true)
                     .appendingPathComponent("package-current.toml").path
             )
-            && BundleProjection.isComplete(
-                resourceRoot: resourceRoot,
-                fileManager: fileManager
-            )
+            && complete.contains(resourceRoot: resourceRoot, fileManager: fileManager)
     }
 
     /// Give a bundled pipeline a real Harn package boundary without placing a

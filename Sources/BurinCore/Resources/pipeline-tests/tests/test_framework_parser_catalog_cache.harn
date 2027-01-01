@@ -119,7 +119,7 @@ pipeline test_parse_descriptor_format_order_is_preserved(harness: Harness) {
   )
   assert_eq(
     descriptor_format_kinds(harness, "cargo"),
-    ["structured_json", "unstructured", "structured_json", "unstructured"],
+    ["structured_json", "unstructured", "unstructured", "structured_json", "unstructured"],
     "cargo format order must survive the grouping",
   )
   assert_eq(

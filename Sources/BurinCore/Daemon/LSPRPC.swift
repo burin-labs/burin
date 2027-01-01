@@ -2,9 +2,8 @@
 //  LSPRPC.swift
 //  BurinCore
 //
-//  Shared primitive `lsp.*` RPC surface used by both the Harn host bridge
-//  and the long-lived workspace daemon. This keeps host-facing LSP result
-//  shaping in one place instead of duplicating it across clients.
+//  Answers the `lsp.*` requests of the Harn host bridge and shapes the
+//  language server's results for pipelines.
 //
 
 import Foundation
@@ -12,7 +11,7 @@ import LSPClient
 
 enum LSPSourcePosition {
     /// LSP columns count UTF-16 code units. A model-supplied symbol and cursor
-    /// must agree before a semantic rename can change the workspace.
+    /// must agree before the server is asked about it.
     static func names(_ symbol: String, in text: String, line: Int, character: Int) -> Bool {
         guard !symbol.isEmpty, line >= 0, character >= 0 else { return false }
         let lines = text.components(separatedBy: "\n")
@@ -65,17 +64,11 @@ public protocol LSPRPCManaging: AnyObject, Sendable {
     func findReferences(path: String, line: Int, character: Int) async -> [LSPLocation]
     func referenceQuery(path: String, line: Int, character: Int) async -> LSPReferenceQuery
     func hover(path: String, line: Int, character: Int) async -> LSPHoverResult?
-    func rename(path: String, line: Int, character: Int, newName: String) async -> LSPWorkspaceEdit?
-    func codeActions(path: String, range: LSPRange, diagnostics: [LSPDiagnostic]) async -> [LSPCodeAction]
-    func workspaceSymbols(query: String) async -> [LSPSymbolInfo]
     func diagnostics(path: String) async
     func diagnosticsForFile(path: String) -> [LSPDiagnostic]
-    /// Whether a language server is currently attached for the given file
-    /// extension. Used by the Harn diagnostics capability to set the
-    /// `available` flag so pipelines can fall back to a static checker
-    /// (ruff / go vet / …) when no LS is running for the edited file.
-    func hasServer(forExtension ext: String) -> Bool
     /// Whether the running server selected for this file's package is available.
+    /// The Harn diagnostics capability reports it as `available`, so pipelines
+    /// fall back to a static checker (ruff / go vet / …) without a server.
     func hasServer(forPath path: String) -> Bool
 }
 
@@ -114,19 +107,6 @@ public enum LSPRPC {
             return await hover(args: args, projectRoot: projectRoot, manager: manager)
         case "diagnostics":
             return await diagnostics(args: args, projectRoot: projectRoot, manager: manager)
-        case "workspace_symbol":
-            return await workspaceSymbols(args: args, manager: manager)
-        case "rename":
-            return await rename(args: args, projectRoot: projectRoot, manager: manager)
-        case "code_actions":
-            return await codeActions(args: args, projectRoot: projectRoot, manager: manager)
-        case "has_server":
-            if args["path"] != nil {
-                let path = resolvePath(args: args, projectRoot: projectRoot)
-                return .object(["available": .bool(path.map { manager.hasServer(forPath: $0) } ?? false)])
-            }
-            let ext = args["extension"]?.stringValue ?? ""
-            return .object(["available": .bool(manager.hasServer(forExtension: ext))])
         default:
             return .object([
                 "success": .bool(false),
@@ -247,90 +227,6 @@ public enum LSPRPC {
         ])
     }
 
-    private static func workspaceSymbols(
-        args: [String: ACPValue],
-        manager: LSPRPCManaging
-    ) async -> ACPValue {
-        let query = args["query"]?.stringValue ?? args["symbol"]?.stringValue ?? ""
-        let symbols = await manager.workspaceSymbols(query: query)
-        return .object([
-            "success": .bool(!symbols.isEmpty),
-            "symbols": .array(symbols.map { symbol in
-                .object([
-                    "name": .string(symbol.name),
-                    "kind": .int(symbol.kind),
-                    "path": .string(symbol.location.filePath),
-                    "line": .int(symbol.location.range.start.line + 1),
-                    "col": .int(symbol.location.range.start.character + 1)
-                ])
-            })
-        ])
-    }
-
-    private static func rename(
-        args: [String: ACPValue],
-        projectRoot: String,
-        manager: LSPRPCManaging
-    ) async -> ACPValue {
-        guard let request = locationRequest(args: args, projectRoot: projectRoot) else {
-            return .object(["success": .bool(false), "changes": .object([:])])
-        }
-        let newName = args["new_name"]?.stringValue ?? args["newName"]?.stringValue ?? ""
-        if let expected = args["expected_symbol"]?.stringValue, !expected.isEmpty {
-            let content = try? String(contentsOfFile: request.path, encoding: .utf8)
-            guard let content,
-                  LSPSourcePosition.names(expected, in: content, line: request.line, character: request.character) else {
-                return .object([
-                    "success": .bool(false),
-                    "position_mismatch": .bool(true),
-                    "message": .string("Rename position does not name the requested symbol")
-                ])
-            }
-        }
-        guard !newName.isEmpty,
-              let edit = await manager.rename(
-                  path: request.path,
-                  line: request.line,
-                  character: request.character,
-                  newName: newName
-              ) else {
-            return .object(["success": .bool(false), "changes": .object([:])])
-        }
-        return .object([
-            "success": .bool(true),
-            "changes": .object(serializeWorkspaceEdit(edit))
-        ])
-    }
-
-    private static func codeActions(
-        args: [String: ACPValue],
-        projectRoot: String,
-        manager: LSPRPCManaging
-    ) async -> ACPValue {
-        guard let path = resolvePath(args: args, projectRoot: projectRoot) else {
-            return .object(["success": .bool(false), "actions": .array([])])
-        }
-        let range = resolveRange(args: args)
-        let diagnostics = resolveDiagnostics(args: args, path: path, manager: manager)
-        let actions = await manager.codeActions(path: path, range: range, diagnostics: diagnostics)
-        return .object([
-            "success": .bool(!actions.isEmpty),
-            "actions": .array(actions.map { action in
-                var item: [String: ACPValue] = [
-                    "title": .string(action.title),
-                    "is_preferred": .bool(action.isPreferred)
-                ]
-                if let kind = action.kind {
-                    item["kind"] = .string(kind)
-                }
-                if let edit = action.edit {
-                    item["edit"] = .object(serializeWorkspaceEdit(edit))
-                }
-                return .object(item)
-            })
-        ])
-    }
-
     private static func resolvePath(args: [String: ACPValue], projectRoot: String) -> String? {
         let path = args["path"]?.stringValue ?? args["file"]?.stringValue ?? ""
         guard !path.isEmpty else {
@@ -356,195 +252,11 @@ public enum LSPRPC {
         )
     }
 
-    private static func resolveRange(args: [String: ACPValue]) -> LSPRange {
-        let startLine = max(0, (args["start_line"]?.intValue ?? args["line"]?.intValue ?? 1) - 1)
-        let startCol = max(0, (args["start_col"]?.intValue ?? args["col"]?.intValue ?? args["character"]?.intValue ?? 1) - 1)
-        let endLine = max(0, (args["end_line"]?.intValue ?? args["line"]?.intValue ?? 1) - 1)
-        let endCol = max(0, (args["end_col"]?.intValue ?? args["col"]?.intValue ?? args["character"]?.intValue ?? 1) - 1)
-        return LSPRange(
-            start: LSPPosition(line: startLine, character: startCol),
-            end: LSPPosition(line: endLine, character: endCol)
-        )
-    }
-
-    private static func resolveDiagnostics(
-        args: [String: ACPValue],
-        path: String,
-        manager: LSPRPCManaging
-    ) -> [LSPDiagnostic] {
-        if let items = args["diagnostics"]?.arrayValue {
-            var diagnostics: [LSPDiagnostic] = []
-            for item in items {
-                guard let object = item.objectValue else { continue }
-                let line = max(0, (object["line"]?.intValue ?? 1) - 1)
-                let message = object["message"]?.stringValue ?? ""
-                guard !message.isEmpty else { continue }
-                diagnostics.append(LSPDiagnostic(
-                    range: LSPRange(
-                        start: LSPPosition(line: line, character: 0),
-                        end: LSPPosition(line: line, character: 0)
-                    ),
-                    severity: object["severity"]?.intValue ?? 2,
-                    message: message,
-                    source: object["source"]?.stringValue
-                ))
-            }
-            return diagnostics
-        }
-        return manager.diagnosticsForFile(path: path)
-    }
-
     private static func serializeLocation(_ location: LSPLocation) -> ACPValue {
         .object([
             "path": .string(location.filePath),
             "line": .int(location.range.start.line + 1),
             "col": .int(location.range.start.character + 1)
         ])
-    }
-
-    public static func decodeLocations(_ value: ACPValue?) -> [LSPLocation] {
-        let items = value?.objectValue?["locations"]?.arrayValue ?? value?.arrayValue ?? []
-        return items.compactMap { item -> LSPLocation? in
-            guard let object = item.objectValue else { return nil }
-            let path = object["path"]?.stringValue ?? object["uri"]?.stringValue ?? ""
-            guard !path.isEmpty else { return nil }
-            let uri = path.hasPrefix("file://") ? path : "file://\(path)"
-            let line = max(0, (object["line"]?.intValue ?? 1) - 1)
-            let col = max(0, (object["col"]?.intValue ?? object["character"]?.intValue ?? 1) - 1)
-            return LSPLocation(
-                uri: uri,
-                range: LSPRange(
-                    start: LSPPosition(line: line, character: col),
-                    end: LSPPosition(line: line, character: col)
-                )
-            )
-        }
-    }
-
-    public static func decodeHover(_ value: ACPValue?) -> LSPHoverResult? {
-        guard let contents = value?.objectValue?["contents"]?.stringValue, !contents.isEmpty else {
-            return nil
-        }
-        return LSPHoverResult(contents: contents, range: nil)
-    }
-
-    public static func decodeDiagnostics(_ value: ACPValue?) -> [LSPDiagnostic] {
-        let items = value?.objectValue?["diagnostics"]?.arrayValue ?? []
-        return items.compactMap { item in
-            guard let object = item.objectValue else { return nil }
-            let line = max(0, (object["line"]?.intValue ?? 1) - 1)
-            let message = object["message"]?.stringValue ?? ""
-            guard !message.isEmpty else { return nil }
-            return LSPDiagnostic(
-                range: LSPRange(
-                    start: LSPPosition(line: line, character: 0),
-                    end: LSPPosition(line: line, character: 0)
-                ),
-                severity: object["severity"]?.intValue,
-                message: message,
-                source: object["source"]?.stringValue
-            )
-        }
-    }
-
-    public static func decodeWorkspaceSymbols(_ value: ACPValue?) -> [LSPSymbolInfo] {
-        let items = value?.objectValue?["symbols"]?.arrayValue ?? []
-        return items.compactMap { item -> LSPSymbolInfo? in
-            guard let object = item.objectValue,
-                  let name = object["name"]?.stringValue,
-                  let kind = object["kind"]?.intValue else {
-                return nil
-            }
-            let path = object["path"]?.stringValue ?? object["uri"]?.stringValue ?? ""
-            guard !path.isEmpty else { return nil }
-            let uri = path.hasPrefix("file://") ? path : "file://\(path)"
-            let line = max(0, (object["line"]?.intValue ?? 1) - 1)
-            let col = max(0, (object["col"]?.intValue ?? 1) - 1)
-            return LSPSymbolInfo(
-                name: name,
-                kind: kind,
-                location: LSPLocation(
-                    uri: uri,
-                    range: LSPRange(
-                        start: LSPPosition(line: line, character: col),
-                        end: LSPPosition(line: line, character: col)
-                    )
-                )
-            )
-        }
-    }
-
-    public static func decodeWorkspaceEdit(_ value: ACPValue?) -> LSPWorkspaceEdit? {
-        let changes = value?.objectValue?["changes"]?.objectValue ?? value?.objectValue
-        guard let changes else {
-            return nil
-        }
-
-        var decodedChanges: [String: [LSPTextEdit]] = [:]
-        for (uriOrPath, editsValue) in changes {
-            guard let editArray = editsValue.arrayValue else { continue }
-            let uri = uriOrPath.hasPrefix("file://") ? uriOrPath : "file://\(uriOrPath)"
-            let edits = editArray.compactMap { item -> LSPTextEdit? in
-                guard let object = item.objectValue else { return nil }
-                return decodeTextEdit(object)
-            }
-            if !edits.isEmpty {
-                decodedChanges[uri] = edits
-            }
-        }
-
-        guard !decodedChanges.isEmpty else {
-            return nil
-        }
-        return LSPWorkspaceEdit(changes: decodedChanges)
-    }
-
-    public static func decodeCodeActions(_ value: ACPValue?) -> [LSPCodeAction] {
-        let items = value?.objectValue?["actions"]?.arrayValue ?? []
-        return items.compactMap { item in
-            guard let object = item.objectValue,
-                  let title = object["title"]?.stringValue else {
-                return nil
-            }
-            return LSPCodeAction(
-                title: title,
-                kind: object["kind"]?.stringValue,
-                edit: decodeWorkspaceEdit(object["edit"]),
-                isPreferred: object["is_preferred"]?.boolValue ?? false
-            )
-        }
-    }
-
-    public static func serializeWorkspaceEdit(_ edit: LSPWorkspaceEdit) -> [String: ACPValue] {
-        var changes: [String: ACPValue] = [:]
-        for (uri, edits) in edit.changes {
-            changes[uri] = .array(edits.map { edit in
-                .object([
-                    "start_line": .int(edit.range.start.line + 1),
-                    "start_col": .int(edit.range.start.character + 1),
-                    "end_line": .int(edit.range.end.line + 1),
-                    "end_col": .int(edit.range.end.character + 1),
-                    "new_text": .string(edit.newText)
-                ])
-            })
-        }
-        return changes
-    }
-
-    private static func decodeTextEdit(_ object: [String: ACPValue]) -> LSPTextEdit? {
-        guard let startLine = object["start_line"]?.intValue,
-              let startCol = object["start_col"]?.intValue,
-              let endLine = object["end_line"]?.intValue,
-              let endCol = object["end_col"]?.intValue,
-              let newText = object["new_text"]?.stringValue else {
-            return nil
-        }
-        return LSPTextEdit(
-            range: LSPRange(
-                start: LSPPosition(line: max(0, startLine - 1), character: max(0, startCol - 1)),
-                end: LSPPosition(line: max(0, endLine - 1), character: max(0, endCol - 1))
-            ),
-            newText: newText
-        )
     }
 }
