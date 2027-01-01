@@ -6,6 +6,7 @@
 //  Changes save back to the original source files on disk.
 //
 
+import BurinCore
 import Foundation
 import SwiftUI
 
@@ -153,7 +154,7 @@ class MultibufferDocument: ObservableObject, Identifiable {
                     errors.append("\(URL(fileURLWithPath: plan.path).lastPathComponent): The file changed while saving.")
                     continue
                 }
-                try plan.after.write(toFile: plan.path, atomically: true, encoding: .utf8)
+                try ProjectFile.write(plan.after, to: plan.path, by: .person())
                 savedPaths.append(plan.path)
                 refreshExcerpts(path: plan.path, content: plan.after, saved: plan.edits)
             } catch {

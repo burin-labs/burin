@@ -171,9 +171,7 @@ enum CodemodBatchApplier {
                 let source = try String(contentsOfFile: path, encoding: .utf8)
                 let edited = try UnifiedDiffApplier.apply(change.diff, to: source)
                 if edited != source {
-                    let directory = (path as NSString).deletingLastPathComponent
-                    try fileManager.createDirectory(atPath: directory, withIntermediateDirectories: true)
-                    try edited.write(toFile: path, atomically: true, encoding: .utf8)
+                    try ProjectFile.write(edited, to: path, by: .assistant(roots: [projectRoot]))
                     result.appliedPaths.insert(path)
                 }
                 result.appliedChangeIDs.insert(change.id)

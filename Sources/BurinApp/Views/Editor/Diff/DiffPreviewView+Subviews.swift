@@ -202,9 +202,7 @@ class PendingEditsManager: ObservableObject {
         let current = try? String(contentsOfFile: filePath, encoding: .utf8)
         if current == desired { return true }
         do {
-            let dir = (filePath as NSString).deletingLastPathComponent
-            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
-            try desired.write(toFile: filePath, atomically: true, encoding: .utf8)
+            try ProjectFile.write(desired, to: filePath, by: .person())
             return true
         } catch {
             return false

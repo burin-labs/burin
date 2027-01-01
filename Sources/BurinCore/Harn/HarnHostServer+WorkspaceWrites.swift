@@ -16,6 +16,7 @@ extension HarnHostServer {
             ])
         }
 
+        let receipt: String
         if let toolExecutor = environment.toolExecutor {
             let overwrite = obj["overwrite"]?.boolValue ?? true
             let input: [String: Any] = [
@@ -25,31 +26,34 @@ extension HarnHostServer {
             if isError {
                 return .object(["success": .bool(false), "message": .string(message)])
             }
-        } else if let failure = fallbackWrite(path: path, fullPath: fullPath, content: content) {
-            return .object([
-                "success": .bool(false),
-                "message": .string(failure),
-                "is_error": .bool(true)
-            ])
+            receipt = message
+        } else {
+            switch fallbackWrite(path: path, fullPath: fullPath, content: content) {
+            case .success(let written):
+                receipt = "Wrote \(path)\(written.note)"
+            case .failure(let error):
+                return .object([
+                    "success": .bool(false),
+                    "message": .string(MutationDirectories.failureMessage(error, context: "failed to write \(path)")),
+                    "is_error": .bool(true)
+                ])
+            }
         }
 
         environment.notifyFilesChanged([fullPath])
-        return .object(["success": .bool(true)])
+        return .object(["success": .bool(true), "message": .string(receipt)])
     }
 
-    private func fallbackWrite(path: String, fullPath: String, content: String) -> String? {
+    private func fallbackWrite(path: String, fullPath: String, content: String) -> Result<ProjectFile.Outcome, Error> {
         fileMutationFallbackLock.withLock { _ in
-            do {
-                try MutationDirectories.ensureParent(
-                    ofFile: fullPath,
+            Result {
+                try MutationDirectories.refuseBlocked(
+                    (fullPath as NSString).deletingLastPathComponent,
                     action: "write",
                     displayPath: path,
                     projectRoot: environment.projectRoot
                 )
-                try content.write(toFile: fullPath, atomically: true, encoding: .utf8)
-                return nil
-            } catch {
-                return MutationDirectories.failureMessage(error, context: "failed to write \(path)")
+                return try ProjectFile.write(content, to: fullPath, by: .assistant(roots: environment.allProjectRoots))
             }
         }
     }

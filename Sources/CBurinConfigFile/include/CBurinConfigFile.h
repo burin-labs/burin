@@ -21,6 +21,13 @@ uint32_t burin_config_file_atomic_replace(
     const char *destination_path_utf8
 );
 
+/// Gives `new_file` the permissions, attributes and access list of `old_file`.
+/// Returns 0 or an errno value. Does nothing on Windows.
+uint32_t burin_copy_file_metadata(int old_file, int new_file);
+
+/// Takes the access list off a file that is about to be removed.
+void burin_clear_file_access_list(int file);
+
 #ifdef __cplusplus
 }
 #endif

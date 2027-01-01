@@ -447,7 +447,7 @@ public final class CoreLSPManager: @unchecked Sendable {
             let filePath = LSPFileURI.filePath(from: uri)
             guard let content = try? String(contentsOfFile: filePath, encoding: .utf8) else { continue }
             let edited = LSPWorkspaceEditApplier.apply(textEdits, to: content)
-            try? edited.write(toFile: filePath, atomically: true, encoding: .utf8)
+            _ = try? ProjectFile.write(edited, to: filePath, by: .assistant(roots: allProjectRoots))
         }
     }
 

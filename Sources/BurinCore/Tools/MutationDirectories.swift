@@ -32,10 +32,21 @@ enum MutationDirectories {
     ///
     /// Throws `BlockingPathComponentError` before touching disk when the
     /// directory itself or any existing ancestor is not a directory (a regular
-    /// file, a symlink to one, or a dangling symlink). A symlink to a
-    /// directory is followed, matching `FileManager.createDirectory`.
+    /// file, a symlink to one, or a dangling symlink), and `ProjectFile.Failure`
+    /// when the way there goes through a link.
     static func ensure(
         directory: String,
+        action: String,
+        displayPath: String,
+        roots: [String]
+    ) throws {
+        try refuseBlocked(directory, action: action, displayPath: displayPath, projectRoot: roots.first)
+        try ProjectFile.createFolder(directory, roots: roots)
+    }
+
+    /// Checks without creating anything.
+    static func refuseBlocked(
+        _ directory: String,
         action: String,
         displayPath: String,
         projectRoot: String?
@@ -47,7 +58,6 @@ enum MutationDirectories {
                 component: relativeDisplay(blocking, projectRoot: projectRoot)
             )
         }
-        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
     }
 
     /// Create the parent directory of `file`. See `ensure(directory:...)`.
@@ -55,13 +65,13 @@ enum MutationDirectories {
         ofFile file: String,
         action: String,
         displayPath: String,
-        projectRoot: String?
+        roots: [String]
     ) throws {
         try ensure(
             directory: (file as NSString).deletingLastPathComponent,
             action: action,
             displayPath: displayPath,
-            projectRoot: projectRoot
+            roots: roots
         )
     }
 

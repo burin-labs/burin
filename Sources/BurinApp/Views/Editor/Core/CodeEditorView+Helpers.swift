@@ -3,6 +3,7 @@
 //  burin
 //
 
+import BurinCore
 import SwiftUI
 import os
 import AppKit
@@ -594,7 +595,7 @@ extension CodeEditorView {
 
                     content = mutableLines.joined(separator: "\n")
                     do {
-                        try content.write(toFile: editPath, atomically: true, encoding: .utf8)
+                        try ProjectFile.write(content, to: editPath, by: .person())
                     } catch {
                         editorHelpersLogger.error("Failed to write text edits to \(editPath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
                     }

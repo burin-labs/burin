@@ -6,6 +6,7 @@
 //  back to the main project's .burin/ when a worktree is removed.
 //
 
+import BurinCore
 import Foundation
 
 enum WorktreeMergeService {
@@ -147,7 +148,7 @@ enum WorktreeMergeService {
         updated += bulletsToAdd.joined(separator: "\n") + "\n"
 
         do {
-            try updated.write(toFile: destPath, atomically: true, encoding: .utf8)
+            try ProjectFile.write(updated, to: destPath, by: .person())
         } catch {
             AppLogger.shared.warn("worktree_merge_lessons_failed", data: [
                 "error": error.localizedDescription

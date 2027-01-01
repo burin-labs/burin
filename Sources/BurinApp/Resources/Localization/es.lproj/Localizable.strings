@@ -3995,3 +3995,7 @@
 "Toggle Comment" = "Alternar comentario";
 "Could not refresh your chats" = "No se pudieron actualizar tus chats";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Es posible que falten chats o que estén desactualizados. El chat abierto no se ve afectado.";
+"%@ is read-only" = "%1$@ es de solo lectura";
+"Overwrite it anyway? It stays read-only afterwards." = "¿Sobrescribirlo de todos modos? Seguirá siendo de solo lectura.";
+"Overwrite" = "Sobrescribir";
+"Some files were not changed" = "Algunos archivos no se modificaron";

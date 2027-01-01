@@ -78,15 +78,15 @@ extension HarnHostServer {
         afterHash: String
     ) -> FileWriteOutcome {
         do {
-            try MutationDirectories.ensureParent(
-                ofFile: fullPath,
+            try MutationDirectories.refuseBlocked(
+                (fullPath as NSString).deletingLastPathComponent,
                 action: "write",
                 displayPath: path,
                 projectRoot: environment.projectRoot
             )
-            try afterData.write(to: URL(fileURLWithPath: fullPath), options: .atomic)
+            let written = try ProjectFile.write(afterData, to: fullPath, by: .assistant(roots: environment.allProjectRoots))
             return FileWriteOutcome(
-                message: "Wrote \(OutputManager.lineCount(String(bytes: afterData, encoding: .utf8) ?? "")) lines to \(path)",
+                message: "Wrote \(OutputManager.lineCount(String(bytes: afterData, encoding: .utf8) ?? "")) lines to \(path)\(written.note)",
                 disposition: .applied,
                 currentHash: currentHash,
                 afterHash: afterHash,

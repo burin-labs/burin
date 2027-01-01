@@ -115,17 +115,24 @@ class ProjectSearchModel: ObservableObject {
         guard canReplaceAll,
               let pattern = SearchPattern(query: request.query, caseSensitive: caseSensitive, regex: useRegex, wholeWord: wholeWord)
         else { return }
-        for (filePath, fileResults) in groupedResults {
+        var failures: [String] = []
+        for (filePath, fileResults) in groupedResults.sorted(by: { $0.key < $1.key }) {
             guard let content = ProjectFileSearch.readText(filePath) else { continue }
             var lines = content.components(separatedBy: "\n")
             for result in fileResults where lines.indices.contains(result.lineNumber - 1) {
                 lines[result.lineNumber - 1] = pattern.replacing(lines[result.lineNumber - 1], with: replaceText)
             }
             do {
-                try lines.joined(separator: "\n").write(toFile: filePath, atomically: true, encoding: .utf8)
+                try ProjectFile.write(lines.joined(separator: "\n"), to: filePath, by: .person())
             } catch {
+                failures.append(error.localizedDescription)
                 projectSearchLogger.error("Failed to replace in \(filePath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
             }
+        }
+        if !failures.isEmpty {
+            NotificationManager.shared.addNotification(
+                .error(String(localized: "Some files were not changed"), detail: failures.joined(separator: "\n"))
+            )
         }
         search()
     }

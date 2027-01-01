@@ -3994,3 +3994,7 @@
 "Toggle Comment" = "Переключить комментарий";
 "Could not refresh your chats" = "Не удалось обновить чаты";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Некоторые чаты могут отсутствовать или быть устаревшими. Открытый чат не затронут.";
+"%@ is read-only" = "%1$@ доступен только для чтения";
+"Overwrite it anyway? It stays read-only afterwards." = "Всё равно перезаписать? Файл останется доступным только для чтения.";
+"Overwrite" = "Перезаписать";
+"Some files were not changed" = "Некоторые файлы не были изменены";

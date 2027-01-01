@@ -3995,3 +3995,7 @@
 "Toggle Comment" = "コメントの切り替え";
 "Could not refresh your chats" = "チャットを更新できませんでした";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "一部のチャットが表示されないか、古い可能性があります。開いているチャットには影響しません。";
+"%@ is read-only" = "%1$@は読み取り専用です";
+"Overwrite it anyway? It stays read-only afterwards." = "それでも上書きしますか？保存後も読み取り専用のままです。";
+"Overwrite" = "上書き";
+"Some files were not changed" = "一部のファイルは変更されませんでした";

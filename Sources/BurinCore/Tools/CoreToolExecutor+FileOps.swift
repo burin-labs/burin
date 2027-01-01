@@ -184,13 +184,13 @@ extension CoreToolExecutor {
         do {
             // A file where a directory is needed is refused, never removed:
             // `README.md/x` must not destroy README.md.
-            try MutationDirectories.ensureParent(
-                ofFile: resolved,
+            try MutationDirectories.refuseBlocked(
+                (resolved as NSString).deletingLastPathComponent,
                 action: "write",
                 displayPath: path,
                 projectRoot: projectRoot
             )
-            try content.write(toFile: resolved, atomically: true, encoding: .utf8)
+            let written = try ProjectFile.write(content, to: resolved, by: .assistant(roots: writableRoots))
             fileReadCache = fileReadCache.filter { !$0.key.hasPrefix(resolved) }
             let lineCount = OutputManager.lineCount(content)
             changedFiles.append(ChangedFile(
@@ -202,7 +202,7 @@ extension CoreToolExecutor {
                 existedBefore: existedBefore
             ))
             InvalidationCascade.invalidateCaches(path: resolved, projectRoot: projectRoot)
-            let msg = appendDiagnostics(to: "Wrote \(lineCount) lines to \(path)", forFile: path)
+            let msg = appendDiagnostics(to: "Wrote \(lineCount) lines to \(path)\(written.note)", forFile: path)
             return FileWriteOutcome(
                 message: msg,
                 disposition: .applied,
@@ -245,6 +245,7 @@ extension CoreToolExecutor {
         let url = URL(fileURLWithPath: resolved)
         let deletedContent = (try? String(contentsOfFile: resolved, encoding: .utf8)) ?? ""
         do {
+            try ProjectFile.refuseLinkedParent(of: resolved, roots: writableRoots)
             #if canImport(AppKit)
             // macOS — move to system Trash so the user can recover via Finder.
             // Routed through `trashHandler` so tests can stub it out and avoid
@@ -310,11 +311,12 @@ extension CoreToolExecutor {
             return (err, true)
         }
         do {
+            try ProjectFile.refuseLinkedParent(of: resolved, roots: writableRoots)
             try MutationDirectories.ensureParent(
                 ofFile: resolvedNew,
                 action: "move \(path) to",
                 displayPath: newPath,
-                projectRoot: projectRoot
+                roots: writableRoots
             )
             try FileManager.default.moveItem(atPath: resolved, toPath: resolvedNew)
             InvalidationCascade.invalidateCaches(path: resolved, projectRoot: projectRoot)
@@ -345,7 +347,7 @@ extension CoreToolExecutor {
                 directory: resolved,
                 action: "create directory",
                 displayPath: path,
-                projectRoot: projectRoot
+                roots: writableRoots
             )
             InvalidationCascade.invalidateCaches(path: resolved, projectRoot: projectRoot)
             return ("Created directory \(path)", false)

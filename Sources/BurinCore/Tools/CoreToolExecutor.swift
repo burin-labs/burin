@@ -340,33 +340,7 @@ open class CoreToolExecutor {
     }
 
     private static func canonicalPathForContainment(_ path: String) -> String {
-        return canonicalPathForContainment(path, symlinkBudget: 40)
-    }
-
-    private static func canonicalPathForContainment(_ path: String, symlinkBudget: Int) -> String {
-        guard symlinkBudget > 0 else {
-            return "/.burin-invalid-symlink-loop"
-        }
-        let fm = FileManager.default
-        let normalized = (path as NSString).standardizingPath
-        if let destination = try? fm.destinationOfSymbolicLink(atPath: normalized) {
-            let parent = (normalized as NSString).deletingLastPathComponent
-            let target = (destination as NSString).isAbsolutePath
-                ? destination
-                : (parent as NSString).appendingPathComponent(destination)
-            return canonicalPathForContainment(target, symlinkBudget: symlinkBudget - 1)
-        }
-        if fm.fileExists(atPath: normalized) {
-            return URL(fileURLWithPath: normalized).resolvingSymlinksInPath().path
-        }
-        let parent = (normalized as NSString).deletingLastPathComponent
-        guard parent != normalized, !parent.isEmpty else {
-            return normalized
-        }
-        let canonicalParent = canonicalPathForContainment(parent, symlinkBudget: symlinkBudget)
-        return ((canonicalParent as NSString)
-            .appendingPathComponent((normalized as NSString).lastPathComponent) as NSString)
-            .standardizingPath
+        ProjectFile.realPath(path) ?? "/.burin-invalid-symlink-loop"
     }
 
     public func getChangeSummary() -> String? {

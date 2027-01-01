@@ -13,6 +13,9 @@ extension ConversationManager {
 
     // MARK: - Undo / Redo
 
+    /// Where the assistant may write, and so where its edits are taken back.
+    private var editableRoots: [String] { toolExecutor?.writableRoots ?? [projectRoot] }
+
     func undoLastEdits() {
         guard !lastEditBatch.isEmpty else {
             tree.append(entry: ChatEntry(kind: .userMessage, text: "/undo", origin: .ideUser), parentId: nil)
@@ -28,7 +31,7 @@ extension ConversationManager {
         for change in lastEditBatch {
             let resolvedPath = change.path.hasPrefix("/") ? change.path : (projectRoot as NSString).appendingPathComponent(change.path)
             do {
-                try change.oldContent.write(toFile: resolvedPath, atomically: true, encoding: .utf8)
+                try ProjectFile.write(change.oldContent, to: resolvedPath, by: .assistant(roots: editableRoots))
                 reverted.append(URL(fileURLWithPath: change.path).lastPathComponent)
             } catch {
                 failed.append("\(URL(fileURLWithPath: change.path).lastPathComponent): \(error.localizedDescription)")
@@ -71,7 +74,7 @@ extension ConversationManager {
         for change in undoneEditBatch {
             let resolvedPath = change.path.hasPrefix("/") ? change.path : (projectRoot as NSString).appendingPathComponent(change.path)
             do {
-                try change.newContent.write(toFile: resolvedPath, atomically: true, encoding: .utf8)
+                try ProjectFile.write(change.newContent, to: resolvedPath, by: .assistant(roots: editableRoots))
                 reapplied.append(URL(fileURLWithPath: change.path).lastPathComponent)
             } catch {
                 failed.append("\(URL(fileURLWithPath: change.path).lastPathComponent): \(error.localizedDescription)")

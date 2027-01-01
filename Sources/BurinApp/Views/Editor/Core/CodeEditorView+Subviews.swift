@@ -3,6 +3,7 @@
 //  burin
 //
 
+import BurinCore
 import SwiftUI
 import os
 import AppKit
@@ -273,7 +274,7 @@ struct DiagnosticPopoverView: View {
                   let content = String(data: data, encoding: .utf8) else { continue }
             let edited = LSPWorkspaceEditApplier.apply(textEdits, to: content)
             do {
-                try edited.write(toFile: path, atomically: true, encoding: .utf8)
+                try ProjectFile.write(edited, to: path, by: .person())
             } catch {
                 editorSubviewsLogger.error("Failed to apply code action to \(path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
             }

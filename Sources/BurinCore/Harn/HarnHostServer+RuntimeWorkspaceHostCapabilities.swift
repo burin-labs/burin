@@ -63,16 +63,6 @@ extension HarnHostServer {
             ])
         }
 
-        // Allow deletion of temp output files (absolute paths in the system temp directory)
-        let tempPrefix = FileManager.default.temporaryDirectory.path
-        if path.hasPrefix(tempPrefix) {
-            let success = OutputManager.cleanupTempFile(path)
-            return .object([
-                "success": .bool(success),
-                "message": .string(success ? "deleted \(path)" : "failed to delete temp file \(path)")
-            ])
-        }
-
         if let toolExec = environment.toolExecutor {
             let (message, isError) = toolExec.deleteFile(["path": path])
             if !isError {
@@ -92,6 +82,7 @@ extension HarnHostServer {
             ])
         }
         do {
+            try ProjectFile.refuseLinkedParent(of: fullPath, roots: environment.allProjectRoots)
             try FileManager.default.removeItem(atPath: fullPath)
             InvalidationCascade.invalidateCaches(path: fullPath, projectRoot: environment.projectRoot)
             environment.notifyFilesChanged([fullPath])
@@ -150,11 +141,12 @@ extension HarnHostServer {
             ])
         }
         do {
+            try ProjectFile.refuseLinkedParent(of: fullPath, roots: environment.allProjectRoots)
             try MutationDirectories.ensureParent(
                 ofFile: fullNewPath,
                 action: "move \(path) to",
                 displayPath: newPath,
-                projectRoot: environment.projectRoot
+                roots: environment.allProjectRoots
             )
             try FileManager.default.moveItem(atPath: fullPath, toPath: fullNewPath)
             InvalidationCascade.invalidateCaches(path: fullPath, projectRoot: environment.projectRoot)
@@ -203,7 +195,7 @@ extension HarnHostServer {
                 directory: fullPath,
                 action: "create directory",
                 displayPath: path,
-                projectRoot: environment.projectRoot
+                roots: environment.allProjectRoots
             )
             InvalidationCascade.invalidateCaches(path: fullPath, projectRoot: environment.projectRoot)
             environment.notifyFilesChanged([path])

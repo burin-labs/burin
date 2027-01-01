@@ -3995,3 +3995,7 @@
 "Toggle Comment" = "切换注释";
 "Could not refresh your chats" = "无法刷新聊天";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "部分聊天可能缺失或不是最新的。当前打开的聊天不受影响。";
+"%@ is read-only" = "%1$@ 是只读文件";
+"Overwrite it anyway? It stays read-only afterwards." = "仍要覆盖吗？之后它仍为只读。";
+"Overwrite" = "覆盖";
+"Some files were not changed" = "部分文件未更改";
