@@ -1,4 +1,5 @@
 import AcceptanceSupport
+import BurinCore
 import XCTest
 @testable import BurinApp
 
