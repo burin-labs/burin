@@ -98,9 +98,11 @@ public enum HarnPromptFailureNotice {
             return captured
         }
         if outcome.kind == .policyBudget {
-            // `reason` names the limit; the event only adds its numbers.
+            // `reason` names the limit; the event only adds its numbers, and
+            // only if it is about that limit.
+            let stop = budgetStop.flatMap { [$0.limit, $0.budgetKind].contains(outcome.reason) ? $0 : nil }
             return HarnTurnFailure(
-                message: TurnStopNotices.budgetCeilingSentence(kind: outcome.reason, stop: budgetStop),
+                message: TurnStopNotices.budgetCeilingSentence(kind: outcome.reason, stop: stop),
                 remedy: TurnStopNotices.budgetCeilingKinds[outcome.reason] == "spend" ? .spendingLimit : nil
             )
         }
