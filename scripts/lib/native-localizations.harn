@@ -6,36 +6,6 @@ type NativeSwiftValue = {value: string}
 
 pub type NativeLookupCensus = {literals: list<string>, interpolated: int}
 
-pub type NativeReadScope = {root: string, sources: list<string>, files: dict<string, string>}
-
-type NativeReadRegistry = {
-  gates: dict<
-    string,
-    {reads?: list<{root: string, extensions: list<string>}>, files?: dict<string, string>}
-  >,
-}
-
-pub fn native_catalog_read_scope(source: string) -> NativeReadScope {
-  const registry = schema_expect(json_parse(source), schema_of(NativeReadRegistry))
-  const entry = registry.gates["check-native-localizations"]
-  require entry != nil, "Native catalog gate has no declared read scope"
-  const reads = entry.reads
-  const files = entry.files
-  if reads == nil || files == nil {
-    throw "Native catalog gate must declare its catalog root and canonical sources"
-  }
-  const catalogs = reads.filter({ read -> read.extensions == [".strings"] }).to_list()
-  require len(catalogs) == 1, "Native catalog gate must declare one catalog root"
-  const catalog = catalogs[0]
-  require catalog != nil, "Native catalog gate must declare one catalog root"
-  const sources = reads.filter({ read -> read.extensions == [".swift"] }).map({ read -> read.root })
-    .to_list()
-  require len(sources) > 0, "Native catalog gate must declare the Swift sources it scans"
-  require len(catalogs) + len(sources) == len(reads),
-    "Native catalog gate reads only strings catalogs and Swift sources"
-  return {root: catalog.root, sources: sources, files: files}
-}
-
 /**
  * Literal VoiceOver hints and labels. SwiftUI's `accessibilityHint(_:)` and
  * `accessibilityLabel(_:)` look a literal up in the catalog, so one with no
@@ -166,14 +136,6 @@ fn native_swift_literal(literal: string) -> string? {
   }
   require !escaped && !unicode_pending && unicode_digits == nil, "Incomplete Swift string escape"
   return schema_expect(toml_parse("value = \"${normalized}\""), schema_of(NativeSwiftValue)).value
-}
-
-pub fn native_catalog_read_path(scope: NativeReadScope, role: string) -> string {
-  const path = scope.files[role]
-  if path == nil || path == "" {
-    throw "Native catalog read scope has no ${role} source"
-  }
-  return path
 }
 
 type CatalogNote = {note?: string?}
