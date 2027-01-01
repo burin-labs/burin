@@ -5,14 +5,15 @@ use std::collections::{HashMap, HashSet};
 use crate::format::compact_count;
 
 use super::{
-    CatalogAlias, CatalogModel, CatalogProvider, CatalogVariant, DeprecationStatus,
-    ModelAvailabilityStatus, ModelPickerAvailability, ModelPickerEntry, PickerHostReadiness,
-    ProviderCatalog, ProviderClassification,
+    CatalogAlias, CatalogModel, CatalogProvider, CatalogVariant, ModelAvailabilityStatus,
+    ModelPickerAvailability, ModelPickerEntry, PickerHostReadiness, ProviderCatalog,
+    ProviderClassification,
 };
 
 pub(super) fn entries(
     catalog: &ProviderCatalog,
     readiness: &PickerHostReadiness,
+    current_route: Option<&str>,
 ) -> Vec<ModelPickerEntry> {
     let providers: HashMap<&str, &CatalogProvider> = catalog
         .providers
@@ -88,6 +89,15 @@ pub(super) fn entries(
             readiness,
         ));
     }
+
+    // List what can be chosen. The model in use stays, marked, once retired.
+    entries.retain_mut(|entry| {
+        if super::resolve_from_catalog(catalog, &entry.served_route).is_ok() {
+            return true;
+        }
+        entry.badge = crate::localization::translate("retired").to_string();
+        current_route == Some(entry.served_route.as_str())
+    });
 
     entries.sort_by(|left, right| {
         left.availability
@@ -306,9 +316,6 @@ fn picker_model_detail(
         parts.push(tier.to_string());
     }
     if let Some(model) = model {
-        if model.deprecation.status == DeprecationStatus::Deprecated {
-            parts.push("deprecated".to_string());
-        }
         parts.extend(display_capabilities(model));
         match model.availability {
             ModelAvailabilityStatus::Serverless => parts.push("serverless".to_string()),
