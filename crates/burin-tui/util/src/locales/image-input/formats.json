@@ -1,0 +1,4 @@
+[
+  "{current} cannot see images. Your image is still attached. Choose a model that can with /model, or type /image remove.",
+  "{current} cannot see images. Your image is still attached. Press Ctrl+P to switch to {label}, or type /image remove."
+]

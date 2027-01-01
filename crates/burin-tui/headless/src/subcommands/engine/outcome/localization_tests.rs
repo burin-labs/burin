@@ -372,7 +372,9 @@ fn budget_certainty() {
     .error
     .unwrap();
     assert_localized_prefix(&stepped, "Stopped at the step limit.");
-    assert!(stepped.contains(&localized(" `{command}` still fails.").replace("{command}", "npm test")));
+    assert!(
+        stepped.contains(&localized(" `{command}` still fails.").replace("{command}", "npm test"))
+    );
     let outcome = agent_turn_outcome(&AgentTurn {
         budget_exhausted: Some(BudgetExhaustedStatus {
             kind: Some("raw_budget_kind".to_string()),

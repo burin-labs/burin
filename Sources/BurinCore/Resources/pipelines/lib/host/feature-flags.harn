@@ -460,7 +460,7 @@ pub const REFLECTION_WRITE_FLAG_KEY = "agent.reflection_write"
 // relatedness to the query (Harn's offline `hostlib_embed_top_k` capability, previously unused
 // in Burin) before truncating to the requested limit — same matches, better-selected/ordered
 // subset. When OFF (the default) `search` is byte-identical to today. Read via
-// lib/host/tools.harn::agent_search (`host_search` vs `host_search_ranked` in
+// lib/host/tools.harn::agent_search (`host_search_result` vs `host_search_ranked_result` in
 // lib/host/workspace.harn). Tracked in scripts/lib/eval-flag-overlay.harn::tracked_flags.
 pub const SEARCH_HYBRID_RERANK_FLAG_KEY = "agent.search_hybrid_rerank"
 

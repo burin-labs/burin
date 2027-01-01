@@ -324,11 +324,6 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
         dlqFilterTimeWindow = .all
     }
 
-    var selectedTrustRecord: TrustRecordSummary? {
-        guard let selectedTrustRecordID else { return nil }
-        return trustRecords.first(where: { $0.id == selectedTrustRecordID })
-    }
-
     var selectedRunSpanState: RunSpanLoadState {
         guard let selectedRun else { return .idle }
         return spanStateByEventID[selectedRun.eventId] ?? .idle

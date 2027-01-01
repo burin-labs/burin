@@ -1,6 +1,5 @@
 import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
 import { done_sentinel } from "../../pipelines/lib/agent/contract"
-import "../../pipelines/lib/context/prompt-format"
 import { host_project_root_reset_cache, host_write_file } from "../../pipelines/lib/host/workspace"
 import { post_write_reset_session_state } from "../../pipelines/lib/runtime/workflow/mod"
 import {
@@ -30,7 +29,7 @@ pipeline test_post_turn_callback_does_not_prefill_when_done_sentinel_present(
   }
   const result = burin_post_turn_callback(harness, info)
   assert(type_of(result) == "dict", "done-sentinel branch should return the stop dict")
-  assert(result?.stop ?? false, "done-sentinel branch should request loop stop")
+  assert(result?.stop, "done-sentinel branch should request loop stop")
   assert(
     to_string(result?.prefill ?? "") == "",
     "done-sentinel branch must not also force a `<tool_call>` prefill",
@@ -1070,10 +1069,7 @@ pipeline test_host_write_file_defaults_are_valid_booleans(harness: Harness, task
     ],
     { _ ->
       const result = host_write_file(harness, "tests/test_calc.py", "content")
-      assert(
-        result.success ?? false,
-        "host_write_file should be callable without optional bool args",
-      )
+      assert(result.success, "host_write_file should be callable without optional bool args")
     },
   )
 }
@@ -1092,10 +1088,7 @@ pipeline test_host_write_file_falls_back_to_native_harn_fs_when_host_is_absent(
         [],
         { _ ->
           const created = host_write_file(harness, target, "one\n", false, false)
-          assert(
-            created.success ?? false,
-            "native fallback should create files when host returns nil",
-          )
+          assert(created.success, "native fallback should create files when host returns nil")
           assert(
             harness.fs.exists(target_dir),
             "native fallback should create missing parent directories",
@@ -1111,10 +1104,7 @@ pipeline test_host_write_file_falls_back_to_native_harn_fs_when_host_is_absent(
             "overwrite=false rejection should keep the standard existing-file hint",
           )
           const overwritten = host_write_file(harness, target, "two\n", true, false)
-          assert(
-            overwritten.success ?? false,
-            "native fallback should overwrite when explicitly allowed",
-          )
+          assert(overwritten.success, "native fallback should overwrite when explicitly allowed")
           assert(
             harness.fs.read_text(target) == "two\n",
             "native fallback should persist overwrite content",

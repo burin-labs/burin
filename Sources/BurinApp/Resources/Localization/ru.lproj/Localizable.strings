@@ -519,7 +519,6 @@
 "Automatically insert closing ), ], }, \", ', ` when typing opening characters." = "Автоматически вставлять закрывающие ), ], }, \", ', ` при вводе открывающих символов.";
 "Automatically open each file and line the agent touches" = "Автоматически открывать каждый файл и строку, к которым обращается агент";
 "Automatically run the configured formatter when you save a file (Cmd+S)." = "Автоматически запускать настроенный форматтер при сохранении файла (Cmd+S).";
-"Automatically use cheaper models for simple tasks like explanations and summaries." = "Автоматически использовать более дешёвые модели для простых задач, таких как пояснения и сводки.";
 "Autonomy ceiling" = "Предел автономности";
 "Autonomy tier" = "Уровень автономности";
 "Available guidance" = "Доступные рекомендации";
@@ -773,12 +772,14 @@
 "Commit" = "Зафиксировать";
 "Commit & Push" = "Зафиксировать и отправить";
 "Commit Changes" = "Зафиксировать изменения";
+"Commit failed" = "Не удалось создать коммит";
 "Commit message" = "Сообщение коммита";
 "Commit message..." = "Сообщение коммита...";
 "Commit..." = "Зафиксировать...";
 "Commits" = "Коммиты";
 "Commits: %lld" = "Коммиты: %1$lld";
 "Committed to " = "Зафиксировано в ";
+"Committed, but the push failed" = "Коммит создан, но отправить его не удалось";
 "Compact transcript before switching" = "Сжать расшифровку перед переключением";
 "Compare" = "Сравнить";
 "Compare conflict" = "Конфликт при сравнении";
@@ -1491,6 +1492,9 @@
 "Import community theme JSON files or share your own. Imported themes are stored under ~/.burin/themes/ and persist across launches." = "Импортируйте JSON-файлы тем сообщества или поделитесь своей темой. Импортированные темы сохраняются в ~/.burin/themes/ и сохраняются между запусками.";
 "Import context pack…" = "Импортировать пакет контекста…";
 "Import failed" = "Импорт не удался";
+"Pack imported" = "Пакет импортирован";
+"The steps in this pack were not run." = "Шаги этого пакета не выполнялись.";
+"Steps in this pack:" = "Шаги этого пакета:";
 "Import or export this chat, create a task from it, or clear it" = "Импортируйте или экспортируйте этот чат, создайте из него задачу или очистите его";
 "Import session bundle..." = "Импортировать пакет сеанса...";
 "Import theme..." = "Импортировать тему...";
@@ -1815,6 +1819,9 @@
 "Never refreshed" = "Никогда не обновлялось";
 "New" = "Новое";
 "New Canvas" = "Новый Canvas";
+"New commits arrived. Check that your line comments are still on the right lines." = "Появились новые коммиты. Проверьте, что комментарии всё ещё стоят на нужных строках.";
+"Files not shown by GitHub: %lld. You can comment or request changes, but not approve." = "Файлы, которые GitHub не показал: %1$lld. Можно оставить комментарий или запросить изменения, но не одобрить.";
+"The chat is busy. Try again when it has finished." = "Чат занят. Попробуйте снова, когда он закончит.";
 "New File" = "Новый файл";
 "New File..." = "Новый файл...";
 "New Folder" = "Новая папка";
@@ -1877,6 +1884,7 @@
 "No crystallization bundles" = "Пакеты кристаллизации отсутствуют";
 "No custom themes imported yet." = "Пользовательские темы ещё не импортированы.";
 "No debug session" = "Нет сеанса отладки";
+"No definition found" = "Определение не найдено";
 "No delegated tasks" = "Нет делегированных задач";
 "No diagnostics" = "Диагностика отсутствует";
 "No directory context drift" = "Смещения контекста каталога нет";
@@ -1900,6 +1908,7 @@
 "No harn.toml found in this workspace." = "В этом рабочем пространстве не найден harn.toml.";
 "No hypothesis selected" = "Гипотеза не выбрана";
 "No importable settings found for this editor." = "Для этого редактора не найдено импортируемых настроек.";
+"No information" = "Нет информации";
 "No inline diff summary" = "Краткая сводка встроенных различий отсутствует";
 "No inline preview available — this repair will be requested from the server." = "Предварительный просмотр встроенных изменений недоступен — это исправление будет запрошено с сервера.";
 "No install recipe for %@ on this OS." = "Для %1$@ нет инструкции по установке в этой ОС.";
@@ -1944,6 +1953,7 @@
 "No recorded model calls in this run." = "В этом запуске не зафиксировано вызовов модели.";
 "No recorded retry attempts." = "Не зафиксировано попыток повторного запроса.";
 "No recorded runs" = "Нет записанных запусков";
+"No references found" = "Ссылки не найдены";
 "No registered local triggers." = "Нет зарегистрированных локальных триггеров.";
 "No remembered rules at this layer yet." = "На этом уровне пока нет запомненных правил.";
 "No repair workers dispatched for this repo this sweep." = "Для этого репозитория в этом проходе не было назначено работников по исправлению.";
@@ -2351,12 +2361,14 @@
 "Publisher: %@" = "Издатель: %1$@";
 "Publisher: %@ (first-party)" = "Издатель: %1$@ (собственная разработка)";
 "Pull" = "Получить";
+"Pull failed" = "Не удалось получить изменения";
 "Pull request created." = "Запрос на извлечение создан.";
 "Pull requests" = "Запросы на извлечение";
 "Pull requests panel" = "Панель запросов на извлечение";
 "Purge all" = "Удалить все";
 "Purge all selected DLQ entries?" = "Удалить все выбранные записи DLQ?";
 "Push" = "Отправить";
+"Push failed" = "Не удалось отправить изменения";
 "Pushed" = "Отправлено";
 "Queries" = "Запросы";
 "Question" = "Вопрос";
@@ -2448,7 +2460,6 @@
 "Rejected (%lld)" = "Отклонено (%1$lld)";
 "Rejection reasons" = "Причины отклонения";
 "Relaunch" = "Перезапустить";
-"Release %@" = "Выпустить %1$@";
 "Release tag" = "Тег релиза";
 "Reload" = "Перезагрузить";
 "Reload changed files and branch status" = "Перезагрузить изменённые файлы и статус ветки";
@@ -2976,7 +2987,6 @@
 "Slice review" = "Проверка среза";
 "Slices" = "Срезы";
 "Slowest step" = "Самый медленный шаг";
-"Smart model routing" = "Умная маршрутизация моделей";
 "Snapshot" = "Снимок";
 "Snapshot taken %@" = "Снимок сделан %1$@";
 "Snapshot taken — never" = "Снимок сделан — никогда";
@@ -3013,6 +3023,7 @@
 "Stage All" = "Подготовить все";
 "Stage Changes" = "Подготовить изменения";
 "Stage every unstaged file" = "Подготовить все неподготовленные файлы";
+"Stage failed" = "Не удалось добавить в индекс";
 "Stage file" = "Подготовить файл";
 "Staged edits to the prompt files. The recorded run is unchanged until you keep them." = "Подготовленные изменения в файлах запроса. Запись выполнения останется без изменений, пока вы их не сохраните.";
 "Staged files: %lld" = "Подготовленные файлы: %1$lld";
@@ -3339,6 +3350,7 @@
 "Unsafe checkpoint path: %@" = "Небезопасный путь контрольной точки: %1$@";
 "Unstage" = "Убрать из индекса";
 "Unstage All" = "Убрать все из индекса";
+"Unstage failed" = "Не удалось убрать из индекса";
 "Unstage file" = "Убрать файл из индекса";
 "Unsupported handoff envelope kind: %@." = "Неподдерживаемый тип handoff envelope: %1$@.";
 "Until %@" = "До %1$@";

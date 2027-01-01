@@ -132,26 +132,6 @@ impl ConnectedServicesConfig {
     }
 }
 
-/// Connectors Harn reports as installed and credentialed right now.
-///
-/// Harn owns this fact; Burin never re-derives it from credential files. An
-/// unreachable or failing registry yields an empty list, which leaves the
-/// user's explicit `enabled` list as the only admission source — the behavior
-/// Burin had before it consulted the registry at all.
-pub fn usable_connectors(project_root: &str) -> Vec<ConnectedService> {
-    let Ok(report) =
-        crate::connectors::fetch_status(project_root, crate::connectors::StatusPurpose::Automatic)
-    else {
-        return Vec::new();
-    };
-    report
-        .connectors
-        .iter()
-        .filter(|connector| connector.usable)
-        .filter_map(|connector| ConnectedService::parse(&connector.id))
-        .collect()
-}
-
 /// How long a session start will wait on the connector registry.
 ///
 /// The read is a local `harn connect status` and normally finishes in tens of
@@ -159,12 +139,6 @@ pub fn usable_connectors(project_root: &str) -> Vec<ConnectedService> {
 /// wedged registry must cost the user their connector tools for that session,
 /// never their session.
 const REGISTRY_READ_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Resolve the services this session may use, from Harn's registry and the
-/// user's overrides together.
-pub fn resolve_admitted(project_root: &str) -> Vec<String> {
-    resolve_admitted_with_services(project_root).0
-}
 
 /// The admitted service ids together with what the reachable connectors
 /// declare they can do.

@@ -196,8 +196,7 @@ public class AgentPipelineRunner {
         )
         let selectedProviders = [
             config.selectedProvider,
-            config.executorProvider,
-            config.smartProvider
+            config.executorProvider
         ].compactMap { $0 }
         if selectedProviders.contains("together"),
            vmEnvironment["HARN_RATE_LIMIT_TOGETHER_RPM"] == nil,
@@ -612,23 +611,6 @@ public class AgentPipelineRunner {
         }
         if let executorProvider = config.executorProvider, !executorProvider.isEmpty {
             payload["executor_provider"] = .string(executorProvider)
-        }
-        if let smartModelId = config.smartModelId, !smartModelId.isEmpty {
-            payload["smart_model"] = .string(smartModelId)
-            payload["smart_reasoning_policy"] = .string("auto")
-            // An explicitly pinned format wins; else fall back to the
-            // catalog's preferred format for the model. (Ranked targets are
-            // derived in Harn — lib/runtime/smart-escalation.harn — so this
-            // path only carries operator overrides.)
-            let smartToolFormat = config.smartToolFormat
-                .flatMap { $0.isEmpty ? nil : $0 }
-                ?? ProviderRegistry.shared.resolve(modelID: smartModelId)?.toolFormat
-            if let smartToolFormat {
-                payload["smart_tool_format"] = .string(smartToolFormat)
-            }
-        }
-        if let smartProvider = config.smartProvider, !smartProvider.isEmpty {
-            payload["smart_provider"] = .string(smartProvider)
         }
         payload["timeout_seconds"] = .float(config.maxDurationSeconds)
         // Capture effective values and local requests atomically for the sandbox.

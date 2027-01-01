@@ -116,6 +116,10 @@
       "type": "boolean",
       "description": "Whether UI-facing progress narration should be emitted for this turn. Safety stall warnings are independent."
     },
+    "question_ui_available": {
+      "type": "boolean",
+      "description": "Whether a person can answer a question during this turn. Set by the host. A host that leaves it out is never asked."
+    },
     "web_tools_enabled": {
       "type": "boolean",
       "description": "Whether agent-mode web_search/web_fetch tools and their prompt guidance should be available for this turn."

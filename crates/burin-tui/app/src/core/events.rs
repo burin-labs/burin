@@ -35,8 +35,9 @@ use super::errors::{
 use super::followups::{generate_follow_up_suggestions, turn_convergence_notice};
 use super::lifecycle::stopped_tool_call_preview;
 use super::turn_notices::{
-    cancelled_turn_edit_recovery_notice, failed_turn_edit_recovery_notice, guidance_protection_notice, guidance_resolution_notice,
-    loop_stuck_notice, review_notice, stance_transition_notice, string_path,
+    cancelled_turn_edit_recovery_notice, failed_turn_edit_recovery_notice,
+    guidance_protection_notice, guidance_resolution_notice, loop_stuck_notice, review_notice,
+    stance_transition_notice, string_path,
 };
 use super::{
     App, ApprovalReplyKind, ConversationPersistenceFailureStage, ConversationPersistenceState,
@@ -727,6 +728,7 @@ pub fn apply_render_event(app: &mut App, event: &RenderEvent) -> bool {
             app.fail_session_reset_on_engine_exit();
             app.cancelled_prompt_receipts.close_transport();
             app.forget_prompt_deliveries();
+            app.waiting_approvals.clear();
             let notice = engine_exit_notice(reason.as_deref());
             set_error_with_status(app, notice.transcript, notice.status);
             finish_turn(
@@ -1061,7 +1063,7 @@ fn apply_budget_stop(app: &mut App, mut facts: BudgetCeilingFacts) {
         .spent_usd
         .or_else(|| Some(app.runtime.total_cost_usd()));
     let card = stop_card_request(facts, app.runtime.spend_limits());
-    app.approval = Some(PendingApproval {
+    app.show_or_queue_approval(PendingApproval {
         request: card,
         state: ApprovalState::new(),
         // Client-originated card: no harn waitpoint to reply to. The sentinel
@@ -1073,7 +1075,6 @@ fn apply_budget_stop(app: &mut App, mut facts: BudgetCeilingFacts) {
         session_command: None,
         tool_call_id: None,
     });
-    app.runtime.set_status(AgentStatus::AwaitingApproval);
 }
 
 /// Finalize the active turn: flip the streaming bubble to done and return to
@@ -1396,6 +1397,7 @@ pub(super) fn cancel_turn(app: &mut App, transport: &dyn AcpClientTransport) -> 
     // unblocks instead of being silently dropped (see
     // `App::answer_pending_approval_cancelled`).
     app.answer_pending_approval_cancelled(transport)?;
+    app.refuse_waiting_approvals(transport)?;
     if let Some(session_id) = app.session_id.clone() {
         transport.notify(
             burin_tui_protocol::method::SESSION_CANCEL,

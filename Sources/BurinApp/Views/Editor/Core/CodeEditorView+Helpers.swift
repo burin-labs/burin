@@ -367,8 +367,10 @@ extension CodeEditorView {
             handleRenameSymbol(action: action, line: line, character: character)
         case .hoverInfo(let path, let line, let character):
             Task {
-                if let result = await lspManager.hover(path: path, line: line, character: character) {
-                    await MainActor.run { hoverPopover = result.contents }
+                if let result = await lspManager.hover(path: path, line: line, character: character), !result.contents.isEmpty {
+                    HoverTooltipWindow.showAtCaret(HoverMarkdownParser.parse(result.contents, language: language))
+                } else {
+                    HoverTooltipWindow.showAnswer(String(localized: "No information"))
                 }
             }
         case .openFile(let path, let line):
@@ -437,17 +439,6 @@ extension CodeEditorView {
         }
     }
 
-    private func symbolName(atLine line: Int, character: Int) -> String? {
-        let lines = document.content.components(separatedBy: "\n")
-        guard line < lines.count else { return nil }
-        let lineText = lines[line]
-        let nsLine = lineText as NSString
-        guard character < nsLine.length else { return nil }
-        let wordRange = nsLine.rangeOfWord(at: character)
-        guard wordRange.length > 0 else { return nil }
-        return nsLine.substring(with: wordRange)
-    }
-
     private func handleGotoDefinition(path: String, line: Int, character: Int) {
         Task {
             let locations = await lspManager.gotoDefinition(path: path, line: line, character: character)
@@ -461,8 +452,7 @@ extension CodeEditorView {
                             userInfo: ["line": targetLine, "filePath": first.filePath])
                     }
                 } else {
-                    let symbol = symbolName(atLine: line, character: character) ?? "unknown"
-                    NotificationManager.shared.addNotification(.info("No definition found", detail: "No definition found for '\(symbol)'"))
+                    HoverTooltipWindow.showAnswer(String(localized: "No definition found"))
                 }
             }
         }
@@ -476,8 +466,7 @@ extension CodeEditorView {
                     NotificationCenter.default.post(name: .editorPeekDefinition, object: nil,
                         userInfo: ["location": first, "filePath": filePath])
                 } else {
-                    let symbol = symbolName(atLine: line, character: character) ?? "unknown"
-                    NotificationManager.shared.addNotification(.info("No definition found", detail: "No definition found for '\(symbol)'"))
+                    HoverTooltipWindow.showAnswer(String(localized: "No definition found"))
                 }
             }
         }
@@ -494,8 +483,7 @@ extension CodeEditorView {
                     referencesResults = refs
                     showReferencesPanel = true
                 } else {
-                    let symbol = symbolName(atLine: line, character: character) ?? "unknown"
-                    NotificationManager.shared.addNotification(.info("No references found", detail: "No references found for '\(symbol)'"))
+                    HoverTooltipWindow.showAnswer(String(localized: "No references found"))
                 }
             }
         }

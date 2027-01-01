@@ -251,9 +251,9 @@ fn agent_deadline_receipt(timeouts: AgentTurnTimeouts) -> AgentDeadlineReceipt {
 
 /// Assemble the pipeline-input overlay merged onto the agent run's input.
 ///
-/// Rust already resolved the one
-/// wall-clock contract used by its watchdog, and this seam serializes that same
-/// typed value so the inner loop can stop cooperatively first.
+/// Rust already resolved the one wall-clock contract used by its watchdog, and
+/// this seam serializes that same typed value so the inner loop can stop
+/// cooperatively first.
 /// Project `--mode` and `--receipt` into the typed input review mode reads.
 ///
 /// `selected_mode` is the channel Harn's `mode/auto.harn` already reads; this

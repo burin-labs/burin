@@ -218,7 +218,20 @@
         "kind": "deterministic_in_place",
         "check": "clang-format --dry-run --Werror $FILE",
         "apply": "clang-format -i $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [
+            ".clang-format",
+            "_clang-format"
+          ],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?clang-format['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       }
     ],
     "entryPointFiles": [
@@ -394,7 +407,20 @@
         "kind": "deterministic_in_place",
         "check": "clang-format --dry-run --Werror $FILE",
         "apply": "clang-format -i $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [
+            ".clang-format",
+            "_clang-format"
+          ],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?clang-format['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       }
     ],
     "entryPointFiles": [
@@ -1169,7 +1195,17 @@
         "kind": "deterministic_in_place",
         "check": "ormolu --mode check $FILE",
         "apply": "ormolu --mode inplace $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?ormolu['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       }
     ]
   },
@@ -1181,7 +1217,17 @@
         "kind": "deterministic_in_place",
         "check": "google-java-format --dry-run --set-exit-if-changed $FILE",
         "apply": "google-java-format -i $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?google-java-format['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       }
     ],
     "verifierConfigPaths": [
@@ -1718,7 +1764,21 @@
         "kind": "deterministic_in_place",
         "check": "ktlint $FILE",
         "apply": "ktlint -F $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": ".editorconfig",
+              "pattern": "(?m)^\\s*ktlint_"
+            },
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?ktlint['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       }
     ],
     "verifierConfigPaths": [
@@ -2134,7 +2194,15 @@
         "kind": "deterministic_in_place",
         "check": "php-cs-fixer fix --dry-run $FILE",
         "apply": "php-cs-fixer fix $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [
+            ".php-cs-fixer.php",
+            ".php-cs-fixer.dist.php"
+          ],
+          "manifestKeys": [],
+          "fileMatches": []
+        }
       }
     ]
   },
@@ -2475,7 +2543,17 @@
         "kind": "deterministic_in_place",
         "check": "Rscript -e 'styler::style_file(commandArgs(TRUE)[1], dry = \"fail\")' $FILE",
         "apply": "Rscript -e 'styler::style_file(commandArgs(TRUE)[1])' $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?style-files['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       }
     ],
     "verifierConfigPaths": [
@@ -2773,7 +2851,21 @@
         "kind": "deterministic_in_place",
         "check": "rubocop --only Layout --format quiet $FILE",
         "apply": "rubocop --autocorrect --only Layout --format quiet $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [
+            ".rubocop.yml",
+            ".config/.rubocop.yml",
+            ".config/rubocop/config.yml"
+          ],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?rubocop['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       }
     ]
   },
@@ -3491,7 +3583,19 @@
         "kind": "deterministic_in_place",
         "check": "swiftformat --lint $FILE",
         "apply": "swiftformat $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [
+            ".swiftformat"
+          ],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?swiftformat['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       }
     ],
     "toolchainVersion": {
