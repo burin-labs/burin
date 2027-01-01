@@ -53,6 +53,7 @@ pub(super) fn deliver_batch(
         }
         app.clear_transient_notice_on_input();
         apply_action(app, transport, action)?;
+        app.show_question_answer();
         repaint = true;
         if app.should_quit || app.restart_harn_requested {
             break;

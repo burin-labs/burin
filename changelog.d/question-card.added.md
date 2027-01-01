@@ -1,0 +1,1 @@
+- Burin can ask you a question with answer choices in the terminal app. Choose with the arrow keys or a number, or type your own answer. Enter sends it, and Escape tells Burin you gave no answer.
