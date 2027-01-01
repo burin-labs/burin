@@ -56,6 +56,25 @@ final class DocumentSyntaxTests: XCTestCase {
         XCTAssertEqual(tree.wasMain.withLock { $0 }, false, "freeing a tree held up the main thread")
     }
 
+    /// A pass that was already on its way must not bring the tree back.
+    func testAnEditorThatIsGoneAsksForNoColors() throws {
+        let window = try MountedEditorWindow(files: ["first.c": large("int", lines: 300), "second.c": large("long", lines: 300)])
+        defer { window.close() }
+        window.settle(1)
+        window.open("first.c")
+        let textView = try XCTUnwrap(window.textView)
+        let gone = try XCTUnwrap(textView.editorCoordinator)
+        TestWait.until("the first file's tree") { hasTree(gone.syntax) }
+        window.open("second.c")
+        TestWait.until("the first file's tree freed") { !hasTree(gone.syntax) }
+        gone.syntax.didCatchUp.send()
+        XCTAssertFalse(hasTree(gone.syntax), "late colors brought the tree back")
+        gone.invalidateHighlighting()
+        gone.applyHighlighting()
+        XCTAssertFalse(hasTree(gone.syntax), "a late pass brought the tree back")
+        XCTAssertNotNil(gone.textView, "the passes had no text to color")
+    }
+
     func testATreeLastsUntilTheLastWindowWithItsFileCloses() throws {
         let window = try MountedEditorWindow(files: ["both.c": large("long", lines: 300)])
         defer { window.close() }

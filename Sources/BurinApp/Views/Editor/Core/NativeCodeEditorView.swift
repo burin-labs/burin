@@ -199,7 +199,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_: NSScrollView, coordinator: Coordinator) {
-        coordinator.syntax.removeViewer(coordinator)
+        coordinator.stopColoring()
     }
 
     // swiftlint:disable:next function_body_length

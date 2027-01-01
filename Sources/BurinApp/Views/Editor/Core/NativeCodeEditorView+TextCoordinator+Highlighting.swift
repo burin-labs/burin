@@ -303,7 +303,7 @@ extension NativeCodeEditorView.Coordinator {
         hiddenRanges: [NSRange],
         layoutManager: NSLayoutManager
     ) {
-        guard let colors = themeColors,
+        guard syntaxUpdates != nil, let colors = themeColors,
               let spans = syntax.spans(for: fullText, language: language, in: workRange, viewer: self) else { return }
         layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: workRange)
         for span in spans where !intersectsHiddenFold(span.range, hiddenRanges: hiddenRanges) {
