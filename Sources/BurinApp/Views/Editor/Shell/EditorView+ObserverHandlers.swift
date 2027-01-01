@@ -134,10 +134,6 @@ extension EditorView {
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()
         recentProjects.recordProject(path: root, name: workspace.primary.displayName)
-        if secrets.hasGitHubToken {
-            gitHubService.configure(token: secrets.githubToken)
-            Task { await gitHubService.detectRepo(projectRoot: root) }
-        }
         canvasStore = getOrCreateCanvasStore(projectRoot: root)
         extensionRegistry.scan(projectRoot: root, workspaceTrust: trustLevel)
         for entry in extensionRegistry.contributions(ofKind: ContributionKind.theme) {

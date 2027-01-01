@@ -1,13 +1,4 @@
-import { with_capability_fixtures } from "std/testing"
 import { host_runtime_paths } from "../../pipelines/lib/host/runtime"
-import {
-  WorkflowInspectResult,
-  WorkflowPatchResult,
-  host_workflow_inspect_bundle,
-  host_workflow_list,
-  host_workflow_patch,
-  host_workflow_run_bundle,
-} from "../../pipelines/lib/host/workflow"
 import { tool_bundle } from "../../pipelines/lib/index/bundle"
 import { one_shot_text } from "../../pipelines/lib/runtime/one-shot"
 import { execution_contract_from_intake } from "../../pipelines/lib/runtime/pipeline"
@@ -41,7 +32,6 @@ import {
   WorkflowToolRecording,
   WorkflowTraceSpan,
   WorkflowTranscriptEvent,
-  project_state_from_value,
   workflow_run_record_from_value,
 } from "../../pipelines/lib/types/host-adapter"
 import {
@@ -154,85 +144,10 @@ pipeline test_one_shot_text_accepts_loose_result_envelopes() {
 }
 
 /** Host adapters normalize their concrete product envelopes before consumers read them. */
-pipeline test_runtime_and_workflow_host_results_are_structs(harness: Harness) {
+pipeline test_runtime_host_results_are_structs(harness: Harness) {
   const paths = host_runtime_paths(harness.fs)
   assert_eq(type_of(paths), "struct", "runtime paths wrapper returns HostRuntimePaths")
   assert(paths.state_root != "", "runtime paths must expose a state root")
-  with_capability_fixtures(
-    harness.testing,
-    [
-      {
-        capability: "workflow",
-        method: "list",
-        unregistered_ok: true,
-        result: [
-          {
-            kind: "bundle",
-            path: "/tmp/demo.bundle.json",
-            display_name: "Demo",
-            summary: "typed inventory entry",
-            source_root: "/tmp",
-          },
-        ],
-      },
-      {
-        capability: "workflow",
-        method: "inspect_bundle",
-        unregistered_ok: true,
-        result: {text: "valid bundle", valid: true, json: {id: "demo"}},
-      },
-      {
-        capability: "workflow",
-        method: "run_bundle",
-        unregistered_ok: true,
-        result: {text: "ran", exit_code: 0, saved_to: "/tmp/receipt.json", receipt_json: "{}"},
-      },
-      {
-        capability: "workflow",
-        method: "patch",
-        unregistered_ok: true,
-        result: {
-          text: "valid patch",
-          valid: true,
-          output_bundle_path: "/tmp/output.bundle.json",
-          json: {graph_export: {nodes: []}},
-        },
-      },
-    ],
-    { _ ->
-      const entries = host_workflow_list("/tmp", [])
-      const preview: WorkflowInspectResult = host_workflow_inspect_bundle(
-        "/tmp/demo.bundle.json",
-        "/tmp",
-      )
-      const run = host_workflow_run_bundle(
-        "/tmp/demo.bundle.json",
-        "/tmp",
-        "/tmp/receipt.json",
-        "trigger",
-        "event",
-        60,
-      )
-      const patch: WorkflowPatchResult = host_workflow_patch(
-        "preview",
-        "/tmp/proposal",
-        "/tmp",
-        "",
-        "",
-      )
-      assert_eq(type_of(entries[0]), "struct", "workflow list emits WorkflowPackageEntry")
-      assert_eq(entries[0]?.display_name, "Demo", "workflow entry preserves display name")
-      assert_eq(type_of(preview), "struct", "workflow inspect emits WorkflowInspectResult")
-      assert(preview.valid, "workflow preview preserves validation")
-      assert(preview.json?.id == "demo", "WorkflowInspectResult.json preserves Harn output")
-      assert_eq(type_of(run), "struct", "workflow run emits WorkflowRunResult")
-      assert_eq(run.saved_to, "/tmp/receipt.json", "workflow receipt path survives normalization")
-      assert(
-        patch.json?.graph_export?.nodes == [],
-        "WorkflowPatchResult.json preserves independently versioned Harn output",
-      )
-    },
-  )
 }
 
 /** A numeric string names a line, as the number does; only other text is an anchor. */
@@ -339,15 +254,6 @@ pipeline test_edit_host_and_checkpoint_shapes_are_structs() {
       "EditFailureReceipt.facts preserves detector-owned evidence",
     )
   }
-  const project = project_state_from_value(
-    {
-      project_root: "/tmp/repo",
-      scan: {overview: "Swift project"},
-      test_commands: {swift: "swift test"},
-    },
-  )
-  assert_eq(type_of(project), "struct", "host project state is typed")
-  assert_eq(project.project_root, "/tmp/repo", "project root round-trips")
   const run: WorkflowRunRecord = workflow_run_record_from_value(
     {
       path: "/tmp/repo/.harn-runs/run-1.json",

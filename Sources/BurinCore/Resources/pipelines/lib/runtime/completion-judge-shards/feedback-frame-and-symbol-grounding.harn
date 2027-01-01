@@ -316,19 +316,6 @@ const SYMBOL_GROUNDING_SIBLING_MAX_DIRS: int = 2000
 const SYMBOL_GROUNDING_SIBLING_DOUBLE_KEY: string = "burin.symbol_grounding.sibling_stem_double"
 
 /**
- * Install / clear a hermetic double for `symbol_grounding_sibling_file_stem`.
- * `entries` maps an unresolved identifier to the sibling source-file path it
- * resolves to (e.g. `{document: "src/document.zig"}`). Pass `nil` to clear and
- * fall back to the live project-tree walk. Production never sets this key. This
- * mirrors `dependency_roots_install_search_double` so the discriminator stays
- * unit-testable without a real workspace on disk.
- */
-pub fn symbol_grounding_install_sibling_double(runtime: HarnessRuntime, entries: dict?) -> nil {
-  runtime.store_set(SYMBOL_GROUNDING_SIBLING_DOUBLE_KEY, entries)
-  return nil
-}
-
-/**
  * Discriminator for the missing-symbol verdict: does the unresolved identifier
  * match an existing project SOURCE-file STEM (`<symbol><source-ext>`)? A bare
  * identifier that the compiler reports as "not found" but which IS the stem of a
@@ -342,7 +329,6 @@ pub fn symbol_grounding_install_sibling_double(runtime: HarnessRuntime, entries:
  * `Battery.swift`, …) — no language is hardcoded. Returns the matching sibling
  * path when found, else "". Any traversal error degrades to "" (treated as "no
  * sibling", which preserves the existing verdict — a strict correctness floor).
- * `pub` for direct unit testing via `symbol_grounding_install_sibling_double`.
  */
 pub fn symbol_grounding_sibling_file_stem(harness: Harness, symbol: string) -> string {
   const name = to_string(symbol ?? "").trim()

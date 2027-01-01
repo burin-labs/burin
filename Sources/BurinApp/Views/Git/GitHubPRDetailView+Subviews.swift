@@ -8,33 +8,23 @@ import SwiftUI
 // MARK: - PR detail view
 
 struct GitHubPRDetailView: View {
-    let pr: GitHubPR
+    @ObservedObject var review: PullRequestReview
     @ObservedObject var gitHubService: GitHubService
+    /// The chat of the same window.
+    let conversation: ConversationManager
+    let sessionReadiness: BurinSessionReadiness
+    let onReviewWithAI: (GitHubPR) -> Void
 
     @State var selectedTab: PRDetailTab = .files
-    @State var files: [GitHubPRFile] = []
     @State var reviews: [GitHubReview] = []
     @State var comments: [GitHubReviewComment] = []
     @State var checks: [GitHubCheckRun] = []
-    @State var detailedPR: GitHubPR?
-    @State var isLoadingDetail = false
     @State var isMonitoringPR = false
     @State var monitorStatus: String?
 
-    // Review submission
-    @State var reviewBody: String = ""
-    @State var draftComments: [DraftReviewComment] = []
-
-    // Inline comment draft
     @State var showingCommentDraft = false
-    @State var draftCommentPath: String = ""
-    @State var draftCommentLine: Int = 0
-    @State var draftCommentBody: String = ""
-    @State var draftCommentSide: String = "RIGHT"
 
-    // Reply
-    @State var replyingToCommentId: Int?
-    @State var replyBody: String = ""
+    var pr: GitHubPR { review.pullRequest }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -56,7 +46,8 @@ struct GitHubPRDetailView: View {
             Divider()
             reviewBar
         }
-        .onAppear { loadDetail() }
+        .onAppear { showingCommentDraft = review.unfinishedComment != nil }
+        .task { await loadDetail() }
     }
 
     // MARK: - Header
@@ -101,20 +92,20 @@ struct GitHubPRDetailView: View {
                     .lineLimit(4)
             }
 
-            // Stats from detailed PR
-            if let detail = detailedPR {
+            // Only the version loaded for this view has them.
+            if review.files != nil {
                 HStack(spacing: 10) {
-                    if let additions = detail.additions {
+                    if let additions = pr.additions {
                         Text("+\(additions)")
                             .font(.burin(BurinFontSize.label, weight: .bold))
                             .foregroundColor(BurinColors.diffAddedStrong)
                     }
-                    if let deletions = detail.deletions {
+                    if let deletions = pr.deletions {
                         Text("-\(deletions)")
                             .font(.burin(BurinFontSize.label, weight: .bold))
                             .foregroundColor(BurinColors.diffRemovedStrong)
                     }
-                    if let changedFiles = detail.changedFiles {
+                    if let changedFiles = pr.changedFiles {
                         Text("\(changedFiles) files")
                             .font(.burin(BurinFontSize.label))
                             .foregroundColor(.secondary)
@@ -245,7 +236,18 @@ struct GitHubPRDetailView: View {
 
     private var filesTab: some View {
         ScrollView {
-            if isLoadingDetail {
+            if let error = review.loadingError {
+                VStack(spacing: 8) {
+                    Text(error)
+                        .font(.burin(BurinFontSize.label))
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button(L10n.PullRequests.retry) { Task { await loadDetail() } }
+                        .font(.burin(BurinFontSize.body))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(20)
+            } else if review.files == nil {
                 VStack {
                     Spacer()
                     ProgressView()
@@ -253,7 +255,7 @@ struct GitHubPRDetailView: View {
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, minHeight: 100)
-            } else if files.isEmpty {
+            } else if let files = review.files, files.isEmpty {
                 Text("No files changed")
                     .font(.burin(BurinFontSize.body))
                     .foregroundColor(.secondary)
@@ -261,21 +263,21 @@ struct GitHubPRDetailView: View {
                     .padding(20)
             } else {
                 LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(files) { file in
+                    ForEach(review.files ?? []) { file in
                         PRFileView(
                             file: file,
-                            draftComments: draftComments.filter { $0.path == file.filename },
+                            draftComments: review.comments.filter { $0.path == file.filename },
                             onAddComment: { line, side in
-                                draftCommentPath = file.filename
-                                draftCommentLine = line
-                                draftCommentSide = side
-                                draftCommentBody = ""
+                                review.unfinishedComment = DraftReviewComment(
+                                    path: file.filename, line: line, body: "", side: side, commit: pr.headSha
+                                )
                                 showingCommentDraft = true
                             }
                         )
                     }
                 }
                 .padding(8)
+                .disabled(review.isSending)
             }
         }
         .sheet(isPresented: $showingCommentDraft) {

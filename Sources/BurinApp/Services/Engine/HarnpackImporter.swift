@@ -314,7 +314,7 @@ public enum HarnpackImportFlow {
     }
 
     private static func runFailureReason(error: Error, bundle: String) -> String {
-        let head = "harn workflow run failed"
+        let head = "Could not write the import receipt"
         let detail = (error as? LocalizedError)?.errorDescription
             ?? error.localizedDescription
         return "\(head): \(detail) (bundle: \(bundle))"

@@ -7,7 +7,6 @@ import Foundation
 
 extension SettingsL10n {
     enum Notifications {
-        static let tabTitle = String(localized: "Notifications")
         static let sectionTitle = String(localized: "Notifications")
         static let sectionHelp = String(localized: "Get a desktop notification when an agent session finishes or is waiting for your input. These preferences are shared with the Burin terminal app.")
 

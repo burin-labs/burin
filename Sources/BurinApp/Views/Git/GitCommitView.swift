@@ -18,6 +18,8 @@ struct GitCommitView: View {
     @State var diffText = ""
     @State var isLoading = false
     @State var isPushing = false
+    /// What went wrong last, until the next try.
+    @State var failure: String?
     @State var branchName = ""
     @State var authorMode: AuthorMode = .human
     /// Chain principals (current actor first) shown in the author-mode
@@ -326,6 +328,17 @@ struct GitCommitView: View {
 
             authorModeSelector
 
+            if let failure {
+                Text(failure)
+                    .font(.burin(BurinFontSize.label))
+                    .foregroundColor(BurinColors.danger)
+                    .lineLimit(6)
+                    .help(failure)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+            }
+
             // Action buttons
             HStack(spacing: 10) {
                 let stagedCount = fileChanges.filter { $0.isStaged }.count
@@ -344,7 +357,7 @@ struct GitCommitView: View {
                 .buttonStyle(.burinStandard)
                 .keyboardShortcut(.cancelAction)
 
-                Button(action: performCommit) {
+                Button(action: { commit(thenPush: false) }) {
                     HStack(spacing: 4) {
                         Image(systemName: "checkmark.circle")
                         Text("Commit")
@@ -354,7 +367,7 @@ struct GitCommitView: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || stagedCount == 0)
 
-                Button(action: performCommitAndPush) {
+                Button(action: { commit(thenPush: true) }) {
                     HStack(spacing: 4) {
                         if isPushing {
                             ProgressView()
