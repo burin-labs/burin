@@ -226,6 +226,7 @@ pub struct App {
     /// session id has to follow `session_id` when a session is loaded. Both
     /// are app-loop facts, so the app owns the binding.
     pub session_control: Option<session_control::SessionControlBinding>,
+    shown_chat: Option<open_chat::ShownChat>,
     /// Whether the connected Harn runtime advertised ACP `session/load`.
     pub session_load_supported: bool,
     /// Whether the active Harn route advertises image prompt support (ACP
@@ -731,6 +732,7 @@ mod host_config;
 mod mcp;
 mod model_select;
 mod notices;
+mod open_chat;
 mod overlays;
 pub(crate) mod project_permissions;
 mod prompt_deliveries;
@@ -836,6 +838,7 @@ impl App {
             ready_indicator_active: false,
             session_control_rx: None,
             session_control: None,
+            shown_chat: None,
             session_load_supported: true,
             image_input_supported: true,
             pending_session_load: None,
