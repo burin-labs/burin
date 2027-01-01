@@ -3,16 +3,6 @@
 use std::sync::Arc;
 
 #[uniffi::export]
-pub fn short_session_id(canonical: String) -> String {
-    burin_tui_util::session_identity::short_id(&canonical)
-}
-
-#[uniffi::export]
-pub fn session_short_id_length() -> u64 {
-    burin_tui_util::session_identity::SHORT_ID_LEN as u64
-}
-
-#[uniffi::export]
 pub fn prepare_default_harn_state_directory(project_root: String) -> String {
     burin_tui_util::paths::prepare_harn_state_dir_with_override(project_root, None)
         .to_string_lossy()
