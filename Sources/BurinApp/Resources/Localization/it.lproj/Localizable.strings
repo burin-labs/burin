@@ -1494,6 +1494,9 @@
 "Import community theme JSON files or share your own. Imported themes are stored under ~/.burin/themes/ and persist across launches." = "Importa file JSON di temi della community o condividi il tuo. I temi importati vengono archiviati in ~/.burin/themes/ e persistono tra un avvio e l'altro.";
 "Import context pack…" = "Importa pacchetto di contesto…";
 "Import failed" = "Importazione non riuscita";
+"Pack imported" = "Pacchetto importato";
+"The steps in this pack were not run." = "I passaggi di questo pacchetto non sono stati eseguiti.";
+"Steps in this pack:" = "Passaggi di questo pacchetto:";
 "Import or export this chat, create a task from it, or clear it" = "Importa o esporta questa chat, crea un'attività da essa oppure svuotala";
 "Import session bundle..." = "Importa bundle di sessione...";
 "Import theme..." = "Importa tema...";
@@ -2458,7 +2461,6 @@
 "Rejected (%lld)" = "Rifiutato (%1$lld)";
 "Rejection reasons" = "Motivi del rifiuto";
 "Relaunch" = "Rilancia";
-"Release %@" = "Rilascia %1$@";
 "Release tag" = "Tag di rilascio";
 "Reload" = "Ricarica";
 "Reload changed files and branch status" = "Ricarica i file modificati e lo stato del branch";

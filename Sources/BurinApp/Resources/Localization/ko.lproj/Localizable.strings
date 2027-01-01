@@ -1494,6 +1494,9 @@
 "Import community theme JSON files or share your own. Imported themes are stored under ~/.burin/themes/ and persist across launches." = "커뮤니티 테마 JSON 파일을 가져오거나 직접 공유하세요. 가져온 테마는 ~/.burin/themes/ 아래에 저장되며 실행 간에도 유지됩니다.";
 "Import context pack…" = "컨텍스트 팩 가져오기…";
 "Import failed" = "가져오기에 실패했습니다";
+"Pack imported" = "팩을 가져왔습니다";
+"The steps in this pack were not run." = "이 팩의 단계는 실행되지 않았습니다.";
+"Steps in this pack:" = "이 팩의 단계:";
 "Import or export this chat, create a task from it, or clear it" = "이 채팅을 가져오거나 내보내고, 여기서 작업을 만들거나, 지우세요";
 "Import session bundle..." = "세션 번들 가져오기...";
 "Import theme..." = "테마 가져오기...";
@@ -2458,7 +2461,6 @@
 "Rejected (%lld)" = "거부됨(%1$lld)";
 "Rejection reasons" = "거부 사유";
 "Relaunch" = "다시 실행";
-"Release %@" = "%1$@ 릴리스";
 "Release tag" = "릴리스 태그";
 "Reload" = "다시 불러오기";
 "Reload changed files and branch status" = "변경된 파일 및 브랜치 상태 다시 불러오기";
