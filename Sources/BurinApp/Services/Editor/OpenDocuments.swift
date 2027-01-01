@@ -26,6 +26,8 @@ final class OpenDocuments {
     private(set) var all: [String: DocumentModel] = [:]
     /// Sent after a document is opened, closed or renamed.
     let changes = PassthroughSubject<Void, Never>()
+    /// Sent at once when a file shown here gets another path.
+    let renames = PassthroughSubject<(from: String, to: String), Never>()
 
     /// False once the window has closed. App-wide handlers may keep this object
     /// longer, but only its unsaved edits still count as open.
@@ -72,10 +74,28 @@ final class OpenDocuments {
         for path in all.keys { close(path) }
     }
 
-    func rename(_ path: String, to newPath: String) {
-        guard let document = all[path] else { return }
-        set(nil, at: path)
+    /// Gives a file its new path in every window that shows it. It takes the
+    /// place of a file already open there, which it was saved over.
+    static func rename(_ path: String, to newPath: String) {
+        guard path != newPath, let document = everywhere[path] else { return }
+        let replaced = everywhere[newPath]
+        for (id, window) in windows {
+            if let owner = window.owner {
+                owner.show(document, renamedFrom: path, to: newPath)
+            } else if window.documents[path] === document {
+                windows[id]?.documents[path] = nil
+                windows[id]?.documents[newPath] = document
+            }
+        }
+        if let replaced, !isOpen(replaced) { replaced.stopWatching() }
+    }
+
+    private func show(_ document: DocumentModel, renamedFrom path: String, to newPath: String) {
+        let isShown = all[path] === document
+        guard isShown || all[newPath] != nil else { return }
+        if isShown { set(nil, at: path) }
         set(document, at: newPath)
+        if isShown { renames.send((path, newPath)) }
     }
 
     private func set(_ document: DocumentModel?, at path: String) {

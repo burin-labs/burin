@@ -347,7 +347,7 @@ final class ChatHistoryService: ObservableObject {
 
     /// Replaceable so a test can hold or fail one read of the shared history.
     var canonicalSessionLoader: CanonicalSessionLoader
-    let retentionSweeper: RetentionSweeper
+    var retentionSweeper: RetentionSweeper
 
     @Published var conversations: [SavedConversation] = []
     /// Every switch, from any entry point, bumps `activeConversationChanges`;

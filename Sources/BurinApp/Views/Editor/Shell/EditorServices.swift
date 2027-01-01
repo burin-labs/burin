@@ -57,7 +57,10 @@ final class EditorServices: ObservableObject {
         if let window { ProjectWindows.shared.remove(window) }
         // Quitting must not ask again about edits just given up, but has to
         // about those nobody was asked about.
-        if didAnswerForEdits { documents.closeAll() }
+        if didAnswerForEdits {
+            if conversation.isProcessing { conversation.cancelCurrentOperation() }
+            documents.closeAll()
+        }
         documents.isInWindow = false
     }
 }

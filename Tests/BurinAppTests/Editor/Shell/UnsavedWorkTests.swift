@@ -35,10 +35,24 @@ final class UnsavedWorkTests: XCTestCase {
         }
     }
 
+    /// Holds a project while it opens, until the test lets it go on.
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var waits = false
+        private var isOpen = false
+        var isWaiting: Bool { lock.withLock { waits } }
+        func letGo() { lock.withLock { isOpen = true } }
+        func pass() async {
+            lock.withLock { waits = true }
+            while !lock.withLock({ isOpen }) { try? await Task.sleep(for: .milliseconds(10)) }
+        }
+    }
+
     private var windows: [TestWindow] = []
     private var directory: URL!
     private var asked: [(files: [String], stopsReply: Bool)] = []
     private var answer = LeaveProjectQuestion.Answer.cancel
+    private let ask = LeaveProjectQuestion.ask
 
     override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory
@@ -57,6 +71,7 @@ final class UnsavedWorkTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        LeaveProjectQuestion.ask = ask
         for window in windows {
             window.window.close()
             window.window.contentView = nil
@@ -193,6 +208,49 @@ final class UnsavedWorkTests: XCTestCase {
         XCTAssertEqual(text("chosen.txt"), "edited")
     }
 
+    func testADraftSavedBeforeTheSecondIsCancelledHasItsNewNameEverywhere() throws {
+        let window = try open("one")
+        let other = try open("one")
+        func drafts() -> [DocumentModel] { window.services.documents.all.values.filter(\.isUntitledDraft) }
+        NotificationCenter.default.post(name: .newFile, object: nil)
+        wait { !drafts().isEmpty && other.services.documents.all.values.contains(where: \.isUntitledDraft) }
+        let first = try XCTUnwrap(drafts().first)
+        first.change(to: "draft one", basedOn: first.content)
+        let untitled = first.filePath
+        // The other window shows the first draft too, besides one of its own.
+        try openFile("one/" + first.fileName, in: other)
+        XCTAssertTrue(other.services.documents.all[untitled] === first)
+        let second = try XCTUnwrap(other.services.documents.all.values.first { $0.isUntitledDraft && $0 !== first })
+        second.change(to: "draft two", basedOn: second.content)
+
+        let choose = LeaveProjectQuestion.chooseLocation
+        defer { LeaveProjectQuestion.chooseLocation = choose }
+        let chosen = path("one/chosen.txt")
+        LeaveProjectQuestion.chooseLocation = { $0 === first ? URL(fileURLWithPath: chosen) : nil }
+        answer = .save
+        XCTAssertEqual(UnsavedChangesManager.shared.promptForUnsavedChanges(), .terminateCancel)
+
+        for window in [window, other] {
+            XCTAssertNil(window.services.documents.all[untitled])
+            XCTAssertTrue(window.services.documents.all[chosen] === first)
+        }
+        XCTAssertEqual(first.filePath, chosen)
+        XCTAssertEqual(text("one/chosen.txt"), "draft one")
+        XCTAssertEqual(second.content, "draft two")
+        let saved = WorkspaceStateManager.shared.load(for: Workspace(primaryPath: path("one")))?.openTabPaths ?? []
+        XCTAssertTrue(saved.contains(chosen), "\(saved)")
+        XCTAssertFalse(saved.contains(untitled))
+
+        answer = .discard
+        other.window.performClose(nil)
+        for project in ["two", "one"] {
+            XCTAssertTrue(window.files.openFolder(at: path(project)))
+            wait { window.services.conversation.projectRoot == self.path(project) }
+        }
+        wait { window.services.documents.all[chosen] != nil }
+        XCTAssertNotNil(window.services.documents.all[chosen], "its tab comes back")
+    }
+
     func testQuittingAsksOnceForEveryWindow() throws {
         let one = try open("one")
         try edit(one, "one/notes.txt")
@@ -262,6 +320,35 @@ final class UnsavedWorkTests: XCTestCase {
         XCTAssertFalse(drafts()[0].first === drafts()[1].first)
     }
 
+    func testAProjectThatFinishesOpeningLateLeavesTheNextOnesTabsAlone() throws {
+        for name in ["two", "three"] {
+            var tabs = WorkspaceState.empty
+            tabs.openTabPaths = [path(name + "/notes.txt")]
+            WorkspaceStateManager.shared.saveImmediately(state: tabs, for: Workspace(primaryPath: path(name)))
+        }
+        let window = try open("one")
+        let (gate, sweep, slow) = (Gate(), ChatHistoryService.shared.retentionSweeper, path("two"))
+        defer { ChatHistoryService.shared.retentionSweeper = sweep }
+        ChatHistoryService.shared.retentionSweeper = { root in
+            if root == slow { await gate.pass() }
+            return try await sweep(root)
+        }
+        XCTAssertTrue(window.files.openFolder(at: path("two")))
+        wait { gate.isWaiting }
+        XCTAssertTrue(window.files.openFolder(at: path("three")))
+        wait { window.services.documents.all[self.path("three/notes.txt")] != nil }
+        gate.letGo()
+        settle(1)
+
+        try openFile("three/more.txt", in: window)
+        XCTAssertEqual(Set(window.services.documents.all.keys), [path("three/notes.txt"), path("three/more.txt")])
+        XCTAssertTrue(window.files.openFolder(at: path("one")))
+        wait { window.services.conversation.projectRoot == self.path("one") }
+        settle(2)
+        let saved = WorkspaceStateManager.shared.load(for: Workspace(primaryPath: path("three")))?.openTabPaths ?? []
+        XCTAssertEqual(Set(saved), [path("three/notes.txt"), path("three/more.txt")])
+    }
+
     // MARK: - Closing
 
     func testTheCloseButtonAsksAboutUnsavedWork() throws {
@@ -278,15 +365,40 @@ final class UnsavedWorkTests: XCTestCase {
         button.performClick(nil)
         settle(0.5)
         XCTAssertFalse(isClosed)
+        // Command-W and the Close menu item.
+        window.window.performClose(nil)
+        settle(0.5)
+        XCTAssertFalse(isClosed)
+        XCTAssertEqual(asked.count, 2)
         XCTAssertEqual(unsaved(window), ["edited"])
 
         answer = .discard
         button.performClick(nil)
         settle(0.5)
         XCTAssertTrue(isClosed)
-        XCTAssertEqual(asked.count, 2)
+        XCTAssertEqual(asked.count, 3)
         XCTAssertFalse(UnsavedChangesManager.shared.hasUnsavedChanges, "quitting would ask again")
         XCTAssertEqual(text("one/notes.txt"), "saved")
+    }
+
+    func testAReplyStopsWithItsWindowOnlyAfterTheAnswer() throws {
+        let window = try open("one")
+        let conversation = window.services.conversation
+        let reply = Task<Void, Never> { while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) } }
+        conversation.agentTask = reply
+        conversation.runtimeState.isProcessing = true
+
+        window.window.performClose(nil)
+        settle(0.5)
+        XCTAssertEqual(asked.map(\.stopsReply), [true])
+        XCTAssertFalse(reply.isCancelled)
+        XCTAssertTrue(conversation.isProcessing)
+
+        answer = .discard
+        window.window.performClose(nil)
+        settle(0.5)
+        XCTAssertTrue(reply.isCancelled)
+        XCTAssertFalse(conversation.isProcessing)
     }
 
     /// Something other than the close button closed the window.

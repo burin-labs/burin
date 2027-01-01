@@ -33,6 +33,7 @@ enum LeaveProjectQuestion {
                 draft.prepareForFirstSave(at: untitled)
                 return false
             }
+            OpenDocuments.rename(untitled, to: location.path)
         }
         return true
     }

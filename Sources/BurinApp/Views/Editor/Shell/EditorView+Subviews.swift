@@ -260,6 +260,7 @@ struct EditorView: View {
                 services?.mayLeaveProject(keepsReply: $0) ?? true
             }
         }
+        .onReceive(openDocuments.renames) { followRename(from: $0.from, to: $0.to) }
         .onReceive(NotificationCenter.default.publisher(for: .settingsDidClose)) { _ in
             checkEnrichmentNeeded()
         }
