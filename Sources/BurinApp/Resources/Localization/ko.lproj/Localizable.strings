@@ -1815,6 +1815,7 @@
 "New Terminal Tab" = "새 터미널 탭";
 "New approval requests will appear here." = "새 승인 요청이 여기에 표시됩니다.";
 "New chat" = "새 채팅";
+"Outline" = "개요";
 "Switch conversation" = "대화 전환";
 "New file" = "새 파일";
 "New name" = "새 이름";
@@ -2015,7 +2016,6 @@
 "OAuth secret reference" = "OAuth 비밀 참조";
 "OK" = "확인";
 "OTLP endpoint:" = "OTLP 엔드포인트:";
-"OUTLINE" = "개요";
 "OUTPUT" = "출력";
 "Objective" = "목표";
 "Occurrences" = "발생 횟수";

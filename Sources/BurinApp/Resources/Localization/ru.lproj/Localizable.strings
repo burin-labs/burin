@@ -1815,6 +1815,7 @@
 "New Terminal Tab" = "Новая вкладка терминала";
 "New approval requests will appear here." = "Новые запросы на одобрение будут появляться здесь.";
 "New chat" = "Новый чат";
+"Outline" = "Контур";
 "Switch conversation" = "Сменить разговор";
 "New file" = "Новый файл";
 "New name" = "Новое имя";
@@ -2015,7 +2016,6 @@
 "OAuth secret reference" = "OAuth ссылка на секрет";
 "OK" = "ОК";
 "OTLP endpoint:" = "Конечная точка OTLP:";
-"OUTLINE" = "КОНТУР";
 "OUTPUT" = "ВЫВОД";
 "Objective" = "Цель";
 "Occurrences" = "Вхождения";
