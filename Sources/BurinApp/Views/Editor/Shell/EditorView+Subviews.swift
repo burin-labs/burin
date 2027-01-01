@@ -255,6 +255,12 @@ struct EditorView: View {
         .onReceive(NotificationCenter.default.publisher(for: .settingsDidClose)) { _ in
             checkEnrichmentNeeded()
         }
+        // Another window on this project can answer, also while this one is in agent
+        // mode, which asks only once the person leaves it.
+        .onReceive(CrashCopies.shared.answered) { answered in
+            recoverableFiles.removeAll { answered.contains($0.copy) }
+            if recoverableFiles.isEmpty { showRecoveryPrompt = false }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .layoutPreferenceDidSave)) { _ in
             adoptPanePositions()
         }
