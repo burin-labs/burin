@@ -341,8 +341,7 @@ pub fn burin_tools_with_middleware(
 pub fn burin_required_reason_defaults() -> dict {
   return {
     field: "reason",
-    description:
-      "Brief one-line reason for invoking this tool — surfaces in audit + tool-call summaries.",
+    description: "Why, in a few words.",
     on_missing: "fill_blank",
     audit_key: "summary",
     strip: true,
@@ -354,7 +353,7 @@ fn burin_reason_schema_transform(config: dict) {
   const field = to_string(config?.field ?? "reason")
   const description = to_string(
     config?.description
-      ?? "Brief one-line reason for invoking this tool — surfaces in audit + tool-call summaries.",
+      ?? "Why, in a few words.",
   )
   const schema_required = if opts_has_key(config ?? {}, "schema_required") {
     config.schema_required

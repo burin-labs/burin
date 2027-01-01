@@ -3288,11 +3288,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/tools/compact-edit-schema.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/tools/config-validate.harn"
     },
     {
@@ -3829,6 +3824,11 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/tools/prompts/surface/code-bundle-guidance.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface/edit.harn.prompt"
     },
     {
       "kind": "resource",
@@ -4474,11 +4474,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/partials/edit-ops-batching.harn.prompt"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/partials/edit-schema-compact.harn.prompt"
     },
     {
       "kind": "resource",
