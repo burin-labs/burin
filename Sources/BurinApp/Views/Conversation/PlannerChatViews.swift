@@ -61,7 +61,7 @@ struct PlannerQuestionBubbleView: View {
                         .keyboardShortcut(.return, modifiers: .command)
                         .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                        Button("Skip / use default") {
+                        Button("Skip") {
                             onSkip()
                         }
                         .buttonStyle(.plain)

@@ -201,10 +201,11 @@ class ConversationManager: ObservableObject {
         guard pendingPlannerQuestion?.id == entryID else { return }
         pendingPlannerQuestion = nil
         let trimmed = answer?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let given = trimmed?.isEmpty == false ? trimmed : nil
         tree.updateEntry(id: entryID) { entry in
-            entry.toolResult = trimmed?.isEmpty == false ? trimmed : "Skipped: whatever you think"
+            entry.toolResult = given ?? String(localized: "Skipped")
         }
-        plannerQuestionContinuation?.resume(returning: trimmed?.isEmpty == false ? trimmed : "whatever you think")
+        plannerQuestionContinuation?.resume(returning: given)
         plannerQuestionContinuation = nil
     }
 

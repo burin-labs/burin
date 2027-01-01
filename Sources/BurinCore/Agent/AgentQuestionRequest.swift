@@ -1,3 +1,4 @@
+import BurinHostCoreBindings
 import Foundation
 
 /// Product projection of interaction.ask. Permission approvals use
@@ -17,5 +18,13 @@ public struct AgentQuestionRequest: Codable, Sendable, Equatable {
                   type: arguments["type"]?.stringValue ?? "text",
                   options: arguments["options"]?.arrayValue?.compactMap(\.stringValue) ?? [],
                   multiple: arguments["multiple"]?.boolValue ?? false)
+    }
+}
+
+extension AgentDelegate {
+    /// The text the model reads: the person's answer, or that they gave none
+    /// because they skipped the question or stopped the turn.
+    func answer(to question: AgentQuestionRequest) async -> String {
+        await agentDidAskQuestion(question) ?? questionNoAnswer()
     }
 }

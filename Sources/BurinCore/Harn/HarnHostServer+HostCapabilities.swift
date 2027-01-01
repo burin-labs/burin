@@ -704,10 +704,7 @@ extension HarnHostServer {
     private func interactionHostHandlers() -> [String: HostInvokeHandler] {
         [
             "ask": { params in
-                if let answer = await self.delegate.agentDidAskQuestion(AgentQuestionRequest(arguments: params.objectValue ?? [:])) {
-                    return .string(answer)
-                }
-                return .null
+                .string(await self.delegate.answer(to: AgentQuestionRequest(arguments: params.objectValue ?? [:])))
             }
         ]
     }

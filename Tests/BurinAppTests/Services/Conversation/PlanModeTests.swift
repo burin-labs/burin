@@ -187,6 +187,28 @@ final class PlanModeTests: XCTestCase {
         XCTAssertEqual(manager.entries.last?.toolResult, "Redis")
     }
 
+    func testASkippedOrStoppedQuestionHasNoAnswer() async throws {
+        for stop in [false, true] {
+            let manager = ConversationManager()
+            let pendingAnswer = Task { @MainActor in
+                await manager.requestPlannerQuestion("Delete the folder?", type: "approval")
+            }
+            await Task.yield()
+            let question = try XCTUnwrap(manager.pendingPlannerQuestion)
+
+            if stop {
+                manager.cancelCurrentOperation()
+            } else {
+                manager.submitPlannerAnswer(entryID: question.id, answer: nil)
+                XCTAssertEqual(manager.entries.last?.toolResult, "Skipped")
+            }
+
+            let answer = await pendingAnswer.value
+            XCTAssertNil(answer, "stop: \(stop)")
+            XCTAssertNil(manager.pendingPlannerQuestion)
+        }
+    }
+
     func testPlannerQuestionAnswerPlanApproveFlow() async throws {
         let manager = ConversationManager()
         manager.chatMode = .plan
