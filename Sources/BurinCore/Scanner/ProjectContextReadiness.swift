@@ -216,37 +216,6 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
             documentationDriftUnverifiedCount: inventory.unverifiedCount
         )
     }
-
-    /// Single-line summary suitable for `/context` output and the TUI status
-    /// bar. Empty string when there's nothing to surface.
-    public var statusLine: String {
-        if pendingCount == 0 && failedCount == 0 && runningLane == nil && documentationDriftCount == 0 {
-            return ""
-        }
-        var parts: [String] = []
-        parts.append("Pending: \(pendingCount)")
-        if let runningLane {
-            parts.append("Running: \(runningLane)")
-        } else {
-            parts.append("Running: 0")
-        }
-        if failedCount > 0 {
-            let retryable = max(0, failedCount - permanentlyFailedCount)
-            if permanentlyFailedCount > 0 {
-                parts.append(
-                    "Failed: \(failedCount) (\(retryable) retryable, \(permanentlyFailedCount) permanent — /context retry)"
-                )
-            } else {
-                parts.append("Failed: \(failedCount) (retry with /context retry)")
-            }
-        }
-        if documentationDriftCount > 0 {
-            parts.append(
-                "Directory context drift: \(documentationDriftCount) (\(documentationDriftStaleCount) stale, \(documentationDriftUnverifiedCount) unverified)"
-            )
-        }
-        return parts.metadataJoined()
-    }
 }
 
 public struct ProjectContextReadiness: Codable, Equatable, Sendable {
