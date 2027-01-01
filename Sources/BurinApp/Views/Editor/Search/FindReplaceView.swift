@@ -62,7 +62,7 @@ struct FindReplaceView: View {
                 Text(matchCountLabel)
                     .font(.burin(BurinFontSize.body))
                     .foregroundColor(matches.isEmpty && !searchText.isEmpty ? .red : .secondary)
-                    .frame(minWidth: 50)
+                    .frame(minWidth: BurinZoom.shared.size(50))
 
                 // Navigation
                 BurinIconButton(
@@ -77,7 +77,7 @@ struct FindReplaceView: View {
                 )
                 .disabled(matches.isEmpty)
 
-                Divider().frame(height: 16)
+                Divider().frame(height: BurinZoom.shared.size(16))
 
                 // Options
                 BurinSearchOptions(caseSensitive: $caseSensitive, wholeWord: $wholeWord,
@@ -106,7 +106,7 @@ struct FindReplaceView: View {
             // Replace row
             if showReplace {
                 HStack(spacing: BurinSpacing.xsm) {
-                    Color.clear.frame(width: 22)
+                    Color.clear.frame(width: BurinZoom.shared.size(22))
 
                     BurinSearchField(title: L10n.FindReplaceExt.replace, text: $replaceText,
                                      systemImage: "arrow.right.arrow.left")
