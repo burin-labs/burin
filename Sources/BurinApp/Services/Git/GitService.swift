@@ -97,8 +97,6 @@ class GitService: ObservableObject {
     @Published var worktrees: [WorktreeInfo] = []
     @Published var headCommitHash: String = ""
 
-    // `nonisolated(unsafe)`: written only on the main actor; also read in
-    // `deinit`, which has exclusive access to the dying instance.
     private(set) var projectRoot: String?
     nonisolated static let needsTrustMessage = String(localized: "Trust this folder to use Git here.")
 
