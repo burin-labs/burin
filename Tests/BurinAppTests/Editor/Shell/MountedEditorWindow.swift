@@ -101,11 +101,14 @@ final class MountedEditorWindow {
     }
 
     /// The editor's text view.
-    var textView: NativeEditorTextView? {
-        func search(_ view: NSView) -> NativeEditorTextView? {
-            view as? NativeEditorTextView ?? view.subviews.lazy.compactMap(search).first
+    var textView: NativeEditorTextView? { textViews.first }
+
+    /// One for each half of a split editor, from left to right.
+    var textViews: [NativeEditorTextView] {
+        func search(_ view: NSView) -> [NativeEditorTextView] {
+            (view as? NativeEditorTextView).map { [$0] } ?? view.subviews.flatMap(search)
         }
-        return search(hosting)
+        return search(hosting).sorted { $0.convert(NSPoint.zero, to: nil).x < $1.convert(NSPoint.zero, to: nil).x }
     }
 }
 

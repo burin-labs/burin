@@ -133,6 +133,8 @@ final class AgentFollowState: ObservableObject {
 
     func open(_ observation: AgentFollowObservation) {
         currentObservation = observation
+        // Without its chat there is no window to show the file in.
+        guard let conversation else { return }
         NotificationCenter.default.post(
             name: .openFileInEditor,
             object: conversation,

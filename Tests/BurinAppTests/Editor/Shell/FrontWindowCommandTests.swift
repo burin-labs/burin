@@ -95,6 +95,12 @@ final class FrontWindowCommandTests: XCTestCase {
         XCTAssertEqual(one.services.selection.path, one.path("one.txt"))
         XCTAssertEqual(two.services.selection.path, two.path("two.txt"), "the debugger behind opened its file in front")
 
+        // The window the program was started from is gone.
+        debugger.window = nil
+        Task { await debugger.selectFrame(frame) }
+        two.settle(1)
+        XCTAssertEqual(two.services.selection.path, two.path("two.txt"), "a debugger without a window used the one in front")
+
         // The project behind moves to another folder.
         let next = remotes.appendingPathComponent("next")
         try FileManager.default.createDirectory(at: next, withIntermediateDirectories: true)
@@ -117,6 +123,28 @@ final class FrontWindowCommandTests: XCTestCase {
         for window in [one, two] { window.services.documents.all.values.forEach { $0.discardEdits() } }
         XCTAssertEqual(texts[0], "text of one", "the file behind was changed")
         XCTAssertTrue(texts[1].contains("new "), "the file in front was not changed")
+    }
+
+    /// A split editor has one that was used last, and that one takes the code.
+    func testCodeFromAReplyGoesIntoOneHalfOfASplitEditor() throws {
+        let window = try openProject("one")
+        try "other".write(to: window.directory.appendingPathComponent("other.txt"), atomically: true, encoding: .utf8)
+        window.open("one.txt")
+        NotificationCenter.default.post(name: .splitEditorRight, object: nil)
+        window.settle(0.5)
+        window.open("other.txt")
+        XCTAssertEqual(window.textViews.map(\.string), ["text of one", "other"])
+
+        // Clicking into the text is enough to use the left one.
+        let left = try XCTUnwrap(window.textViews.first)
+        XCTAssertTrue(left.window?.makeFirstResponder(left) == true)
+        window.settle(0.5)
+        NotificationCenter.default.post(name: .applyCodeInsertAtCursor, object: nil, userInfo: ["code": "new "])
+        window.settle(0.5)
+        let texts = window.textViews.map(\.string)
+        window.services.documents.all.values.forEach { $0.discardEdits() }
+        XCTAssertTrue(texts.first?.contains("new ") == true, "the editor in use was not changed")
+        XCTAssertEqual(texts.last, "other", "the other half was changed too")
     }
 
     // MARK: -

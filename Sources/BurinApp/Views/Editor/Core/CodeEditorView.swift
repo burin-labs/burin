@@ -20,6 +20,9 @@ struct CodeEditorView: View {
 
     /// Callback to request an AI fix for a diagnostic (filePath, line, message)
     var onFixWithAI: ((String, Int, String) -> Void)?
+    var isFocusedPane = true
+    /// The user clicked into the text, which the pane around it can't see.
+    var onFocus: (() -> Void)?
 
     @ObservedObject var lspManager = LSPManager.shared
     @ObservedObject var diagnosticsManager = DiagnosticsManager.shared
