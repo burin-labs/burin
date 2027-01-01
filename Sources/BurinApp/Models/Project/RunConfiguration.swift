@@ -109,7 +109,8 @@ class RunConfigurationManager: ObservableObject {
 
     private var projectPath: String?
     private let configDirectoryOverride: String?
-    private let detectConfigurations: ConfigurationDetector
+    /// A test can hold it, and with it the opening of a project.
+    var detectConfigurations: ConfigurationDetector
 
     init(
         configDirectory: String? = nil,

@@ -9,6 +9,7 @@ import XCTest
 @MainActor
 final class MountedEditorWindow {
     let services = EditorServices()
+    let fileSystem = FileSystemModel()
     let hosting: NSHostingView<EditorView>
     let directory: URL
     private let window: NSWindow
@@ -20,7 +21,7 @@ final class MountedEditorWindow {
         files: [String: String] = [:], beside other: MountedEditorWindow? = nil, opensProject: Bool = true,
         prepare: (URL) throws -> Void = { _ in }
     ) throws {
-        let services = services
+        let (services, fileSystem) = (services, fileSystem)
         ownsDirectory = other == nil
         directory = other?.directory ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("EditorWindow-\(UUID().uuidString)").resolvingSymlinksInPath()
@@ -36,7 +37,8 @@ final class MountedEditorWindow {
         hosting = NSHostingView(rootView: EditorView(
             initialProjectPath: opensProject ? directory.path : nil,
             launchOptions: FirstRunLaunchOptions(arguments: []),
-            services: services
+            services: services,
+            fileSystem: fileSystem
         ))
         window = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800),
