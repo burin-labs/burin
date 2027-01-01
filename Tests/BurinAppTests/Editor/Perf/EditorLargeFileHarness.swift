@@ -128,6 +128,8 @@ final class EditorLargeFileHarness {
             backing: .buffered,
             defer: false
         )
+        // AppKit frees a window made in code when it closes; ARC would free it again.
+        window.isReleasedWhenClosed = false
         window.contentView = scrollView
         window.makeFirstResponder(textView)
         window.makeKeyAndOrderFront(nil)

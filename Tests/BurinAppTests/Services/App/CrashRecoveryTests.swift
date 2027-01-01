@@ -300,7 +300,7 @@ final class UnsavedChangesManagerCacheTests: XCTestCase {
         manager.openDocuments.removeAll()
 
         let doc = DocumentModel(filePath: fileURL.path)
-        doc.content = "print(\"unsaved\")\n"
+        doc.change(to: "print(\"unsaved\")\n", basedOn: doc.content)
         manager.openDocuments[fileURL.path] = doc
 
         manager.cacheUnsavedContent()

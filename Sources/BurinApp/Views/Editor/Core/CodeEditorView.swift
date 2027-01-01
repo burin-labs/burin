@@ -88,7 +88,10 @@ struct CodeEditorView: View {
             if find.isVisible {
                 FindReplaceView(
                     isPresented: $find.isVisible,
-                    documentContent: $document.content,
+                    documentContent: Binding(
+                        get: { [document] in document.content },
+                        set: { [document] in document.change(to: $0, basedOn: document.content) }
+                    ),
                     focusRequestToken: find.focusRequestToken,
                     onMatchChange: { matches, currentIndex in
                         find.matchRanges = matches
