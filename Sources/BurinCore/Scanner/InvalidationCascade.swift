@@ -29,14 +29,13 @@ public enum InvalidationCascade {
     }
 
     private static func removeGeneratedContextDigests(projectRoot: String) {
+        guard ProjectHousekeeping.link(on: ".burin/context-digests", in: projectRoot) == nil else { return }
         let digestsDir = (projectRoot as NSString).appendingPathComponent(".burin/context-digests")
         guard let entries = try? FileManager.default.contentsOfDirectory(atPath: digestsDir) else {
             return
         }
         for entry in entries where entry.hasSuffix(".md") || entry == ContextDigestManifest.fileName {
-            try? FileManager.default.removeItem(
-                atPath: (digestsDir as NSString).appendingPathComponent(entry)
-            )
+            try? ProjectHousekeeping.removeFile(".burin/context-digests/\(entry)", in: projectRoot)
         }
     }
 

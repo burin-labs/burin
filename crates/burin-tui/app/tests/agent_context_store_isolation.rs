@@ -37,7 +37,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -110,10 +110,9 @@ fn prompt_liveness_deadline() -> Option<Duration> {
         // note above the removed constant.
         Err(_) if std::env::var_os("CI").is_none() => None,
         Err(error) => panic!(
-            "{PROMPT_LIVENESS_ENV} is unset in CI ({error}). The ceiling is keyed on \
-             BURIN_RUNNER_TIER in ci.yml and sourced from critical_path_capacity in \
-             scripts/ci-policy.toml; a missing row must refuse rather than silently \
-             fall back to no ceiling at all, which would assert nothing about this runner."
+            "{PROMPT_LIVENESS_ENV} is unset in CI ({error}). The job that runs this test in \
+             .github/workflows/ci.yml must set it; without a ceiling the test would assert \
+             nothing about this runner."
         ),
     }
 }
@@ -332,7 +331,7 @@ fn run_agent_configured(
     stalling_mcp_server: Option<&str>,
 ) -> Run {
     let process_lane = common::acquire_headless_process_lane();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     command
         .arg("headless")
         .arg("--project")

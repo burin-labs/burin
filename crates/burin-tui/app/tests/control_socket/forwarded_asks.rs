@@ -60,7 +60,7 @@ fn spawn_ask_run(
     ask_timeout: Option<&str>,
     supervised: bool,
 ) -> Spawned {
-    spawn_ask_run_with_verifier(project, socket, ask_timeout, supervised, None)
+    spawn_ask_run_with_verifier(project, socket, ask_timeout, supervised, None, None)
 }
 
 fn spawn_ask_run_with_verifier(
@@ -69,6 +69,7 @@ fn spawn_ask_run_with_verifier(
     ask_timeout: Option<&str>,
     supervised: bool,
     verify_command: Option<&str>,
+    trust_ledger: Option<&Path>,
 ) -> Spawned {
     let mock_path = if verify_command.is_some() {
         std::fs::create_dir_all(project.join(".burin")).expect("workspace policy directory");
@@ -99,7 +100,7 @@ fn spawn_ask_run_with_verifier(
         "native",
     );
     let lane = acquire_headless_process_lane();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     command
         .arg("headless")
         .arg("--project")
@@ -111,7 +112,6 @@ fn spawn_ask_run_with_verifier(
             "fixture-fast",
             "--approve",
             "auto",
-            "--trust-workspace",
             "--no-web",
             "--timeout",
             AGENT_TEST_TIMEOUT_SECONDS,
@@ -127,6 +127,11 @@ fn spawn_ask_run_with_verifier(
         .env("BURIN_PROVIDER_CATALOG", &catalog)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // With a ledger of its own the run depends on what that file says.
+    match trust_ledger {
+        Some(ledger) => command.env("BURIN_WORKSPACE_TRUST_PATH", ledger),
+        None => command.arg("--trust-workspace"),
+    };
     if let Some(verifier) = verify_command {
         command
             .arg("--verify-command")
@@ -154,7 +159,7 @@ fn spawn_ask_run_with_verifier(
 }
 
 #[test]
-fn a_refused_prepared_verifier_is_named_in_the_persisted_eval_report() {
+fn a_refused_prepared_verifier_is_named_in_the_persisted_events() {
     const VERIFIER: &str = "printf prepared-verifier-refusal > refusal-marker";
     for allow in [true, false] {
         let project = socket_project_dir();
@@ -162,7 +167,7 @@ fn a_refused_prepared_verifier_is_named_in_the_persisted_eval_report() {
         let socket_home = socket_home();
         let socket = socket_path(&socket_home);
         let mut spawned =
-            spawn_ask_run_with_verifier(project, Some(&socket), None, false, Some(VERIFIER));
+            spawn_ask_run_with_verifier(project, Some(&socket), None, false, Some(VERIFIER), None);
         let ask = wait_for_pending_ask(&socket, &mut spawned.child);
         assert_eq!(ask["tool"], "verify", "{ask}");
         assert_eq!(
@@ -199,42 +204,41 @@ fn a_refused_prepared_verifier_is_named_in_the_persisted_eval_report() {
             run.stdout
         );
 
-        let root = bundled_pipelines_dir()
-            .ancestors()
-            .nth(4)
-            .expect("repository root")
-            .to_path_buf();
-        let output = Command::new(root.join("scripts/harnw"))
-            .current_dir(&root)
-            .args(["run", "--read-only-root"])
-            .arg(project)
-            .arg(root.join("scripts/tests/fixtures/refused-verifier-report.harn"))
-            .env("REFUSED_VERIFIER_EVENT_DIR", project.join("events"))
-            .output()
-            .expect("read persisted events through the owning eval report");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let report: Value = serde_json::from_slice(&output.stdout).expect("eval report JSON");
-        assert_eq!(report["count"], if allow { 0 } else { 1 }, "{report}");
-        assert_eq!(report["read_errors"], json!([]), "{report}");
-        if !allow {
-            assert_eq!(
-                report["nonAdvisoryGates"],
-                json!(["host_rejected"]),
-                "{report}"
-            );
-            assert_eq!(
-                report["examples"][0]["denied_commands"],
-                json!([VERIFIER]),
-                "{report}"
-            );
-            assert_eq!(report["nonAdvisorySubjects"], json!([format!("host_rejected: {VERIFIER} (approval rule: ask-before-verifier; denying rule not recorded)")]), "{report}");
-            assert_eq!(report["terminal"], true, "{report}");
+        let updates = persisted_tool_updates(&project.join("events"));
+        let denials: Vec<_> = updates
+            .iter()
+            .map(|update| &update["raw_output"]["denial"])
+            .filter(|denial| denial.is_object())
+            .collect();
+        if allow {
+            assert!(denials.is_empty(), "{denials:?}");
+            assert!(updates.iter().any(|update| update["status"] == "completed"));
+        } else {
+            assert_eq!(denials.len(), 1, "{denials:?}");
+            assert_eq!(denials[0]["gate"], "host_rejected");
+            assert_eq!(denials[0]["denied_commands"], json!([VERIFIER]));
+            assert_eq!(updates.last().expect("updates")["status"], "failed");
         }
     }
+}
+
+/// Every tool call update of a run, in the order its event log kept them.
+fn persisted_tool_updates(dir: &Path) -> Vec<Value> {
+    let logs = std::fs::read_dir(dir).expect("the run's event log");
+    let mut updates = Vec::new();
+    for path in logs.map(|entry| entry.expect("event log entry").path()) {
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "jsonl")
+        {
+            let text = std::fs::read_to_string(&path).expect("read the event log");
+            let events = text
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).expect("event"));
+            updates.extend(events.filter(|event| event["type"] == "tool_call_update"));
+        }
+    }
+    updates
 }
 
 /// Block until the run lists a waiting ask, and return it.
@@ -433,6 +437,82 @@ fn a_run_whose_controller_dies_stops_itself_within_the_bound() {
         "{}",
         run.stdout
     );
+}
+
+#[test]
+fn a_run_stops_when_its_folder_is_no_longer_trusted() {
+    use burin_tui_util::workspace_trust::{record_workspace_trust_at, TrustDecision};
+    let project = socket_project_dir();
+    let project = project.path();
+    let socket_home = socket_home();
+    let socket = socket_path(&socket_home);
+    let ledger = socket_home.path().join("workspace-trust.json");
+    let answer = |decision| {
+        record_workspace_trust_at(
+            &ledger,
+            &project.to_string_lossy(),
+            decision,
+            "2027-01-01T00:00:00Z",
+        )
+        .expect("record the answer")
+    };
+    answer(TrustDecision::Trust);
+    let mut spawned = spawn_ask_run_with_verifier(
+        project,
+        Some(&socket),
+        None,
+        false,
+        None,
+        Some(ledger.as_path()),
+    );
+    wait_for_pending_ask(&socket, &mut spawned.child);
+
+    answer(TrustDecision::Distrust);
+    let pid = spawned.child.id();
+    let (sender, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(finish(spawned)));
+    let Ok(run) = finished.recv_timeout(SUPERVISOR_GONE_BOUND) else {
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        panic!("the run went on for {SUPERVISOR_GONE_BOUND:?} without the folder's trust");
+    };
+
+    assert!(
+        !project.join(ASK_EFFECT_FILE).exists(),
+        "the waiting command must not run: {}",
+        run.stdout
+    );
+    assert!(!run.status.success(), "{}", run.stdout);
+    assert_eq!(
+        run.value["incomplete_reason"],
+        json!("interrupted_trust_taken_away"),
+        "{}",
+        run.stdout
+    );
+}
+
+/// `--trust-workspace` is an answer for one run. It was never in the ledger, so
+/// what the ledger says cannot take it away.
+#[test]
+fn a_run_trusted_for_itself_does_not_follow_the_ledger() {
+    let project = socket_project_dir();
+    let project = project.path();
+    let socket_home = socket_home();
+    let socket = socket_path(&socket_home);
+    let mut spawned = spawn_ask_run(project, Some(&socket), None, false);
+    let ask = wait_for_pending_ask(&socket, &mut spawned.child);
+
+    std::thread::sleep(burin_tui_util::workspace_trust::TRUST_POLL * 3);
+    answer(
+        &socket,
+        json!({
+            "jsonrpc": "2.0", "id": ask["requestId"],
+            "result": {"outcome": "allow", "reason": "fixture controller decision"},
+        }),
+    );
+
+    let run = finish(spawned);
+    assert!(run.status.success(), "{}", run.stdout);
+    assert!(project.join(ASK_EFFECT_FILE).exists(), "{}", run.stdout);
 }
 
 #[test]

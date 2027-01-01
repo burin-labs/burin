@@ -8,7 +8,7 @@ import FoundationNetworking
 
 final class SessionInputTransferTests: XCTestCase {
     private func inputs() throws -> HostSessionInputs {
-        let inputs = HostSessionInputs()
+        let inputs = HostSessionInputs(mayOpenSavedCredentials: false)
         let spec = try inputs.draft(name: "SERVICE_KEY", kind: .secret, retention: .session, websites: [], nowMs: 0)
         _ = try inputs.put(spec: spec, value: "private-control-canary", replace: false, nowMs: 0)
         return inputs

@@ -304,6 +304,41 @@ pub fn first_run(
     guard
 }
 
+/// Whether an environment variable of this name usually holds a key.
+fn names_a_key(name: &str) -> bool {
+    ["_KEY", "_KEY_ID", "_TOKEN", "_SECRET", "_PASSWORD"]
+        .iter()
+        .any(|end| name.to_ascii_uppercase().ends_with(end))
+}
+
+/// Compare the result of looking for a key. A failure says where the wrong key
+/// came from and never prints it, because it could be a real one.
+#[track_caller]
+pub fn assert_key<F: PartialEq<E>, E>(found: F, expected: E, from: &str) {
+    assert!(found == expected, "found a different key from {from}");
+}
+
+/// A `burin` started by a test, which may not find a real key.
+///
+/// `burin` is the product wherever it runs, so unlike the test binary it would
+/// otherwise open the developer's own store and key files. It does not inherit
+/// keys from the test runner's environment either: a test names the ones it
+/// wants. `burin_launch_audit` in the app
+/// crate fails on a test that starts it any other way.
+pub fn burin_command(executable: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(executable);
+    command
+        .env("BURIN_SKIP_KEYCHAIN", "1")
+        .env(crate::process_identity::TEST_KEYS_ONLY_ENV, "1")
+        .env_remove("BURIN_TEST_KEYCHAIN");
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(names_a_key) {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

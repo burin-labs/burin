@@ -116,6 +116,7 @@ pub struct Error {
     /// The path the failing step acted on.
     pub path: PathBuf,
     pub publication: Publication,
+    kind: io::ErrorKind,
     detail: String,
 }
 
@@ -125,17 +126,26 @@ impl Error {
             stage,
             path: path.to_path_buf(),
             publication: Publication::Unchanged,
+            kind: io::ErrorKind::Other,
             detail: detail.into(),
         }
     }
 
     fn from_io(stage: Stage, path: &Path, error: io::Error) -> Self {
-        Self::new(stage, path, error.to_string())
+        Self {
+            kind: error.kind(),
+            ..Self::new(stage, path, error.to_string())
+        }
     }
 
     fn after_publication(mut self) -> Self {
         self.publication = Publication::Applied;
         self
+    }
+
+    /// Whether the step failed because nothing is at the path.
+    pub fn is_not_found(&self) -> bool {
+        self.kind == io::ErrorKind::NotFound
     }
 
     /// The underlying reason, without the stage and path prefix.
@@ -322,6 +332,34 @@ impl<'a> Replace<'a> {
             fault: self.fault,
             directory,
             destination: destination.to_os_string(),
+            refuses_links: false,
+        })
+    }
+
+    /// [`prepare`](Self::prepare) for a path that must be exactly what it says:
+    /// absolute, without `..`, and without a link in any of its names, the last
+    /// one included. Creates no folder.
+    ///
+    /// A caller that checked where the path leads can rely on that check here: a
+    /// name exchanged for a link afterwards is refused, not followed.
+    pub fn prepare_nofollow(self) -> Result<PreparedReplace, Error> {
+        let parent = parent_of(self.path);
+        let directory = directory::Directory::open_nofollow(parent)
+            .map_err(|error| Error::from_io(Stage::ReadExisting, parent, error))?;
+        let destination = self.path.file_name().ok_or_else(|| {
+            Error::new(
+                Stage::Replace,
+                self.path,
+                "the destination must name a file",
+            )
+        })?;
+        Ok(PreparedReplace {
+            path: self.path.to_path_buf(),
+            visibility: self.visibility,
+            fault: self.fault,
+            directory,
+            destination: destination.to_os_string(),
+            refuses_links: true,
         })
     }
 }
@@ -335,14 +373,23 @@ pub struct PreparedReplace {
     fault: Fault,
     directory: directory::Directory,
     destination: std::ffi::OsString,
+    refuses_links: bool,
 }
 
 impl PreparedReplace {
     /// Read the destination through the retained owner for preflight/recheck.
     pub fn read(&self) -> Result<Vec<u8>, Error> {
+        self.refuse_link(Stage::ReadExisting)?;
         self.directory
             .read(&self.destination)
             .map_err(|error| Error::from_io(Stage::ReadExisting, &self.path, error))
+    }
+
+    fn refuse_link(&self, stage: Stage) -> Result<(), Error> {
+        if self.refuses_links && self.directory.is_link(&self.destination).unwrap_or(false) {
+            return Err(Error::new(stage, &self.path, "the file is a link"));
+        }
+        Ok(())
     }
 
     /// Publish using the same parent admitted by `prepare`.
@@ -390,6 +437,7 @@ impl PreparedReplace {
                 "injected replace failure",
             ));
         }
+        self.refuse_link(Stage::Replace)?;
         directory
             .replace(staged.name(), destination, staged.file())
             .map_err(|failure| {
@@ -615,17 +663,49 @@ fn open_racing_replacement(open: impl Fn() -> io::Result<File>) -> io::Result<Fi
     }
 }
 
-/// Open `path` for appending, creating it owner-only.
+/// Open `path` for appending, creating it owner-only. A link there is refused:
+/// what is added belongs in this folder, not where somebody pointed the name.
 ///
 /// Here rather than beside the replace path because it shares the owner-only
 /// creation rules, and because append-mode logs live next to the documents this
 /// crate replaces.
 pub fn open_private_append(path: &Path) -> io::Result<File> {
     // Windows cannot lock an append-only handle; receipt writers lock the log.
-    let file = platform::with_private_mode(OpenOptions::new().create(true).read(true).append(true))
-        .open(path)?;
-    platform::restrict_file_to_owner(path);
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).append(true);
+    let file = platform::open_own_file(platform::with_private_mode(&mut options), path)?;
+    platform::restrict_open_file_to_owner(&file);
     Ok(file)
+}
+
+/// [`open_private_append`] for the person's own Burin folder. Only they can
+/// write there, so a link is theirs, to a synced folder for example, and is
+/// followed.
+pub fn open_private_append_in_home(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).append(true);
+    let file = platform::with_private_mode(&mut options).open(path)?;
+    platform::restrict_open_file_to_owner(&file);
+    Ok(file)
+}
+
+/// Write a project file that a command names and a team may share, so with the
+/// usual permissions. A link there is refused, as in [`open_private_append`].
+pub fn write_project_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.create(true).write(true).truncate(false);
+    let mut file = platform::open_own_file(&mut options, path)?;
+    // Emptied only now that it is known to be the file itself.
+    file.set_len(0)?;
+    file.write_all(contents)
+}
+
+/// Open the lock file `path`, creating it owner-only. A link there is refused,
+/// as in [`open_private_append`]. The caller takes the lock.
+pub fn open_private_lock(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).write(true).truncate(false);
+    platform::open_own_file(platform::with_private_mode(&mut options), path)
 }
 
 /// Create `path` owner-only, reporting `Ok(None)` when it already exists.
@@ -656,4 +736,11 @@ pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
 /// released on return; callers still own subsequent use of the directory.
 pub fn create_dir_all_nofollow(path: &Path) -> io::Result<()> {
     directory::create_dir_all_nofollow(path)
+}
+
+/// Create the folders of `relative` below the real path `root`, each one
+/// owner-only, without following a link anywhere. `root` itself must exist and
+/// keeps its mode.
+pub fn create_private_dirs_nofollow(root: &Path, relative: &Path) -> io::Result<()> {
+    directory::create_private_dirs_nofollow(root, relative)
 }

@@ -92,6 +92,10 @@ public struct PeerPresenceStore: Sendable {
             .appendingPathComponent("agents", isDirectory: true)
     }
 
+    private func remove(_ name: String) throws {
+        try ProjectHousekeeping.removeFile("\(Self.agentsDirComponent)/\(name)", in: projectRoot)
+    }
+
     private func leaseURL(for sessionId: String) -> URL {
         agentsDirURL.appendingPathComponent("\(Self.sanitize(sessionId)).presence.json")
     }
@@ -152,6 +156,7 @@ public struct PeerPresenceStore: Sendable {
     @discardableResult
     public func writeLease(_ lease: PeerPresenceLease) -> Bool {
         do {
+            if let link = ProjectHousekeeping.link(on: Self.agentsDirComponent, in: projectRoot) { throw link }
             try FileManager.default.createDirectory(
                 at: agentsDirURL,
                 withIntermediateDirectories: true
@@ -170,6 +175,7 @@ public struct PeerPresenceStore: Sendable {
         let keep = Self.sanitize(keepSession)
         let now = Self.nowSeconds()
         guard
+            ProjectHousekeeping.link(on: Self.agentsDirComponent, in: projectRoot) == nil,
             let entries = try? FileManager.default.contentsOfDirectory(
                 at: agentsDirURL,
                 includingPropertiesForKeys: nil
@@ -183,14 +189,14 @@ public struct PeerPresenceStore: Sendable {
         for url in entries where url.lastPathComponent.hasSuffix(".presence.json") {
             guard let lease = readLease(at: url) else {
                 // Corrupt => prune opportunistically.
-                try? FileManager.default.removeItem(at: url)
+                try? remove(url.lastPathComponent)
                 continue
             }
             let isSelf = Self.sanitize(lease.sessionId) == keep
             if Self.isLive(lease, now: now) {
                 if !isSelf { live.append(lease) }
             } else if !isSelf {
-                try? FileManager.default.removeItem(at: url)
+                try? remove(url.lastPathComponent)
             }
         }
         return live
@@ -209,8 +215,9 @@ public struct PeerPresenceStore: Sendable {
     /// Remove my lease on clean shutdown.
     @discardableResult
     public func release(sessionId: String) -> Bool {
-        guard !sessionId.isEmpty else { return false }
-        return (try? FileManager.default.removeItem(at: leaseURL(for: sessionId))) != nil
+        let url = leaseURL(for: sessionId)
+        guard !sessionId.isEmpty, FileManager.default.fileExists(atPath: url.path) else { return false }
+        return (try? remove(url.lastPathComponent)) != nil
     }
 
     // MARK: - Decision policy

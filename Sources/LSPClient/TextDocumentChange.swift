@@ -70,19 +70,23 @@ public struct TextDifference {
 /// Comparing the two texts, rather than collecting edits as they are made,
 /// keeps the message right by construction however many edits it covers.
 enum TextDocumentChange {
+    private typealias Edit = (range: Range<Position>, text: String)
+
     /// Falls back to the full text when a position could mean different things
     /// to different servers.
     static func event(from old: String, to new: String) -> TextDocumentContentChangeEvent {
         var old = old
         var new = new
-        let edit = old.withUTF8 { old in new.withUTF8 { new in edit(from: old, to: new) } }
-        guard let edit else { return TextDocumentContentChangeEvent(text: new) }
-        return TextDocumentContentChangeEvent(range: edit.range, text: edit.text)
+        let change = old.withUTF8 { old -> Edit? in
+            new.withUTF8 { new -> Edit? in edit(from: old, to: new) }
+        }
+        guard let change else { return TextDocumentContentChangeEvent(text: new) }
+        return TextDocumentContentChangeEvent(range: change.range, text: change.text)
     }
 
     private static func edit(
         from old: UnsafeBufferPointer<UInt8>, to new: UnsafeBufferPointer<UInt8>
-    ) -> (range: Range<Position>, text: String)? {
+    ) -> Edit? {
         // Equal texts are sent whole: the caller wants the server to look again.
         guard let difference = TextDifference(from: old, to: new) else { return nil }
         guard let from = advance(Position(line: 0, utf16index: 0), over: old, 0..<difference.start),

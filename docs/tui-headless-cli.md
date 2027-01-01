@@ -348,7 +348,10 @@ A project's local record lives in `.harn/session-store.sqlite` (sessions, tool
 calls, and untruncated tool results) and under `.burin/` (spooled tool results,
 edit diffs, and prompt history). Every interactive or headless session start
 applies the retention window from `tui.history.retentionDays` in
-`~/.burin/config.json` (default 30; `0` keeps everything) and writes a receipt
+`~/.burin/config.json` (default 30; `0` keeps everything). A session is removed
+once neither it nor any session it started or was forked with has been used
+within the window. Spooled results, diffs, and logs go by when they were written,
+even if their session stays. The run writes a receipt
 to `.burin/history-retention-receipt.json`. The receipt distinguishes a sweep
 that removed something, a sweep with nothing old enough, and a disabled window.
 

@@ -237,7 +237,7 @@ extension EditorView {
                         },
                         onAgentManifest: { manifest in
                             if !conversation.entries.isEmpty {
-                                ChatHistoryService.shared.createConversation()
+                                conversation.chatHistory.createConversation()
                                 conversation.clearConversation()
                                 conversation.currentRunRecordPath = nil
                                 conversation.taskState.clear()

@@ -226,7 +226,7 @@ enum DispatcherConversationController {
         chatHistory: ChatHistoryService,
         id: UUID
     ) {
-        guard id != chatHistory.activeConversationId else { return }
+        guard id != chatHistory.activeConversationId, chatHistory.conversation(id: id) != nil else { return }
         saveCurrent(conversation: conversation, chatHistory: chatHistory)
         chatHistory.activeConversationId = id
         conversation.clearConversation()

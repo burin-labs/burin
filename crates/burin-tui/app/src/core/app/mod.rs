@@ -437,6 +437,11 @@ pub struct App {
     /// Set by `/restart-harn`; the interactive owner loop tears down the
     /// in-process ACP transport and reloads the current session.
     pub restart_harn_requested: bool,
+    /// Follows the folder's trust, which another window can take away.
+    pub trust_watch: Option<burin_tui_util::workspace_trust::TrustWatch>,
+    /// A reply was stopped because of that, and the person still has to be
+    /// told once the engine is back.
+    pub stopped_for_lost_trust: bool,
     /// Explicit edit held until the old runtime is confirmed stopped.
     pub pending_privacy_edit: Option<burin_tui_util::privacy_profile::PrivacyProfileEdit>,
     /// Composer text a person pressed Enter on before the session could take it:
@@ -898,6 +903,8 @@ impl App {
             should_quit: false,
             quit_store_cleanup: None,
             restart_harn_requested: false,
+            trust_watch: None,
+            stopped_for_lost_trust: false,
             pending_privacy_edit: None,
             prompt_held_until_ready: None,
             restart_harn_supported: true,
@@ -1446,6 +1453,8 @@ fn open_url(url: &str) -> bool {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
+        // On Linux this can be the person's browser itself.
+        .map(|child| burin_tui_util::started_programs::leave_alone(child.id()))
         .is_ok()
 }
 
