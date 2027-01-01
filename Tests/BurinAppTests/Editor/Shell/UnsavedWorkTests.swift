@@ -576,6 +576,52 @@ final class UnsavedWorkTests: XCTestCase {
 // MARK: - What the user does, and what there is then
 
 extension UnsavedWorkTests {
+    // MARK: - Save and Save All
+
+    /// The file is gone from disk, so its text is only in its tab.
+    func testSavingANewFileNeverTakesThePlaceOfAnOpenFileDeletedOnDisk() throws {
+        let window = try open("one")
+        let deleted = try edit(window, "one/notes.txt")
+        try FileManager.default.removeItem(atPath: path("one/notes.txt"))
+        let draft = try newFile(in: window)
+        choose([path("one/notes.txt"), path("one/chosen.txt")])
+        NotificationCenter.default.post(name: .saveFile, object: nil)
+        wait(turns: 50) { self.text("one/chosen.txt") != nil }
+        XCTAssertEqual(refused, ["notes.txt"])
+        XCTAssertEqual(text("one/chosen.txt"), "a draft")
+        XCTAssertTrue(window.services.documents.all[path("one/chosen.txt")] === draft)
+        XCTAssertTrue(window.services.documents.all[path("one/notes.txt")] === deleted)
+        XCTAssertEqual(unsaved(window), ["edited"])
+    }
+
+    func testSaveAllAsksForEachNewFileUntilOneIsCancelled() throws {
+        let window = try open("one")
+        try edit(window, "one/notes.txt")
+        let first = try newFile(in: window)
+        NotificationCenter.default.post(name: .newFile, object: nil)
+        func drafts() -> [DocumentModel] { window.services.documents.all.values.filter(\.isUntitledDraft) }
+        wait { drafts().count == 2 }
+        let second = try XCTUnwrap(drafts().first { $0 !== first })
+        second.change(to: "another draft", basedOn: second.content)
+
+        // A second panel would find nothing to choose, and stop the test.
+        choose([nil])
+        NotificationCenter.default.post(name: .saveAllFiles, object: nil)
+        wait(turns: 50) { self.text("one/notes.txt") == "edited" }
+        XCTAssertEqual(places, [], "no panel opened")
+        XCTAssertEqual(text("one/notes.txt"), "edited")
+        XCTAssertEqual(unsaved(window).sorted(), ["a draft", "another draft"])
+        XCTAssertEqual(drafts().count, 2)
+
+        choose([path("one/chosen.txt"), nil])
+        NotificationCenter.default.post(name: .saveAllFiles, object: nil)
+        wait(turns: 50) { self.text("one/chosen.txt") != nil }
+        XCTAssertEqual(places, [])
+        XCTAssertEqual(text("one/chosen.txt"), "a draft")
+        XCTAssertEqual(unsaved(window), ["another draft"])
+        XCTAssertTrue(second.isUntitledDraft)
+    }
+
     /// Home and the New Project window open a project with the call at the end.
     private func waysToAnotherProject(from window: TestWindow) -> [(name: String, open: () -> Void)] {
         let two = path("two")

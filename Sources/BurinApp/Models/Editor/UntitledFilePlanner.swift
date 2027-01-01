@@ -40,14 +40,6 @@ enum UntitledFilePlanner {
         return path
     }
 
-    static func resolvedFirstSavePath(draftPath: String, proposedFileName: String) -> String {
-        let directory = (draftPath as NSString).deletingLastPathComponent
-        let fallbackName = URL(fileURLWithPath: draftPath).lastPathComponent
-        let trimmedName = proposedFileName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fileName = trimmedName.isEmpty ? fallbackName : (trimmedName as NSString).lastPathComponent
-        return (directory as NSString).appendingPathComponent(fileName)
-    }
-
     private static func normalizedExtension(_ ext: String) -> String {
         guard !ext.isEmpty else { return "" }
         return ext.hasPrefix(".") ? ext : ".\(ext)"
