@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import SwiftUI
 import XCTest
 @testable import BurinApp

@@ -7,7 +7,7 @@ import XCTest
 final class PressGestureTests: XCTestCase {
     private final class Presses { var count = 0 }
     private let presses = Presses()
-    private var window: NSWindow!
+    private var window: FrontWindow!
 
     private struct Row: View {
         let presses: Presses
@@ -23,10 +23,13 @@ final class PressGestureTests: XCTestCase {
         window = FrontWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 40), styleMask: [], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: Row(presses: presses, isDraggable: isDraggable))
-        settle()
+        window.takePresses()
     }
 
-    override func tearDown() async throws { window?.contentView = nil }
+    override func tearDown() async throws {
+        window?.orderOut(nil)
+        window?.contentView = nil
+    }
 
     func testAPressCountsOnceAndBeforeItIsLetGo() throws {
         show(isDraggable: false)
