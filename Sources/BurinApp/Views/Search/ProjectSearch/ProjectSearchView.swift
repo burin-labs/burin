@@ -212,7 +212,7 @@ struct ProjectSearchView: View {
                                         .font(.burin(BurinFontSize.label, weight: .semibold))
                                         .foregroundColor(BurinColors.accent)
                                         .lineLimit(1)
-                                        .onTapGesture {
+                                        .rowButton {
                                             selectedFilePath = fileResults.first?.filePath
                                         }
                                     Spacer()
@@ -233,8 +233,7 @@ struct ProjectSearchView: View {
                                 if !isCollapsed {
                                     ForEach(fileResults) { result in
                                         SearchResultRow(result: result)
-                                            .contentShape(Rectangle())
-                                            .onTapGesture {
+                                            .rowButton {
                                                 selectedFilePath = result.filePath
                                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                                                     NotificationCenter.default.post(
@@ -284,8 +283,6 @@ struct SearchResultRow: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 3)
-        .background(Color.clear)
-        .contentShape(Rectangle())
     }
 
     /// Render the exact match found by the worker, including regex and Unicode matches.

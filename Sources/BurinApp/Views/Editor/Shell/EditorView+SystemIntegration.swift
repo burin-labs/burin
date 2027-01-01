@@ -89,7 +89,7 @@ extension EditorView {
             }
             let normalizedPath = (path as NSString).standardizingPath
             openFile(at: normalizedPath)
-            selectedFilePath = normalizedPath
+            openToType(normalizedPath)
             isHomeTabActive = false
             fileSystem.revealFile(path: normalizedPath)
 

@@ -1,3 +1,4 @@
+import { may_show_file } from "../lib/host/file-access"
 import { GHOST_TEXT_CALL_ROLE, with_call_role } from "../lib/runtime/call-roles"
 import { apply_selected_model } from "../lib/runtime/model-selection"
 import "../lib/runtime/one-shot"
@@ -11,6 +12,11 @@ pipeline ghost_text(harness: Harness) {
   const _ = prepare_one_shot(harness)
   const ctx = pipeline_input(harness.env)
   guard ctx else {
+    pipeline_result(harness, "")
+    return
+  }
+  const path = to_string(ctx?.path ?? "")
+  if path != "" && !may_show_file(harness, path) {
     pipeline_result(harness, "")
     return
   }

@@ -33,6 +33,8 @@ class AutocompletePopup {
     private var currentCompletionTask: Task<Void, Never>?
 
     var isVisible: Bool { panel?.isVisible ?? false }
+    /// Shown, or asked for and not answered yet.
+    var isInUse: Bool { isVisible || currentCompletionTask != nil }
 
     /// Cancel any in-flight LSP completion request
     func cancelInFlightRequest() {

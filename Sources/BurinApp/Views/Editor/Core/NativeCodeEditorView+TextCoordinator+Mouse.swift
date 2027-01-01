@@ -318,6 +318,7 @@ extension NativeCodeEditorView.Coordinator {
         hoverTimer?.invalidate()
         hoverTimer = nil
         lastHoverCharIndex = -1
+        hoverRequest += 1
     }
 
     private func showHoverTooltip(at point: NSPoint, charIndex: Int, in textView: NSTextView) {
@@ -325,9 +326,10 @@ extension NativeCodeEditorView.Coordinator {
               let filePath else { return }
 
         let pos = textView.lspPosition(at: charIndex)
+        let request = hoverRequest
         Task { @MainActor in
             guard let result = await LSPManager.shared.hover(path: filePath, line: pos.line, character: pos.character),
-                  let window = textView.window else { return }
+                  let window = textView.window, self.hoverRequest == request else { return }
 
             let viewPoint = textView.convert(point, to: nil)
             let screenPoint = window.convertPoint(toScreen: viewPoint)
@@ -341,9 +343,10 @@ extension NativeCodeEditorView.Coordinator {
               let filePath else { return }
 
         let pos = textView.lspPosition(at: charIndex)
+        let request = hoverRequest
         Task { @MainActor in
             guard let result = await LSPManager.shared.hover(path: filePath, line: pos.line, character: pos.character),
-                  let window = textView.window else { return }
+                  let window = textView.window, self.hoverRequest == request else { return }
 
             let viewPoint = textView.convert(point, to: nil)
             let screenPoint = window.convertPoint(toScreen: viewPoint)

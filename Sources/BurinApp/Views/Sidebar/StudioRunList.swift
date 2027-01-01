@@ -113,9 +113,6 @@ struct StudioRunList: View {
                 .font(.burin(BurinFontSize.label))
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Show its events") { store.presentationMode = .inspect }
-                .buttonStyle(.burinStandard)
-                .controlSize(.small)
         }
     }
 
