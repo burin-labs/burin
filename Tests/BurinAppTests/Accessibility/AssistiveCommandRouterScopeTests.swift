@@ -79,8 +79,7 @@ final class AssistiveCommandRouterScopeTests: XCTestCase {
         // The router still returns true (it recognised the command), but
         // it must NOT post the notification.
         XCTAssertTrue(handled)
-        // Spin the runloop briefly so any erroneous post would land.
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+        // The router posts before it returns, so a wrong post has landed by now.
         XCTAssertFalse(fired.withLock { $0 }, "open-file outside project root must not post a notification")
         center.removeObserver(token)
     }
@@ -95,7 +94,6 @@ final class AssistiveCommandRouterScopeTests: XCTestCase {
         ) { _ in fired.withLock { $0 = true } }
         let url = try XCTUnwrap(URL(string: "burin://assistive/open-file?path=../../etc/passwd"))
         _ = AssistiveCommandRouter.route(url, notificationCenter: center)
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
         XCTAssertFalse(fired.withLock { $0 }, "../../ escape must be refused")
         center.removeObserver(token)
     }
@@ -111,7 +109,6 @@ final class AssistiveCommandRouterScopeTests: XCTestCase {
         ) { _ in fired.withLock { $0 = true } }
         let url = try XCTUnwrap(URL(string: "burin://assistive/open-file?path=src/main.swift"))
         _ = AssistiveCommandRouter.route(url, notificationCenter: center)
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
         XCTAssertFalse(fired.withLock { $0 }, "open-file with no project must be refused")
         center.removeObserver(token)
     }

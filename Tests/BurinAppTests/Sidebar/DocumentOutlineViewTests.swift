@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import SwiftUI
 import XCTest
 import BurinCore
@@ -113,14 +114,16 @@ final class DocumentOutlineViewTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = hosting
         OutlineSymbolRow.bodyEvaluations = 0
-        let deadline = Date().addingTimeInterval(0.5)
-        while Date() < deadline {
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        TestWait.until("the outline's rows", lastSeen: "\(OutlineSymbolRow.bodyEvaluations) rows") {
             hosting.layoutSubtreeIfNeeded()
+            return OutlineSymbolRow.bodyEvaluations > 5
+        }
+        TestWait.steady("the number of rows built") {
+            hosting.layoutSubtreeIfNeeded()
+            return OutlineSymbolRow.bodyEvaluations
         }
         window.contentView = nil
 
-        XCTAssertGreaterThan(OutlineSymbolRow.bodyEvaluations, 5, "The outline never drew its rows")
         XCTAssertLessThan(OutlineSymbolRow.bodyEvaluations, 100)
     }
 
@@ -149,14 +152,14 @@ final class DocumentOutlineViewTests: XCTestCase {
         XCTAssertEqual(lines.withLock { $0 }, [5])
 
         XCTAssertEqual(try XCTUnwrap(action("Collapse symbol", of: outer)).handler?(), true)
-        settle(window)
+        TestWait.until("the symbol collapsed") {
+            element("Jump to symbol Outer", in: window)?.accessibilityValue() as? String == "Collapsed"
+                && element("Jump to symbol inner", in: window) == nil
+        }
         let collapsed = try XCTUnwrap(element("Jump to symbol Outer", in: window))
-        XCTAssertEqual(collapsed.accessibilityValue() as? String, "Collapsed")
-        XCTAssertNil(element("Jump to symbol inner", in: window))
 
         XCTAssertEqual(try XCTUnwrap(action("Expand symbol", of: collapsed)).handler?(), true)
-        settle(window)
-        XCTAssertNotNil(element("Jump to symbol inner", in: window))
+        TestWait.until("the symbol inside shown again") { element("Jump to symbol inner", in: window) != nil }
         XCTAssertEqual(lines.withLock { $0 }, [5], "Collapsing must not move the editor")
     }
 
@@ -167,9 +170,9 @@ final class DocumentOutlineViewTests: XCTestCase {
         let header = try XCTUnwrap(element("Collapse outline", in: window))
         XCTAssertEqual(header.accessibilityRole(), .button)
         XCTAssertTrue(header.accessibilityPerformPress())
-        settle(window)
-        XCTAssertNotNil(element("Expand outline", in: window))
-        XCTAssertNil(element("Jump to symbol Outer", in: window))
+        TestWait.until("the outline closed") {
+            element("Expand outline", in: window) != nil && element("Jump to symbol Outer", in: window) == nil
+        }
     }
 
     @MainActor
@@ -204,17 +207,10 @@ final class DocumentOutlineViewTests: XCTestCase {
         window.contentView = NSHostingView(
             rootView: DocumentOutlineView(symbols: symbols, currentLine: 1, filePath: "/outline.ts")
         )
-        settle(window)
-        return window
-    }
-
-    @MainActor
-    private func settle(_ window: NSWindow) {
-        let deadline = Date().addingTimeInterval(0.4)
-        while Date() < deadline {
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
-            window.contentView?.layoutSubtreeIfNeeded()
+        for shown in symbols {
+            TestWait.until("\(shown.name) in the outline") { element("Jump to symbol \(shown.name)", in: window) != nil }
         }
+        return window
     }
 
     @MainActor
