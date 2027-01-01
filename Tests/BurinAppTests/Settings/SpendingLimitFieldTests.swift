@@ -1,0 +1,93 @@
+import AcceptanceSupport
+import AppKit
+import SwiftUI
+import XCTest
+@testable import BurinApp
+@testable import BurinCore
+
+/// Types into the real row, in a window that is never on screen.
+@MainActor
+final class SpendingLimitFieldTests: XCTestCase {
+    private var window: NSWindow!
+    private let file = URL(fileURLWithPath: AgentSettings.configPath())
+    private var before: Data?
+
+    override func setUp() async throws {
+        before = try? Data(contentsOf: file)
+    }
+
+    override func tearDown() async throws {
+        window?.contentViewController = nil
+        window = nil
+        if let before { try before.write(to: file) } else { try? FileManager.default.removeItem(at: file) }
+    }
+
+    /// The system's number field saved 125 for 1.25 in a German region.
+    func testBothDecimalMarksWorkInEveryRegionAndThousandsAreNotGuessed() throws {
+        for (region, mark) in [("de_DE", ","), ("en_US", ".")] {
+            let amounts: [(String, Double?)] = [
+                ("1.25", 1.25), ("1,25", 1.25), ("7.5", 7.5), ("120", 120),
+                ("1,250", nil), ("1.250", nil), ("1.250,00", nil), ("1,250.00", nil), ("", nil), ("0", nil), ("-1", nil)
+            ]
+            for (text, amount) in amounts {
+                let field = try type(text, region: region)
+                XCTAssertEqual(saved, 3, "\(text) was saved before it was finished")
+                window.makeFirstResponder(nil)
+                let shown = "\(amount ?? 3)".replacingOccurrences(of: ".0", with: "").replacingOccurrences(of: ".", with: mark)
+                TestWait.until("\(shown) for \(text) in \(region)", limit: 10, lastSeen: "\(field.stringValue), saved \(saved ?? 0)") {
+                    field.stringValue == shown && saved == amount ?? 3
+                }
+            }
+        }
+    }
+
+    func testEveryWayOutOfTheFieldSavesTheAmount() throws {
+        let ways: [(String, (NSWindow) -> Void)] = [
+            ("Return", { ($0.firstResponder as? NSTextView)?.doCommand(by: #selector(NSResponder.insertNewline(_:))) }),
+            ("closing Settings", { $0.close() }),
+            ("another window", { NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: $0) }),
+            ("another page", { $0.contentViewController = NSHostingController(rootView: Text("Other")) })
+        ]
+        for (name, leave) in ways {
+            try type("7.5", region: "en_US")
+            leave(window)
+            TestWait.until("the amount saved by \(name)") { saved == 7.5 }
+        }
+    }
+
+    private var saved: Double? { AgentSettings.load().spendingLimits.maxCostUsd }
+
+    /// Starts from a limit of 3 and replaces it letter by letter, as the keyboard does.
+    @discardableResult
+    private func type(_ text: String, region: String) throws -> NSTextField {
+        try AgentSettings.saveMaxCostUsd(3)
+        window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 120),
+                          styleMask: [.titled, .closable], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(
+            rootView: SpendingLimitSettingsRow().environment(\.locale, Locale(identifier: region)))
+        TestWait.until("the amount's field") { amountField() != nil }
+        let field = try XCTUnwrap(amountField())
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.selectAll(nil)
+        editor.deleteBackward(nil)
+        TestWait.steady("the empty field") { editor.string }
+        // Another window that closes meanwhile changes nothing.
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: NSWindow())
+        for letter in text {
+            editor.insertText(String(letter), replacementRange: editor.selectedRange())
+            TestWait.steady("the field") { editor.string }
+        }
+        XCTAssertEqual(editor.string, text, "the field changed what was typed")
+        return field
+    }
+
+    private func amountField() -> NSTextField? {
+        func search(_ view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable { return field }
+            return view.subviews.lazy.compactMap(search).first
+        }
+        return window.contentView.flatMap(search)
+    }
+}

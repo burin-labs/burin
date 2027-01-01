@@ -2993,6 +2993,12 @@
 "Speed %lld of 5, cost %lld of 5%@" = "Скорость %1$lld из 5, стоимость %2$lld из 5%3$@";
 "Speed %lld of 5, cost %lld of 5, %@" = "Скорость %1$lld из 5, стоимость %2$lld из 5, %3$@";
 "Spending limit:" = "Лимит расходов:";
+"Spending limit per session:" = "Лимит расходов на сеанс:";
+"In US dollars. When a session reaches this amount, the agent stops. Raise the limit, then send a message to continue. A reply that is already running keeps the old limit." = "В долларах США. Когда сеанс достигает этой суммы, агент останавливается. Чтобы продолжить, повысьте лимит и отправьте сообщение. Для уже выполняющегося ответа действует прежний лимит.";
+"Limit spending per session" = "Ограничить расходы на сеанс";
+"No limit" = "Без лимита";
+"Not saved. Enter an amount like %@, without a thousands separator." = "Не сохранено. Введите сумму, например %@, без разделителя тысяч.";
+"Change spending limit" = "Изменить лимит расходов";
 "Split Down" = "Разделить вниз";
 "Split Editor Down" = "Разделить редактор вниз";
 "Split Editor Right" = "Разделить редактор вправо";

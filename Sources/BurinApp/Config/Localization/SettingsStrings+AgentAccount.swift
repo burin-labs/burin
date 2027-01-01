@@ -48,6 +48,13 @@ extension SettingsL10n {
         static let defaultShell = String(localized: "Default shell:")
         static let maxAgentSteps = String(localized: "Max agent steps:")
         static let maxAgentStepsHelp = String(localized: "Maximum number of tool call iterations per message.")
+        static let spendingLimit = String(localized: "Spending limit per session:")
+        static let spendingLimitHelp = String(localized: "In US dollars. When a session reaches this amount, the agent stops. Raise the limit, then send a message to continue. A reply that is already running keeps the old limit.")
+        static let limitSpending = String(localized: "Limit spending per session")
+        static let noSpendingLimit = String(localized: "No limit")
+        static func spendingLimitNotSaved(example: String) -> String {
+            String(format: String(localized: "Not saved. Enter an amount like %@, without a thousands separator."), example)
+        }
         static let nameSessionsFromWork = String(localized: "Name sessions from the work")
         static let nameSessionsOnDevice = String(localized: "Name sessions on this device")
         static let useFirstLine = String(localized: "Use my first line")
