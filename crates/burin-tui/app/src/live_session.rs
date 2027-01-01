@@ -373,7 +373,7 @@ pub(crate) fn apply_session_startup(app: &mut App, startup: SessionStartup, inte
     // no-restore fallback is a separate identity mutation: a failed
     // `session/load` falls back to `session/new` here, and without this the
     // endpoint would keep answering for the session that failed to load.
-    app.refresh_session_control_identity();
+    app.active_session_changed();
     app.refresh_branches();
     // New-after-failed-Load pins lineage onto the freshly minted session.
     if let Some(parent) = parent_session_id {

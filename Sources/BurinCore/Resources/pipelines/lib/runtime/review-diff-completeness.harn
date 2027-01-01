@@ -51,20 +51,6 @@ pub fn review_diff_delivery_complete(raw: unknown) -> bool {
     && regex_match("^[0-9a-f]{64}$", delivery.sourceSha256 ?? "") != nil
 }
 
-pub fn review_diff_delivery_marker(raw: unknown) -> string {
-  if !review_diff_delivery_complete(raw) {
-    return ""
-  }
-  const delivery = schema_expect(raw, schema_of(ReviewDiffCoverage))
-  return "<!-- review-input: v1 ${delivery.sourceSha256} bytes:${delivery.wholeBytes} -->"
-}
-
-/** Older approvals without a measured source cannot establish an anchor. */
-pub fn review_diff_delivery_marker_present(body: string) -> bool {
-  return len(regex_captures("(?m)^<!-- review-input: v1 ([0-9a-f]{64}) bytes:([0-9]+) -->$", body))
-    == 1
-}
-
 pub fn review_diff_byte_count(text: string) -> int {
   return bytes_len(bytes_from_string(text))
 }

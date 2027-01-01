@@ -125,8 +125,9 @@ pub(crate) struct LspServerRegistry {
 
 impl LspServerRegistry {
     pub(crate) fn for_project(project_root: &Path, trusted: bool) -> Self {
-        let project_config_allowed =
-            trusted && burin_tui_util::workspace_authority::project_config_readable();
+        let project_config_allowed = trusted
+            && burin_tui_util::workspace_authority::WorkspaceAuthority::current()
+                .reads_project_config();
         let mut by_extension = BTreeMap::new();
         let builtins: Vec<ServerConfig> = serde_json::from_str(BUILTIN_SERVERS)
             .expect("BurinCore lsp-servers.json must be a valid server catalog");

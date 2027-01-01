@@ -86,6 +86,8 @@ pub enum Action {
     /// Carries no payload — the clipboard is read in `apply_action` (only the
     /// app layer reaches the OS clipboard / fs).
     PasteImage,
+    /// Switch to a model that can see the attached image (Ctrl+P).
+    SwitchToImageModel,
     /// Submit the composer buffer as a `session/prompt` or slash command.
     Submit,
     /// Hand the composer buffer to `$VISUAL`/`$EDITOR`.
@@ -864,6 +866,9 @@ fn raw_key_to_action(app: &App, key: KeyEvent) -> Action {
         KeyCode::Char(c) if alt && matches!(c, '1' | '2' | '3') => {
             Action::AcceptFollowUp((c as usize) - ('1' as usize))
         }
+        KeyCode::Char('p') if ctrl && image::images_need_another_model(app) => {
+            Action::SwitchToImageModel
+        }
         // Shift/Alt+Enter inserts a newline (multiline composer); a bare Enter
         // submits. Mirrors the TS prompt-input's soft-newline affordance.
         KeyCode::Enter if shift || alt => Action::Edit(EditOp::Newline),
@@ -1004,9 +1009,10 @@ pub fn apply_action(
         }
         Action::PasteImage => {
             app.refresh_selected_model_image_support(transport);
-            image::attach_clipboard_image(app);
+            image::attach_clipboard_image(app, transport);
             refresh_composer_menu(app);
         }
+        Action::SwitchToImageModel => image::switch_to_image_model(app, transport),
         Action::PastePrivateInput => {
             if app.pending_credential_entry.is_some() {
                 match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {

@@ -62,7 +62,6 @@ class ProjectDiffModel: ObservableObject {
     }
 
     var stagedCount: Int { changedFiles.filter { $0.isStaged }.count }
-    var unstagedCount: Int { changedFiles.filter { !$0.isStaged }.count }
 
     func configure(gitService: GitService, projectRoot: String) {
         self.gitService = gitService

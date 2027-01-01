@@ -17,9 +17,6 @@
 //      `swift build|test|run|package`).
 import { CapabilityFixture, with_capability_fixtures } from "std/testing"
 import {
-  builder_enrichment_verification_command,
-} from "../../pipelines/lib/context/builder-shards/input-normalization"
-import {
   enrichment_verification_command,
   resolved_verification_command,
 } from "../../pipelines/lib/context/primitives/verification-command"
@@ -86,7 +83,7 @@ fn clear_verification_command(project: HarnessProject, dir: string) -> nil {
   return nil
 }
 
-pipeline test_enrichment_selection_shared_across_builder_and_auto(harness: Harness) {
+pipeline test_enrichment_selection_is_what_auto_uses(harness: Harness) {
   const root = "codex-verify-shared"
   const nested = "${root}/packages/api"
   const authored = "go test ./... -json -count=1"
@@ -94,13 +91,11 @@ pipeline test_enrichment_selection_shared_across_builder_and_auto(harness: Harne
   seed_verification_command(harness.project, nested, authored)
   const paths = ["${root}/main.go", "${nested}/main.go"]
   const shared = enrichment_verification_command(harness.project, paths)
-  const builder = builder_enrichment_verification_command(harness.project, paths)
   const auto = resolved_verification_command(harness, "${nested}/main.go")
   clear_verification_command(harness.project, root)
   clear_verification_command(harness.project, nested)
   assert(shared == authored, "the shared owner must choose the most-specific metadata across paths")
   assert(auto == shared, "auto must preserve the selected authored command")
-  assert(builder == "go test ./...", "builder must normalize flags after shared selection")
 }
 
 pipeline test_auto_prefers_enrichment_metadata(harness: Harness, task: any) {

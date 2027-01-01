@@ -286,7 +286,9 @@ fn captured_model_children_keep_the_engine_store_after_project_inputs_change() {
     let guard = isolated_inputs();
     let home = tempfile::tempdir().unwrap();
     guard.set("BURIN_HOME", home.path());
+    guard.set("BURIN_TUI_CONFIG_DIR", home.path());
     let root = tempfile::tempdir().unwrap();
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&root.path().to_string_lossy());
     std::fs::write(
         root.path().join(".env"),
         "OPENAI_API_KEY=synthetic-engine-a\n",
@@ -387,6 +389,7 @@ fn isolated_inputs() -> burin_tui_util::test_env::EnvGuard {
             "BURIN_EVAL_DOTENV_PATH",
             "HARN_PROJECT_ROOT",
             "BURIN_HOME",
+            "BURIN_TUI_CONFIG_DIR",
             "BURIN_HARN_BINARY",
         ]
         .map(str::to_owned),
@@ -515,6 +518,7 @@ printf '%s\n' '{"schema_version":1,"connectors":[{"id":"github","installed":true
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
     guard.set("BURIN_HARN_BINARY", &binary);
     guard.set("BURIN_HOME", root.path());
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&root.path().to_string_lossy());
     guard.set("HARN_SECRET_PROVIDERS", "env,keyring");
     guard.set("OPENAI_API_KEY", "synthetic-withheld-key");
     store.set("HARN_SECRET_FILE_PATH", root.path().join("unselected"));
@@ -737,8 +741,12 @@ fn independent_model_children_use_each_commands_project_credentials() {
     let guard = isolated_inputs();
     let home = tempfile::tempdir().unwrap();
     guard.set("BURIN_HOME", home.path());
+    guard.set("BURIN_TUI_CONFIG_DIR", home.path());
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
+    for root in [&a, &b] {
+        burin_tui_util::workspace_trust::declare_trusted_for_run(&root.path().to_string_lossy());
+    }
     std::fs::write(
         a.path().join(".env"),
         "OPENAI_API_KEY=synthetic-project-a\nAWS_PROFILE=synthetic-profile-a\n",

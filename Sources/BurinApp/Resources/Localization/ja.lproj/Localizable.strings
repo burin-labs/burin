@@ -774,12 +774,14 @@
 "Commit" = "コミット";
 "Commit & Push" = "コミットしてプッシュ";
 "Commit Changes" = "変更をコミット";
+"Commit failed" = "コミットに失敗しました";
 "Commit message" = "コミットメッセージ";
 "Commit message..." = "コミットメッセージ...";
 "Commit..." = "コミット...";
 "Commits" = "コミット";
 "Commits: %lld" = "コミット: %1$lld";
 "Committed to " = "にコミット済み ";
+"Committed, but the push failed" = "コミットしましたが、プッシュに失敗しました";
 "Compact transcript before switching" = "切り替え前にトランスクリプトを圧縮";
 "Compare" = "比較";
 "Compare conflict" = "競合を比較";
@@ -1492,6 +1494,9 @@
 "Import community theme JSON files or share your own. Imported themes are stored under ~/.burin/themes/ and persist across launches." = "コミュニティテーマのJSONファイルをインポートするか、独自のテーマを共有してください。インポートしたテーマは ~/.burin/themes/ に保存され、起動をまたいで保持されます。";
 "Import context pack…" = "コンテキストパックをインポート…";
 "Import failed" = "インポートに失敗しました";
+"Pack imported" = "パックをインポートしました";
+"The steps in this pack were not run." = "このパックのステップは実行されていません。";
+"Steps in this pack:" = "このパックのステップ:";
 "Import or export this chat, create a task from it, or clear it" = "このチャットをインポートまたはエクスポートし、そこからタスクを作成するか、消去します";
 "Import session bundle..." = "セッションバンドルをインポート...";
 "Import theme..." = "テーマをインポート...";
@@ -1815,6 +1820,9 @@
 "Never refreshed" = "未更新";
 "New" = "新規";
 "New Canvas" = "新しいキャンバス";
+"New commits arrived. Check that your line comments are still on the right lines." = "新しいコミットがあります。行コメントが正しい行に付いているか確認してください。";
+"Files not shown by GitHub: %lld. You can comment or request changes, but not approve." = "GitHubが表示しないファイル: %1$lld。コメントや変更の依頼はできますが、承認はできません。";
+"The chat is busy. Try again when it has finished." = "チャットは処理中です。終わってからもう一度お試しください。";
 "New File" = "新規ファイル";
 "New File..." = "新規ファイル...";
 "New Folder" = "新規フォルダ";
@@ -1877,6 +1885,7 @@
 "No crystallization bundles" = "結晶化バンドルはありません";
 "No custom themes imported yet." = "カスタムテーマはまだインポートされていません。";
 "No debug session" = "デバッグセッションはありません";
+"No definition found" = "定義が見つかりません";
 "No delegated tasks" = "委任されたタスクはありません";
 "No diagnostics" = "診断はありません";
 "No directory context drift" = "ディレクトリのコンテキストドリフトはありません";
@@ -1900,6 +1909,7 @@
 "No harn.toml found in this workspace." = "このワークスペースに harn.toml が見つかりません。";
 "No hypothesis selected" = "仮説が選択されていません";
 "No importable settings found for this editor." = "このエディタにインポート可能な設定は見つかりませんでした。";
+"No information" = "情報がありません";
 "No inline diff summary" = "インライン差分の要約はありません";
 "No inline preview available — this repair will be requested from the server." = "インラインプレビューは利用できません — この修復はサーバーに要求されます。";
 "No install recipe for %@ on this OS." = "この OS には %1$@ 用のインストールレシピがありません。";
@@ -1944,6 +1954,7 @@
 "No recorded model calls in this run." = "この実行では記録されたモデル呼び出しはありません。";
 "No recorded retry attempts." = "記録された再試行はありません。";
 "No recorded runs" = "記録された実行はありません";
+"No references found" = "参照が見つかりません";
 "No registered local triggers." = "登録済みのローカルトリガーはありません。";
 "No remembered rules at this layer yet." = "このレイヤーにはまだ記憶されたルールがありません。";
 "No repair workers dispatched for this repo this sweep." = "このリポジトリの今回のスイープでは、修復ワーカーは派遣されていません。";
@@ -2351,12 +2362,14 @@
 "Publisher: %@" = "公開元: %1$@";
 "Publisher: %@ (first-party)" = "公開元: %1$@（ファーストパーティ）";
 "Pull" = "プル";
+"Pull failed" = "プルに失敗しました";
 "Pull request created." = "プルリクエストが作成されました。";
 "Pull requests" = "プルリクエスト";
 "Pull requests panel" = "プルリクエストパネル";
 "Purge all" = "すべて消去";
 "Purge all selected DLQ entries?" = "選択したすべての DLQ エントリを完全に削除しますか？";
 "Push" = "プッシュ";
+"Push failed" = "プッシュに失敗しました";
 "Pushed" = "プッシュ済み";
 "Queries" = "クエリ";
 "Question" = "質問";
@@ -2448,7 +2461,6 @@
 "Rejected (%lld)" = "却下済み（%1$lld）";
 "Rejection reasons" = "却下理由";
 "Relaunch" = "再起動";
-"Release %@" = "%1$@ を解放";
 "Release tag" = "リリースタグ";
 "Reload" = "再読み込み";
 "Reload changed files and branch status" = "変更されたファイルとブランチの状態を再読み込み";
@@ -3012,6 +3024,7 @@
 "Stage All" = "すべてステージング";
 "Stage Changes" = "変更をステージング";
 "Stage every unstaged file" = "未ステージのファイルをすべてステージング";
+"Stage failed" = "ステージングに失敗しました";
 "Stage file" = "ファイルをステージング";
 "Staged edits to the prompt files. The recorded run is unchanged until you keep them." = "プロンプトファイルへの編集をステージングしました。記録された実行内容は、保持するまで変更されません。";
 "Staged files: %lld" = "ステージング済みファイル: %1$lld";
@@ -3338,6 +3351,7 @@
 "Unsafe checkpoint path: %@" = "安全でないcheckpoint path: %1$@";
 "Unstage" = "ステージ解除";
 "Unstage All" = "すべてステージ解除";
+"Unstage failed" = "ステージング解除に失敗しました";
 "Unstage file" = "ファイルのステージングを解除";
 "Unsupported handoff envelope kind: %@." = "サポートされていないhandoff envelope kind: %1$@。";
 "Until %@" = "%1$@ まで";

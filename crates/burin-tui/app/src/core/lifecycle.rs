@@ -10,7 +10,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use super::app::{App, ApprovalReplyKind, PendingApproval, WaitingApproval};
+use super::app::{App, ApprovalReplyKind, PendingApproval};
+use super::approval::WaitingApproval;
 use super::runtime::AppInput;
 
 /// Status-bar text drawn the moment a quit is accepted, while the exit path
@@ -177,8 +178,7 @@ impl App {
     }
 
     /// Whether a new card waits: for the open one, which would never get its
-    /// answer, or for a key or secret being entered, whose Enter would answer
-    /// the card and whose text a question would show and send.
+    /// answer, or for a key or secret being entered.
     pub fn card_must_wait(&self) -> bool {
         self.approval.is_some() || self.pending_credential_entry.is_some()
     }

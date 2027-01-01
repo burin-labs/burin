@@ -433,7 +433,7 @@ impl App {
         // previous session refuses a controller naming this one. Same reason
         // lineage is re-hydrated just below: a session switch must not leave a
         // stale identity behind.
-        self.refresh_session_control_identity();
+        self.active_session_changed();
         // Re-hydrate lineage from the conversation artifact for THIS id so a
         // session switch cannot keep a stale parent from the prior session.
         // Callers that mint a continuation (fork / New-after-failed-Load) pin
@@ -462,6 +462,9 @@ impl App {
         )
         .ok()
         .flatten();
+        if stored.is_some() {
+            self.shown_chat_came_from_disk();
+        }
         self.runtime.reset();
         self.runtime.set_spend_limits(spend_limits);
         if let Some(micros) = stored.as_ref().and_then(|entry| entry.cost_usd_micros) {

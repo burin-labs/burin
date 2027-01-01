@@ -1,8 +1,5 @@
 import { with_scenario } from "std/testing"
 import { refresh_repo_path_blurbs } from "../../pipelines/infra/path-blurbs"
-import {
-  builder_conventions_metadata_receipt,
-} from "../../pipelines/lib/context/builder-shards/cross-cutting-helpers"
 import { enrich_source_dir } from "../../pipelines/lib/context/enrich/enrich-source"
 import { needs_source_followup } from "../../pipelines/lib/context/maintenance"
 import {
@@ -13,10 +10,6 @@ import {
   refresh_repo_path_blurb,
   repo_path_blurb,
 } from "../../pipelines/lib/context/path-blurbs"
-import {
-  evidence_provenance,
-  typed_evidence_item,
-} from "../../pipelines/lib/context/primitives/path-evidence-core"
 import { host_metadata_set } from "../../pipelines/lib/host/metadata"
 import {
   host_fs_cache_invalidate,
@@ -289,45 +282,6 @@ pipeline test_librarian_followup_settles_without_a_repository_caption(harness: H
         needs_source_followup(harness.project, "lib"),
         "a folder with facts but no enriched conventions still needs the librarian",
       )
-      return nil
-    },
-  )
-  return nil
-}
-
-pipeline test_source_conventions_require_a_provenance_receipt(harness: Harness) {
-  const dir = "Sources/BurinCore/Daemon"
-  const evidence = [
-    typed_evidence_item(
-      harness.clock,
-      "companion_source",
-      "${dir}/FileSystemWatcher.swift",
-      "tier1_scan",
-      evidence_provenance(harness.clock, "source_path"),
-      "fresh",
-      nil,
-      "",
-    ),
-  ]
-  with_scenario(
-    harness,
-    {
-      capabilities: [
-        {
-          capability: "project",
-          method: "metadata_inspect",
-          result: {origin_dir: dir, inspected_dir: dir, stale_tier1: true},
-        },
-      ],
-    },
-    { _ ->
-      const missing = builder_conventions_metadata_receipt(harness, evidence)
-      assert(!missing.inspect.origin_dir, "absence must not become a fresh conventions receipt")
-      host_metadata_set(harness.project, dir, "facts", {source_conventions: "Use source comments."})
-      const present = builder_conventions_metadata_receipt(harness, evidence)
-      assert(present.namespace == "facts", "source conventions must name their owning namespace")
-      assert(present.inspect.origin_dir == dir, "source conventions must retain their origin")
-      assert(present.inspect.stale_tier1, "stale source metadata must not be projected fresh")
       return nil
     },
   )

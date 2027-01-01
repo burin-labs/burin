@@ -26,7 +26,7 @@ use tokio::time::{interval, Duration, MissedTickBehavior};
 
 use burin_tui_headless::control_socket::RemoteControl;
 
-use super::app::WaitingApproval;
+use super::approval::WaitingApproval;
 use super::metadata_preparation::{defer_host_request, DeferredHostReply};
 use render_request::RenderRequest;
 

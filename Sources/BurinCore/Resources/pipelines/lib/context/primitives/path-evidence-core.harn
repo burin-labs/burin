@@ -348,11 +348,6 @@ pub fn evidence_project_dir(clock: HarnessClock, items: list) -> string {
   return select_discovery_value_by_role(clock, items, "project_dir")?.dir ?? ""
 }
 
-/** Read the preferred verification command from typed evidence. */
-pub fn evidence_verification_command(clock: HarnessClock, items: list) -> string {
-  return evidence_value_as_string(clock, items, "verification_command")
-}
-
 fn convention_field_freshness(provenance: dict) -> string {
   const {derived_at_hash: derived_hash = "", dir = ""} = provenance ?? {}
   guard derived_hash else {
@@ -541,20 +536,6 @@ pub fn evidence_exemplar_mappings(clock: HarnessClock, items: list) -> list {
   return grouped
 }
 
-/** Return discovery candidate directories from typed evidence. */
-pub fn discovery_dirs(clock: HarnessClock, items: list) -> list {
-  let dirs: list = []
-  for item in select_evidence(clock, items, "discovery_surface") {
-    if item?.value?.role == "candidate_dir" {
-      const dir = item?.value?.dir ?? ""
-      if dir && !dirs.contains(dir) {
-        dirs = dirs + [dir]
-      }
-    }
-  }
-  return dirs
-}
-
 /** Read sibling test-style paths from typed evidence. */
 pub fn evidence_test_style_paths(clock: HarnessClock, items: list) -> list {
   return select_evidence_values(clock, items, "sibling_pattern")
@@ -578,15 +559,6 @@ pub fn evidence_discovery_keywords(clock: HarnessClock, items: list) -> list {
 /** Read discovery sample paths from typed evidence. */
 pub fn evidence_discovery_sample_paths(clock: HarnessClock, items: list) -> list {
   return evidence_discovery_meta(clock, items)?.sample_paths ?? []
-}
-
-/** Return the first discovery candidate directory, or empty string. */
-pub fn first_discovery_dir(clock: HarnessClock, items: list) -> string {
-  const dirs = discovery_dirs(clock, items)
-  if (dirs.count ?? 0) > 0 {
-    return dirs[0]
-  }
-  return ""
 }
 
 /** Collect deduplicated candidate directories from typed evidence. */

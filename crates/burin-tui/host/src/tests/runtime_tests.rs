@@ -201,6 +201,7 @@ fn installed_unhealthy_service_reaches_pipeline_as_recovery_not_a_tool() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = TempDir::new().unwrap();
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
     let binary = dir.path().join("fake-harn.sh");
     let report = r#"{"schemaVersion":1,"ok":true,"data":{"schema_version":1,"connectors":[{"id":"duffel","installed":true,"usable":false,"status":"missing_auth","reason":"private diagnostic","missing_secrets":["duffel/token"],"service":{"name":"Duffel","description":"Flights"},"recovery":{"missing_auth":"Finish Duffel setup."}}]}}"#;
     std::fs::write(&binary, format!("#!/bin/sh\nprintf '%s\\n' '{report}'\n")).unwrap();

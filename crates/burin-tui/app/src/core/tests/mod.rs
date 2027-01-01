@@ -29,6 +29,7 @@ mod cancellation_disclosure;
 mod completion_judge_draft;
 mod consent_session_scope;
 mod custom_commands;
+mod doctor;
 mod final_reply;
 mod github_login_question;
 mod keybindings;
@@ -160,7 +161,9 @@ pub(super) fn permission_params(
     })
 }
 
+/// A folder's own catalog counts only once the folder is trusted.
 pub(super) fn write_provider_catalog(root: &std::path::Path, catalog: serde_json::Value) {
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&root.to_string_lossy());
     burin_tui_util::model_catalog::model_catalog_test_fixtures::write_fixture_catalog(
         &burin_tui_util::paths::project_provider_catalog_path(root),
         &catalog.to_string(),

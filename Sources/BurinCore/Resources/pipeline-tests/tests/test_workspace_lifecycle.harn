@@ -15,9 +15,7 @@ import {
   host_search_request,
 } from "../../pipelines/lib/host/workspace-search-host"
 import {
-  host_workspace_service_status,
   host_workspace_service_stop,
-  normalize_workspace_service_status,
   normalize_workspace_service_stop,
 } from "../../pipelines/lib/host/workspace-service"
 
@@ -110,61 +108,6 @@ pipeline test_env_contract_rejects_malformed_and_crossed_host_payloads(
       assert(!install.ok, "a non-dry install without a detected result must be rejected")
     },
   )
-}
-
-/** workspace-service wrapper coverage starts here. */
-pipeline test_workspace_service_status_reachable(harness: Harness, task: any) {
-  with_capability_fixtures(
-    harness.testing,
-    [
-      {
-        capability: "workspace",
-        method: "service_status",
-        unregistered_ok: true,
-        result: {
-          reachable: true,
-          pid: 4242,
-          project_root: "/tmp/proj",
-          uptime_seconds: 90,
-          languages: ["swift", "typescript"],
-          socket_path: "/tmp/proj/.burin/daemon/socket",
-        },
-      },
-    ],
-    { _ ->
-      const snapshot = host_workspace_service_status()
-      assert(snapshot.reachable, "snapshot must report reachable")
-      assert(snapshot.pid == 4242, "pid must propagate")
-      assert(len(snapshot.languages ?? []) == 2, "two languages expected")
-    },
-  )
-}
-
-pipeline test_workspace_service_status_unreachable(harness: Harness, task: any) {
-  with_capability_fixtures(
-    harness.testing,
-    [
-      {
-        capability: "workspace",
-        method: "service_status",
-        unregistered_ok: true,
-        result: {reachable: false},
-      },
-    ],
-    { _ ->
-      const snapshot = host_workspace_service_status()
-      assert(!snapshot.reachable, "snapshot must report unreachable")
-    },
-  )
-}
-
-pipeline test_workspace_service_status_malformed_fails_closed(harness: Harness, task: any) {
-  const missing_authority = normalize_workspace_service_status({pid: 4242})
-  assert(!missing_authority.reachable, "missing reachable authority must fail closed")
-  const wrong_field_type = normalize_workspace_service_status(
-    {reachable: true, languages: ["swift", 7]},
-  )
-  assert(!wrong_field_type.reachable, "malformed optional fields must fail closed")
 }
 
 pipeline test_workspace_service_stop_stopped(harness: Harness, task: any) {

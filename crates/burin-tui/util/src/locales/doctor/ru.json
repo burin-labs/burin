@@ -1,0 +1,23 @@
+{
+  "Engine check": "Проверка движка",
+  "Engine: answers": "Движок: отвечает",
+  "Engine: checking": "Движок: проверяется",
+  "Engine: no answer after 10 seconds. Run /restart-harn.": "Движок: нет ответа 10 секунд. Выполните /restart-harn.",
+  "Engine: not checked until the session starts": "Движок: не проверяется до начала сеанса",
+  "Engine: stopped. Run /restart-harn.": "Движок: остановлен. Выполните /restart-harn.",
+  "Folder: read-only. Run /trust to let Burin make changes.": "Папка: только чтение. Выполните /trust, чтобы разрешить Burin вносить изменения.",
+  "Folder: trusted": "Папка: доверенная",
+  "Saving conversations: failed. {reason}": "Сохранение бесед: ошибка. {reason}",
+  "Saving conversations: works": "Сохранение бесед: работает",
+  "Sign-in: checking {provider}": "Вход: проверяется {provider}",
+  "Sign-in: could not reach {provider}. Check that you are online and the address is right.": "Вход: не удалось связаться с {provider}. Проверьте подключение к сети и адрес.",
+  "Sign-in: no key for {provider}. Run /keys set {id} to add one.": "Вход: нет ключа для {provider}. Выполните /keys set {id}, чтобы добавить его.",
+  "Sign-in: not checked, because your privacy setting blocks {provider}. Run /setup privacy to change it.": "Вход: не проверен, так как настройка конфиденциальности блокирует {provider}. Выполните /setup privacy, чтобы изменить её.",
+  "Sign-in: the saved keys could not be read.": "Вход: не удалось прочитать сохранённые ключи.",
+  "Sign-in: {provider} accepts your key.": "Вход: {provider} принимает ваш ключ.",
+  "Sign-in: {provider} answered with status {status}. Try again later, or check your key.": "Вход: {provider} ответил со статусом {status}. Повторите попытку позже или проверьте ключ.",
+  "Sign-in: {provider} answers, but does not say whether your key works.": "Вход: {provider} отвечает, но не сообщает, работает ли ваш ключ.",
+  "Sign-in: {provider} answers.": "Вход: {provider} отвечает.",
+  "Sign-in: {provider} cannot be checked from here. Send a message to test it.": "Вход: {provider} нельзя проверить отсюда. Отправьте сообщение, чтобы проверить.",
+  "Sign-in: {provider} refused your key (status {status}). Run /keys set {id} to replace it.": "Вход: {provider} отклонил ваш ключ (статус {status}). Выполните /keys set {id}, чтобы заменить его."
+}
