@@ -36,6 +36,7 @@ async fn acp_startup_installs_memory_and_file_grants_in_both_launch_modes() {
         "BURIN_SKIP_KEYCHAIN",
         "BURIN_TEST_KEYCHAIN",
         "BURIN_HARN_SECRET_STORE_PATH",
+        "BURIN_CREDENTIAL_STORE_PATH",
         "BURIN_EVAL_ENV_FILE",
         "BURIN_CODE_INDEX_SESSION_WARM",
         "HARN_SECRET_PROVIDERS",
@@ -52,6 +53,7 @@ async fn acp_startup_installs_memory_and_file_grants_in_both_launch_modes() {
     let dotenv = root.join("empty.env");
     std::fs::write(&dotenv, "").unwrap();
     env.set("BURIN_HARN_SECRET_STORE_PATH", &path);
+    env.set("BURIN_CREDENTIAL_STORE_PATH", root.join("credentials.json"));
     env.set("BURIN_EVAL_ENV_FILE", &dotenv);
     env.set("BURIN_CODE_INDEX_SESSION_WARM", "0");
     env.set("HARN_STATE_DIR", root.join(".harn"));

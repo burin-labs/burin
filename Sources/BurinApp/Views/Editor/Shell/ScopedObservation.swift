@@ -44,7 +44,7 @@ private struct ObservedValueModifier<Object: ObservableObject, Value: Equatable>
 /// window by value. Everything else must reach it through objects it observes
 /// or bindings, which keep working without the parent. Zoom is always an
 /// input, because the parent may have made the fonts in `content`.
-struct RedrawBoundary<Inputs: Equatable, Content: View>: View, Equatable {
+struct RedrawBoundary<Inputs: Equatable & Sendable, Content: View>: View, Equatable {
     let inputs: Inputs
     private let zoom = BurinZoom.shared.all
     let content: Content

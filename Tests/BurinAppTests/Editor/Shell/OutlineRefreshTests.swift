@@ -151,12 +151,13 @@ final class OutlineRefreshTests: XCTestCase {
 
     /// The line a click on `name` sends the editor to.
     private func jumpLine(_ name: String) -> Int? {
-        var line: Int?
+        let line = MutexBox<Int?>(initialState: nil)
         let token = NotificationCenter.default.addObserver(forName: .editorScrollToLine, object: nil, queue: nil) {
-            line = $0.userInfo?["line"] as? Int
+            let sent = $0.userInfo?["line"] as? Int
+            line.withLock { $0 = sent }
         }
         defer { NotificationCenter.default.removeObserver(token) }
         _ = AccessibilityProbe.elements("Jump to symbol \(name)", in: window.hosting).first?.accessibilityPerformPress()
-        return line
+        return line.withLock { $0 }
     }
 }

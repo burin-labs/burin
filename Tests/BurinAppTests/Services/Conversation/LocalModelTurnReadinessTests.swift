@@ -87,10 +87,10 @@ final class LocalModelTurnReadinessTests: XCTestCase {
 
     private func makeManager(project: URL) async throws -> ConversationManager {
         _ = WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: project.path)
-        await ChatHistoryService.shared.configure(projectRoot: project.path)
-        _ = ChatHistoryService.shared.createConversation(title: "Local readiness")
         let manager = ConversationManager(defaults: try XCTUnwrap(TestUserDefaults.suite("LocalModelTurn-\(UUID())")))
         manager.configure(apiKey: "", projectRoot: project.path)
+        await manager.chatHistory.load()
+        manager.chatHistory.createConversation(title: "Local readiness")
         TestbenchRunSettingsStore.shared.configure(projectRoot: project.path)
         TestbenchRunSettingsStore.shared.setMode(.live)
         return manager

@@ -38,7 +38,7 @@ extension ConversationManager {
 
     private var canonicalRewindSessionId: String? {
         guard let id = savedChatID,
-              let history = ChatHistoryService.shared.conversation(id: id)?.history,
+              let history = chatHistory.conversation(id: id)?.history,
               history.source == .harnProjection else { return nil }
         return history.harnSessionId
     }
@@ -123,7 +123,7 @@ extension ConversationManager {
         if restoreFiles, case .plan(let approved) = preview.files {
             restore = .init(boundaryId: target.boundaryId, approved: approved)
         }
-        let sourceTitle = ChatHistoryService.shared.conversation(id: target.conversationId)?.title ?? SessionTitleNaming.placeholder
+        let sourceTitle = chatHistory.conversation(id: target.conversationId)?.title ?? SessionTitleNaming.placeholder
         let request = HarnRewindRequest(
             fork: HarnSessionForkRequest(
                 sourceSessionId: target.sessionId, selection: target.fork.selection, branchName: L10n.Rewind.branchName(sourceTitle)
@@ -197,13 +197,13 @@ extension ConversationManager {
         _ child: String, target: TurnRewindTarget, title: String?, operation: TurnRewindOperation
     ) async -> Bool {
         guard operation.isCurrent else { return false }
-        guard let forkId = await ChatHistoryService.shared.adoptForkedSession(
+        guard let forkId = await chatHistory.adoptForkedSession(
             sourceId: target.conversationId, parentID: target.sessionId, childSessionID: child, title: title
         ), operation.isCurrent else { return false }
-        ChatHistoryService.shared.activeConversationId = forkId
+        chatHistory.activeConversationId = forkId
         operation.adopt(forkId)
-        entries = ChatHistoryService.shared.restoreEntries(for: forkId)
-        restoreCanonicalTranscript(entries, sessionID: ChatHistoryService.shared.conversation(id: forkId)?.history.harnSessionId, conversationID: forkId)
+        entries = chatHistory.restoreEntries(for: forkId)
+        restoreCanonicalTranscript(entries, sessionID: chatHistory.conversation(id: forkId)?.history.harnSessionId, conversationID: forkId)
         rebuildMessageHistory()
         lastEditBatch = []
         undoneEditBatch = []
@@ -217,24 +217,27 @@ extension ConversationManager {
     @MainActor
     private final class TurnRewindOperation {
         private var conversationId: UUID
-        private var switches = ChatHistoryService.shared.activeConversationChanges
+        private let history: ChatHistoryService
+        private var switches: Int
         private weak var manager: ConversationManager?
         /// The folder the rewind's files belong to, whatever is open later.
         let workspaceRoot: String
         init(conversationId: UUID, manager: ConversationManager) {
             self.conversationId = conversationId
             self.manager = manager
+            history = manager.chatHistory
+            switches = history.activeConversationChanges
             workspaceRoot = manager.projectRoot
         }
         var isCurrent: Bool {
-            ChatHistoryService.shared.activeConversationId == conversationId
-                && ChatHistoryService.shared.activeConversationChanges == switches
+            history.activeConversationId == conversationId
+                && history.activeConversationChanges == switches
                 && manager?.projectRoot == workspaceRoot
         }
         /// The rewind's own switch to its fork moves the claim with it.
         func adopt(_ forkId: UUID) {
             conversationId = forkId
-            switches = ChatHistoryService.shared.activeConversationChanges
+            switches = history.activeConversationChanges
         }
     }
 

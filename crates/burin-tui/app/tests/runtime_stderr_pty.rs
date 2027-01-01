@@ -237,6 +237,31 @@ fn runtime_stderr_reaches_the_diagnostics_log_and_never_the_terminal() {
         retained.iter().any(|line| line.contains(SOURCE_TAG)),
         "a retained line does not name its source: {retained:?}"
     );
+
+    // --- A process that outlives the session and inherited the captured
+    // descriptor must not hold the quit open.
+    let log = home.path().join("outlived.log");
+    let capture = RuntimeStderrCapture::install_to(&log).expect("install the capture");
+    let mut outliving = std::process::Command::new("sleep")
+        .arg("20")
+        .spawn()
+        .expect("start a process that outlives the capture");
+    write_runtime_stderr(WARNING);
+    let closing = std::time::Instant::now();
+    drop(capture);
+    let closed_after = closing.elapsed();
+    outliving.kill().expect("stop the outliving process");
+    outliving.wait().expect("reap the outliving process");
+    assert!(
+        closed_after < Duration::from_secs(5),
+        "teardown waited {closed_after:?} for a process that inherited stderr"
+    );
+    let logged = std::fs::read_to_string(&log).expect("read the diagnostics log");
+    assert_eq!(
+        logged,
+        format!("[{SOURCE_TAG}] {WARNING}\n"),
+        "teardown must forward what was written before it and nothing of its own"
+    );
 }
 
 /// A crash while the TUI owns the screen has to reach a real terminal, so the

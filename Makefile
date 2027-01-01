@@ -90,9 +90,10 @@ tui-binary:
 	cd $(TUI) && $(SLOT) cargo build --locked -p burin-tui-app --bin burin
 
 # Without Rust edits, `make -o host-core -o tui-binary swift-test` reuses the
-# library and the binary that an earlier run built.
+# library and the binary that an earlier run built. The tests start the real
+# `burin`, which would otherwise open the saved keys of the person running them.
 swift-test: host-core tui-binary
-	BURIN_CLI_BINARY=$(CURDIR)/$(TUI)/target/debug/burin $(SLOT) swift test $(SWIFT_LINK) $(ARGS)
+	BURIN_SKIP_KEYCHAIN=1 BURIN_CLI_BINARY=$(CURDIR)/$(TUI)/target/debug/burin $(SLOT) swift test $(SWIFT_LINK) $(ARGS)
 
 # Every test a Mac can run without prompting. Run it before a merge: it includes
 # the tests that start a real agent, which CI's hosted Macs cannot run. The two

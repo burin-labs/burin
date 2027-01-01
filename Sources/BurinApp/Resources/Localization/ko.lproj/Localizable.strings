@@ -4003,3 +4003,7 @@
 "Toggle Comment" = "주석 전환";
 "Could not refresh your chats" = "채팅을 새로 고칠 수 없습니다";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "일부 채팅이 누락되었거나 오래되었을 수 있습니다. 열려 있는 채팅에는 영향이 없습니다.";
+"This chat’s messages could not be loaded. They are still saved on this Mac." = "이 채팅의 메시지를 불러올 수 없습니다. 메시지는 이 Mac에 그대로 저장되어 있습니다.";
+"“%@” could not be deleted. It is still saved on this Mac." = "‘%@’을(를) 삭제할 수 없습니다. 이 Mac에 그대로 저장되어 있습니다.";
+"“%@” could not be renamed." = "‘%@’의 이름을 변경할 수 없습니다.";
+"Loading messages…" = "메시지를 불러오는 중…";

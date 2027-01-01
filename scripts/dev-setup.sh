@@ -6,7 +6,6 @@ SOURCE_TREE="${CODEX_SOURCE_TREE_PATH:-$ROOT_DIR}"
 cd "$ROOT_DIR"
 
 SETUP_STATE_DIR="${BURIN_CODEX_SETUP_STATE_DIR:-$ROOT_DIR/.codex/dev-setup}"
-BUILD_SEED_STORAGE_ROOT="${BURIN_BUILD_TREE_SEED_STORAGE_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/burin/dev-setup}"
 NODE_ONLY=0
 
 if [[ "${1:-}" == "--node-only" ]]; then
@@ -367,8 +366,6 @@ setup_env_file
 configure_git_status_cache
 
 if have swift; then
-  swift_profile="${BURIN_SWIFT_BUILD_PROFILE:-debug}"
-  swift_scratch="${SWIFT_BUILD_SCRATCH_PATH:-$ROOT_DIR/.build/codex}"
   swift_resolve_fp="$(hash_setup_inputs swift-resolve-locked Package.swift Package.resolved)"
   run_setup_step \
     "Resolving Swift package dependencies" \
@@ -377,29 +374,8 @@ if have swift; then
     -- swift package --disable-automatic-resolution resolve
 
   if truthy "${BURIN_CODEX_WARM_BUILDS:-0}" || truthy "${BURIN_CODEX_WARM_SWIFT_BUILD:-0}"; then
-    # shellcheck source=scripts/ci-resource-limits.sh
-    source "$ROOT_DIR/scripts/ci-resource-limits.sh"
-    # SwiftPM owns source invalidation inside the cloned graph, so never expose
-    # a prior worktree's linked products without immediately completing this
-    # worktree's canonical link step.
-    if [[ -x ./scripts/build-tree-seed.sh ]]; then
-      ./scripts/build-tree-seed.sh restore swift "${swift_profile}" \
-        "${swift_scratch}" "${BUILD_SEED_STORAGE_ROOT}"
-    fi
-    swift_warm_fp="$(hash_setup_inputs "swift-warm-${swift_profile}" Package.swift Package.resolved Sources scripts/ci-resource-limits.sh)"
-    run_setup_step \
-      "Warming Swift build cache -> ${swift_scratch}" \
-      "${SETUP_STATE_DIR}/swift-warm-${swift_warm_fp}.stamp" \
-      "${swift_scratch}" \
-      -- ci_resource_limits_swiftpm build \
-        --scratch-path "$swift_scratch" \
-        --disable-automatic-resolution \
-        --configuration "${swift_profile}" \
-        --product burin-gauntlet
-    if [[ -x ./scripts/build-tree-seed.sh ]]; then
-      ./scripts/build-tree-seed.sh publish swift "${swift_profile}" \
-        "${swift_scratch}" "${BUILD_SEED_STORAGE_ROOT}"
-    fi
+    log "Warming Swift build cache"
+    make swift-build
   fi
 else
   warn "swift not found; skipping Swift dependency resolution"
@@ -412,29 +388,15 @@ verify_swiftlint_pin
 setup_compiler_cache
 
 if have cargo; then
-  # Cargo resolves a relative target directory from its working directory. The
-  # actual commands below run in crates/burin-tui, so normalize through the
-  # same owner before the seed tool observes the path.
-  CARGO_TARGET_DIR="$(./scripts/tui-cargo.sh target-dir)"
-  export CARGO_TARGET_DIR
-  rust_profile="${BURIN_RUST_BUILD_PROFILE:-dev}"
   rust_fetch_fp="$(hash_setup_inputs rust-fetch crates/burin-tui/Cargo.toml crates/burin-tui/Cargo.lock)"
   run_setup_step \
-    "Fetching Rust TUI dependencies -> ${CARGO_TARGET_DIR}" \
+    "Fetching Rust TUI dependencies" \
     "${SETUP_STATE_DIR}/rust-fetch-${rust_fetch_fp}.stamp" \
     -- bash -c 'cd crates/burin-tui && cargo fetch --locked'
 
   if truthy "${BURIN_CODEX_WARM_BUILDS:-0}" || truthy "${BURIN_CODEX_WARM_RUST_BUILD:-0}"; then
-    rust_output_dir="${rust_profile}"
-    [[ "${rust_profile}" == "dev" ]] && rust_output_dir="debug"
-    rust_warm_fp="$(hash_setup_inputs "rust-warm-${rust_profile}" crates/burin-tui/Cargo.toml crates/burin-tui/Cargo.lock crates/burin-tui)"
-    # $1 belongs to the bash -c argv boundary.
-    # shellcheck disable=SC2016
-    run_setup_step \
-      "Warming Rust TUI build cache" \
-      "${SETUP_STATE_DIR}/rust-warm-${rust_warm_fp}.stamp" \
-      "${CARGO_TARGET_DIR}/${rust_output_dir}" \
-      -- ./scripts/tui-cargo.sh build --workspace --profile "${rust_profile}"
+    log "Warming Rust TUI build cache"
+    make build
   fi
 else
   warn "cargo not found; skipping Rust TUI dependency fetch"

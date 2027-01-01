@@ -4003,3 +4003,7 @@
 "Toggle Comment" = "Alternar comentario";
 "Could not refresh your chats" = "No se pudieron actualizar tus chats";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Es posible que falten chats o que estén desactualizados. El chat abierto no se ve afectado.";
+"This chat’s messages could not be loaded. They are still saved on this Mac." = "No se pudieron cargar los mensajes de este chat. Siguen guardados en este Mac.";
+"“%@” could not be deleted. It is still saved on this Mac." = "No se pudo eliminar «%@». Sigue guardado en este Mac.";
+"“%@” could not be renamed." = "No se pudo cambiar el nombre de «%@».";
+"Loading messages…" = "Cargando mensajes…";

@@ -13,7 +13,7 @@ mod common;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use common::with_hermetic_burin_home;
@@ -49,7 +49,7 @@ fn a_harn_child_does_not_outlive_a_killed_burin() {
     std::fs::set_permissions(&harn, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let pidfile = dir.path().join("child.pid");
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     command
         .args(["headless", "persona", "list"])
         .current_dir(&project)

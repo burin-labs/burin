@@ -140,13 +140,13 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             // Save conversation state on app quit
             if let id = conversation.savedChatID {
-                ChatHistoryService.shared.flushPendingSave()
+                conversation.chatHistory.flushPendingSave()
                 let children = SubagentCheckpointBuilder.checkpointChildren(
                     trace: conversation.runtimeState.pipelineTrace,
                     transcriptStore: conversation.transcriptStore,
-                    existing: ChatHistoryService.shared.conversation(id: id)?.children
+                    existing: conversation.chatHistory.conversation(id: id)?.children
                 )
-                ChatHistoryService.shared.saveEntriesImmediately(
+                conversation.chatHistory.saveEntriesImmediately(
                     conversation.entries,
                     for: id,
                     tokenCount: conversation.runtimeState.estimatedTokensUsed,

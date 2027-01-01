@@ -13,12 +13,14 @@ final class ComposerDraft: ObservableObject {
     @Published var text = ""
 }
 
-/// Owns the draft and its mention popup without publishing their changes.
-/// `ComposerScope` observes them where they are drawn.
+/// Owns the message being written. The draft and its mention popup do not publish
+/// their changes here: `ComposerScope` observes them where they are drawn.
 @MainActor
 final class ComposerState: ObservableObject {
     let draft = ComposerDraft()
     let mentions = MentionAutocompleteManager()
+    /// Images to send, as PNG.
+    @Published var images: [Data] = []
 
     var textBinding: Binding<String> {
         Binding(get: { self.draft.text }, set: { self.draft.text = $0 })
