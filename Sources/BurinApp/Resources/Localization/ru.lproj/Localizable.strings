@@ -866,7 +866,6 @@
 "Copy message only" = "Копировать только сообщение";
 "Copy receipt id" = "Копировать ID квитанции";
 "Copy request ID %@" = "Копировать ID запроса %1$@";
-"Copy request JSON for this call" = "Копировать JSON запроса для этого вызова";
 "Copy row" = "Копировать строку";
 "Copy run as JSON Lines" = "Копировать запуск как JSON Lines";
 "Copy session ID" = "Копировать ID сессии";
@@ -2303,7 +2302,6 @@
 "Previous match" = "Предыдущее совпадение";
 "Previous response variant" = "Предыдущий вариант ответа";
 "Previous tab" = "Предыдущая вкладка";
-"Print or Save as PDF…" = "Напечатать или сохранить как PDF…";
 "Priority" = "Приоритет";
 "Privacy" = "Конфиденциальность";
 "Privacy is allowed; this does not confirm that the model is reachable." = "Конфиденциальность разрешена; это не подтверждает, что модель доступна.";

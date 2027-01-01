@@ -165,7 +165,7 @@ struct StudioRecordPanel: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("studio.record.progress")
             Spacer()
-            Button("Stop") { store.stopRecording() }
+            Button("Stop") { store.stopRun() }
                 .buttonStyle(.burinStandard)
                 .controlSize(.small)
                 .accessibilityIdentifier("studio.record.stop")

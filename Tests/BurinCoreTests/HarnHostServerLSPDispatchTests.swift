@@ -31,9 +31,6 @@ final class HarnHostServerLSPDispatchTests: XCTestCase {
         func gotoDefinition(path: String, line: Int, character: Int) async -> [LSPLocation] { [] }
         func findReferences(path: String, line: Int, character: Int) async -> [LSPLocation] { [] }
         func hover(path: String, line: Int, character: Int) async -> LSPHoverResult? { nil }
-        func rename(path: String, line: Int, character: Int, newName: String) async -> LSPWorkspaceEdit? { nil }
-        func codeActions(path: String, range: LSPRange, diagnostics: [LSPDiagnostic]) async -> [LSPCodeAction] { [] }
-        func workspaceSymbols(query: String) async -> [LSPSymbolInfo] { [] }
 
         func diagnostics(path: String) async {
             state.withLock {

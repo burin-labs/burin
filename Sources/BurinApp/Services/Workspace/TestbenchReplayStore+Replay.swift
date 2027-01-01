@@ -65,8 +65,6 @@ extension TestbenchReplayStore {
             return
         }
         let originalDir = URL(fileURLWithPath: originalTape).deletingLastPathComponent()
-        let replayDir = Self.replayDirectory(for: originalDir)
-        let replayTape = replayDir.appendingPathComponent("run.tape").path
         let editsFile = FileManager.default.temporaryDirectory
             .appendingPathComponent("burin-studio-edits-\(UUID().uuidString).json")
         do {
@@ -75,50 +73,27 @@ extension TestbenchReplayStore {
             sourceStatus = String(localized: "Couldn't prepare the replay: \(error.localizedDescription)")
             return
         }
-        var arguments = ["headless", "--project", projectRoot, "--print-json"]
-        if WorkspaceTrustStore.effectiveTrustLevel(projectRoot: projectRoot) == .trusted {
-            arguments.append("--trust-workspace")
-        }
-        arguments += ["agent", "--branch-from", originalDir.path, "--prompt-edits", editsFile.path,
-                      "--record-tape", replayDir.path]
-        if let mode = studioRun?.mode, !mode.isEmpty { arguments += ["--mode", mode] }
-        let invocation = BoundedCLIProcessInvocation(
-            binaryPath: binary, arguments: arguments, projectRoot: projectRoot,
-            environment: ProcessInfo.processInfo.environment, timeoutSeconds: 4 * 60 * 60,
-            maximumLineBytes: 16 << 20
+        let mode = studioRun.map(\.mode) ?? ""
+        let base = originalDir.lastPathComponent.components(separatedBy: "-replay-")[0]
+        let run = StudioRunProcess(
+            binary: binary, projectRoot: projectRoot,
+            directory: StudioRunProcess.directory(in: originalDir.deletingLastPathComponent(), prefix: "\(base)-replay"),
+            arguments: ["--branch-from", originalDir.path, "--prompt-edits", editsFile.path] + (mode.isEmpty ? [] : ["--mode", mode])
         )
-        replay = StudioReplay(originalTapePath: originalTape, replayTapePath: replayTape, edits: edits,
+        replay = StudioReplay(originalTapePath: originalTape, replayTapePath: run.tape.path, edits: edits,
                               expectedFirstLiveCall: nil, phase: .running(callsSoFar: 0))
         sourceStatus = nil
-        replayTask = Task { [weak self] in
+        runTask = Task { [weak self] in
             let expected = await Task.detached(priority: .utility) {
                 Self.firstEditedCall(in: timeline, edits: edits)
             }.value
             self?.updateReplay(originalTape) { $0.expectedFirstLiveCall = expected }
-            let output = StudioOutputBuffer()
-            let progress = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    let calls = await Task.detached(priority: .utility) {
-                        (try? RunTimeline.index(tapeAt: URL(fileURLWithPath: replayTape)))?.modelCalls.count
-                    }.value
-                    guard let calls, !Task.isCancelled else { continue }
-                    self?.updateReplay(originalTape) { replay in
-                        if replay.isRunning { replay.phase = .running(callsSoFar: calls) }
-                    }
-                }
+            let ending = await run.run { [weak self] calls in
+                self?.updateReplay(originalTape) { if $0.isRunning { $0.phase = .running(callsSoFar: calls) } }
             }
-            let result = await BoundedCLIProcessRunner.runStreamingStandardOutput(invocation) { output.append($0) }
-            progress.cancel()
             try? FileManager.default.removeItem(at: editsFile)
-            await self?.finishReplay(originalTape: originalTape, replayDir: replayDir,
-                                     exitCode: result.exitCode, stopped: Task.isCancelled, output: output.text)
+            await self?.finishReplay(originalTape: originalTape, replayTape: run.tape, ending: ending)
         }
-    }
-
-    /// Stop the replay: the child is terminated and the replay reads as stopped.
-    func stopReplay() {
-        replayTask?.cancel()
     }
 
     func dismissReplay() {
@@ -150,18 +125,17 @@ extension TestbenchReplayStore {
         return keepEdits(replay.edits)
     }
 
-    private func finishReplay(originalTape: String, replayDir: URL, exitCode: Int32, stopped: Bool, output: String) async {
-        let resultURL = replayDir.appendingPathComponent(StudioRunFile.resultFileName)
-        let replayTape = replayDir.appendingPathComponent("run.tape")
+    private func finishReplay(originalTape: String, replayTape: URL, ending: StudioRunProcess.Ending) async {
         let loaded = await Task.detached(priority: .userInitiated) {
-            let result = (try? Data(contentsOf: resultURL)).flatMap { try? StudioRunResult.decode($0) }
+            let result = StudioRunResult.load(tapePath: replayTape.path)
             let originalResult = StudioRunResult.load(tapePath: originalTape)
             let original = try? RunTimeline.index(tapeAt: URL(fileURLWithPath: originalTape))
             let replay = try? RunTimeline.index(tapeAt: replayTape)
             return (result, originalResult, original, replay)
         }.value
         let (result, originalResult, original, replayTimeline) = loaded
-        let outcome = StudioReplayOutcome.classify(result: result, exitCode: exitCode, stopped: stopped, output: output)
+        let outcome = StudioReplayOutcome.classify(
+            result: result, exitCode: ending.exitCode, stopped: ending.stopped, output: ending.output)
         updateReplay(originalTape) { replay in
             replay.result = result
             replay.phase = .finished(outcome)
@@ -179,16 +153,6 @@ extension TestbenchReplayStore {
         guard var current = replay, current.originalTapePath == originalTape else { return }
         change(&current)
         replay = current
-    }
-
-    /// A new directory beside the original, named for it and the time.
-    nonisolated static func replayDirectory(for original: URL) -> URL {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let base = original.lastPathComponent.components(separatedBy: "-replay-").first ?? original.lastPathComponent
-        return original.deletingLastPathComponent()
-            .appendingPathComponent("\(base)-replay-\(formatter.string(from: Date()))", isDirectory: true)
     }
 
     /// The first model call whose prompts carry a staged edit.
