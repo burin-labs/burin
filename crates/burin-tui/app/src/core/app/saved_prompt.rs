@@ -58,7 +58,13 @@ impl App {
         pending.save = PromptSave::Stored(None);
         let ticket = pending.ticket;
         let echoed_message_id = pending.echoed_message_id.clone();
-        let request = self.session_id.as_ref().map(|session_id| {
+        let typed_prompt = pending.typed_prompt.clone();
+        // The place in the history is only valid in the conversation it names.
+        let session_id = pending
+            .session_id
+            .as_ref()
+            .filter(|session_id| self.session_id.as_ref() == Some(*session_id));
+        let request = session_id.map(|session_id| {
             transport.request(
                 burin_tui_protocol::method::SESSION_TRUNCATE,
                 burin_tui_protocol::session_truncate_params(session_id, index, "prompt_taken_back"),
@@ -69,10 +75,30 @@ impl App {
                 let pending = PendingCommandResponse::TakeBackPrompt {
                     ticket,
                     echoed_message_id,
+                    typed_prompt,
                 };
                 self.pending_command_responses.insert(id, pending);
             }
             _ => super::super::actions::finish_take_back(self, ticket, false),
+        }
+    }
+
+    /// Harn confirmed a removal after the time limit, when the message already
+    /// showed as staying. It is gone from the history, so it goes from the
+    /// screen; its text returns unless something was typed or sent since.
+    /// Otherwise Up recalls it.
+    pub(super) fn prompt_removed_late(&mut self, echoed_message_id: &str, typed_prompt: &str) {
+        let newest = self
+            .timeline
+            .messages()
+            .filter(|message| message.role == MessageRole::User)
+            .last()
+            .is_some_and(|message| message.id == echoed_message_id);
+        if !self.timeline.retract_message(echoed_message_id) {
+            return;
+        }
+        if newest && self.composer.is_empty() && self.composer.images().is_empty() {
+            self.composer.set_text(typed_prompt);
         }
     }
 

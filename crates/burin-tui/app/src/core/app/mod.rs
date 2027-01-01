@@ -1166,11 +1166,10 @@ impl App {
             PendingCommandResponse::TakeBackPrompt {
                 ticket,
                 echoed_message_id,
+                typed_prompt,
             } => {
                 super::actions::finish_take_back(self, ticket, true);
-                // An answer after the time limit: the message is gone from the
-                // history, so it goes from the screen. Up still recalls it.
-                self.timeline.retract_message(&echoed_message_id);
+                self.prompt_removed_late(&echoed_message_id, &typed_prompt);
                 true
             }
             PendingCommandResponse::ForkSession => {

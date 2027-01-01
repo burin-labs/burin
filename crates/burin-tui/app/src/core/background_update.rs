@@ -68,6 +68,9 @@ pub struct PendingCheckpointSubmission {
     pub ticket: u64,
     /// Whether the message is in the history already.
     pub save: PromptSave,
+    /// The conversation it was sent in. Another one may be shown by the time
+    /// Harn answers.
+    pub session_id: Option<String>,
     /// Set when `/retry` sends a stored message again: the id it is stored
     /// under. Harn has its content, attachments included.
     pub retry_of: Option<String>,

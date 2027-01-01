@@ -700,9 +700,31 @@ fn esc_takes_a_stored_message_out_of_the_history_first() {
         if removed.is_none() {
             app.handle_command_response(&request, &serde_json::json!({}));
             assert_eq!(user_bubbles(&app, "run the tests"), 0);
-            assert_eq!(app.composer.text(), "");
+            assert_eq!(app.composer.text(), "run the tests");
         }
     }
+}
+
+/// Esc, then another conversation opens before Harn answers the save. The place
+/// it names belongs to the first one, so nothing may be cut from the second.
+#[test]
+fn a_late_answer_never_cuts_another_conversation() {
+    let repo = init_git_repo();
+    let (transport, mut request_rx) = ChannelTransport::for_test();
+    let mut app = app_in_repo(repo.path());
+    app.composer.set_text("run the tests");
+    submit_prompt(&mut app, &transport).expect("submit");
+    apply_action(&mut app, &transport, Action::CancelTurn).expect("cancel");
+
+    app.session_id = Some("sess-other".to_string());
+    answer_save(
+        &mut app,
+        serde_json::json!({"saved": true, "messageIndex": 0}),
+    );
+    app.request_prompt_take_back(&transport);
+
+    assert!(sent_params(&mut request_rx, "session/truncate").is_empty());
+    assert!(!app.turn_in_flight());
 }
 
 /// A stored message whose checkpoint failed stays and can be sent again. Harn

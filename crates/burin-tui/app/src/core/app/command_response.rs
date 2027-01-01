@@ -45,6 +45,7 @@ pub enum PendingCommandResponse {
     TakeBackPrompt {
         ticket: u64,
         echoed_message_id: String,
+        typed_prompt: String,
     },
     CanonicalForkHistory(canonical_fork::CanonicalForkRequest),
     ForkSession,
