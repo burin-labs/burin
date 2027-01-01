@@ -52,11 +52,12 @@ final class DocumentSyntax {
         noteUse(of: text)
         guard !isBehind else { return nil }
         let answer = MutexBox<[SyntaxSpan]>(initialState: [])
-        // Waiting for a work item lends it the main thread's priority.
-        let work = DispatchWorkItem { [worker] in
+        let job: @Sendable () -> Void = { [worker] in
             let spans = worker.spans(for: text, language: language, in: range)
             answer.withLock { $0 = spans }
         }
+        // Waiting for a work item lends it the main thread's priority.
+        let work = DispatchWorkItem(block: job)
         worker.queue.async(execute: work)
         if work.wait(timeout: .now() + longestWait) == .success { return answer.withLock { $0 } }
         isBehind = true

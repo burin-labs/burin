@@ -672,7 +672,8 @@ final class NativeEditorDocumentView: NSView {
     let minimumTextWidth: CGFloat = 240
     private var lastResolvedTextWidth: CGFloat = 0
     private var lastMeasuredContentHeight: CGFloat = 0
-    private var isFillingLayout = false
+    /// Until this is false again the document's height is partly a guess.
+    private(set) var isFillingLayout = false
     private var isPlacingText = false
     /// The line at the top of the view, kept there while layout is unfinished.
     /// Nil at the very top of the document.
@@ -795,10 +796,8 @@ final class NativeEditorDocumentView: NSView {
 
     private func layOutSlice() {
         guard hasTextWithoutLayout else {
-            // Something else finished the layout; the reader may have moved on.
             isFillingLayout = false
-            heldLine = nil
-            return applyContentHeight(measuredTextContentHeight())
+            return useFinishedLayout()
         }
         var isAdvancing = false
         placeText {
@@ -811,6 +810,22 @@ final class NativeEditorDocumentView: NSView {
             isFillingLayout = false
             applyContentHeight(measuredTextContentHeight())
             heldLine = nil
+        }
+    }
+
+    /// TextKit, or a scroll, can lay out the last of the text before a slice
+    /// does. The reader may have moved on, so the held line is not put back, but
+    /// the end of the file stays on screen when its height turns out larger.
+    private func useFinishedLayout() {
+        heldLine = nil
+        guard let clipView = scrollView?.contentView else { return }
+        let isAtEnd = clipView.bounds.minY > 0 && clipView.bounds.maxY >= frame.height - 1
+        placeText {
+            applyContentHeight(measuredTextContentHeight())
+            if isAtEnd {
+                clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: max(0, frame.height - clipView.bounds.height)))
+                synchronizeScrollViewChrome()
+            }
         }
     }
 
@@ -931,6 +946,7 @@ final class NativeEditorDocumentView: NSView {
     /// text has no layout yet. The document already has its full height, but
     /// TextKit still guesses that the text ends well above that.
     func showTextAtScrollPosition() {
+        if isFillingLayout, !hasTextWithoutLayout, !isPlacingText { return useFinishedLayout() }
         guard !isPlacingText, !textView.isRestoringResponderState, hasTextWithoutLayout,
               let scrollView, let coordinator = textView.editorCoordinator
         else { return }

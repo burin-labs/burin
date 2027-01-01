@@ -260,6 +260,22 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         XCTAssertLessThanOrEqual(harness.lastLineGapToVisibleBottom, 48)
     }
 
+    /// TextKit lays out text by itself when the Mac is idle. The document's
+    /// height is then still a guess until the editor's next turn.
+    func testTheEndOfTheScrollBarIsTheEndOfTheFileOnceLayoutIsDone() {
+        for isScrolledFirst in [false, true] {
+            let harness = EditorLargeFileHarness(content: Self.wrappedContent)
+            harness.renderFirstScreen()
+            XCTAssertNotNil(harness.unlaidCharacter)
+            if isScrolledFirst { harness.setScrollOffsetY(harness.maxScrollOffsetY) }
+            harness.layOutWholeFile()
+            if !isScrolledFirst { harness.setScrollOffsetY(harness.maxScrollOffsetY) }
+            harness.finishLayout()
+            XCTAssertEqual(harness.visibleLines.upperBound, 50_000, "scrolled first: \(isScrolledFirst)")
+            XCTAssertLessThanOrEqual(harness.lastLineGapToVisibleBottom, 48)
+        }
+    }
+
     /// Folding lays the whole file out at once, which moves the text on screen
     /// when lines above it are hidden or their heights were only estimated.
     func testFoldingKeepsTheTextOnScreenInPlace() {

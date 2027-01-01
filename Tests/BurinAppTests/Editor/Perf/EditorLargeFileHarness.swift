@@ -327,16 +327,18 @@ final class EditorLargeFileHarness {
         return first
     }
 
-    /// Runs the main loop until the whole file is laid out. A slow machine
-    /// needs far longer than a fast one, so this waits for it to happen.
-    func finishLayout(timeout: TimeInterval = 60, file: StaticString = #filePath, line: UInt = #line) {
+    /// Runs the main loop until the whole file is laid out and has its final
+    /// height. It waits for the next part, however many there are: a slow
+    /// machine needs far longer for all of them than a fast one.
+    func finishLayout(file: StaticString = #filePath, line: UInt = #line) {
         let start = Date()
-        let deadline = start.addingTimeInterval(timeout)
-        while unlaidCharacter != nil, Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        TestWait.until("the layout started", file: file, line: line) { documentView.isFillingLayout || unlaidCharacter == nil }
+        while documentView.isFillingLayout {
+            let reached = unlaidCharacter
+            guard TestWait.until("more of the file laid out", file: file, line: line, lastSeen: "\(reached ?? -1)", {
+                !documentView.isFillingLayout || unlaidCharacter != reached
+            }) else { return }
         }
-        // The last slice still has to give the document its final height.
-        TestWait.steady("the document's height", file: file, line: line) { documentHeight }
         print("Layout of \(nsContent.length) characters finished after \(String(format: "%.2f", -start.timeIntervalSinceNow)) s")
         XCTAssertNil(unlaidCharacter, "the file was never fully laid out", file: file, line: line)
     }
