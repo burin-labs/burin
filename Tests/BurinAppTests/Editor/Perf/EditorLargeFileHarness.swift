@@ -219,7 +219,8 @@ final class EditorLargeFileHarness {
         textView.didChangeText()
     }
 
-    func finishLayout() {
+    /// Forces the whole layout in one call, outside the app's own gradual one.
+    func layOutWholeFile() {
         guard let container = textView.textContainer else { return }
         textView.layoutManager?.ensureLayout(for: container)
     }

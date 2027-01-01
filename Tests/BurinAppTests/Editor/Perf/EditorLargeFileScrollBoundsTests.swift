@@ -203,7 +203,7 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         harness.renderFirstScreen()
         harness.setScrollOffsetY(harness.maxScrollOffsetY / 2)
         XCTAssertNotNil(harness.unlaidCharacter)
-        harness.finishLayout()
+        harness.layOutWholeFile()
         XCTAssertNil(harness.unlaidCharacter)
 
         harness.setScrollOffsetY(1000)
