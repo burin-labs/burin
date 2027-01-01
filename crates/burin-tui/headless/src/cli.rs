@@ -295,13 +295,13 @@ pub enum Command {
          nothing."
     )]
     Import(ImportArgs),
-    /// Import and run a trusted local .harnpack bundle.
+    /// Import a trusted local .harnpack bundle.
     #[command(name = "import-pack")]
     #[command(
         long_about = "Positional: the `.harnpack` bundle path (local only; URLs are refused). Flags: \
          `--allow-unsigned`, `--remember-unsigned` (mutually exclusive), `--trigger-id <id>`, \
-         `--event-id <id>`. Validates, trusts, and then actually runs the bundle's workflow, so \
-         its network and tool effects are the pack's. Writes a receipt under `.burin/receipts/`; \
+         `--event-id <id>`. Checks the bundle and its trust, but does not run its steps. \
+         Writes a receipt under `.burin/receipts/`; \
          `--remember-unsigned` also records trust in `~/.burin/harnpack-trust.json`. Unsigned \
          packs are refused without one of the two trust flags."
     )]
@@ -1058,7 +1058,7 @@ pub const SUBCOMMANDS: &[SubcommandInfo] = &[
     ),
     info(
         "import-pack",
-        "Import and run a trusted local .harnpack bundle.",
+        "Import a trusted local .harnpack bundle.",
         ImplStatus::Implemented,
     ),
     info(

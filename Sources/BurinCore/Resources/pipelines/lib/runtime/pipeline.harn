@@ -195,23 +195,6 @@ pub fn plan_artifact_targets(task: string) -> list<string> {
 }
 
 // ─── File analysis ───
-/** Return simplified version of content: function/class signatures only. */
-pub fn outline_stubs(content: string) -> string {
-  const lines = content.split("\n")
-  let stubs: list = []
-  for line in lines {
-    if line.contains("def ") || line.contains("class ") || line.contains("func ")
-      || line.contains("function ")
-      || line.contains("fn ")
-      || line.contains("pub ")
-      || line.contains("export ")
-      || line.contains("interface ") {
-      stubs = stubs + [line]
-    }
-  }
-  return join(stubs, "\n")
-}
-
 /** Classify a file path as test/config/doc/source. */
 pub fn file_role(harness: Harness, path: string) -> string {
   if is_test_file(harness, path) {

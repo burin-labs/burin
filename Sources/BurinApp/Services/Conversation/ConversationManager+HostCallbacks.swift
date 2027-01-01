@@ -9,8 +9,6 @@ import Foundation
 import os
 import BurinCore
 
-private let hostCallbackLog = Logger(subsystem: "com.burin.code", category: "AgentLoop")
-
 extension ConversationManager {
     func wireAgentLoopHostEvents(
         _ hostServer: HarnHostServer, vmBridge: HarnVMBridge,

@@ -2,22 +2,12 @@
 //
 // Burin-owned wrapper surface for host-provided context and discovery capabilities.
 // Pipelines should call these functions instead of naming host operations directly.
-import { is_test_file_path } from "../lang/runtime"
 import { as_dict } from "../types/coerce"
 import { EnrichmentTargets, enrichment_targets } from "./enrichment-strategy"
 
 /** One path fact from the native project-file index. */
 pub struct ProjectFileIndexEntry {
   path: string
-}
-
-/** One exact symbol-index match used by deterministic collision checks. */
-pub struct ProjectSymbolMatch {
-  name: string
-  file_path: string
-  line: int
-  kind: string
-  signature: string
 }
 
 /** One host-ranked symbol fact used by directory-affinity scoring. */
@@ -65,27 +55,6 @@ fn normalize_project_file_index(value: any) -> list<ProjectFileIndexEntry> {
     entries = entries + [entry]
   }
   return entries
-}
-
-fn normalize_project_symbol_match(value: any) -> ProjectSymbolMatch? {
-  guard type_of(value) == "dict" else {
-    return nil
-  }
-  const name = required_project_fact_string(value?.name)
-  const file_path = required_project_fact_string(value?.file_path ?? value?.path)
-  const line = to_int(value?.line)
-  const kind = required_project_fact_string(value?.kind)
-  const signature = to_string(value?.signature ?? "")
-  guard name && file_path && line != nil && line > 0 && kind else {
-    return nil
-  }
-  return ProjectSymbolMatch {
-    name: name,
-    file_path: file_path,
-    line: line,
-    kind: kind,
-    signature: signature,
-  }
 }
 
 fn normalize_ranked_project_symbol(value: any) -> RankedProjectSymbol? {
@@ -150,35 +119,6 @@ pub fn host_parallel_read(paths: list) -> dict<string, unknown> {
   return preread_payloads_from_host(raw)
 }
 
-/** Find a symbol by exact name in the project symbol index. */
-pub fn host_find_symbol(symbol: string) -> list<ProjectSymbolMatch> {
-  guard symbol else {
-    return []
-  }
-  let matches: list<ProjectSymbolMatch> = []
-  const index_result = try {
-    host_call("project.symbol_index", {}) ?? []
-  } catch {
-    []
-  }
-  if type_of(index_result) != "list" {
-    return []
-  }
-  for raw in index_result {
-    const entry = normalize_project_symbol_match(raw)
-    if entry == nil {
-      continue
-    }
-    if entry.name == symbol {
-      matches = matches + [entry]
-      if len(matches) >= 5 {
-        return matches
-      }
-    }
-  }
-  return matches
-}
-
 /** Rank project symbols against a task using the host's symbol relevance scorer. */
 pub fn host_rank_symbols(task: string, limit: int = 24) -> list<RankedProjectSymbol> {
   guard task else {
@@ -213,44 +153,6 @@ pub fn host_project_file_index() -> list<ProjectFileIndexEntry> {
     []
   }
   return normalize_project_file_index(index_result)
-}
-
-/** Find files whose basename or stem matches `name`. */
-pub fn host_find_file_name(
-  harness: Harness,
-  name: string,
-  include_tests: bool = true,
-) -> list<string> {
-  const normalized_name = basename((name ?? "").trim()).lower()
-  guard normalized_name else {
-    return []
-  }
-  const query_ext = extname(normalized_name)
-  const normalized_stem = if query_ext {
-    normalized_name.replace(query_ext, "")
-  } else {
-    normalized_name
-  }
-  let matches: list<string> = []
-  for entry in host_project_file_index() {
-    const path = entry.path
-    if !path {
-      continue
-    }
-    if !include_tests && is_test_file_path(harness, path) {
-      continue
-    }
-    const file_name = basename(path).lower()
-    const file_stem = file_name.replace(extname(file_name), "")
-    if file_name == normalized_name
-      || (!query_ext && normalized_stem && file_stem == normalized_stem) {
-      matches = matches + [path]
-      if len(matches) >= 12 {
-        return matches
-      }
-    }
-  }
-  return matches
 }
 
 /** Find files whose stem matches a given name, excluding test files. */

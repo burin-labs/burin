@@ -224,28 +224,8 @@ public final class ProviderRegistry: @unchecked Sendable {
             runtimeContextWindow ?? contextWindow
         }
 
-        public var observedOutputTokensPerSec: Double? {
-            performance?.outputTokensPerSec
-        }
-
         public var isDeprecated: Bool {
             deprecationStatus == "deprecated"
-        }
-
-        /// True when this model advertises a usable (non-deprecated)
-        /// fast-mode tier.
-        public var supportsFastMode: Bool { fastMode?.isAvailable ?? false }
-
-        /// Top public benchmark score (across whichever benchmark keys
-        /// are populated) — useful for sort-by-quality model pickers.
-        /// Returns nil for catalog rows with no benchmarks.
-        public var topBenchmarkScore: Double? {
-            benchmarks.values.max()
-        }
-
-        /// True when this row claims a specific workload strength.
-        public func claimsStrength(_ tag: String) -> Bool {
-            strengths.contains(tag)
         }
     }
 

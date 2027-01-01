@@ -385,6 +385,8 @@ pub struct ApprovalState {
     /// Static model-visible tool prose stays collapsed by default so the
     /// concrete target and payload lead the decision.
     description_expanded: bool,
+    /// How many more requests wait behind this card.
+    pub waiting: usize,
 }
 
 impl Default for ApprovalState {
@@ -395,6 +397,7 @@ impl Default for ApprovalState {
             visible_detail_lines: Cell::new(DETAIL_MAX_LINES),
             detail_rows: Cell::new(0),
             description_expanded: false,
+            waiting: 0,
         }
     }
 }
@@ -413,6 +416,7 @@ impl ApprovalState {
             visible_detail_lines: Cell::new(DETAIL_MAX_LINES),
             detail_rows: Cell::new(0),
             description_expanded: false,
+            waiting: 0,
         }
     }
 
@@ -752,6 +756,10 @@ pub fn render(
         }
         FOLDER_CONSENT_REQUEST => burin_tui_util::localization::translate("Folders"),
         _ => burin_tui_util::localization::translate("Tool approval required"),
+    };
+    let title = &match state.waiting {
+        0 => title.to_string(),
+        waiting => format!("{title} (1/{})", waiting + 1),
     };
     if setup_card {
         use ratatui::widgets::{Clear, Padding};

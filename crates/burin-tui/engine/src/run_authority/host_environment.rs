@@ -331,11 +331,6 @@ pub(super) const HOST_RUNTIME_ENVIRONMENT: &[HostRuntimeEnvironmentVar] = &[
         consumer: EnvironmentConsumer::Pipeline,
     },
     HostRuntimeEnvironmentVar {
-        name: "BURIN_EVAL_RESOLVE_TARGET",
-        reason: "the target an eval cell resolves against",
-        consumer: EnvironmentConsumer::Pipeline,
-    },
-    HostRuntimeEnvironmentVar {
         name: "BURIN_HARN_REPO_ROOT",
         reason: "the Harn checkout a Harn-authoring run reads from",
         consumer: EnvironmentConsumer::Pipeline,

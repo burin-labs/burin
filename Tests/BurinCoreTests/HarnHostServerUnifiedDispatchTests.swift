@@ -256,6 +256,33 @@ final class HarnHostServerUnifiedDispatchTests: XCTestCase {
         XCTAssertEqual(del.lastType, "planner")
     }
 
+    /// The pipeline asks before the first file change only where this says a
+    /// person can answer, so a host without one must not be able to claim it.
+    func testThePipelineLearnsWhetherAPersonCanAnswer() async throws {
+        let projectRoot = makeProjectRoot()
+        let delegates: [(AgentDelegate, Bool)] = [
+            (RecordingPlannerQuestionDelegate(answer: "yes"), true), (MinimalAgentDelegate(), false)
+        ]
+        for (delegate, canAnswer) in delegates {
+            let context = AgentContext(projectRoot: projectRoot, task: "test")
+            let callbacks = HostCallbackRegistry()
+            callbacks.register("host.runtime.pipeline_input") { _ in
+                .dict(["question_ui_available": .bool(!canAnswer)])
+            }
+            context.hostCallbacks = callbacks
+            let server = HarnHostServer(
+                context: context,
+                environment: MinimalAgentEnvironment(projectRoot: projectRoot),
+                delegate: delegate,
+                pipelineBridge: HarnPipelineBridge(agentDelegate: delegate, startTime: Date())
+            )
+            let delivered = try await server.handleHostInvoke(
+                capability: "runtime", op: "pipeline_input", params: .object([:])
+            )
+            XCTAssertEqual(delivered.objectValue?["question_ui_available"]?.boolValue, canAnswer)
+        }
+    }
+
     /// `emit_plan` is the unified-loop plan-mode terminal tool (#411).
     /// The host capability dispatch should hand the structured plan +
     /// canonical raw text to the delegate's `agentDidEmitPlan(...)` and
@@ -797,6 +824,8 @@ private final class RecordingPlannerQuestionDelegate: AgentDelegate {
         }
         return answer
     }
+
+    func agentCanAskQuestion() async -> Bool { true }
 }
 
 /// Delegate that records the structured plan it receives via the

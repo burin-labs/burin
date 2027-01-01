@@ -58,31 +58,22 @@ extension GitHubPRDetailView {
             ForEach(comments) { comment in
                 CommentView(
                     comment: comment,
-                    isReplying: replyingToCommentId == comment.id,
-                    replyBody: replyingToCommentId == comment.id ? $replyBody : .constant(""),
-                    onReplyTap: {
-                        replyingToCommentId = comment.id
-                        replyBody = ""
-                    },
+                    isReplying: review.replyingTo == comment.id,
+                    replyBody: Binding { review.replies[comment.id] ?? "" } set: { review.replies[comment.id] = $0 },
+                    onReplyTap: { review.replyingTo = comment.id },
                     onSubmitReply: {
                         Task {
-                            let success = await gitHubService.replyToComment(
-                                prNumber: pr.number,
-                                commentId: comment.id,
-                                body: replyBody
-                            )
-                            if success {
-                                replyingToCommentId = nil
-                                replyBody = ""
-                                self.comments = await gitHubService.fetchPRComments(number: pr.number)
+                            if await gitHubService.reply(to: comment.id, in: review) {
+                                self.comments = await gitHubService.fetchPRComments(of: pr)
                             }
                         }
                     },
                     onCancelReply: {
-                        replyingToCommentId = nil
-                        replyBody = ""
+                        review.replyingTo = nil
+                        review.replies[comment.id] = nil
                     }
                 )
+                .disabled(review.isSending)
             }
         }
         .padding(6)
@@ -94,23 +85,33 @@ extension GitHubPRDetailView {
 
     var reviewBar: some View {
         VStack(spacing: 6) {
-            if !draftComments.isEmpty {
+            if !review.comments.isEmpty {
                 HStack(spacing: 4) {
                     Image(systemName: "bubble.left.and.bubble.right")
                         .font(.burin(BurinFontSize.caption))
                         .foregroundColor(BurinColors.accent)
-                    Text("Pending comments: \(draftComments.count)")
+                    Text("Pending comments: \(review.comments.count)")
                         .font(.burin(BurinFontSize.label))
                         .foregroundColor(BurinColors.accent)
                     Spacer()
                     Button("Clear") {
-                        draftComments.removeAll()
+                        review.comments.removeAll()
                     }
                     .font(.burin(BurinFontSize.label))
                     .foregroundColor(BurinColors.danger)
                     .buttonStyle(.plain)
                     .plainButtonHover()
+                    .disabled(review.isSending)
                 }
+            }
+            if review.commentsMayHaveMoved {
+                reviewNotice(L10n.PullRequests.commentsMayHaveMoved, color: BurinColors.warning)
+            }
+            if review.missingFiles > 0 {
+                reviewNotice(L10n.PullRequests.filesMissing(review.missingFiles), color: BurinColors.warning)
+            }
+            if let error = review.sendingError {
+                reviewNotice(error, color: BurinColors.danger)
             }
 
             reviewBarInputRow
@@ -118,11 +119,20 @@ extension GitHubPRDetailView {
         .padding(10)
     }
 
+    private func reviewNotice(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.burin(BurinFontSize.label))
+            .foregroundColor(color)
+            .lineLimit(4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     var reviewBarInputRow: some View {
         HStack(spacing: 6) {
-            TextField("Review summary...", text: $reviewBody)
+            TextField("Review summary...", text: $review.body)
                 .textFieldStyle(.burin)
                 .font(.burin(BurinFontSize.body))
+                .disabled(review.isSending)
 
             Button(action: startPRMonitor) {
                 HStack(spacing: 3) {
@@ -146,32 +156,11 @@ extension GitHubPRDetailView {
             .buttonStyle(.plain)
             .plainButtonHover()
             .help("Monitor this PR for failed checks or merge conflicts")
-            .disabled(isMonitoringPR || gitHubService.projectRoot == nil || gitHubService.repositoryFullName == nil)
+            .disabled(isMonitoringPR || gitHubService.projectRoot == nil)
 
-            // Hand the PR off to the agent for an advisory code review.
-            Button(action: {
-                NotificationCenter.default.post(
-                    name: .reviewWithAI,
-                    object: nil,
-                    userInfo: ["prNumber": pr.number]
-                )
-            }, label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "sparkles")
-                        .font(.burin(BurinFontSize.caption))
-                    Text("AI")
-                        .font(.burin(BurinFontSize.label, weight: .medium))
-                }
-                .foregroundColor(BurinColors.accent)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(BurinColors.accent.opacity(0.1))
-                .continuousCornerRadius(BurinCornerRadius.base)
-            })
-            .buttonStyle(.plain)
-            .plainButtonHover()
-            .help("Review with AI")
-            .accessibilityLabel("Review with AI")
+            ReviewWithAIButton(
+                conversation: conversation, runtimeState: conversation.runtimeState, readiness: sessionReadiness
+            ) { onReviewWithAI(pr) }
 
             Menu {
                 Button("Comment") {
@@ -180,6 +169,7 @@ extension GitHubPRDetailView {
                 Button("Approve") {
                     submitReview(event: .approve)
                 }
+                .disabled(!review.canSubmit(.approve))
                 Button("Request changes") {
                     submitReview(event: .requestChanges)
                 }
@@ -198,6 +188,7 @@ extension GitHubPRDetailView {
             }
             .menuStyle(.borderlessButton)
             .frame(width: 80)
+            .disabled(!review.canSubmit)
         }
         .overlay(alignment: .topLeading) {
             if let monitorStatus {
@@ -217,15 +208,15 @@ extension GitHubPRDetailView {
                 .font(.burin(BurinFontSize.subheadline, weight: .semibold))
 
             HStack(spacing: 4) {
-                Text(draftCommentPath)
+                Text(review.unfinishedComment?.path ?? "")
                     .font(.burin(BurinFontSize.label))
                     .foregroundColor(.secondary)
-                Text("line \(draftCommentLine)")
+                Text("line \(review.unfinishedComment?.line ?? 0)")
                     .font(.burin(BurinFontSize.label))
                     .foregroundColor(BurinColors.accent)
             }
 
-            TextEditor(text: $draftCommentBody)
+            TextEditor(text: Binding { review.unfinishedComment?.body ?? "" } set: { review.unfinishedComment?.body = $0 })
                 .font(.burin(BurinFontSize.body))
                 .frame(minHeight: 60, maxHeight: 120)
                 .overlay(
@@ -237,23 +228,18 @@ extension GitHubPRDetailView {
             HStack {
                 Spacer()
                 Button("Cancel") {
+                    review.unfinishedComment = nil
                     showingCommentDraft = false
                 }
                 .keyboardShortcut(.cancelAction)
 
                 Button("Add") {
-                    if !draftCommentBody.isEmpty {
-                        draftComments.append(DraftReviewComment(
-                            path: draftCommentPath,
-                            line: draftCommentLine,
-                            body: draftCommentBody,
-                            side: draftCommentSide
-                        ))
-                    }
+                    if let comment = review.unfinishedComment { review.comments.append(comment) }
+                    review.unfinishedComment = nil
                     showingCommentDraft = false
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(draftCommentBody.isEmpty)
+                .disabled(review.unfinishedComment?.body.isEmpty != false)
             }
         }
         .padding(16)
@@ -262,38 +248,21 @@ extension GitHubPRDetailView {
 
     // MARK: - Actions
 
-    func loadDetail() {
-        isLoadingDetail = true
-        Task {
-            async let detailResult = gitHubService.fetchPRDetail(number: pr.number)
-            async let filesResult = gitHubService.fetchPRFiles(number: pr.number)
-            async let reviewsResult = gitHubService.fetchPRReviews(number: pr.number)
-            async let commentsResult = gitHubService.fetchPRComments(number: pr.number)
-
-            detailedPR = await detailResult
-            files = await filesResult
-            reviews = await reviewsResult
-            comments = await commentsResult
-
-            // Fetch checks using the PR head commit SHA
-            checks = await gitHubService.fetchPRChecks(number: pr.number, sha: pr.headSha)
-
-            isLoadingDetail = false
-        }
+    func loadDetail() async {
+        await gitHubService.load(review)
+        guard review.files != nil else { return }
+        async let reviewsResult = gitHubService.fetchPRReviews(of: pr)
+        async let commentsResult = gitHubService.fetchPRComments(of: pr)
+        async let checksResult = gitHubService.fetchPRChecks(of: pr)
+        reviews = await reviewsResult
+        comments = await commentsResult
+        checks = await checksResult
     }
 
     func submitReview(event: ReviewEvent) {
         Task {
-            let success = await gitHubService.submitReview(
-                prNumber: pr.number,
-                body: reviewBody,
-                event: event,
-                comments: draftComments
-            )
-            if success {
-                reviewBody = ""
-                draftComments.removeAll()
-                reviews = await gitHubService.fetchPRReviews(number: pr.number)
+            if await gitHubService.submit(review, as: event) {
+                reviews = await gitHubService.fetchPRReviews(of: pr)
             }
         }
     }
@@ -310,7 +279,7 @@ extension GitHubPRDetailView {
         Task {
             let result = await PRMonitorPipelineInvocation.run(
                 projectRoot: projectRoot,
-                repository: gitHubService.repositoryFullName ?? "",
+                repository: pr.repository,
                 prNumber: pr.number
             )
             switch result {
@@ -323,5 +292,35 @@ extension GitHubPRDetailView {
             }
             isMonitoringPR = false
         }
+    }
+}
+
+/// Hands the pull request to the agent for an advisory code review.
+private struct ReviewWithAIButton: View {
+    @ObservedObject var conversation: ConversationManager
+    @ObservedObject var runtimeState: ConversationRuntimeState
+    @ObservedObject var readiness: BurinSessionReadiness
+    let action: () -> Void
+
+    var body: some View {
+        let obstacle = conversation.reviewWithAIObstacle(readiness.report)
+        Button(action: action, label: {
+            HStack(spacing: 3) {
+                Image(systemName: "sparkles")
+                    .font(.burin(BurinFontSize.caption))
+                Text("AI")
+                    .font(.burin(BurinFontSize.label, weight: .medium))
+            }
+            .foregroundColor(BurinColors.accent)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(BurinColors.accent.opacity(0.1))
+            .continuousCornerRadius(BurinCornerRadius.base)
+        })
+        .buttonStyle(.plain)
+        .plainButtonHover()
+        .help(obstacle ?? "Review with AI")
+        .accessibilityLabel("Review with AI")
+        .disabled(obstacle != nil)
     }
 }

@@ -18,9 +18,8 @@
  * with one consistent form.
  */
 import {
-  builder_first_metadata_dir,
-  builder_is_e2e_framework,
-  builder_normalize_verification_command,
+  builder_required_context_evidence,
+  builder_task_summary_artifact,
 } from "../../pipelines/lib/context/builder-shards/mod"
 import "../../pipelines/lib/context/enrich/mod"
 import {
@@ -66,19 +65,15 @@ pipeline test_primitives_facade_reexports_path_evidence_helpers(harness: Harness
 pipeline test_builder_shards_facade_resolves_helpers_from_multiple_shards(harness: Harness) {
   // One assertion per shard so the test fails specifically if a single
   // shard ever drops out of the facade re-export list.
-  assert(
-    builder_is_e2e_framework("playwright"),
-    "builder-shards/mod must re-export cross-cutting-helpers (builder_is_e2e_framework)",
+  assert_eq(
+    builder_required_context_evidence(harness.obs, {evidence: ["item"]}, "facade-test"),
+    ["item"],
+    "builder-shards/mod must re-export cross-cutting-helpers (builder_required_context_evidence)",
   )
   assert_eq(
-    builder_first_metadata_dir(pick(harness, ["clock", "project"]), [], "facts"),
-    "",
-    "builder-shards/mod must re-export evidence-selection (builder_first_metadata_dir)",
-  )
-  assert_eq(
-    builder_normalize_verification_command(""),
-    "",
-    "builder-shards/mod must re-export input-normalization (builder_normalize_verification_command)",
+    builder_task_summary_artifact("unknown", "task text").text,
+    "task text",
+    "builder-shards/mod must re-export pack-artifacts (builder_task_summary_artifact)",
   )
 }
 

@@ -16,6 +16,20 @@ pub enum ApprovalReplyKind {
     CommandConsent,
 }
 
+/// A card that waits for the open one to be answered.
+pub(crate) enum WaitingApproval {
+    /// Read again when its turn comes, so "allow for this session" on the
+    /// card before it, or a file changed since, counts.
+    Request {
+        session: Option<String>,
+        prompt: Option<u64>,
+        id: Value,
+        method: String,
+        params: Value,
+    },
+    Card(Box<PendingApproval>),
+}
+
 /// A pending tool-approval request plus the wire `id` we must answer and the
 /// modal cursor. The app builds this off a host permission request; the loop
 /// drives `state` with the keyboard and answers `wire_id` once the user chooses.

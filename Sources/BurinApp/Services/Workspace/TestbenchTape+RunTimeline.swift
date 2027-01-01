@@ -59,13 +59,6 @@ struct RunTimeline: Sendable {
     /// Tool calls the run dispatched between model call `index` and the next.
     func toolCalls(after index: Int) -> [RunToolCall] { toolsAfter[index] ?? [] }
 
-    /// System-prompt coverage over every call that recorded attribution.
-    var systemCoverage: RunCoverage {
-        modelCalls.compactMap(\.attribution).reduce(RunCoverage(bytes: 0, attributed: 0)) {
-            RunCoverage(bytes: $0.bytes + $1.system.bytes, attributed: $0.attributed + $1.system.attributed)
-        }
-    }
-
     fileprivate init(
         version: Int, isIncomplete: Bool, firstSeq: UInt64, entries: [RunTimelineEntry],
         directiveNonces: Set<String> = [], source: RunTapeSource

@@ -5,7 +5,6 @@ import BurinHostCoreBindings
 public actor HostCoreDefaults {
     public typealias Supply = BurinHostCoreBindings.DefaultModelSupply
     public typealias InventoryEntry = BurinHostCoreBindings.ProviderInventoryEntry
-    public typealias InventoryObservation = BurinHostCoreBindings.ProviderInventory
     public typealias Route = BurinHostCoreBindings.ModelRoute
     public typealias Membership = BurinHostCoreBindings.ModelMembership
     public typealias RouteFacts = BurinHostCoreBindings.RouteFacts

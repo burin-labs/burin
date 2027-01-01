@@ -749,7 +749,7 @@ impl CommandContext for AppCommandContext<'_> {
             return self.setup_action(args);
         }
         match command {
-            "/doctor" => Ok(Some(self.doctor_report())),
+            "/doctor" => Ok(Some(super::doctor::report(self.app, self.transport))),
             "/settings" => {
                 self.app.open_overlay(UiOverlay::Settings);
                 Ok(None)

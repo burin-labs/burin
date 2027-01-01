@@ -1109,9 +1109,9 @@
     {
       "name": "/import-pack",
       "aliases": [],
-      "summary": "Import or run a Harn pack bundle.",
+      "summary": "Import a Harn pack bundle.",
       "category": "knowledge",
-      "usage": "/import-pack <path> [--run]",
+      "usage": "/import-pack <path>",
       "surfaces": {
         "tui": {
           "status": "supported"
@@ -1119,7 +1119,7 @@
         "ide": {
           "status": "partial",
           "category": "project",
-          "summary": "Import + run a local .harnpack bundle; surfaces trust + Release receipt",
+          "summary": "Import a local .harnpack bundle; asks for trust and saves a receipt",
           "usage": "/import-pack <path>",
           "note": "The native IDE has session/package import affordances, but the chat slash command is not wired yet."
         },

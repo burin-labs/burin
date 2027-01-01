@@ -763,12 +763,14 @@
 "Commit" = "Valider";
 "Commit & Push" = "Valider et pousser";
 "Commit Changes" = "Valider les modifications";
+"Commit failed" = "Échec du commit";
 "Commit message" = "Message de commit";
 "Commit message..." = "Message de commit...";
 "Commit..." = "Valider...";
 "Commits" = "Commits";
 "Commits: %lld" = "Commits : %1$lld";
 "Committed to " = "Committed à ";
+"Committed, but the push failed" = "Le commit est fait, mais l’envoi a échoué";
 "Compact transcript before switching" = "Transcription compacte avant le changement";
 "Compare" = "Comparer";
 "Compare conflict" = "Conflit de comparaison";
@@ -1478,6 +1480,9 @@
 "Import community theme JSON files or share your own. Imported themes are stored under ~/.burin/themes/ and persist across launches." = "Importez des fichiers JSON de thèmes communautaires ou partagez le vôtre. Les thèmes importés sont stockés sous ~/.burin/themes/ et persistent entre les lancements.";
 "Import context pack…" = "Importer un pack de contexte…";
 "Import failed" = "Échec de l’importation";
+"Pack imported" = "Pack importé";
+"The steps in this pack were not run." = "Les étapes de ce pack n’ont pas été exécutées.";
+"Steps in this pack:" = "Étapes de ce pack :";
 "Import or export this chat, create a task from it, or clear it" = "Importer ou exporter cette discussion, en créer une tâche, ou l’effacer";
 "Import session bundle..." = "Importer le bundle de session...";
 "Import theme..." = "Importer le thème...";
@@ -1792,6 +1797,9 @@
 "Never refreshed" = "Jamais actualisé";
 "New" = "Nouveau";
 "New Canvas" = "Nouveau canevas";
+"New commits arrived. Check that your line comments are still on the right lines." = "De nouveaux commits sont arrivés. Vérifiez que vos commentaires sont toujours sur les bonnes lignes.";
+"Files not shown by GitHub: %lld. You can comment or request changes, but not approve." = "Fichiers non affichés par GitHub : %1$lld. Vous pouvez commenter ou demander des modifications, mais pas approuver.";
+"The chat is busy. Try again when it has finished." = "Le chat est occupé. Réessayez quand il aura terminé.";
 "New File" = "Nouveau fichier";
 "New File..." = "Nouveau fichier...";
 "New Folder" = "Nouveau dossier";
@@ -1854,6 +1862,7 @@
 "No crystallization bundles" = "Aucun lot de cristallisation";
 "No custom themes imported yet." = "Aucun thème personnalisé importé pour le moment.";
 "No debug session" = "Aucune session de débogage";
+"No definition found" = "Aucune définition trouvée";
 "No delegated tasks" = "Aucune tâche déléguée";
 "No diagnostics" = "Aucun diagnostic";
 "No directory context drift" = "Aucun dérive de contexte de répertoire";
@@ -1877,6 +1886,7 @@
 "No harn.toml found in this workspace." = "Aucun harn.toml trouvé dans cet espace de travail.";
 "No hypothesis selected" = "Aucune hypothèse sélectionnée";
 "No importable settings found for this editor." = "Aucun paramètre importable trouvé pour cet éditeur.";
+"No information" = "Aucune information";
 "No inline diff summary" = "Aucun résumé de diff en ligne";
 "No inline preview available — this repair will be requested from the server." = "Aucun aperçu en ligne disponible — cette réparation sera demandée au serveur.";
 "No install recipe for %@ on this OS." = "Aucune recette d’installation pour %1$@ sur ce système d’exploitation.";
@@ -1921,6 +1931,7 @@
 "No recorded model calls in this run." = "Aucun appel de modèle enregistré dans cette exécution.";
 "No recorded retry attempts." = "Aucune tentative de nouvelle exécution enregistrée.";
 "No recorded runs" = "Aucune exécution enregistrée";
+"No references found" = "Aucune référence trouvée";
 "No registered local triggers." = "Aucun déclencheur local enregistré.";
 "No remembered rules at this layer yet." = "Aucune règle mémorisée à ce niveau pour le moment.";
 "No repair workers dispatched for this repo this sweep." = "Aucun agent de réparation déployé pour ce dépôt lors de cette passe.";
@@ -2326,12 +2337,14 @@
 "Publisher: %@" = "Éditeur : %1$@";
 "Publisher: %@ (first-party)" = "Éditeur : %1$@ (première partie)";
 "Pull" = "Récupérer";
+"Pull failed" = "Échec de la récupération";
 "Pull request created." = "Pull request créée.";
 "Pull requests" = "Pull requests";
 "Pull requests panel" = "Panneau des pull requests";
 "Purge all" = "Tout purger";
 "Purge all selected DLQ entries?" = "Purger toutes les entrées DLQ sélectionnées ?";
 "Push" = "Pousser";
+"Push failed" = "Échec de l’envoi";
 "Pushed" = "Envoyé";
 "Queries" = "Requêtes";
 "Question" = "Question";
@@ -2423,7 +2436,6 @@
 "Rejected (%lld)" = "Rejeté (%1$lld)";
 "Rejection reasons" = "Raisons du rejet";
 "Relaunch" = "Relancer";
-"Release %@" = "Publier %1$@";
 "Release tag" = "Balise de version";
 "Reload" = "Recharger";
 "Reload changed files and branch status" = "Recharger les fichiers modifiés et l'état de la branche";
@@ -2988,6 +3000,7 @@
 "Stage All" = "Tout stager";
 "Stage Changes" = "Stager les modifications";
 "Stage every unstaged file" = "Stager chaque fichier non stagé";
+"Stage failed" = "Échec de l’ajout à l’index";
 "Stage file" = "Mettre le fichier en scène";
 "Staged edits to the prompt files. The recorded run is unchanged until you keep them." = "Modifications stagiées des fichiers d’invite. L’exécution enregistrée reste inchangée tant que vous ne les conservez pas.";
 "Staged files: %lld" = "Fichiers préparés : %1$lld";
@@ -3314,6 +3327,7 @@
 "Unsafe checkpoint path: %@" = "Chemin de point de contrôle non sûr : %1$@";
 "Unstage" = "Retirer de l’index";
 "Unstage All" = "Tout retirer de l’index";
+"Unstage failed" = "Échec du retrait de l’index";
 "Unstage file" = "Retirer le fichier de la scène";
 "Unsupported handoff envelope kind: %@." = "Type d’enveloppe de transfert non pris en charge : %1$@.";
 "Until %@" = "Jusqu’au %1$@";
