@@ -1840,6 +1840,7 @@
 "New Terminal Tab" = "新终端标签页";
 "New approval requests will appear here." = "新的审批请求将显示在此处。";
 "New chat" = "新聊天";
+"Outline" = "大纲";
 "Switch conversation" = "切换对话";
 "New file" = "新建文件";
 "New name" = "新名称";
@@ -2040,7 +2041,6 @@
 "OAuth secret reference" = "OAuth 密钥引用";
 "OK" = "好";
 "OTLP endpoint:" = "OTLP 终结点：";
-"OUTLINE" = "大纲";
 "OUTPUT" = "输出";
 "Objective" = "目标";
 "Occurrences" = "出现次数";

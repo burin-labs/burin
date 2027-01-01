@@ -14,6 +14,11 @@ struct RunConfigDropdown: View {
     /// What Run starts for the file on screen.
     var runnableConfig: RunConfiguration?
     var syncStatus: WorktreeSyncProgress?
+    private static let spacing: CGFloat = 4
+    /// Without the text that says there is no configuration.
+    var isCompact = false
+    /// Gets the room that text takes.
+    var onTextWidth: (CGFloat) -> Void = { _ in }
     var onRun: (RunConfiguration) -> Void
     var onEditConfigurations: () -> Void
 
@@ -67,7 +72,7 @@ struct RunConfigDropdown: View {
                     onEditConfigurations()
                 }
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: Self.spacing) {
                     if let config = runnableConfig {
                         Image(systemName: config.type.icon)
                             .font(.burin(BurinFontSize.caption))
@@ -76,11 +81,12 @@ struct RunConfigDropdown: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .frame(maxWidth: 160, alignment: .leading)
-                    } else {
+                    } else if !isCompact {
                         Text(L10n.RunConfigurations.noConfig)
                             .font(.burin(BurinFontSize.label))
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: true, vertical: false)
+                            .onGeometryChange(for: CGFloat.self, of: \.size.width) { onTextWidth($0 + Self.spacing) }
                     }
                     Image(systemName: "chevron.down")
                         .font(.system(size: 7))

@@ -1840,6 +1840,7 @@
 "New Terminal Tab" = "New Terminal Tab";
 "New approval requests will appear here." = "New approval requests will appear here.";
 "New chat" = "New chat";
+"Outline" = "Outline";
 "Switch conversation" = "Switch conversation";
 "New file" = "New file";
 "New name" = "New name";
@@ -2040,7 +2041,6 @@
 "OAuth secret reference" = "OAuth secret reference";
 "OK" = "OK";
 "OTLP endpoint:" = "OTLP endpoint:";
-"OUTLINE" = "OUTLINE";
 "OUTPUT" = "OUTPUT";
 "Objective" = "Objective";
 "Occurrences" = "Occurrences";
