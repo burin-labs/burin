@@ -22,7 +22,8 @@ extension EditorView {
     func finishProjectBinding(_ workspace: Workspace?) {
         guard let workspace,
               fileSystem.workspace?.primary.path == workspace.primary.path,
-              conversation.projectRoot == workspace.primary.path else { return }
+              conversation.projectRoot == workspace.primary.path,
+              conversation.chatHistory.isLoaded else { return }
         conversation.openingWorkspace = nil
     }
 
@@ -108,7 +109,20 @@ extension EditorView {
             performAgentTask(prompt: prompt, access: access)
 
         case .openConversation(let id, _):
-            openConversation(id)
+            guard conversation.chatHistory.conversation(id: id) != nil else {
+                NotificationManager.shared.addNotification(
+                    .error("Conversation not found", detail: id.uuidString)
+                )
+                return
+            }
+            showLLMPanel = true
+            layoutPreference.showLLMPanel = true
+            DispatcherConversationController.restore(
+                conversation: conversation,
+                chatHistory: conversation.chatHistory,
+                id: id
+            )
+            NotificationCenter.default.post(name: .focusAIChatInput, object: nil)
 
         case .openCanonicalSession(let sessionID, let projectPath):
             openCanonicalSession(sessionID, projectPath: action.requestedProjectPath ?? projectPath)
@@ -174,27 +188,7 @@ extension EditorView {
         isCurrentProject(path)
             && conversation.openingWorkspace == nil
             && conversation.projectRoot == path
-    }
-
-    /// The one thing that needs the list of chats. The pane says that it is loading.
-    private func openConversation(_ id: UUID) {
-        showLLMPanel = true
-        layoutPreference.showLLMPanel = true
-        let history = conversation.chatHistory
-        Task { @MainActor in
-            if history.conversation(id: id) == nil { await history.load() }
-            guard history === conversation.chatHistory else { return }
-            guard history.conversation(id: id) != nil else {
-                // The pane already says so when the chats could not be loaded.
-                guard history.listState == .loaded else { return }
-                NotificationManager.shared.addNotification(
-                    .error("Conversation not found", detail: id.uuidString)
-                )
-                return
-            }
-            DispatcherConversationController.restore(conversation: conversation, chatHistory: history, id: id)
-            NotificationCenter.default.post(name: .focusAIChatInput, object: services)
-        }
+            && conversation.chatHistory.isLoaded
     }
 
     private func openCanonicalSession(_ sessionID: String, projectPath: String) {

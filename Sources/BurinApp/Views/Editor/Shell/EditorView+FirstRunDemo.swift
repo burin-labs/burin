@@ -18,7 +18,7 @@ extension EditorView {
 
         Task { @MainActor in
             await Task.yield()
-            configureConversation()
+            await configureConversation()
             NotificationCenter.default.post(
                 name: .focusAIChatInput,
                 object: services,

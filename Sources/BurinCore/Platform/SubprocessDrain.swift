@@ -110,7 +110,6 @@ public enum SubprocessDrain {
     typealias OutputReader = @Sendable (SubprocessStream, FileHandle) throws -> Data
 
     /// Retain bytes received before a launch, timeout, or drain failure.
-    /// `onLaunch` gets the running child, for a caller that may want to end it early.
     public static func capture(
         executable: String,
         arguments: [String],
@@ -119,7 +118,6 @@ public enum SubprocessDrain {
         timeout: TimeInterval?,
         standardInput: SubprocessInput = .nullDevice,
         outputMode: SubprocessOutputMode = .separate,
-        onLaunch: (Process) -> Void = { _ in },
         sourceFile: StaticString = #filePath,
         sourceLine: UInt = #line
     ) -> Result<SubprocessDrainResult, SubprocessDrainFailure> {
@@ -131,7 +129,6 @@ public enum SubprocessDrain {
                 timeout: timeout, standardInput: standardInput,
                 sourceFile: sourceFile, sourceLine: sourceLine,
                 outputMode: outputMode,
-                onLaunch: onLaunch,
                 outputReader: { stream, handle in
                     while let chunk = try handle.read(upToCount: 16 * 1024), !chunk.isEmpty {
                         output.withLock { state in
@@ -202,7 +199,6 @@ public enum SubprocessDrain {
         sourceFile: StaticString = #filePath,
         sourceLine: UInt = #line,
         outputMode: SubprocessOutputMode = .separate,
-        onLaunch: (Process) -> Void = { _ in },
         outputReader: @escaping OutputReader
     ) throws -> SubprocessDrainResult {
         // Check evaluated arguments before spawning, including assembled flags.
@@ -268,7 +264,6 @@ public enum SubprocessDrain {
 
         do {
             try ChildProcessLaunch.launch(process)
-            onLaunch(process)
             closePipeForParentWrite(stdoutPipe)
             closePipeForParentWrite(stderrPipe)
             if let stdinPipe, case let .data(input) = standardInput {
@@ -340,10 +335,6 @@ public enum SubprocessDrain {
     ) {
         #if canImport(Darwin) || canImport(Glibc)
         let pid = process.processIdentifier
-        #endif
-        #if canImport(Darwin)
-        // First, because they cannot be found any more once the child is gone.
-        StartedPrograms.Program(pid).map(StartedPrograms.end(startedBy:))
         #endif
         process.terminate()
         if exitSemaphore.wait(timeout: .now() + 1) == .timedOut {

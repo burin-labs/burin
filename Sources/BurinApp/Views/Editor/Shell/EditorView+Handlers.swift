@@ -55,7 +55,7 @@ extension EditorView {
         }
         .onReceive(services.selection.outline.scopeChanged) { showCaretScope() }
         .onReceive(NotificationCenter.default.publisher(for: .modelChanged)) { _ in
-            configureConversation()
+            Task { await configureConversation() }
         }
         .onWindowCommand(.applyCodeCreateNewFile) { notification in
             guard let code = notification.userInfo?["code"] as? String else { return }
@@ -368,8 +368,8 @@ extension EditorView {
         .onChange(of: fileSystem.workspaceTrustLevel) { _, _ in
             Task { await handleWorkspaceChange(from: fileSystem.workspace, to: fileSystem.workspace) }
         }
-        .onChange(in: secrets, of: \.anthropicAPIKey) { _ in configureConversation() }
-        .onChange(in: modelRegistry, of: \.selectedModelId) { _ in configureConversation() }
+        .onChange(in: secrets, of: \.anthropicAPIKey) { _ in Task { await configureConversation() } }
+        .onChange(in: modelRegistry, of: \.selectedModelId) { _ in Task { await configureConversation() } }
         .task { await handleAgentModeAppear() }
     }
 
@@ -405,7 +405,7 @@ extension EditorView {
         let root = fileSystem.workspace?.primary.path
         if root != configuredConversationRoot {
             configuredConversationRoot = root
-            configureConversation()
+            await configureConversation()
         }
         if let path = initialProjectPath, fileSystem.rootPath == nil {
             fileSystem.openFolder(at: path)

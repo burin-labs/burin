@@ -44,9 +44,6 @@ extension ConversationManager {
         var sessionStart = localAgentSessionStart()
         let historyContext = usesChatHistorySessionGoal && chatHistory.isFor(ownerRoot) ? chatHistory.activeBindingContext() : nil
         let modelRegistry = ModelRegistry.shared
-        // The reply writes to the store, which a clean-up keeps for itself.
-        await ProjectServices.existing(at: ownerRoot)?.chatHistory.cleanUp?.makeWay()
-        guard ownsTurn() else { return }
         let resolvedModel = await modelRegistry.beginTurnResolution()
         guard ownsTurn() else { return }
         guard resolvedModel else {

@@ -1762,26 +1762,23 @@ Options:
   -y, --yes
           Confirm a destructive action (`clear`) without a prompt
 
-      --keep <SESSION_ID>
-          Session to keep however old it is (`sweep` only). Repeat for more
+  -o, --out <OUT>
+          Output bundle path (`export`/`import`)
 
       --print-json
           Emit compact single-line JSON instead of pretty-printed JSON
 
-  -o, --out <OUT>
-          Output bundle path (`export`/`import`)
+      --mode <MODE>
+          Export mode: sanitized | local | replay-only
 
       --trust-workspace
           Acknowledge that this non-interactive invocation may execute workspace code and configuration. Default-off; no trust-ledger decision persists
 
-      --mode <MODE>
-          Export mode: sanitized | local | replay-only
+      --events-db <PATH>
+          SQLite event log included in `report`, or in the report reviewed by `review`
 
       --workspace-as-data
           Read the workspace as data only, for a checkout you do not own. Refuses command, network, desktop-control and edit tools by policy, and loads no configuration from the workspace: no MCP servers, skills, permission policy, provider catalog or endpoints, `.env`, or `harn` binary
-
-      --events-db <PATH>
-          SQLite event log included in `report`, or in the report reviewed by `review`
 
       --ignore-workspace-config
           Load no configuration from the workspace, while a trusted run may still execute its commands: no MCP servers, skills, permission policy, provider catalog or endpoints, `.env`, or `harn` binary come from it. For a checkout you run but do not let steer this process, such as a pull request reviewed while a model key is in the environment

@@ -24,10 +24,8 @@ struct SessionDrawer: View {
 
             Divider()
 
-            ChatListStatus(chatHistory: chatHistory)
-
             if chatHistory.conversations.isEmpty {
-                if chatHistory.listState == .loaded { emptyState } else { Spacer() }
+                emptyState
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {

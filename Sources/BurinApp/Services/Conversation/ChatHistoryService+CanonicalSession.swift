@@ -90,7 +90,6 @@ extension ChatHistoryService {
               HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: projectRoot)).exists else {
             throw LocalAgentServerError.transport("This project has no saved sessions.")
         }
-        await cleanUp?.makeWay()
         return try await sessionServer(projectRoot)
     }
 
@@ -200,18 +199,12 @@ extension ChatHistoryService {
         for id in ids where !hydratingChats.contains(id)
             && conversations.contains(where: { $0.id == id && $0.canonicalSessionID != nil }) {
             hydratingChats.insert(id)
-            conversation(id: id)?.canonicalSessionID.map { _ = cleanUp?.openedSessions.insert($0) }
             if unreadChats[id] != nil { unreadChats[id] = .reading }
             ordered.append(id)
         }
         guard !ordered.isEmpty else { return }
-        // The chat a project opens with lets the clean-up finish, for a few
-        // seconds. Meanwhile its pane says that it is loading. A chat somebody
-        // opens does not wait.
-        let patience: Duration? = isListing ? .seconds(5) : nil
         Task { @MainActor [weak self] in
             defer { self?.hydratingChats.subtract(ordered) }
-            if let patience { await self?.cleanUp?.finish(within: patience) }
             do {
                 guard let client = try await self?.canonicalSessionClient() else { return }
                 for id in ordered {

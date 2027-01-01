@@ -742,9 +742,6 @@ pub struct SessionsArgs {
     /// Confirm a destructive action (`clear`) without a prompt.
     #[arg(long, short = 'y')]
     pub yes: bool,
-    /// Session to keep however old it is (`sweep` only). Repeat for more.
-    #[arg(long, value_name = "SESSION_ID")]
-    pub keep: Vec<String>,
     /// Output bundle path (`export`/`import`).
     #[arg(long, short = 'o')]
     pub out: Option<String>,

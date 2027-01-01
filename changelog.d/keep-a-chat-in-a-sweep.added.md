@@ -1,1 +1,0 @@
-- `burin headless sessions sweep` takes `--keep <session>`, as often as needed, for chats that must stay however old they are.

@@ -122,7 +122,9 @@ extension ChatHistoryTests {
         let database = try openCanonicalSessionDatabase(at: projectRoot)
         defer { sqlite3_close(database) }
         _ = try seedCanonicalSessionDatabase(database, projectRoot: projectRoot)
-        let service = await loadChatsAnsweredOnlyByTheTest(at: projectRoot)
+        project = .at(projectRoot.path)
+        let service = project.chatHistory
+        await service.load()
         let selected = service.activeConversationId
         let golden = try loadSessionTimelineGoldenFixture()
         let stub = CanonicalHydrationHTTPClient(timeline: try JSONEncoder().encode(golden), history: service)
@@ -151,7 +153,9 @@ extension ChatHistoryTests {
         let database = try openCanonicalSessionDatabase(at: projectRoot)
         defer { sqlite3_close(database) }
         _ = try seedCanonicalSessionDatabase(database, projectRoot: projectRoot)
-        let service = await loadChatsAnsweredOnlyByTheTest(at: projectRoot)
+        project = .at(projectRoot.path)
+        let service = project.chatHistory
+        await service.load()
         let selected = try XCTUnwrap(service.activeConversationId)
         XCTAssertTrue(service.restoreEntries(for: selected).isEmpty)
         let pane = try CanonicalHydrationPane(projectRoot: projectRoot.path)
@@ -190,7 +194,9 @@ extension ChatHistoryTests {
         let database = try openCanonicalSessionDatabase(at: projectRoot)
         defer { sqlite3_close(database) }
         _ = try seedCanonicalSessionDatabase(database, projectRoot: projectRoot)
-        let service = await loadChatsAnsweredOnlyByTheTest(at: projectRoot)
+        project = .at(projectRoot.path)
+        let service = project.chatHistory
+        await service.load()
         let caller = UUID()
         let anchor = HarnHistoryAnchor(sessionId: "session-native", sourceEventId: "acknowledged-source")
         var golden = try loadSessionTimelineGoldenFixture()
@@ -333,7 +339,9 @@ extension ChatHistoryTests {
         let database = try openCanonicalSessionDatabase(at: projectRoot)
         defer { sqlite3_close(database) }
         _ = try seedCanonicalSessionDatabase(database, projectRoot: projectRoot)
-        let service = await loadChatsAnsweredOnlyByTheTest(at: projectRoot)
+        project = .at(projectRoot.path)
+        let service = project.chatHistory
+        await service.load()
         let selected = try XCTUnwrap(service.activeConversationId)
         let suite = "CanonicalHydrationControls-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(TestUserDefaults.suite(suite))
@@ -578,16 +586,6 @@ extension ChatHistoryTests {
         XCTAssertTrue(content.contains("Added logging."))
         XCTAssertTrue(content.contains("Refined helper behavior."))
         XCTAssertEqual(content.components(separatedBy: "## Session").count - 1, 2)
-    }
-
-    /// The chat on screen also asks the project's own server for its messages.
-    /// That answer would replace the one a test gives, so no server answers.
-    private func loadChatsAnsweredOnlyByTheTest(at projectRoot: URL) async -> ChatHistoryService {
-        project = .at(projectRoot.path)
-        let service = project.chatHistory
-        service.sessionServer = { _ in throw LocalAgentServerError.transport("Only the test answers.") }
-        await service.load()
-        return service
     }
 
     private func makeCanonicalSessionProjectRoot() throws -> URL {

@@ -171,7 +171,7 @@ final class FileSwitchRedrawTests: XCTestCase {
     private func waitUntilLaunched(_ window: MountedEditorWindow) {
         let conversation = window.services.conversation
         TestWait.until("the project opened") {
-            conversation.projectRoot == window.directory.path && conversation.chatHistory.listState == .loaded && conversation.openingWorkspace == nil
+            conversation.projectRoot == window.directory.path && conversation.chatHistory.isLoaded && conversation.openingWorkspace == nil
         }
         TestWait.until("the search for local models") {
             Self.localModelKeys.allSatisfy { UserDefaults.standard.object(forKey: $0) != nil }

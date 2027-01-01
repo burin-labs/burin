@@ -8,11 +8,10 @@ import SwiftUI
 
 /// Says that a chat has messages on their way. Most arrive before it shows.
 struct LoadingMessagesLine: View {
-    var text = String(localized: "Loading messages…")
     @State private var isShown = false
 
     var body: some View {
-        Text(text)
+        Text(String(localized: "Loading messages…"))
             .font(.burin(BurinFontSize.body))
             .foregroundStyle(BurinColors.textMuted)
             .padding(.top, BurinSpacing.md)
@@ -22,28 +21,6 @@ struct LoadingMessagesLine: View {
                 try? await Task.sleep(for: .milliseconds(500))
                 isShown = !Task.isCancelled
             }
-    }
-}
-
-/// Says so while the saved chats are not listed yet, or cannot be. Files, editor,
-/// and a new chat work meanwhile.
-struct ChatListStatus: View {
-    @ObservedObject var chatHistory: ChatHistoryService
-
-    var body: some View {
-        switch chatHistory.listState {
-        case .loaded:
-            EmptyView()
-        case .loading:
-            LoadingMessagesLine(text: String(localized: "Loading chats…"))
-        case .unavailable:
-            AssistantStatusBanner(banner: .init(
-                icon: "exclamationmark.triangle",
-                message: String(localized: "Your saved chats could not be loaded. They are still on this Mac, and you can start a new one."),
-                color: BurinColors.warning,
-                action: .init(title: String(localized: "Retry")) { chatHistory.loadInBackground() }
-            ))
-        }
     }
 }
 

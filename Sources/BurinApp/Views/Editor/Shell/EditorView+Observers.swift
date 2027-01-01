@@ -130,8 +130,8 @@ extension EditorView {
         .onChange(of: fileSystem.expandedDirectoryPaths) { _, newValue in
             handleExpandedDirectoriesChanged(newValue)
         }
-        .onChange(in: secrets, of: \.anthropicAPIKey) { _ in configureConversation() }
-        .onChange(in: modelRegistry, of: \.selectedModelId) { _ in configureConversation() }
+        .onChange(in: secrets, of: \.anthropicAPIKey) { _ in Task { await configureConversation() } }
+        .onChange(in: modelRegistry, of: \.selectedModelId) { _ in Task { await configureConversation() } }
         .task { await handleContentAppear() }
     }
 

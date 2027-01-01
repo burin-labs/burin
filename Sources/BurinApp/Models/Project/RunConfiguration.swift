@@ -109,7 +109,7 @@ class RunConfigurationManager: ObservableObject {
 
     private var projectPath: String?
     private let configDirectoryOverride: String?
-    /// A test can hold it, like a Harn that never answers.
+    /// A test can hold it, and with it the opening of a project.
     var detectConfigurations: ConfigurationDetector
 
     init(
@@ -133,7 +133,6 @@ class RunConfigurationManager: ObservableObject {
         let standardizedPath = (path as NSString).standardizingPath
         projectPath = standardizedPath
         configurations = loadSaved(for: standardizedPath)
-        restoreSelection()
         let detectConfigurations = self.detectConfigurations
         let detected = await Task.detached(priority: .userInitiated) {
             detectConfigurations(standardizedPath)
@@ -147,17 +146,13 @@ class RunConfigurationManager: ObservableObject {
             configurations.append(config)
             existingSignatures.insert(configurationSignature(config))
         }
-        restoreSelection()
-    }
-
-    /// Select the configuration chosen last, or the first one.
-    private func restoreSelection() {
+        // Restore previously selected config, or default to first
         if let savedId = UserDefaults.standard.string(forKey: "burin_selectedRunConfig"),
            let uuid = UUID(uuidString: savedId),
            configurations.contains(where: { $0.id == uuid }) {
             selectedConfigId = uuid
-        } else {
-            selectedConfigId = configurations.first?.id
+        } else if let first = configurations.first {
+            selectedConfigId = first.id
         }
     }
 

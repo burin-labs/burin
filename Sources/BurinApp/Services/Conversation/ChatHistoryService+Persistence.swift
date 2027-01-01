@@ -89,12 +89,8 @@ extension ChatHistoryService {
     /// A reload adds and refreshes chats. It never drops a chat the store has
     /// not heard of, renames the row of one already listed, or moves the
     /// selection off a chat that still exists: the pane shows the selection.
-    ///
-    /// The first answer starts the clean-up too. Returns false when the store
-    /// could not be read.
-    @discardableResult
-    func loadConversations(isFirst: Bool = false) async -> Bool {
-        guard let projectRoot else { return true }
+    func loadConversations() async {
+        guard let projectRoot else { return }
         historyReloads &+= 1
         let reload = historyReloads
         // Only a session listed before the query can be missing because it was
@@ -110,24 +106,21 @@ extension ChatHistoryService {
                 try canonicalSessionLoader(store)
             }.value
         } catch {
-            guard !Task.isCancelled, reload == historyReloads else { return true }
+            guard !Task.isCancelled, reload == historyReloads else { return }
             // Keep this project's chats; a failed read says nothing about them.
             replaceConversations(conversations)
-            // The assistant pane says so when the chats were never listed.
-            if !isFirst {
-                NotificationManager.shared.addNotification(.warning(
-                    String(localized: "Could not refresh your chats"),
-                    detail: String(localized: "Some chats may be missing or out of date. The chat you have open is not affected.")
-                ))
-            }
+            NotificationManager.shared.addNotification(.warning(
+                String(localized: "Could not refresh your chats"),
+                detail: String(localized: "Some chats may be missing or out of date. The chat you have open is not affected.")
+            ))
             chatHistoryLogger.error(
                 "Failed to project Harn session history \(store.databaseURL.path, privacy: .private(mask: .hash)): \(error.localizedDescription)"
             )
-            return false
+            return
         }
         // A newer reload may have started, and it knows about deletions this
         // answer predates.
-        guard !Task.isCancelled, reload == historyReloads else { return true }
+        guard !Task.isCancelled, reload == historyReloads else { return }
         let current = conversations
         let known = current.reduce(into: [String: SavedConversation]()) { rows, row in
             guard let sessionID = row.canonicalSessionID else { return }
@@ -151,16 +144,8 @@ extension ChatHistoryService {
             return !listedSessions.contains(sessionID) && !sessionsBefore.contains(sessionID)
         }
         unreadChats = unread
-        // Before the messages are read: once a session server is up, the store is
-        // in use and the clean-up would be refused.
-        if isFirst {
-            cleanUp?.start { [weak self] in await self?.loadConversations() }
-        }
-        isListing = true
-        defer { isListing = false }
         replaceConversations(unlisted + listed)
         hydrateCanonicalSessionTimelines()
-        return true
     }
 
     private func replaceConversations(_ rows: [SavedConversation]) {
@@ -181,9 +166,8 @@ extension ChatHistoryService {
     }
 
     func rememberOpenChat() {
-        guard let projectRoot, let session = activeCanonicalSessionID() else { return }
-        cleanUp?.openedSessions.insert(session)
-        guard session != lastOpenSession() else { return }
+        guard let projectRoot, let session = conversations.first(where: { $0.id == activeConversationId })?.canonicalSessionID,
+              session != lastOpenSession() else { return }
         var sessions = defaults.dictionary(forKey: Self.lastOpenSessionsKey) as? [String: String] ?? [:]
         sessions[ProjectServices.key(projectRoot)] = session
         defaults.set(sessions, forKey: Self.lastOpenSessionsKey)
