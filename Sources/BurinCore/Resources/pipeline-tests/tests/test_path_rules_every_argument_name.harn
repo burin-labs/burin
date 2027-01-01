@@ -16,7 +16,9 @@ import { repo_path_blurb } from "../../pipelines/lib/context/path-blurbs"
 import { build_workspace_outline_for_targets } from "../../pipelines/lib/context/workspace-outline"
 import { hierarchical_agent_instructions_result } from "../../pipelines/lib/host/agent-instructions"
 import {
+  BURIN_COPIES,
   diff_to_show,
+  kept_copy_path,
   select_files_to_show,
   text_to_show,
 } from "../../pipelines/lib/host/file-access"
@@ -702,6 +704,124 @@ fn instructions_with_home(harness: Harness, root: string, home: string) -> dict 
       {capability: "fs", method: "home_dir", result: home},
     ],
     { _ -> hierarchical_agent_instructions_result(harness, 4000) },
+  )
+}
+
+/** The copy of a file that Burin keeps for rewinding, made by the real capture. */
+fn captured_copy(harness: Harness, root: string) -> string {
+  const session = "path-rules-${harness.random.uuid()}"
+  harness.fs.checkpoint_capture({session_id: session, boundary_id: "turn-1", root: root})
+  const found = to_string(sh(harness, root, "grep -rl ${MARK}-NEW .harn")).trim().split("\n")
+  const copies = found.filter({ path -> path.contains("/blobs/") }).to_list()
+  assert(len(copies) > 0, "the capture must have kept a copy: " + json_stringify(found))
+  return to_string(copies[0])
+}
+
+pipeline test_a_copy_kept_for_rewinding_stays_closed(harness: Harness) {
+  in_project(
+    harness,
+    [PLAN_RULE],
+    { call, root, _at ->
+      const copy = captured_copy(harness, root)
+      assert(harness.fs.read_text(path_join(root, copy)).contains(MARK), "a real copy")
+      sh(harness, root, "ln -s .harn/state kept && ln -s '${copy}' note.txt")
+      const inner = copy.replace(".harn/state/", "")
+      let ways = [
+        copy,
+        path_join(root, copy),
+        "src/../" + copy,
+        "missing/../" + copy,
+        "kept/" + inner,
+        "note.txt",
+      ]
+      // Only where the volume itself ignores case does this name the same file.
+      const shouted = copy.replace(".harn/state", ".HARN/State")
+      if harness.fs.exists(path_join(root, shouted)) {
+        ways = ways + [shouted]
+      }
+      for path in ways {
+        for args in [{file: path}, {path: path}] {
+          const answer = call("look", args)
+          assert(!answer.contains(MARK), path + ": " + answer)
+          assert(answer.contains("keeps its own copies"), path + ": " + answer)
+        }
+      }
+      for folder in [".harn/state", dirname(copy), "kept"] {
+        const listed = call("look", {file: folder})
+        assert(!listed.contains(basename(copy)), folder + ": " + listed)
+        assert(listed.contains("keeps its own copies"), folder + ": " + listed)
+      }
+      const before = disk(harness, root, copy)
+      for path in [copy, ".harn/state/new.txt"] {
+        const written = call("edit", {path: path, action: "create", content: "changed"})
+        assert(written.contains("keeps its own copies"), path + ": " + written)
+      }
+      const removed = call("delete", {path: copy})
+      assert(removed.contains("keeps its own copies"), removed)
+      assert(disk(harness, root, copy) == before, "the copy stays as it was")
+      assert(!harness.fs.exists(path_join(root, ".harn/state/new.txt")), "nothing is added")
+      assert(!call("search", {query: MARK, path: "."}).contains("blobs/"), "search leaves it out")
+      assert(text_to_show(harness, copy) == "", "nor does Burin put it into a prompt")
+      assert(call("look", {file: "other.txt"}).contains("open-NEW"), "other files stay open")
+    },
+  )
+}
+
+pipeline test_kept_copies_are_closed_and_what_burin_points_to_is_open(harness: Harness) {
+  const known = harness.fs.read_text(
+    path_join(harness.fs.source_dir(), "../../burin-artifact-catalog.json"),
+  )
+  in_project(
+    harness,
+    [],
+    { call, root, _at ->
+      const closed = BURIN_COPIES.map({ name -> ".burin/" + name }).to_list()
+        + [".burin/cache/llm.sqlite-wal", ".harn/events.sqlite", ".harn/session-store.sqlite-wal"]
+      for name in BURIN_COPIES {
+        assert(known.contains("\"${split(name, "/")[0]}\""), name + " is not in the catalog")
+      }
+      const open = [".burin/composer-pastes/a.txt", ".burin/plans/a.md", ".burin/rules.md"]
+        + [".burin/rejected-edits/a.txt", ".burin/cache/build/a.txt", ".harn/lessons.md"]
+      for path in closed + open {
+        const at = path_join(root, path)
+        const file = path.contains(".") && basename(path).contains(".") ? at : path_join(
+          at,
+          "a.txt",
+        )
+        sh(harness, root, "mkdir -p '${dirname(file)}' && echo TEXT-INSIDE > '${file}'")
+        const answer = call("look", {file: file})
+        assert(answer.contains("TEXT-INSIDE") == open.contains(path), path + " -> " + answer)
+      }
+    },
+  )
+}
+
+pipeline test_kept_copies_are_found_where_harn_keeps_them(harness: Harness) {
+  in_project(
+    harness,
+    [],
+    { _call, root, _at ->
+      sh(harness, root, "mkdir -p moved/events moved/skills runs && touch moved/skills/a.md")
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "runtime", method: "pipeline_input", result: {}},
+          {capability: "workspace", method: "project_root", result: root},
+          {
+            capability: "fs",
+            method: "runtime_paths",
+            result: {state_root: path_join(root, "moved"), run_root: path_join(root, "runs")},
+            repeat: true,
+          },
+        ],
+        { _ ->
+          for path in ["moved/events/a", "moved/session-store.sqlite", "runs", "runs/new/a.json"] {
+            assert(kept_copy_path(harness, ["other.txt", path]) == path, path)
+          }
+          assert(kept_copy_path(harness, ["moved", "moved/skills/a.md", "src/main.rs"]) == nil)
+        },
+      )
+    },
   )
 }
 

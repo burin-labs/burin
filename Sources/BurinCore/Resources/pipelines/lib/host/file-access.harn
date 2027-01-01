@@ -8,7 +8,7 @@
 import { is_absolute } from "std/path"
 import { dict_without_key } from "../runtime/dict-utils"
 import { tool_annotations_registry } from "../tools/annotations"
-import { host_pipeline_input } from "./runtime"
+import { host_pipeline_input, host_runtime_paths } from "./runtime"
 import { host_project_root, host_read_text } from "./workspace"
 
 /**
@@ -122,6 +122,142 @@ pub fn stored_path(harness: Harness, path: string) -> string? {
 }
 
 /**
+ * What Burin keeps under `.burin` that can hold text of any file of the project:
+ * chats, tool results and their diffs, unsaved and deleted files, and answers
+ * of a model. Every name is one of `burin-artifact-catalog.json`.
+ *
+ * Folders the assistant is told to open, such as pasted text, are not here.
+ */
+pub const BURIN_COPIES: list<string> = [
+  "completions",
+  "conversations",
+  "experience-bank",
+  "index",
+  "logs",
+  "oracle-cache.json",
+  "recovery",
+  "tool-diffs",
+  "tool-results",
+  "trash",
+  "unsaved",
+  "cache/llm.sqlite",
+]
+
+/**
+ * The same in Harn's state folder: its event log, chats, run logs, the copies
+ * for rewinding, and what workers sent and got.
+ */
+const HARN_COPIES: list<string> = [
+  "active-runs",
+  "cache",
+  "checkpoints",
+  "events",
+  "events.sqlite",
+  "logs",
+  "receipts",
+  "session-store.sqlite",
+  "state",
+  "store.json",
+  "workers",
+]
+
+/** One folder and the names in it that hold copies. No names means all of it. */
+type CopyStore = {folder: string, names: list<string>}
+
+/** Whether `inner`, a path inside the store's folder, belongs to a copy. */
+fn is_copy(store: CopyStore, inner: string) -> bool {
+  return len(store.names) == 0
+    || store.names.any(
+      { name ->
+        // A database has files beside it that carry its newest text.
+        inner == name || inner.starts_with(name + "/")
+          || (name.ends_with(".sqlite") && inner.starts_with(name + "-"))
+      },
+    )
+}
+
+/** Where `path` really lies inside `folder`, or nil when it lies elsewhere. */
+fn place_inside(fs: HarnessFs, path: string, folder: string) -> string? {
+  let existing = path
+  let rest: list<string> = []
+  while true {
+    const found = try {
+      fs.workspace_canonicalize_existing(existing, folder)
+    } catch {
+      nil
+    }
+    if found != nil {
+      const inner = join((found == "." ? [] : [found]) + rest, "/")
+      return inner == "" ? "." : inner
+    }
+    const parent = dirname(existing)
+    if fs.exists(existing) || parent == existing || parent == "" {
+      return nil
+    }
+    rest = [basename(existing)] + rest
+    existing = parent
+  }
+}
+
+/** The folders of this run that hold copies. Harn says where its own are. */
+fn copy_stores(harness: Harness) -> list<CopyStore> {
+  const root = host_project_root(harness)
+  if root == "" {
+    return []
+  }
+  const at = { path -> is_absolute(path) ? path : path_join(root, path) }
+  const runtime = host_runtime_paths(harness.fs)
+  const stores: list<CopyStore> = [
+    // The last context a chat was given isn't in the catalog yet.
+    {folder: at(".burin"), names: BURIN_COPIES + ["last-context.json"]},
+    // Copies for rewinding always stay in the project, and older records do
+    // when Harn's folders are moved.
+    {folder: at(".harn"), names: HARN_COPIES},
+    {folder: at(".harn-runs"), names: []},
+    {folder: at(runtime.state_root), names: HARN_COPIES},
+    {folder: at(runtime.run_root), names: []},
+  ]
+  // A project that lies in such a folder itself, as in a test run, stays usable.
+  return stores.filter(
+    { store ->
+      const own = place_inside(harness.fs, root, store.folder)
+      return harness.fs.exists(store.folder) && (own == nil || !is_copy(store, own))
+    },
+  )
+    .to_list()
+}
+
+fn in_copy_store(harness: Harness, stores: list<CopyStore>, path: string) -> bool {
+  const root = host_project_root(harness)
+  for name in [path, written_path(harness, path) ?? path].unique() {
+    const full = is_absolute(name) ? name : path_join(root, name)
+    for store in stores {
+      const inner = place_inside(harness.fs, full, store.folder)
+      if inner != nil && is_copy(store, inner) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * The first of `paths` where Burin or Harn keeps copies of files and results.
+ *
+ * A copy has another name than its file, so no path rule can protect it. The
+ * place decides, not the spelling: links are followed first.
+ */
+pub fn kept_copy_path(harness: Harness, paths: list<string>) -> string? {
+  const stores = copy_stores(harness)
+  for path in paths {
+    if in_copy_store(harness, stores, path) {
+      return path
+    }
+  }
+  return nil
+}
+
+/**
  * The files in `paths` that the rules protect, as if each were opened with `look`.
  *
  * A file whose own rule asks is held back like a refused one: a result that
@@ -132,6 +268,7 @@ pub fn stored_path(harness: Harness, path: string) -> string? {
 pub fn select_files_to_show(harness: Harness, paths: list<string>) -> FileSelection {
   const rules = tool_rules(harness, "look")
   const asks_for_every_read = rule_action(harness.runtime, rules, {}) == "ask"
+  const stores = copy_stores(harness)
   let unchecked = false
   let seen: dict<string, bool> = {}
   let withheld: list<string> = []
@@ -143,7 +280,8 @@ pub fn select_files_to_show(harness: Harness, paths: list<string>) -> FileSelect
     seen[path] = true
     // Evaluation follows links itself, so the file's own name is covered too.
     const action = rule_action(harness.runtime, rules, {file: path})
-    if action == "allow" || (action == "ask" && asks_for_every_read) {
+    if (action == "allow" || (action == "ask" && asks_for_every_read))
+      && !in_copy_store(harness, stores, path) {
       continue
     }
     unchecked = unchecked || action == UNCHECKED

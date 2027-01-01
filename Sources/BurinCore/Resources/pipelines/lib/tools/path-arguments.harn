@@ -6,7 +6,13 @@
  * into the declared one before the call is checked. Handlers then open exactly
  * the value the rules saw.
  */
-import { UNCHECKED, path_rule_action, stored_path, written_path } from "../host/file-access"
+import {
+  UNCHECKED,
+  kept_copy_path,
+  path_rule_action,
+  stored_path,
+  written_path,
+} from "../host/file-access"
 import { dict_without_key } from "../runtime/dict-utils"
 import { tool_annotations_registry } from "./annotations"
 
@@ -120,6 +126,14 @@ pub fn checked_path_arguments(harness: Harness, tool_name: string, args: dict) -
   const declared = declared_path_arguments(tool_name, args)
   if declared.refusal != "" {
     return declared
+  }
+  const copy = kept_copy_path(harness, named_paths(tool_name, declared.args))
+  if copy != nil {
+    return {
+      args: declared.args,
+      refusal:
+        "`${copy}` is where Burin keeps its own copies of files and results. Open the file itself instead.",
+    }
   }
   return {args: declared.args, refusal: link_refusal(harness, tool_name, declared.args)}
 }
