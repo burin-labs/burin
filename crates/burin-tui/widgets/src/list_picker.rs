@@ -181,13 +181,6 @@ impl ListPicker {
         self
     }
 
-    /// Replace the backing item set, resetting the selection to the top.
-    /// Preserves the current query.
-    pub fn set_items(&mut self, items: Vec<PickerItem>) {
-        self.items = items;
-        self.selected = self.first_selectable();
-    }
-
     /// Set the filter query and reset the selection to the top match (TS
     /// pickers reset `selectedIndex` to 0 on every filter edit).
     pub fn set_query(&mut self, query: impl Into<String>) {
@@ -206,12 +199,6 @@ impl ListPicker {
         if self.query.pop().is_some() {
             self.selected = self.first_selectable();
         }
-    }
-
-    /// Clear the query entirely (Ctrl+U in the TS sessions picker).
-    pub fn clear_query(&mut self) {
-        self.query.clear();
-        self.selected = self.first_selectable();
     }
 
     /// The current filter query.

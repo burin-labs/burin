@@ -149,17 +149,6 @@ impl TimelineStore {
         })
     }
 
-    /// Borrow messages in timeline order paired with their real event time (the
-    /// instant the item was appended). Used by the conversation writer so each
-    /// persisted message carries its OWN timestamp instead of one synthesized
-    /// value for the whole turn (burin#4815).
-    pub fn messages_with_ts(&self) -> impl Iterator<Item = (&Message, SystemTime)> {
-        self.items.iter().filter_map(|item| match &item.kind {
-            TimelineKind::Message(message) => Some((message, item.ts)),
-            _ => None,
-        })
-    }
-
     /// Borrow tool calls in timeline order.
     pub fn tool_calls(&self) -> impl Iterator<Item = &ToolCallEntry> {
         self.items.iter().filter_map(|item| match &item.kind {

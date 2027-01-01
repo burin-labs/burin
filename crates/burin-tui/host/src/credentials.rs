@@ -434,87 +434,6 @@ impl ProviderCredentialStore {
         self.forget_account_listing();
         result
     }
-
-    /// Refresh `account`'s credential under a **cross-process exclusive lock**,
-    /// so multiple Burin IDE instances sharing this store never present the same
-    /// rotating OAuth refresh token to the provider at once (one would win, the
-    /// others would get `invalid_grant` and break the connection).
-    ///
-    /// The lock is taken on a sidecar lock file; once held, the credential is
-    /// **re-read and re-checked** with `is_stale` — a peer instance may have
-    /// refreshed while we were blocked, in which case its fresh value is
-    /// returned and `refresh` is never called. Otherwise `refresh` runs, its
-    /// result is persisted, and returned.
-    pub fn refresh_single_flight<F>(
-        &self,
-        account: &str,
-        is_stale: impl Fn(&str) -> bool,
-        refresh: F,
-    ) -> io::Result<String>
-    where
-        F: FnOnce() -> io::Result<String>,
-    {
-        // Held for the duration of the critical section; dropping it releases
-        // the OS lock.
-        let _lock = self.acquire_refresh_lock(account)?;
-        if let Some(current) = self.get(account)? {
-            if !is_stale(&current) {
-                return Ok(current);
-            }
-        }
-        let refreshed = refresh()?;
-        self.set(account, &refreshed)?;
-        Ok(refreshed)
-    }
-
-    /// Open and exclusively lock the per-account refresh lock file. Returns the
-    /// locked handle; the OS lock is released when it is dropped.
-    fn acquire_refresh_lock(&self, account: &str) -> io::Result<std::fs::File> {
-        let path = self.refresh_lock_path(account)?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&path)?;
-        // std::fs::File::lock (stable since Rust 1.89) takes an advisory
-        // exclusive lock that, on Unix, serializes across separate opens — so
-        // peer processes (and threads) block here until the holder drops it.
-        file.lock()?;
-        Ok(file)
-    }
-
-    fn refresh_lock_path(&self, account: &str) -> io::Result<PathBuf> {
-        let dir = match &self.store {
-            CredentialStore::File(path) => path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| PathBuf::from(".")),
-            CredentialStore::EncryptedFile(store) => store
-                .path()
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| PathBuf::from(".")),
-            // The Keychain store has no backing file, and the disabled store
-            // none either — a stable per-user temp path is enough for the
-            // cross-process advisory lock (the account name is the key).
-            #[cfg(target_os = "macos")]
-            CredentialStore::Keychain => std::env::temp_dir(),
-            // The keyring store's account index sits beside where the file
-            // store would have been, so its directory is the stable per-user
-            // location for the same advisory lock.
-            CredentialStore::Keyring(store) => store
-                .index_path()
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(std::env::temp_dir),
-            CredentialStore::Disabled => std::env::temp_dir(),
-        };
-        Ok(dir.join(format!(".burin-refresh-{}.lock", sanitize_account(account))))
-    }
 }
 
 /// The store is the durable hop of the credential precedence order owned by
@@ -553,14 +472,6 @@ fn run_with_timeout<T: Send + 'static>(
             ),
         ))
     })
-}
-
-/// Render an account name safe for use in a lock file name.
-fn sanitize_account(account: &str) -> String {
-    account
-        .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
-        .collect()
 }
 
 impl CredentialStore {

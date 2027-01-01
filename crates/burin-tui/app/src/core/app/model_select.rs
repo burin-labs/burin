@@ -491,15 +491,6 @@ impl App {
         Ok(())
     }
 
-    /// Mirror the resolved model into the shared host-session controls so the
-    /// next `runtime.pipeline_input` echoes the new model's context window.
-    /// Harn budgets auto-compaction from `selected_model_context_window`; without
-    /// this, a 256K->128K switch (or the never-set startup window) leaves a stale
-    /// window and risks transcript overflow.
-    pub fn publish_selected_model(&mut self, resolved: &model_catalog::ResolvedModel) {
-        self.publish_selected_model_policy(resolved, None);
-    }
-
     pub fn publish_selected_model_policy(
         &mut self,
         resolved: &model_catalog::ResolvedModel,
