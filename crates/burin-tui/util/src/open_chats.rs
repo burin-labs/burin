@@ -9,6 +9,7 @@
 //! made, for example in a read-only folder, the chat opens without it.
 
 use std::fs::{self, File, TryLockError};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -71,12 +72,9 @@ impl OpenChat {
             if attempt > 0 {
                 std::thread::sleep(PAUSE);
             }
-            let lock = open_private_lock(&path).ok()?;
-            match lock.try_lock_shared() {
-                // Whoever had the lock alone may have removed the file, and then
-                // this lock guards nothing.
-                Ok(()) if path.exists() => return Some(Self { path, lock }),
-                Ok(()) | Err(TryLockError::WouldBlock) => {}
+            match lock_file(&path, File::try_lock_shared) {
+                Ok(lock) => return Some(Self { path, lock }),
+                Err(TryLockError::WouldBlock) => {}
                 Err(TryLockError::Error(_)) => return None,
             }
         }
@@ -88,7 +86,7 @@ impl Drop for OpenChat {
     fn drop(&mut self) {
         // The last window takes the file with it.
         if self.lock.unlock().is_ok() && self.lock.try_lock().is_ok() {
-            let _ = fs::remove_file(&self.path);
+            remove_locked(&self.lock, &self.path);
         }
     }
 }
@@ -110,14 +108,16 @@ impl Deletion {
                 let Some(path) = lock_path(project_root, session_id, program) else {
                     return Ok(held);
                 };
-                let lock = match open_private_lock(&path) {
-                    Ok(lock) => lock,
-                    Err(_) if fs::symlink_metadata(&path).is_err() => continue,
-                    Err(_) => return Err(program),
-                };
-                match lock.try_lock() {
-                    Ok(()) => held.0.push((path, lock)),
+                match lock_file(&path, File::try_lock) {
+                    Ok(lock) => held.0.push((path, lock)),
                     Err(TryLockError::WouldBlock) => return Err(program),
+                    // Another person's window may hold a file that is not ours.
+                    Err(TryLockError::Error(error))
+                        if error.kind() == ErrorKind::PermissionDenied
+                            && fs::symlink_metadata(&path).is_ok() =>
+                    {
+                        return Err(program)
+                    }
                     Err(TryLockError::Error(_)) => {}
                 }
             }
@@ -128,10 +128,49 @@ impl Deletion {
 
 impl Drop for Deletion {
     fn drop(&mut self) {
-        for (path, _) in &self.0 {
-            let _ = fs::remove_file(path);
+        for (path, lock) in &self.0 {
+            remove_locked(lock, path);
         }
     }
+}
+
+/// Open the file at `path` and lock it. Whoever had the lock alone removes the
+/// file, and a lock on a removed file guards nothing, so then it starts over.
+fn lock_file(
+    path: &Path,
+    mut lock: impl FnMut(&File) -> Result<(), TryLockError>,
+) -> Result<File, TryLockError> {
+    for _ in 0..ATTEMPTS {
+        let file = open_private_lock(path).map_err(TryLockError::Error)?;
+        lock(&file)?;
+        if is_at(&file, path) {
+            return Ok(file);
+        }
+    }
+    Err(TryLockError::WouldBlock)
+}
+
+/// Remove the file `lock` holds alone, and never one that took its place.
+fn remove_locked(lock: &File, path: &Path) {
+    if is_at(lock, path) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Whether `path` still names this open file.
+#[cfg(unix)]
+fn is_at(file: &File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), fs::symlink_metadata(path)) {
+        (Ok(file), Ok(there)) => (file.dev(), file.ino()) == (there.dev(), there.ino()),
+        _ => false,
+    }
+}
+
+/// The standard library cannot compare the files here.
+#[cfg(not(unix))]
+fn is_at(_: &File, path: &Path) -> bool {
+    path.exists()
 }
 
 /// Whether windows can protect their chats in this project at all. Where they
@@ -157,6 +196,50 @@ mod tests {
         let dir = crate::test_dir::TestDir::new("open-chats");
         let root = dir.to_string_lossy().into_owned();
         (dir, root)
+    }
+
+    /// Each time the file is replaced between opening and locking it, as when a
+    /// deletion ends just then and another window opens the chat.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_on_a_removed_file_does_not_count() {
+        let (_dir, root) = project();
+        let path = lock_path(&root, "chat", OpenIn::Terminal).expect("path");
+        let replace = || {
+            fs::remove_file(&path).expect("remove");
+            OpenChat::claim(&root, "chat", OpenIn::Terminal).expect("another window")
+        };
+
+        let mut another = None;
+        let deletion = lock_file(&path, |file| {
+            another.get_or_insert_with(replace);
+            file.try_lock()
+        });
+        assert!(matches!(deletion, Err(TryLockError::WouldBlock)));
+
+        let mut another = None;
+        let window = lock_file(&path, |file| {
+            another.get_or_insert_with(replace);
+            file.try_lock_shared()
+        });
+        drop(another);
+        let _window = window.expect("window");
+        assert_eq!(
+            Deletion::claim(&root, ["chat"]).unwrap_err(),
+            OpenIn::Terminal
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_window_leaves_the_file_of_another() {
+        let (_dir, root) = project();
+        let first = OpenChat::claim(&root, "chat", OpenIn::Terminal).expect("window");
+        fs::remove_file(&first.path).expect("remove");
+        let second = OpenChat::claim(&root, "chat", OpenIn::Terminal).expect("another window");
+        drop(first);
+        assert!(second.path.exists());
+        assert!(Deletion::claim(&root, ["chat"]).is_err());
     }
 
     fn files(root: &str) -> usize {

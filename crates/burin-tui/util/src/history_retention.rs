@@ -1284,7 +1284,7 @@ mod tests {
         retention_days: KEEP_FOREVER,
     };
 
-    /// Marks a chat as the Mac app's delete does.
+    /// Marks a chat as deleted without removing it, as Harn's local server can.
     fn mark_deleted(root: &str, id: &str) {
         let store = open_canonical_store(canonical_session_store_path(root)).unwrap();
         block_on(store.soft_delete(id)).unwrap();

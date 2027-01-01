@@ -2,5 +2,5 @@
   Clearing history and the clean-up by age leave it alone, and deleting it by
   hand says where it is open. If its saved copy disappears all the same, Burin
   says so at the next message.
-- A chat deleted in the Mac app now leaves the disk at the next start, also when
-  history is kept forever. Its feedback notes and its log go with it.
+- A chat that was only marked as deleted leaves the disk at the next start, also
+  when history is kept forever. Its feedback notes and its log go with it.
