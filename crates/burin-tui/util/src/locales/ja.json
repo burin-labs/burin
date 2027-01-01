@@ -1352,7 +1352,6 @@
   "This conversation could not be saved: {error}. Save location: {} (session {session_id}).": "この会話は保存できませんでした: {error}。保存先: {0} (セッション {session_id})。",
   "This offline session contains one recorded example. Start a supported local model and restart Burin for live work.": "このオフラインセッションには 1 つの記録済みサンプルが含まれています。対応しているローカルモデルを起動し、ライブ作業のために Burin を再起動してください。",
   "This posture refuses the selected model: it trains on API traffic and offers no control to stop it.": "この姿勢は選択されたモデルを拒否します。API トラフィックで学習し、それを止める制御は提供されません。",
-  "This removes {scope}, plus the spooled tool results, diffs, and prompt history under this project's .burin folder. It cannot be undone. Run /retention clear confirm to proceed.": "これにより、{scope} に加えて、このプロジェクトの .burin フォルダ内にある保留中のツール結果、差分、プロンプト履歴が削除されます。元に戻すことはできません。続行するには /retention clear confirm を実行してください。",
   "This service does not provide an interactive setup flow.": "このサービスは対話形式のセットアップフローを提供していません。",
   "This turn could not update the saved conversation. Your last saved copy is session {session_id} at {}.": "このターンでは保存済みの会話を更新できませんでした。最後に保存されたコピーはセッション {session_id} の {0} です。",
   "Timeline": "タイムライン",
@@ -2084,6 +2083,14 @@
   "{summary}. Not removed: {}": "{summary}。削除していないもの: {0}",
   "{} is a link; replace it with a real folder": "{0} はリンクです。実際のフォルダーに置き換えてください",
   "{} has files Burin did not write": "{0} には Burin が書き込んでいないファイルがあります",
+  "tool results, diffs, conversation logs, pasted text and images, refused edits, notes typed with /feedback, and prompt history": "ツール結果、差分、会話ログ、貼り付けたテキストと画像、拒否された編集、/feedback で入力したメモ、プロンプト履歴",
+  "A conversation open in another window or in the Mac app goes too.": "別のウインドウやMacアプリで開いている会話も削除されます。",
+  "Checkpoints stay, so files can still be restored.": "チェックポイントは残るため、ファイルは引き続き復元できます。",
+  "This removes {scope} in this project, along with {}. It cannot be undone. {} {} Run /retention clear confirm to proceed.": "これにより、このプロジェクトの{scope}に加えて、{0}が削除されます。元に戻すことはできません。{1}{2}続行するには /retention clear confirm を実行してください。",
+  "sessions clear removes every saved session in this project, along with {}. It cannot be undone. {} {} Re-run with --yes to confirm.": "sessions clear は、このプロジェクトの保存済みセッションすべてに加えて、{0}を削除します。元に戻すことはできません。{1}{2}確認するには --yes を付けて再実行してください。",
+  "The current conversation keeps its files. A file whose name does not say which conversation it belongs to stays if it changed since the current one began.": "現在の会話のファイルは残ります。名前からどの会話のものか分からないファイルは、現在の会話の開始後に変更されていれば残ります。",
+  "{} has files the open conversation may still need": "{0} には、開いている会話でまだ必要な可能性のあるファイルがあります",
+  "{} has files that match no saved conversation": "{0} には、保存済みのどの会話にも対応しないファイルがあります",
   "Burin stopped this reply because the folder is no longer trusted.": "フォルダーが信頼されなくなったため、Burin はこの応答を停止しました。",
   "A server it started in the background may still be running.": "バックグラウンドで起動したサーバーがまだ動作している可能性があります。"
 }
