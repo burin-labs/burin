@@ -138,11 +138,13 @@ final class ProjectFolder {
         guard renameat(descriptor, name, descriptor, aside) == 0 else { throw Failure.system(name, code: errno) }
         var hasRemoved = false
         do {
+            try ProjectFile.onStep?(.isSetAside)
             try removeTree(aside, hasRemoved: &hasRemoved)
         } catch {
             let isBack = burin_rename_without_replacing(descriptor, aside, descriptor, name) == 0
-            guard hasRemoved || !isBack else { throw error }
-            throw Failure.partlyRemoved(name, rest: isBack ? name : aside, reason: error.localizedDescription)
+            let reason = error.localizedDescription
+            if hasRemoved { throw Failure.partlyRemoved(name, rest: isBack ? name : aside, reason: reason) }
+            throw isBack ? error : Failure.setAside(name, now: aside, reason: reason)
         }
     }
 

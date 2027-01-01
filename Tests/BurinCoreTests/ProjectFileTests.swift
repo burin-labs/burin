@@ -541,6 +541,25 @@ final class ProjectFileTests: XCTestCase {
         XCTAssertEqual(read(locked + "/x"), "x")
     }
 
+    func testAFolderThatLostItsNameIsNotReportedAsDeleted() throws {
+        let root = root
+        try fm.createDirectory(atPath: root + "/folder", withIntermediateDirectories: true)
+        try put("x", root + "/folder/x")
+        let takeTheName: @Sendable (ProjectFile.Step) throws -> Void = { step in
+            guard step == .isSetAside else { return }
+            try Data("new".utf8).write(to: URL(fileURLWithPath: root + "/folder"))
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        try ProjectFile.$onStep.withValue(takeTheName) {
+            XCTAssertThrowsError(try ToolPath("folder", roots: [root]).remove()) { error in
+                let other = try? FileManager.default.contentsOfDirectory(atPath: root).first { read(root + "/\($0)/x") == "x" }
+                XCTAssertTrue(error.localizedDescription.hasPrefix("Nothing in folder was deleted"), error.localizedDescription)
+                XCTAssertTrue(error.localizedDescription.contains(other ?? "no folder has the file"), error.localizedDescription)
+            }
+        }
+        XCTAssertEqual(read(root + "/folder"), "new")
+    }
+
     /// Links inside a deleted folder go with it, and what they lead to stays.
     func testDeletingAFolderForGoodDoesNotFollowLinksInIt() async throws {
         try fm.createDirectory(atPath: root + "/folder/a/b", withIntermediateDirectories: true)

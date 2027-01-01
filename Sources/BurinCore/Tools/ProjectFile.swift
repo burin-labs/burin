@@ -29,6 +29,7 @@ public enum ProjectFile {
         case keptCopy(String, copy: String)
         case trashedOther(String, other: String)
         case partlyRemoved(String, rest: String, reason: String)
+        case setAside(String, now: String, reason: String)
         case system(String, code: Int32)
 
         public var errorDescription: String? {
@@ -47,6 +48,9 @@ public enum ProjectFile {
                 "\(path) was not deleted. \(other) went to the Trash in its place and could not be put back."
             case .partlyRemoved(let path, let rest, let reason):
                 "Only part of \(path) was deleted (\(reason)). What is left is in \(rest)."
+            case .setAside(let path, let now, let reason):
+                "Nothing in \(path) was deleted (\(reason)), but the folder is now called \(now), "
+                    + "because something else has taken its name."
             case .system(let path, let code): "\(path): \(String(cString: strerror(code)))"
             }
         }
@@ -62,7 +66,7 @@ public enum ProjectFile {
     }
 
     /// Lets a test act, or fail, between two steps of a write.
-    enum Step: Sendable { case willOpenFolder, willReplace, isHalfWritten, willRemove }
+    enum Step: Sendable { case willOpenFolder, willReplace, isHalfWritten, willRemove, isSetAside }
     @TaskLocal static var onStep: (@Sendable (Step) throws -> Void)?
 
     @discardableResult
