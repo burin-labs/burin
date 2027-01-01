@@ -1,1 +1,1 @@
-- When you say not to change anything, Burin now refuses file changes until you say otherwise.
+- When you clearly say not to change anything, Burin now refuses file changes instead of only being asked to avoid them. A model reads your sentence, so it can still misjudge one.
