@@ -85,17 +85,19 @@ extension TwoProjectsTests {
             try await setGoal(in: pane.manager)
             let run = pane.manager.sessionGoalRun
             holdsGoal = true
-            var asked = 0
+            var asked = 0, late = 0, arrived = 0
             pane.manager.sessionGoalRun = { root, args, session in
                 asked += 1
                 let answer = await run(root, args, session)
+                if answer?.contains("Ship it") == true { late += 1 }
                 while self.holdsGoal { try? await Task.sleep(for: .milliseconds(20)) }
+                arrived += 1
                 return answer
             }
             pane.manager.refreshSessionGoalBanner()
             pane.manager.handleGoalCommand("/goal show")
-            try await waitUntil("the questions") { asked == 2 }
-            await settle(2)
+            // The chat may ask once more by itself: its goal is newer than its first question.
+            try await waitUntil("the goal in every answer") { asked >= 2 && late == asked }
             // Only the answers asked for before count from here on.
             pane.manager.sessionGoalRun = { _, _, _ in nil }
             if deletes {
@@ -105,6 +107,7 @@ extension TwoProjectsTests {
                 pane.panel.switchToChat(other)
             }
             holdsGoal = false
+            try await waitUntil("the late answers") { arrived == asked }
             await settle(1)
             XCTAssertNil(pane.manager.activeSessionGoal)
             XCTAssertEqual(lateLines(in: pane), [], "the answer is for the other chat")
