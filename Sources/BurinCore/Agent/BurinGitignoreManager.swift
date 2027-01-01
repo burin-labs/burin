@@ -172,16 +172,19 @@ public struct BurinGitignoreManager {
         guard FileManager.default.fileExists(atPath: gitDirectory) else {
             return false
         }
-        guard let gitPath = GitExecutableResolver.resolve() else {
+        guard let launch = ProjectGit.launch(
+            ["-C", projectRoot, "check-ignore", "--no-index", "--verbose", "-z", "--stdin"],
+            at: projectRoot, trusted: false
+        ) else {
             return false
         }
 
         do {
             let result = try SubprocessDrain.run(
-                executable: gitPath,
-                arguments: ["-C", projectRoot, "check-ignore", "--no-index", "--verbose", "-z", "--stdin"],
+                executable: launch.executable,
+                arguments: launch.arguments,
                 currentDirectory: projectRoot,
-                environment: ProcessInfo.processInfo.environment,
+                environment: launch.environment,
                 timeout: 10,
                 standardInput: .data(Data(".burin/\0".utf8)),
                 drainQueueLabel: "burin.gitignore.drain"
