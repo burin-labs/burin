@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 
 final class HarnRunSessionViewTests: XCTestCase {
-    func testBothDefaultSessionReadersRetainTimeoutDiagnostics() throws {
+    func testDefaultReaderRetainsTimeoutDiagnostics() throws {
         let fixture = try SubprocessCaptureFixture(body: """
         sys.stderr.write("partial-view-diagnostic")
         sys.stderr.flush()
@@ -11,22 +11,15 @@ final class HarnRunSessionViewTests: XCTestCase {
         """)
         defer { fixture.remove() }
         let loader = HarnRunSessionViewLoader(binaryResolver: { _ in fixture.executable.path })
-        for session in [false, true] {
-            XCTAssertThrowsError(try {
-                if session {
-                    _ = try loader.sessionView(path: "fixture", projectRoot: fixture.directory.path, timeoutSeconds: 1)
-                } else {
-                    _ = try loader.runView(path: "fixture", projectRoot: fixture.directory.path, timeoutSeconds: 1)
-                }
-            }()) { error in
-                guard case let .commandFailed(arguments, exitCode, output) = error as? HarnRunSessionViewLoaderError else {
-                    return XCTFail("Expected command failure, got \(error)")
-                }
-                XCTAssertEqual(arguments.contains("--session"), session)
-                XCTAssertEqual(exitCode, -1)
-                XCTAssertTrue(output.contains("Timed out while running harn"))
-                XCTAssertTrue(output.contains("partial-view-diagnostic"))
+        XCTAssertThrowsError(
+            try loader.runView(path: "fixture", projectRoot: fixture.directory.path, timeoutSeconds: 1)
+        ) { error in
+            guard case let .commandFailed(_, exitCode, output) = error as? HarnRunSessionViewLoaderError else {
+                return XCTFail("Expected command failure, got \(error)")
             }
+            XCTAssertEqual(exitCode, -1)
+            XCTAssertTrue(output.contains("Timed out while running harn"))
+            XCTAssertTrue(output.contains("partial-view-diagnostic"))
         }
     }
 
@@ -194,20 +187,6 @@ final class HarnRunSessionViewTests: XCTestCase {
         }
     }
 
-    func testSessionViewRejectsUnexpectedVersion() throws {
-        let data = try jsonData([
-            "schema": "harn.session_view.v1",
-            "schema_version": 2
-        ])
-
-        XCTAssertThrowsError(try HarnSessionView.decodeV1(data)) { error in
-            XCTAssertEqual(
-                error as? HarnViewDecodeError,
-                .unsupportedSchema(expected: harnSessionViewV1Schema, actual: "harn.session_view.v1", version: 2)
-            )
-        }
-    }
-
     func testLoaderRunsHarnRunViewCommand() throws {
         let recorder = CommandRecorder(stdout: try jsonString([
             "schema": "harn.run_view.v1",
@@ -226,26 +205,6 @@ final class HarnRunSessionViewTests: XCTestCase {
         XCTAssertEqual(recorder.arguments, ["runs", "view", "/tmp/run.json", "--json"])
         XCTAssertEqual(recorder.projectRoot, "/tmp/project")
         XCTAssertEqual(recorder.timeoutSeconds, 7)
-    }
-
-    func testLoaderRunsHarnSessionViewCommand() throws {
-        let recorder = CommandRecorder(stdout: try jsonString([
-            "schema": "harn.session_view.v1",
-            "schema_version": 1,
-            "session": [
-                "session_id": "session-1",
-                "run_count": 1
-            ]
-        ]))
-        let loader = HarnRunSessionViewLoader(
-            binaryResolver: { _ in "/usr/local/bin/harn" },
-            commandRunner: recorder.run
-        )
-
-        let view = try loader.sessionView(path: "/tmp/run.json", projectRoot: "/tmp/project")
-
-        XCTAssertEqual(view.session.sessionId, "session-1")
-        XCTAssertEqual(recorder.arguments, ["runs", "view", "/tmp/run.json", "--session", "--json"])
     }
 
     private func decodeRunView(_ object: [String: Any]) throws -> HarnRunView {

@@ -72,12 +72,6 @@ extension GitService {
         return output.isEmpty ? nil : output
     }
 
-    func diffCached(filePath: String) async -> String? {
-        guard let root = projectRoot else { return nil }
-        let output = await runGit(["diff", "--cached", "--", filePath], at: root)
-        return output.isEmpty ? nil : output
-    }
-
     func showFile(atCommit commit: String, filePath: String) async -> String? {
         guard let root = projectRoot else { return nil }
         let result = await runGitWithStatus(["show", "\(commit):\(filePath)"], at: root)
@@ -137,59 +131,6 @@ extension GitService {
         guard let root = projectRoot else { return }
         let relative = filePath.replacingOccurrences(of: root + "/", with: "")
         _ = await runGitWithStatus(["checkout", "--", relative], at: root)
-    }
-
-    // MARK: - Merge branch info
-
-    func getMergeBranches(at projectRoot: String) async -> (current: String, incoming: String) {
-        let current = await getCurrentBranch(at: projectRoot)
-
-        if let incoming = extractIncomingFromMergeMsg(projectRoot: projectRoot) {
-            return (current: current, incoming: incoming)
-        }
-
-        if let incoming = await extractIncomingFromMergeHead(projectRoot: projectRoot) {
-            return (current: current, incoming: incoming)
-        }
-
-        return (current: current, incoming: "incoming")
-    }
-
-    private func extractIncomingFromMergeMsg(projectRoot: String) -> String? {
-        let mergeMsgPath = projectRoot + "/.git/MERGE_MSG"
-        let mergeMsg: String
-        do {
-            mergeMsg = try String(contentsOfFile: mergeMsgPath, encoding: .utf8)
-        } catch CocoaError.fileReadNoSuchFile {
-            return nil
-        } catch {
-            gitServiceLogger.error("Failed to read MERGE_MSG at \(mergeMsgPath): \(error.localizedDescription)")
-            return nil
-        }
-        guard
-              let firstLine = mergeMsg.components(separatedBy: "\n").first,
-              let startQuote = firstLine.range(of: "'"),
-              let endQuote = firstLine.range(of: "'", range: startQuote.upperBound..<firstLine.endIndex) else {
-            return nil
-        }
-        return String(firstLine[startQuote.upperBound..<endQuote.lowerBound])
-    }
-
-    private func extractIncomingFromMergeHead(projectRoot: String) async -> String? {
-        let mergeHeadPath = projectRoot + "/.git/MERGE_HEAD"
-        let mergeHead: String
-        do {
-            mergeHead = try String(contentsOfFile: mergeHeadPath, encoding: .utf8)
-        } catch CocoaError.fileReadNoSuchFile {
-            return nil
-        } catch {
-            gitServiceLogger.error("Failed to read MERGE_HEAD at \(mergeHeadPath): \(error.localizedDescription)")
-            return nil
-        }
-        let sha = mergeHead.trimmingCharacters(in: .whitespacesAndNewlines)
-        let nameRevOutput = await runGit(["name-rev", "--name-only", sha], at: projectRoot)
-        let incoming = nameRevOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-        return incoming.isEmpty ? nil : incoming
     }
 
     // MARK: - Status Parsing

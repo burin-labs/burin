@@ -170,7 +170,6 @@ extension EditorView {
     func handleOpenTabPathsChanged(_: [String]) {
         saveWorkspaceState()
         EditorStateProvider.shared.openTabPaths = openTabPaths
-        EditorStateProvider.shared.unsavedPaths = Set(openDocuments.all.filter { $0.value.hasUnsavedChanges }.map { $0.key })
         publishAutomationSnapshot()
     }
 

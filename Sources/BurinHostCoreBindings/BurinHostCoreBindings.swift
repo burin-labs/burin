@@ -5237,21 +5237,6 @@ public func prepareDefaultHarnStateDirectory(projectRoot: String) -> String  {
     )
 })
 }
-public func sessionShortIdLength() -> UInt64  {
-    return try!  FfiConverterUInt64.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_burin_host_core_ffi_fn_func_session_short_id_length(uniffiCallStatus
-    )
-})
-}
-public func shortSessionId(canonical: String) -> String  {
-    return try!  FfiConverterString.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_burin_host_core_ffi_fn_func_short_session_id(
-        FfiConverterString.lower(canonical),uniffiCallStatus
-    )
-})
-}
 public func suggestedModelDisclosure(provider: String) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
@@ -5441,12 +5426,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_burin_host_core_ffi_checksum_func_prepare_default_harn_state_directory() != 55466) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_burin_host_core_ffi_checksum_func_session_short_id_length() != 65097) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_burin_host_core_ffi_checksum_func_short_session_id() != 14683) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_burin_host_core_ffi_checksum_func_suggested_model_disclosure() != 39423) {

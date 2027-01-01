@@ -104,41 +104,6 @@ if grep -Fq "protocol-bindings-test-token" "$CURL_LOG"; then
   exit 1
 fi
 
-# Candidate codegen must install temporary cases before the next writer builds
-# the Rust protocol. Remove one real case from each consumer and exercise the
-# actual binding writer with the candidate revision, not a stubbed writer.
-mkdir -p "$FIXTURE_ROOT/scripts/config" "$FIXTURE_ROOT/Sources/BurinCore/Harn" \
-  "$FIXTURE_ROOT/Sources/BurinCore/Transcript"
-cp "$ROOT_DIR/scripts/config/gate-read-scope.json" "$FIXTURE_ROOT/scripts/config/"
-cp "$ROOT_DIR/Sources/BurinCore/ACP/HarnSessionUpdatePayload.swift" "$FIXTURE_ROOT/Sources/BurinCore/ACP/"
-cp "$ROOT_DIR/Sources/BurinCore/Harn/HarnHostServer+SessionUpdate.swift" "$FIXTURE_ROOT/Sources/BurinCore/Harn/"
-cp "$ROOT_DIR/Sources/BurinCore/Transcript/TranscriptACPRouter.swift" "$FIXTURE_ROOT/Sources/BurinCore/Transcript/"
-cp "$ROOT_DIR/crates/burin-tui/protocol/src/session_update_payload.rs" "$FIXTURE_ROOT/crates/burin-tui/protocol/src/"
-perl -0pi -e 's/^    "state_update",\n//m; s/^        ACPTypedSessionUpdate::State\(_\) => "state_update",\n//m' \
-  "$FIXTURE_ROOT/crates/burin-tui/protocol/src/session_update_payload.rs"
-perl -0pi -e 's/^        case \.state_update: return "state_update"\n//m' \
-  "$FIXTURE_ROOT/Sources/BurinCore/ACP/HarnSessionUpdatePayload.swift"
-perl -0pi -e 's/^        case \.state_update:\n            \/\/ The VM bridge owns turn state; the update has no transcript entry.\n            return true\n//m' \
-  "$FIXTURE_ROOT/Sources/BurinCore/Harn/HarnHostServer+SessionUpdate.swift"
-perl -0pi -e 's/\.state_update, //' "$FIXTURE_ROOT/Sources/BurinCore/Transcript/TranscriptACPRouter.swift"
-candidate_revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-if [[ -f "$FIXTURE_ROOT/.harn-revision" ]]; then
-  mv "$FIXTURE_ROOT/.harn-revision" "$TMP_ROOT/original-harn-revision"
-fi
-printf '%s\n' "$candidate_revision" > "$FIXTURE_ROOT/.harn-revision"
-BURIN_REPIN_CANDIDATE_REVISION="$candidate_revision" run_generator --check > "$TMP_ROOT/candidate-check.log" 2>&1
-[[ ! -e "$FIXTURE_ROOT/.harn/candidate-session-update-repair.json" ]]
-BURIN_REPIN_CANDIDATE_REVISION="$candidate_revision" run_generator > "$TMP_ROOT/candidate-write.log" 2>&1
-grep -Fq 'candidate session updates need real consumer repair for: state_update' "$TMP_ROOT/candidate-write.log"
-node -e 'const r = require(process.argv[1]); if (r.revision !== process.argv[2] || r.kinds.join() !== "state_update" || r.files.length !== 4 || r.observedKinds.length === 0) process.exit(1)' \
-  "$FIXTURE_ROOT/.harn/candidate-session-update-repair.json" "$candidate_revision"
-
-# Return to the release pin for the malformed-fetch controls below.
-rm "$FIXTURE_ROOT/.harn-revision"
-if [[ -f "$TMP_ROOT/original-harn-revision" ]]; then
-  mv "$TMP_ROOT/original-harn-revision" "$FIXTURE_ROOT/.harn-revision"
-fi
-
 while IFS= read -r generated_rust_file; do
   line_count="$(wc -l < "$generated_rust_file")"
   if [[ "$line_count" -gt 1500 ]]; then

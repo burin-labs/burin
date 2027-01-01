@@ -16,6 +16,7 @@ fn automatic_local_resolution_reads_inventory_but_explicit_pins_do_not() {
     env.remove("HARN_LLM_PROVIDER");
     env.remove("HARN_LLM_MODEL");
     let project = tempfile::tempdir().unwrap();
+    crate::workspace_trust::declare_trusted_for_run(&project.path().to_string_lossy());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     env.set(
         "BURIN_LOCAL_INVENTORY_TEST_URL",
@@ -68,6 +69,8 @@ fn automatic_local_resolution_reads_inventory_but_explicit_pins_do_not() {
                 Err(error) => panic!("inventory listener failed: {error}"),
             }
         };
+        // On macOS an accepted socket does not wait, like its listener.
+        socket.set_nonblocking(false).unwrap();
         socket
             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
             .unwrap();
@@ -106,6 +109,7 @@ fn automatic_execution_does_not_treat_an_unavailable_recommendation_as_installed
     env.remove("HARN_LLM_PROVIDER");
     env.remove("HARN_LLM_MODEL");
     let project = tempfile::tempdir().unwrap();
+    crate::workspace_trust::declare_trusted_for_run(&project.path().to_string_lossy());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     env.set(
         "BURIN_LOCAL_INVENTORY_TEST_URL",
@@ -143,6 +147,8 @@ fn automatic_execution_does_not_treat_an_unavailable_recommendation_as_installed
                 Err(error) => panic!("inventory listener failed: {error}"),
             }
         };
+        // On macOS an accepted socket does not wait, like its listener.
+        socket.set_nonblocking(false).unwrap();
         socket
             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
             .unwrap();

@@ -107,36 +107,6 @@ final class FeedbackService: ObservableObject {
         appendToLog(feedback)
     }
 
-    // MARK: - Statistics
-
-    var goodCount: Int { feedbackLog.filter { $0.rating == .good }.count }
-    var badCount: Int { feedbackLog.filter { $0.rating == .bad }.count }
-
-    var satisfactionRate: Double {
-        let total = feedbackLog.count
-        guard total > 0 else { return 0 }
-        return Double(goodCount) / Double(total) * 100
-    }
-
-    /// Recent feedback summary for debugging.
-    func recentSummary(limit: Int = 20) -> String {
-        let recent = feedbackLog.suffix(limit)
-        var lines: [String] = []
-        lines.append("Feedback log (\(feedbackLog.count) total, \(String(format: "%.0f", satisfactionRate))% satisfaction)")
-
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "MM-dd HH:mm"
-
-        for entry in recent {
-            let emoji = entry.rating == .good ? "+" : "-"
-            let date = dateFormatter.string(from: entry.timestamp)
-            let comment = entry.comment.isEmpty ? "" : " — \(entry.comment)"
-            lines.append("[\(emoji)] \(date) \(entry.modelId) (\(entry.messageCount) msgs)\(comment)")
-        }
-
-        return lines.joined(separator: "\n")
-    }
-
     // MARK: - Persistence (JSONL)
 
     private func appendToLog(_ feedback: ConversationFeedback) {

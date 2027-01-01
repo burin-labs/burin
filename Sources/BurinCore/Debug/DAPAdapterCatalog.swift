@@ -264,8 +264,6 @@ public final class DAPAdapterCatalog: Sendable {
     /// Shared instance backed by the bundled catalog JSON.
     public static let shared = DAPAdapterCatalog()
 
-    public var allConfigs: [DAPLanguageConfig] { configs }
-
     public func config(forExtension ext: String) -> DAPLanguageConfig? {
         extensionMap[ext.lowercased()]
     }
@@ -310,16 +308,6 @@ public final class DAPAdapterCatalog: Sendable {
             )
         }
         return nil
-    }
-
-    /// Which languages have at least one resolvable adapter right now. Used
-    /// by the environment pane ("Debug support: Python, Node, Go").
-    public func availableLanguages() -> [String] {
-        var result: [String] = []
-        for cfg in configs where resolve(forLanguageId: cfg.languageId) != nil {
-            result.append(cfg.languageId)
-        }
-        return result
     }
 
     // MARK: - Loading

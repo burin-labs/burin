@@ -32,14 +32,6 @@ public enum ExecutableResolver {
         return nil
     }
 
-    public static func lookupCommand(named name: String) -> String {
-        #if os(Windows)
-        return "where \(windowsQuoted(name))"
-        #else
-        return "command -v \(posixQuoted(name))"
-        #endif
-    }
-
     public static func executableName(_ name: String) -> String {
         #if os(Windows)
         let suffix = BurinPlatformPaths.executableSuffix
@@ -112,10 +104,6 @@ public enum ExecutableResolver {
 
     private static func looksLikePath(_ value: String) -> Bool {
         value.contains("/") || value.contains("\\")
-    }
-
-    private static func posixQuoted(_ value: String) -> String {
-        "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
 
     private static func windowsQuoted(_ value: String) -> String {
