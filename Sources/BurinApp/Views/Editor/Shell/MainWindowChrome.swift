@@ -45,6 +45,7 @@ struct MainWindowChrome: NSViewRepresentable {
     let documents: [DocumentModel]
     let buttonSpace: WindowButtonSpace
     let conversation: ConversationManager
+    var didMove: (NSWindow?) -> Void = { _ in }
 
     func makeNSView(context: Context) -> BindingView { BindingView() }
 
@@ -58,6 +59,8 @@ struct MainWindowChrome: NSViewRepresentable {
         view.headersFillTitleBar = headersFillTitleBar
         view.buttonSpace = buttonSpace
         view.conversation = conversation
+        view.didMove = didMove
+        if let window = view.window { didMove(window) }
         view.apply()
         view.follow(documents)
     }
@@ -69,12 +72,14 @@ struct MainWindowChrome: NSViewRepresentable {
         var headersFillTitleBar = true
         weak var buttonSpace: WindowButtonSpace?
         weak var conversation: ConversationManager?
+        var didMove: (NSWindow?) -> Void = { _ in }
         private var documents: [DocumentModel] = []
         private var edits: AnyCancellable?
         private var windowEvents: Set<AnyCancellable> = []
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            didMove(window)
             apply()
             showEdited()
             observeWindow()

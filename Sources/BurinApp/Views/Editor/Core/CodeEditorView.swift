@@ -25,7 +25,6 @@ struct CodeEditorView: View {
     @ObservedObject var diagnosticsManager = DiagnosticsManager.shared
     @ObservedObject var gitGutter = GitGutterService.shared
     @State var lineCount = 1
-    @State var hoverPopover: String?
     @State var showRenameSheet = false
     @State var renameNewName = ""
     @State var pendingRenameAction: EditorAction?

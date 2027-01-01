@@ -784,12 +784,14 @@
 "Commit" = "提交";
 "Commit & Push" = "提交并推送";
 "Commit Changes" = "提交更改";
+"Commit failed" = "提交失败";
 "Commit message" = "提交信息";
 "Commit message..." = "提交信息...";
 "Commit..." = "提交...";
 "Commits" = "提交";
 "Commits: %lld" = "提交：%1$lld";
 "Committed to " = "已提交到 ";
+"Committed, but the push failed" = "已提交，但推送失败";
 "Compact transcript before switching" = "切换前压缩转录";
 "Compare" = "比较";
 "Compare conflict" = "比较冲突";
@@ -1897,6 +1899,7 @@
 "No crystallization bundles" = "暂无结晶捆绑包";
 "No custom themes imported yet." = "尚未导入自定义主题。";
 "No debug session" = "无调试会话";
+"No definition found" = "未找到定义";
 "No delegated tasks" = "暂无委派任务";
 "No diagnostics" = "没有诊断信息";
 "No directory context drift" = "没有目录上下文漂移";
@@ -1965,6 +1968,7 @@
 "No recorded model calls in this run." = "本次运行中没有记录的模型调用。";
 "No recorded retry attempts." = "没有记录的重试尝试。";
 "No recorded runs" = "没有记录的运行";
+"No references found" = "未找到引用";
 "No registered local triggers." = "没有已注册的本地触发器。";
 "No remembered rules at this layer yet." = "此层级尚未记住任何规则。";
 "No repair workers dispatched for this repo this sweep." = "本次扫描未为此仓库派遣修复工作线程。";
@@ -2375,12 +2379,14 @@
 "Publisher: %@" = "发布者：%1$@";
 "Publisher: %@ (first-party)" = "发布者：%1$@（第一方）";
 "Pull" = "拉取";
+"Pull failed" = "拉取失败";
 "Pull request created." = "已创建拉取请求。";
 "Pull requests" = "拉取请求";
 "Pull requests panel" = "拉取请求面板";
 "Purge all" = "全部清除";
 "Purge all selected DLQ entries?" = "清除所有选中的 DLQ 条目？";
 "Push" = "推送";
+"Push failed" = "推送失败";
 "Pushed" = "已推送";
 "Queries" = "查询";
 "Question" = "问题";
@@ -3042,6 +3048,7 @@
 "Stage All" = "全部暂存";
 "Stage Changes" = "暂存更改";
 "Stage every unstaged file" = "暂存所有未暂存文件";
+"Stage failed" = "暂存失败";
 "Stage file" = "暂存文件";
 "Staged edits to the prompt files. The recorded run is unchanged until you keep them." = "已将编辑暂存到提示文件中。在你保留这些更改之前，记录的运行保持不变。";
 "Staged files: %lld" = "已暂存文件：%1$lld";
@@ -3372,6 +3379,7 @@
 "Unsafe checkpoint path: %@" = "不安全的检查点路径：%1$@";
 "Unstage" = "取消暂存";
 "Unstage All" = "全部取消暂存";
+"Unstage failed" = "取消暂存失败";
 "Unstage file" = "取消暂存文件";
 "Unsupported handoff envelope kind: %@." = "不支持的回接 envelope 类型：%1$@。";
 "Until %@" = "直到 %1$@";

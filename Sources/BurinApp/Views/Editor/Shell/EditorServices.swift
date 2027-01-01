@@ -28,6 +28,9 @@ final class EditorServices: ObservableObject {
     let caret = EditorCaret()
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
+
+    /// The window these belong to.
+    weak var window: NSWindow?
 }
 
 extension EditorView {

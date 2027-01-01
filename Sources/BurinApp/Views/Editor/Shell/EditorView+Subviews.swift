@@ -246,7 +246,8 @@ struct EditorView: View {
             headersFillTitleBar: !isAgentMode,
             documents: Array(openDocuments.values),
             buttonSpace: services.windowButtonSpace,
-            conversation: conversation
+            conversation: conversation,
+            didMove: { [weak services] in services?.window = $0 }
         ))
         .onReceive(NotificationCenter.default.publisher(for: .settingsDidClose)) { _ in
             checkEnrichmentNeeded()

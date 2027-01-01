@@ -432,18 +432,7 @@ class DocumentModel: ObservableObject {
         guard let conflict = conflict else { return }
         savedContent = conflict.diskContent
 
-        switch resolution {
-        case .keepLocal:
-            NotificationManager.shared.addNotification(
-                .info("Kept local changes for \(fileName)")
-            )
-
-        case .reloadFromDisk:
-            content = conflict.diskContent
-            NotificationManager.shared.addNotification(
-                .info("Reloaded \(fileName) from disk")
-            )
-        }
+        if resolution == .reloadFromDisk { content = conflict.diskContent }
         self.conflict = nil
     }
 

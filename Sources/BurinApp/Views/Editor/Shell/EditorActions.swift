@@ -570,7 +570,7 @@ extension EditorView {
                 }
                 NotificationManager.shared.addNotification(.success("Pushed successfully"))
             } catch {
-                NotificationManager.shared.addNotification(.error("Push failed", detail: error.localizedDescription))
+                showFailure(String(localized: "Push failed"), error)
             }
         }
     }
@@ -584,9 +584,20 @@ extension EditorView {
                 }
                 NotificationManager.shared.addNotification(.success("Pulled successfully"))
             } catch {
-                NotificationManager.shared.addNotification(.error("Pull failed", detail: error.localizedDescription))
+                showFailure(String(localized: "Pull failed"), error)
             }
         }
+    }
+
+    /// For something the person asked for, over the window they asked in.
+    private func showFailure(_ title: String, _ error: Error) {
+        guard let window = services.window else {
+            return NotificationManager.shared.addNotification(.error(title, detail: error.localizedDescription))
+        }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = error.localizedDescription
+        alert.beginSheetModal(for: window)
     }
 
     // MARK: - Workspace State Persistence

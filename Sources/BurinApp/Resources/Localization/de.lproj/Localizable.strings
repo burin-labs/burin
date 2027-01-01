@@ -784,12 +784,14 @@
 "Commit" = "Commit";
 "Commit & Push" = "Committen & Pushen";
 "Commit Changes" = "Änderungen committen";
+"Commit failed" = "Commit fehlgeschlagen";
 "Commit message" = "Commit-Nachricht";
 "Commit message..." = "Commit-Nachricht...";
 "Commit..." = "Committen...";
 "Commits" = "Commits";
 "Commits: %lld" = "Commits: %1$lld";
 "Committed to " = "Übertragen an ";
+"Committed, but the push failed" = "Commit erstellt, aber der Push ist fehlgeschlagen";
 "Compact transcript before switching" = "Kompaktes Transkript vor dem Wechsel";
 "Compare" = "Vergleichen";
 "Compare conflict" = "Konflikt vergleichen";
@@ -1897,6 +1899,7 @@
 "No crystallization bundles" = "Keine Kristallisations-Bundles";
 "No custom themes imported yet." = "Noch keine benutzerdefinierten Designs importiert.";
 "No debug session" = "Keine Debug-Sitzung";
+"No definition found" = "Keine Definition gefunden";
 "No delegated tasks" = "Keine delegierten Aufgaben";
 "No diagnostics" = "Keine Diagnosen";
 "No directory context drift" = "Kein Drift im Verzeichniskontext";
@@ -1965,6 +1968,7 @@
 "No recorded model calls in this run." = "In diesem Lauf wurden keine Modellaufrufe aufgezeichnet.";
 "No recorded retry attempts." = "Keine protokollierten Wiederholungsversuche.";
 "No recorded runs" = "Keine protokollierten Läufe";
+"No references found" = "Keine Referenzen gefunden";
 "No registered local triggers." = "Keine registrierten lokalen Trigger.";
 "No remembered rules at this layer yet." = "Auf dieser Ebene sind noch keine Regeln gespeichert.";
 "No repair workers dispatched for this repo this sweep." = "Keine Reparatur-Worker für dieses Repo in diesem Durchlauf ausgelöst.";
@@ -2375,12 +2379,14 @@
 "Publisher: %@" = "Veröffentlicht von: %1$@";
 "Publisher: %@ (first-party)" = "Veröffentlicht von: %1$@ (First-Party)";
 "Pull" = "Abrufen";
+"Pull failed" = "Abrufen fehlgeschlagen";
 "Pull request created." = "Pull Request erstellt.";
 "Pull requests" = "Pull Requests";
 "Pull requests panel" = "Pull-Requests-Panel";
 "Purge all" = "Alle bereinigen";
 "Purge all selected DLQ entries?" = "Alle ausgewählten DLQ-Einträge löschen?";
 "Push" = "Push";
+"Push failed" = "Push fehlgeschlagen";
 "Pushed" = "Gepusht";
 "Queries" = "Abfragen";
 "Question" = "Frage";
@@ -3042,6 +3048,7 @@
 "Stage All" = "Alles stagen";
 "Stage Changes" = "Änderungen stagen";
 "Stage every unstaged file" = "Jede nicht gestagte Datei stagen";
+"Stage failed" = "Stagen fehlgeschlagen";
 "Stage file" = "Datei bereitstellen";
 "Staged edits to the prompt files. The recorded run is unchanged until you keep them." = "Gestagte Änderungen an den Prompt-Dateien. Der aufgezeichnete Lauf bleibt unverändert, bis du sie behältst.";
 "Staged files: %lld" = "Gestufte Dateien: %1$lld";
@@ -3372,6 +3379,7 @@
 "Unsafe checkpoint path: %@" = "Unsicherer Checkpoint-Pfad: %1$@";
 "Unstage" = "Aus Staging entfernen";
 "Unstage All" = "Alles aus Staging entfernen";
+"Unstage failed" = "Entfernen aus Staging fehlgeschlagen";
 "Unstage file" = "Datei aus Staging entfernen";
 "Unsupported handoff envelope kind: %@." = "Nicht unterstützter Handoff-Envelope-Typ: %1$@.";
 "Until %@" = "Bis %1$@";
