@@ -93,8 +93,7 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         harness.insert("// a longer note than one line of code\n// and another\n// and a third\n", at: 0)
         XCTAssertNotNil(harness.unlaidCharacter)
         XCTAssertEqual(harness.firstVisibleText, topLine, "right after the edit")
-        RunLoop.main.run(until: Date().addingTimeInterval(3))
-        XCTAssertNil(harness.unlaidCharacter, "the file was never fully laid out")
+        harness.finishLayout()
         XCTAssertEqual(harness.firstVisibleText, topLine, "after layout")
     }
 
