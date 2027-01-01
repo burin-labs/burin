@@ -144,7 +144,7 @@ final class RunConfigurationManagerTests: XCTestCase {
 
         let menu = NSHostingMenu(rootView: RunConfigMenuEntries(
             configManager: manager, currentId: manager.configurations[1].id
-        ))
+        ).toggleStyle(.burinCheckbox))
         menu.delegate?.menuNeedsUpdate?(menu)
         menu.update()
 

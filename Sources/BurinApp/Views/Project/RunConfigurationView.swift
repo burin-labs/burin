@@ -112,16 +112,12 @@ struct RunConfigMenuEntries: View {
         if configManager.configurations.isEmpty {
             Text(L10n.RunConfigurations.noConfigurations)
         } else {
-            Picker(L10n.RunConfigurations.title, selection: Binding(
-                get: { currentId },
-                set: { if let id = $0 { configManager.selectConfiguration(id: id) } }
-            )) {
-                ForEach(configManager.configurations) { config in
-                    Text(config.name).tag(UUID?.some(config.id))
-                }
+            ForEach(configManager.configurations) { config in
+                Toggle(config.name, isOn: Binding(
+                    get: { config.id == currentId },
+                    set: { _ in configManager.selectConfiguration(id: config.id) }
+                ))
             }
-            .pickerStyle(.inline)
-            .labelsHidden()
         }
     }
 }
