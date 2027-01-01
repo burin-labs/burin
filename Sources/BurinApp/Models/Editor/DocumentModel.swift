@@ -290,6 +290,8 @@ class DocumentModel: ObservableObject {
     private var fileWatcher: DispatchSourceFileSystemObject?
     private var fileDescriptor: Int32 = -1
     private var debounceWorkItem: DispatchWorkItem?
+    /// When the events not yet looked at began.
+    private var firstEvent: DispatchTime?
     private var diskReadFailed = false
 
     init(filePath: String) {
@@ -495,16 +497,20 @@ class DocumentModel: ObservableObject {
 
         source.setEventHandler { [weak self] in
             guard let self = self else { return }
-            // Debounce rapid events (e.g. save-then-rename)
+            // One look for a burst of events, as when a file is saved and then
+            // renamed. A busy folder may never be quiet, so not too late either.
             self.debounceWorkItem?.cancel()
+            let now = DispatchTime.now(), first = self.firstEvent ?? now
+            self.firstEvent = first
             let work = DispatchWorkItem { [weak self] in
                 guard let self = self else { return }
+                self.firstEvent = nil
                 Task { @MainActor in
                     await self.handleExternalChange()
                 }
             }
             self.debounceWorkItem = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: min(now + 0.15, first + 1), execute: work)
         }
 
         source.setCancelHandler { [fd = fileDescriptor] in
@@ -518,6 +524,7 @@ class DocumentModel: ObservableObject {
     func stopWatching() {
         debounceWorkItem?.cancel()
         debounceWorkItem = nil
+        firstEvent = nil
         fileWatcher?.cancel()
         fileWatcher = nil
         fileDescriptor = -1
