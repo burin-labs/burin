@@ -3,6 +3,7 @@
 //  burin
 //
 
+import BurinCore
 import SwiftUI
 import os
 import AppKit

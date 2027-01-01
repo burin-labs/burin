@@ -3962,6 +3962,9 @@
 "Toggle Comment" = "Toggle Comment";
 "Could not refresh your chats" = "Could not refresh your chats";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Some chats may be missing or out of date. The chat you have open is not affected.";
+"%@ is read-only" = "%@ is read-only";
+"Overwrite it anyway? It stays read-only afterwards." = "Overwrite it anyway? It stays read-only afterwards.";
+"Overwrite" = "Overwrite";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "This chat’s messages could not be loaded. They are still saved on this Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "“%@” could not be deleted. It is still saved on this Mac.";
 "“%@” could not be renamed." = "“%@” could not be renamed.";

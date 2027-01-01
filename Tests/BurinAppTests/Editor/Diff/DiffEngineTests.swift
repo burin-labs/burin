@@ -1,3 +1,4 @@
+import BurinCore
 import XCTest
 @testable import BurinApp
 
@@ -327,7 +328,7 @@ final class DiffEngineTests: XCTestCase {
             filePath: "/Users/dev/project/Sources/main.swift",
             oldContent: "",
             newContent: "",
-            toolName: "search_replace"
+            toolName: "search_replace", writer: .person()
         )
         XCTAssertEqual(edit.fileName, "main.swift")
     }
@@ -337,17 +338,17 @@ final class DiffEngineTests: XCTestCase {
             filePath: "/tmp/test.txt",
             oldContent: "old",
             newContent: "new",
-            toolName: "write_file"
+            toolName: "write_file", writer: .person()
         )
         XCTAssertEqual(edit.status, .pending)
     }
 
     func testPendingEditEquality() {
-        let edit1 = PendingEdit(filePath: "/a", oldContent: "x", newContent: "y", toolName: "t")
+        let edit1 = PendingEdit(filePath: "/a", oldContent: "x", newContent: "y", toolName: "t", writer: .person())
         // Same instance should be equal
         XCTAssertEqual(edit1, edit1)
         // Different IDs mean they are not equal (each PendingEdit has a unique UUID)
-        let edit3 = PendingEdit(filePath: "/a", oldContent: "x", newContent: "y", toolName: "t")
+        let edit3 = PendingEdit(filePath: "/a", oldContent: "x", newContent: "y", toolName: "t", writer: .person())
         XCTAssertNotEqual(edit1, edit3)
     }
 }

@@ -7,6 +7,24 @@
 
 #include <windows.h>
 
+uint32_t burin_copy_file_metadata(int old_file, int new_file) {
+    (void)old_file;
+    (void)new_file;
+    return 0;
+}
+
+void burin_clear_file_access_list(int file) {
+    (void)file;
+}
+
+uint32_t burin_rename_without_replacing(int old_folder, const char *old_name, int new_folder, const char *new_name) {
+    (void)old_folder;
+    (void)old_name;
+    (void)new_folder;
+    (void)new_name;
+    return ERROR_NOT_SUPPORTED;
+}
+
 struct burin_config_file_lock {
     HANDLE handle;
     OVERLAPPED overlapped;
@@ -137,7 +155,105 @@ uint32_t burin_config_file_atomic_replace(
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
+
+#ifdef __APPLE__
+#include <copyfile.h>
+#include <stdio.h>
+#include <sys/acl.h>
+
+uint32_t burin_copy_file_metadata(int old_file, int new_file) {
+    /* The access list goes last: it can forbid the steps before it. */
+    const copyfile_flags_t parts[] = {COPYFILE_XATTR, COPYFILE_STAT, COPYFILE_ACL};
+    for (int part = 0; part < 3; part++) {
+        /* A volume without attributes or lists still keeps permissions. */
+        if (fcopyfile(old_file, new_file, NULL, parts[part]) != 0 && errno != ENOTSUP) {
+            return (uint32_t)errno;
+        }
+        /* The file was changed now, whatever the old one's date. */
+        if (parts[part] == COPYFILE_STAT && futimes(new_file, NULL) != 0) {
+            return (uint32_t)errno;
+        }
+    }
+    return 0;
+}
+
+void burin_clear_file_access_list(int file) {
+    acl_t empty = acl_init(1);
+    if (empty != NULL) {
+        acl_set_fd(file, empty);
+        acl_free(empty);
+    }
+}
+#else
+#include <sys/syscall.h>
+#include <sys/xattr.h>
+
+/* Access lists are attributes here, so copying the attributes covers them. */
+uint32_t burin_copy_file_metadata(int old_file, int new_file) {
+    struct stat status;
+    if (fstat(old_file, &status) != 0) {
+        return (uint32_t)errno;
+    }
+    if (fchown(new_file, status.st_uid, status.st_gid) != 0 && errno != EPERM) {
+        return (uint32_t)errno;
+    }
+    ssize_t size = flistxattr(old_file, NULL, 0);
+    if (size < 0 && errno != ENOTSUP) {
+        return (uint32_t)errno;
+    }
+    if (size > 0) {
+        char *names = malloc((size_t)size);
+        if (names == NULL) {
+            return (uint32_t)ENOMEM;
+        }
+        size = flistxattr(old_file, names, (size_t)size);
+        for (char *name = names; size > 0 && name < names + size; name += strlen(name) + 1) {
+            ssize_t length = fgetxattr(old_file, name, NULL, 0);
+            char *value = length < 0 ? NULL : malloc((size_t)length + 1);
+            if (value == NULL || fgetxattr(old_file, name, value, (size_t)length) != length ||
+                fsetxattr(new_file, name, value, (size_t)length, 0) != 0) {
+                uint32_t error_code = (uint32_t)errno;
+                free(value);
+                /* The system's own labels may be off limits to this user. */
+                if (strncmp(name, "security.", 9) == 0 || strncmp(name, "trusted.", 8) == 0) {
+                    continue;
+                }
+                free(names);
+                return error_code;
+            }
+            free(value);
+        }
+        free(names);
+    }
+    return fchmod(new_file, status.st_mode & 07777) == 0 ? 0 : (uint32_t)errno;
+}
+
+void burin_clear_file_access_list(int file) {
+    (void)file;
+}
+#endif
+
+uint32_t burin_rename_without_replacing(int old_folder, const char *old_name, int new_folder, const char *new_name) {
+#ifdef __APPLE__
+    int result = renameatx_np(old_folder, old_name, new_folder, new_name, RENAME_EXCL);
+#else
+    int result = (int)syscall(SYS_renameat2, old_folder, old_name, new_folder, new_name, 1 /* RENAME_NOREPLACE */);
+#endif
+    if (result == 0) {
+        return 0;
+    }
+    if (errno != ENOTSUP && errno != ENOSYS && errno != EINVAL) {
+        return (uint32_t)errno;
+    }
+    /* Not every volume can do both in one step. */
+    struct stat found;
+    if (fstatat(new_folder, new_name, &found, AT_SYMLINK_NOFOLLOW) == 0) {
+        return (uint32_t)EEXIST;
+    }
+    return renameat(old_folder, old_name, new_folder, new_name) == 0 ? 0 : (uint32_t)errno;
+}
 
 struct burin_config_file_lock {
     int descriptor;

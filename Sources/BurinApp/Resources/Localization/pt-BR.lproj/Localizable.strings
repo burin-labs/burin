@@ -3962,6 +3962,9 @@
 "Toggle Comment" = "Alternar Comentário";
 "Could not refresh your chats" = "Não foi possível atualizar suas conversas";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Algumas conversas podem estar ausentes ou desatualizadas. A conversa aberta não foi afetada.";
+"%@ is read-only" = "%1$@ é somente leitura";
+"Overwrite it anyway? It stays read-only afterwards." = "Substituir mesmo assim? Ele continuará somente leitura.";
+"Overwrite" = "Substituir";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "Não foi possível carregar as mensagens desta conversa. Elas continuam salvas neste Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "Não foi possível excluir “%@”. O item continua salvo neste Mac.";
 "“%@” could not be renamed." = "Não foi possível renomear “%@”.";
