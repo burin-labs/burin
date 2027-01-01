@@ -813,7 +813,7 @@ final class NativeEditorDocumentView: NSView {
             guard let top, var line, var column, textLength > 0 else { return heldLine = nil }
             var offset = top.offset
             let starts = coordinator.currentLineStarts
-            func newLine(at character: Int) -> Int {
+            @MainActor func newLine(at character: Int) -> Int {
                 max(0, coordinator.lineIndex.lineCount(startingBefore: character + 1) - 1)
             }
             func moved(_ character: Int) -> Int {
