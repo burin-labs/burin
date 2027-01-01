@@ -1,0 +1,51 @@
+import Combine
+import Observation
+
+/// Which file the window shows, and its symbols.
+///
+/// Only a view that reads `path` in its body redraws when it changes. A
+/// `@Binding` would redraw every view that passes it along.
+@MainActor
+@Observable
+final class SelectedFile {
+    var path: String? {
+        didSet {
+            if keyboardRequest?.path != path { keyboardRequest = nil }
+            outline.show(path)
+        }
+    }
+
+    /// A file whose editor should have the keyboard as soon as it is on screen.
+    struct KeyboardRequest {
+        let path: String
+        /// The person chose the file in a text field that closes, such as the
+        /// command palette's. Otherwise a field with text in it keeps the keyboard.
+        let isFromClosingField: Bool
+    }
+
+    @ObservationIgnored private(set) var keyboardRequest: KeyboardRequest?
+    /// For an editor that is on screen already.
+    @ObservationIgnored let keyboardRequested = PassthroughSubject<Void, Never>()
+
+    /// Shows a file because the person asked for it, so what they type next goes
+    /// there. What an agent, a debugger or a restored window shows sets `path`
+    /// instead, and leaves the keyboard where it is.
+    func open(_ newPath: String?, isFromClosingField: Bool = false) {
+        keyboardRequest = newPath.map { KeyboardRequest(path: $0, isFromClosingField: isFromClosingField) }
+        if path != newPath { path = newPath }
+        if newPath != nil { keyboardRequested.send() }
+    }
+
+    func takeKeyboardRequest(for path: String?) -> KeyboardRequest? {
+        guard let request = keyboardRequest, request.path == path else { return nil }
+        keyboardRequest = nil
+        return request
+    }
+
+    @ObservationIgnored let outline: DocumentOutline
+
+    init(outline: DocumentOutline = DocumentOutline()) {
+        self.outline = outline
+        outline.didJump = { [weak self] in self?.open($0) }
+    }
+}

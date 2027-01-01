@@ -592,12 +592,6 @@ class NotificationManager: ObservableObject {
 struct NotificationCenterView: View {
     @ObservedObject var manager: NotificationManager
 
-    private static let timeFormatter: RelativeDateTimeFormatter = {
-        let f = RelativeDateTimeFormatter()
-        f.unitsStyle = .abbreviated
-        return f
-    }()
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Header
@@ -687,12 +681,6 @@ private struct NotificationRow: View {
 
     @State private var isExpanded = false
 
-    private static let timeFormatter: RelativeDateTimeFormatter = {
-        let f = RelativeDateTimeFormatter()
-        f.unitsStyle = .abbreviated
-        return f
-    }()
-
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .top, spacing: 6) {
@@ -706,7 +694,7 @@ private struct NotificationRow: View {
                         .foregroundColor(notification.isRead ? .secondary : .primary)
                         .lineLimit(isExpanded ? nil : 2)
 
-                    Text(Self.timeFormatter.localizedString(for: notification.timestamp, relativeTo: Date()))
+                    Text(notification.timestamp.timeAgo())
                         .font(.burin(BurinFontSize.caption))
                         .foregroundColor(.secondary)
                 }

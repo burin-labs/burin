@@ -17,8 +17,21 @@ pub type ProcessProbeStatus = "blocked" \
   | "spawn_failed" \
   | "timed_out"
 
+/**
+ * What a probe learned about the program it started.
+ *
+ * - `answered`: it ran and succeeded.
+ * - `failed`: it ran and exited with an error, so it is there.
+ * - `missing`: the host or the shell found no such program.
+ * - `no_answer`: nothing was learned. It ran out of time, or was refused or
+ *   stopped. A slow program is not a missing one: only `missing` may be
+ *   reported as "not found" or "not installed".
+ */
+pub type ProcessProbeAnswer = "answered" | "failed" | "missing" | "no_answer"
+
 /** Closed result returned by source-compilable read-only process probes. */
 pub struct ProcessProbeResult {
+  answer: ProcessProbeAnswer
   status: ProcessProbeStatus
   success: bool
   is_error: bool
@@ -62,6 +75,17 @@ fn process_probe_status(value: unknown, exit_code: int) -> ProcessProbeStatus {
   return exit_code == 0 ? "completed" : "spawn_failed"
 }
 
+/** Exit 127 is how a shell, `env` or a version manager's shim says "no such program". */
+fn process_probe_answer(status: ProcessProbeStatus, exit_code: int) -> ProcessProbeAnswer {
+  if status != "completed" && status != "failed" {
+    return "no_answer"
+  }
+  if exit_code == 127 {
+    return "missing"
+  }
+  return exit_code == 0 ? "answered" : "failed"
+}
+
 fn process_probe_string(value: unknown) -> string {
   return type_of(value) == "string" ? value : ""
 }
@@ -69,6 +93,7 @@ fn process_probe_string(value: unknown) -> string {
 fn process_probe_result(value: unknown, root: string) -> ProcessProbeResult {
   if type_of(value) != "dict" {
     return ProcessProbeResult {
+      answer: "no_answer",
       status: "spawn_failed",
       success: false,
       is_error: true,
@@ -87,6 +112,7 @@ fn process_probe_result(value: unknown, root: string) -> ProcessProbeResult {
   const success = status == "completed" && exit_code == 0
   const returned_cwd = process_probe_string(value?.cwd)
   return ProcessProbeResult {
+    answer: process_probe_answer(status, exit_code),
     status: status,
     success: success,
     is_error: !success,
@@ -99,6 +125,17 @@ fn process_probe_result(value: unknown, root: string) -> ProcessProbeResult {
       root
     },
   }
+}
+
+/** Read missing-program evidence from a structured process error. */
+pub fn host_process_missing_program_from_error(error: unknown) -> string? {
+  if error?.error != "io_error" || error?.operation != "process_spawn"
+    || error?.kind != "not_found"
+    || type_of(error?.missing_program) != "string"
+    || error.missing_program == "" {
+    return nil
+  }
+  return error.missing_program
 }
 
 /** Execute a read-only probe at an explicit project root. */
@@ -115,6 +152,7 @@ pub fn host_process_probe(tools: HarnessTools, root: string, params: dict) -> Pr
     tools.run_command(request)
   } catch (error) {
     return ProcessProbeResult {
+      answer: host_process_missing_program_from_error(error) != nil ? "missing" : "no_answer",
       status: "spawn_failed",
       success: false,
       is_error: true,

@@ -37,7 +37,14 @@ fn assert_text_pattern(harness: Harness, aliases: dict, expected: string) {
   }
   with_capability_fixtures(
     harness.testing,
-    [{capability: "workspace", method: "search", unregistered_ok: true, result: "src/a:1:hit"}],
+    [
+      {
+        capability: "workspace",
+        method: "search",
+        unregistered_ok: true,
+        result: {matches: [{path: "src/a", line: 1, text: "hit"}], backend: "native"},
+      },
+    ],
     { _ ->
       const result = agent_search(harness, aliases + {intent: "text"})
       assert(result.contains("src/a:1:hit"), "the production text handler must dispatch: ${result}")

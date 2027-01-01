@@ -11,8 +11,9 @@ import SwiftUI
 struct SplitEditorView: View {
     @ObservedObject var splitState: EditorSplitState
     @ObservedObject var themeManager: ThemeManager
-    let openDocuments: [String: DocumentModel]
+    let openDocuments: OpenDocuments
     let activeFilePath: String?
+    let selection: SelectedFile
     let onNavigate: (String, Int?) -> Void
     var onFixWithAI: ((String, Int, String) -> Void)?
 
@@ -64,6 +65,7 @@ struct SplitEditorView: View {
                     document: doc,
                     themeManager: themeManager,
                     filePath: path,
+                    selection: isFocused ? selection : nil,
                     onNavigate: onNavigate,
                     onFixWithAI: onFixWithAI
                 )

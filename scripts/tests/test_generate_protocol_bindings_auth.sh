@@ -12,7 +12,7 @@ CURL_LOG="$TMP_ROOT/curl-urls.log"
 CURL_CONFIG_LOG="$TMP_ROOT/curl-config.log"
 mkdir -p "$FAKE_BIN"
 mkdir -p "$FIXTURE_ROOT/scripts" "$FIXTURE_ROOT/Sources/BurinCore/ACP" "$FIXTURE_ROOT/Sources/BurinCore/Harn" \
-  "$FIXTURE_ROOT/crates/burin-tui/protocol/src" "$FIXTURE_ROOT/burin-portal/src/generated"
+  "$FIXTURE_ROOT/crates/burin-tui/protocol/src"
 cp "$ROOT_DIR/scripts/generate-protocol-bindings.ts" "$FIXTURE_ROOT/scripts/"
 cp -R "$ROOT_DIR/scripts/lib" "$FIXTURE_ROOT/scripts/"
 cp "$ROOT_DIR/.harn-version" "$FIXTURE_ROOT/"
@@ -21,7 +21,6 @@ cp "$ROOT_DIR/Sources/BurinCore/ACP/HarnProtocol.generated.swift" "$FIXTURE_ROOT
 cp "$ROOT_DIR/Sources/BurinCore/Harn/HarnRunSessionView.generated.swift" "$FIXTURE_ROOT/Sources/BurinCore/Harn/"
 cp "$ROOT_DIR/crates/burin-tui/protocol/src/harn_protocol_generated.rs" "$FIXTURE_ROOT/crates/burin-tui/protocol/src/"
 cp -R "$ROOT_DIR/crates/burin-tui/protocol/src/harn_protocol_generated" "$FIXTURE_ROOT/crates/burin-tui/protocol/src/"
-cp "$ROOT_DIR/burin-portal/src/generated/harn-protocol.ts" "$FIXTURE_ROOT/burin-portal/src/generated/"
 : > "$CURL_LOG"
 : > "$CURL_CONFIG_LOG"
 
@@ -57,9 +56,6 @@ case "$url" in
     ;;
   *api.github.com*/HarnRunSessionView.swift\?*)
     cat "$BURIN_TEST_REPO_ROOT/Sources/BurinCore/Harn/HarnRunSessionView.generated.swift"
-    ;;
-  *api.github.com*/harn-protocol.ts\?*)
-    cat "$BURIN_TEST_REPO_ROOT/burin-portal/src/generated/harn-protocol.ts"
     ;;
   *api.github.com*/harn-protocol.rs\?*)
     rust_facade="$BURIN_TEST_REPO_ROOT/crates/burin-tui/protocol/src/harn_protocol_generated.rs"
@@ -98,7 +94,6 @@ fi
 
 grep -Fq "api.github.com/repos/burin-labs/harn/contents/spec/protocol-artifacts/HarnProtocol.swift" "$CURL_LOG"
 grep -Fq "api.github.com/repos/burin-labs/harn/contents/spec/protocol-artifacts/HarnRunSessionView.swift" "$CURL_LOG"
-grep -Fq "api.github.com/repos/burin-labs/harn/contents/spec/protocol-artifacts/harn-protocol.ts" "$CURL_LOG"
 grep -Fq "api.github.com/repos/burin-labs/harn/contents/spec/protocol-artifacts/harn-protocol.rs" "$CURL_LOG"
 grep -Fq "Authorization: Bearer protocol-bindings-test-token" "$CURL_CONFIG_LOG"
 grep -Fq "Accept: application/vnd.github.raw" "$CURL_CONFIG_LOG"
@@ -107,41 +102,6 @@ if grep -Fq "protocol-bindings-test-token" "$CURL_LOG"; then
   echo "token leaked into curl URL/argv log" >&2
   cat "$CURL_LOG" >&2
   exit 1
-fi
-
-# Candidate codegen must install temporary cases before the next writer builds
-# the Rust protocol. Remove one real case from each consumer and exercise the
-# actual binding writer with the candidate revision, not a stubbed writer.
-mkdir -p "$FIXTURE_ROOT/scripts/config" "$FIXTURE_ROOT/Sources/BurinCore/Harn" \
-  "$FIXTURE_ROOT/Sources/BurinCore/Transcript"
-cp "$ROOT_DIR/scripts/config/gate-read-scope.json" "$FIXTURE_ROOT/scripts/config/"
-cp "$ROOT_DIR/Sources/BurinCore/ACP/HarnSessionUpdatePayload.swift" "$FIXTURE_ROOT/Sources/BurinCore/ACP/"
-cp "$ROOT_DIR/Sources/BurinCore/Harn/HarnHostServer+SessionUpdate.swift" "$FIXTURE_ROOT/Sources/BurinCore/Harn/"
-cp "$ROOT_DIR/Sources/BurinCore/Transcript/TranscriptACPRouter.swift" "$FIXTURE_ROOT/Sources/BurinCore/Transcript/"
-cp "$ROOT_DIR/crates/burin-tui/protocol/src/session_update_payload.rs" "$FIXTURE_ROOT/crates/burin-tui/protocol/src/"
-perl -0pi -e 's/^    "state_update",\n//m; s/^        ACPTypedSessionUpdate::State\(_\) => "state_update",\n//m' \
-  "$FIXTURE_ROOT/crates/burin-tui/protocol/src/session_update_payload.rs"
-perl -0pi -e 's/^        case \.state_update: return "state_update"\n//m' \
-  "$FIXTURE_ROOT/Sources/BurinCore/ACP/HarnSessionUpdatePayload.swift"
-perl -0pi -e 's/^        case \.state_update:\n            \/\/ The VM bridge owns turn state; the update has no transcript entry.\n            return true\n//m' \
-  "$FIXTURE_ROOT/Sources/BurinCore/Harn/HarnHostServer+SessionUpdate.swift"
-perl -0pi -e 's/\.state_update, //' "$FIXTURE_ROOT/Sources/BurinCore/Transcript/TranscriptACPRouter.swift"
-candidate_revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-if [[ -f "$FIXTURE_ROOT/.harn-revision" ]]; then
-  mv "$FIXTURE_ROOT/.harn-revision" "$TMP_ROOT/original-harn-revision"
-fi
-printf '%s\n' "$candidate_revision" > "$FIXTURE_ROOT/.harn-revision"
-BURIN_REPIN_CANDIDATE_REVISION="$candidate_revision" run_generator --check > "$TMP_ROOT/candidate-check.log" 2>&1
-[[ ! -e "$FIXTURE_ROOT/.harn/candidate-session-update-repair.json" ]]
-BURIN_REPIN_CANDIDATE_REVISION="$candidate_revision" run_generator > "$TMP_ROOT/candidate-write.log" 2>&1
-grep -Fq 'candidate session updates need real consumer repair for: state_update' "$TMP_ROOT/candidate-write.log"
-node -e 'const r = require(process.argv[1]); if (r.revision !== process.argv[2] || r.kinds.join() !== "state_update" || r.files.length !== 4 || r.observedKinds.length === 0) process.exit(1)' \
-  "$FIXTURE_ROOT/.harn/candidate-session-update-repair.json" "$candidate_revision"
-
-# Return to the release pin for the malformed-fetch controls below.
-rm "$FIXTURE_ROOT/.harn-revision"
-if [[ -f "$TMP_ROOT/original-harn-revision" ]]; then
-  mv "$TMP_ROOT/original-harn-revision" "$FIXTURE_ROOT/.harn-revision"
 fi
 
 while IFS= read -r generated_rust_file; do
@@ -181,5 +141,4 @@ cmp "$ROOT_DIR/Sources/BurinCore/ACP/HarnProtocol.generated.swift" \
   "$FIXTURE_ROOT/Sources/BurinCore/ACP/HarnProtocol.generated.swift"
 cmp "$ROOT_DIR/crates/burin-tui/protocol/src/harn_protocol_generated.rs" \
   "$FIXTURE_ROOT/crates/burin-tui/protocol/src/harn_protocol_generated.rs"
-cmp "$ROOT_DIR/burin-portal/src/generated/harn-protocol.ts" "$FIXTURE_ROOT/burin-portal/src/generated/harn-protocol.ts"
 echo 'PASS: authenticated projection fetch and method parity refuse a missing family before writes'

@@ -1,3 +1,4 @@
+import BurinHostCoreBindings
 import XCTest
 @testable import BurinCore
 
@@ -51,6 +52,8 @@ final class ProjectIntakeStatusTests: XCTestCase {
             atomically: true,
             encoding: .utf8
         )
+        // Records the path rules. A digest from before them would be thrown away.
+        _ = prepareDefaultHarnStateDirectory(projectRoot: tempDir)
         let digestsDir = (tempDir as NSString).appendingPathComponent(".burin/context-digests")
         try FileManager.default.createDirectory(atPath: digestsDir, withIntermediateDirectories: true)
         try "# old generated digest\n".write(

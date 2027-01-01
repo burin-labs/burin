@@ -24,7 +24,7 @@ extension LLMPanelView {
     var statusBanner: BannerInfo? {
         let modelSource = runtime.activeTestbenchExecutionPlan?.modelSource
             ?? testbenchRunSettings.settings.mode.modelSource
-        guard modelSource.requiresLiveProvider else { return nil }
+        guard modelSource.requiresLiveProvider else { return preparedAnswersBanner }
         let model = modelRegistry.selectedModel
         switch model.provider {
         case .ollama:
@@ -103,6 +103,24 @@ extension LLMPanelView {
             // Session readiness owns hosted supply and its Settings remedy.
             return nil
         }
+    }
+
+    /// Prepared answers, as in the offline sample, look like a model's. Say so,
+    /// and offer the way back to one.
+    private var preparedAnswersBanner: BannerInfo {
+        BannerInfo(
+            icon: "text.badge.checkmark",
+            message: testbenchRunSettings.lastRuntimeError
+                ?? String(localized: "This project uses prepared answers, not a model."),
+            color: testbenchRunSettings.lastRuntimeError == nil ? .secondary : .orange,
+            action: BannerAction(title: String(localized: "Use a real model")) {
+                testbenchRunSettings.setMode(.live)
+                let root = conversation.projectRoot
+                Task {
+                    await sessionReadiness.refresh(projectRoot: root.isEmpty ? nil : root, modelSource: .liveProvider)
+                }
+            }
+        )
     }
 
     /// The Ollama banner from the probe's reachability and the registry's

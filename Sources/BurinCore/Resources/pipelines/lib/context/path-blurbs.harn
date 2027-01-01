@@ -1,6 +1,7 @@
 // One Burin caption per exact path, stored in Harn path metadata. Directory
 // metadata inherits parent fields; the embedded path rejects inherited records.
-import { host_read_text_best_effort, host_resolve_workspace_path } from "../host/workspace"
+import { text_to_show } from "../host/file-access"
+import { host_resolve_workspace_path } from "../host/workspace"
 
 pub const PATH_BLURB_NAMESPACE = "burin:path_blurb"
 
@@ -113,7 +114,7 @@ fn text_at(harness: Harness, path: string) -> string {
   if !file_readable(harness, path) {
     return ""
   }
-  return host_read_text_best_effort(harness, path)
+  return text_to_show(harness, path)
 }
 
 fn first_capture_group(captures: list) -> string {

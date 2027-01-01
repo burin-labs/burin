@@ -68,17 +68,6 @@ final class HarnLogStream: ObservableObject {
         entries.removeAll()
     }
 
-    func exportToFile(at url: URL) throws {
-        let formatter = ISO8601DateFormatter()
-        var lines: [String] = []
-        for entry in entries {
-            let ts = formatter.string(from: entry.timestamp)
-            let source = describe(source: entry.source)
-            lines.append("[\(ts)] [\(entry.level.rawValue.uppercased())] [\(source)] \(entry.message)")
-        }
-        try lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
-    }
-
     private func describe(source: HarnLogSource) -> String {
         switch source {
         case .vmStderr: return "vm.stderr"

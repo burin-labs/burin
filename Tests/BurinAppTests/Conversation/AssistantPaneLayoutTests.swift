@@ -17,16 +17,18 @@ import XCTest
 @MainActor
 final class AssistantPaneLayoutTests: XCTestCase {
     private var projectRoot: URL!
+    private var project: ProjectServices!
 
     override func setUp() async throws {
         try await super.setUp()
         projectRoot = FileManager.default.temporaryDirectory.appendingPathComponent("AssistantPane-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: projectRoot, withIntermediateDirectories: true)
-        await ChatHistoryService.shared.configure(projectRoot: projectRoot.path)
-        for chat in ChatHistoryService.shared.conversations { ChatHistoryService.shared.deleteConversation(id: chat.id) }
+        project = .at(projectRoot.path)
+        await project.chatHistory.load()
     }
 
     override func tearDown() async throws {
+        project = nil
         try? FileManager.default.removeItem(at: projectRoot)
         ThemeManager.shared.colorScheme = .defaultScheme
         try await super.tearDown()
@@ -37,20 +39,20 @@ final class AssistantPaneLayoutTests: XCTestCase {
         for dark in [false, true] {
             useScheme(dark: dark)
             for width in [CGFloat(300), 420] {
-                let pane = try MountedAssistantPane(messageCount: 0, size: CGSize(width: width, height: 760), dark: dark)
+                let pane = try MountedAssistantPane(messageCount: 0, project: projectRoot.path, size: CGSize(width: width, height: 760), dark: dark)
                 defer { pane.close() }
                 pane.waitForAnimations()
                 try render(pane, "empty-\(Int(width))", dark: dark)
             }
         }
 
-        _ = ChatHistoryService.shared.createConversation(title: "Fix the parser")
+        project.chatHistory.createConversation(title: "Fix the parser")
         try assertReachable(tabs: 0)
-        _ = ChatHistoryService.shared.createConversation(title: "Website launch")
+        project.chatHistory.createConversation(title: "Website launch")
         try assertReachable(tabs: 2)
         for dark in [false, true] {
             useScheme(dark: dark)
-            let pane = try MountedAssistantPane(messageCount: 6, dark: dark)
+            let pane = try MountedAssistantPane(messageCount: 6, project: projectRoot.path, dark: dark)
             defer { pane.close() }
             pane.waitForAnimations()
             try render(pane, "chat", dark: dark)
@@ -98,17 +100,18 @@ final class AssistantPaneLayoutTests: XCTestCase {
     /// The menu as AppKit shows it, in its emptiest state and with a chat to act on.
     func testMoreMenuHasNoStraySeparators() throws {
         guard #available(macOS 14.4, *) else { throw XCTSkip("NSHostingMenu needs macOS 14.4") }
-        _ = ChatHistoryService.shared.createConversation(title: "Fix the parser")
+        project.chatHistory.createConversation(title: "Fix the parser")
         for side in [false, true] {
             for tabs in [false, true] {
                 for mode in [ChatMode.agent, .ask] {
-                    for project in ["", projectRoot.path] {
+                    for folder in ["", projectRoot.path] {
                         for messages in [0, 2] {
                             let suite = "MoreMenu-\(UUID().uuidString)"
                             let defaults = try XCTUnwrap(TestUserDefaults.suite(suite))
                             defer { defaults.removePersistentDomain(forName: suite) }
                             let manager = ConversationManager(defaults: defaults, workspaceSideEffectsEnabled: false)
-                            manager.projectRoot = project
+                            manager.openProject(projectRoot.path)
+                            manager.projectRoot = folder
                             manager.chatMode = mode
                             manager.entries = AssistantPaneFixture.history(messages)
                             let panel = LLMPanelView(
@@ -121,7 +124,7 @@ final class AssistantPaneLayoutTests: XCTestCase {
                             menu.update()
                             let items = menu.items.filter { !$0.isHidden }
                             let separators = items.map(\.isSeparatorItem)
-                            let state = "side=\(side) tabs=\(tabs) \(mode) project=\(!project.isEmpty) messages=\(messages): "
+                            let state = "side=\(side) tabs=\(tabs) \(mode) project=\(!folder.isEmpty) messages=\(messages): "
                                 + items.map { $0.isSeparatorItem ? "|" : $0.title }.joined(separator: ", ")
                             XCTAssertEqual(items.first?.title, L10n.TranscriptDensity.title, state)
                             XCTAssertNotEqual(separators.last, true, state)
@@ -162,8 +165,10 @@ final class AssistantPaneLayoutTests: XCTestCase {
         let suite = "AssistantPaneLayout-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(TestUserDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        let manager = ConversationManager(defaults: defaults, workspaceSideEffectsEnabled: false)
+        manager.openProject(projectRoot.path)
         let panel = LLMPanelView(
-            conversation: ConversationManager(defaults: defaults, workspaceSideEffectsEnabled: false),
+            conversation: manager,
             harnSidebarStore: HarnOrchestratorSidebarStore()
         )
         let body = try panel.panelBody.inspect()

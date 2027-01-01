@@ -297,6 +297,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         write_catalog(project.path());
+        burin_tui_util::workspace_trust::declare_trusted_for_run(&project.path().to_string_lossy());
         guard.set("BURIN_HOME", home.path());
         model_selection_config::apply_persisted_process_environment();
         let hosted = Some("openai/gpt-5.6-luna");

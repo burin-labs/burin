@@ -288,8 +288,10 @@ jobs:
             .build/checkouts
             .build/repositories
             .build/workspace-state.json
-          key: swift-packages-${{ hashFiles('Package.resolved') }}
-          restore-keys: swift-packages-
+          # SwiftPM keeps the download of a package we dropped. Raise the number when
+          # one goes, or every later cache still carries it.
+          key: swift-packages-2-${{ hashFiles('Package.resolved') }}
+          restore-keys: swift-packages-2-
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ runner.temp }}/rust
@@ -316,9 +318,9 @@ jobs:
         # A CI runner has no login keychain to unlock; window-driving UI tests
         # need an interactive session. Hosted macOS runners also run with System
         # Integrity Protection off, so Burin refuses to start its agent sandbox
-        # there by design; the tests that start a real agent run are skipped.
-        # Four of ChatHistoryReloadTests are among them, so only a full local run
-        # covers those. Verbose output names the tests that skip themselves.
+        # there by design. Tests that start a real agent run ask for
+        # BURIN_RUN_HARN_SUBPROCESS_TESTS, which only `make swift-test-all` sets,
+        # and skip themselves here. The older classes named below do not ask yet.
         # The run timeline's wall-clock budgets measure dedicated hardware, not a
         # shared hosted runner.
         env:
@@ -329,10 +331,6 @@ jobs:
           --skip NativeNotebookAcceptanceTests --skip ModelAccessReadinessTests
           --skip ProviderTurnGateTests --skip LocalModelTurnReadinessTests
           --skip AssistantModelRecoveryTests --skip ComposerAdmissionDraftTests
-          --skip ChatHistoryReloadTests/testReplySurvivesAReloadWithASavedChat
-          --skip ChatHistoryReloadTests/testReplySurvivesAReloadWithNoChatSelected
-          --skip ChatHistoryReloadTests/testReplySurvivesAFailedReload
-          --skip ChatHistoryReloadTests/testChatPickedDuringATurnIsShownWhenTheTurnEnds
           --skip testThePaneDetectorFindsGitThroughTheHarnAnswer
           --skip testLargeRunPaintsFirstCallWithin300ms
           --skip testManySpanCallBuildsItsFragmentsOnceAndQuickly'

@@ -90,9 +90,8 @@ pub use binary::{
     ResolvedHarnBinary, LINKED_HARN_ENV,
 };
 pub use child::{
-    drain, install_child_runner, run_harn_child, run_harn_child_with, spawn_harn_child,
-    spawn_harn_child_with, ChildRunner, LaunchCredentials, ModelPipelineInvocation,
-    ModelPipelineRunner, StreamingChild,
+    drain, install_child_runner, run_harn_child, run_harn_child_with, spawn_harn_child_with,
+    ChildRunner, LaunchCredentials, ModelPipelineInvocation, ModelPipelineRunner, StreamingChild,
 };
 pub use invocation::{
     agents_native_args, env_pipeline_args, memory_action_writes, merge_captain_native_args,
@@ -661,6 +660,7 @@ pub(crate) mod test_support {
         auth_env: &[&str],
         base_url_env: Option<&str>,
     ) {
+        crate::workspace_trust::declare_trusted_for_run(&project.to_string_lossy());
         crate::model_catalog::model_catalog_test_fixtures::write_fixture_catalog(
             &crate::paths::project_provider_catalog_path(project),
             &json!({

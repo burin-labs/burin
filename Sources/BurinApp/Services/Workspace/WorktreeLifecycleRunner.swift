@@ -301,7 +301,7 @@ enum WorktreeLifecycleRunner {
         let readerFinished = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .utility).async {
             while true {
-                let chunk = fileHandle.availableData
+                let chunk = fileHandle.nextOutput()
                 if chunk.isEmpty { break }
                 output.append(chunk)
             }

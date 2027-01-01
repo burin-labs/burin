@@ -1,6 +1,8 @@
 "Trust this folder to use Git here." = "Trust this folder to use Git here.";
 "Trust this folder to run its code." = "Trust this folder to run its code.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin stopped this reply because the folder is no longer trusted.";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "The code in %@ changed while Burin was working. Nothing was replaced.";
+"Open %@ to accept this edit. Nothing was replaced." = "Open %@ to accept this edit. Nothing was replaced.";
 "A server it started in the background may still be running." = "A server it started in the background may still be running.";
 "Code intelligence is off until you trust it." = "Code intelligence is off until you trust it.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here.";
@@ -298,7 +300,6 @@
 "Accepting…" = "Accepting…";
 "Accessibility" = "Accessibility";
 "Accessibility needs" = "Accessibility needs";
-"Account" = "Account";
 "Acknowledgements" = "Acknowledgements";
 "Act auto" = "Act auto";
 "Act with approval" = "Act with approval";
@@ -355,7 +356,6 @@
 "Add your %@ API key in Settings to use this model." = "Add your %1$@ API key in Settings to use this model.";
 "Added" = "Added";
 "Adding…" = "Adding…";
-"Adds a Live / Replay / Mock bar to the agent panel for deterministic runs. It stays visible whenever a non-live mode is active." = "Adds a Live / Replay / Mock bar to the agent panel for deterministic runs. It stays visible whenever a non-live mode is active.";
 "Adds the Personas picker to the agent panel. Personas are saved agent setups you can reuse. A referenced persona always shows, even when this is off." = "Adds the Personas picker to the agent panel. Personas are saved agent setups you can reuse. A referenced persona always shows, even when this is off.";
 "Adjust the filters above to see more entries." = "Adjust the filters above to see more entries.";
 "Admin merge" = "Admin merge";
@@ -369,15 +369,11 @@
 "Agent model picker" = "Agent model picker";
 "Agent pane layout" = "Agent pane layout";
 "Agent response complete." = "Agent response complete.";
-"Agent run mode" = "Agent run mode";
 "Agent sessions" = "Agent sessions";
-"Agent testbench controls" = "Agent testbench controls";
 "Agent timeline" = "Agent timeline";
 "Agent tokens" = "Agent tokens";
 "Agent transcript" = "Agent transcript";
 "Agent-first mode" = "Agent-first mode";
-"Agents off" = "Agents off";
-"Agents ready" = "Agents ready";
 "Agents will populate this timeline as they make autonomy decisions." = "Agents will populate this timeline as they make autonomy decisions.";
 "All" = "All";
 "All (%lld)" = "All (%1$lld)";
@@ -416,7 +412,6 @@
 "Analyze conventions" = "Analyze conventions";
 "Analyze now" = "Analyze now";
 "Analyze requested." = "Analyze requested.";
-"Annotations" = "Annotations";
 "Answer" = "Answer";
 "Answer with selected choices" = "Answer with selected choices";
 "Anthropic" = "Anthropic";
@@ -671,20 +666,15 @@
 "Child" = "Child";
 "Child tool operations" = "Child tool operations";
 "Child tools" = "Child tools";
-"Choose %@" = "Choose %1$@";
 "Choose %@ and add prompt to message" = "Choose %1$@ and add prompt to message";
-"Choose Mock Fixture" = "Choose Mock Fixture";
-"Choose Replay Tape" = "Choose Replay Tape";
 "Choose System, Light, or Dark color scheme." = "Choose System, Light, or Dark color scheme.";
 "Choose a linked worktree, create a new worktree, or open git actions" = "Choose a linked worktree, create a new worktree, or open git actions";
-"Choose a mock LLM fixture." = "Choose a mock LLM fixture.";
 "Choose a model" = "Choose a model";
 "Choose a model size and how much time it spends reasoning." = "Choose a model size and how much time it spends reasoning.";
 "Choose a model to continue." = "Choose a model to continue.";
 "Choose a name before creating this file on disk." = "Choose a name before creating this file on disk.";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "Choose a preset that controls which editor features are visible by default. You can override individual features below.";
 "Choose a project folder to start browsing files" = "Choose a project folder to start browsing files";
-"Choose a replay tape." = "Choose a replay tape.";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "Choose a task to inspect its timeline, result summary, and produced artifacts.";
 "Choose an open file tab that is hidden beyond the tab bar" = "Choose an open file tab that is hidden beyond the tab bar";
 "Choose template" = "Choose template";
@@ -821,7 +811,6 @@
 "Connect or run an MCP server, then refresh the catalog." = "Connect or run an MCP server, then refresh the catalog.";
 "Connect to this Burin server?" = "Connect to this Burin server?";
 "Connected" = "Connected";
-"Connected agents: %lld" = "Connected agents: %1$lld";
 "Connected as %@" = "Connected as %1$@";
 "Connected locally" = "Connected locally";
 "Connecting..." = "Connecting...";
@@ -1135,7 +1124,6 @@
 "Edit files yourself with AI guidance and review" = "Edit files yourself with AI guidance and review";
 "Edit jumps" = "Edit jumps";
 "Edit keybindings.json" = "Edit keybindings.json";
-"Edit path" = "Edit path";
 "Edit source code. Multi-cursor selections are announced as they change." = "Edit source code. Multi-cursor selections are announced as they change.";
 "Edit the file name before the first save" = "Edit the file name before the first save";
 "Edit with Assistant..." = "Edit with Assistant...";
@@ -1272,7 +1260,6 @@
 "Failed to launch the Harn binary: %@" = "Failed to launch the Harn binary: %1$@";
 "Failed to load execution evidence." = "Failed to load execution evidence.";
 "Failed to load timeline." = "Failed to load timeline.";
-"Failed to prepare replay fixture: %@" = "Failed to prepare replay fixture: %1$@";
 "Failed to query trust records." = "Failed to query trust records.";
 "Failed to stage: %@" = "Failed to stage: %1$@";
 "Failed to start orchestrator: %@" = "Failed to start orchestrator: %1$@";
@@ -1319,7 +1306,6 @@
 "Findings" = "Findings";
 "Fingerprint" = "Fingerprint";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Fingerprint of the exact request. A replayed call must match it. Click to copy.";
-"Finish editing path" = "Finish editing path";
 "Finish or stop the current run before forgetting its history." = "Finish or stop the current run before forgetting its history.";
 "Finish setup without opening the demo project" = "Finish setup without opening the demo project";
 "Finished" = "Finished";
@@ -1571,7 +1557,6 @@
 "Invalid GitHub API URL" = "Invalid GitHub API URL";
 "Invalid HITL MCP response payload." = "Invalid HITL MCP response payload.";
 "Invalid HITL notification payload." = "Invalid HITL notification payload.";
-"Invalid JSON on line %lld." = "Invalid JSON on line %1$lld.";
 "Invalid regex" = "Invalid regex";
 "Invalid remote pointer URL." = "Invalid remote pointer URL.";
 "Invalid response from GitHub" = "Invalid response from GitHub";
@@ -1658,7 +1643,6 @@
 "Lines %lld-%lld" = "Lines %1$lld-%2$lld";
 "Lines %lld–%lld" = "Lines %1$lld–%2$lld";
 "Listening on device" = "Listening on device";
-"Live" = "Live";
 "Ln %lld" = "Ln %1$lld";
 "Ln %lld, Col %lld" = "Ln %1$lld, Col %2$lld";
 "Load skill" = "Load skill";
@@ -1765,9 +1749,6 @@
 "Missing approval" = "Missing approval";
 "Missing bundled HITL MCP server script." = "Missing bundled HITL MCP server script.";
 "Missing manifest secret env vars: %@" = "Missing manifest secret env vars: %1$@";
-"Mock" = "Mock";
-"Mock LLM fixture not found." = "Mock LLM fixture not found.";
-"Mock fixture" = "Mock fixture";
 "Modal" = "Modal";
 "Mode" = "Mode";
 "Model" = "Model";
@@ -1873,7 +1854,6 @@
 "No activity yet" = "No activity yet";
 "No agent sessions yet" = "No agent sessions yet";
 "No agent-authored workflow proposals waiting for review." = "No agent-authored workflow proposals waiting for review.";
-"No annotations on this event." = "No annotations on this event.";
 "No approval blockers or dead-lettered events." = "No approval blockers or dead-lettered events.";
 "No artifacts recorded for this delegated task." = "No artifacts recorded for this delegated task.";
 "No auto-learned preferences saved yet." = "No auto-learned preferences saved yet.";
@@ -1949,7 +1929,6 @@
 "No pending changes" = "No pending changes";
 "No pending fragments" = "No pending fragments";
 "No pending handoffs" = "No pending handoffs";
-"No pending overlay writes at this point." = "No pending overlay writes at this point.";
 "No pending permission requests." = "No pending permission requests.";
 "No pending requests" = "No pending requests";
 "No personas available" = "No personas available";
@@ -2059,6 +2038,7 @@
 "Omitted" = "Omitted";
 "On" = "On";
 "On a timer" = "On a timer";
+"On another computer" = "On another computer";
 "On this Mac" = "On this Mac";
 "On this Mac only" = "On this Mac only";
 "On-device — runs locally, free, no data leaves your Mac." = "On-device — runs locally, free, no data leaves your Mac.";
@@ -2211,7 +2191,6 @@
 "Output tokens" = "Output tokens";
 "Outside spend" = "Outside spend";
 "Outside the workspace" = "Outside the workspace";
-"Overlay Diff" = "Overlay Diff";
 "Override" = "Override";
 "Override drain decision" = "Override drain decision";
 "Override executable-file filtering and keep breakpoint controls enabled in docs, config, and other non-executable files." = "Override executable-file filtering and keep breakpoint controls enabled in docs, config, and other non-executable files.";
@@ -2254,7 +2233,6 @@
 "Path:" = "Path:";
 "Pause" = "Pause";
 "Pause all panes" = "Pause all panes";
-"Pause teaching replay" = "Pause teaching replay";
 "Pause to evaluate" = "Pause to evaluate";
 "Paused" = "Paused";
 "Paused for subagent input" = "Paused for subagent input";
@@ -2303,7 +2281,6 @@
 "Planned action" = "Planned action";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "Play a subtle system sound when an agent run completes, fails, or is cancelled.";
 "Play sound" = "Play sound";
-"Play teaching replay" = "Play teaching replay";
 "Port" = "Port";
 "Pre-flight" = "Pre-flight";
 "Predicate" = "Predicate";
@@ -2336,7 +2313,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "Privacy is allowed; this does not confirm that the model is reachable.";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "Privacy: suggestion prompts are sent to %1$@; review the provider's data policy.";
 "Privacy: suggestions stay on this machine." = "Privacy: suggestions stay on this machine.";
-"Pro" = "Pro";
 "Proactive environment suggestions" = "Proactive environment suggestions";
 "Probe Typecheck Selection" = "Probe Typecheck Selection";
 "Probe facts" = "Probe facts";
@@ -2456,7 +2432,6 @@
 "Refresh conventions" = "Refresh conventions";
 "Refresh policy" = "Refresh policy";
 "Refresh pull requests" = "Refresh pull requests";
-"Refresh replay tapes" = "Refresh replay tapes";
 "Refresh skill catalog" = "Refresh skill catalog";
 "Region" = "Region";
 "Regular expression" = "Regular expression";
@@ -2549,9 +2524,6 @@
 "Replay event" = "Replay event";
 "Replay failed." = "Replay failed.";
 "Replay of" = "Replay of";
-"Replay tape" = "Replay tape";
-"Replay tape has no LLM records." = "Replay tape has no LLM records.";
-"Replay tape not found." = "Replay tape not found.";
 "Reply" = "Reply";
 "Reply..." = "Reply...";
 "Repo" = "Repo";
@@ -2751,6 +2723,7 @@
 "Runs" = "Runs";
 "Runs appear after a trigger dispatches." = "Runs appear after a trigger dispatches.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully.";
+"Runs on %@, not on this Mac." = "Runs on %1$@, not on this Mac.";
 "Runs on the local %@ provider." = "Runs on the local %1$@ provider.";
 "Runtime" = "Runtime";
 "Runtime environment" = "Runtime environment";
@@ -2972,12 +2945,10 @@
 "Sibling-project detection" = "Sibling-project detection";
 "Side effects" = "Side effects";
 "Side-effect ceiling" = "Side-effect ceiling";
-"Sign in to enable Pro features" = "Sign in to enable Pro features";
-"Sign in to sync your settings across devices." = "Sign in to sync your settings across devices.";
 "Allow online AI?" = "Allow online AI?";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "Online AI receives your question and the files included with it. You can change this choice in Settings.";
 "Allow online AI" = "Allow online AI";
-"Use AI paid for by Burin during the beta." = "Use AI paid for by Burin during the beta.";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "Use the model providers you set up with your own keys. Each provider bills you directly.";
 "Keep AI requests on this Mac." = "Keep AI requests on this Mac.";
 "More privacy choices" = "More privacy choices";
 "Signer fingerprint" = "Signer fingerprint";
@@ -3153,7 +3124,6 @@
 "Task / prompt" = "Task / prompt";
 "Task title is required." = "Task title is required.";
 "Tasks" = "Tasks";
-"Teaching Frame" = "Teaching Frame";
 "Team" = "Team";
 "Teardown command" = "Teardown command";
 "Teardown commands" = "Teardown commands";
@@ -3170,8 +3140,6 @@
 "Test command" = "Test command";
 "Test commands" = "Test commands";
 "Test run" = "Test run";
-"Testbench annotation header is invalid." = "Testbench annotation header is invalid.";
-"Testbench annotation record is invalid." = "Testbench annotation record is invalid.";
 "Testing…" = "Testing…";
 "Tests run: %lld" = "Tests run: %1$lld";
 "Tests: %lld" = "Tests: %1$lld";
@@ -3260,7 +3228,6 @@
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "This project recommends extensions (%1$lld): %2$@. Open Extensions → Marketplace to review.";
 "This project requires the following tools:" = "This project requires the following tools:";
-"This recording has an invalid event." = "This recording has an invalid event.";
 "This recording is empty." = "This recording is empty.";
 "This recording kept only a fingerprint of the request, not the request itself." = "This recording kept only a fingerprint of the request, not the request itself.";
 "This recording's header is invalid." = "This recording's header is invalid.";
@@ -3635,6 +3602,7 @@
 "off" = "off";
 "ok" = "ok";
 "on" = "on";
+"on another computer" = "on another computer";
 "on this Mac" = "on this Mac";
 "over budget" = "over budget";
 "p50 %@" = "p50 %1$@";
@@ -3705,7 +3673,6 @@
 "validation ok" = "validation ok";
 "value" = "value";
 "via %@, %@" = "via %1$@, %2$@";
-"vtime" = "vtime";
 "waiting for remote graph…" = "waiting for remote graph…";
 "warning" = "warning";
 "workspace, %@" = "workspace, %1$@";
@@ -3920,18 +3887,13 @@
 "Type a check for this task, such as a test that fails today." = "Type a check for this task, such as a test that fails today.";
 "Passed before the agent worked" = "Passed before the agent worked";
 "Permissions & privacy" = "Permissions & privacy";
-"Calls" = "Calls";
-"Teaching" = "Teaching";
 "Model call" = "Model call";
 "No call ran live, so there are no new answers to compare." = "No call ran live, so there are no new answers to compare.";
-"More for these runs" = "More for these runs";
 "Close the new run form" = "Close the new run form";
 "See every call, edit its prompt text, and replay with your edits." = "See every call, edit its prompt text, and replay with your edits.";
 "Click prompt text below to edit it." = "Click prompt text below to edit it.";
 "Open run" = "Open run";
 "This run has no model calls." = "This run has no model calls.";
-"Show its events" = "Show its events";
-"Show runs as" = "Show runs as";
 "Call details" = "Call details";
 "%lld prompt files" = "%lld prompt files";
 "Removed lines are the original's; added lines are the replay's." = "Removed lines are the original's; added lines are the replay's.";
@@ -3997,3 +3959,11 @@
 "Toggle Comment" = "Toggle Comment";
 "Could not refresh your chats" = "Could not refresh your chats";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Some chats may be missing or out of date. The chat you have open is not affected.";
+"This chat’s messages could not be loaded. They are still saved on this Mac." = "This chat’s messages could not be loaded. They are still saved on this Mac.";
+"“%@” could not be deleted. It is still saved on this Mac." = "“%@” could not be deleted. It is still saved on this Mac.";
+"“%@” could not be renamed." = "“%@” could not be renamed.";
+"Loading messages…" = "Loading messages…";
+"This project uses prepared answers, not a model." = "This project uses prepared answers, not a model.";
+"Use a real model" = "Use a real model";
+"No file with prepared answers is set." = "No file with prepared answers is set.";
+"The file with prepared answers is missing." = "The file with prepared answers is missing.";

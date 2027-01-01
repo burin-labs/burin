@@ -179,10 +179,9 @@ fn find_harn_binary_with_environment(
     // root: an empty start walks relative paths, which resolve against the
     // working directory, which is that same workspace.
     let project_walk = |parts: &[&str]| {
-        (crate::workspace_authority::project_config_readable()
-            && crate::workspace_trust::allows_project_programs(project_root.as_ref()))
-        .then(|| walk_up(project_root, parts))
-        .flatten()
+        crate::workspace_authority::project_config_readable(project_root.as_ref())
+            .then(|| walk_up(project_root, parts))
+            .flatten()
     };
     if let Some(path) = harn_binary_from_lookup(lookup) {
         return Some(HarnBinary::trusted(path));

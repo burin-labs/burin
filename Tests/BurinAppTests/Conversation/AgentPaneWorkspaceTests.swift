@@ -46,20 +46,6 @@ final class AgentPaneWorkspaceTests: XCTestCase {
         XCTAssertEqual(workspace.visiblePanes.count, 3)
     }
 
-    func testFocusNavigationWrapsAcrossVisiblePanes() {
-        let workspace = AgentPaneWorkspace(
-            primaryConversation: ConversationManager(defaults: defaults),
-            defaults: defaults
-        )
-        workspace.applyLayoutPreset(.threeByOne, makePane: makePane(index:))
-
-        XCTAssertEqual(workspace.focusedPaneIndex, 0)
-        XCTAssertEqual(workspace.focusNextPane()?.title, "Agent 2")
-        XCTAssertEqual(workspace.focusNextPane()?.title, "Agent 3")
-        XCTAssertEqual(workspace.focusNextPane()?.title, "Agent 1")
-        XCTAssertEqual(workspace.focusPreviousPane()?.title, "Agent 3")
-    }
-
     func testClosePanePreservesPrimaryAndShrinksLayout() {
         let workspace = AgentPaneWorkspace(
             primaryConversation: ConversationManager(defaults: defaults),

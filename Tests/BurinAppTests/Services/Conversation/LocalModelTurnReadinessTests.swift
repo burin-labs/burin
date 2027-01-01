@@ -45,20 +45,10 @@ final class LocalModelTurnReadinessTests: XCTestCase {
             endpoint.releaseInventory()
             await fulfillment(of: [inference], timeout: 60)
             let reached = ProcessInfo.processInfo.systemUptime
-            let bridge = try XCTUnwrap(manager.activeVMBridge)
             XCTAssertEqual(manager.runtimeState.activeTestbenchExecutionPlan?.modelSource, .liveProvider)
             XCTAssertEqual(registry.selectedProvider, .ollama)
             XCTAssertEqual(registry.selectedModelId, model.id)
-            let running = try XCTUnwrap(manager.agentTask)
-            manager.cancelCurrentOperation()
-            manager.workspaceRuntime.retire()
-            let settled = MutexBox(initialState: false)
-            Task { await running.value; settled.withLock { $0 = true } }
-            let deadline = Date().addingTimeInterval(30)
-            while bridge.isRunning || bridge.isPromptRequestPending || !settled.withLock({ $0 }) {
-                guard Date() < deadline else { return XCTFail("cancelled loopback turn retained its runtime") }
-                try await Task.sleep(for: .milliseconds(20))
-            }
+            try await stopTurn(of: manager)
             let requests = endpoint.requests
             let inventory = requests.filter { $0.phase == "turn" && $0.path == "/api/tags" }
             let inferenceRequests = requests.filter { $0.kind == "inference" }
@@ -85,12 +75,73 @@ final class LocalModelTurnReadinessTests: XCTestCase {
         }
     }
 
+    /// The button that leaves prepared answers only changes the setting. The
+    /// next message is the first thing the model receives.
+    func testUseARealModelSendsNothingUntilTheNextMessage() async throws {
+        let root = try makeTemporaryDirectory(prefix: "prepared-answers-to-live")
+        try isolateRuntime(root: root)
+        let modelID = "devstral-small-2:24b"
+        let ready = expectation(description: "loopback ready")
+        let endpoint = try LocalModelEndpoint(ready: ready, liveModel: modelID)
+        defer { endpoint.stop() }
+        await fulfillment(of: [ready], timeout: 5)
+        setenv("OLLAMA_HOST", try XCTUnwrap(endpoint.baseURL), 1)
+        await NotebookProbe.preserveModelSelection(in: self)
+        XCTAssertTrue(ModelRegistry.shared.selectModel(try XCTUnwrap(ModelRegistry.shared.model(id: modelID, provider: .ollama))))
+        await ModelRegistry.shared.waitForSelection()
+        let project = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: false)
+        let answers = root.appendingPathComponent("answers.jsonl")
+        try "{}\n".write(to: answers, atomically: true, encoding: .utf8)
+        let manager = try await makeManager(project: project)
+        defer { manager.cancelCurrentOperation(); manager.workspaceRuntime.retire() }
+        let store = TestbenchRunSettingsStore.shared
+        store.setMode(.mock)
+        store.setMockFixturePath(answers.path)
+        let panel = LLMPanelView(conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore())
+        let button = try XCTUnwrap(panel.statusBanner?.action, "a chat on prepared answers offers a real model")
+
+        button.perform()
+        XCTAssertEqual(store.settings.mode, .live)
+        // The same check the button starts, and time for anything it might send.
+        _ = await BurinSessionReadiness.shared.refresh(projectRoot: project.path, modelSource: .liveProvider)
+        try await Task.sleep(for: .seconds(1))
+        // Asking a local server which models it has is a GET. Nothing may carry content.
+        XCTAssertEqual(endpoint.requests.filter { $0.method != "GET" }.map(\.path), [])
+        XCTAssertFalse(manager.isProcessing)
+        XCTAssertTrue(manager.entries.isEmpty)
+
+        // The same server does see the next message, so the silence above means something.
+        let tags = expectation(description: "turn inventory")
+        let inference = expectation(description: "the message reached the model")
+        endpoint.beginTurn(tags: tags, inference: inference)
+        XCTAssertTrue(manager.startTurn("Say hello without using tools.", images: [], contentBlocks: []))
+        await fulfillment(of: [tags], timeout: 30)
+        endpoint.releaseInventory()
+        await fulfillment(of: [inference], timeout: 60)
+        try await stopTurn(of: manager)
+    }
+
+    private func stopTurn(of manager: ConversationManager) async throws {
+        let bridge = try XCTUnwrap(manager.activeVMBridge)
+        let running = try XCTUnwrap(manager.agentTask)
+        manager.cancelCurrentOperation()
+        manager.workspaceRuntime.retire()
+        let settled = MutexBox(initialState: false)
+        Task { await running.value; settled.withLock { $0 = true } }
+        let deadline = Date().addingTimeInterval(30)
+        while bridge.isRunning || bridge.isPromptRequestPending || !settled.withLock({ $0 }) {
+            guard Date() < deadline else { return XCTFail("cancelled loopback turn retained its runtime") }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     private func makeManager(project: URL) async throws -> ConversationManager {
         _ = WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: project.path)
-        await ChatHistoryService.shared.configure(projectRoot: project.path)
-        _ = ChatHistoryService.shared.createConversation(title: "Local readiness")
         let manager = ConversationManager(defaults: try XCTUnwrap(TestUserDefaults.suite("LocalModelTurn-\(UUID())")))
         manager.configure(apiKey: "", projectRoot: project.path)
+        await manager.chatHistory.load()
+        manager.chatHistory.createConversation(title: "Local readiness")
         TestbenchRunSettingsStore.shared.configure(projectRoot: project.path)
         TestbenchRunSettingsStore.shared.setMode(.live)
         return manager

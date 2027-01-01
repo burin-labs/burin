@@ -48,7 +48,7 @@ extension ConversationManager {
             if let representedSessionID, !representedSessionID.isEmpty {
                 return representedSessionID
             }
-            if let activeConversationId = ChatHistoryService.shared.activeConversationId {
+            if let activeConversationId = chatHistory.activeConversationId {
                 return activeConversationId.uuidString
             }
             // The chat-history conversation id is authoritative for goal state in
@@ -56,7 +56,7 @@ extension ConversationManager {
             // banner refresh / clear) gets "" rather than falling through to the
             // ACP/registry/local id space, so reads and writes never key the
             // goal store off different ids.
-            return createIfNeeded ? ChatHistoryService.shared.createConversation().uuidString : ""
+            return createIfNeeded ? chatHistory.createConversation().uuidString : ""
         }
         if let currentACPSessionId, !currentACPSessionId.isEmpty {
             return currentACPSessionId

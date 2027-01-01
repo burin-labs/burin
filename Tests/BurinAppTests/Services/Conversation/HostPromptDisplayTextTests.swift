@@ -35,7 +35,7 @@ final class HostPromptDisplayTextTests: XCTestCase {
             isToolError: false, timestamp: entry.timestamp, displayText: entry.displayText
         )
         let decoded = try JSONDecoder().decode(SavedMessage.self, from: JSONEncoder().encode(saved))
-        let restored = ChatHistoryService.shared.restoreEntries(from: [decoded])
+        let restored = ChatHistoryService(projectRoot: nil).restoreEntries(from: [decoded])
         XCTAssertEqual(restored.first?.displayText, "Review PR #7")
         XCTAssertEqual(restored.first?.text, "full prompt")
     }

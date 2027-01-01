@@ -46,6 +46,7 @@ extension LLMPanelView {
     var composerModelPicker: some View {
         CatalogModelPickerButton(
             modelRegistry: modelRegistry,
+            projectRoot: conversation.projectRoot,
             accessibilityIdentifier: "chat-model-picker",
             isProviderConfigured: isProviderConfigured,
             wraps: true,
@@ -264,7 +265,7 @@ extension LLMPanelView {
     @ViewBuilder
     var attachedImagesStrip: some View {
         if !attachedImages.isEmpty {
-            ImageAttachmentStrip(images: $attachedImages, horizontalPadding: 10)
+            ImageAttachmentStrip(images: $composer.images, horizontalPadding: 10)
         }
     }
 

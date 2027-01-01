@@ -11,20 +11,18 @@ import SwiftUI
 
 struct RunConfigDropdown: View {
     @ObservedObject var configManager: RunConfigurationManager
-    var activeFilePath: String?
+    /// What Run starts for the file on screen.
+    var runnableConfig: RunConfiguration?
     var syncStatus: WorktreeSyncProgress?
     var onRun: (RunConfiguration) -> Void
     var onEditConfigurations: () -> Void
-
-    private var runnableConfig: RunConfiguration? {
-        configManager.configurationToRun(activeFilePath: activeFilePath)
-    }
 
     private var isRunDisabled: Bool {
         runnableConfig == nil || syncStatus?.isBlocking == true
     }
 
     var body: some View {
+        let _: Void = BodyCounts.note(Self.self)
         HStack(spacing: 4) {
             // Run button
             Button(action: { runSelected() }, label: {
