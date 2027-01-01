@@ -18,8 +18,7 @@
  * with one consistent form.
  */
 import {
-  builder_first_metadata_dir,
-  builder_is_e2e_framework,
+  builder_first_file_child_for_directory,
   builder_normalize_verification_command,
 } from "../../pipelines/lib/context/builder-shards/mod"
 import "../../pipelines/lib/context/enrich/mod"
@@ -66,14 +65,10 @@ pipeline test_primitives_facade_reexports_path_evidence_helpers(harness: Harness
 pipeline test_builder_shards_facade_resolves_helpers_from_multiple_shards(harness: Harness) {
   // One assertion per shard so the test fails specifically if a single
   // shard ever drops out of the facade re-export list.
-  assert(
-    builder_is_e2e_framework("playwright"),
-    "builder-shards/mod must re-export cross-cutting-helpers (builder_is_e2e_framework)",
-  )
   assert_eq(
-    builder_first_metadata_dir(pick(harness, ["clock", "project"]), [], "facts"),
+    builder_first_file_child_for_directory(harness, ""),
     "",
-    "builder-shards/mod must re-export evidence-selection (builder_first_metadata_dir)",
+    "builder-shards/mod must re-export cross-cutting-helpers (builder_first_file_child_for_directory)",
   )
   assert_eq(
     builder_normalize_verification_command(""),

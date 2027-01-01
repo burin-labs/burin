@@ -1,0 +1,1 @@
+- Attaching an image to a model that cannot see images keeps the image. Press Ctrl+P to switch to a model that can, or type `/image remove`.

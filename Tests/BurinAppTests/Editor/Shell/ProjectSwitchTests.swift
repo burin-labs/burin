@@ -122,6 +122,42 @@ final class ProjectSwitchTests: XCTestCase {
         XCTAssertEqual(savedTabs(inFileOf: "second"), savedTabs("second"))
     }
 
+    /// Its review would be out of sight of the project it is about.
+    func testAPullRequestClosesWithItsProject() throws {
+        try openWindow()
+        try closesItsPullRequest(whenLeaving: "first")
+    }
+
+    func testAPullRequestClosesWithAProjectOpenedThroughALink() throws {
+        try openWindow()
+        try FileManager.default.createSymbolicLink(atPath: path("linked"), withDestinationPath: path("first"))
+        defer { gate.letGo(path("linked")) }
+        try closesItsPullRequest(whenLeaving: "linked")
+    }
+
+    private func closesItsPullRequest(whenLeaving project: String) throws {
+        open(project)
+        let service = window.services.gitHubService
+        let root = try XCTUnwrap(window.fileSystem.rootPath)
+        var isDetected = false
+        // As its panel does when it shows.
+        Task { await service.detectRepo(projectRoot: root); isDetected = true }
+        TestWait.until("the repository looked up") { isDetected }
+        let json = """
+        {"id": 1, "number": 7, "title": "A change", "state": "open", "user": {"id": 1, "login": "someone", "avatar_url": ""},
+         "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+         "head": {"ref": "change", "sha": "abc"}, "base": {"ref": "main", "sha": "def", "repo": {"full_name": "example/first"}}}
+        """
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        service.open(try decoder.decode(GitHubPR.self, from: Data(json.utf8)))
+        window.settle(0.3)
+        XCTAssertNotNil(service.review)
+
+        open("second")
+        TestWait.until("the pull request closed") { service.review == nil }
+    }
+
     private func path(_ project: String, _ name: String = "") -> String {
         folder.appendingPathComponent(project).appendingPathComponent(name).standardizedFileURL.path
     }

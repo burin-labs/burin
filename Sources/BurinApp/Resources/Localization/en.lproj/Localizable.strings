@@ -774,12 +774,14 @@
 "Commit" = "Commit";
 "Commit & Push" = "Commit & Push";
 "Commit Changes" = "Commit Changes";
+"Commit failed" = "Commit failed";
 "Commit message" = "Commit message";
 "Commit message..." = "Commit message...";
 "Commit..." = "Commit...";
 "Commits" = "Commits";
 "Commits: %lld" = "Commits: %1$lld";
 "Committed to " = "Committed to ";
+"Committed, but the push failed" = "Committed, but the push failed";
 "Compact transcript before switching" = "Compact transcript before switching";
 "Compare" = "Compare";
 "Compare conflict" = "Compare conflict";
@@ -1492,6 +1494,9 @@
 "Import community theme JSON files or share your own. Imported themes are stored under ~/.burin/themes/ and persist across launches." = "Import community theme JSON files or share your own. Imported themes are stored under ~/.burin/themes/ and persist across launches.";
 "Import context pack…" = "Import context pack…";
 "Import failed" = "Import failed";
+"Pack imported" = "Pack imported";
+"The steps in this pack were not run." = "The steps in this pack were not run.";
+"Steps in this pack:" = "Steps in this pack:";
 "Import or export this chat, create a task from it, or clear it" = "Import or export this chat, create a task from it, or clear it";
 "Import session bundle..." = "Import session bundle...";
 "Import theme..." = "Import theme...";
@@ -1815,6 +1820,9 @@
 "Never refreshed" = "Never refreshed";
 "New" = "New";
 "New Canvas" = "New Canvas";
+"New commits arrived. Check that your line comments are still on the right lines." = "New commits arrived. Check that your line comments are still on the right lines.";
+"Files not shown by GitHub: %lld. You can comment or request changes, but not approve." = "Files not shown by GitHub: %1$lld. You can comment or request changes, but not approve.";
+"The chat is busy. Try again when it has finished." = "The chat is busy. Try again when it has finished.";
 "New File" = "New File";
 "New File..." = "New File...";
 "New Folder" = "New Folder";
@@ -1877,6 +1885,7 @@
 "No crystallization bundles" = "No crystallization bundles";
 "No custom themes imported yet." = "No custom themes imported yet.";
 "No debug session" = "No debug session";
+"No definition found" = "No definition found";
 "No delegated tasks" = "No delegated tasks";
 "No diagnostics" = "No diagnostics";
 "No directory context drift" = "No directory context drift";
@@ -1900,6 +1909,7 @@
 "No harn.toml found in this workspace." = "No harn.toml found in this workspace.";
 "No hypothesis selected" = "No hypothesis selected";
 "No importable settings found for this editor." = "No importable settings found for this editor.";
+"No information" = "No information";
 "No inline diff summary" = "No inline diff summary";
 "No inline preview available — this repair will be requested from the server." = "No inline preview available — this repair will be requested from the server.";
 "No install recipe for %@ on this OS." = "No install recipe for %1$@ on this OS.";
@@ -1944,6 +1954,7 @@
 "No recorded model calls in this run." = "No recorded model calls in this run.";
 "No recorded retry attempts." = "No recorded retry attempts.";
 "No recorded runs" = "No recorded runs";
+"No references found" = "No references found";
 "No registered local triggers." = "No registered local triggers.";
 "No remembered rules at this layer yet." = "No remembered rules at this layer yet.";
 "No repair workers dispatched for this repo this sweep." = "No repair workers dispatched for this repo this sweep.";
@@ -2351,12 +2362,14 @@
 "Publisher: %@" = "Publisher: %1$@";
 "Publisher: %@ (first-party)" = "Publisher: %1$@ (first-party)";
 "Pull" = "Pull";
+"Pull failed" = "Pull failed";
 "Pull request created." = "Pull request created.";
 "Pull requests" = "Pull requests";
 "Pull requests panel" = "Pull requests panel";
 "Purge all" = "Purge all";
 "Purge all selected DLQ entries?" = "Purge all selected DLQ entries?";
 "Push" = "Push";
+"Push failed" = "Push failed";
 "Pushed" = "Pushed";
 "Queries" = "Queries";
 "Question" = "Question";
@@ -2448,7 +2461,6 @@
 "Rejected (%lld)" = "Rejected (%1$lld)";
 "Rejection reasons" = "Rejection reasons";
 "Relaunch" = "Relaunch";
-"Release %@" = "Release %1$@";
 "Release tag" = "Release tag";
 "Reload" = "Reload";
 "Reload changed files and branch status" = "Reload changed files and branch status";
@@ -3013,6 +3025,7 @@
 "Stage All" = "Stage All";
 "Stage Changes" = "Stage Changes";
 "Stage every unstaged file" = "Stage every unstaged file";
+"Stage failed" = "Stage failed";
 "Stage file" = "Stage file";
 "Staged edits to the prompt files. The recorded run is unchanged until you keep them." = "Staged edits to the prompt files. The recorded run is unchanged until you keep them.";
 "Staged files: %lld" = "Staged files: %1$lld";
@@ -3339,6 +3352,7 @@
 "Unsafe checkpoint path: %@" = "Unsafe checkpoint path: %1$@";
 "Unstage" = "Unstage";
 "Unstage All" = "Unstage All";
+"Unstage failed" = "Unstage failed";
 "Unstage file" = "Unstage file";
 "Unsupported handoff envelope kind: %@." = "Unsupported handoff envelope kind: %1$@.";
 "Until %@" = "Until %1$@";

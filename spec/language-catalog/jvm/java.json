@@ -6,7 +6,17 @@
         "kind": "deterministic_in_place",
         "check": "google-java-format --dry-run --set-exit-if-changed $FILE",
         "apply": "google-java-format -i $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?google-java-format['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       }
     ],
     "verifierConfigPaths": [

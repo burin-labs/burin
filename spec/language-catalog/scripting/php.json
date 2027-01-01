@@ -201,7 +201,15 @@
         "kind": "deterministic_in_place",
         "check": "php-cs-fixer fix --dry-run $FILE",
         "apply": "php-cs-fixer fix $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [
+            ".php-cs-fixer.php",
+            ".php-cs-fixer.dist.php"
+          ],
+          "manifestKeys": [],
+          "fileMatches": []
+        }
       }
     ]
   }

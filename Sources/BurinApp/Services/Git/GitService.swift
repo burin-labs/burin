@@ -99,30 +99,8 @@ class GitService: ObservableObject {
 
     // `nonisolated(unsafe)`: written only on the main actor; also read in
     // `deinit`, which has exclusive access to the dying instance.
-    private nonisolated(unsafe) var refreshTimer: Timer?
     private(set) var projectRoot: String?
     nonisolated static let needsTrustMessage = String(localized: "Trust this folder to use Git here.")
-
-    var hasUncommittedChanges: Bool {
-        !changedFiles.isEmpty
-    }
-
-    func startMonitoring(projectRoot: String) {
-        self.projectRoot = projectRoot
-        refresh(projectRoot: projectRoot)
-        stopMonitoring()
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, let root = self.projectRoot else { return }
-                self.refresh(projectRoot: root)
-            }
-        }
-    }
-
-    func stopMonitoring() {
-        refreshTimer?.invalidate()
-        refreshTimer = nil
-    }
 
     func refresh(projectRoot: String) {
         self.projectRoot = projectRoot
@@ -274,15 +252,6 @@ class GitService: ObservableObject {
             return GitProcessResult(stdout: "", stderr: WorkspaceGit.unavailableMessage, exitCode: -1)
         }
         return await Self.runGit(arguments, at: workingDirectory, openedFolder: projectRoot)
-    }
-
-    // Plain (nonisolated) deinit on purpose: an `isolated`-annotated deinit routes the final
-    // release through `swift_task_deinitOnExecutor`, which aborts the process
-    // on pre-macOS-26 Swift runtimes when the last release happens in a
-    // synchronous context (swiftlang/swift#85663). Cleanup here is thread-safe,
-    // so no actor hop is needed.
-    deinit {
-        refreshTimer?.invalidate()
     }
 }
 

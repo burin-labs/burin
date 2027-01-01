@@ -230,15 +230,6 @@ pub const REVIEW_EVIDENCE_CI_FAILURE: string = "ci_failure"
 /** No completed command backs the finding. */
 pub const REVIEW_EVIDENCE_NONE: string = "none"
 
-/** The closed vocabulary of `ReviewFinding.evidence_kind`. */
-pub const REVIEW_EVIDENCE_KINDS: list<string> = [
-  REVIEW_EVIDENCE_REPRODUCTION,
-  REVIEW_EVIDENCE_PROJECT_CHECK,
-  REVIEW_EVIDENCE_INSPECTION,
-  REVIEW_EVIDENCE_CI_FAILURE,
-  REVIEW_EVIDENCE_NONE,
-]
-
 /** Interpreters, and the flags that hand them a program on the command line. */
 const INLINE_CODE_FLAGS: dict<string, list<string>> = {
   node: ["-e", "--eval", "-p", "--print"],

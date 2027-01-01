@@ -151,12 +151,6 @@ public final class PromptLibrarianStore {
     /// FIFO so a long-lived install doesn't grow this unbounded.
     public static let transcriptCap: Int = 200
 
-    /// Score floor below which `evictBelowFloor()` removes fragments.
-    /// A sustained pattern of overrides (each `recordOverride` cuts
-    /// score by half) drives a fragment from 1.0 to ~0.06 in four
-    /// strikes — well below this floor.
-    public static let evictionFloor: Double = 0.1
-
     private let projectRoot: String
     private let fileManager: FileManager
     private let projectURL: URL
@@ -237,10 +231,6 @@ public final class PromptLibrarianStore {
         )
     }
 
-    public func wipeHarvested() throws {
-        _ = try harvestedLog.append(.clear())
-    }
-
     public func loadPending() -> PromptLibrarianPending {
         AgentContextProjectionLog<PendingMutation>.projectValue(
             pendingLog.readLastPayload().map { [$0] } ?? [],
@@ -292,18 +282,6 @@ public final class PromptLibrarianStore {
         _ = try stateLog.append(.replace(state))
     }
 
-    @discardableResult
-    public func recordOverride(fragmentID: String) throws -> PromptLibrarianFragmentScore {
-        try validateID(fragmentID)
-        var state = loadState()
-        var utility = state.utility[fragmentID] ?? PromptLibrarianFragmentScore()
-        utility.overrideCount += 1
-        utility.score *= 0.5
-        state.utility[fragmentID] = utility
-        try saveState(state)
-        return utility
-    }
-
     public func setOptedOut(fragmentID: String, optedOut: Bool) throws {
         try validateID(fragmentID)
         var state = loadState()
@@ -317,47 +295,7 @@ public final class PromptLibrarianStore {
         try saveState(state)
     }
 
-    /// Drop fragments whose utility score has decayed below
-    /// `evictionFloor` and remove them from the accepted library projection. Returns
-    /// the ids that were evicted so callers (CLI / IDE) can surface
-    /// the change.
-    @discardableResult
-    public func evictBelowFloor(_ floor: Double = PromptLibrarianStore.evictionFloor) throws -> [String] {
-        let state = loadState()
-        let library = loadLibrary()
-        let evictIDs: [String] = library.compactMap { fragment in
-            guard let utility = state.utility[fragment.id] else { return nil }
-            return utility.score < floor ? fragment.id : nil
-        }
-        guard !evictIDs.isEmpty else { return [] }
-        let kept = library.filter { !evictIDs.contains($0.id) }
-        try saveLibrary(kept)
-        return evictIDs
-    }
-
     // MARK: - Export / wipe
-
-    public func exportLibraryAsJSONL() throws -> String {
-        let fragments = loadLibrary()
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.sortedKeys]
-        var lines: [String] = []
-        for fragment in fragments {
-            let data = try encoder.encode(fragment)
-            if let line = String(data: data, encoding: .utf8) {
-                lines.append(line)
-            }
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    public func wipeAll() throws {
-        for url in [libraryLog.eventsFileURL, harvestedLog.eventsFileURL, pendingLog.eventsFileURL, stateLog.eventsFileURL]
-            where fileManager.fileExists(atPath: url.path) {
-            try fileManager.removeItem(at: url)
-        }
-    }
 
     // MARK: - Helpers
 
