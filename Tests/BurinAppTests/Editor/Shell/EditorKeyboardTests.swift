@@ -136,6 +136,19 @@ final class EditorKeyboardTests: XCTestCase {
         try expectTypingGoesTo(name)
     }
 
+    func testAShortFileCannotBeScrolled() throws {
+        try openWindow()
+        let editor = try XCTUnwrap(editorShowing("main.go"))
+        let pane = try XCTUnwrap(editor.enclosingScrollView)
+        for height in [800, 500, 900] as [CGFloat] {
+            window.hosting.frame.size.height = height
+            window.settle(0.5)
+            let visible = pane.contentView.bounds.height
+            XCTAssertEqual(pane.documentView?.frame.height ?? 0, visible, accuracy: 0.5, "in a window \(height) high")
+            XCTAssertEqual(editor.frame.height, visible, accuracy: 0.5, "in a window \(height) high")
+        }
+    }
+
     func testAFileComesBackWithItsCaret() throws {
         try openWindow(showing: ["other.go", "main.go"])
         try XCTUnwrap(editorShowing("main.go")).setSelectedRange(NSRange(location: 9, length: 0))
@@ -154,6 +167,25 @@ final class EditorKeyboardTests: XCTestCase {
         TestWait.until("the file") { self.editorShowing("other.go") != nil }
         window.settle(0.3)
         XCTAssertNotNil(chat.currentEditor(), "the agent's file took the keyboard")
+    }
+
+    func testAFileOpenedByALinkTakesTypingUnlessAMessageIsHalfWritten() throws {
+        try openWindow()
+        let (root, oldProvider) = (window.path(""), AssistiveCommandRouter.projectRootProvider)
+        AssistiveCommandRouter.projectRootProvider = { root }
+        defer { AssistiveCommandRouter.projectRootProvider = oldProvider }
+        let chat = emptyField()
+        chat.currentEditor()?.insertText("half a message")
+        let link = try XCTUnwrap(URL(string: "burin://assistive/open-file?path=other.go"))
+        XCTAssertTrue(AssistiveCommandRouter.route(link))
+        TestWait.until("the file") { self.editorShowing("other.go") != nil }
+        window.settle(0.3)
+        XCTAssertNotNil(chat.currentEditor(), "the link cut off a message")
+
+        chat.stringValue = ""
+        let back = try XCTUnwrap(URL(string: "burin://assistive/open-file?path=main.go"))
+        XCTAssertTrue(AssistiveCommandRouter.route(back))
+        try expectTypingGoesTo("main.go")
     }
 
     func testAFieldWithTextInItKeepsTheKeyboard() throws {
