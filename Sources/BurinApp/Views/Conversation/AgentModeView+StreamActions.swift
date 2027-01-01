@@ -25,7 +25,10 @@ extension AgentModeView {
             )
             .padding(.horizontal, 20)
         } else {
-            AgentMessageBubble(entry: entry)
+            AgentMessageBubble(
+                entry: entry,
+                onRetryUnsent: conversation.canRetryUnsent(entry) ? { conversation.retryLastResponse() } : nil
+            )
         }
     }
 

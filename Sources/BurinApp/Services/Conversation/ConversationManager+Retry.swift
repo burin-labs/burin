@@ -42,6 +42,11 @@ extension ConversationManager {
         }
     }
 
+    /// Only the newest message: a later one has moved the chat on.
+    func canRetryUnsent(_ entry: ChatEntry) -> Bool {
+        entry.isUnsent && !isProcessing && entries.last(where: { $0.kind == .userMessage })?.id == entry.id
+    }
+
     /// A turn can be refused before Harn takes its message, which is then in no
     /// store. The chat keeps it, marked, and the person can send it again.
     func keepIfUnsent(_ entryID: UUID) async {

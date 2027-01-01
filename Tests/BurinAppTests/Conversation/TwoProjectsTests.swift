@@ -754,7 +754,8 @@ extension TwoProjectsTests {
         try await send("An earlier question", in: pane)
         let gone = try XCTUnwrap(pane.manager.representedSessionID)
         try await pane.history.canonicalSessionClient().deleteCanonicalSession(sessionID: gone)
-        XCTAssertTrue(pane.manager.startTurn("Do not lose me", images: [], contentBlocks: []))
+        let picture = Data("the picture that belongs to it".utf8)
+        XCTAssertTrue(pane.manager.startTurn("Do not lose me", images: [picture], contentBlocks: []))
         try await waitUntil("the turn to be refused") { pane.manager.entries.contains { $0.isUnsent } }
         await settle(2)
         XCTAssertEqual(pane.questions, ["Do not lose me"], "the rest was deleted")
@@ -775,6 +776,7 @@ extension TwoProjectsTests {
         XCTAssertFalse(pane.manager.entries.contains { $0.isUnsent })
         XCTAssertTrue(pane.manager.entries.last { $0.kind == .assistantText }?.text.contains(Self.reply) == true)
         XCTAssertEqual(try sessions(holding: "Do not lose me", in: pane).count, 1)
+        XCTAssertEqual(try sessions(holding: picture.base64EncodedString(), in: pane).count, 1)
         XCTAssertEqual(try sessions(holding: "An earlier question", in: pane), [], "a deleted chat must not come back")
         XCTAssertFalse(try sessions("SELECT id FROM sessions", in: pane).contains(gone))
     }

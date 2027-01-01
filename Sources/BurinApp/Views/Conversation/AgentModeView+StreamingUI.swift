@@ -12,20 +12,24 @@ import BurinCore
 
 struct AgentMessageBubble: View {
     let entry: ChatEntry
+    var onRetryUnsent: (() -> Void)?
 
     var body: some View {
         switch entry.kind {
         case .userMessage:
             HStack {
                 Spacer()
-                Text(entry.displayText ?? entry.text)
-                    .font(AgentTypography.font(14, minimum: 13))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(BurinColors.accent.opacity(0.85))
-                    .continuousCornerRadius(BurinCornerRadius.xl)
-                    .frame(maxWidth: 600, alignment: .trailing)
+                VStack(alignment: .trailing, spacing: BurinSpacing.xs) {
+                    Text(entry.displayText ?? entry.text)
+                        .font(AgentTypography.font(14, minimum: 13))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(BurinColors.accent.opacity(0.85))
+                        .continuousCornerRadius(BurinCornerRadius.xl)
+                    if entry.isUnsent { MessageRetryLine(text: L10n.Chat.notSent, onRetry: onRetryUnsent) }
+                }
+                .frame(maxWidth: 600, alignment: .trailing)
             }
             .padding(.horizontal, 20)
 

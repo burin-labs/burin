@@ -60,7 +60,6 @@ struct ChatEntryView: View {
     var projectRoot: String = ""
     var onRollback: ((UUID) -> Void)?
     var onRetry: (() -> Void)?
-    /// Only the newest message: a later one has moved the chat on.
     var canRetryUnsent = false
     var onSwitchBranch: ((Int) -> Void)?
     var onStartSideChat: (() -> Void)?
@@ -411,19 +410,6 @@ struct UserMessageView: View {
         }
     }
 
-    private var unsentLine: some View {
-        HStack(spacing: BurinSpacing.sm) {
-            Text(L10n.Chat.notSent)
-                .foregroundColor(.red)
-            if let onRetryUnsent {
-                Button(L10n.Chat.sendAgain, action: onRetryUnsent)
-                    .buttonStyle(.plain)
-                    .plainButtonHover()
-            }
-        }
-        .font(.burin(BurinFontSize.caption))
-    }
-
     var body: some View {
         HStack(alignment: .top, spacing: BurinSpacing.sm) {
             Spacer(minLength: 30)
@@ -446,7 +432,7 @@ struct UserMessageView: View {
                 }
                 inlineStateBadge
                     .accessibilityHidden(true)
-                if isUnsent { unsentLine }
+                if isUnsent { MessageRetryLine(text: L10n.Chat.notSent, onRetry: onRetryUnsent) }
                 if canPreviewTurnRewind {
                     Button(action: { onPreviewTurnRewind?(entryId) }, label: {
                         Image(systemName: "arrow.uturn.backward.circle")
