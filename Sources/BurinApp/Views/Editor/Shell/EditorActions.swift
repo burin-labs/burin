@@ -106,6 +106,7 @@ extension EditorView {
                 if selectedFilePath == path { selectedFilePath = openTabPaths.last }
                 return false
             }
+            doc.project = fileSystem.rootPath
             openDocuments[path] = doc
         }
         if !openTabPaths.contains(path) { openTabPaths.append(path) }
@@ -120,19 +121,15 @@ extension EditorView {
             if !doc.content.isSameText(as: file.cachedContent) {
                 doc.change(to: file.cachedContent, basedOn: doc.content)
             }
+            if file.isDraft { doc.markAsUnsavedDraft() }
         }
         if let first = files.first {
             selectedFilePath = first.originalPath
         }
         UnsavedChangesManager.shared.openDocuments = openDocuments
-    }
-
-    func discardRecoveredFiles(_ files: [RecoverableFile]) {
-        for file in files {
-            guard let doc = openDocuments[file.originalPath] else { continue }
-            doc.reloadFromDiskSync()
-        }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
+        // The text has a new copy before the old one goes.
+        UnsavedChangesManager.shared.updateCrashCopies()
+        CrashCopies.shared.remove(files.filter { openDocuments[$0.originalPath]?.content.isSameText(as: $0.cachedContent) == true })
     }
 
     func openFile(at path: String) {
@@ -624,8 +621,7 @@ extension EditorView {
     func saveWorkspaceState() {
         guard let workspace = fileSystem.workspace else { return }
         workspaceManager.save(state: currentWorkspaceState(), for: workspace)
-        // Cache unsaved content for crash recovery
-        UnsavedChangesManager.shared.cacheUnsavedContent()
+        UnsavedChangesManager.shared.updateCrashCopies()
     }
 
     func restoreWorkspaceState() -> Bool {

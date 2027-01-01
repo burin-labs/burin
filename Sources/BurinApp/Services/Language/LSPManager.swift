@@ -423,10 +423,13 @@ class LSPManager: ObservableObject {
         let ext = fileExtension(path)
         // TSX/JSX need distinct languageId for proper JSX parsing
         let langId = Self.documentLanguageId(forExtension: ext)
-        // Recorded first: a server that starts now is sent every open file. A
-        // second pane must not turn back the version the first has reached.
+        // Recorded first: a server that starts now is sent every open file.
         if editors == 1 || openDocuments[path] == nil {
             openDocuments[path] = OpenDocumentSnapshot(content: content, version: 1, languageId: langId, isWaiting: true)
+        } else {
+            // The text can have changed before this editor appeared, as when a
+            // tab is closed and opened again. The version only ever rises.
+            updateDocument(path: path, content: content)
         }
         await ensureServer(forExtension: ext, sourcePath: path)
         if ext != "harn" {

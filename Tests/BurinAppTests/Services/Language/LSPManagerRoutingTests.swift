@@ -149,6 +149,13 @@ final class LSPManagerRoutingTests: XCTestCase {
         let opened = try String(contentsOfFile: server.path + ".opened", encoding: .utf8)
         let changes = try received()
         XCTAssertTrue(opened == "reopened" || changes.last?.last == AnyHashable("reopened"), "\(opened) \(changes)")
+
+        // A tab that is replaced can appear before the old one has gone.
+        manager.updateDocument(path: source, content: "discarded")
+        await manager.openDocument(path: source, content: "opened first")
+        await manager.closeDocument(path: source)
+        _ = await manager.findReferences(path: source, line: 0, character: 0)
+        XCTAssertEqual(try received().last?.last, AnyHashable("opened first"))
     }
 
     /// If the two texts ever part, every later answer is about the wrong place.

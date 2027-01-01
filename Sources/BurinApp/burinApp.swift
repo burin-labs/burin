@@ -778,10 +778,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             logger.info("Skipping UserNotifications setup because Burin is not running from an app bundle")
         }
 
-        // Crash detection: check before overwriting PID
-        CrashDetectionService.shared.checkForCrash()
-        CrashDetectionService.shared.writePID()
-
         // Start periodic auto-save
         AutoSaveService.shared.start()
 
@@ -866,12 +862,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // Stop auto-save and clear PID (graceful shutdown)
         AutoSaveService.shared.stop()
-        CrashDetectionService.shared.clearPID()
 
-        // Graceful shutdown should not create a new recovery session.
-        UnsavedChangesManager.shared.clearCache()
+        // Everything was saved, or the person chose not to.
+        CrashCopies.shared.update([])
 
         logSinkToken?.unregister()
         logSinkToken = nil

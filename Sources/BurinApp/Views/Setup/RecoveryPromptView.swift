@@ -14,7 +14,7 @@ struct RecoveryPromptView: View {
     let onRestore: ([RecoverableFile]) -> Void
     let onDiscard: () -> Void
 
-    @State private var selected: Set<String> = []
+    @State private var selected: Set<URL> = []
     @Environment(\.dismiss) private var dismiss
 
     init(
@@ -25,7 +25,7 @@ struct RecoveryPromptView: View {
         self.files = files
         self.onRestore = onRestore
         self.onDiscard = onDiscard
-        _selected = State(initialValue: Set(files.map(\.originalPath)))
+        _selected = State(initialValue: Set(files.map(\.id)))
     }
 
     var body: some View {
@@ -57,7 +57,7 @@ struct RecoveryPromptView: View {
                     ForEach(files) { file in
                         RecoveryFileRow(
                             file: file,
-                            isSelected: selected.contains(file.originalPath),
+                            isSelected: selected.contains(file.id),
                             onToggle: { toggleSelection(file) }
                         )
                     }
@@ -72,7 +72,7 @@ struct RecoveryPromptView: View {
             // Actions
             HStack {
                 Button("Select All") {
-                    selected = Set(files.map(\.originalPath))
+                    selected = Set(files.map(\.id))
                 }
                 .buttonStyle(.plain)
                 .plainButtonHover()
@@ -93,7 +93,7 @@ struct RecoveryPromptView: View {
                 }
 
                 Button("Restore Selected") {
-                    let toRestore = files.filter { selected.contains($0.originalPath) }
+                    let toRestore = files.filter { selected.contains($0.id) }
                     onRestore(toRestore)
                     dismiss()
                 }
@@ -107,10 +107,10 @@ struct RecoveryPromptView: View {
     }
 
     private func toggleSelection(_ file: RecoverableFile) {
-        if selected.contains(file.originalPath) {
-            selected.remove(file.originalPath)
+        if selected.contains(file.id) {
+            selected.remove(file.id)
         } else {
-            selected.insert(file.originalPath)
+            selected.insert(file.id)
         }
     }
 }

@@ -297,15 +297,10 @@ extension EditorView {
                 files: recoverableFiles,
                 onRestore: { filesToRestore in
                     restoreRecoveredFiles(filesToRestore)
-                    UnsavedChangesManager.shared.clearCache()
-                    CrashDetectionService.shared.clearCrashFlag()
                     recoverableFiles = []
                 },
                 onDiscard: {
-                    UnsavedChangesManager.shared.suppressCaching()
-                    discardRecoveredFiles(recoverableFiles)
-                    UnsavedChangesManager.shared.clearCache()
-                    CrashDetectionService.shared.clearCrashFlag()
+                    CrashCopies.shared.remove(recoverableFiles)
                     recoverableFiles = []
                 }
             )

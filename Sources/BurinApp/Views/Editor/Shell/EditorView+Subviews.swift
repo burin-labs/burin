@@ -70,7 +70,7 @@ struct EditorView: View {
     @State var bottomPanelTab: BottomPanelTab = .terminal
 
     enum BottomPanelTab { case terminal, problems, output }
-    private static let initialLayout = LayoutPreference.load()
+    static var initialLayout = LayoutPreference.load()
     @State var showFileSidebar: Bool = EditorView.initialLayout.showFileSidebar
     @State var showTerminal: Bool = EditorView.initialLayout.showTerminal
     @State var showLLMPanel: Bool = EditorView.initialLayout.showLLMPanel

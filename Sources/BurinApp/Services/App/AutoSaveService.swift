@@ -163,9 +163,6 @@ final class AutoSaveService: ObservableObject {
     }
 
     private func performAutoSave() {
-        guard UnsavedChangesManager.shared.hasUnsavedChanges else { return }
-        Task.detached(priority: .background) {
-            await UnsavedChangesManager.shared.cacheUnsavedContent()
-        }
+        UnsavedChangesManager.shared.updateCrashCopies()
     }
 }

@@ -63,12 +63,9 @@ extension EditorView {
             await openInitialProjectLandingIfNeeded()
         }
 
-        if CrashDetectionService.shared.previousSessionCrashed {
-            let files = CrashDetectionService.shared.recoverableFiles()
-            if !files.isEmpty {
-                recoverableFiles = files
-                showRecoveryPrompt = true
-            }
+        if let newRoot {
+            recoverableFiles = CrashCopies.shared.left(in: newRoot)
+            showRecoveryPrompt = !recoverableFiles.isEmpty
         }
 
         finishProjectBinding(newWorkspace)
@@ -125,7 +122,6 @@ extension EditorView {
             WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
         }
         TestRunnerService.shared.detectTestRunner(projectRoot: root)
-        UnsavedChangesManager.shared.projectRoot = root
         MCPConfigStore.shared.loadFromConfigFile(projectRoot: root, workspaceTrust: trustLevel)
         await ChatHistoryService.shared.configure(projectRoot: root)
         guard fileSystem.workspace?.primary.path == root,

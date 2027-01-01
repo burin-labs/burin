@@ -271,6 +271,8 @@ class DocumentModel: ObservableObject {
     /// Compared once per change to either side, not on every read.
     private var differsFromDisk = false
     @Published var isUntitledDraft: Bool = false
+    /// The root of the project it was opened in.
+    var project: String?
     @Published var isSaving: Bool = false
     @Published var lastError: String?
 
@@ -332,19 +334,6 @@ class DocumentModel: ObservableObject {
             self.conflict = nil
         } catch {
             self.lastError = "Failed to load file: \(error.localizedDescription)"
-        }
-    }
-
-    /// Synchronous reload from disk. Used by crash recovery discard to immediately
-    /// clear dirty state before auto-save can re-cache the stale content.
-    func reloadFromDiskSync() {
-        do {
-            let data = try readFile()
-            savedContent = data
-            content = data
-            conflict = nil
-        } catch {
-            documentModelLogger.error("Failed to reload document from disk \(self.filePath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
         }
     }
 
