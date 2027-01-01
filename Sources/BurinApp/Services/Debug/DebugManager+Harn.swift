@@ -224,7 +224,8 @@ extension DebugManager {
         await startSession(
             config: adapterConfig,
             projectRoot: projectRoot,
-            launchArgs: launchConfig
+            launchArgs: launchConfig,
+            in: conversation?.windowServices
         )
         preLaunchHook = nil
         return .started

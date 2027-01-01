@@ -5,15 +5,16 @@ import XCTest
 @testable import BurinApp
 @testable import BurinCore
 
-/// Types into the real row, in a window that is never on screen.
+/// Types into the real rows, in a window that is never on screen.
 @MainActor
-final class SpendingLimitFieldTests: XCTestCase {
+final class AmountFieldTests: XCTestCase {
     private var window: NSWindow!
     private let file = URL(fileURLWithPath: AgentSettings.configPath())
     private var before: Data?
 
     override func setUp() async throws {
         before = try? Data(contentsOf: file)
+        AccessibilityProbe.enable()
     }
 
     override func tearDown() async throws {
@@ -26,11 +27,11 @@ final class SpendingLimitFieldTests: XCTestCase {
     func testBothDecimalMarksWorkInEveryRegionAndThousandsAreNotGuessed() throws {
         for (region, mark) in [("de_DE", ","), ("en_US", ".")] {
             let amounts: [(String, Double?)] = [
-                ("1.25", 1.25), ("1,25", 1.25), ("7.5", 7.5), ("120", 120),
+                ("1.25", 1.25), ("1,25", 1.25), ("7.5", 7.5), ("120", 120), ("0.125", 0.125),
                 ("1,250", nil), ("1.250", nil), ("1.250,00", nil), ("1,250.00", nil), ("", nil), ("0", nil), ("-1", nil)
             ]
             for (text, amount) in amounts {
-                let field = try type(text, region: region)
+                let field = try type(text, into: SpendingLimitSettingsRow(), region: region)
                 XCTAssertEqual(saved, 3, "\(text) was saved before it was finished")
                 window.makeFirstResponder(nil)
                 let shown = "\(amount ?? 3)".replacingOccurrences(of: ".0", with: "").replacingOccurrences(of: ".", with: mark)
@@ -49,9 +50,30 @@ final class SpendingLimitFieldTests: XCTestCase {
             ("another page", { $0.contentViewController = NSHostingController(rootView: Text("Other")) })
         ]
         for (name, leave) in ways {
-            try type("7.5", region: "en_US")
+            try type("7.5", into: SpendingLimitSettingsRow(), region: "en_US")
             leave(window)
             TestWait.until("the amount saved by \(name)") { saved == 7.5 }
+        }
+    }
+
+    func testSwitchingTheLimitOffKeepsTheTypedAmountForLater() throws {
+        try type("7.5", into: SpendingLimitSettingsRow(), region: "en_US")
+        let content = try XCTUnwrap(window.contentView)
+        TestWait.until("the switch") { !AccessibilityProbe.elements(SettingsL10n.Agent.limitSpending, in: content).isEmpty }
+        XCTAssertEqual(AccessibilityProbe.elements(SettingsL10n.Agent.limitSpending, in: content).first?.accessibilityPerformPress(), true)
+        TestWait.until("the limit off and the amount saved") { !AgentSettings.load().spendingLimits.enabled && saved == 7.5 }
+    }
+
+    /// The cap for inline suggestions has the same field, and zero turns it off.
+    func testZeroIsAnAmountForTheSuggestionCap() throws {
+        let before = InlineCompletionPolicy.costCapPer1kUSD()
+        defer { InlineCompletionPolicy.setCostCapPer1kUSD(before) }
+        for (text, cap) in [("1.25", 1.25), ("0", 0), ("1,250", 3), ("", 3)] {
+            InlineCompletionPolicy.setCostCapPer1kUSD(3)
+            try type(text, into: InlineCompletionCostCapRow(), region: "de_DE")
+            XCTAssertEqual(InlineCompletionPolicy.costCapPer1kUSD(), 3, "\(text) was saved before it was finished")
+            window.close()
+            TestWait.until("\(cap) for \(text)", limit: 10) { InlineCompletionPolicy.costCapPer1kUSD() == cap }
         }
     }
 
@@ -59,13 +81,15 @@ final class SpendingLimitFieldTests: XCTestCase {
 
     /// Starts from a limit of 3 and replaces it letter by letter, as the keyboard does.
     @discardableResult
-    private func type(_ text: String, region: String) throws -> NSTextField {
+    private func type(
+        _ text: String, into row: some View, region: String
+    ) throws -> NSTextField {
         try AgentSettings.saveMaxCostUsd(3)
         window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 120),
                           styleMask: [.titled, .closable], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.contentViewController = NSHostingController(
-            rootView: SpendingLimitSettingsRow().environment(\.locale, Locale(identifier: region)))
+            rootView: row.environment(\.locale, Locale(identifier: region)))
         TestWait.until("the amount's field") { amountField() != nil }
         let field = try XCTUnwrap(amountField())
         XCTAssertTrue(window.makeFirstResponder(field))

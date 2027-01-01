@@ -269,7 +269,7 @@ struct RunConfigurationDetector: Sendable {
     }
 
     private func stableUnique(_ configs: [RunConfiguration], root: String) -> [RunConfiguration] {
-        var seen: Set<String> = []
+        var seen: Set<[String]> = []
         return configs
             .sorted {
                 let leftDirectory = $0.resolvedWorkingDirectory(projectRoot: root)
@@ -279,16 +279,7 @@ struct RunConfigurationDetector: Sendable {
                 }
                 return leftDirectory < rightDirectory
             }
-            .filter { config in
-                let key = [
-                    config.resolvedWorkingDirectory(projectRoot: root),
-                    config.launchCommand,
-                    config.type.rawValue
-                ].joined(separator: "\u{0}")
-                guard !seen.contains(key) else { return false }
-                seen.insert(key)
-                return true
-            }
+            .filter { seen.insert($0.launchIdentity(projectRoot: root)).inserted }
     }
 
     private func absoluteDirectory(_ directory: String, root: String) -> String {

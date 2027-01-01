@@ -256,7 +256,7 @@ extension ConversationManager {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 NotificationCenter.default.post(
                     name: .openFileInEditor,
-                    object: nil,
+                    object: self,
                     userInfo: ["filePath": lastPath]
                 )
             }

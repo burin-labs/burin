@@ -36,6 +36,14 @@ pipeline test_native_lookup_census_separates_dynamic_keys_and_rejects_unreadable
   assert(is_err(multiline))
 }
 
+pipeline test_native_lookup_census_reads_swiftui_texts_and_leaves_out_unlocalized_ones() {
+  const lookup = native_localized_lookup_census(
+    "Text(\"Shown\")\nButton(\"Press\", role: .cancel) {}\nRow().help(\"Hover\").accessibilityLabel(\"Spoken\")\nText(verbatim: \"v1\")\nText(\"Plain \" + name)\nMyText(\"Custom\")\n// Label(\"Comment\")\nText(\"\\(count) files\")",
+  )
+  assert_eq(lookup.literals, ["Shown", "Press", "Hover", "Spoken"])
+  assert_eq(lookup.interpolated, 1)
+}
+
 pipeline test_native_lookup_census_preserves_multiline_indentation_and_continuations() {
   const lookup = native_localized_lookup_census(
     "String(localized: \"\"\"\n    First \\\n    second.\n      More \"detail\".\n    // This is string content.\n    \"\"\")\nString(localized: \"\"\"\n    Room: \\(room)\n    \"\"\")",
@@ -121,19 +129,12 @@ pipeline test_native_catalog_parser_reads_escaped_strings_and_rejects_duplicates
 pipeline test_shared_copy_projection_reads_authoritative_templates_and_rejects_absence() {
   const source =
     "pub fn suggested_model_disclosure() { format!(\"Prompts go to {}.\", provider) }\npub fn added_hosted_provider_notice() { format!(\"Added {}.\", names) }\npub const AUTOMATIC_ROUTING_DISCLOSURE: &str = \"Others too.\";"
-  const guard_source =
-    "return \"One\"; return \"Two\"; return \"Three\"; return \"Four\"; return \"Five\""
-  const projected = shared_native_copy_keys(source, guard_source)
   assert_eq(
-    projected,
-    ["Prompts go to %@.", "Added %@.", "Others too.", "One", "Two", "Three", "Four", "Five"],
+    shared_native_copy_keys(source),
+    ["Prompts go to %@.", "Added %@.", "Others too."],
   )
-  const partial = try {
-    shared_native_copy_keys(source, "return \"Partial\"")
-  }
-  assert(is_err(partial))
   const absent = try {
-    shared_native_copy_keys("", "")
+    shared_native_copy_keys("")
   }
   assert(is_err(absent))
 }

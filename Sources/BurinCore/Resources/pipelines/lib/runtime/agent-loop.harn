@@ -1136,7 +1136,7 @@ fn run_session_turn(
     {session_id: session_id, profile: agent_context_profile},
   )
   if normalized_mode == "agent" {
-    install_workflow_stage_sinks(harness, session_id, "agent")
+    install_workflow_stage_sinks(harness, session_id)
   }
   const project_workspace_root = context_profile_root(harness)
   const project_signature = project_signature_for(

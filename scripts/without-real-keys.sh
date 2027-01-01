@@ -30,7 +30,8 @@ while IFS= read -r name; do
     GIT_CONFIG_COUNT | GIT_CONFIG_KEY_* | GIT_CONFIG_VALUE_*) ;;
     # Some of these name a settings or key file of the person. Of the paths,
     # only those to a program, its source or a cache are kept.
-    HARN_CONFIG_*) continue ;;
+    # The network rules under test must not depend on the person's shell.
+    HARN_CONFIG_* | HARN_EGRESS_*) continue ;;
     # Temporary files of scripts/test-cross-process-metadata.sh.
     BURIN_METADATA_INTEROP_*) ;;
     BURIN_*BIN | BURIN_*BINARY | BURIN_*SOURCE* | BURIN_*REPO* | BURIN_*CACHE* | HARN_BIN | HARN_BINARY | HARN_CACHE_DIR) ;;

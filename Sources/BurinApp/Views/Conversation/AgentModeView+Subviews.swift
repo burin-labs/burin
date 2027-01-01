@@ -248,10 +248,10 @@ struct AgentModeView: View {
         .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
             handleDrop(providers: providers)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .quickSteerCommand)) { _ in
+        .onWindowCommand(.quickSteerCommand) { _ in
             presentQuickSteer()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAIChatInput)) { notification in
+        .onWindowCommand(.focusAIChatInput) { notification in
             handleComposerNotification(notification)
         }
         .overlay(alignment: .topLeading) {

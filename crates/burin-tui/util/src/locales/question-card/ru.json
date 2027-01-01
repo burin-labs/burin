@@ -2,5 +2,7 @@
   "Question": "Вопрос",
   "Type an answer, Enter send, Esc no answer": "Введите ответ, Enter отправить, Esc без ответа",
   "Choose with ↑/↓ or a number, or type an answer, Enter send, Esc no answer": "Выберите ↑/↓ или номером либо введите ответ, Enter отправить, Esc без ответа",
-  "Several answers are possible, for example 1, 3.": "Можно выбрать несколько ответов, например 1, 3."
+  "Several answers are possible, for example 1, 3.": "Можно выбрать несколько ответов, например 1, 3.",
+  "Type your answer…": "Введите ответ…",
+  "No answer": "Нет ответа"
 }
