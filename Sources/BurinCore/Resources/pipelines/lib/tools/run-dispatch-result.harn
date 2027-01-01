@@ -127,8 +127,11 @@ pub fn burin_tool_policy_denial(
   }
 }
 
-/** Legacy runners without a typed refusal retain their output-based attribution. */
-fn os_permission_refusal_resource(text: string) -> string? {
+/**
+ * The path a command's own output names beside an OS refusal. `""` means it was
+ * refused and named none; `nil` means the output holds no refusal.
+ */
+pub fn os_permission_refusal_resource(text: string) -> string? {
   const haystack = to_string(text ?? "")
   guard haystack else {
     return nil
@@ -176,6 +179,18 @@ fn os_permission_refusal_resource(text: string) -> string? {
   const reversed_path = to_string(reversed_groups[0] ?? "").trim()
   if reversed_path {
     return reversed_path
+  }
+  // Python and Node quote the path: `Operation not permitted: '/env/pyvenv.cfg'`
+  // and `operation not permitted, open '/a b.txt'`. The quotes end it, so it may
+  // hold spaces.
+  const quoted_captures = regex_captures(
+    r#"(?i)(?:operation not permitted|permission denied)(?:: |, \w+ )['"]([/~][^'"\n]{1,400})['"]"#,
+    haystack,
+  )
+    ?? []
+  const named_path = to_string(quoted_captures[0]?.groups?[0] ?? "").trim()
+  if named_path {
+    return named_path
   }
   // Everything below requires the refusal to be present at all. The errno form
   // is the strong signal: a toolchain that prints `os error 1` or `os error 13`

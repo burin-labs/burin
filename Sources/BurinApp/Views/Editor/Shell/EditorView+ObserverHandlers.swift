@@ -133,14 +133,12 @@ extension EditorView {
         }
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()
-        CoverageService.shared.configure(projectRoot: root)
         recentProjects.recordProject(path: root, name: workspace.primary.displayName)
         if secrets.hasGitHubToken {
             gitHubService.configure(token: secrets.githubToken)
             Task { await gitHubService.detectRepo(projectRoot: root) }
         }
         canvasStore = getOrCreateCanvasStore(projectRoot: root)
-        ACPBridge.shared.configure(projectRoot: root)
         extensionRegistry.scan(projectRoot: root, workspaceTrust: trustLevel)
         for entry in extensionRegistry.contributions(ofKind: ContributionKind.theme) {
             guard let file = entry.contribution.config["file"]?.stringValue else { continue }

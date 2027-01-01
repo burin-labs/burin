@@ -25,6 +25,7 @@ import { estimate_text_tokens } from "std/llm/budget"
 import { disclosure_look_recovery } from "../context/disclosure"
 import { SKIPPED_WORKSPACE_ENTRY_NAMES, workspace_skip_entry } from "../context/workspace-ignore"
 import { path_normalize } from "../tools/path-utils"
+import { select_files_to_show, stored_path, written_path } from "./file-access"
 import { host_pipeline_input } from "./runtime"
 import { host_project_root } from "./workspace"
 
@@ -64,6 +65,8 @@ pub struct AgentInstructionBlock {
    * file large enough to fill the budget would otherwise silently evict them.
    */
   user_scope: bool
+  /** Why its text stays out of the prompt, or nil. See `AgentInstructionSource.skipped`. */
+  skipped: string?
 }
 
 /** Directory names the resolver must not walk, from Burin's one ignore owner. */
@@ -89,6 +92,88 @@ const AGENT_INSTRUCTIONS_MAX_DIRS_SCANNED: int = 4000
  */
 pub fn gather_agent_instruction_blocks(harness: Harness) -> list<AgentInstructionBlock> {
   return gather_agent_instruction_result(harness).blocks
+}
+
+/** An absolute path without `.` and `..`, so two spellings of one file compare equal. */
+fn lexical_path(path: string) -> string {
+  let kept: list<string> = []
+  for segment in split(path, "/") {
+    if segment == ".." {
+      kept = kept[0:max(0, len(kept) - 1)]
+    } else if segment != "" && segment != "." {
+      kept = kept + [segment]
+    }
+  }
+  return "/" + join(kept, "/")
+}
+
+/**
+ * The files that `path` pulls in with `@` imports, directly or through another
+ * one, out of the `read` files the resolver opened.
+ *
+ * The resolver lists what it opened, but not for which file. An import is a word
+ * that starts with `@` and names a path beside its file. A word in a code block
+ * counts here too, which can only hold back more.
+ */
+fn imported_files(fs: HarnessFs, path: string, read: list<string>) -> list<string> {
+  let found = [path]
+  let index = 0
+  while index < len(found) {
+    const file = found[index] ?? path
+    index = index + 1
+    const text = to_string(unwrap_or(fs.read_text_result(file), ""))
+    for line in text.contains("@") ? text.lines() : [] {
+      for word in line.replace("\t", " ").split(" ") {
+        if !word.starts_with("@") {
+          continue
+        }
+        const target = lexical_path(path_join(dirname(file), trim(word[1:])))
+        if read.contains(target) && !found.contains(target) {
+          found = found + [target]
+        }
+      }
+    }
+  }
+  return found
+}
+
+/**
+ * The instruction files whose text stays out of the prompt: each project file
+ * that a path rule protects or that imports such a file.
+ *
+ * The person's own files outside the project are theirs to show, and so is what
+ * they import there. One that brings in a protected file of the project is held
+ * back like the project's own.
+ */
+fn protected_instruction_files(
+  harness: Harness,
+  sources: list<{path: string, personal: bool}>,
+  dependencies: list<GuidanceDependency>,
+) -> {paths: list<string>, unchecked: bool} {
+  const read = dependencies.filter({ entry -> entry.state == "read" }).map(
+    { entry -> lexical_path(entry.path) },
+  )
+    .to_list()
+  const selection = select_files_to_show(harness, read)
+  const withheld = selection.withheld
+  if len(withheld) == 0 {
+    return {paths: [], unchecked: false}
+  }
+  const in_project = withheld.filter(
+    { path -> written_path(harness, path) != nil || stored_path(harness, path) != nil },
+  )
+    .to_list()
+  const paths = sources.filter(
+    { source ->
+      const kept_back = source.personal ? in_project : withheld
+      return imported_files(harness.fs, lexical_path(source.path), read).any(
+        { path -> kept_back.contains(path) },
+      )
+    },
+  )
+    .map({ source -> source.path })
+    .to_list()
+  return {paths: paths, unchecked: selection.unchecked}
 }
 
 /**
@@ -140,6 +225,14 @@ fn gather_agent_instruction_result(
       include_ancestors: false,
     },
   )
+  const withheld = protected_instruction_files(
+    harness,
+    resolved.sources.map(
+      { entry -> {path: to_string(entry.path), personal: to_string(entry.scope) == "user"} },
+    )
+      .to_list(),
+    resolved.dependencies,
+  )
   let blocks: list<AgentInstructionBlock> = []
   for entry in resolved.sources {
     if !burin_guidance_admits(root, to_string(entry.path), to_string(entry.scope)) {
@@ -149,7 +242,7 @@ fn gather_agent_instruction_result(
       + [
         AgentInstructionBlock {
           path: agent_instructions_display_path(root, entry.path),
-          content: entry.body,
+          content: withheld.paths.contains(to_string(entry.path)) ? "" : entry.body,
           depth: if entry.depth < 0 {
             0
           } else {
@@ -157,6 +250,16 @@ fn gather_agent_instruction_result(
           },
           scope: to_string(entry.scope),
           user_scope: to_string(entry.scope) == "user",
+          skipped: if !withheld.paths.contains(to_string(entry.path)) {
+            nil
+          } else if to_string(entry.scope) != "user"
+            && stored_path(harness, to_string(entry.path)) == nil {
+            "outside_project"
+          } else if withheld.unchecked {
+            "rules_unchecked"
+          } else {
+            "path_rule"
+          },
         },
       ]
   }
@@ -325,7 +428,10 @@ pub struct AgentInstructionSource {
    * Why a found file was withheld by policy rather than by the budget, or ""
    * when it was not: `"review_workspace_only"` (personal guidance a review never
    * reads), `"other_agent_rules_off"` (another agent's personal file, not opted
-   * in), or `"duplicate_body"` (text identical to a file already loaded).
+   * in), `"duplicate_body"` (text identical to a file already loaded),
+   * `"path_rule"` (a path rule protects it or a file it imports),
+   * `"rules_unchecked"` (the path rules couldn't be judged), or
+   * `"outside_project"` (a project file that leads out of the project).
    */
   skipped: string
 }
@@ -649,9 +755,9 @@ pub fn guidance_user_scope_skip_for_input(input: dict) -> string {
   return ""
 }
 
-/** Whether `user_scope_skip` withholds this block from the prompt. */
-fn withholds_user_scope_block(block: AgentInstructionBlock, user_scope_skip: string) -> bool {
-  return block.user_scope && user_scope_skip != ""
+/** Why this block stays out of the prompt, or "". */
+fn skip_reason(block: AgentInstructionBlock, user_scope_skip: string) -> string {
+  return block.skipped ?? (block.user_scope ? user_scope_skip : "")
 }
 
 /**
@@ -674,9 +780,7 @@ pub fn admitted_agent_instruction_result(
 ) -> {blocks: list<AgentInstructionBlock>, dependencies: list<GuidanceDependency>} {
   const user_scope_skip = guidance_user_scope_skip(harness.env)
   const gathered = gather_agent_instruction_result(harness)
-  const blocks = gathered.blocks.filter(
-    { block -> !withholds_user_scope_block(block, user_scope_skip) },
-  )
+  const blocks = gathered.blocks.filter({ block -> skip_reason(block, user_scope_skip) == "" })
     .to_list()
   return {blocks: blocks, dependencies: gathered.dependencies}
 }
@@ -746,7 +850,8 @@ pub fn scoped_agent_instructions_result(
   let admitted: list<AgentInstructionBlock> = []
   let withheld: list<AgentInstructionSource> = []
   for block in blocks {
-    if withholds_user_scope_block(block, user_scope_skip) {
+    const reason = skip_reason(block, user_scope_skip)
+    if reason != "" {
       withheld = withheld
         + [
           AgentInstructionSource {
@@ -754,8 +859,8 @@ pub fn scoped_agent_instructions_result(
             chars: len(block.content),
             delivered: false,
             truncated: false,
-            scope: "user",
-            skipped: user_scope_skip,
+            scope: source_scope(block),
+            skipped: reason,
           },
         ]
       continue
