@@ -16,12 +16,15 @@
 //! attached, one key switches to a model that can see it, and nothing is sent
 //! until then.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use burin_tui_engine::AcpClientTransport;
 use burin_tui_host::ProviderCredentialStore;
-use burin_tui_util::model_catalog::{ModelPickerAvailability, ProviderCatalog};
+use burin_tui_util::model_catalog::{
+    resolve_from_catalog, ModelPickerAvailability, ProviderCatalog,
+};
 use burin_tui_util::provider_env::DurableCredentialSource;
 
 use crate::core::app::App;
@@ -147,8 +150,8 @@ pub(in crate::core) fn switch_to_image_model(app: &mut App, transport: &dyn AcpC
 }
 
 /// The model to offer: one that sees images and whose provider the person
-/// already has a key for. Their current provider comes first, then the
-/// catalog's own defaults and presets.
+/// already has a key for. Their current provider comes first, then each
+/// provider's default model and the catalog's presets.
 fn image_model(app: &App, transport: &dyn AcpClientTransport) -> Option<(String, String)> {
     let catalog = ProviderCatalog::load_for_project(&app.project_root)?;
     let store = ProviderCredentialStore::default_durable_source();
@@ -156,20 +159,22 @@ fn image_model(app: &App, transport: &dyn AcpClientTransport) -> Option<(String,
         .as_ref()
         .map(|store| store as &dyn DurableCredentialSource);
     let provider = app.host_session_controls.selected_model().provider;
-    let defaults = [
-        catalog.default_model_for_provider(&provider),
-        catalog.default_model(),
-    ]
-    .map(|model| model.map(|model| model.harn_selector()));
     let mut entries = catalog.picker_entries(&app.project_root, durable);
-    entries.retain(|entry| entry.availability == ModelPickerAvailability::ConfiguredHosted);
+    // The picker also lists retired models, which a switch would refuse.
+    entries.retain(|entry| {
+        entry.availability == ModelPickerAvailability::ConfiguredHosted
+            && resolve_from_catalog(&catalog, &entry.served_route).is_ok()
+    });
+    let providers: BTreeSet<&str> = entries.iter().map(|entry| &*entry.provider_id).collect();
+    let defaults: Vec<String> = providers
+        .into_iter()
+        .filter_map(|provider| catalog.default_model_for_provider(provider))
+        .map(|model| model.harn_selector())
+        .collect();
     entries.sort_by_key(|entry| {
         (
             entry.provider_id != provider,
-            !defaults
-                .iter()
-                .flatten()
-                .any(|route| *route == entry.served_route),
+            !defaults.contains(&entry.served_route),
             !entry.is_preset,
         )
     });
