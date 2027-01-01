@@ -650,6 +650,7 @@ extension TwoProjectsTests {
     }
 
     func testLeavingAChatKeepsItsGoal() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         let pane = try await open("alpha")
         let first = try await chat("With a goal", in: pane)
         try await setGoal(in: pane.manager)
@@ -672,6 +673,7 @@ extension TwoProjectsTests {
 
     /// What a deleted chat was written back as: a cleared goal and no message.
     func testAChatWithOnlyAClearedGoalIsNotListed() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         let pane = try await open("alpha")
         try await chat("A real chat", in: pane)
         let real = try XCTUnwrap(pane.manager.representedSessionID)
