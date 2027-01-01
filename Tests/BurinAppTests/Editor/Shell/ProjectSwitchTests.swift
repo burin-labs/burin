@@ -27,7 +27,8 @@ final class ProjectSwitchTests: XCTestCase {
     private var folder: URL!
     private var savedDetector: RunConfigurationManager.ConfigurationDetector?
 
-    override func setUpWithError() throws {
+    /// Two projects with saved tabs, and a window with neither open.
+    private func openWindow() throws {
         folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("ProjectSwitch-\(UUID().uuidString)").resolvingSymlinksInPath()
         for project in ["first", "second"] {
@@ -46,7 +47,8 @@ final class ProjectSwitchTests: XCTestCase {
         window.settle(0.5)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
+        guard folder != nil else { return }
         for project in ["first", "second"] {
             gate.letGo(path(project))
             WorkspaceStateManager.shared.clear(for: Workspace(primaryPath: path(project)))
@@ -57,7 +59,8 @@ final class ProjectSwitchTests: XCTestCase {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    func testAProjectLeftWhileItOpensKeepsItsTabs() {
+    func testAProjectLeftWhileItOpensKeepsItsTabs() throws {
+        try openWindow()
         open("first")
         choose("first", "c.txt")
         open("second")
@@ -67,7 +70,8 @@ final class ProjectSwitchTests: XCTestCase {
         finishBoth()
     }
 
-    func testTheProjectLeftDoesNotEndTheOpeningOfTheNext() {
+    func testTheProjectLeftDoesNotEndTheOpeningOfTheNext() throws {
+        try openWindow()
         open("first")
         open("second")
         gate.letGo(path("first"))
@@ -80,7 +84,8 @@ final class ProjectSwitchTests: XCTestCase {
         XCTAssertEqual(window.services.selection.path, path("second", "c.txt"))
     }
 
-    func testGoingStraightBackKeepsATabOpenedJustBefore() {
+    func testGoingStraightBackKeepsATabOpenedJustBefore() throws {
+        try openWindow()
         gate.letGo(path("first"))
         window.fileSystem.openFolder(at: path("first"))
         TestWait.until("the first project's tabs") { isOpen("first", "b.txt") }
