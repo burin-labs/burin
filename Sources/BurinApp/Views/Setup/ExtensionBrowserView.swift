@@ -121,39 +121,45 @@ struct ExtensionBrowserView: View {
         let isSelected = selectedExtension?.id == ext.id
 
         return HStack(spacing: 8) {
-            Image(systemName: "puzzlepiece.extension")
-                .font(.burin(BurinFontSize.headline))
-                .foregroundColor(ext.isEnabled ? colors.panelAccent : BurinColors.textMuted)
+            HStack(spacing: 8) {
+                Image(systemName: "puzzlepiece.extension")
+                    .font(.burin(BurinFontSize.headline))
+                    .foregroundColor(ext.isEnabled ? colors.panelAccent : BurinColors.textMuted)
 
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text(ext.displayName)
-                        .font(.burin(BurinFontSize.body, weight: .medium))
-                        .foregroundColor(colors.panelForeground)
-                    if !ext.isFirstParty {
-                        // Third-party packs carry the warning-triangle treatment.
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.burin(BurinFontSize.caption))
-                            .foregroundColor(BurinColors.warning)
-                            .help(L10n.Extensions.thirdPartyRowHelp)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(ext.displayName)
+                            .font(.burin(BurinFontSize.body, weight: .medium))
+                            .foregroundColor(colors.panelForeground)
+                        if !ext.isFirstParty {
+                            // Third-party packs carry the warning-triangle treatment.
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.burin(BurinFontSize.caption))
+                                .foregroundColor(BurinColors.warning)
+                                .help(L10n.Extensions.thirdPartyRowHelp)
+                        }
+                    }
+
+                    HStack(spacing: 4) {
+                        if let version = ext.identity?.version {
+                            Text(L10n.Extensions.versionLabel(version))
+                                .font(.burin(BurinFontSize.caption))
+                                .foregroundColor(colors.editorLineNumber)
+                        }
+                        if let publisher = ext.identity?.publisher {
+                            Text(L10n.Extensions.byPublisher(publisher))
+                                .font(.burin(BurinFontSize.caption))
+                                .foregroundColor(colors.editorLineNumber)
+                        }
                     }
                 }
 
-                HStack(spacing: 4) {
-                    if let version = ext.identity?.version {
-                        Text(L10n.Extensions.versionLabel(version))
-                            .font(.burin(BurinFontSize.caption))
-                            .foregroundColor(colors.editorLineNumber)
-                    }
-                    if let publisher = ext.identity?.publisher {
-                        Text(L10n.Extensions.byPublisher(publisher))
-                            .font(.burin(BurinFontSize.caption))
-                            .foregroundColor(colors.editorLineNumber)
-                    }
-                }
+                Spacer()
             }
-
-            Spacer()
+            .padding(.leading, 10)
+            .padding(.vertical, 6)
+            .rowButton { selectedExtension = ext }
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             Toggle("", isOn: Binding(
                 get: { ext.isEnabled },
@@ -162,11 +168,8 @@ struct ExtensionBrowserView: View {
             .toggleStyle(.burinSwitch)
             .scaleEffect(0.7)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.trailing, 10)
         .background(isSelected ? BurinColors.accent.opacity(0.1) : Color.clear)
-        .contentShape(Rectangle())
-        .onTapGesture { selectedExtension = ext }
     }
 
     // MARK: - Detail
