@@ -81,15 +81,6 @@ pub struct LinkedHarnBuild {
     pub source_path: &'static str,
 }
 
-impl LinkedHarnBuild {
-    /// Whether this build's Harn came from a local checkout rather than a
-    /// release. Callers that record run provenance must say which, because a
-    /// source-linked run cannot be reproduced from a version string alone.
-    pub fn is_source_linked(&self) -> bool {
-        self.source_kind == "source_linked"
-    }
-}
-
 pub fn version() -> &'static str {
     VERSION_RAW.trim()
 }
@@ -155,14 +146,6 @@ fn format_build_identity(stamp: SourceStamp, now: SystemTime) -> String {
         Some(age) => format!("{identity}, {age}"),
         None => identity,
     }
-}
-
-/// Human-readable age of the source commit linked into this executable.
-///
-/// This is deliberately source age rather than build age: rebuilding an old
-/// checkout today must not make an old binary look fresh.
-pub fn source_age_label(now: SystemTime) -> Option<String> {
-    source_age_days(now).and_then(source_age_label_for_days)
 }
 
 /// Unix timestamp of the source commit linked into this executable.
@@ -249,7 +232,7 @@ mod tests {
     #[test]
     fn linked_harn_build_has_release_and_immutable_identity() {
         let harn = linked_harn();
-        if harn.is_source_linked() {
+        if harn.source_kind == "source_linked" {
             // A source-linked build records the version its linked checkout
             // declares (a Cargo version, no `v` prefix) and the commit it was
             // built from. The release-label assertion below does not apply.

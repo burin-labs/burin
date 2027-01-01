@@ -29,7 +29,6 @@ final class RunTimelineTests: XCTestCase {
         XCTAssertEqual(timeline.toolCalls.count, 2_000)
         XCTAssertEqual(store.selectedCall?.summary.index, 1)
         XCTAssertEqual(store.selectedCall?.messages.count, 1)
-        XCTAssertNil(store.loadedTape, "the call list must not decode the event list")
         XCTAssertLessThan(elapsed, .milliseconds(300), "first paint took \(elapsed)")
 
         // The last call's history is really there, and decodes when selected.
@@ -173,9 +172,6 @@ final class RunTimelineTests: XCTestCase {
         XCTAssertTrue(timeline.isIncomplete)
         XCTAssertEqual(timeline.entries, whole.entries)
         XCTAssertNotNil(store.selectedCall)
-        // The event list skips the same unfinished line.
-        let events = try TestbenchTape.load(from: tape)
-        XCTAssertNil(events.records.first { $0.seq == 999 })
 
         // A damaged line before the end is not an unfinished write: the open fails and says where.
         var lines = try String(contentsOf: tape, encoding: .utf8).components(separatedBy: "\n")
@@ -204,9 +200,6 @@ final class RunTimelineTests: XCTestCase {
         ] {
             try (header + "\n").write(to: tape, atomically: true, encoding: .utf8)
             XCTAssertThrowsError(try RunTimeline.index(tapeAt: tape), header) { error in
-                XCTAssertEqual(error as? TestbenchTapeError, .invalidHeader, header)
-            }
-            XCTAssertThrowsError(try TestbenchTape.load(from: tape), header) { error in
                 XCTAssertEqual(error as? TestbenchTapeError, .invalidHeader, header)
             }
         }
@@ -510,7 +503,7 @@ extension RunTimelineTests {
         XCTAssertEqual(store.selectedCall?.summary.index, 2)
     }
 
-    func testFormatNineCommandEvidencePreservesTheTimelineAndEventList() throws {
+    func testFormatNineCommandEvidencePreservesTheTimeline() throws {
         let root = try makeScratchRoot()
         let tape = root.appendingPathComponent("format-nine.tape")
         let response = #"{"content_hash":"r","text":"{\"text\":\"done\"}"}"#
@@ -531,7 +524,6 @@ extension RunTimelineTests {
         XCTAssertEqual(timeline.toolCalls.map(\.outcomeKind), ["ok", "ok"])
         XCTAssertEqual(timeline.toolCalls.map(\.outcomeText), ["done", "done"])
         XCTAssertEqual(timeline.toolCalls.map(\.effectPaths), [["edited.txt"], []])
-        XCTAssertEqual(try TestbenchTape.load(from: tape).records.count, 3)
     }
 
     /// Burin's context reads as Burin's only when its envelope carries the nonce

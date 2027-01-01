@@ -420,6 +420,11 @@ class HoverTooltipWindow: NSPanel {
         }
     }
 
+    /// Leaves a box alone that another window is showing.
+    static func dismiss(in parentWindow: NSWindow) {
+        if current?.parent === parentWindow { dismiss() }
+    }
+
     static func dismiss() {
         if let window = current {
             window.orderOut(nil)

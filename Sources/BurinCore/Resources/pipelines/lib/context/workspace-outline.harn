@@ -8,12 +8,8 @@ import { disclosure_trailer } from "std/context/disclosure"
 // unchanged by the move; the functions and their behavior are byte-identical.
 import { estimate_text_tokens } from "std/llm/budget"
 import { host_codeindex_changes_since, host_codeindex_current_seq } from "../host/codeindex"
-import {
-  host_file_exists,
-  host_list_entries,
-  host_project_root,
-  host_read_text,
-} from "../host/workspace"
+import { text_to_show } from "../host/file-access"
+import { host_file_exists, host_list_entries, host_project_root } from "../host/workspace"
 import { lane_target_paths_from_options } from "../runtime/lane-targets"
 import { unique_strings } from "../runtime/pipeline"
 import { ablation_includes_scan } from "./ablation"
@@ -146,7 +142,7 @@ fn outline_file_body(harness: Harness, root: string, path: string) -> string {
   if workspace_runtime_path(path) {
     return ""
   }
-  return host_read_text(harness, workspace_path(root, path))
+  return text_to_show(harness, workspace_path(root, path))
 }
 
 /**
@@ -156,8 +152,7 @@ fn outline_file_body(harness: Harness, root: string, path: string) -> string {
  * Fallback order: first declaration -> first non-low-signal line -> first
  * non-empty line.
  */
-fn first_nonempty_line(harness: Harness, root: string, path: string) -> string {
-  const body = outline_file_body(harness, root, path)
+fn first_nonempty_line(harness: Harness, path: string, body: string) -> string {
   if !body {
     return ""
   }
@@ -196,15 +191,21 @@ fn first_nonempty_line(harness: Harness, root: string, path: string) -> string {
  * enrichment. This change deliberately does not wire enrichment.
  */
 pub fn outline_file_summary(harness: Harness, root: string, path: string) -> string {
-  return first_nonempty_line(harness, root, path)
+  return outline_entry(harness, root, path).summary
 }
 
-fn line_count_for(harness: Harness, root: string, path: string) -> int {
+/** One file of the overview. Without readable text it has only its name. */
+fn outline_entry(
+  harness: Harness,
+  root: string,
+  path: string,
+) -> {line_count: int, path: string, summary: string} {
   const body = outline_file_body(harness, root, path)
-  if !body {
-    return 0
+  return {
+    path: path,
+    line_count: body == "" ? 0 : len(split(body, "\n")),
+    summary: first_nonempty_line(harness, path, body),
   }
-  return len(split(body, "\n"))
 }
 
 fn parent_folder(path: string) -> string {
@@ -483,11 +484,7 @@ fn admit_band(
       }
       progressed = true
       const path = members[round]
-      const entry = {
-        path: path,
-        line_count: line_count_for(harness, root, path),
-        summary: outline_file_summary(harness, root, path),
-      }
+      const entry = outline_entry(harness, root, path)
       const cost = estimate_text_tokens(outline_entry_line(entry) + "\n")
       if used_tokens + cost > token_budget {
         budget_spent = true
@@ -760,13 +757,7 @@ pub fn build_workspace_outline_result(
       continue
     }
     pinned = pinned
-      + [
-        {
-          path: path,
-          line_count: line_count_for(harness, root, path),
-          summary: outline_file_summary(harness, root, path),
-        },
-      ]
+      + [outline_entry(harness, root, path)]
     seen[path] = true
   }
   for target in targets {
@@ -791,13 +782,7 @@ pub fn build_workspace_outline_result(
       const path = child_path(folder, name)
       if path && !seen[path] {
         pinned = pinned
-          + [
-            {
-              path: path,
-              line_count: line_count_for(harness, root, path),
-              summary: outline_file_summary(harness, root, path),
-            },
-          ]
+          + [outline_entry(harness, root, path)]
         seen[path] = true
       }
     }
@@ -878,7 +863,7 @@ pub fn rank_recent_activity_events(
     const path = event.path
     if path && !seen[path] && !workspace_runtime_path(path) {
       seen[path] = true
-      const entry = {path: path, summary: first_nonempty_line(harness, root, path)}
+      const entry = {path: path, summary: outline_entry(harness, root, path).summary}
       if targets.contains(path) {
         target_ordered = target_ordered + [entry]
       } else {

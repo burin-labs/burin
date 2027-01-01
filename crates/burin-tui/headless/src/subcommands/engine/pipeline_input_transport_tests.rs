@@ -36,6 +36,7 @@ fn local(source: &str, cap: usize) -> GitHubPrContext {
             source: path.display().to_string(),
             base_task: None,
             max_diff_bytes: cap,
+            protected: burin_tui_util::protected_paths::ProtectedPaths::default(),
         },
     )
     .expect("local diff context")
@@ -74,6 +75,7 @@ fi
             base_task: None,
             trigger_comment: None,
             max_diff_bytes: cap,
+            protected: burin_tui_util::protected_paths::ProtectedPaths::default(),
         },
     )
     .expect("fetched PR context")

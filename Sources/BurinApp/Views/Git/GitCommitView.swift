@@ -217,39 +217,39 @@ struct GitCommitView: View {
             .accessibilityLabel(change.isStaged ? "Unstage file" : "Stage file")
             .accessibilityHint("Toggle whether this file is included in the next commit")
 
-            // Status badge
-            Text(change.status.shortBadge)
-                .font(.burin(BurinFontSize.caption, weight: .bold))
-                .foregroundColor(change.status.iconColor)
-                .frame(width: 26)
-                .accessibilityLabel(change.status.label)
+            HStack(spacing: 6) {
+                // Status badge
+                Text(change.status.shortBadge)
+                    .font(.burin(BurinFontSize.caption, weight: .bold))
+                    .foregroundColor(change.status.iconColor)
+                    .frame(width: 26)
+                    .accessibilityLabel(change.status.label)
 
-            // File name
-            Text(URL(fileURLWithPath: change.path).lastPathComponent)
-                .font(.burin(BurinFontSize.body))
-                .lineLimit(1)
-                .truncationMode(.middle)
-
-            Spacer()
-
-            // Directory path hint
-            let dir = (change.path as NSString).deletingLastPathComponent
-            if !dir.isEmpty && dir != "." {
-                Text(dir)
-                    .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.secondary)
+                // File name
+                Text(URL(fileURLWithPath: change.path).lastPathComponent)
+                    .font(.burin(BurinFontSize.body))
                     .lineLimit(1)
-                    .truncationMode(.head)
+                    .truncationMode(.middle)
+
+                Spacer()
+
+                // Directory path hint
+                let dir = (change.path as NSString).deletingLastPathComponent
+                if !dir.isEmpty && dir != "." {
+                    Text(dir)
+                        .font(.burin(BurinFontSize.caption))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
             }
+            .padding(.trailing, 10)
+            .padding(.vertical, 4)
+            .rowButton { select(change) }
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
+        .padding(.leading, 10)
         .background(isSelected ? BurinColors.accent.opacity(0.18) : Color.clear)
-        .contentShape(Rectangle())
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .onTapGesture {
-            select(change)
-        }
     }
 
     // MARK: - Diff Preview

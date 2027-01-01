@@ -182,12 +182,6 @@ export const jobs: Job[] = [
     projection: true,
   },
   {
-    label: "harn-cargo-source",
-    command: `${node} scripts/generate-harn-cargo-source.ts --check`,
-    write: "codegen:harn-cargo-source",
-    projection: true,
-  },
-  {
     label: "language-catalog",
     command: "./scripts/harnw run scripts/generate-language-catalog.harn -- --check",
     write: "codegen:language-catalog",
@@ -434,10 +428,6 @@ export const jobs: Job[] = [
     command: `${harnw} run scripts/generate-tool-side-effects.harn`,
     write: "codegen:tool-side-effects",
     projection: true,
-  },
-  {
-    label: "harn-crate-pin",
-    command: `${node} scripts/check-harn-crate-pin.ts`,
   },
   // The rate-limit gate re-exports a fresh catalog from the pinned harn (a
   // subprocess + temp-dir write), so it runs UNSANDBOXED; the two offline

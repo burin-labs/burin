@@ -8,48 +8,18 @@ import XCTest
 
 @MainActor
 final class TestbenchReplayStoreTests: XCTestCase {
-    func testConfigureDiscoversLoadsAndScrubsTape() async throws {
+    func testConfigureFindsTheRunAndOpensItsFirstModelCall() async throws {
         let root = try makeScratchRoot()
-        _ = try writeTapeBundle(projectRoot: root)
+        try writeRun(projectRoot: root)
         let store = TestbenchReplayStore()
-        store.presentationMode = .inspect
 
         store.configure(projectRoot: root.path)
         await store.waitUntilLoaded()
 
-        XCTAssertEqual(store.tapes.count, 1)
-        XCTAssertTrue(store.tapes[0].path.hasSuffix("/.harn-runs/demo/run.tape"))
-        XCTAssertEqual(store.loadedTape?.summary.runID, "demo")
+        XCTAssertEqual(store.tapes.map(\.runID), ["demo"])
         // A run opens on the agent's first model call, not the clock read before it.
         XCTAssertEqual(store.selectedSeq, 1)
-        XCTAssertEqual(store.selectedRecord?.kind, "llm_call")
-
-        store.setScrubberProgress(1.0)
-
-        XCTAssertEqual(store.selectedSeq, 3)
-        XCTAssertEqual(store.selectedRecord?.kind, "file_delete")
-        XCTAssertEqual(store.selectedOverlay.changes.map(\.path), ["doomed.txt", "out.txt"])
-    }
-
-    func testAnnotationsAndBranchCommandUseSelectedEvent() async throws {
-        let root = try makeScratchRoot()
-        _ = try writeTapeBundle(projectRoot: root)
-        let store = TestbenchReplayStore()
-        store.presentationMode = .inspect
-
-        store.configure(projectRoot: root.path)
-        await store.waitUntilLoaded()
-        store.selectedSeq = 1
-        let command = store.branchCommand()
-
-        XCTAssertEqual(store.selectedAnnotations.map(\.kind), ["marker"])
-        XCTAssertTrue(command.contains("BURIN_TESTBENCH_BRANCH_FROM_SEQ=1"))
-        XCTAssertTrue(command.contains("BURIN_TESTBENCH_SOURCE_TAPE='"))
-        XCTAssertTrue(command.contains("/.harn-runs/demo/run.tape'"))
-        XCTAssertTrue(command.contains("harn test-bench run"))
-        XCTAssertTrue(command.contains("'scripts/demo.harn'"))
-        XCTAssertTrue(command.contains("--emit-tape"))
-        XCTAssertTrue(command.contains("-- '--demo'"))
+        XCTAssertEqual(store.selectedCall?.summary.index, 1)
     }
 
     /// Harn replays only the format it writes, so an older recording says so
@@ -89,36 +59,14 @@ final class TestbenchReplayStoreTests: XCTestCase {
         return url
     }
 
-    @discardableResult
-    private func writeTapeBundle(projectRoot: URL) throws -> URL {
-        let runRoot = projectRoot.appendingPathComponent(".harn-runs/demo", isDirectory: true)
-        try FileManager.default.createDirectory(at: runRoot, withIntermediateDirectories: true)
-        let tapeURL = runRoot.appendingPathComponent("run.tape", isDirectory: false)
-        let sidecar = URL(fileURLWithPath: tapeURL.path + ".cas", isDirectory: true)
-        try FileManager.default.createDirectory(at: sidecar, withIntermediateDirectories: true)
-        try "hello overlay\n".write(
-            to: sidecar.appendingPathComponent("content-hash"),
-            atomically: true,
-            encoding: .utf8
-        )
+    private func writeRun(projectRoot: URL) throws {
+        let run = projectRoot.appendingPathComponent(".harn-runs/demo", isDirectory: true)
+        try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
         let tape = """
         {"type":"header","version":1,"harn_version":"0.8.11","script_path":"scripts/demo.harn","argv":["--demo"]}
         {"type":"record","seq":0,"virtual_time_ms":10,"monotonic_ms":0,"kind":"clock_read","source":"wall","value_ms":10}
-        {"type":"record","seq":1,"virtual_time_ms":20,"monotonic_ms":10,"kind":"llm_call","request_digest":"d","response":{"text":"fixture answer"}}
-        {"type":"record","seq":2,"virtual_time_ms":30,"monotonic_ms":20,"kind":"file_write","path":"out.txt","content_hash":"content-hash"}
-        {"type":"record","seq":3,"virtual_time_ms":40,"monotonic_ms":30,"kind":"file_delete","path":"doomed.txt"}
+        {"type":"record","seq":1,"virtual_time_ms":20,"monotonic_ms":10,"kind":"llm_call","request_digest":"d","response":{"text":"answer"}}
         """
-        try tape.write(to: tapeURL, atomically: true, encoding: .utf8)
-
-        let annotations = """
-        {"type":"header","schema_version":1,"tape_path":"run.tape","harn_version":"0.8.11"}
-        {"type":"annotation","id":"ann_marker","event_id":1,"kind":"marker","evidence":"pause here"}
-        """
-        try annotations.write(
-            to: URL(fileURLWithPath: tapeURL.path + ".annotations.jsonl"),
-            atomically: true,
-            encoding: .utf8
-        )
-        return tapeURL.resolvingSymlinksInPath()
+        try tape.write(to: run.appendingPathComponent("run.tape"), atomically: true, encoding: .utf8)
     }
 }

@@ -2,13 +2,16 @@
 """A language server whose symbols are the `func NAME` lines of the last text it was sent.
 
 While a file named `<this file>.indexing` exists it answers with no symbols, as a
-server does that has not finished loading a project.
+server does that has not finished loading a project. It completes with the names of
+the same lines; while `<this file>.holding` exists it creates `<this file>.asked` and
+keeps the answer back.
 """
 
 import json
 import os
 import re
 import sys
+import time
 
 texts = {}
 while True:
@@ -30,7 +33,7 @@ while True:
     if method == "exit":
         break
     if "id" in message and method:
-        result = {"capabilities": {"textDocumentSync": 1, "documentSymbolProvider": True}} if method == "initialize" else None
+        result = {"capabilities": {"textDocumentSync": 1, "documentSymbolProvider": True, "completionProvider": {}}} if method == "initialize" else None
         if method == "textDocument/documentSymbol":
             result = []
             if not os.path.exists(__file__ + ".indexing"):
@@ -39,6 +42,12 @@ while True:
                     if found:
                         span = {"start": {"line": number, "character": 0}, "end": {"line": number, "character": len(text)}}
                         result.append({"name": found.group(1), "kind": 12, "range": span, "selectionRange": span})
+        if method == "textDocument/completion":
+            names = re.findall(r"^func (\w+)", texts.get(params["textDocument"]["uri"], ""), re.M)
+            while os.path.exists(__file__ + ".holding"):
+                open(__file__ + ".asked", "w").close()
+                time.sleep(0.01)
+            result = [{"label": name, "kind": 3} for name in names]
         body = json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}).encode()
         sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
         sys.stdout.buffer.flush()

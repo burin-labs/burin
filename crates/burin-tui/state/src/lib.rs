@@ -15,7 +15,6 @@
 //! - [`ui`] <- the overlay / focus / notice slice of `ui-state-store.ts`
 //! - [`runtime`] <- run-state of `ui-state-store.ts` + usage/cost of
 //!   `message-store.ts` + mode of `config-store.ts`
-//! - [`queue`] <- `queue-store.ts` (recast as an approval FIFO)
 //! - [`review`] <- `review-store.ts` (staged edits + accept/discard flags)
 //!
 //! Out of scope for this slice:
@@ -30,7 +29,6 @@
 pub mod density;
 pub mod messages;
 pub mod notice_class;
-pub mod queue;
 pub mod review;
 pub mod runtime;
 pub mod session_recap;
@@ -56,7 +54,6 @@ pub use notice_class::{
     BURIN_REFERENCE_CODE, BURIN_REVIEW_DETAIL_CODE, BURIN_STEER_ACCEPTED_CODE,
     BURIN_TURN_CANCELLED_CODE,
 };
-pub use queue::{ApprovalItem, ApprovalQueue};
 pub use review::{ReviewStore, StagedFile};
 pub use runtime::{
     AgentMode, AgentStatus, PendingQuestion, RunningHeader, RuntimeStore, SpendLimits, Spent, Usage,
