@@ -8,7 +8,7 @@ import SwiftUI
 // MARK: - PR detail view
 
 struct GitHubPRDetailView: View {
-    let pr: GitHubPR
+    @ObservedObject var review: PullRequestReview
     @ObservedObject var gitHubService: GitHubService
 
     @State var selectedTab: PRDetailTab = .files
@@ -21,10 +21,6 @@ struct GitHubPRDetailView: View {
     @State var isMonitoringPR = false
     @State var monitorStatus: String?
 
-    // Review submission
-    @State var reviewBody: String = ""
-    @State var draftComments: [DraftReviewComment] = []
-
     // Inline comment draft
     @State var showingCommentDraft = false
     @State var draftCommentPath: String = ""
@@ -35,6 +31,8 @@ struct GitHubPRDetailView: View {
     // Reply
     @State var replyingToCommentId: Int?
     @State var replyBody: String = ""
+
+    var pr: GitHubPR { review.pullRequest }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -264,7 +262,7 @@ struct GitHubPRDetailView: View {
                     ForEach(files) { file in
                         PRFileView(
                             file: file,
-                            draftComments: draftComments.filter { $0.path == file.filename },
+                            draftComments: review.comments.filter { $0.path == file.filename },
                             onAddComment: { line, side in
                                 draftCommentPath = file.filename
                                 draftCommentLine = line

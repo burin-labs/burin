@@ -94,17 +94,17 @@ extension GitHubPRDetailView {
 
     var reviewBar: some View {
         VStack(spacing: 6) {
-            if !draftComments.isEmpty {
+            if !review.comments.isEmpty {
                 HStack(spacing: 4) {
                     Image(systemName: "bubble.left.and.bubble.right")
                         .font(.burin(BurinFontSize.caption))
                         .foregroundColor(BurinColors.accent)
-                    Text("Pending comments: \(draftComments.count)")
+                    Text("Pending comments: \(review.comments.count)")
                         .font(.burin(BurinFontSize.label))
                         .foregroundColor(BurinColors.accent)
                     Spacer()
                     Button("Clear") {
-                        draftComments.removeAll()
+                        review.comments.removeAll()
                     }
                     .font(.burin(BurinFontSize.label))
                     .foregroundColor(BurinColors.danger)
@@ -120,7 +120,7 @@ extension GitHubPRDetailView {
 
     var reviewBarInputRow: some View {
         HStack(spacing: 6) {
-            TextField("Review summary...", text: $reviewBody)
+            TextField("Review summary...", text: $review.body)
                 .textFieldStyle(.burin)
                 .font(.burin(BurinFontSize.body))
 
@@ -243,7 +243,7 @@ extension GitHubPRDetailView {
 
                 Button("Add") {
                     if !draftCommentBody.isEmpty {
-                        draftComments.append(DraftReviewComment(
+                        review.comments.append(DraftReviewComment(
                             path: draftCommentPath,
                             line: draftCommentLine,
                             body: draftCommentBody,
@@ -284,15 +284,7 @@ extension GitHubPRDetailView {
 
     func submitReview(event: ReviewEvent) {
         Task {
-            let success = await gitHubService.submitReview(
-                pr,
-                body: reviewBody,
-                event: event,
-                comments: draftComments
-            )
-            if success {
-                reviewBody = ""
-                draftComments.removeAll()
+            if await gitHubService.submit(review, as: event) {
                 reviews = await gitHubService.fetchPRReviews(of: pr)
             }
         }

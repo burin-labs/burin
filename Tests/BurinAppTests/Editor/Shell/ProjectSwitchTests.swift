@@ -122,6 +122,29 @@ final class ProjectSwitchTests: XCTestCase {
         XCTAssertEqual(savedTabs(inFileOf: "second"), savedTabs("second"))
     }
 
+    /// Its review would be out of sight of the project it is about.
+    func testAPullRequestClosesWithItsProject() throws {
+        try openWindow()
+        open("first")
+        let service = window.services.gitHubService
+        var isDetected = false
+        Task { await service.detectRepo(projectRoot: path("first")); isDetected = true }
+        TestWait.until("the repository looked up") { isDetected }
+        let json = """
+        {"id": 1, "number": 7, "title": "A change", "state": "open", "user": {"id": 1, "login": "someone", "avatar_url": ""},
+         "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+         "head": {"ref": "change", "sha": "abc"}, "base": {"ref": "main", "sha": "def", "repo": {"full_name": "example/first"}}}
+        """
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        service.open(try decoder.decode(GitHubPR.self, from: Data(json.utf8)))
+        window.settle(0.3)
+        XCTAssertNotNil(service.review)
+
+        open("second")
+        TestWait.until("the pull request closed") { service.review == nil }
+    }
+
     private func path(_ project: String, _ name: String = "") -> String {
         folder.appendingPathComponent(project).appendingPathComponent(name).standardizedFileURL.path
     }

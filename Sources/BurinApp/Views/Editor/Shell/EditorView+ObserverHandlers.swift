@@ -95,7 +95,6 @@ extension EditorView {
         isHomeTabActive = false
         dashboardHomeViewModel.configure(projectRoot: nil)
         conversation.worktreeInfo = nil
-        selectedPR = nil
         isEnriching = false
         dismissEnrichmentPrompt()
         enrichmentEstimate = nil
@@ -136,10 +135,6 @@ extension EditorView {
         RepoScanner.shared.scan()
         CoverageService.shared.configure(projectRoot: root)
         recentProjects.recordProject(path: root, name: workspace.primary.displayName)
-        if secrets.hasGitHubToken {
-            gitHubService.configure(token: secrets.githubToken)
-            Task { await gitHubService.detectRepo(projectRoot: root) }
-        }
         canvasStore = getOrCreateCanvasStore(projectRoot: root)
         ACPBridge.shared.configure(projectRoot: root)
         extensionRegistry.scan(projectRoot: root, workspaceTrust: trustLevel)

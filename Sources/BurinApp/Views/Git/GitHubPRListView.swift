@@ -12,7 +12,6 @@ import SwiftUI
 struct GitHubPRListView: View {
     @ObservedObject var gitHubService: GitHubService
     let projectRoot: String?
-    @Binding var selectedPR: GitHubPR?
 
     @State private var filterState: PRState = .open
     @State private var filterAuthor: String = ""
@@ -100,10 +99,10 @@ struct GitHubPRListView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 ForEach(gitHubService.pullRequests) { pr in
-                    PRRowView(pr: pr, isSelected: selectedPR?.id == pr.id)
+                    PRRowView(pr: pr)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            selectedPR = pr
+                            gitHubService.open(pr)
                         }
                 }
             }
@@ -178,7 +177,6 @@ struct GitHubPRListView: View {
 
 struct PRRowView: View {
     let pr: GitHubPR
-    let isSelected: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -227,8 +225,6 @@ struct PRRowView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(isSelected ? BurinColors.accentOverlay : Color.clear)
-        .continuousCornerRadius(BurinCornerRadius.md)
     }
 }
 

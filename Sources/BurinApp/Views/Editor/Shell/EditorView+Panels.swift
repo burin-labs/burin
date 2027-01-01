@@ -93,6 +93,10 @@ extension EditorView {
     }
 
     private var llmPanel: some View {
+        Observing(gitHubService) { _ in llmPanelContent }
+    }
+
+    private var llmPanelContent: some View {
         VStack(spacing: 0) {
             // Panel mode toggle
             if gitHubService.isAuthenticated {

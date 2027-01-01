@@ -6,18 +6,20 @@
 //
 
 import BurinCore
+import Combine
 import Foundation
 
 // MARK: - GitHub service
 
+/// One window's pull requests: those of the project open in it.
 @MainActor
-class GitHubService: ObservableObject {
-    static let shared = GitHubService()
-
+final class GitHubService: ObservableObject {
     @Published var pullRequests: [GitHubPR] = []
     @Published var isLoading = false
     @Published var error: String?
-    @Published var isAuthenticated = false
+    @Published private(set) var isAuthenticated = false
+    /// The pull request on screen, with the review being written for it.
+    @Published private(set) var review: PullRequestReview?
     @Published private(set) var projectRoot: String?
 
     private var token: String = ""
@@ -26,6 +28,7 @@ class GitHubService: ObservableObject {
     /// The list asked for last. An answer to any other comes too late.
     private var listing: UUID?
     private let session: URLSession
+    private var tokenChanges: AnyCancellable?
 
     private let baseURL = "https://api.github.com"
 
@@ -35,23 +38,29 @@ class GitHubService: ObservableObject {
         return d
     }()
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = .shared, token: AnyPublisher<String, Never> = SecretsManager.shared.$githubToken.eraseToAnyPublisher()) {
         self.session = session
+        tokenChanges = token.sink { [weak self] token in
+            self?.token = token
+            self?.isAuthenticated = !token.isEmpty
+        }
     }
 
-    // MARK: - Configuration
+    // MARK: - The project and its pull requests
 
-    func configure(token: String) {
-        self.token = token
-        isAuthenticated = !token.isEmpty
+    /// Does nothing once another project is open.
+    func leave(_ project: String?) {
+        guard projectRoot == project else { return }
+        (projectRoot, repositoryFullName, review) = (nil, nil, nil)
+        pullRequests = []
+        (listing, isLoading, error) = (nil, false, nil)
     }
+
+    /// Every pull request starts with an empty review.
+    func open(_ pullRequest: GitHubPR?) { review = pullRequest.map(PullRequestReview.init) }
 
     func detectRepo(projectRoot: String) async {
-        if self.projectRoot != projectRoot {
-            repositoryFullName = nil
-            pullRequests = []
-            (listing, isLoading, error) = (nil, false, nil)
-        }
+        if self.projectRoot != projectRoot { leave(self.projectRoot) }
         self.projectRoot = projectRoot
         let output = await runGit(["remote", "get-url", "origin"], at: projectRoot)
         guard self.projectRoot == projectRoot else { return }
@@ -172,16 +181,18 @@ class GitHubService: ObservableObject {
 
     // MARK: - Review actions
 
-    func submitReview(_ pr: GitHubPR, body: String, event: ReviewEvent, comments: [DraftReviewComment]) async -> Bool {
+    /// Empties the review once GitHub has it.
+    func submit(_ review: PullRequestReview, as event: ReviewEvent) async -> Bool {
+        let pr = review.pullRequest
         let path = "/repos/\(pr.repository)/pulls/\(pr.number)/reviews"
 
         var payload: [String: Any] = [
-            "body": body,
+            "body": review.body,
             "event": event.rawValue
         ]
 
-        if !comments.isEmpty {
-            payload["comments"] = comments.map { comment in
+        if !review.comments.isEmpty {
+            payload["comments"] = review.comments.map { comment in
                 [
                     "path": comment.path,
                     "line": comment.line,
@@ -194,6 +205,7 @@ class GitHubService: ObservableObject {
         let asked = projectRoot
         do {
             _ = try await request(path: path, method: "POST", body: payload)
+            (review.body, review.comments) = ("", [])
             return true
         } catch {
             report(error, from: asked)
@@ -269,6 +281,16 @@ class GitHubService: ObservableObject {
         let result = await GitService.runGit(arguments, at: workingDirectory)
         return result.stdout
     }
+}
+
+/// A review being written. It can't be sent to any pull request but its own.
+@MainActor
+final class PullRequestReview: ObservableObject {
+    let pullRequest: GitHubPR
+    @Published var body = ""
+    @Published var comments: [DraftReviewComment] = []
+
+    init(_ pullRequest: GitHubPR) { self.pullRequest = pullRequest }
 }
 
 // MARK: - Errors
