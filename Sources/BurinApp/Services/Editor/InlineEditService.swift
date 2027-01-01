@@ -65,20 +65,33 @@ final class InlineEditService: ObservableObject {
         }
     }
 
+    /// An accepted edit on its way through the editors. Each answers before the
+    /// next one is asked, and before `acceptResult` goes on.
+    @MainActor
+    final class Acceptance {
+        let result: InlineEditResult
+        /// The documents that have the edit. Several editors can show one.
+        var documents: Set<ObjectIdentifier> = []
+        var reachedEditor = false
+
+        init(_ result: InlineEditResult) { self.result = result }
+    }
+
+    /// An edit that no editor could apply stays on screen, to be copied.
     func acceptResult() {
         guard let result = pendingResult else { return }
-
-        NotificationCenter.default.post(
-            name: .applyInlineEdit,
-            object: nil,
-            userInfo: [
-                "editedCode": result.editedCode,
-                "range": result.selectionRange,
-                "filePath": result.filePath
-            ]
-        )
-
-        pendingResult = nil
+        let acceptance = Acceptance(result)
+        NotificationCenter.default.post(name: .applyInlineEdit, object: acceptance)
+        guard acceptance.documents.isEmpty else {
+            pendingResult = nil
+            return
+        }
+        let fileName = URL(fileURLWithPath: result.filePath).lastPathComponent
+        NotificationManager.shared.addNotification(.warning(
+            acceptance.reachedEditor
+                ? String(localized: "The code in \(fileName) changed while Burin was working. Nothing was replaced.")
+                : String(localized: "Open \(fileName) to accept this edit. Nothing was replaced.")
+        ))
     }
 
     func rejectResult() {

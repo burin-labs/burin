@@ -1,3 +1,4 @@
+import { text_to_show } from "../host/file-access"
 import {
   host_file_exists,
   host_list_entries,
@@ -43,6 +44,11 @@ fn output_style_record(scope: string, id: string, path: string, body: string) ->
   }
 }
 
+/** The person's own styles are theirs; a project's style follows the path rules. */
+fn output_style_text(harness: Harness, scope: string, path: string) -> string {
+  return scope == "user" ? host_read_text(harness, path) : text_to_show(harness, path)
+}
+
 fn output_style_id_is_supported(id: string) -> bool {
   return regex_match(r"^[A-Za-z0-9_-]+$", id) != nil
 }
@@ -56,7 +62,7 @@ fn output_style_read(harness: Harness, scope: string, id: string, workspace_root
   if !host_file_exists(harness, path) {
     return nil
   }
-  return output_style_record(scope, trimmed_id, path, host_read_text(harness, path))
+  return output_style_record(scope, trimmed_id, path, output_style_text(harness, scope, path))
 }
 
 fn output_style_active_selection(harness: Harness, workspace_root: string) -> dict? {
@@ -100,7 +106,7 @@ fn output_style_records_for_scope(harness: Harness, scope: string, workspace_roo
   for name in names.sorted() {
     const id = name[0:len(name) - len(".md")]
     const path = path_join(root, name)
-    const record = output_style_record(scope, id, path, host_read_text(harness, path))
+    const record = output_style_record(scope, id, path, output_style_text(harness, scope, path))
     if record != nil {
       records = records + [record]
     }

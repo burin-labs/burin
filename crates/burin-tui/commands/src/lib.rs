@@ -18,7 +18,6 @@
 pub mod context;
 pub mod custom;
 pub mod dispatch;
-pub mod extensions;
 mod frontmatter;
 mod opencode_config;
 pub mod parse;

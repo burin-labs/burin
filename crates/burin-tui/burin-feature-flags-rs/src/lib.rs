@@ -204,15 +204,6 @@ pub fn write_local_overlay_map(path: &Path, map: &Map<String, Value>) -> Result<
     burin_tui_durable_file::replace_json(path, map).map_err(|error| error.to_string())
 }
 
-pub fn read_cache() -> Option<FlagCachePayload> {
-    read_cache_at(&cache_path(), SystemTime::now())
-}
-
-fn read_cache_at(path: &PathBuf, now: SystemTime) -> Option<FlagCachePayload> {
-    let raw = burin_tui_durable_file::read_to_string(path).ok()?;
-    parse_cache(&raw, now).ok()
-}
-
 /// Validate payload and timestamp syntax before replacing the cache.
 /// Freshness depends on the observation time supplied to a snapshot.
 pub fn parse_cache_response(raw: &str) -> Result<FlagCachePayload, FlagCacheDisposition> {
