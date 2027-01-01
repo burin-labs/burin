@@ -47,14 +47,25 @@ fn burin_opens_its_credential_store_wherever_cargo_built_it() {
     assert_eq!(listed_backend(&mut command), "file");
 }
 
-/// Whether `burin` can use a hosted model, which here takes the key that lies
-/// in the home outside the temporary folder.
-fn finds_the_planted_key(change: impl FnOnce(&mut Command)) -> bool {
+/// Where a made-up key lies.
+enum Planted {
+    /// In the home, which is outside the temporary folder like a person's own.
+    Home,
+    /// In the project, which a test makes in the temporary folder.
+    Project,
+}
+
+/// Whether `burin` can use a hosted model, which here takes the planted key.
+fn finds_the_planted_key(planted: Planted, change: impl FnOnce(&mut Command)) -> bool {
     let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let project = tempfile::tempdir().unwrap();
     let settings = outside.path().join(".burin");
     std::fs::create_dir(&settings).unwrap();
-    std::fs::write(settings.join(".env"), "OPENAI_API_KEY=made-up\n").unwrap();
+    let folder = match planted {
+        Planted::Home => settings.as_path(),
+        Planted::Project => project.path(),
+    };
+    std::fs::write(folder.join(".env"), "OPENAI_API_KEY=made-up\n").unwrap();
     std::fs::write(
         settings.join("config.json"),
         r#"{"privacy":{"inferenceReach":"anyHosted","allowTrainingDiscounts":true}}"#,
@@ -93,9 +104,20 @@ fn finds_the_planted_key(change: impl FnOnce(&mut Command)) -> bool {
 
 #[test]
 fn burin_finds_no_key_file_of_a_person_when_a_test_starts_it() {
-    assert!(!finds_the_planted_key(|_| {}));
+    assert!(!finds_the_planted_key(Planted::Home, |_| {}));
     // Started by a person, the same program finds it.
-    assert!(finds_the_planted_key(|command| {
+    assert!(finds_the_planted_key(Planted::Home, |command| {
         command.env_remove("BURIN_TEST_KEYS_ONLY");
     }));
+}
+
+/// Tests give `burin` a temporary folder of its own, beside their project.
+#[test]
+fn burin_with_its_own_temporary_folder_reads_only_the_keys_a_test_wrote() {
+    let own = tempfile::tempdir().unwrap();
+    let uses_own = |command: &mut Command| {
+        command.env("TMPDIR", own.path());
+    };
+    assert!(finds_the_planted_key(Planted::Project, uses_own));
+    assert!(!finds_the_planted_key(Planted::Home, uses_own));
 }
