@@ -75,7 +75,7 @@ const SCAN_TIMEOUT_SECS: u64 = 180;
 // to the wall, so a frameless stall burns the whole budget instead of failing fast.
 const _: () = assert!(DEFAULT_TURN_TIMEOUT_SECS > DEFAULT_INACTIVITY_TIMEOUT_SECS);
 
-/// Default inactivity bound: the longest stretch with ZERO frames the driver
+/// Default inactivity bound: the longest stretch with no progress the driver
 /// tolerates before declaring a stall, independent of the wall-clock budget.
 ///
 /// Sized from the harn sender side: harn streams `call_progress` deltas during

@@ -122,6 +122,8 @@ pub(super) async fn drain_prompt_turn(
     // Our prompt was answered, and the drain is still open only because Harn
     // owes an answer to a delivery or runs a turn it opened for one.
     let mut answered = false;
+    // The inactivity limit runs from here. A frame that shows no work leaves it.
+    let mut last_progress = tokio::time::Instant::now();
     // A control declared at threshold 0 fires before the agent runs a single
     // tool, so poll once before the first frame rather than only after one.
     controls.poll(0)?;
@@ -133,6 +135,7 @@ pub(super) async fn drain_prompt_turn(
         {
             stop_grace = Some(tokio::time::Instant::now() + super::POST_TIMEOUT_DRAIN_GRACE);
         }
+        let quiet_left = prompt_turn_timeout.saturating_sub(last_progress.elapsed());
         let (recv_timeout, timeout_reason) = if let Some(grace) = stop_grace {
             let remaining = grace.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
@@ -156,13 +159,13 @@ pub(super) async fn drain_prompt_turn(
                 out.incomplete_reason = Some("wall_clock_timeout".to_string());
                 break;
             }
-            if remaining_wall <= prompt_turn_timeout {
+            if remaining_wall <= quiet_left {
                 (remaining_wall, "wall_clock_timeout")
             } else {
-                (prompt_turn_timeout, INACTIVITY_TIMEOUT_REASON)
+                (quiet_left, INACTIVITY_TIMEOUT_REASON)
             }
         } else {
-            (prompt_turn_timeout, INACTIVITY_TIMEOUT_REASON)
+            (quiet_left, INACTIVITY_TIMEOUT_REASON)
         };
         let progress = DrainProgress {
             settled_tool_calls: out.acc.settled_tool_call_count(),
@@ -200,7 +203,10 @@ pub(super) async fn drain_prompt_turn(
             }
             // A cancel was just sent; recompute the (now shorter) window and
             // keep draining so the cancelled terminal can still land.
-            StopRecv::TimedOut(REARM_AFTER_CONTROL) => continue,
+            StopRecv::TimedOut(REARM_AFTER_CONTROL) => {
+                last_progress = tokio::time::Instant::now();
+                continue;
+            }
             StopRecv::TimedOut(BUDGET_TERMINAL_GRACE_REASON) => {
                 out.seal_budget_without_response();
                 break;
@@ -244,6 +250,7 @@ pub(super) async fn drain_prompt_turn(
                 {
                     out.tool_call_inactivity_extensions =
                         out.tool_call_inactivity_extensions.saturating_add(1);
+                    last_progress = tokio::time::Instant::now();
                     continue;
                 }
                 out.incomplete_reason = Some(reason.to_string());
@@ -258,7 +265,12 @@ pub(super) async fn drain_prompt_turn(
                 break;
             }
         };
-        match out.handle_frame(&raw, prompt_id, turn_start, &mut pump_host_request)? {
+        let step = out.handle_frame(&raw, prompt_id, turn_start, &mut pump_host_request)?;
+        // Read after the frame is handled: answering a host request can take a while.
+        if out.last_frame_was_progress {
+            last_progress = tokio::time::Instant::now();
+        }
+        match step {
             FrameStep::Continue => {
                 if out.acc.provider_usage_events > reported_provider_usage_events {
                     if let Some(checkpoint) = out.acc.live_spend_checkpoint() {

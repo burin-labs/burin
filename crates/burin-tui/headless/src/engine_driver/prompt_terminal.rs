@@ -22,6 +22,8 @@ pub(super) struct DrainedPromptTurn {
     /// a turn it ended, and carrying the count is what keeps the extension
     /// visible: a silently longer window and a quick one read the same.
     pub(super) tool_call_inactivity_extensions: u32,
+    /// Whether the last frame showed the run moving, which restarts the limit.
+    pub(super) last_frame_was_progress: bool,
 }
 
 impl DrainedPromptTurn {

@@ -7,6 +7,52 @@
 use super::*;
 use tokio::sync::mpsc;
 
+/// A model stream can die while the channel stays busy. Frames that carry no
+/// work arrive every ten seconds here, and the turn still ends at its limit.
+/// Before, each one restarted the limit and the turn ran on.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn frames_that_carry_no_work_do_not_restart_the_inactivity_limit() {
+    let idle_updates = [
+        json!({ "sessionUpdate": "keep_alive" }),
+        json!({ "sessionUpdate": "call_progress", "content": { "delta": "", "visible_delta": "" } }),
+        json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "" } }),
+        json!({
+            "sessionUpdate": "inference_speed",
+            "_meta": { "harn": {
+                "callId": "call-1", "provider": "local", "model": "stub", "phase": "streaming",
+                "isFinal": false, "elapsedMs": 10, "outputTokens": 0, "tokenSource": "estimated",
+            } },
+        }),
+    ];
+    for update in idle_updates {
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let limit = Duration::from_secs(60);
+        let started = tokio::time::Instant::now();
+        let drain = tokio::task::spawn(async move {
+            let turn =
+                drain_prompt_turn_uncontrolled(&mut rx, 4720, limit, None, None, |_, _, _| Ok(()))
+                    .await
+                    .expect("drain");
+            (turn, started.elapsed())
+        });
+        // A real step at ten seconds, then only idle frames.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        tx.send(heartbeat_frame("sess-4720", 1)).expect("send step");
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let _ = tx.send(session_update_frame("sess-4720", update.clone()));
+        }
+        drop(tx);
+        let (turn, elapsed) = drain.await.expect("join drain");
+        assert_eq!(
+            turn.incomplete_reason.as_deref(),
+            Some("inactivity_timeout"),
+            "{update}"
+        );
+        assert!(elapsed < Duration::from_secs(75), "{update}: {elapsed:?}");
+    }
+}
+
 /// The reviewer's own failure, in a unit test. A tool call the agent issued and
 /// that has not settled emits NO frames while the host runs it, so a frame-gap
 /// watchdog cannot tell it from a lost engine — and the model picks
