@@ -1,0 +1,6 @@
+{
+  "Removed the attached images.": "已移除附加的图片。",
+  "The current model": "当前模型",
+  "{current} cannot see images. Your image is still attached. Choose a model that can with /model, or type /image remove.": "{current} 无法查看图片。图片仍已附加。用 /model 选择可以查看图片的模型，或输入 /image remove。",
+  "{current} cannot see images. Your image is still attached. Press Ctrl+P to switch to {label}, or type /image remove.": "{current} 无法查看图片。图片仍已附加。按 Ctrl+P 切换到 {label}，或输入 /image remove。"
+}

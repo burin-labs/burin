@@ -24,7 +24,7 @@ final class SessionInputRuntimeIntegrationTests: XCTestCase {
             extraEnvironment: ["HARN_SECRET_PROVIDERS": "env", "BURIN_SKIP_KEYCHAIN": "1", "BURIN_SANDBOX_CONFIG": sandbox.path],
             sessionEnvironmentPolicy: .isolated
         )
-        let launcher = try XCTUnwrap(HarnVMBridge.findRuntimeLauncher(config: config))
+        let launcher = try XCTUnwrap(HarnVMBridge.findRuntimeLauncher())
         XCTAssertEqual(launcher.kind, .burin)
         let pipeline = root.appendingPathComponent("inputs.harn")
         try """

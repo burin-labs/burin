@@ -211,10 +211,7 @@ public class AgentPipelineRunner {
             spendingLimits: AgentSettings.load().spendingLimits.resolved,
             tracksWorkspaceCheckpoints: true
         )
-        guard let binaryPath = HarnVMBridge.findPreferredHarnBinary(
-            config: vmConfig,
-            preferGuardNeural: config.shouldPreferGuardNeuralRuntime()
-        ) else {
+        guard let binaryPath = HarnVMBridge.findHarnBinary(config: vmConfig) else {
             let msg = "Harn VM binary not found. Install harn or run scripts/fetch-harn.sh"
             del.agentDidFail(error: msg)
             reportPipelineFailure(message: msg, sessionID: nil, phase: "preflight.binary", env: env)
@@ -273,7 +270,7 @@ public class AgentPipelineRunner {
         defer { transcriptSessionId = nil }
 
         let pythonEnvironmentNotice = await HarnPythonEnvironmentStartup.notice(
-            launcher: HarnVMBridge.findRuntimeLauncher(config: preflight.vmConfig, preferGuardNeural: config.shouldPreferGuardNeuralRuntime()),
+            launcher: HarnVMBridge.findRuntimeLauncher(),
             projectRoot: env.projectRoot,
             mode: env.agentMode.rawValue.lowercased(),
             environment: preflight.vmConfig.extraEnvironment
@@ -653,13 +650,7 @@ public class AgentPipelineRunner {
         // or when the `security.default_posture` rollout flag supplies a stronger
         // default; otherwise the Harn runtime default (spotlight) stays in effect.
         if let securityMode = config.effectiveSecurityMode() {
-            var securityPolicy: [String: HarnValue] = ["mode": .string(securityMode.harnMode)]
-            if securityMode == .localMl,
-               let guardModel = config.securityGuardModel?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !guardModel.isEmpty {
-                securityPolicy["guard_model"] = .string(guardModel)
-            }
-            payload["security_policy"] = .dict(securityPolicy)
+            payload["security_policy"] = .dict(["mode": .string(securityMode.harnMode)])
         }
         if let verifyCommand = config.verifyCommand, !verifyCommand.isEmpty {
             payload["verify_command"] = .string(verifyCommand)

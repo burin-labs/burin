@@ -696,13 +696,6 @@
       "namespace": "workspace",
       "methods": [
         {
-          "name": "append_jsonl",
-          "headless": {
-            "supported": false,
-            "reason": "Deterministic filesystem writes are served by harn-hostlib."
-          }
-        },
-        {
           "name": "compare_swap_text",
           "headless": {
             "supported": true
