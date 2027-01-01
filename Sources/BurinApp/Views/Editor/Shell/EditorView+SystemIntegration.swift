@@ -46,6 +46,7 @@ extension EditorView {
             conversation.pendingSystemIntegrationAction = PendingSystemIntegrationAction(
                 action: action, generation: conversation.executionGeneration
             )
+            sayIfStillWaiting(action)
             if case .runAgentTask = action {
                 conversation.reserveProjectPrompt()
             }
@@ -56,6 +57,17 @@ extension EditorView {
         }
 
         performSystemIntegrationAction(action)
+    }
+
+    /// A project that does not finish opening must not leave the request unexplained.
+    private func sayIfStillWaiting(_ action: SystemIntegrationAction) {
+        Task { [weak conversation = self.conversation] in
+            try? await Task.sleep(for: SystemIntegrationActionHandler.patience)
+            guard conversation?.pendingSystemIntegrationAction?.action == action else { return }
+            NotificationManager.shared.addNotification(.info(
+                "The project is still opening", detail: "\(action.subject) opens when it is ready."
+            ))
+        }
     }
 
     func drainPendingSystemIntegrationAction() {

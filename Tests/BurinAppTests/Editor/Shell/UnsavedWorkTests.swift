@@ -352,13 +352,13 @@ final class UnsavedWorkTests: XCTestCase {
         XCTAssertEqual(Set(saved), [path("three/notes.txt"), path("three/more.txt")])
     }
 
-    /// Both windows load their chats in one place. The second took it over, and
-    /// the first stayed "opening" for good, with every file asked of it.
+    /// The second project once took over the place where the first loads its
+    /// chats. The first then stayed "opening" for good, with every file asked of it.
     func testAProjectFinishesOpeningWhileAnotherWindowOpensItsOwn() throws {
-        let (gate, sweep, slow) = (Gate(), ChatHistoryService.shared.retentionSweeper, path("one"))
-        defer { ChatHistoryService.shared.retentionSweeper = sweep }
-        ChatHistoryService.shared.retentionSweeper = { root in
-            if root == slow { await gate.pass() }
+        let (gate, slow) = (Gate(), ProjectServices.at(path("one")))
+        let sweep = slow.chatHistory.retentionSweeper
+        slow.chatHistory.retentionSweeper = { root in
+            await gate.pass()
             return try await sweep(root)
         }
         let first = try open("one")
@@ -373,6 +373,31 @@ final class UnsavedWorkTests: XCTestCase {
         wait(turns: 300) { request.follow(in: first) }
         XCTAssertNil(first.services.conversation.openingWorkspace, "the project never finished opening")
         XCTAssertTrue(request.follow(in: first), request.report)
+    }
+
+    func testAFileThatWaitsForItsProjectIsExplained() throws {
+        let patience = SystemIntegrationActionHandler.patience
+        SystemIntegrationActionHandler.patience = .milliseconds(200)
+        defer { SystemIntegrationActionHandler.patience = patience }
+        let (gate, slow) = (Gate(), ProjectServices.at(path("one")))
+        let sweep = slow.chatHistory.retentionSweeper
+        slow.chatHistory.retentionSweeper = { root in
+            await gate.pass()
+            return try await sweep(root)
+        }
+        let window = try open("one")
+        let request = ask(for: "one/more.txt", in: "one")
+        func isSaid() -> Bool {
+            NotificationManager.shared.notifications.contains {
+                $0.message == "The project is still opening" && $0.detail == "more.txt opens when it is ready."
+            }
+        }
+        wait(turns: 300) { isSaid() }
+        XCTAssertTrue(isSaid())
+        XCTAssertFalse(request.follow(in: window))
+        gate.letGo()
+        wait(turns: 300) { request.follow(in: window) }
+        XCTAssertTrue(request.follow(in: window), request.report)
     }
 
     // MARK: - Closing
@@ -555,7 +580,7 @@ final class UnsavedWorkTests: XCTestCase {
                 let conversation = windows[index].services.conversation
                 return "window \(index + 1) holds it until its project is open (still opening: "
                     + "\(conversation.openingWorkspace != nil), project: \(conversation.projectRoot), "
-                    + "chats of: \(ChatHistoryService.shared.projectRoot ?? "none"))"
+                    + "chats loaded: \(conversation.chatHistory.isLoaded))"
             }
             let notices = NotificationManager.shared.notifications.filter { !oldNotices.contains($0.id) }
             if let notice = notices.last(where: { $0.message.hasPrefix("Could not open") }) {
