@@ -80,7 +80,7 @@ final class EditorWindowRedrawTests: XCTestCase {
         }?.value)
         NotificationCenter.default.post(name: .previewTabPromote, object: nil, userInfo: ["filePath": document.filePath])
         settle(0.5)
-        try expect(bodies: 0, changing: tabBar) { step in document.content += "edit \(step)" }
+        try expect(bodies: 0, changing: tabBar) { step in document.change(to: document.content + "edit \(step)", basedOn: document.content) }
         try expect(bodies: 0, changing: belowBreadcrumbs) { _ in document.isDeletedOnDisk = true }
     }
 

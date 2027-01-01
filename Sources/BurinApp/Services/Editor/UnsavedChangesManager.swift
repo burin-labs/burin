@@ -59,18 +59,8 @@ final class UnsavedChangesManager: ObservableObject {
 
         switch response {
         case .alertFirstButtonReturn:
-            // Save all synchronously (we're on the main thread during quit)
-            for (_, doc) in unsaved {
-                // Save synchronously using the file content we already have
-                if let content = doc.content.data(using: .utf8) {
-                    let url = URL(fileURLWithPath: doc.filePath)
-                    do {
-                        try content.write(to: url, options: .atomic)
-                    } catch {
-                        unsavedChangesLog.error("Failed to write unsaved document during quit prompt \(doc.filePath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-                    }
-                }
-            }
+            // One that could not be saved, or that changed on disk, keeps the app open.
+            guard saveAll(unsaved.map(\.doc)) else { return .terminateCancel }
             clearCache()
             return .terminateNow
 
@@ -86,6 +76,16 @@ final class UnsavedChangesManager: ObservableObject {
         default:
             return .terminateCancel
         }
+    }
+
+    /// Saves every one it can; false if any is left.
+    func saveAll(_ documents: [DocumentModel]) -> Bool {
+        let failed = documents.filter { !$0.saveNow() }
+        for document in failed where document.conflict == nil {
+            NotificationManager.shared.addNotification(
+                .error("Could not save \(document.fileName)", detail: document.lastError ?? ""))
+        }
+        return failed.isEmpty
     }
 
     // MARK: - Untitled file detection
