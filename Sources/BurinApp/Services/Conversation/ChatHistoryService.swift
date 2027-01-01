@@ -551,7 +551,11 @@ final class ChatHistoryService: ObservableObject {
         let receipt = try await NativeHistoryRetention.clear(projectRoot: projectRoot)
         SpotlightIndexingService.shared.removeAllConversations(projectRoot: projectRoot)
         // A reload keeps chats the store does not list, and these were deleted.
+        let deleted = conversations
         conversations = []
+        for chat in deleted {
+            deletions.send(.init(chatID: chat.id, sessionID: chat.canonicalSessionID, stage: .finished(wasOpen: false)))
+        }
         activeConversationId = nil
         await loadConversations()
         resumableConversationId = nil

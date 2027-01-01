@@ -212,10 +212,11 @@ final class ChatHistoryReloadTests: XCTestCase {
         try await relaunch { _ in throw LocalAgentServerError.transport("no server") }
         let chat = try XCTUnwrap(history.activeConversationId)
         try await waitUntil("the read to fail") { self.history.unreadChats[chat] == .failed }
-        await settle()
+        try await waitUntil("the pane to say so") {
+            guard let words = try? self.words() else { return false }
+            return words.localizedCaseInsensitiveContains("could not be loaded") && words.contains("Retry")
+        }
         XCTAssertTrue(manager.entries.isEmpty)
-        XCTAssertTrue(try words().localizedCaseInsensitiveContains("could not be loaded"))
-        XCTAssertTrue(try words().contains("Retry"))
         XCTAssertFalse(panel(for: manager).canTakeImport, "the import could not be saved")
 
         // Every way the pane saves, and a new turn, all while nothing is loaded.

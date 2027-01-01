@@ -477,12 +477,15 @@ final class TwoProjectsTests: XCTestCase {
     }
 
     private func sessions(holding text: String, in pane: Pane) throws -> [String] {
+        try sessions("SELECT DISTINCT session_id FROM session_events WHERE instr(payload_json, '\(text)') > 0", in: pane)
+    }
+
+    private func sessions(_ sql: String, in pane: Pane) throws -> [String] {
         var database: OpaquePointer?
         let path = HarnCanonicalSessionStore(projectRoot: pane.folder).databaseURL.path
         XCTAssertEqual(sqlite3_open_v2(path, &database, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         defer { sqlite3_close(database) }
         var statement: OpaquePointer?
-        let sql = "SELECT DISTINCT session_id FROM session_events WHERE instr(payload_json, '\(text)') > 0"
         XCTAssertEqual(sqlite3_prepare_v2(database, sql, -1, &statement, nil), SQLITE_OK)
         defer { sqlite3_finalize(statement) }
         var ids: [String] = []
@@ -505,10 +508,11 @@ extension TwoProjectsTests {
 
         pane.history.deleteConversation(id: other)
         try await waitUntil("the last chat to go") { pane.history.conversations.isEmpty }
-        await settle(1)
+        // Long enough for anything the pane still runs for the chat to end.
+        await settle(6)
         XCTAssertTrue(pane.manager.entries.isEmpty)
         XCTAssertNil(pane.manager.representedSessionID)
-        XCTAssertTrue(try stored(in: pane).isEmpty)
+        XCTAssertEqual(try stored(in: pane).map(\.id), [], "a deleted chat must not come back")
     }
 
     func testTheDispatchersNextMessageAfterADeletionGoesToTheChatItShows() async throws {
@@ -539,5 +543,87 @@ extension TwoProjectsTests {
         DispatcherConversationController.restore(conversation: pane.manager, chatHistory: pane.history, id: row)
         try await waitUntil("\(question) on screen") { pane.questions == [question] }
         return row
+    }
+}
+
+// MARK: - Nothing brings a deleted chat back
+
+/// A pane that lets go of a chat must not run anything for it: a run creates
+/// the session it is given.
+extension TwoProjectsTests {
+    func testAChatDeletedFromTheMainPaneStaysDeleted() async throws {
+        let pane = try await open("alpha")
+        try await deleteChats(in: pane) { question in
+            try await self.chat(question, in: pane)
+            return pane.manager
+        }
+    }
+
+    func testAChatDeletedFromTheDispatcherStaysDeleted() async throws {
+        let pane = try await open("alpha", isDispatcher: true)
+        try await deleteChats(in: pane) { question in
+            _ = try await self.dispatcherChat(question, in: pane)
+            return pane.manager
+        }
+    }
+
+    func testAChatDeletedFromASidePaneStaysDeleted() async throws {
+        let pane = try await open("alpha")
+        let side = pane.panel.makeBlankPane(index: 2).conversation
+        defer { side.workspaceRuntime.retire() }
+        try await deleteChats(in: pane) { question in
+            side.representedSessionID = try await StoredChats.add(question, reply: Self.reply, to: pane.folder)
+            await pane.history.loadConversations()
+            return side
+        }
+    }
+
+    func testClearingTheProjectsHistoryLeavesNoChatBehind() async throws {
+        let pane = try await open("alpha")
+        let side = pane.panel.makeBlankPane(index: 2).conversation
+        defer { side.workspaceRuntime.retire() }
+        try await chat("In the main pane", in: pane)
+        try await setGoal(in: pane.manager)
+        side.representedSessionID = try await StoredChats.add("In the side pane", reply: Self.reply, to: pane.folder)
+        await pane.history.loadConversations()
+        try await setGoal(in: side)
+        let sessions = try [pane.manager, side].map { try XCTUnwrap($0.representedSessionID) }
+
+        _ = try await pane.history.forgetProjectHistory(projectRoot: pane.folder.path)
+        pane.manager.clearConversation()
+        XCTAssertNil(side.representedSessionID)
+        try await assertGone(sessions, from: pane)
+    }
+
+    /// One chat without a goal and one with, because clearing a goal writes.
+    private func deleteChats(in pane: Pane, open: (String) async throws -> ConversationManager) async throws {
+        var deleted: [String] = []
+        for question in ["No goal", "With a goal"] {
+            let manager = try await open(question)
+            let session = try XCTUnwrap(manager.representedSessionID)
+            if question == "With a goal" { try await setGoal(in: manager) }
+            let row = try XCTUnwrap(pane.history.conversations.first { $0.canonicalSessionID == session }?.id)
+            pane.history.deleteConversation(id: row)
+            try await waitUntil("the chat to go") { pane.history.conversation(id: row) == nil }
+            XCTAssertNil(manager.activeSessionGoal)
+            XCTAssertNotEqual(manager.representedSessionID, session)
+            deleted.append(session)
+        }
+        try await assertGone(deleted, from: pane)
+    }
+
+    private func setGoal(in manager: ConversationManager) async throws {
+        manager.handleGoalCommand("/goal set Ship it")
+        try await waitUntil("the goal") { manager.activeSessionGoal?.objective == "Ship it" }
+    }
+
+    private func assertGone(_ deleted: [String], from pane: Pane) async throws {
+        // Long enough for anything a pane still runs for a chat to end.
+        await settle(6)
+        let stored = try Set(sessions("SELECT id FROM sessions", in: pane))
+        XCTAssertEqual(stored.intersection(deleted), [], "a deleted chat must not come back")
+        await pane.history.loadConversations()
+        let listed = Set(pane.history.conversations.compactMap(\.canonicalSessionID))
+        XCTAssertEqual(listed.intersection(deleted), [], "nor show in the list")
     }
 }
