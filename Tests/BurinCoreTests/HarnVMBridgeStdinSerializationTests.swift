@@ -13,6 +13,9 @@
 import XCTest
 @testable import BurinCore
 
+/// How often the signal came that ends a process by default.
+nonisolated(unsafe) private var closedPipeSignals: Int32 = 0
+
 final class HarnVMBridgeStdinSerializationTests: XCTestCase {
     override func tearDown() {
         ProviderRegistry.shared.resetToBundledCatalog()
@@ -52,6 +55,51 @@ final class HarnVMBridgeStdinSerializationTests: XCTestCase {
                        "an already-queued cancel must not be overtaken by a later host response")
         vm.close()
         _ = await vm.waitForExit()
+    }
+
+    /// The app turns this signal off when it starts. Any other process with a
+    /// bridge, such as a test alone in its own, ended at the first late answer.
+    func testAnAnswerToAProgramThatNoLongerReadsDoesNotEndThisProcess() async throws {
+        let files = try makeFakeHarnFiles(for: self, prefix: "harn-stdin-closed-")
+        try """
+        import json, os, sys, time
+
+        def send(message):
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\\n")
+            sys.stdout.flush()
+
+        for line in sys.stdin:
+            message = json.loads(line)
+            if message.get("method") == "session/prompt":
+                os.close(0)
+                send({"id": 1, "method": "host/call", "params": {
+                    "sessionId": "test-session", "name": "late",
+                    "promptCorrelation": {"messageId": message["params"].get("messageId")}}})
+                time.sleep(60)
+            if "id" in message:
+                send({"id": message["id"], "result": {"sessionId": "test-session"}})
+        """.write(to: files.script, atomically: true, encoding: .utf8)
+        // For a folder that is not trusted, Burin first asks Git about it, and that turns the signal off too.
+        let vm = makeHarnTestBridge(binaryPath: "/usr/bin/python3", config: HarnVMConfig(
+            timeoutSeconds: 60, launchArgumentsPrefix: [files.script.path], folderIsTrusted: true
+        ))
+        let asked = expectation(description: "the program asks")
+        vm.onRequest = { _ in
+            asked.fulfill()
+            return .null
+        }
+
+        closedPipeSignals = 0
+        signal(SIGPIPE) { _ in closedPipeSignals += 1 }
+        defer { ProcessSignalSupport.ignoreSIGPIPE() }
+        let reply = Task { try await vm.start(pipelinePath: files.pipeline.path, task: "test", projectRoot: files.directory.path) }
+        await fulfillment(of: [asked], timeout: 30)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(vm.isRunning, "the program has to be there, with its end closed")
+        vm.cancel()
+        _ = await vm.waitForExit()
+        _ = try? await reply.value
+        XCTAssertEqual(closedPipeSignals, 0, "a write would have ended this process")
     }
 
     /// Fire many large reminder notifications from concurrent threads and

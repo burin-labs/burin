@@ -1,5 +1,7 @@
 "Trust this folder to use Git here." = "Чтобы использовать здесь Git, отметьте папку как доверенную.";
 "Trust this folder to run its code." = "Чтобы запускать код папки, отметьте её как доверенную.";
+"Burin stopped this reply because the folder is no longer trusted." = "Burin остановил этот ответ, потому что папка больше не доверенная.";
+"A server it started in the background may still be running." = "Сервер, запущенный в фоновом режиме, возможно, ещё работает.";
 "Code intelligence is off until you trust it." = "Помощь с кодом выключена, пока папка не отмечена как доверенная.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Здесь появятся вопросы агентов, запросы на одобрение, а также завершенные, неудачные и пропущенные сеансы рабочих процессов.";
 "Back to Workflows" = "Назад к рабочим процессам";

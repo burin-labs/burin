@@ -260,6 +260,8 @@ public struct HookExecutionRequest: @unchecked Sendable {
     public let candidatePaths: [String]
     public let payload: [String: Any]
     public let restrictions: HookCommandRestrictions?
+    /// Set when a reply asks for the hook: whether that reply still runs.
+    var isWanted: (@Sendable () -> Bool)?
 
     public init(
         event: HookEvent,

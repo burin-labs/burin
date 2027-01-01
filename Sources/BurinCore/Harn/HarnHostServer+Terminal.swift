@@ -71,9 +71,17 @@ extension HarnHostServer {
         proc.standardError = errPipe
 
         do {
-            try ChildProcessLaunch.launch(proc)
-            ProcessSignalSupport.isolateInOwnProcessGroup(pid: proc.processIdentifier)
-            let termId = "term-\(proc.processIdentifier)"
+            let launched: String? = try startedTerminals.withLock { terminals in
+                guard terminals != nil, HostRequest.refusal == nil else { return nil }
+                try ChildProcessLaunch.launch(proc)
+                ProcessSignalSupport.isolateInOwnProcessGroup(pid: proc.processIdentifier)
+                let termId = "term-\(proc.processIdentifier)"
+                terminals?[termId] = proc
+                return termId
+            }
+            guard let termId = launched else {
+                return .object(["error": .string(HostRequest.stopped), "is_error": .bool(true)])
+            }
             Self.terminalsLock.lock()
             Self.terminals[termId] = proc
             Self.terminalsLock.unlock()
@@ -81,6 +89,15 @@ extension HarnHostServer {
         } catch {
             return .object(["error": .string(error.localizedDescription)])
         }
+    }
+
+    /// Ends the commands this reply started here, at once, and starts no more.
+    public func endTerminals() {
+        let started = startedTerminals.withLock { terminals in
+            defer { terminals = nil }
+            return terminals ?? [:]
+        }
+        started.values.forEach(StartedPrograms.end)
     }
 
     func handleTerminalWaitForExit(params: ACPValue?) async -> ACPValue {
