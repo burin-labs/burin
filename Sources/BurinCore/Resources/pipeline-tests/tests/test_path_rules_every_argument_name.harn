@@ -27,6 +27,7 @@ import { AutoModelRoute } from "../../pipelines/lib/runtime/auto-model-ladder"
 import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
 import { planned_change_arguments } from "../../pipelines/lib/tools/checked-change"
 import { burin_tool_caller } from "../../pipelines/lib/tools/middleware"
+import { checked_path_arguments } from "../../pipelines/lib/tools/path-arguments"
 import { select_tools } from "../../pipelines/lib/tools/surface"
 import { sh, with_repository } from "./repository_commit_checks_test_helpers"
 import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
@@ -967,6 +968,60 @@ pipeline test_burins_own_folder_is_closed_in_every_project(harness: Harness) {
       assert(select_files_to_show(harness, OWN_CLOSED).withheld == OWN_CLOSED, "never in a result")
       assert(text_to_show(harness, "own/config.json") == "", "nor in a prompt")
       assert(call("look", {file: "mine.txt"}).contains("open-"), "other files stay open")
+    },
+  )
+}
+
+/** The app writes files for a run that has no access to Burin's folder itself. */
+pipeline test_burins_folder_stays_closed_when_the_run_cannot_reach_it(harness: Harness) {
+  with_own_folder(
+    harness,
+    "one",
+    { _call, base ->
+      const root = path_join(base, "one")
+      sh(harness, root, "ln -s ../own/config.json link.json && ln -s ../own/skills skills")
+      const refusal = { tool, path -> checked_path_arguments(harness, tool, {path: path}).refusal }
+      harness.runtime.with_execution_policy(
+        {workspace_roots: [root]},
+        { ->
+          const hidden = try {
+            harness.fs.read_text(path_join(base, "own/config.json"))
+          }
+          assert(is_err(hidden), "the run can't reach the folder")
+          for path in OWN_CLOSED {
+            for name in [
+              path_join(base, path),
+              path_join(base, path).replace("/own/", "/OWN/"),
+              "../" + path,
+              path_join(root, "sub/../../" + path),
+            ] {
+              for tool in ["look", "edit", "delete"] {
+                const answer = refusal(tool, name)
+                assert(answer.contains("own folder"), "${tool} ${name}: ${answer}")
+              }
+            }
+          }
+          for link in ["link.json", "skills/a/SKILL.md", "skills/new.md"] {
+            const answer = refusal("edit", link)
+            assert(answer.contains("can't be resolved"), link + ": " + answer)
+          }
+          for path in ["mine.txt", "new/file.txt", path_join(root, "mine.txt")] {
+            assert(refusal("edit", path) == "", path + ": " + refusal("edit", path))
+          }
+        },
+      )
+      // A run that reaches the skills alone can read them and change nothing.
+      const skill = path_join(base, "own/skills/a/SKILL.md")
+      harness.runtime.with_execution_policy(
+        {workspace_roots: [root, path_join(base, "own/skills")]},
+        { ->
+          assert(refusal("look", skill) == "", refusal("look", skill))
+          const answer = refusal("edit", skill)
+          assert(answer.contains("is in Burin's own folder"), answer)
+          // `skills` is a link here, and links out of the project have their own rule.
+          assert(refusal("edit", "skills/a/SKILL.md") != "", "nor through a link")
+        },
+      )
     },
   )
 }
