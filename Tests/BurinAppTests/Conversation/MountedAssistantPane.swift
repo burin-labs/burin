@@ -57,6 +57,13 @@ enum AssistantPaneFixture {
     }
 }
 
+extension TranscriptView {
+    /// The rows' views, for tests that look into them: they can't look into a native list.
+    var rowStack: some View {
+        VStack { ForEach(rows, id: \.id) { $0.content() } }
+    }
+}
+
 @MainActor
 final class MountedAssistantPane {
     let manager: ConversationManager
@@ -65,7 +72,6 @@ final class MountedAssistantPane {
     let host: NSHostingView<AnyView>
     private let suite = "AssistantPane-\(UUID().uuidString)"
     private(set) var replyID = UUID()
-    private var jump: ((String) -> Void)?
 
     init(messageCount: Int, project: String = "", size: CGSize = CGSize(width: 420, height: 760), dark: Bool = false) throws {
         let defaults = try XCTUnwrap(TestUserDefaults.suite(suite))
@@ -79,10 +85,7 @@ final class MountedAssistantPane {
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         host.rootView = AnyView(
-            ScrollViewReader { [weak self, manager] proxy in
-                LLMPanelView(conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore())
-                    .onAppear { self?.jump = { proxy.scrollTo($0) } }
-            }
+            LLMPanelView(conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore())
                 .frame(width: size.width, height: size.height)
                 // The editor window puts the pane on this surface.
                 .background(ThemeManager.shared.builtInColors(for: dark ? .dark : .light).panelBackground)
@@ -142,13 +145,9 @@ final class MountedAssistantPane {
 
     // MARK: Scrolling
 
-    func scrollView() throws -> NSScrollView {
-        try XCTUnwrap(views(TranscriptScrollProbe.ProbeView.self).first?.enclosingScrollView)
-    }
+    func scrollView() throws -> TranscriptListView { try XCTUnwrap(views(TranscriptListView.self).first) }
 
-    func follower() throws -> TranscriptScrollFollower {
-        try XCTUnwrap(views(TranscriptScrollProbe.ProbeView.self).first).follower
-    }
+    func follower() throws -> TranscriptFollower { try scrollView().follower }
 
     func offset() throws -> CGFloat { try scrollView().contentView.bounds.minY }
 
@@ -174,7 +173,7 @@ final class MountedAssistantPane {
 
     /// The jump the VoiceOver timeline makes.
     func jump(to entry: ChatEntry) throws {
-        try XCTUnwrap(jump)("entry-\(entry.id.uuidString)")
+        try scrollView().jump(to: "entry-\(entry.id.uuidString)")
         settle()
     }
 
