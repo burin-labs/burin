@@ -149,27 +149,6 @@ class RecentProjectsManager: ObservableObject {
 
     // MARK: - Helpers
 
-    /// Returns a human-readable relative time string (e.g. "2 hours ago")
-    static func relativeTime(from date: Date, now: Date = Date()) -> String {
-        let interval = now.timeIntervalSince(date)
-        let seconds = Int(interval)
-
-        if seconds < 60 { return "Just now" }
-        let minutes = seconds / 60
-        if minutes < 60 { return "\(minutes)m ago" }
-        let hours = minutes / 60
-        if hours < 24 { return "\(hours)h ago" }
-        let days = hours / 24
-        if days < 7 { return "\(days)d ago" }
-        let weeks = days / 7
-        if weeks < 4 { return "\(weeks)w ago" }
-
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        return formatter.string(from: date)
-    }
-
     /// Truncates a path for display, e.g. ~/projects/my-app
     static func displayPath(_ path: String) -> String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
