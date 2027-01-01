@@ -11,8 +11,6 @@ final class SettingsWindowTests: XCTestCase {
     private let second = ConversationManager()
 
     override func setUp() async throws {
-        // Parallel test processes share saved sizes, so each needs its own name.
-        SettingsWindow.frameName = "burin.settings.test.\(ProcessInfo.processInfo.processIdentifier)"
         project.isReleasedWhenClosed = false
         settings.window?.close()
         settings.follow(first, in: project)

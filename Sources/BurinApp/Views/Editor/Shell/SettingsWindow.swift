@@ -96,8 +96,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    /// The name the window's size is saved under. Tests replace it.
-    static var frameName = "burin.settings"
+    /// The name the window's size is saved under.
+    static let frameName = "burin.settings"
     static let openingSize = CGSize(width: 900, height: 640)
 
     private func makeWindow() -> NSWindow {
