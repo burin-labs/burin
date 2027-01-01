@@ -102,16 +102,4 @@ public enum FuzzyMatcher {
         }
         return 0
     }
-
-    /// Find the best fuzzy matches for `query` in a list of candidates.
-    /// Returns up to `limit` results sorted by score descending.
-    public static func bestMatches(query: String, candidates: [String], limit: Int = 3) -> [String] {
-        var scored: [(name: String, score: Int)] = []
-        for candidate in candidates {
-            if let result = match(pattern: query, text: candidate) {
-                scored.append((candidate, result.score))
-            }
-        }
-        return scored.sorted { $0.score > $1.score }.prefix(limit).map(\.name)
-    }
 }

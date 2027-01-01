@@ -125,7 +125,6 @@ extension EditorView {
         caret.move(toLine: line, column: column, in: file)
         if services.window?.isBehindAnotherProject != true {
             EditorStateProvider.shared.cursorLine = line
-            EditorStateProvider.shared.cursorColumn = column
         }
         // The other half of a split can show another file.
         guard file == selectedFilePath else { return }

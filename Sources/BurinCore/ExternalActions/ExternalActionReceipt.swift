@@ -19,23 +19,6 @@ public enum ExternalActionLedgerError: Error, LocalizedError {
     }
 }
 
-// Source-compatible names for the generated contract. These are aliases, not
-// host-owned wire models: Harn remains the only semantic owner.
-public typealias ExternalActionActivityActor = HarnExternalActionActor
-public typealias ExternalActionActivityRequester = HarnExternalActionRequester
-public typealias ExternalActionActivityPolicyEvaluation = HarnExternalActionPolicyEvaluation
-public typealias ExternalActionActivityDecision = HarnExternalActionDecision
-public typealias ExternalActionActivityAuthorization = HarnExternalActionAuthorizationRecord
-public typealias ExternalActionActivityDisclosure = HarnExternalActionDisclosureReceipt
-public typealias ExternalActionActivityDispatch = HarnExternalActionDispatchRecord
-public typealias ExternalActionActivityReconciliation = HarnExternalActionReconciliationRecord
-public typealias ExternalActionDisclosureSource = HarnExternalActionDisclosureSource
-public typealias ExternalActionReceiptOutcome = HarnExternalActionOutcome
-public typealias ExternalActionReceiptStatus = HarnExternalActionReceiptStatus
-public typealias ExternalActionReceiptError = HarnExternalActionError
-public typealias ExternalActionReceiptReconciliation = HarnExternalActionReceiptReconciliation
-public typealias ExternalActionRetryLink = HarnExternalActionRetryLink
-public typealias ExternalActionReceiptRecord = HarnExternalActionReceipt
 public typealias ExternalActionActivityRecord = HarnExternalActionActivityRecord
 
 public struct ExternalActionRecordRequest: Codable, Equatable, Sendable {
@@ -81,8 +64,6 @@ public struct ActivityLedgerView: Codable, Equatable, Sendable {
         self.entries = entries
     }
 }
-
-public typealias ExternalActionLedgerView = ActivityLedgerView
 
 public struct ExternalActionSpendTotal: Codable, Equatable, Sendable {
     public let currency: String
