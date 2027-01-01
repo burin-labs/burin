@@ -91,13 +91,13 @@ final class RunConfigurationManagerTests: XCTestCase {
         }
         XCTAssertNotNil(tuiDev)
         XCTAssertEqual(tuiDev?.workingDirectory, tuiDir)
-        XCTAssertEqual(manager.configurationToRun(activeFilePath: activeFile)?.id, tuiDev?.id)
+        XCTAssertEqual(manager.configurationToRun(in: tempDir, activeFilePath: activeFile)?.id, tuiDev?.id)
 
         let tuiTest = try XCTUnwrap(manager.configurations.first {
             $0.name == "tui: npm: test" && $0.command == "npm test"
         })
         manager.selectConfiguration(id: tuiTest.id)
-        XCTAssertEqual(manager.configurationToRun(activeFilePath: activeFile)?.id, tuiTest.id)
+        XCTAssertEqual(manager.configurationToRun(in: tempDir, activeFilePath: activeFile)?.id, tuiTest.id)
     }
 
     func testCustomConfigurationsPersistAcrossManagerInstances() async {

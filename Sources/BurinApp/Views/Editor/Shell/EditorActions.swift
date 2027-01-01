@@ -774,7 +774,7 @@ extension EditorView {
     func launchPreferredRunConfiguration() {
         guard canLaunchProjectCommand() else { return }
         let manager = RunConfigurationManager.shared
-        guard let config = manager.configurationToRun(activeFilePath: selectedFilePath) else {
+        guard let config = manager.configurationToRun(in: fileSystem.rootPath, activeFilePath: selectedFilePath) else {
             NotificationManager.shared.addNotification(.info("No run configuration is available for this project."))
             return
         }
