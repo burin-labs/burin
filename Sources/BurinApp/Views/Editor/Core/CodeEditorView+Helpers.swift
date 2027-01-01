@@ -366,8 +366,10 @@ extension CodeEditorView {
             handleRenameSymbol(action: action, line: line, character: character)
         case .hoverInfo(let path, let line, let character):
             Task {
-                if let result = await lspManager.hover(path: path, line: line, character: character) {
+                if let result = await lspManager.hover(path: path, line: line, character: character), !result.contents.isEmpty {
                     HoverTooltipWindow.showAtCaret(HoverMarkdownParser.parse(result.contents, language: language))
+                } else {
+                    HoverTooltipWindow.showAnswer(String(localized: "No information"))
                 }
             }
         case .openFile(let path, let line):

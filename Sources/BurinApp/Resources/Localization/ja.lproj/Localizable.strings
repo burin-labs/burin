@@ -1923,6 +1923,7 @@
 "No harn.toml found in this workspace." = "このワークスペースに harn.toml が見つかりません。";
 "No hypothesis selected" = "仮説が選択されていません";
 "No importable settings found for this editor." = "このエディタにインポート可能な設定は見つかりませんでした。";
+"No information" = "情報がありません";
 "No inline diff summary" = "インライン差分の要約はありません";
 "No inline preview available — this repair will be requested from the server." = "インラインプレビューは利用できません — この修復はサーバーに要求されます。";
 "No install recipe for %@ on this OS." = "この OS には %1$@ 用のインストールレシピがありません。";

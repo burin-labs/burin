@@ -1923,6 +1923,7 @@
 "No harn.toml found in this workspace." = "此工作区中未找到 harn.toml。";
 "No hypothesis selected" = "未选择假设";
 "No importable settings found for this editor." = "未找到可导入到此编辑器的设置。";
+"No information" = "没有信息";
 "No inline diff summary" = "无内联差异摘要";
 "No inline preview available — this repair will be requested from the server." = "没有可用的内联预览 — 此修复将向服务器请求。";
 "No install recipe for %@ on this OS." = "此操作系统上没有适用于 %1$@ 的安装配方。";

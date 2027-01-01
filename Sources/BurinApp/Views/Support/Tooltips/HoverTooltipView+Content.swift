@@ -314,6 +314,8 @@ class HoverTooltipNSView: NSView {
 
 class HoverTooltipWindow: NSPanel {
     static var current: HoverTooltipWindow?
+    /// Asked for with a key, so letting go of Command must not close it.
+    private(set) var isAtCaret = false
 
     init(content: HoverTooltipContent, at point: NSPoint, in parentWindow: NSWindow) {
         super.init(
@@ -390,6 +392,7 @@ class HoverTooltipWindow: NSPanel {
               let window = textView.window else { return }
         let caret = textView.firstRect(forCharacterRange: textView.selectedRange(), actualRange: nil)
         show(content, at: NSPoint(x: caret.minX, y: caret.maxY), in: window)
+        current?.isAtCaret = true
     }
 
     /// One line that closes by itself, or earlier at the next key.

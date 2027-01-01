@@ -1923,6 +1923,7 @@
 "No harn.toml found in this workspace." = "이 작업 공간에서 harn.toml을 찾을 수 없습니다.";
 "No hypothesis selected" = "선택된 가설이 없습니다";
 "No importable settings found for this editor." = "이 편집기에서 가져올 수 있는 설정을 찾지 못했습니다.";
+"No information" = "정보 없음";
 "No inline diff summary" = "인라인 diff 요약 없음";
 "No inline preview available — this repair will be requested from the server." = "사용 가능한 인라인 미리보기가 없습니다 — 이 수리는 서버에 요청됩니다.";
 "No install recipe for %@ on this OS." = "이 운영체제에는 %1$@에 대한 설치 레시피가 없습니다.";

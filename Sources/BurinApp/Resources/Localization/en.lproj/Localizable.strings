@@ -1923,6 +1923,7 @@
 "No harn.toml found in this workspace." = "No harn.toml found in this workspace.";
 "No hypothesis selected" = "No hypothesis selected";
 "No importable settings found for this editor." = "No importable settings found for this editor.";
+"No information" = "No information";
 "No inline diff summary" = "No inline diff summary";
 "No inline preview available — this repair will be requested from the server." = "No inline preview available — this repair will be requested from the server.";
 "No install recipe for %@ on this OS." = "No install recipe for %1$@ on this OS.";
