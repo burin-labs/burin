@@ -42,17 +42,13 @@ extension NativeCodeEditorView.Coordinator {
     /// Another window, an agent, a rename or a formatter changed the document.
     func documentDidChange() {
         guard !isUpdatingFromTextView, let document else { return }
-        // An undo in the other pane must not be recorded as part of itself.
-        if let undo = textView?.undoManager, undo.isUndoing || undo.isRedoing { return catchUpSoon() }
         takeDocumentText(document.content)
     }
 
-    /// Not now: this editor is in the middle of an edit of its own, and what
-    /// others changed must be an undo step apart from it.
+    /// Not now: this editor is in the middle of an edit of its own.
     func catchUpSoon() {
         RunLoop.main.cancelPerform(#selector(catchUp), target: self, argument: nil)
-        RunLoop.main.perform(#selector(catchUp), target: self, argument: nil,
-                             order: NSUndoCloseGroupingRunLoopOrdering + 1, modes: [.common])
+        RunLoop.main.perform(#selector(catchUp), target: self, argument: nil, order: 0, modes: [.common])
     }
 
     @objc private func catchUp() {
@@ -66,7 +62,17 @@ extension NativeCodeEditorView.Coordinator {
         guard let textView, !isUpdatingFromTextView, !textView.hasMarkedText(),
               !documentText.isSameText(as: newText) else { return }
         guard currentText.isSameText(as: documentText) else { return catchUpSoon() }
-        if let documentView { documentView.keepingPlace { takeOutsideChange(newText) } } else { takeOutsideChange(newText) }
+        var firstChange: NSRange?
+        if let documentView {
+            documentView.keepingPlace { firstChange = takeOutsideChange(newText) }
+        } else {
+            firstChange = takeOutsideChange(newText)
+        }
+        if let firstChange, isGoingThroughHistory {
+            // Show what it did. Other panes stay put.
+            textView.setSelectedRange(NSRange(location: NSMaxRange(firstChange), length: 0))
+            textView.scrollRangeToVisible(firstChange)
+        }
         invalidateHighlighting()
         if !foldedLines.isEmpty {
             applyFoldVisuals()
@@ -81,14 +87,14 @@ extension NativeCodeEditorView.Coordinator {
     }
 
     /// Makes the text view show `newText`, which came from outside: a reload, an
-    /// agent, a rename, the other pane. Only what differs is replaced, as one
-    /// undo step. Replacing everything unseen by the undo manager would leave
-    /// earlier steps pointing at the wrong text.
-    func takeOutsideChange(_ newText: String) {
-        guard let textView else { return }
+    /// agent, a rename, the other pane, undo. Only what differs is replaced.
+    /// Returns where the first change now is.
+    @discardableResult
+    func takeOutsideChange(_ newText: String) -> NSRange? {
+        guard let textView else { return nil }
         documentText = newText
         let changes = TextMerge.replacements(from: currentText, to: newText)
-        guard !changes.isEmpty else { return }
+        guard let first = changes.first else { return nil }
         // Last first, so that each change's place still counts from the old text.
         let selections = textView.burinSelectedRanges.map { changes.reversed().reduce($0) { $0.moved(by: $1) } }
         isTakingOutsideChange = true
@@ -104,6 +110,7 @@ extension NativeCodeEditorView.Coordinator {
         textView.breakUndoCoalescing()
         textView.setBurinSelectedRanges(selections)
         isTakingOutsideChange = false
+        return NSRange(location: first.range.location, length: first.text.utf16.count)
     }
 
     private func sendTextToDocument() {
@@ -112,7 +119,7 @@ extension NativeCodeEditorView.Coordinator {
         let base = documentText
         documentText = content
         isUpdatingFromTextView = true
-        if let document { document.change(to: content, basedOn: base) } else { text = content }
+        if let document { document.change(to: content, basedOn: base, by: self) } else { text = content }
         isUpdatingFromTextView = false
         if let document, !document.content.isSameText(as: content) { catchUpSoon() }
     }

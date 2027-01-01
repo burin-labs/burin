@@ -406,11 +406,41 @@ final class NativeEditorTextView: NSTextView {
         editorCoordinator?.contextMenu(for: self, event: event) ?? super.menu(for: event)
     }
 
+    /// Steps belong to the document, not to one of its editors. AppKit would
+    /// record its own in any manager it finds here, so `undoManager` is nil and
+    /// the commands are answered directly. Text without a document, as in a
+    /// notebook cell, uses its window's history.
+    private var history: UndoManager? { editorCoordinator?.document?.undoManager ?? undoManager }
+
+    @objc func undo(_ sender: Any?) { goThroughHistory { $0.undo() } }
+    @objc func redo(_ sender: Any?) { goThroughHistory { $0.redo() } }
+
+    private func goThroughHistory(_ move: (UndoManager) -> Void) {
+        guard let history else { return }
+        editorCoordinator?.isGoingThroughHistory = true
+        move(history)
+        editorCoordinator?.isGoingThroughHistory = false
+    }
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(undo(_:)):
+            menuItem.title = history?.undoMenuItemTitle ?? menuItem.title
+            return history?.canUndo ?? false
+        case #selector(redo(_:)):
+            menuItem.title = history?.redoMenuItemTitle ?? menuItem.title
+            return history?.canRedo ?? false
+        default: return super.validateMenuItem(menuItem)
+        }
+    }
+
     /// Also when an input method gives up what it was composing, which AppKit
     /// does not report as a change of text.
     override func unmarkText() {
+        // AppKit also calls this on ordinary keys.
+        let wasComposing = hasMarkedText()
         super.unmarkText()
-        editorCoordinator?.catchUpSoon()
+        if wasComposing { editorCoordinator?.catchUpSoon() }
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
