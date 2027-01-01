@@ -91,6 +91,11 @@ struct InlineEditResultView: View {
                     .font(.burin(BurinFontSize.body, weight: .medium, design: .monospaced))
                     .foregroundColor(BurinColors.accent)
                 Spacer()
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(edited, forType: .string)
+                }
+                .font(.burin(BurinFontSize.label, weight: .medium))
                 Button("Accept", action: onAccept)
                     .font(.burin(BurinFontSize.label, weight: .medium))
                     .foregroundColor(.green)
