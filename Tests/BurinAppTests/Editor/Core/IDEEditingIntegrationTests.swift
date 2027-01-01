@@ -24,9 +24,12 @@ final class IDEEditingIntegrationTests: XCTestCase {
         document.change(to: original, basedOn: document.content)
         XCTAssertTrue(document.hasUnsavedChanges)
         document.project = directory.path
-        func run() -> CrashCopies { CrashCopies(burinFolder: directory, mayWrite: { _ in true }) }
-        run().update([document])
-        XCTAssertEqual(run().left(in: directory.path).map(\.cachedContent), [document.content])
+        func run() -> CrashCopies { CrashCopies(folder: directory.appendingPathComponent("copies")) }
+        let copies = run()
+        copies.update([document])
+        copies.finish()
+        let left = await run().left(in: directory.path)
+        XCTAssertEqual(left.map(\.cachedContent), [document.content])
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), disk)
         await document.save()
         XCTAssertFalse(document.hasUnsavedChanges)

@@ -75,6 +75,7 @@ final class AutoSaveService: ObservableObject {
             } else if !isEnabled {
                 stopTimer()
             }
+            UnsavedChangesManager.shared.updateCrashCopies()
         }
     }
 

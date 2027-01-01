@@ -64,8 +64,10 @@ extension EditorView {
         }
 
         if let newRoot {
-            recoverableFiles = CrashCopies.shared.left(in: newRoot)
-            showRecoveryPrompt = !recoverableFiles.isEmpty
+            let left = await CrashCopies.shared.left(in: newRoot)
+            guard fileSystem.workspace?.primary.path == newRoot else { return }
+            recoverableFiles = left
+            showRecoveryPrompt = !left.isEmpty
         }
 
         finishProjectBinding(newWorkspace)

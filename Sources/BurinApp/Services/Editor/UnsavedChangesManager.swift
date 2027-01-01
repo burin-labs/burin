@@ -74,9 +74,10 @@ final class UnsavedChangesManager: ObservableObject {
         return failed.isEmpty
     }
 
-    /// Keeps a copy of every unsaved text, in case Burin crashes.
+    /// Keeps a copy of every unsaved text, in case Burin crashes, unless the
+    /// person turned that off.
     func updateCrashCopies() {
-        CrashCopies.shared.update(unsavedDocuments.map(\.doc))
+        CrashCopies.shared.update(AutoSaveService.shared.isEnabled ? unsavedDocuments.map(\.doc) : [])
     }
 
     private init() {}

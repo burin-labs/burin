@@ -286,7 +286,7 @@ class DocumentModel: ObservableObject {
     /// Whether the file was deleted externally
     @Published var isDeletedOnDisk: Bool = false
 
-    @Published private var savedContent: String = "" {
+    @Published private(set) var savedContent: String = "" {
         didSet { differsFromDisk = !content.isSameText(as: savedContent) }
     }
     private var fileWatcher: DispatchSourceFileSystemObject?

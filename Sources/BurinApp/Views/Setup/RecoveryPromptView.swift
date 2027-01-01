@@ -11,6 +11,7 @@ import SwiftUI
 
 struct RecoveryPromptView: View {
     let files: [RecoverableFile]
+    let warning: (RecoverableFile) -> String?
     let onRestore: ([RecoverableFile]) -> Void
     let onDiscard: () -> Void
 
@@ -19,13 +20,22 @@ struct RecoveryPromptView: View {
 
     init(
         files: [RecoverableFile],
+        warning: @escaping (RecoverableFile) -> String?,
         onRestore: @escaping ([RecoverableFile]) -> Void,
         onDiscard: @escaping () -> Void
     ) {
         self.files = files
+        self.warning = warning
         self.onRestore = onRestore
         self.onDiscard = onDiscard
-        _selected = State(initialValue: Set(files.map(\.id)))
+        _selected = State(initialValue: Self.initialSelection(of: files))
+    }
+
+    /// Only the newest copy of each file: the last one restored would take the
+    /// place of the others. Untitled files each get a name of their own.
+    static func initialSelection(of files: [RecoverableFile]) -> Set<URL> {
+        let newest = Dictionary(files.map { ($0.originalPath, $0) }, uniquingKeysWith: { $0.timestamp > $1.timestamp ? $0 : $1 })
+        return Set(files.filter { $0.isDraft || newest[$0.originalPath]?.id == $0.id }.map(\.id))
     }
 
     var body: some View {
@@ -57,6 +67,7 @@ struct RecoveryPromptView: View {
                     ForEach(files) { file in
                         RecoveryFileRow(
                             file: file,
+                            warning: warning(file),
                             isSelected: selected.contains(file.id),
                             onToggle: { toggleSelection(file) }
                         )
@@ -119,6 +130,7 @@ struct RecoveryPromptView: View {
 
 private struct RecoveryFileRow: View {
     let file: RecoverableFile
+    let warning: String?
     let isSelected: Bool
     let onToggle: () -> Void
 
@@ -133,7 +145,11 @@ private struct RecoveryFileRow: View {
                     Text(file.fileName)
                         .fontWeight(.medium)
 
-                    if !file.originalFileExists {
+                    if file.isDraft {
+                        Text("(never saved)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else if !file.originalFileExists {
                         Text("(deleted from disk)")
                             .font(.caption)
                             .foregroundColor(BurinColors.warning)
@@ -145,6 +161,13 @@ private struct RecoveryFileRow: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+
+                if let warning {
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundColor(BurinColors.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             Spacer()
@@ -159,7 +182,7 @@ private struct RecoveryFileRow: View {
         .continuousCornerRadius(BurinCornerRadius.md)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(file.fileName), \(file.relativePath)")
+        .accessibilityLabel([file.fileName, file.relativePath, warning].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint(isSelected ? "Selected for restore" : "Not selected for restore")
         .onTapGesture { onToggle() }
     }

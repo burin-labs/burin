@@ -866,6 +866,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         // Everything was saved, or the person chose not to.
         CrashCopies.shared.update([])
+        CrashCopies.shared.finish()
 
         logSinkToken?.unregister()
         logSinkToken = nil

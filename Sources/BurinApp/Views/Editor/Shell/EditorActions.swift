@@ -114,22 +114,30 @@ extension EditorView {
         return true
     }
 
-    func restoreRecoveredFiles(_ files: [RecoverableFile]) {
+    /// Open documents that a restored one could replace. An untitled file's
+    /// name can also be in use in another window.
+    var documentsInTheWay: [String: DocumentModel] {
+        openDocuments.merging(UnsavedChangesManager.shared.openDocuments.filter(\.value.isUntitledDraft)) { own, _ in own }
+    }
+
+    func restoreRecoveredFiles(_ files: [RecoverableFile], of offered: [RecoverableFile]) {
+        var restored: [String] = []
         for file in files {
-            openFile(at: file.originalPath)
-            guard let doc = openDocuments[file.originalPath] else { continue }
+            let path = file.destination(openDocuments: documentsInTheWay)
+            openFile(at: path)
+            guard let doc = openDocuments[path] else { continue }
+            // One step, so that Undo brings back what was there.
             if !doc.content.isSameText(as: file.cachedContent) {
                 doc.change(to: file.cachedContent, basedOn: doc.content)
             }
             if file.isDraft { doc.markAsUnsavedDraft() }
+            restored.append(path)
         }
-        if let first = files.first {
-            selectedFilePath = first.originalPath
-        }
+        if let first = restored.first { selectedFilePath = first }
         UnsavedChangesManager.shared.openDocuments = openDocuments
         // The text has a new copy before the old one goes.
         UnsavedChangesManager.shared.updateCrashCopies()
-        CrashCopies.shared.remove(files.filter { openDocuments[$0.originalPath]?.content.isSameText(as: $0.cachedContent) == true })
+        CrashCopies.shared.restored(files, of: offered)
     }
 
     func openFile(at path: String) {
