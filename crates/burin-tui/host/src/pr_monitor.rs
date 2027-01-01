@@ -247,14 +247,14 @@ fn prepare_worktree(args: &Value, default_project_root: &Path) -> Value {
     // Marking the owning `.burin/` is what keeps it out of the parent repo's
     // `git status` and out of ignore-aware file scans, where a nested checkout
     // otherwise dominates the match set.
-    let prepared = burin_tui_util::burin_dir::ensure_project_burin_subdir(
-        &project_root,
-        "worktrees/pr-monitor",
-    )
-    .and_then(|_| match path.parent() {
-        Some(parent) => fs::create_dir_all(parent),
-        None => Ok(()),
-    });
+    let prepared = fs::canonicalize(&project_root)
+        .and_then(|root| {
+            burin_tui_util::burin_dir::ensure_project_burin_subdir(&root, "worktrees/pr-monitor")
+        })
+        .and_then(|_| match path.parent() {
+            Some(parent) => fs::create_dir_all(parent),
+            None => Ok(()),
+        });
     if let Err(error) = prepared {
         return json!({
             "error": format!("git_failed: {error}"),
@@ -471,7 +471,10 @@ fn is_managed_worktree_path(path: &Path, project_root: &Path) -> bool {
     let root = managed_worktree_root(project_root);
     let comparable_path = comparable_existing_path(path);
     let comparable_root = comparable_existing_path(&root);
-    comparable_path != comparable_root && comparable_path.starts_with(comparable_root)
+    // The managed folder itself must not lead out of the project.
+    comparable_root.starts_with(comparable_existing_path(project_root))
+        && comparable_path != comparable_root
+        && comparable_path.starts_with(comparable_root)
 }
 
 fn comparable_existing_path(path: &Path) -> PathBuf {
@@ -548,11 +551,27 @@ fn write_policy_receipt(
             .to_string_lossy()
             .into_owned(),
     };
-    // The managed worktree is itself a checkout, so its `.burin/` is
-    // project-local to that worktree and gets its own marker.
-    let directory = burin_tui_util::burin_dir::ensure_project_burin_dir(worktree_path)?;
     let data = serde_json::to_vec_pretty(&receipt).map_err(std::io::Error::other)?;
-    fs::write(directory.join("pr-monitor-policy.json"), data)
+    // The managed worktree is itself a checkout, so its `.burin/` is
+    // project-local to that worktree and gets its own marker. What is checked
+    // out is not Burin's, and may have a link of that name.
+    write_burin_file(worktree_path, "", "pr-monitor-policy.json", &data).map(|_| ())
+}
+
+/// Write one of Burin's own records below `root`, through no link.
+fn write_burin_file(
+    root: &Path,
+    folder: &str,
+    filename: &str,
+    data: &[u8],
+) -> std::io::Result<PathBuf> {
+    let root = fs::canonicalize(root)?;
+    let directory = burin_tui_util::burin_dir::ensure_project_burin_subdir(&root, folder)?;
+    let path = directory.join(filename);
+    burin_tui_durable_file::Replace::new(&path)
+        .prepare_nofollow()?
+        .bytes(data)?;
+    Ok(path)
 }
 
 fn read_policy_receipt(worktree_path: &Path) -> Result<WorktreePolicyReceipt, String> {
@@ -589,23 +608,14 @@ fn persist_json_value(
     let Some(value) = args.get(value_key) else {
         return json!("");
     };
-    let directory = project_root
-        .join(".burin")
-        .join("workflows")
-        .join("pr-monitor")
-        .join(format!("pr-{pr_number}"));
-    let path = directory.join(filename);
-    let result = (|| -> std::io::Result<()> {
-        burin_tui_util::burin_dir::ensure_project_burin_subdir(
-            &project_root,
-            format!("workflows/pr-monitor/pr-{pr_number}"),
-        )?;
-        let data = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-        fs::write(&path, data)?;
-        Ok(())
-    })();
+    let result = serde_json::to_vec_pretty(value)
+        .map_err(std::io::Error::other)
+        .and_then(|data| {
+            let folder = format!("workflows/pr-monitor/pr-{pr_number}");
+            write_burin_file(&project_root, &folder, filename, &data)
+        });
     match result {
-        Ok(()) => json!(path.to_string_lossy()),
+        Ok(path) => json!(path.to_string_lossy()),
         Err(_) => json!(""),
     }
 }

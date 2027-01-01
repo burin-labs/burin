@@ -116,6 +116,7 @@ pub struct Error {
     /// The path the failing step acted on.
     pub path: PathBuf,
     pub publication: Publication,
+    kind: io::ErrorKind,
     detail: String,
 }
 
@@ -125,17 +126,26 @@ impl Error {
             stage,
             path: path.to_path_buf(),
             publication: Publication::Unchanged,
+            kind: io::ErrorKind::Other,
             detail: detail.into(),
         }
     }
 
     fn from_io(stage: Stage, path: &Path, error: io::Error) -> Self {
-        Self::new(stage, path, error.to_string())
+        Self {
+            kind: error.kind(),
+            ..Self::new(stage, path, error.to_string())
+        }
     }
 
     fn after_publication(mut self) -> Self {
         self.publication = Publication::Applied;
         self
+    }
+
+    /// Whether the step failed because nothing is at the path.
+    pub fn is_not_found(&self) -> bool {
+        self.kind == io::ErrorKind::NotFound
     }
 
     /// The underlying reason, without the stage and path prefix.
@@ -322,6 +332,34 @@ impl<'a> Replace<'a> {
             fault: self.fault,
             directory,
             destination: destination.to_os_string(),
+            refuses_links: false,
+        })
+    }
+
+    /// [`prepare`](Self::prepare) for a path that must be exactly what it says:
+    /// absolute, without `..`, and without a link in any of its names, the last
+    /// one included. Creates no folder.
+    ///
+    /// A caller that checked where the path leads can rely on that check here: a
+    /// name exchanged for a link afterwards is refused, not followed.
+    pub fn prepare_nofollow(self) -> Result<PreparedReplace, Error> {
+        let parent = parent_of(self.path);
+        let directory = directory::Directory::open_nofollow(parent)
+            .map_err(|error| Error::from_io(Stage::ReadExisting, parent, error))?;
+        let destination = self.path.file_name().ok_or_else(|| {
+            Error::new(
+                Stage::Replace,
+                self.path,
+                "the destination must name a file",
+            )
+        })?;
+        Ok(PreparedReplace {
+            path: self.path.to_path_buf(),
+            visibility: self.visibility,
+            fault: self.fault,
+            directory,
+            destination: destination.to_os_string(),
+            refuses_links: true,
         })
     }
 }
@@ -335,14 +373,23 @@ pub struct PreparedReplace {
     fault: Fault,
     directory: directory::Directory,
     destination: std::ffi::OsString,
+    refuses_links: bool,
 }
 
 impl PreparedReplace {
     /// Read the destination through the retained owner for preflight/recheck.
     pub fn read(&self) -> Result<Vec<u8>, Error> {
+        self.refuse_link(Stage::ReadExisting)?;
         self.directory
             .read(&self.destination)
             .map_err(|error| Error::from_io(Stage::ReadExisting, &self.path, error))
+    }
+
+    fn refuse_link(&self, stage: Stage) -> Result<(), Error> {
+        if self.refuses_links && self.directory.is_link(&self.destination).unwrap_or(false) {
+            return Err(Error::new(stage, &self.path, "the file is a link"));
+        }
+        Ok(())
     }
 
     /// Publish using the same parent admitted by `prepare`.
@@ -390,6 +437,7 @@ impl PreparedReplace {
                 "injected replace failure",
             ));
         }
+        self.refuse_link(Stage::Replace)?;
         directory
             .replace(staged.name(), destination, staged.file())
             .map_err(|failure| {
@@ -656,4 +704,11 @@ pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
 /// released on return; callers still own subsequent use of the directory.
 pub fn create_dir_all_nofollow(path: &Path) -> io::Result<()> {
     directory::create_dir_all_nofollow(path)
+}
+
+/// Create the folders of `relative` below the real path `root`, each one
+/// owner-only, without following a link anywhere. `root` itself must exist and
+/// keeps its mode.
+pub fn create_private_dirs_nofollow(root: &Path, relative: &Path) -> io::Result<()> {
+    directory::create_private_dirs_nofollow(root, relative)
 }
