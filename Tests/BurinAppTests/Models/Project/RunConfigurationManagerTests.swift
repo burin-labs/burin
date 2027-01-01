@@ -7,9 +7,11 @@ import XCTest
 final class RunConfigurationManagerTests: XCTestCase {
     private var tempDir: String!
     private var runConfigDir: String!
+    private var savedChoices: [String: Any]?
 
     override func setUp() async throws {
         try await super.setUp()
+        savedChoices = UserDefaults.standard.dictionary(forKey: "burin_runChoices")
         tempDir = (NSTemporaryDirectory() as NSString).appendingPathComponent("BurinRunConfigTests-\(UUID().uuidString)")
         runConfigDir = (NSTemporaryDirectory() as NSString).appendingPathComponent("BurinRunConfigStore-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(atPath: tempDir, withIntermediateDirectories: true)
@@ -19,6 +21,7 @@ final class RunConfigurationManagerTests: XCTestCase {
     override func tearDown() async throws {
         try? FileManager.default.removeItem(atPath: tempDir)
         try? FileManager.default.removeItem(atPath: runConfigDir)
+        UserDefaults.standard.set(savedChoices, forKey: "burin_runChoices")
         try await super.tearDown()
     }
 
@@ -135,6 +138,86 @@ final class RunConfigurationManagerTests: XCTestCase {
         await manager.loadForProject(tempDir)
 
         XCTAssertEqual(manager.configurations.map(\.name), ["Build", "Build for release"])
+    }
+
+    func testAChosenCommandIsStillChosenWhenTheProjectOpensAgain() async throws {
+        try #"{"scripts": {"dev": "vite", "build": "tsc", "lint": "eslint ."}}"#.write(
+            toFile: (tempDir as NSString).appendingPathComponent("package.json"), atomically: true, encoding: .utf8
+        )
+        let first = RunConfigurationManager(configDirectory: runConfigDir)
+        await first.loadForProject(tempDir)
+        let chosen = try XCTUnwrap(first.configurations.last)
+        XCTAssertNotEqual(chosen.id, first.configurations.first?.id)
+        first.selectConfiguration(id: chosen.id)
+
+        let second = RunConfigurationManager(configDirectory: runConfigDir)
+        await second.loadForProject(tempDir)
+        XCTAssertEqual(second.selectedConfig?.name, chosen.name)
+
+        // The person's own entries hide a found one that runs the same.
+        second.addConfiguration(RunConfiguration(name: "Serve", command: "npx serve"))
+        second.addConfiguration(RunConfiguration(name: "Mine", command: chosen.command))
+        let third = RunConfigurationManager(configDirectory: runConfigDir)
+        await third.loadForProject(tempDir)
+        XCTAssertEqual(third.selectedConfig?.name, "Mine")
+    }
+
+    func testEachProjectKeepsItsOwnChoice() async throws {
+        let folders = ["one", "two"].map { (tempDir as NSString).appendingPathComponent($0) }
+        for folder in folders {
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            try #"{"scripts": {"dev": "vite", "build": "tsc", "lint": "eslint ."}}"#.write(
+                toFile: (folder as NSString).appendingPathComponent("package.json"), atomically: true, encoding: .utf8
+            )
+        }
+        let manager = RunConfigurationManager(configDirectory: runConfigDir)
+        var chosen: [String] = []
+        for (folder, place) in zip(folders, [1, 2]) {
+            await manager.loadForProject(folder)
+            manager.selectConfiguration(id: manager.configurations[place].id)
+            chosen.append(manager.configurations[place].name)
+        }
+        XCTAssertNotEqual(chosen[0], chosen[1])
+
+        for (folder, name) in zip(folders, chosen) {
+            let reopened = RunConfigurationManager(configDirectory: runConfigDir)
+            await reopened.loadForProject(folder)
+            XCTAssertEqual(reopened.selectedConfig?.name, name)
+        }
+    }
+
+    func testAnEditToAFoundEntryIsKept() async throws {
+        try #"{"scripts": {"dev": "vite", "lint": "eslint ."}}"#.write(
+            toFile: (tempDir as NSString).appendingPathComponent("package.json"), atomically: true, encoding: .utf8
+        )
+        func open() async -> RunConfigurationManager {
+            let manager = RunConfigurationManager(configDirectory: runConfigDir)
+            await manager.loadForProject(tempDir)
+            return manager
+        }
+        let first = await open()
+        var entry = try XCTUnwrap(first.configurations.last)
+        let (name, command) = (entry.name, entry.command)
+        first.selectConfiguration(id: entry.id)
+        // The editor hands each entry back unchanged when it shows it.
+        first.updateConfiguration(entry)
+        XCTAssertTrue(try XCTUnwrap(first.configurations.last).isAutoDetected)
+        entry.name = "Check"
+        first.updateConfiguration(entry)
+
+        // The same command under a new name still hides the found entry.
+        let second = await open()
+        XCTAssertEqual(second.selectedConfig?.name, "Check")
+        XCTAssertEqual(second.configurations.filter { $0.command == command }.map(\.name), ["Check"])
+
+        // A new command brings the found entry back beside it.
+        entry = try XCTUnwrap(second.selectedConfig)
+        entry.command += " --fix"
+        second.updateConfiguration(entry)
+        let third = await open()
+        XCTAssertEqual(third.selectedConfig?.command, command + " --fix")
+        XCTAssertEqual(third.configurations.filter { $0.command == command }.map(\.name), [name])
+        XCTAssertEqual(Set(third.configurations.map(\.id)).count, third.configurations.count, "two entries share an id")
     }
 
     func testTheMenuMarksTheConfigurationThatRuns() throws {

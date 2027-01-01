@@ -38,7 +38,7 @@ enum RunConfigType: String, Codable, CaseIterable {
 }
 
 struct RunConfiguration: Codable, Identifiable, Equatable {
-    let id: UUID
+    fileprivate(set) var id: UUID
     var name: String
     var command: String
     var arguments: String
@@ -83,6 +83,12 @@ extension RunConfiguration {
         [resolvedWorkingDirectory(projectRoot: projectRoot), launchCommand]
     }
 
+    /// The id of an entry Burin finds. It is the same each time the project
+    /// opens, so that a saved choice still fits.
+    func foundId(projectRoot: String?) -> UUID {
+        UUID(stableFor: "burin.run:" + launchIdentity(projectRoot: projectRoot).joined(separator: "\u{0}"))
+    }
+
     func resolvedWorkingDirectory(projectRoot: String?) -> String {
         let raw = workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.isEmpty {
@@ -113,6 +119,9 @@ class RunConfigurationManager: ObservableObject {
         configurations.first { $0.id == selectedConfigId }
     }
 
+    /// The chosen entry's id for each project's path.
+    private static let choicesKey = "burin_runChoices"
+
     private var projectPath: String?
     private let configDirectoryOverride: String?
     /// A test can hold it, and with it the opening of a project.
@@ -139,7 +148,6 @@ class RunConfigurationManager: ObservableObject {
         let standardizedPath = (path as NSString).standardizingPath
         projectPath = standardizedPath
         configurations = loadSaved(for: standardizedPath)
-        restoreSelection()
         let detectConfigurations = self.detectConfigurations
         let detected = await Task.detached(priority: .userInitiated) {
             detectConfigurations(standardizedPath)
@@ -149,16 +157,21 @@ class RunConfigurationManager: ObservableObject {
         guard projectPath == standardizedPath else { return }
         // Merge auto-detected configs that don't already exist by command scope.
         var known = Set(configurations.map { $0.launchIdentity(projectRoot: standardizedPath) })
-        for config in detected where known.insert(config.launchIdentity(projectRoot: standardizedPath)).inserted {
+        for var config in detected where known.insert(config.launchIdentity(projectRoot: standardizedPath)).inserted {
+            config.id = config.foundId(projectRoot: standardizedPath)
+            // An edited entry keeps the id it was found with.
+            while configurations.contains(where: { $0.id == config.id }) {
+                config.id = UUID(stableFor: config.id.uuidString)
+            }
             configurations.append(config)
         }
-        restoreSelection()
-    }
-
-    /// The saved choice, or else the first configuration.
-    private func restoreSelection() {
-        let savedId = UserDefaults.standard.string(forKey: "burin_selectedRunConfig")
-        selectedConfigId = (configurations.first { $0.id.uuidString == savedId } ?? configurations.first)?.id
+        // Restore the choice. Someone may have added the chosen entry's command
+        // as their own since, which then stands in for it.
+        let saved = Self.choices[standardizedPath].flatMap(UUID.init(uuidString:))
+        let chosen = configurations.first { $0.id == saved }
+            ?? configurations.first { $0.foundId(projectRoot: standardizedPath) == saved }
+            ?? configurations.first
+        if let chosen { selectedConfigId = chosen.id }
     }
 
     func addConfiguration(_ config: RunConfiguration) {
@@ -167,10 +180,11 @@ class RunConfigurationManager: ObservableObject {
     }
 
     func updateConfiguration(_ config: RunConfiguration) {
-        if let idx = configurations.firstIndex(where: { $0.id == config.id }) {
-            configurations[idx] = config
-            save()
-        }
+        guard let idx = configurations.firstIndex(where: { $0.id == config.id }), configurations[idx] != config else { return }
+        configurations[idx] = config
+        // Found entries are not saved, so an edited one becomes the person's own.
+        configurations[idx].isAutoDetected = false
+        save()
     }
 
     func removeConfiguration(id: UUID) {
@@ -183,7 +197,12 @@ class RunConfigurationManager: ObservableObject {
 
     func selectConfiguration(id: UUID) {
         selectedConfigId = id
-        UserDefaults.standard.set(id.uuidString, forKey: "burin_selectedRunConfig")
+        guard let projectPath else { return }
+        UserDefaults.standard.set(Self.choices.merging([projectPath: id.uuidString]) { $1 }, forKey: Self.choicesKey)
+    }
+
+    private static var choices: [String: String] {
+        UserDefaults.standard.dictionary(forKey: choicesKey) as? [String: String] ?? [:]
     }
 
     // MARK: - Selection
