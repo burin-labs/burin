@@ -133,6 +133,9 @@ enum HarnLLMEnvironment {
         let catalogProvider: ProviderRegistry.Provider?
     }
 
+    /// How long one request to another computer may take, unless a caller needs more.
+    static let defaultRequestLimitSeconds = 135
+
     /// Build the smallest provider environment for a Harn LLM session.
     ///
     /// One-shot consumers receive only their selected provider. The full agent
@@ -152,7 +155,8 @@ enum HarnLLMEnvironment {
         includeEscalationCandidates: Bool = false,
         credentialProjector: any HarnProviderCredentialProjecting = HarnProviderCredentialBroker.shared,
         credentialResolver: ProviderCredentialResolver? = nil,
-        projectRoot: String? = nil
+        projectRoot: String? = nil,
+        requestLimitSeconds: Int = defaultRequestLimitSeconds
     ) async -> [String: String] {
         await resolve(
             providerName: providerName,
@@ -160,7 +164,8 @@ enum HarnLLMEnvironment {
             includeEscalationCandidates: includeEscalationCandidates,
             credentialProjector: credentialProjector,
             credentialResolver: credentialResolver,
-            projectRoot: projectRoot
+            projectRoot: projectRoot,
+            requestLimitSeconds: requestLimitSeconds
         ).environment
     }
 
@@ -273,7 +278,8 @@ enum HarnLLMEnvironment {
         secrets: SecretsManager? = nil,
         credentialProjector: any HarnProviderCredentialProjecting = HarnProviderCredentialBroker.shared,
         credentialResolver: ProviderCredentialResolver? = nil,
-        projectRoot: String? = nil
+        projectRoot: String? = nil,
+        requestLimitSeconds: Int = defaultRequestLimitSeconds
     ) async -> Resolution {
         var inputs = gatherInputs(
             providerName: providerName,
@@ -328,7 +334,8 @@ enum HarnLLMEnvironment {
         return assemble(
             inputs: inputs,
             projectedCredentials: projectedCredentials,
-            sdkEnvironment: inputs.sdkEnvironment
+            sdkEnvironment: inputs.sdkEnvironment,
+            requestLimitSeconds: requestLimitSeconds
         )
     }
 
@@ -393,7 +400,8 @@ enum HarnLLMEnvironment {
     private static func assemble(
         inputs: Inputs,
         projectedCredentials: [String: String],
-        sdkEnvironment: [String: String] = [:]
+        sdkEnvironment: [String: String] = [:],
+        requestLimitSeconds: Int = defaultRequestLimitSeconds
     ) -> Resolution {
         var env: [String: String] = [:]
         env["HARN_LLM_PROVIDER"] = inputs.selectedProvider
@@ -410,7 +418,6 @@ enum HarnLLMEnvironment {
         if let localBaseURL = LocalLLMSettings.configuredBaseURL() {
             env[LocalLLMSettings.baseURLEnvKey] = localBaseURL
         }
-        env["HARN_LLM_TIMEOUT"] = "135"
         let route = makeRoute(
             modelID: inputs.selectedModel,
             providerName: inputs.selectedProvider,
@@ -418,6 +425,10 @@ enum HarnLLMEnvironment {
             hasDirectSupply: hasDirectSupply(inputs: inputs, projectedCredentials: projectedCredentials),
             serverHost: otherComputer(serving: inputs.catalogProvider, environment: env)
         )
+        // Harn gives a model on this Mac its own, longer limit.
+        if route.supply != .local || route.serverHost != nil {
+            env["HARN_LLM_TIMEOUT"] = String(requestLimitSeconds)
+        }
         return Resolution(environment: env, route: route)
     }
 

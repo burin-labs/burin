@@ -119,6 +119,29 @@ final class HarnLLMEnvironmentTests: XCTestCase {
         XCTAssertEqual(resolution.route.runtimeProvider, env["HARN_LLM_PROVIDER"])
     }
 
+    func testOnlyAModelOnThisMacIsLeftToHarnsTimeLimit() async throws {
+        let priorHost = getenv("OLLAMA_HOST").map { String(cString: $0) }
+        defer {
+            if let priorHost { setenv("OLLAMA_HOST", priorHost, 1) } else { unsetenv("OLLAMA_HOST") }
+        }
+        let hosted = try XCTUnwrap(ProviderRegistry.shared.providers().first(where: \.requiresAPIKey))
+        func limit(_ provider: String, server: String) async -> String? {
+            setenv("OLLAMA_HOST", server, 1)
+            return await HarnLLMEnvironment.build(
+                providerName: provider,
+                credentialProjector: RecordingProviderCredentialProjector(),
+                requestLimitSeconds: 180
+            )["HARN_LLM_TIMEOUT"]
+        }
+
+        let here = await limit("ollama", server: "http://127.0.0.1:11439")
+        let otherComputer = await limit("ollama", server: "http://models.example.com:11434")
+        let online = await limit(hosted.name, server: "http://127.0.0.1:11439")
+        XCTAssertNil(here)
+        XCTAssertEqual(otherComputer, "180")
+        XCTAssertEqual(online, "180")
+    }
+
     func testOneShotBuildIncludesOnlySelectedProviderCredential() async throws {
         let providers = ProviderRegistry.shared.providers().filter {
             $0.requiresAPIKey && !$0.authEnvKeys.isEmpty

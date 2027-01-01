@@ -127,7 +127,8 @@ extension ConversationManager {
             modelName: provider.modelId,
             includeEscalationCandidates: escalationArmed,
             modelSource: modelSource,
-            projectRoot: ownerRoot
+            projectRoot: ownerRoot,
+            requestLimitSeconds: 180
         )
         guard ownsTurn() else { return }
 
