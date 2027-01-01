@@ -368,9 +368,7 @@
 "Agent model picker" = "Seletor de modelo do agente";
 "Agent pane layout" = "Layout do painel do agente";
 "Agent response complete." = "Resposta do agente concluída.";
-"Agent run mode" = "Modo de execução do agente";
 "Agent sessions" = "Sessões do agente";
-"Agent testbench controls" = "Controles da bancada de testes do agente";
 "Agent timeline" = "Linha do tempo do agente";
 "Agent tokens" = "Tokens do agente";
 "Agent transcript" = "Transcrição do agente";
@@ -669,12 +667,9 @@
 "Child" = "Filho";
 "Child tool operations" = "Operações de ferramentas filhas";
 "Child tools" = "Ferramentas filhas";
-"Choose %@" = "Escolher %1$@";
 "Choose %@ and add prompt to message" = "Escolher %1$@ e adicionar prompt à mensagem";
-"Choose Mock Fixture" = "Escolher fixture simulada";
 "Choose System, Light, or Dark color scheme." = "Escolha o esquema de cores System, Light ou Dark.";
 "Choose a linked worktree, create a new worktree, or open git actions" = "Escolha uma worktree vinculada, crie uma nova worktree ou abra ações do git";
-"Choose a mock LLM fixture." = "Escolha uma fixture simulada de LLM.";
 "Choose a model" = "Escolha um modelo";
 "Choose a model size and how much time it spends reasoning." = "Escolha um tamanho de modelo e quanto tempo ele passa raciocinando.";
 "Choose a model to continue." = "Escolha um modelo para continuar.";
@@ -1131,7 +1126,6 @@
 "Edit files yourself with AI guidance and review" = "Edite os arquivos você mesmo com orientação e revisão por IA";
 "Edit jumps" = "Editar saltos";
 "Edit keybindings.json" = "Editar keybindings.json";
-"Edit path" = "Editar caminho";
 "Edit source code. Multi-cursor selections are announced as they change." = "Edite o código-fonte. Seleções com múltiplos cursores são anunciadas conforme mudam.";
 "Edit the file name before the first save" = "Edite o nome do arquivo antes do primeiro salvamento";
 "Edit with Assistant..." = "Editar com o Assistant...";
@@ -1314,7 +1308,6 @@
 "Findings" = "Descobertas";
 "Fingerprint" = "Impressão digital";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Impressão digital da solicitação exata. Uma chamada reproduzida deve corresponder a ela. Clique para copiar.";
-"Finish editing path" = "Concluir edição do caminho";
 "Finish or stop the current run before forgetting its history." = "Conclua ou pare a execução atual antes de esquecer seu histórico.";
 "Finish setup without opening the demo project" = "Concluir a configuração sem abrir o projeto de demonstração";
 "Finished" = "Concluído";
@@ -1652,7 +1645,6 @@
 "Lines %lld-%lld" = "Linhas %1$lld-%2$lld";
 "Lines %lld–%lld" = "Linhas %1$lld–%2$lld";
 "Listening on device" = "Ouvindo no dispositivo";
-"Live" = "Ao vivo";
 "Ln %lld" = "Ln %1$lld";
 "Ln %lld, Col %lld" = "Linha %1$lld, Col %2$lld";
 "Load skill" = "Carregar habilidade";
@@ -1759,9 +1751,6 @@
 "Missing approval" = "Aprovação ausente";
 "Missing bundled HITL MCP server script." = "Script do servidor MCP HITL incorporado ausente.";
 "Missing manifest secret env vars: %@" = "Variáveis de ambiente secretas do manifesto ausentes: %1$@";
-"Mock" = "Mock";
-"Mock LLM fixture not found." = "Fixture falsa de LLM não encontrada.";
-"Mock fixture" = "Dados simulados";
 "Modal" = "Modal";
 "Mode" = "Modo";
 "Model" = "Modelo";
@@ -3979,3 +3968,7 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "Não foi possível excluir “%@”. O item continua salvo neste Mac.";
 "“%@” could not be renamed." = "Não foi possível renomear “%@”.";
 "Loading messages…" = "Carregando mensagens…";
+"This project uses prepared answers, not a model." = "Este projeto usa respostas preparadas, não um modelo.";
+"Use a real model" = "Usar um modelo real";
+"No file with prepared answers is set." = "Nenhum arquivo com respostas preparadas foi definido.";
+"The file with prepared answers is missing." = "O arquivo com respostas preparadas não foi encontrado.";

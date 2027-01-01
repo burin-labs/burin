@@ -48,7 +48,7 @@
     "Sources/BurinApp/Views/Conversation/LLMPanelView+InputArea.swift#font size literal": 4,
     "Sources/BurinApp/Views/Conversation/LLMPanelView+PaneWorkspace.swift#font size literal": 2,
     "Sources/BurinApp/Views/Conversation/LLMPanelView+PaneWorkspace.swift#radius literal": 1,
-    "Sources/BurinApp/Views/Conversation/LLMPanelView+Testbench.swift#font size literal": 16,
+    "Sources/BurinApp/Views/Conversation/LLMPanelView+Personas.swift#font size literal": 6,
     "Sources/BurinApp/Views/Conversation/LLMPanelView.swift#font size literal": 4,
     "Sources/BurinApp/Views/Conversation/MentionAutocomplete+Subviews.swift#font size literal": 1,
     "Sources/BurinApp/Views/Conversation/MermaidRendererView.swift#radius literal": 1,

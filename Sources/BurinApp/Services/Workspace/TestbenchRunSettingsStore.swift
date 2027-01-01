@@ -16,11 +16,9 @@ private let testbenchRunSettingsLogger = Logger(
     category: "TestbenchRunSettings"
 )
 
-enum TestbenchAgentRunMode: String, Codable, CaseIterable, Identifiable {
+enum TestbenchAgentRunMode: String, Codable {
     case live
     case mock
-
-    var id: String { rawValue }
 
     /// Whether this run consumes the selected provider's live model supply.
     ///
@@ -31,27 +29,6 @@ enum TestbenchAgentRunMode: String, Codable, CaseIterable, Identifiable {
     /// provider key.
     var modelSource: HarnLLMEnvironment.ModelSource {
         self == .live ? .liveProvider : .fixture
-    }
-
-    var label: String {
-        switch self {
-        case .live: return String(localized: "Live")
-        case .mock: return String(localized: "Mock")
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .live: return "antenna.radiowaves.left.and.right"
-        case .mock: return "testtube.2"
-        }
-    }
-
-    var help: String {
-        switch self {
-        case .live: return "Run the agent against the real model"
-        case .mock: return "Run the agent against canned responses from a fixture file"
-        }
     }
 }
 
@@ -122,7 +99,7 @@ final class TestbenchRunSettingsStore: ObservableObject {
         case .mock:
             let path = standardized(settings.mockFixturePath)
             guard fileManager.fileExists(atPath: path) else {
-                let message = path.isEmpty ? String(localized: "Choose a mock LLM fixture.") : String(localized: "Mock LLM fixture not found.")
+                let message = path.isEmpty ? String(localized: "No file with prepared answers is set.") : String(localized: "The file with prepared answers is missing.")
                 runtimeEnvironment = failureEnvironment(message: message, projectRoot: projectRoot)
                 return plan(projectRoot: projectRoot, runtimeEnvironment: runtimeEnvironment)
             }

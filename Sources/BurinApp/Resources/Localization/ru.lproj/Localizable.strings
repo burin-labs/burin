@@ -367,9 +367,7 @@
 "Agent model picker" = "Выбор модели агента";
 "Agent pane layout" = "Макет панели агента";
 "Agent response complete." = "Ответ агента завершён.";
-"Agent run mode" = "Режим запуска агента";
 "Agent sessions" = "Сеансы агента";
-"Agent testbench controls" = "Элементы управления тестовым стендом агента";
 "Agent timeline" = "Временная шкала агента";
 "Agent tokens" = "Токены агента";
 "Agent transcript" = "Транскрипт агента";
@@ -668,12 +666,9 @@
 "Child" = "Дочерний";
 "Child tool operations" = "Операции дочерних инструментов";
 "Child tools" = "Дочерние инструменты";
-"Choose %@" = "Выберите %1$@";
 "Choose %@ and add prompt to message" = "Выберите %1$@ и добавьте запрос в сообщение";
-"Choose Mock Fixture" = "Выбрать мок-фикстуру";
 "Choose System, Light, or Dark color scheme." = "Выберите цветовую схему: System, Light или Dark.";
 "Choose a linked worktree, create a new worktree, or open git actions" = "Выберите связанную worktree, создайте новую worktree или откройте действия git";
-"Choose a mock LLM fixture." = "Выберите тестовую фикстуру LLM.";
 "Choose a model" = "Выберите модель";
 "Choose a model size and how much time it spends reasoning." = "Выберите размер модели и сколько времени она тратит на рассуждение.";
 "Choose a model to continue." = "Выберите модель, чтобы продолжить.";
@@ -1130,7 +1125,6 @@
 "Edit files yourself with AI guidance and review" = "Редактируйте файлы самостоятельно с помощью ИИ-подсказок и проверки";
 "Edit jumps" = "Редактировать переходы";
 "Edit keybindings.json" = "Редактировать keybindings.json";
-"Edit path" = "Редактировать путь";
 "Edit source code. Multi-cursor selections are announced as they change." = "Редактирование исходного кода. Выделения с несколькими курсорами озвучиваются по мере изменения.";
 "Edit the file name before the first save" = "Редактировать имя файла до первого сохранения";
 "Edit with Assistant..." = "Редактировать с помощью Assistant...";
@@ -1313,7 +1307,6 @@
 "Findings" = "Найденные проблемы";
 "Fingerprint" = "Отпечаток";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Отпечаток точного запроса. Повторный вызов должен ему соответствовать. Нажмите, чтобы скопировать.";
-"Finish editing path" = "Завершить редактирование пути";
 "Finish or stop the current run before forgetting its history." = "Завершите или остановите текущий запуск, прежде чем забыть его историю.";
 "Finish setup without opening the demo project" = "Завершить настройку без открытия демонстрационного проекта";
 "Finished" = "Завершено";
@@ -1652,7 +1645,6 @@
 "Lines %lld-%lld" = "Строки %1$lld-%2$lld";
 "Lines %lld–%lld" = "Строки %1$lld–%2$lld";
 "Listening on device" = "Прослушивание на устройстве";
-"Live" = "В прямом эфире";
 "Ln %lld" = "Стр. %1$lld";
 "Ln %lld, Col %lld" = "Стр. %1$lld, колонка %2$lld";
 "Load skill" = "Загрузить навык";
@@ -1759,9 +1751,6 @@
 "Missing approval" = "Требуется одобрение";
 "Missing bundled HITL MCP server script." = "Отсутствует встроенный скрипт сервера HITL MCP.";
 "Missing manifest secret env vars: %@" = "Отсутствуют секретные переменные окружения манифеста: %1$@";
-"Mock" = "Мок";
-"Mock LLM fixture not found." = "Тестовый шаблон LLM не найден.";
-"Mock fixture" = "Тестовый шаблон";
 "Modal" = "Модальное окно";
 "Mode" = "Режим";
 "Model" = "Модель";
@@ -3978,3 +3967,7 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "Не удалось удалить «%@». Данные по-прежнему сохранены на этом Mac.";
 "“%@” could not be renamed." = "Не удалось переименовать «%@».";
 "Loading messages…" = "Загрузка сообщений…";
+"This project uses prepared answers, not a model." = "В этом проекте используются заготовленные ответы, а не модель.";
+"Use a real model" = "Использовать настоящую модель";
+"No file with prepared answers is set." = "Файл с заготовленными ответами не задан.";
+"The file with prepared answers is missing." = "Файл с заготовленными ответами не найден.";

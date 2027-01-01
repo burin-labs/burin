@@ -368,9 +368,7 @@
 "Agent model picker" = "에이전트 모델 선택기";
 "Agent pane layout" = "에이전트 패널 레이아웃";
 "Agent response complete." = "에이전트 응답이 완료되었습니다.";
-"Agent run mode" = "에이전트 실행 모드";
 "Agent sessions" = "에이전트 세션";
-"Agent testbench controls" = "에이전트 테스트벤치 컨트롤";
 "Agent timeline" = "에이전트 타임라인";
 "Agent tokens" = "에이전트 토큰";
 "Agent transcript" = "에이전트 대화 내용";
@@ -669,12 +667,9 @@
 "Child" = "자식";
 "Child tool operations" = "하위 도구 작업";
 "Child tools" = "하위 도구";
-"Choose %@" = "%1$@ 선택";
 "Choose %@ and add prompt to message" = "%1$@를 선택하고 메시지에 프롬프트 추가";
-"Choose Mock Fixture" = "모의 Fixture 선택";
 "Choose System, Light, or Dark color scheme." = "시스템, 밝음 또는 어두움 색 구성표를 선택합니다.";
 "Choose a linked worktree, create a new worktree, or open git actions" = "연결된 워크트리를 선택하거나, 새 워크트리를 만들거나, git 작업을 여세요";
-"Choose a mock LLM fixture." = "모의 LLM Fixture를 선택하세요.";
 "Choose a model" = "모델 선택";
 "Choose a model size and how much time it spends reasoning." = "모델 크기와 추론에 사용하는 시간을 선택합니다.";
 "Choose a model to continue." = "계속하려면 모델을 선택하세요.";
@@ -1131,7 +1126,6 @@
 "Edit files yourself with AI guidance and review" = "AI의 안내와 검토를 받으며 직접 파일을 편집하세요";
 "Edit jumps" = "점프 편집";
 "Edit keybindings.json" = "keybindings.json 편집";
-"Edit path" = "경로 편집";
 "Edit source code. Multi-cursor selections are announced as they change." = "소스 코드를 편집합니다. 멀티 커서 선택은 변경될 때마다 알림으로 표시됩니다.";
 "Edit the file name before the first save" = "첫 저장 전에 파일 이름을 편집하세요";
 "Edit with Assistant..." = "Assistant로 편집...";
@@ -1314,7 +1308,6 @@
 "Findings" = "발견 사항";
 "Fingerprint" = "지문";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "정확한 요청의 지문입니다. 재생된 호출은 이 값과 일치해야 합니다. 클릭하여 복사하세요.";
-"Finish editing path" = "경로 편집 완료";
 "Finish or stop the current run before forgetting its history." = "기록을 잊기 전에 현재 실행을 완료하거나 중지하세요.";
 "Finish setup without opening the demo project" = "데모 프로젝트를 열지 않고 설정 완료";
 "Finished" = "완료됨";
@@ -1652,7 +1645,6 @@
 "Lines %lld-%lld" = "줄 %1$lld-%2$lld";
 "Lines %lld–%lld" = "줄 %1$lld–%2$lld";
 "Listening on device" = "기기에서 수신 대기 중";
-"Live" = "실시간";
 "Ln %lld" = "줄 %1$lld";
 "Ln %lld, Col %lld" = "줄 %1$lld, 열 %2$lld";
 "Load skill" = "기능 로드";
@@ -1759,9 +1751,6 @@
 "Missing approval" = "승인이 필요합니다";
 "Missing bundled HITL MCP server script." = "번들된 HITL MCP 서버 스크립트를 찾을 수 없습니다.";
 "Missing manifest secret env vars: %@" = "누락된 매니페스트 비밀 환경 변수: %1$@";
-"Mock" = "모의";
-"Mock LLM fixture not found." = "모의 LLM 픽스처를 찾을 수 없습니다.";
-"Mock fixture" = "모의 픽스처";
 "Modal" = "모달";
 "Mode" = "모드";
 "Model" = "모델";
@@ -3979,3 +3968,7 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "‘%@’을(를) 삭제할 수 없습니다. 이 Mac에 그대로 저장되어 있습니다.";
 "“%@” could not be renamed." = "‘%@’의 이름을 변경할 수 없습니다.";
 "Loading messages…" = "메시지를 불러오는 중…";
+"This project uses prepared answers, not a model." = "이 프로젝트는 모델이 아니라 준비된 답변을 사용합니다.";
+"Use a real model" = "실제 모델 사용";
+"No file with prepared answers is set." = "준비된 답변 파일이 설정되지 않았습니다.";
+"The file with prepared answers is missing." = "준비된 답변 파일이 없습니다.";

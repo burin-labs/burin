@@ -39,7 +39,7 @@ final class TestbenchRunSettingsStoreTests: XCTestCase {
         XCTAssertTrue(mockPath.hasSuffix(".burin/testbench/missing-llm-fixture.jsonl"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: mockPath))
         XCTAssertEqual(environment["BURIN_CACHE_DISABLE"], "1")
-        XCTAssertEqual(store.lastRuntimeError, "Mock LLM fixture not found.")
+        XCTAssertEqual(store.lastRuntimeError, String(localized: "The file with prepared answers is missing."))
     }
 
     func testExecutionPlanLoadsRequestedProjectBeforeClassifyingProviderWork() throws {

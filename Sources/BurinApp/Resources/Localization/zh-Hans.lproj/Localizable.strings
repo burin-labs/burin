@@ -368,9 +368,7 @@
 "Agent model picker" = "代理模型选择器";
 "Agent pane layout" = "代理窗格布局";
 "Agent response complete." = "代理响应已完成。";
-"Agent run mode" = "代理运行模式";
 "Agent sessions" = "代理会话";
-"Agent testbench controls" = "代理测试台控制";
 "Agent timeline" = "代理时间线";
 "Agent tokens" = "代理 tokens";
 "Agent transcript" = "代理转录";
@@ -669,12 +667,9 @@
 "Child" = "子级";
 "Child tool operations" = "子工具操作";
 "Child tools" = "子工具";
-"Choose %@" = "选择%1$@";
 "Choose %@ and add prompt to message" = "选择 %1$@ 并将提示添加到消息中";
-"Choose Mock Fixture" = "选择模拟夹具";
 "Choose System, Light, or Dark color scheme." = "选择系统、浅色或深色配色方案。";
 "Choose a linked worktree, create a new worktree, or open git actions" = "选择一个已链接的工作树，创建一个新的工作树，或打开 git 操作";
-"Choose a mock LLM fixture." = "选择一个模拟 LLM 夹具。";
 "Choose a model" = "选择模型";
 "Choose a model size and how much time it spends reasoning." = "选择模型大小以及它用于推理的时间。";
 "Choose a model to continue." = "选择一个模型以继续。";
@@ -1131,7 +1126,6 @@
 "Edit files yourself with AI guidance and review" = "在 AI 指导和审阅下自行编辑文件";
 "Edit jumps" = "编辑跳转";
 "Edit keybindings.json" = "编辑 keybindings.json";
-"Edit path" = "编辑路径";
 "Edit source code. Multi-cursor selections are announced as they change." = "编辑源代码。多光标选择在变化时会播报。";
 "Edit the file name before the first save" = "在首次保存前编辑文件名";
 "Edit with Assistant..." = "使用助手编辑...";
@@ -1314,7 +1308,6 @@
 "Findings" = "发现";
 "Fingerprint" = "指纹";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "精确请求的指纹。重放的调用必须与之匹配。点击可复制。";
-"Finish editing path" = "完成编辑路径";
 "Finish or stop the current run before forgetting its history." = "在忘记其历史记录之前，请先完成或停止当前运行。";
 "Finish setup without opening the demo project" = "完成设置而不打开演示项目";
 "Finished" = "已完成";
@@ -1652,7 +1645,6 @@
 "Lines %lld-%lld" = "第 %1$lld-%2$lld 行";
 "Lines %lld–%lld" = "行 %1$lld–%2$lld";
 "Listening on device" = "在设备上监听";
-"Live" = "实时";
 "Ln %lld" = "第 %1$lld 行";
 "Ln %lld, Col %lld" = "第 %1$lld 行，第 %2$lld 列";
 "Load skill" = "加载技能";
@@ -1759,9 +1751,6 @@
 "Missing approval" = "缺少审批";
 "Missing bundled HITL MCP server script." = "缺少捆绑的 HITL MCP 服务器脚本。";
 "Missing manifest secret env vars: %@" = "清单中缺失的机密环境变量：%1$@";
-"Mock" = "模拟";
-"Mock LLM fixture not found." = "未找到用于模拟的 LLM 测试夹具。";
-"Mock fixture" = "模拟夹具";
 "Modal" = "模态";
 "Mode" = "模式";
 "Model" = "模型";
@@ -3979,3 +3968,7 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "无法删除“%@”。它仍保存在这台 Mac 上。";
 "“%@” could not be renamed." = "无法重命名“%@”。";
 "Loading messages…" = "正在加载消息…";
+"This project uses prepared answers, not a model." = "此项目使用预先准备的回答，而不是模型。";
+"Use a real model" = "使用真实模型";
+"No file with prepared answers is set." = "未设置包含预先准备的回答的文件。";
+"The file with prepared answers is missing." = "缺少包含预先准备的回答的文件。";

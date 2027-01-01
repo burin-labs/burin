@@ -123,8 +123,6 @@ extension SettingsL10n {
         static let developerHelp = String(localized: "Debug and development options for pipeline engineers.")
         static let debugMode = String(localized: "Debug mode")
         static let debugModeHelp = String(localized: "Shows internal pipeline steps, LLM calls, and builtin invocations in the agent sidebar.")
-        static let agentTestbench = String(localized: "Agent testbench controls")
-        static let agentTestbenchHelp = String(localized: "Adds a Live / Mock bar to the agent panel for deterministic runs. It stays visible whenever a non-live mode is active.")
         static let showPersonas = String(localized: "Show personas")
         static let showPersonasHelp = String(localized: "Adds the Personas picker to the agent panel. Personas are saved agent setups you can reuse. A referenced persona always shows, even when this is off.")
         static let dispatcherMode = String(localized: "Experimental dispatcher mode")
