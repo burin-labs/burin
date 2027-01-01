@@ -42,18 +42,17 @@ final class AccessibilityPreferencesTests: XCTestCase {
         XCTAssertTrue(AccessibilityPreferences.shouldReduceMotion(systemReducedMotion: false, defaults: defaults))
     }
 
-    func testFontScaleAreasFallbackToLegacyZoomUntilOverridden() {
-        defaults.set(2, forKey: "fontSizeAdjustment")
-
-        XCTAssertEqual(BurinUIFontScale.integerAdjustment(for: .ui, defaults: defaults), 2)
-        XCTAssertEqual(BurinUIFontScale.integerAdjustment(for: .editor, defaults: defaults), 2)
-        XCTAssertEqual(BurinUIFontScale.integerAdjustment(for: .agentTranscript, defaults: defaults), 2)
-
-        defaults.set(5, forKey: BurinFontScaleArea.editor.defaultsKey)
-        defaults.set(3, forKey: BurinFontScaleArea.agentTranscript.defaultsKey)
-
-        XCTAssertEqual(BurinUIFontScale.integerAdjustment(for: .editor, defaults: defaults), 5)
-        XCTAssertEqual(BurinUIFontScale.integerAdjustment(for: .agentTranscript, defaults: defaults), 3)
+    func testOneZoomScalesEverythingInProportion() {
+        let zoom = BurinZoom(defaults: defaults)
+        zoom[.editor] = 2
+        zoom[.ui] = 50
+        XCTAssertEqual(zoom[.ui], 6)
+        XCTAssertEqual(zoom.size(10), 16)
+        XCTAssertEqual(zoom.size(10, .editor), 19, "The editor must stay 20% larger than the rest.")
+        XCTAssertEqual(BurinZoom(defaults: defaults).all, zoom.all)
+        zoom[.ui] = -50
+        XCTAssertEqual(zoom.size(10), 8)
+        XCTAssertEqual(zoom.size(10, .editor), 9.5)
     }
 
     func testAViewIsRedrawnWhenTheTextSizeSettingChanges() {
@@ -64,17 +63,11 @@ final class AccessibilityPreferencesTests: XCTestCase {
                 return Text(verbatim: "Files").font(.burin(BurinFontSize.body)).fixedSize()
             }
         }
-        // Saved settings are shared by every test process running now. The argument
-        // domain is this process's own and is read ahead of them.
-        let original = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        defer { UserDefaults.standard.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
-        func setArgument(_ value: Int, for key: String) {
-            var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-            arguments[key] = value
-            UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
-        }
-        let key = BurinFontScaleArea.ui.defaultsKey
-        setArgument(0, for: key)
+        let zoom = BurinZoom.shared
+        let (saved, defaults) = (zoom[.ui], zoom.defaults)
+        zoom.defaults = nil
+        defer { zoom[.ui] = saved; zoom.defaults = defaults }
+        zoom[.ui] = 0
 
         var draws = 0
         let hosting = NSHostingView(rootView: Label { draws += 1 })
@@ -87,11 +80,11 @@ final class AccessibilityPreferencesTests: XCTestCase {
         let height = hosting.fittingSize.height
         let before = draws
 
-        setArgument(1, for: "AccessibilityPreferencesTests.unrelated")
+        zoom[.ui] = 0
         settle()
-        XCTAssertEqual(draws, before, "An unrelated setting redrew the view.")
+        XCTAssertEqual(draws, before, "The same size redrew the view.")
 
-        setArgument(6, for: key)
+        zoom[.ui] = 6
         settle()
         XCTAssertGreaterThan(draws, before)
         XCTAssertGreaterThan(hosting.fittingSize.height, height)

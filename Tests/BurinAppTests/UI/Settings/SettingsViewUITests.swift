@@ -21,9 +21,7 @@ final class SettingsViewUITests: XCTestCase {
     }
 
     func testSidebarLabelsFitAtModerateTextScaling() {
-        let size = SettingsSidebarLabelMetrics.fontSize(
-            uiScaleAdjustment: SettingsSidebarLabelMetrics.moderateUIScaleAdjustment
-        )
+        let size = BurinFontSize.body * BurinZoom.factor(2)
         for tab in SettingsView.SettingsTab.allCases {
             XCTAssertTrue(SettingsSidebarLabelMetrics.fitsWithoutTruncation(tab.title, fontSize: size), tab.title)
         }

@@ -284,13 +284,13 @@ struct EditorView: View {
     private var editorContentWithZoomCommands: some View {
         editorModeContainer
         .onReceive(NotificationCenter.default.publisher(for: .zoomIn)) { _ in
-            themeManager.adjustAllFontScales(by: 1)
+            BurinZoom.shared[.ui] += 1
         }
         .onReceive(NotificationCenter.default.publisher(for: .zoomOut)) { _ in
-            themeManager.adjustAllFontScales(by: -1)
+            BurinZoom.shared[.ui] -= 1
         }
         .onReceive(NotificationCenter.default.publisher(for: .zoomReset)) { _ in
-            themeManager.resetAllFontScales()
+            BurinZoom.shared[.ui] = 0
         }
         .onReceive(NotificationCenter.default.publisher(for: .openRepoWithHandoff)) { _ in
             handleOpenHandoffCommandSelection()

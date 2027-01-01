@@ -42,11 +42,11 @@ private struct ObservedValueModifier<Object: ObservableObject, Value: Equatable>
 /// A pane built with closures or bindings never compares equal, so every redraw
 /// of the window would redraw it. `inputs` names what the pane takes from the
 /// window by value. Everything else must reach it through objects it observes
-/// or bindings, which keep working without the parent. Text size is always an
-/// input: fonts read it from user defaults, which no view observes.
+/// or bindings, which keep working without the parent. Zoom is always an
+/// input, because the parent may have made the fonts in `content`.
 struct RedrawBoundary<Inputs: Equatable, Content: View>: View, Equatable {
     let inputs: Inputs
-    private let textSizes = BurinFontScaleArea.allCases.map { BurinUIFontScale.integerAdjustment(for: $0) }
+    private let zoom = BurinZoom.shared.all
     let content: Content
 
     init(inputs: Inputs, @ViewBuilder content: () -> Content) {
@@ -55,7 +55,7 @@ struct RedrawBoundary<Inputs: Equatable, Content: View>: View, Equatable {
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.inputs == rhs.inputs && lhs.textSizes == rhs.textSizes
+        lhs.inputs == rhs.inputs && lhs.zoom == rhs.zoom
     }
 
     var body: some View { content }

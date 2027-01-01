@@ -2,96 +2,102 @@
 //  BurinFontSize.swift
 //  burin
 //
-//  Native text scaling. Sizes are in DesignMetrics.swift.
+//  Zoom, and the fonts that follow it. Sizes are in DesignMetrics.swift.
 //
 
 import BurinCore
 import Observation
 import SwiftUI
 
-enum BurinFontScaleArea: CaseIterable {
+/// `ui` is the zoom: ⌘+, ⌘- and ⌘0 change it and nothing else, and everything
+/// in the app is multiplied by it. Settings can also make the text of the
+/// editor or the chat larger or smaller than the rest, at any zoom.
+enum BurinZoomArea: String, CaseIterable {
     case ui
     case editor
     case agentTranscript
-
-    var defaultsKey: String {
-        switch self {
-        case .ui:
-            return "fontSizeAdjustment"
-        case .editor:
-            return "burin.accessibility.editorFontSizeAdjustment"
-        case .agentTranscript:
-            return "burin.accessibility.agentTranscriptFontSizeAdjustment"
-        }
-    }
 }
 
-enum BurinUIFontScale {
-    private static let legacyDefaultsKey = "fontSizeAdjustment"
+/// How far the app is zoomed, for every open window. A view that sizes
+/// anything with it is redrawn when it changes.
+final class BurinZoom: Observable, @unchecked Sendable {
+    static let shared = BurinZoom(defaults: .standard)
+    /// Steps of 10%, so 80% to 160%. At 80% the smallest text is 8 points.
+    static let steps = -2...6
 
-    static var adjustment: CGFloat {
-        CGFloat(integerAdjustment(for: .ui))
-    }
-
-    static func integerAdjustment(
-        for area: BurinFontScaleArea,
-        defaults: UserDefaults = .standard
-    ) -> Int {
-        if defaults === UserDefaults.standard { FontScaleObserver.shared.trackRead() }
-        if area == .ui || defaults.object(forKey: area.defaultsKey) != nil {
-            return defaults.integer(forKey: area.defaultsKey)
-        }
-        return defaults.integer(forKey: legacyDefaultsKey)
-    }
-
-    static func adjustment(for area: BurinFontScaleArea, defaults: UserDefaults = .standard) -> CGFloat {
-        CGFloat(integerAdjustment(for: area, defaults: defaults))
-    }
-
-    static func size(
-        _ base: CGFloat,
-        minimum: CGFloat? = nil,
-        area: BurinFontScaleArea = .ui,
-        defaults: UserDefaults = .standard
-    ) -> CGFloat {
-        max(minimum ?? max(8, base - 2), base + adjustment(for: area, defaults: defaults))
-    }
-}
-
-/// Redraws every view that sized its text with `BurinUIFontScale` when a text
-/// size setting changes. `UserDefaults` alone tells no view that it did.
-private final class FontScaleObserver: Observable, @unchecked Sendable {
-    static let shared = FontScaleObserver()
-
+    /// Where changes are saved. A test clears it, so that it does not zoom the
+    /// tests running beside it.
+    var defaults: UserDefaults?
     private let registrar = ObservationRegistrar()
-    private let seen = MutexBox<[Int]>(initialState: FontScaleObserver.stored())
-    private var adjustments: [Int] { Self.stored() }
+    private let stored: MutexBox<Stored>
 
-    private init() {
-        NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: nil
-        ) { [weak self] _ in self?.defaultsChanged() }
-    }
+    /// The factors are worked out when the zoom changes, because views look
+    /// them up for every size they draw.
+    private struct Stored {
+        var steps: [BurinZoomArea: Int]
+        private(set) var ui: CGFloat = 1
+        private(set) var editor: CGFloat = 1
+        private(set) var agentTranscript: CGFloat = 1
 
-    func trackRead() {
-        registrar.access(self, keyPath: \.adjustments)
-    }
-
-    private func defaultsChanged() {
-        let current = Self.stored()
-        let changed = seen.withLock { seen in
-            defer { seen = current }
-            return seen != current
-        }
-        if changed { registrar.withMutation(of: self, keyPath: \.adjustments) {} }
-    }
-
-    /// Reads the settings without tracking, so it is safe while the observer is being made.
-    private static func stored() -> [Int] {
-        BurinFontScaleArea.allCases.map {
-            UserDefaults.standard.object(forKey: $0.defaultsKey) as? Int ?? .min
+        init(steps: [BurinZoomArea: Int]) {
+            self.steps = steps
+            ui = BurinZoom.factor(steps[.ui] ?? 0)
+            editor = ui * BurinZoom.factor(steps[.editor] ?? 0)
+            agentTranscript = ui * BurinZoom.factor(steps[.agentTranscript] ?? 0)
         }
     }
+
+    var all: [BurinZoomArea: Int] {
+        registrar.access(self, keyPath: \.all)
+        return stored.withLock { $0.steps }
+    }
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        stored = MutexBox(initialState: Stored(steps: Dictionary(uniqueKeysWithValues: BurinZoomArea.allCases.map {
+            ($0, Self.clamp(defaults.integer(forKey: Self.key($0))))
+        })))
+    }
+
+    subscript(area: BurinZoomArea) -> Int {
+        get { all[area] ?? 0 }
+        set {
+            let step = Self.clamp(newValue)
+            var steps = stored.withLock { $0.steps }
+            guard steps[area] != step else { return }
+            steps[area] = step
+            defaults?.set(step, forKey: Self.key(area))
+            registrar.withMutation(of: self, keyPath: \.all) { stored.withLock { $0 = Stored(steps: steps) } }
+        }
+    }
+
+    func reset() {
+        for area in BurinZoomArea.allCases { self[area] = 0 }
+    }
+
+    /// `base` at this zoom, to the nearest half point, a whole pixel on a Retina screen.
+    /// For text and for everything around it: spacing, heights and icons.
+    func size(_ base: CGFloat, _ area: BurinZoomArea = .ui) -> CGFloat {
+        registrar.access(self, keyPath: \.all)
+        let factor = stored.withLock { stored in
+            switch area {
+            case .ui: stored.ui
+            case .editor: stored.editor
+            case .agentTranscript: stored.agentTranscript
+            }
+        }
+        return (base * factor * 2).rounded() / 2
+    }
+
+    static func factor(_ step: Int) -> CGFloat { CGFloat(10 + step) / 10 }
+
+    /// The step that brings `base` closest to `size`.
+    static func step(from base: CGFloat, to size: CGFloat) -> Int {
+        clamp(Int((size / base * 10).rounded()) - 10)
+    }
+
+    private static func clamp(_ step: Int) -> Int { min(max(step, steps.lowerBound), steps.upperBound) }
+    private static func key(_ area: BurinZoomArea) -> String { "burin.zoom.\(area.rawValue)" }
 }
 
 extension Font {
@@ -100,6 +106,6 @@ extension Font {
         weight: Font.Weight = .regular,
         design: Font.Design = .default
     ) -> Font {
-        .system(size: BurinUIFontScale.size(size), weight: weight, design: design)
+        .system(size: BurinZoom.shared.size(size), weight: weight, design: design)
     }
 }

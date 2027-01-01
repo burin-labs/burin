@@ -468,7 +468,6 @@ public enum SettingsRegistry {
     ]
 
     public static let legacyUnnamespacedKeys: Set<String> = [
-        "fontSizeAdjustment",
         "editorFontFamily",
         "uiFontFamily",
         "enableGhostText"

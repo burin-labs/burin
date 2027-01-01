@@ -20,30 +20,12 @@ extension SettingsView {
         }
 
         Section {
-            fontScaleControl(
-                title: String(localized: "UI chrome"),
-                value: Binding(
-                    get: { themeManager.fontSizeAdjustment },
-                    set: { themeManager.fontSizeAdjustment = $0 }
-                )
-            )
-            fontScaleControl(
-                title: String(localized: "Editor"),
-                value: Binding(
-                    get: { themeManager.editorFontSizeAdjustment },
-                    set: { themeManager.editorFontSizeAdjustment = $0 }
-                )
-            )
-            fontScaleControl(
-                title: String(localized: "Agent transcript"),
-                value: Binding(
-                    get: { themeManager.agentTranscriptFontSizeAdjustment },
-                    set: { themeManager.agentTranscriptFontSizeAdjustment = $0 }
-                )
-            )
+            zoomControl(String(localized: "UI chrome"), .ui)
+            zoomControl(String(localized: "Editor"), .editor)
+            zoomControl(String(localized: "Agent transcript"), .agentTranscript)
 
             Button("Reset font scaling") {
-                themeManager.resetAllFontScales()
+                BurinZoom.shared.reset()
             }
             .buttonStyle(.burinStandard)
         } header: {
@@ -81,16 +63,16 @@ extension SettingsView {
         """
     }
 
-    private func fontScaleControl(title: String, value: Binding<Int>) -> some View {
-        SettingsControlRow(title) {
+    private func zoomControl(_ title: String, _ area: BurinZoomArea) -> some View {
+        let step = BurinZoom.shared[area]
+        return SettingsControlRow(title) {
             Stepper(
-                value: value,
-                in: -4...10,
-                step: 1,
+                value: Binding(get: { step }, set: { BurinZoom.shared[area] = $0 }),
+                in: BurinZoom.steps,
                 label: {
-                    Text("\(value.wrappedValue >= 0 ? "+" : "")\(value.wrappedValue) pt")
+                    Text("\(100 + step * 10)%")
                         .font(.burin(BurinFontSize.body))
-                        .frame(width: 56, alignment: .trailing)
+                        .monospacedDigit()
                 }
             )
         }

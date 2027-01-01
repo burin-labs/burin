@@ -67,6 +67,7 @@ struct PTYTerminalViewRepresentable: NSViewRepresentable {
     var initialCommand: String?
     var environmentOverrides: [String: String] = [:]
     var isDarkTheme: Bool = true
+    let font: NSFont
     let onTitleChange: (@MainActor (String) -> Void)?
     let onProcessTerminated: (@MainActor (Int32?) -> Void)?
 
@@ -97,18 +98,7 @@ struct PTYTerminalViewRepresentable: NSViewRepresentable {
         // Set terminal colors based on app theme
         applyTerminalColors(tv, isDark: isDarkTheme)
 
-        // Font: prefer Nerd Font for powerline/devicon glyphs, fall back gracefully
-        let fontSize = CGFloat(13 + UserDefaults.standard.integer(forKey: "fontSizeAdjustment"))
-        let fontFamily = UserDefaults.standard.string(forKey: "editorFontFamily") ?? "Menlo"
-        let resolvedFamily = (fontFamily == "System Monospaced") ? "Menlo" : fontFamily
-
-        // If user hasn't explicitly chosen a font, try Nerd Font first for terminal
-        if fontFamily == "Menlo" || fontFamily == "System Monospaced" {
-            tv.font = FontManager.shared.terminalFont(size: fontSize)
-        } else {
-            tv.font = NSFont(name: resolvedFamily, size: fontSize)
-                ?? FontManager.shared.terminalFont(size: fontSize)
-        }
+        tv.font = font
 
         // Start the shell only after SwiftUI has given the terminal its real
         // dimensions. This keeps the PTY and SwiftTerm emulator at one width
@@ -149,7 +139,16 @@ struct PTYTerminalViewRepresentable: NSViewRepresentable {
     func updateNSView(_ container: TerminalContainerView, context: Context) {
         if let tv = context.coordinator.terminalView {
             applyTerminalColors(tv, isDark: isDarkTheme)
+            if tv.font != font { Self.change(tv, to: font) }
         }
+    }
+
+    /// Lines wrap again at the new size. Someone reading back stays where they
+    /// were, and someone at the prompt stays at the prompt.
+    static func change(_ tv: TerminalView, to font: NSFont) {
+        let place = tv.canScroll ? tv.scrollPosition : 1
+        tv.font = font
+        tv.scroll(toPosition: place)
     }
 
     private func applyTerminalColors(_ tv: LocalProcessTerminalView, isDark: Bool) {
