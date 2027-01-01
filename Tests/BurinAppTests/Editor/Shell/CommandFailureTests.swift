@@ -45,7 +45,7 @@ final class CommandFailureTests: XCTestCase {
         ))
         TestWait.steady("the window's texts", turns: 30) { texts() }
         // Not a repository, so Git refuses.
-        services.gitService.startMonitoring(projectRoot: folder.path)
+        services.gitService.refresh(projectRoot: folder.path)
         let notices = NotificationManager.shared.notifications.count
 
         for (command, title) in [(Notification.Name.gitPush, "Push failed"), (.gitPull, "Pull failed")] {
@@ -67,7 +67,7 @@ final class CommandFailureTests: XCTestCase {
 
     func testTheCommitWindowSaysWhyACommitOrPushFailed() async throws {
         let git = GitService()
-        git.startMonitoring(projectRoot: folder.path)
+        git.refresh(projectRoot: folder.path)
         for arguments in [
             ["init", "-b", "main"], ["config", "user.name", "Test"], ["config", "user.email", "test@example.com"],
             ["config", "commit.gpgsign", "false"]
