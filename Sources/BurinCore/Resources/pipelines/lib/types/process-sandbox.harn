@@ -1,7 +1,7 @@
 /** Harn's `sandbox.network` for one spawn: the routes the child was granted. */
 pub type SandboxNetworkGrants = {
   direct_network: bool,
-  /** Servers this run started on the same computer. Nil means Harn did not say. */
+  /** Connections to this computer. Nil means Harn did not say. */
   tcp_loopback: bool?,
   managed_proxy: bool,
 }
