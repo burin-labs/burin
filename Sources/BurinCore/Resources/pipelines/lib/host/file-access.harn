@@ -1,0 +1,147 @@
+/**
+ * lib/host/file-access.harn: may this file's contents leave through a tool?
+ *
+ * Harn checks the paths a call names. A search, a diff or a symbol lookup also
+ * opens files the call never named, and a link opens a file under another name.
+ * Both ask here before text from such a file goes into a result.
+ */
+import { is_absolute } from "std/path"
+import { dict_without_key } from "../runtime/dict-utils"
+import { tool_annotations_registry } from "../tools/annotations"
+import { host_pipeline_input } from "./runtime"
+import { host_project_root } from "./workspace"
+
+/** The files one result must leave out, and the sentence that says so. */
+pub type FileSelection = {withheld: list<string>, note: string}
+
+/**
+ * The run's path rules. A run without delivered rules keeps Harn's own
+ * defaults, such as the list of files that usually hold secrets.
+ */
+fn path_policy(env: HarnessEnv) -> dict {
+  const policy = host_pipeline_input(env)?.approval_policy
+  return type_of(policy) == "dict" ? policy : {}
+}
+
+/** The facts about a tool that rules read. Its display title is not one. */
+fn rule_annotations(tool_name: string) -> dict {
+  const entry = tool_annotations_registry()[tool_name]
+  return type_of(entry) == "dict" ? dict_without_key(entry, "title") : {}
+}
+
+/** What one run's rules need to judge calls of one tool. */
+type ToolRules = {tool_name: string, policy: dict, annotations: dict, root: string}
+
+fn tool_rules(harness: Harness, tool_name: string) -> ToolRules {
+  const root = host_project_root(harness)
+  return {
+    tool_name: tool_name,
+    policy: path_policy(harness.env),
+    annotations: rule_annotations(tool_name),
+    root: root == "" ? "." : root,
+  }
+}
+
+fn rule_action(runtime: HarnessRuntime, rules: ToolRules, arguments: dict) -> string {
+  const decision = runtime.evaluate_approval_policy(
+    rules.policy,
+    {
+      tool_name: rules.tool_name,
+      arguments: arguments,
+      tool_annotations: rules.annotations,
+      workspace_boundary: {root: rules.root},
+    },
+  )
+  return to_string(decision.action)
+}
+
+/** What the rules say about this exact call: "allow", "ask" or "deny". */
+pub fn path_rule_action(harness: Harness, tool_name: string, arguments: dict) -> string {
+  return rule_action(harness.runtime, tool_rules(harness, tool_name), arguments)
+}
+
+/** A project path as written, without links followed. Nil means outside the project. */
+pub fn written_path(harness: Harness, path: string) -> string? {
+  const info = try {
+    harness.fs.workspace_info(path, host_project_root(harness))
+  } catch {
+    {}
+  }
+  return info?.workspace_path
+}
+
+/**
+ * The project path a file is really stored under, with links followed.
+ *
+ * Nil means that the path leads out of the project. A file that doesn't exist
+ * yet takes its nearest existing folder's real path.
+ */
+pub fn stored_path(harness: Harness, path: string) -> string? {
+  const root = host_project_root(harness)
+  if root == "" {
+    return path
+  }
+  let existing = path
+  let rest: list<string> = []
+  while true {
+    const resolved = try {
+      harness.fs.workspace_canonicalize_existing(existing, root)
+    }
+    if is_err(resolved) {
+      return nil
+    }
+    const found = unwrap(resolved)
+    if found != nil {
+      return join([found] + rest, "/")
+    }
+    if harness.fs.exists(is_absolute(existing) ? existing : path_join(root, existing)) {
+      return nil
+    }
+    const parent = dirname(existing)
+    if parent == existing || parent == "" || parent == "." {
+      return path
+    }
+    rest = [basename(existing)] + rest
+    existing = parent
+  }
+}
+
+/**
+ * The files in `paths` that the rules protect, as if each were opened with `look`.
+ *
+ * A file whose own rule asks is held back like a refused one: a result that
+ * spans many files has no place to put the question, and opening the file by
+ * name asks it. A setting that asks about every read says nothing about one
+ * file, and the person has already answered it for this call.
+ */
+pub fn select_files_to_show(harness: Harness, paths: list<string>) -> FileSelection {
+  const rules = tool_rules(harness, "look")
+  const asks_for_every_read = rule_action(harness.runtime, rules, {}) == "ask"
+  let seen: dict<string, bool> = {}
+  let withheld: list<string> = []
+  let names: list<string> = []
+  for path in paths {
+    if seen[path] != nil {
+      continue
+    }
+    seen[path] = true
+    // Evaluation follows links itself, so the file's own name is covered too.
+    const action = rule_action(harness.runtime, rules, {file: path})
+    if action == "allow" || (action == "ask" && asks_for_every_read) {
+      continue
+    }
+    withheld = withheld + [path]
+    names = names + [written_path(harness, path) ?? path]
+  }
+  return {withheld: withheld, note: withheld_files_note(names)}
+}
+
+/** Name the held-back files, never their contents. Empty when there are none. */
+fn withheld_files_note(names: list<string>) -> string {
+  if len(names) == 0 {
+    return ""
+  }
+  const named = join(names[0:min(10, len(names))], ", ")
+  const more = len(names) > 10 ? " and ${to_string(len(names) - 10)} more" : ""
+  return "Not shown, because a path rule protects them: ${named}${more}."
+}

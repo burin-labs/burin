@@ -13,6 +13,7 @@ import { omit } from "std/json"
 import "../capabilities/roles"
 import { bundled_skill_registry } from "../host/adapter"
 import { host_pipeline_input, host_read_resource } from "../host/runtime"
+import { burin_tool_caller } from "../tools/middleware"
 import "../tools/surface"
 import { as_dict, as_list } from "../types/coerce"
 import { ReviewChangedFile } from "../types/review-changed-file"
@@ -764,6 +765,7 @@ pub fn review_parallel_readers(
     harness,
     {
       tools: select_tools(harness, READER_TOOL_NAMES),
+      tool_caller: burin_tool_caller(harness),
       allowed_tools: READER_TOOL_NAMES,
       policy: capability_policy_for_role(
         harness.obs,

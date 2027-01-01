@@ -31,6 +31,7 @@ import { host_resolve_workspace_path, host_workspace_file_exists } from "../host
 import { apply_selected_model } from "../runtime/model-selection"
 import { terminal_wrapup_loop_options } from "../runtime/terminal-wrapup"
 import { as_dict, as_list } from "../types/coerce"
+import { burin_tool_caller } from "./middleware"
 import { path_normalize } from "./path-utils"
 import { select_tools } from "./surface"
 
@@ -109,6 +110,7 @@ pub fn subagent_child_opts(harness: Harness, category: string) -> dict {
     harness,
     {
       tools: select_tools(harness, tool_names),
+      tool_caller: burin_tool_caller(harness),
       policy: capability_policy_for_role(
         harness.obs,
         subagent_capability_role(category),
@@ -425,6 +427,7 @@ pub fn dispatch_child_opts(harness: Harness, item: dict, sub_system: string) -> 
     harness,
     {
       tools: select_tools(harness, tool_names),
+      tool_caller: burin_tool_caller(harness),
       policy: capability_policy_for_role(
         harness.obs,
         "subagent_implementer",

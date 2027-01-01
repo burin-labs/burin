@@ -4,6 +4,7 @@ import "../context/primitives/mod"
 import { build_task_artifacts_from_base_ctx } from "../context/task-context"
 import "../host/adapter"
 import "../host/runtime"
+import { burin_tool_caller } from "../tools/middleware"
 import "../tools/surface"
 import { parse_json_or_nil } from "../types/coerce"
 import { final_response_marker } from "completion-final-response"
@@ -518,6 +519,7 @@ fn run_research_worker(
     apply_model_role_defaults(
       {
         tools: worker_tools,
+        tool_caller: burin_tool_caller(harness),
         allowed_tools: tool_names,
         policy: capability_policy_for_role(
           harness.obs,

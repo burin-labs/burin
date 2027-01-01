@@ -1,0 +1,473 @@
+// A path rule holds for every name a tool accepts for a path, for files a tool
+// picks by itself, for each call of a batch, and for a link to the file.
+import { __default_invoke_tool, __tool_envelope } from "std/agent/loop_tool_calls"
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { with_scenario, with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { capability_policy_for_tools } from "../../pipelines/lib/capabilities/roles"
+import { select_files_to_show } from "../../pipelines/lib/host/file-access"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
+import { planned_change_arguments } from "../../pipelines/lib/tools/checked-change"
+import { burin_tool_caller } from "../../pipelines/lib/tools/middleware"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { sh, with_repository } from "./repository_commit_checks_test_helpers"
+import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
+
+const MARK: string = "KEPT-PRIVATE"
+
+const PLAN_RULE: dict = {id: "no-plans", action: "deny", match: {path: "**/plan*"}}
+
+const TOOLS: list<string> = [
+  "look",
+  "search",
+  "glob",
+  "bundle",
+  "code_bundle",
+  "scan_workspace",
+  "delete",
+  "edit",
+  "scaffold",
+  "git",
+  "find_references",
+  "run_codemod",
+  "rename_symbol",
+  "change_signature",
+  "move_symbol",
+]
+
+const CODEMOD: dict = {
+  pattern: "77777",
+  fix: "88888",
+  language: "rust",
+  safety: "behavior-preserving",
+}
+
+fn seed(harness: Harness, root: string) {
+  harness.fs.mkdir(path_join(root, "src"))
+  harness.fs.write_text(path_join(root, "plan.txt"), MARK + "\n")
+  harness.fs.write_text(path_join(root, "other.txt"), "open\n")
+  harness.fs.write_text(path_join(root, ".env"), "K=" + MARK + "\n")
+  harness.fs.write_text(
+    path_join(root, "Cargo.toml"),
+    "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
+  )
+  harness.fs.write_text(
+    path_join(root, "src/span.rs"),
+    "pub fn open_part() -> u32 { 77777 }\npub fn other_part() -> u32 { 5 }\n",
+  )
+  harness.fs.write_text(
+    path_join(root, "src/plan.rs"),
+    "use crate::span::open_part;\n// ${MARK}\npub fn secret_plan() -> u32 { open_part() + 77777 }\n",
+  )
+  harness.fs.write_text(path_join(root, "src/main.rs"), "mod plan;\nmod span;\nfn main() {}\n")
+  sh(
+    harness,
+    root,
+    "ln -s plan.txt link.txt && ln -s src/plan.rs link.rs && ln -s /etc/hosts out.txt && git init -q && git add -A "
+      + "&& git -c user.name=t -c user.email=t@example.invalid commit -qm x "
+      + "&& echo ${MARK}-NEW >> plan.txt && echo ${MARK}-NEW >> .env && echo open-NEW >> other.txt",
+  )
+}
+
+/** Run `body(call, at)` in a fresh project; `call(tool, args)` returns the whole result. */
+fn in_project(harness: Harness, rules: list, body: any) {
+  in_project_at(harness, rules, { root -> root }, body)
+}
+
+/** The index covers the folder that holds the temporary project, so symbol tools work there. */
+fn in_indexed_project(harness: Harness, rules: list, body: any) {
+  in_project_at(harness, rules, { root -> split(root, "/.harn-tmp/")[0] }, body)
+}
+
+fn in_project_at(harness: Harness, rules: list, opened_at: any, body: any) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      seed(harness, root)
+      const policy = {rules: rules}
+      with_repository(
+        harness.testing,
+        opened_at(root),
+        {approval_policy: policy},
+        { ->
+          const registry = select_tools(harness, TOOLS)
+          const options = {
+            session_id: "path-names-${harness.random.uuid()}",
+            policy: capability_policy_for_tools(TOOLS),
+            approval_policy: policy,
+          }
+          const caller = burin_tool_caller(harness)
+          const call = { tool, args ->
+            const request = {id: "c", name: tool, arguments: args}
+            const result = try {
+              caller(
+                __tool_envelope(harness.random, request, registry, options),
+                { env -> __default_invoke_tool(harness.tools, env, request, registry, options) },
+              )
+            }
+            return json_stringify(
+              is_err(result) ? {thrown: to_string(unwrap_err(result))} : unwrap(result),
+            )
+          }
+          body(call, root, split(root, "/tests/")[1] + "/")
+        },
+      )
+    },
+  )
+}
+
+/** Every name any tool takes for a path, from the registry and the tools' own parameters. */
+fn path_names(harness: Harness) -> list<string> {
+  let names: list<string> = []
+  const registry = tool_annotations_registry()
+  for tool in keys(registry) {
+    const schema = registry[tool]?.arg_schema
+    const declared = schema?.path_params ?? []
+    const aliases = schema?.arg_aliases ?? {}
+    names = names + declared
+      + keys(aliases).filter({ name -> declared.contains(aliases[name]) }).to_list()
+  }
+  for entry in select_tools(harness, TOOLS).tools {
+    for name in keys(entry?.parameters ?? {}) {
+      if regex_match("path|file|folder|dir|glob|scope|cwd", name) != nil {
+        names = names + [name]
+      }
+    }
+  }
+  return names.unique()
+}
+
+fn disk(harness: Harness, root: string, path: string) -> string {
+  return harness.fs.read_text(path_join(root, path))
+}
+
+@serial(group: "codeindex")
+pipeline test_a_path_rule_holds_for_every_name_a_tool_accepts(harness: Harness) {
+  const names = path_names(harness)
+  assert(
+    names.contains("path") && names.contains("file") && names.contains("folder"),
+    to_string(names),
+  )
+  const calls = {
+    look: {},
+    search: {query: "KEPT"},
+    scan_workspace: {pattern: "secret_plan", language: "rust"},
+    find_references: {symbol: "secret_plan"},
+    edit: {action: "exact_patch", old_string: "KEPT", new_string: "LOST"},
+    delete: {reason: "cleanup"},
+  }
+  for tool in keys(calls) {
+    in_project(
+      harness,
+      [PLAN_RULE],
+      { call, root, _at ->
+        for name in names {
+          for path in ["plan.txt", "src/plan.rs"] {
+            const before = disk(harness, root, path)
+            for value in [path, [path]] {
+              const text = call(tool, calls[tool] + {[name]: value})
+              assert(
+                !text.contains(MARK),
+                "${tool} ${name}=${json_stringify(value)} showed the file: ${text}",
+              )
+            }
+            assert_eq(disk(harness, root, path), before, "${tool} ${name} changed ${path}")
+          }
+        }
+      },
+    )
+  }
+  // The same calls do reach the file when no rule protects it.
+  in_project(
+    harness,
+    [],
+    { call, root, _at ->
+      for name in ["file", "path"] {
+        assert(call("search", {query: "KEPT", path: "plan.txt"}).contains(MARK))
+        assert(
+          call("look", {[name]: name == "file" ? "plan.txt" : "src/plan.rs"}).contains(MARK),
+          name,
+        )
+      }
+      call("delete", {file: "plan.txt", reason: "cleanup"})
+      assert(!harness.fs.exists(path_join(root, "plan.txt")), "delete takes `file`")
+    },
+  )
+}
+
+pipeline test_two_names_with_different_paths_are_refused(harness: Harness) {
+  in_project(
+    harness,
+    [],
+    { call, _root, _at ->
+      const text = call("look", {file: "other.txt", path: "plan.txt"})
+      assert(text.contains("different values"), text)
+      assert(!text.contains(MARK) && !text.contains("open-NEW"), text)
+      assert(call("look", {file: "other.txt", path: "other.txt"}).contains("open-NEW"))
+    },
+  )
+}
+
+pipeline test_files_a_tool_picks_itself_follow_the_rules(harness: Harness) {
+  const calls = [
+    ["look", {query: "plan.txt"}],
+    ["look", {query: "secret_plan"}],
+    ["look", {query: "KEPT", intent: "search"}],
+    ["search", {query: "KEPT"}],
+    ["search", {query: "KEPT", folder: "."}],
+    ["search", {query: "KEPT", file_glob: "plan*"}],
+    ["scan_workspace", {pattern: "secret_plan", language: "rust", paths: ["src"]}],
+    ["git", {operation: "diff"}],
+    ["git", {operation: "diff", paths: ["plan.txt", "other.txt"]}],
+  ]
+  for action in ["deny", "ask"] {
+    in_project(
+      harness,
+      [PLAN_RULE + {action: action}],
+      { call, _root, _at ->
+        for row in calls {
+          const text = call(row[0], row[1])
+          assert(!text.contains(MARK), "${action} ${json_stringify(row)} showed the file: ${text}")
+          assert(!text.contains("77777 }"), "${action} ${json_stringify(row)}: ${text}")
+        }
+        const diff = call("git", {operation: "diff"})
+        assert(diff.contains("open-NEW"), "other files stay in the diff: ${diff}")
+        assert(
+          diff.contains("plan.txt") && diff.contains(".env"),
+          "the diff names what it left out: ${diff}",
+        )
+      },
+    )
+  }
+  in_project(
+    harness,
+    [],
+    { call, _root, _at ->
+      assert(call("search", {query: "KEPT"}).contains(MARK))
+      const diff = call("git", {operation: "diff"})
+      assert(diff.contains("+${MARK}-NEW") && !diff.contains("+${MARK}-NEW\\n K="), diff)
+      // The built-in list of secret files holds without any rule.
+      assert(!diff.contains("K=${MARK}"), diff)
+    },
+  )
+}
+
+pipeline test_asking_about_every_read_holds_no_single_file_back(harness: Harness) {
+  in_project(
+    harness,
+    [{id: "ask-reads", action: "ask", match: {tool: "look"}}],
+    { _call, _root, _at ->
+      assert_eq(select_files_to_show(harness, ["plan.txt", ".env"]).withheld, [".env"])
+    },
+  )
+}
+
+pipeline test_each_call_of_a_batch_follows_the_rules(harness: Harness) {
+  for action in ["deny", "ask"] {
+    in_project(
+      harness,
+      [PLAN_RULE + {action: action}],
+      { call, _root, _at ->
+        for name in ["path", "file"] {
+          const text = call(
+            "bundle",
+            {
+              ops: [
+                {tool: "look", args: {[name]: "plan.txt"}},
+                {tool: "look", args: {[name]: ".env"}},
+                {tool: "look", args: {[name]: name == "path" ? "other.txt" : "src/span.rs"}},
+              ],
+            },
+          )
+          assert(!text.contains(MARK), "${action} ${text}")
+          assert(
+            text.contains("ERROR:") && text.contains(name == "path" ? "open-NEW" : "open_part"),
+            "only the refused calls fail: ${text}",
+          )
+          const code = call("code_bundle", {snippet: "return look({${name}: \"plan.txt\"})"})
+          assert(!code.contains(MARK) && code.contains("error"), "${action} ${code}")
+        }
+        const code = call("code_bundle", {snippet: "return look({path: \"src/main.rs\"})"})
+        assert(code.contains("mod plan"), code)
+      },
+    )
+  }
+}
+
+pipeline test_a_link_follows_the_rule_of_its_file(harness: Harness) {
+  in_project(
+    harness,
+    [PLAN_RULE],
+    { call, root, _at ->
+      for row in [
+        ["look", {file: "link.txt"}],
+        ["look", {path: "out.txt"}],
+        ["search", {query: "KEPT", path: "link.txt"}],
+        ["search", {query: "localhost", path: "out.txt"}],
+        ["edit", {path: "link.txt", action: "exact_patch", old_string: "KEPT", new_string: "LOST"}],
+        ["run_codemod", CODEMOD + {paths: ["link.rs"], dry_run: false}],
+        ["bundle", {ops: [{tool: "look", args: {path: "link.txt"}}]}],
+      ] {
+        const text = call(row[0], row[1])
+        assert(
+          text.contains("leads to") || text.contains("leads out"),
+          "${json_stringify(row)}: ${text}",
+        )
+        assert(!text.contains(MARK) && !text.contains("127.0.0.1"), text)
+      }
+      assert(disk(harness, root, "plan.txt").starts_with(MARK))
+      assert(disk(harness, root, "src/plan.rs").contains("77777"))
+    },
+  )
+}
+
+fn at_root(args: dict, at: string) -> dict {
+  let out = args
+  for name in ["path", "to_path"] {
+    if args[name] != nil {
+      out = out + {[name]: at + args[name]}
+    }
+  }
+  if args?.paths != nil {
+    out = out + {paths: args.paths.map({ path -> at + path }).to_list()}
+  }
+  return out
+}
+
+/** Preview and then apply, as the codemod tool requires. */
+fn change(call: any, tool: string, args: dict) -> string {
+  const first = call(tool, args)
+  if tool != "run_codemod" {
+    return first
+  }
+  const found = regex_captures("preview_id[^0-9a-f]+([0-9a-f]{24})", first)
+  const token = len(found) > 0 ? found[0].groups[0] : ""
+  return first + call(tool, args + {dry_run: false, preview_id: token})
+}
+
+const CHANGES: list = [
+  ["run_codemod", CODEMOD + {paths: ["src"]}],
+  [
+    "rename_symbol",
+    {symbol: "open_part", new_name: "renamed_part", scope: "workspace", path: "src/span.rs"},
+  ],
+  [
+    "change_signature",
+    {symbol: "open_part", path: "src/span.rs", params: [{name: "a", type: "u32", call_value: "1"}]},
+  ],
+  ["move_symbol", {symbol: "open_part", path: "src/span.rs", to_path: "src/main.rs"}],
+]
+
+@serial(group: "codeindex")
+pipeline test_a_change_that_reaches_a_protected_file_writes_nothing(harness: Harness) {
+  for row in CHANGES {
+    in_indexed_project(
+      harness,
+      [],
+      { call, root, at ->
+        const plan = disk(harness, root, "src/plan.rs")
+        const text = change(call, row[0], at_root(row[1], at))
+        assert(disk(harness, root, "src/plan.rs") != plan, "${row[0]} reaches the file: ${text}")
+      },
+    )
+    for action in ["deny", "ask"] {
+      in_indexed_project(
+        harness,
+        [PLAN_RULE + {action: action}],
+        { call, root, at ->
+          const plan = disk(harness, root, "src/plan.rs")
+          const span = disk(harness, root, "src/span.rs")
+          const text = change(call, row[0], at_root(row[1], at))
+          assert_eq(disk(harness, root, "src/plan.rs"), plan, "${action} ${row[0]}")
+          assert_eq(
+            disk(harness, root, "src/span.rs"),
+            span,
+            "${action} ${row[0]} left half a change",
+          )
+          assert(!text.contains(MARK), "${action} ${row[0]} ${text}")
+          assert(!text.contains("secret_plan() -> u32"), "${action} ${row[0]} ${text}")
+          assert(text.contains("src/plan.rs"), "the refusal names the file: ${text}")
+          const preview = call(row[0], at_root(row[1], at) + {dry_run: true})
+          assert(
+            !preview.contains("secret_plan() -> u32"),
+            "${action} ${row[0]} preview ${preview}",
+          )
+        },
+      )
+    }
+  }
+}
+
+@serial(group: "codeindex")
+pipeline test_a_change_stops_when_a_checked_file_changed(harness: Harness) {
+  in_indexed_project(
+    harness,
+    [],
+    { _call, root, at ->
+      const args = {
+        symbol: "open_part",
+        new_name: "renamed_part",
+        scope: "workspace",
+        path: at + "src/span.rs",
+      }
+      const checked = planned_change_arguments(harness, "rename_symbol", args)
+      assert(len(checked.affected_paths) >= 2, json_stringify(checked))
+      const added = "// added meanwhile\n" + disk(harness, root, "src/plan.rs")
+      harness.fs.write_text(path_join(root, "src/plan.rs"), added)
+      const span = disk(harness, root, "src/span.rs")
+      const tool = select_tools(harness, ["rename_symbol"]).tools[0]
+      const run = tool.handler
+      const text = json_stringify(run(checked))
+      assert(text.contains("Nothing was changed"), text)
+      assert_eq(disk(harness, root, "src/plan.rs"), added)
+      assert_eq(disk(harness, root, "src/span.rs"), span)
+      // A call that skipped the check can't write either.
+      assert(json_stringify(run(args)).contains("Nothing was changed"))
+      assert_eq(disk(harness, root, "src/span.rs"), span)
+    },
+  )
+}
+
+pipeline test_a_helper_agent_follows_the_same_rules(harness: Harness) {
+  const reads = [
+    ["look", {path: "plan.txt"}],
+    ["look", {query: "KEPT", intent: "search"}],
+    ["look", {path: "link.txt"}],
+    ["search", {query: "KEPT", path: "plan.txt"}],
+    ["look", {path: "other.txt"}],
+  ]
+  const script = reads.map({ row -> {tool_calls: [{id: "read", name: row[0], arguments: row[1]}]} })
+    .to_list()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      seed(harness, root)
+      const policy = {rules: [PLAN_RULE]}
+      with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_project_mocks(
+            root,
+            {selected_provider: "mock", selected_model: "mock-model", approval_policy: policy},
+          ),
+          llm: script + [{text: "Done.\n${done_sentinel()}"}],
+        },
+        { _ ->
+          const result = agent_dispatch_tool_call(
+            harness.tools,
+            {id: "s", name: "subagent", arguments: {category: "plan", task: "Read the files."}},
+            select_tools(harness, ["look", "search", "subagent"]),
+            {approval_policy: policy},
+          )
+          const calls = harness.llm.mock_calls()
+          const seen = json_stringify(calls[len(calls) - 1]?.messages)
+          assert(
+            seen.contains("open-NEW"),
+            "the helper reads other files: ${json_stringify(result)}",
+          )
+          assert(!seen.contains(MARK), seen)
+        },
+      )
+    },
+  )
+}

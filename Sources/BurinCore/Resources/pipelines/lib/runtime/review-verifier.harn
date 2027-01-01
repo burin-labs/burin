@@ -20,6 +20,7 @@
 // `emit_review` was refused before its first call and silently changed nothing.
 import "../capabilities/roles"
 import { host_pipeline_input } from "../host/runtime"
+import { burin_tool_caller } from "../tools/middleware"
 import "../tools/surface"
 import { as_dict, as_list } from "../types/coerce"
 import {
@@ -281,6 +282,7 @@ pub fn verify_subjects(
     harness,
     {
       tools: select_tools(harness, VERIFIER_TOOL_NAMES),
+      tool_caller: burin_tool_caller(harness),
       allowed_tools: VERIFIER_TOOL_NAMES,
       policy: capability_policy_for_role(
         harness.obs,

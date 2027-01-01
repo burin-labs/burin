@@ -1,0 +1,153 @@
+/**
+ * lib/tools/checked-change.harn: changes that reach files the call never names.
+ *
+ * A codemod or a rename works out its own files. They are worked out before the
+ * call is checked, so the path rules see every one of them, a question covers
+ * the whole change, and one refused file means that nothing is written.
+ */
+import { ToolRegistry } from "std/tools"
+import { path_rule_action, stored_path, written_path } from "../host/file-access"
+import { host_resolve_workspace_path } from "../host/workspace"
+import { dict_without_key } from "../runtime/dict-utils"
+import { tool_handler_envelope, tool_handler_rejected } from "../types/tool-handler-result"
+import { precise_refactor_handler } from "./precise-refactor"
+import { rename_symbol_handler } from "./rename-symbol"
+import { run_codemod_handler } from "./rules"
+
+const CHECKED_CHANGE_TOOLS: list<string> = [
+  "run_codemod",
+  "rename_symbol",
+  "move_symbol",
+  "extract_function",
+  "change_signature",
+]
+
+/** Stands where a digest would be when the files could not be worked out. */
+const UNPLANNED_CHANGE: string = "unplanned"
+
+type ChangePlan = {files: list<string>, digest: string}
+
+/** Whether the tool decides by itself which files it changes. */
+pub fn tool_plans_its_files(tool_name: string) -> bool {
+  return CHECKED_CHANGE_TOOLS.contains(tool_name)
+}
+
+fn change_preview(harness: Harness, tool_name: string, args: dict) -> dict {
+  const preview_args = args + {dry_run: true}
+  if tool_name == "run_codemod" {
+    return run_codemod_handler(harness, preview_args)
+  }
+  if tool_name == "rename_symbol" {
+    return rename_symbol_handler(harness, preview_args)
+  }
+  return precise_refactor_handler(harness, tool_name, preview_args)
+}
+
+/** Every file the preview names, and the file behind each link, for the rules. */
+fn preview_files(harness: Harness, preview: dict) -> list<string> {
+  let files: list<string> = []
+  let seen: dict<string, bool> = {}
+  for entry in preview?.diffs ?? preview?.touched_files ?? [] {
+    const path = to_string(type_of(entry) == "string" ? entry : entry?.path ?? "").trim()
+    if path == "" {
+      continue
+    }
+    for name in [written_path(harness, path) ?? path, stored_path(harness, path) ?? path] {
+      if seen[name] == nil {
+        seen[name] = true
+        files = files + [name]
+      }
+    }
+  }
+  return files.sorted()
+}
+
+fn is_destination(harness: Harness, args: dict, path: string) -> bool {
+  for name in ["to_path", "target_file", "destination", "to"] {
+    const target = to_string(args[name] ?? "").trim()
+    if target != ""
+      && (written_path(harness, target) ?? target) == (written_path(harness, path) ?? path) {
+      return true
+    }
+  }
+  return false
+}
+
+/** The files a change would touch and a digest of what they hold now. */
+fn change_plan(harness: Harness, tool_name: string, args: dict) -> ChangePlan {
+  const preview = change_preview(harness, tool_name, args)
+  const files = preview_files(harness, preview)
+  const nothing_to_do = tool_name == "run_codemod" && preview?.status == "ok"
+  if preview?.ok != true || (preview?.status != "dry_run" && !nothing_to_do) {
+    return {files: files, digest: UNPLANNED_CHANGE}
+  }
+  let held: list = []
+  for path in files {
+    const resolved = host_resolve_workspace_path(harness, path)
+    const text = harness.fs.exists(resolved) ? harness.fs.read_text(resolved) : nil
+    // Only a move may create a file. Any other unreadable name can't be checked.
+    if text == nil && !(tool_name == "move_symbol" && is_destination(harness, args, path)) {
+      return {files: files, digest: UNPLANNED_CHANGE}
+    }
+    held = held + [[path, text == nil ? "absent" : sha256(text)]]
+  }
+  return {files: files, digest: sha256(json_stringify(held))}
+}
+
+/**
+ * Add the files a change would touch to the call, for the rules and the question.
+ *
+ * A call the rules already refuse is not worked out at all.
+ */
+pub fn planned_change_arguments(harness: Harness, tool_name: string, args: dict) -> dict {
+  const own = dict_without_key(dict_without_key(args, "affected_paths"), "change_digest")
+  if path_rule_action(harness, tool_name, own) == "deny" {
+    return own
+  }
+  const plan = change_plan(harness, tool_name, own)
+  return own + {affected_paths: plan.files, change_digest: plan.digest}
+}
+
+/**
+ * Run a change exactly as it was checked.
+ *
+ * The files are worked out again right before writing. A list or a content that
+ * differs from the checked one stops the change.
+ */
+fn run_checked_change(
+  harness: Harness,
+  tool_name: string,
+  args: dict,
+  run: fn(dict) -> unknown,
+) -> unknown {
+  const checked = to_string(args?.change_digest ?? "")
+  const own = dict_without_key(dict_without_key(args, "affected_paths"), "change_digest")
+  if checked == UNPLANNED_CHANGE {
+    // The preview says why it has no files. It never writes.
+    return run(own + {dry_run: true})
+  }
+  if checked == "" || change_plan(harness, tool_name, own).digest != checked {
+    return tool_handler_envelope(
+      tool_handler_rejected(
+        "Nothing was changed: the files differ from the ones that were checked for `${tool_name}`. Call it again.",
+      ),
+    )
+  }
+  return run(own)
+}
+
+/** Let the tools that choose their own files write only what was checked. */
+pub fn with_checked_changes(registry: ToolRegistry, harness: Harness) -> ToolRegistry {
+  let tools: list = []
+  for entry in registry.tools {
+    const name = to_string(entry?.name ?? "")
+    if !tool_plans_its_files(name) {
+      tools = tools + [entry]
+      continue
+    }
+    const run = entry.handler
+    tools = tools
+      + [entry + {handler: { args -> run_checked_change(harness, name, args, run) }}]
+  }
+  return registry + {tools: tools}
+}

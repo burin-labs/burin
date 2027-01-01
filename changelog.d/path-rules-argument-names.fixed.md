@@ -1,0 +1,1 @@
+- Your path rules now apply to every name a tool accepts for a path, to each call in a batch, to links, and to files that a search, a diff or a rename finds by itself. A change that reaches a protected file changes nothing and names the file.
