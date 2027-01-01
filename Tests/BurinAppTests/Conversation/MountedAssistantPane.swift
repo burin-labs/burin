@@ -168,6 +168,15 @@ final class MountedAssistantPane {
         NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
     }
 
+    /// Moves the way SwiftUI does when it measures rows again: the content changes its height, then the offset moves.
+    func moveWhileResizing(by distance: CGFloat) throws {
+        let scrollView = try scrollView()
+        let content = try XCTUnwrap(scrollView.documentView)
+        content.setFrameSize(NSSize(width: content.frame.width, height: content.frame.height + 1))
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: scrollView.contentView.bounds.minY + distance))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
     /// The jump the VoiceOver timeline makes.
     func jump(to entry: ChatEntry) throws {
         try follower().jump(to: "entry-\(entry.id.uuidString)")

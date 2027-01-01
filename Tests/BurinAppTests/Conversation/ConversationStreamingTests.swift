@@ -191,6 +191,21 @@ final class ConversationStreamingTests: XCTestCase {
         XCTAssertLessThan(abs(try pane.distanceFromEnd()), 2)
     }
 
+    /// SwiftUI can measure rows again long after it drew them, and then moves the list.
+    func testAJumpHoldsWhenTheListMovesItselfLater() throws {
+        AccessibilityProbe.enable()
+        let pane = try MountedAssistantPane(messageCount: 300)
+        defer { pane.close() }
+        try pane.jump(to: pane.manager.entries[40])
+        pane.waitForAnimations()
+        XCTAssertTrue(try pane.visibleWords().contains("Question 40:"))
+
+        try pane.moveWhileResizing(by: -1_200)
+        XCTAssertFalse(try pane.visibleWords().contains("Question 40:"), "the list moved")
+        pane.waitForAnimations()
+        XCTAssertTrue(try pane.visibleWords().contains("Question 40:"))
+    }
+
     /// A far jump is still correcting itself when the reader takes over.
     func testScrollingEndsAJump() throws {
         let pane = try MountedAssistantPane(messageCount: 300)
