@@ -1,0 +1,1 @@
+- Opening a project in the Mac app starts fewer background programs for file captions. Scrolling the file tree starts none once the whole project has been read.
