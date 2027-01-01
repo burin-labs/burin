@@ -137,6 +137,8 @@ extension NativeCodeEditorView {
         var foldedLines: Set<Int> = []
         var lastAppliedFoldedLines: Set<Int> = []
         var editorActionHandler: ((EditorAction) -> Void)?
+        var isFocusedPane = true
+        var onFocus: (() -> Void)?
         var breakpointCommandHandler: ((Int) -> Void)?
         let highlighter: MultiLanguageHighlighter
         var isHighlighting = false

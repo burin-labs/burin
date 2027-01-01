@@ -68,12 +68,14 @@ final class AgentFollowState: ObservableObject {
     @Published private(set) var breadcrumbs: [AgentFollowObservation] = []
 
     private var projectRoot: String
+    private weak var conversation: ConversationManager?
     private let defaults: UserDefaults
     private var transcriptStore: TranscriptStore?
     private var subscriptionTask: Task<Void, Never>?
     private var seenObservationIDs: Set<String> = []
 
-    init(projectRoot: String, defaults: UserDefaults = .standard) {
+    init(projectRoot: String, conversation: ConversationManager? = nil, defaults: UserDefaults = .standard) {
+        self.conversation = conversation
         self.projectRoot = projectRoot
         self.defaults = defaults
         self.isFollowing = defaults.bool(forKey: Self.followDefaultsKey)
@@ -131,9 +133,11 @@ final class AgentFollowState: ObservableObject {
 
     func open(_ observation: AgentFollowObservation) {
         currentObservation = observation
+        // Without its chat there is no window to show the file in.
+        guard let conversation else { return }
         NotificationCenter.default.post(
             name: .openFileInEditor,
-            object: nil,
+            object: conversation,
             userInfo: [
                 "filePath": observation.filePath,
                 "source": "agent_follow",

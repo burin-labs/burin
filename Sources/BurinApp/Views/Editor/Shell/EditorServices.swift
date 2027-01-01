@@ -25,16 +25,35 @@ final class EditorServices: ObservableObject {
     /// Starts auto-save with the window.
     let autoSaveService = AutoSaveService.shared
 
+    /// The window these belong to, from when it first shows until it closes.
+    weak var window: NSWindow? {
+        didSet {
+            guard window !== oldValue else { return }
+            if let oldValue { ProjectWindows.shared.remove(oldValue) }
+            if let window, !isWindowClosed { ProjectWindows.shared.add(window, self) }
+        }
+    }
+
+    private var isInFront: Bool { window != nil && window === ProjectWindows.shared.front }
+
+    /// Whether a command is meant for this window. Its object can name the
+    /// window, by these services or by a conversation in it, wherever that
+    /// window is. Without one the command came from a click or a key, and is
+    /// for the window in front.
+    func takes(_ command: Notification) -> Bool {
+        switch command.object {
+        case let destination as EditorServices: destination === self
+        case let sender as ConversationManager: sender.windowServices === self
+        default: isInFront
+        }
+    }
+
     let documents = OpenDocuments()
     let selection = SelectedFile()
     let caret = EditorCaret()
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
 
-    /// The window these belong to, from when it first shows until it closes.
-    weak var window: NSWindow? {
-        didSet { if let window, !isWindowClosed { ProjectWindows.shared.add(window, self) } }
-    }
     private var isWindowClosed = false
     /// The user was asked about this window's unsaved files.
     private var didAnswerForEdits = false
@@ -67,6 +86,8 @@ final class EditorServices: ObservableObject {
         }
         documents.isInWindow = false
     }
+
+    init() { conversation.windowServices = self }
 }
 
 extension EditorView {

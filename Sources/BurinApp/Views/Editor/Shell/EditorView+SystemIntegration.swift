@@ -193,7 +193,7 @@ extension EditorView {
                 return
             }
             DispatcherConversationController.restore(conversation: conversation, chatHistory: history, id: id)
-            NotificationCenter.default.post(name: .focusAIChatInput, object: nil)
+            NotificationCenter.default.post(name: .focusAIChatInput, object: services)
         }
     }
 

@@ -29,8 +29,7 @@ extension NSWindow {
     /// True while the person works in a different project window. Its editors
     /// can still move, when that window edits a file both show.
     var isBehindAnotherProject: Bool {
-        guard let key = NSApp.keyWindow, key !== self else { return false }
-        return key.isProjectWindow
+        isProjectWindow && ProjectWindows.shared.front.map { $0 !== self } ?? false
     }
 }
 
@@ -181,6 +180,7 @@ struct MainWindowChrome: NSViewRepresentable {
             }
             on(NSWindow.willCloseNotification) { view, _ in view.willClose() }
             on(NSWindow.didBecomeKeyNotification) { view, window in
+                ProjectWindows.shared.bringToFront(window)
                 guard let conversation = view.conversation else { return }
                 SettingsWindow.shared.follow(conversation, in: window)
             }

@@ -61,6 +61,9 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var onBreakpointToggle: ((Int) -> Void)?
     var onBreakpointCommand: ((Int) -> Void)?
     var onEditorAction: ((EditorAction) -> Void)?
+    /// Whether this is the editor its window last used, which takes its commands.
+    var isFocusedPane = true
+    var onFocus: (() -> Void)?
     var gutterData: GutterData
     /// The document's highlighter, shared with its minimap so one parse tree
     /// serves both.
@@ -163,6 +166,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.diagnostics = diagnostics
         context.coordinator.diffHighlightLines = diffHighlightLines
         context.coordinator.editorActionHandler = onEditorAction
+        context.coordinator.isFocusedPane = isFocusedPane
+        context.coordinator.onFocus = onFocus
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
         context.coordinator.applyGutterState(GutterStateParams(
@@ -218,6 +223,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.diagnostics = diagnostics
         context.coordinator.diffHighlightLines = diffHighlightLines
         context.coordinator.editorActionHandler = onEditorAction
+        context.coordinator.isFocusedPane = isFocusedPane
+        context.coordinator.onFocus = onFocus
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
 
@@ -349,6 +356,7 @@ final class NativeEditorTextView: NSTextView {
         preserveVisibleOriginForResponderTransition {
             didChangeResponder = super.becomeFirstResponder()
         }
+        if didChangeResponder { editorCoordinator?.onFocus?() }
         return didChangeResponder
     }
 

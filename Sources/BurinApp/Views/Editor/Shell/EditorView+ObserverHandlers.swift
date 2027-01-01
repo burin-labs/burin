@@ -181,30 +181,30 @@ extension EditorView {
 
     var bodyWithWorkspaceFileHandlers: some View {
         bodyWithObservers
-        .onReceive(NotificationCenter.default.publisher(for: .openFolder)) { _ in
+        .onWindowCommand(.openFolder) { _ in
             fileSystem.openFolderDialog()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .addRootToWorkspace)) { notification in
+        .onWindowCommand(.addRootToWorkspace) { notification in
             handleAddRootCommandSelection(scopeAlert: ScopeAlertReminderContext.request(from: notification))
         }
-        .onReceive(NotificationCenter.default.publisher(for: .reanchorWorkspace)) { notification in
+        .onWindowCommand(.reanchorWorkspace) { notification in
             handleReanchorCommandSelection(scopeAlert: ScopeAlertReminderContext.request(from: notification))
         }
-        .onReceive(NotificationCenter.default.publisher(for: .newProject)) { _ in
+        .onWindowCommand(.newProject) { _ in
             showNewProjectWizard = true
         }
     }
 
     var bodyWithEditorNavigationHandlers: some View {
         bodyWithWorkspaceFileHandlers
-        .onReceive(NotificationCenter.default.publisher(for: .openFileInEditor)) { notification in
+        .onWindowCommand(.openFileInEditor) { notification in
             if let path = notification.userInfo?["filePath"] as? String {
                 let resolved = resolveWorkspaceRelativePath(path)
                 fileSystem.revealFile(path: resolved)
                 selectedFilePath = resolved
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openPromptTemplateSpan)) { notification in
+        .onWindowCommand(.openPromptTemplateSpan) { notification in
             // Transcript → template navigation (#95). Look up the span
             // via the unified provenance service, then open the file
             // and reveal the originating line. Graceful no-op when no
@@ -239,7 +239,7 @@ extension EditorView {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .revealDirectoryInTree)) { notification in
+        .onWindowCommand(.revealDirectoryInTree) { notification in
             if let path = notification.userInfo?["directoryPath"] as? String {
                 let resolved = resolveWorkspaceRelativePath(path)
                 fileSystem.revealDirectory(path: resolved)
@@ -252,7 +252,7 @@ extension EditorView {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openRecentProject)) { notification in
+        .onWindowCommand(.openRecentProject) { notification in
             if let path = notification.userInfo?["path"] as? String {
                 fileSystem.openFolder(at: path)
             }
@@ -261,38 +261,38 @@ extension EditorView {
 
     var bodyWithTabFileHandlers: some View {
         bodyWithEditorNavigationHandlers
-        .onReceive(NotificationCenter.default.publisher(for: .closeTab)) { _ in
+        .onWindowCommand(.closeTab) { _ in
             if isHomeTabActive {
                 closeHomeDashboard()
             } else if let path = selectedFilePath {
                 closeTab(path: path)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .newFile)) { _ in
+        .onWindowCommand(.newFile) { _ in
             createNewUntitledFile()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .saveFile)) { _ in
+        .onWindowCommand(.saveFile) { _ in
             acceptPendingEditsAndSave()
             // Invalidate pragma cache for saved file so breadcrumbs pick up changes
             if let path = selectedFilePath {
                 caret.marksByPath.removeValue(forKey: path)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .saveAllFiles)) { _ in
+        .onWindowCommand(.saveAllFiles) { _ in
             saveAllOpenFiles()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .fileTreeOpenPreview)) { notification in
+        .onWindowCommand(.fileTreeOpenPreview) { notification in
             if let path = notification.userInfo?["path"] as? String {
                 openFileAsPreview(at: path)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .fileTreeOpenPermanent)) { notification in
+        .onWindowCommand(.fileTreeOpenPermanent) { notification in
             if let path = notification.userInfo?["path"] as? String {
                 openFile(at: path)
                 selectedFilePath = path
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .previewTabPromote)) { notification in
+        .onWindowCommand(.previewTabPromote) { notification in
             if let path = notification.userInfo?["filePath"] as? String,
                previewTabPath == path {
                 promotePreviewTab()
@@ -311,7 +311,7 @@ extension EditorView {
 
     var bodyWithAuxiliaryCommandObservers: some View {
         bodyWithEnrichmentPrompt
-        .onReceive(NotificationCenter.default.publisher(for: .openProjectSearch)) { _ in
+        .onWindowCommand(.openProjectSearch) { _ in
             showProjectSearch = true
         }
         .modifier(HumanHypothesisCaptureObserverModifier(
@@ -323,7 +323,7 @@ extension EditorView {
             projectRoot: fileSystem.rootPath,
             showAgentContextWorkbench: $showAgentContextWorkbench
         ))
-        .onReceive(NotificationCenter.default.publisher(for: .openHarnNotebook)) { _ in
+        .onWindowCommand(.openHarnNotebook) { _ in
             guard FeatureFlags.shared.isNotificationVisible(.openHarnNotebook) else { return }
             openHarnNotebookFromCommand()
         }
@@ -340,26 +340,26 @@ extension EditorView {
 
     var bodyWithPanelCommandObservers: some View {
         bodyWithAuxiliaryCommandObservers
-        .onReceive(NotificationCenter.default.publisher(for: .toggleTerminal)) { _ in
+        .onWindowCommand(.toggleTerminal) { _ in
             showTerminal.toggle()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .newTerminalTab)) { _ in
+        .onWindowCommand(.newTerminalTab) { _ in
             openTerminalTab()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .analyzeProjectConventions)) { _ in
+        .onWindowCommand(.analyzeProjectConventions) { _ in
             reviewConventionAnalysis()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .revealProjectInFinder)) { _ in
+        .onWindowCommand(.revealProjectInFinder) { _ in
             revealProjectRootInFinder()
         }
         .modifier(RunConfigurationObserverModifier(
             isEditorPresented: $showRunConfigurationEditor,
             runSelectedConfiguration: launchPreferredRunConfiguration
         ))
-        .onReceive(NotificationCenter.default.publisher(for: .toggleSidebar)) { _ in
+        .onWindowCommand(.toggleSidebar) { _ in
             paneSizes.toggle(.agent, &showLLMPanel)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .toggleFileSidebar)) { _ in
+        .onWindowCommand(.toggleFileSidebar) { _ in
             paneSizes.toggle(.fileTree, &showFileSidebar)
         }
         .modifier(DebugObserversModifier(
@@ -376,30 +376,30 @@ extension EditorView {
 
     var bodyWithPaletteCommandHandlers: some View {
         bodyWithPanelCommandObservers
-        .onReceive(NotificationCenter.default.publisher(for: .symbolSearch)) { _ in
+        .onWindowCommand(.symbolSearch) { _ in
             showSymbolSearch.toggle()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .projectDiff)) { _ in
+        .onWindowCommand(.projectDiff) { _ in
             showProjectDiff.toggle()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .manageWorktrees)) { _ in
+        .onWindowCommand(.manageWorktrees) { _ in
             presentManageWorktrees()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .extensionBrowser)) { _ in
+        .onWindowCommand(.extensionBrowser) { _ in
             showExtensionBrowser.toggle()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .commandPalette)) { _ in
+        .onWindowCommand(.commandPalette) { _ in
             commandPaletteMode = .files
             showCommandPalette = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: .actionPalette)) { _ in
+        .onWindowCommand(.actionPalette) { _ in
             commandPaletteMode = .actions
             showCommandPalette = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openCanvas)) { note in
+        .onWindowCommand(.openCanvas) { note in
             openOrCreateCanvas(from: note.userInfo?["path"] as? String, createIfMissing: false)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .createCanvas)) { note in
+        .onWindowCommand(.createCanvas) { note in
             openOrCreateCanvas(from: note.userInfo?["path"] as? String, createIfMissing: true)
         }
     }

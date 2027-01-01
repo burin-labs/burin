@@ -68,6 +68,8 @@ extension CodeEditorView {
                 toggleBreakpoint(at: line, showSuppressionToast: true)
             },
             onEditorAction: handleEditorAction,
+            isFocusedPane: isFocusedPane,
+            onFocus: onFocus,
             gutterData: gutterData,
             highlighter: highlighter,
             lineIndex: lineIndex
