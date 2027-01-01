@@ -50,9 +50,8 @@ final class IDEAgentDelegate: AgentDelegate {
         weak var manager: ConversationManager?
         var pipelineBridge: HarnPipelineBridge?
         var injectedAutomationStreamingBurst = false
-        /// The turn finished but nothing checked its changes; the caveat
-        /// line follows the reply when the turn completes.
-        var finishedUnchecked = false
+        /// Lines about the turn's outcome that follow the reply when it ends.
+        var closingNotices: [ChatEntry] = []
     }
     private let state = MutexBox(initialState: State())
     private let guidanceNoticeTracker: GuidanceNoticeTracker
@@ -427,19 +426,29 @@ final class IDEAgentDelegate: AgentDelegate {
 
     /// Done, but no test or verifier checked the changes.
     func noteUncheckedFinish() {
-        state.withLock { $0.finishedUnchecked = true }
+        state.withLock { $0.closingNotices.append(.uncheckedFinishNotice()) }
+    }
+
+    /// Whether the goal was met, when Harn assessed one.
+    func noteGoalResult(_ outcome: HarnACPValue?) {
+        guard let notice = ChatEntry.goalResultNotice(outcome) else { return }
+        state.withLock { $0.closingNotices.append(notice) }
+    }
+
+    private func takeClosingNotices() -> [ChatEntry] {
+        state.withLock { state in
+            defer { state.closingNotices = [] }
+            return state.closingNotices
+        }
     }
 
     func agentDidComplete(summary: String?) {
-        let unchecked = state.withLock { state -> Bool in
-            defer { state.finishedUnchecked = false }
-            return state.finishedUnchecked
-        }
+        let notices = takeClosingNotices()
         enqueueUpdate { [weak self] in
             self?.releaseCardApprovalsAtTurnEnd()
             self?.flushPendingStreamingUpdates()
             self?.tree.finishStreamingEntries()
-            if unchecked { self?.tree.append(entry: .uncheckedFinishNotice(), parentId: nil) }
+            for notice in notices { self?.tree.append(entry: notice, parentId: nil) }
             self?.appendSettledTurnToLog()
             self?.manager?.isProcessing = false
             self?.manager?.agentProgress = nil
@@ -489,13 +498,14 @@ final class IDEAgentDelegate: AgentDelegate {
         let entry = ChatEntry.turnOutcomeNotice(
             "Error: \(failure.message)", level: .error, opensKeySettings: failure.opensKeySettings
         )
+        let notices = takeClosingNotices()
         enqueueUpdate { [weak self] in
             self?.releaseCardApprovalsAtTurnEnd()
             self?.flushPendingStreamingUpdates()
             self?.tree.finishStreamingEntries()
             self?.manager?.isProcessing = false
             self?.manager?.agentProgress = nil
-            self?.tree.append(entry: entry, parentId: nil)
+            for notice in [entry] + notices { self?.tree.append(entry: notice, parentId: nil) }
             self?.appendSettledTurnToLog()
             NotificationManager.shared.playAgentFinishSoundIfEnabled(outcome: .failed)
         }

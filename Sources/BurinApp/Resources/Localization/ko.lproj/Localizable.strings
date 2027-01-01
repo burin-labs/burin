@@ -3983,3 +3983,9 @@
 "Use a real model" = "실제 모델 사용";
 "No file with prepared answers is set." = "준비된 답변 파일이 설정되지 않았습니다.";
 "The file with prepared answers is missing." = "준비된 답변 파일이 없습니다.";
+"Burin could not tell whether the goal was met." = "Burin이 목표 달성 여부를 확인하지 못했습니다.";
+"Goal met." = "목표를 달성했습니다.";
+"Goal not met." = "목표를 달성하지 못했습니다.";
+"Goal not met: %lld of %lld requirements." = "목표를 달성하지 못했습니다: 요구 사항 %2$lld개 중 %1$lld개.";
+"Goal partly met." = "목표를 일부 달성했습니다.";
+"Goal partly met: %lld of %lld requirements." = "목표를 일부 달성했습니다: 요구 사항 %2$lld개 중 %1$lld개.";

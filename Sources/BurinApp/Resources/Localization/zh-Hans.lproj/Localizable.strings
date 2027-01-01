@@ -3983,3 +3983,9 @@
 "Use a real model" = "使用真实模型";
 "No file with prepared answers is set." = "未设置包含预先准备的回答的文件。";
 "The file with prepared answers is missing." = "缺少包含预先准备的回答的文件。";
+"Burin could not tell whether the goal was met." = "Burin 无法判断目标是否达成。";
+"Goal met." = "目标已达成。";
+"Goal not met." = "目标未达成。";
+"Goal not met: %lld of %lld requirements." = "目标未达成：%2$lld 项要求中完成 %1$lld 项。";
+"Goal partly met." = "目标部分达成。";
+"Goal partly met: %lld of %lld requirements." = "目标部分达成：%2$lld 项要求中完成 %1$lld 项。";

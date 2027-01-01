@@ -3983,3 +3983,9 @@
 "Use a real model" = "Utiliser un vrai modèle";
 "No file with prepared answers is set." = "Aucun fichier de réponses préparées n’est défini.";
 "The file with prepared answers is missing." = "Le fichier de réponses préparées est introuvable.";
+"Burin could not tell whether the goal was met." = "Burin n'a pas pu déterminer si l'objectif a été atteint.";
+"Goal met." = "Objectif atteint.";
+"Goal not met." = "Objectif non atteint.";
+"Goal not met: %lld of %lld requirements." = "Objectif non atteint : %1$lld exigences sur %2$lld.";
+"Goal partly met." = "Objectif partiellement atteint.";
+"Goal partly met: %lld of %lld requirements." = "Objectif partiellement atteint : %1$lld exigences sur %2$lld.";

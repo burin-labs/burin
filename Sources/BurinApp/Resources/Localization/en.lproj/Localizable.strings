@@ -3983,3 +3983,9 @@
 "Use a real model" = "Use a real model";
 "No file with prepared answers is set." = "No file with prepared answers is set.";
 "The file with prepared answers is missing." = "The file with prepared answers is missing.";
+"Burin could not tell whether the goal was met." = "Burin could not tell whether the goal was met.";
+"Goal met." = "Goal met.";
+"Goal not met." = "Goal not met.";
+"Goal not met: %lld of %lld requirements." = "Goal not met: %1$lld of %2$lld requirements.";
+"Goal partly met." = "Goal partly met.";
+"Goal partly met: %lld of %lld requirements." = "Goal partly met: %1$lld of %2$lld requirements.";
