@@ -12,6 +12,9 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         let header = String(repeating: "// Copyright 2026 The Authors. Licensed under the Apache License 2.0.\r\n", count: 4)
         let body = (1...20_000).map { "export const v\($0) = {\r\n\tlabel: \"café 🚀\",\r\n};\r\n" }.joined()
         let harness = EditorLargeFileHarness(content: header + body, language: "typescript")
+        // Only an editor in a window tells where its caret is.
+        harness.installOffscreenWindow(scrollers: .overlay)
+        defer { harness.closeHostWindow() }
         let starts = NativeEditorSelectionEngine.lineStarts(in: harness.textView.string as NSString)
         XCTAssertEqual(harness.coordinator.effectiveIndent, "\t", "Tab inserts the file's own indent")
 
@@ -380,81 +383,119 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
 
     // MARK: - Leaving the window and coming back
 
-    private static let wrappedContent = (1...50_000).map {
+    private static let wrappedLineCount = 20_000
+    private static let wrappedContent = (1...wrappedLineCount).map {
         $0 % 40 == 0 ? "// \($0) " + String(repeating: "wrapped words ", count: 20) : "let value\($0) = \($0)"
     }.joined(separator: "\n")
 
     func testLeavingTheWindowAndComingBackKeepsTheTextOnScreen() {
-        for isLaidOut in [true, false] {
-            for fraction in [0.5, 1.0] {
-                let name = "\(isLaidOut ? "after" : "during") layout, at \(fraction)"
-                let harness = EditorLargeFileHarness(content: Self.wrappedContent)
-                defer { harness.closeHostWindow() }
-                harness.installOffscreenWindow()
-                harness.renderFirstScreen()
-                if isLaidOut { harness.finishLayout() }
-                harness.setScrollOffsetY(harness.maxScrollOffsetY * fraction)
-                XCTAssertEqual(harness.unlaidCharacter == nil, isLaidOut, name)
-                let topLine = harness.firstVisibleText
+        for (isLaidOut, fraction, scrollers) in [
+            (true, 0.5, NSScroller.Style.legacy), (true, 1.0, .overlay), (false, 0.5, .overlay), (false, 1.0, .legacy)
+        ] {
+            let name = "\(isLaidOut ? "after" : "during") layout, at \(fraction)"
+            let harness = EditorLargeFileHarness(content: Self.wrappedContent)
+            defer { harness.closeHostWindow() }
+            harness.installOffscreenWindow(scrollers: scrollers)
+            harness.renderFirstScreen()
+            if isLaidOut { harness.finishLayout() }
+            harness.setScrollOffsetY(harness.maxScrollOffsetY * fraction)
+            XCTAssertEqual(harness.unlaidCharacter == nil, isLaidOut, name)
+            let top = harness.screenTop
 
+            harness.simulateWindowFocusDidResign()
+            if isLaidOut { harness.waitForFocusToSettle { assertTop(of: harness, is: top, "focus lost, \(name)") } }
+            harness.simulateWindowFocusDidBecome()
+            harness.waitForFocusToSettle { assertTop(of: harness, is: top, "focus back, \(name)") }
+            harness.finishLayout { assertTop(of: harness, is: top, "while the file is laid out, \(name)") }
+            let height = harness.documentHeight
+            assertTop(of: harness, is: top, "the file is laid out, \(name)")
+
+            // The caret is on line 1, and AppKit likes to scroll to it.
+            for _ in 0..<3 {
+                harness.hostWindow?.makeFirstResponder(nil)
                 harness.simulateWindowFocusDidResign()
-                if isLaidOut { harness.waitForFocusToSettle() }
+                harness.hostWindow?.makeFirstResponder(harness.textView)
                 harness.simulateWindowFocusDidBecome()
-                harness.waitForFocusToSettle()
-                XCTAssertEqual(harness.firstVisibleText, topLine, name)
-                harness.finishLayout()
-                let height = harness.documentHeight
-                XCTAssertEqual(harness.firstVisibleText, topLine, "the file is laid out, \(name)")
-
-                // The caret is on line 1, and AppKit likes to scroll to it.
-                for _ in 0..<3 {
-                    harness.hostWindow?.makeFirstResponder(nil)
-                    harness.simulateWindowFocusDidResign()
-                    harness.hostWindow?.makeFirstResponder(harness.textView)
-                    harness.simulateWindowFocusDidBecome()
-                }
-                harness.waitForFocusToSettle()
-                XCTAssertEqual(harness.firstVisibleText, topLine, "several times, \(name)")
-                XCTAssertEqual(harness.documentHeight, height, accuracy: 1, name)
             }
+            harness.waitForFocusToSettle { assertTop(of: harness, is: top, "several times, \(name)") }
+            XCTAssertEqual(harness.documentHeight, height, accuracy: 1, name)
         }
     }
 
     /// A flick still coasts when another window comes to the front, and a window
     /// behind another one scrolls too.
     func testScrollingWhileTheWindowLosesFocusIsNotUndone() {
-        let harness = EditorLargeFileHarness(content: Self.wrappedContent)
-        defer { harness.closeHostWindow() }
-        harness.installOffscreenWindow()
-        harness.renderFirstScreen()
-        harness.finishLayout()
-        harness.setScrollOffsetY(100_000)
+        for scrollers in [NSScroller.Style.overlay, .legacy] {
+            let harness = EditorLargeFileHarness(content: Self.wrappedContent)
+            defer { harness.closeHostWindow() }
+            harness.installOffscreenWindow(scrollers: scrollers)
+            harness.renderFirstScreen()
+            harness.finishLayout()
+            harness.setScrollOffsetY(100_000)
 
-        harness.simulateWindowFocusDidResign()
-        harness.setScrollOffsetY(100_400)
-        harness.waitForFocusToSettle()
-        XCTAssertEqual(harness.currentScrollOffsetY, 100_400, accuracy: 1, "right after losing focus")
+            harness.simulateWindowFocusDidResign()
+            harness.setScrollOffsetY(100_400)
+            harness.waitForFocusToSettle()
+            XCTAssertEqual(harness.currentScrollOffsetY, 100_400, accuracy: 1, "right after losing focus")
 
-        harness.setScrollOffsetY(200_000)
-        harness.simulateWindowFocusDidBecome()
-        harness.setScrollOffsetY(200_400)
-        harness.waitForFocusToSettle()
-        XCTAssertEqual(harness.currentScrollOffsetY, 200_400, accuracy: 1, "right after getting it back")
+            harness.setScrollOffsetY(200_000)
+            harness.simulateWindowFocusDidBecome()
+            harness.setScrollOffsetY(200_400)
+            let top = harness.screenTop
+            harness.waitForFocusToSettle { assertTop(of: harness, is: top, "getting it back") }
+            XCTAssertNil(harness.unlaidCharacter, "a change of focus must not lay the file out again")
+            XCTAssertEqual(harness.currentScrollOffsetY, 200_400, accuracy: 1, "right after getting it back")
+        }
     }
 
     /// The view can be past its end, bouncing back, when focus changes.
     func testFocusChangesPastTheEndStopAtTheEnd() {
+        for scrollers in [NSScroller.Style.overlay, .legacy] {
+            let harness = EditorLargeFileHarness(content: Self.wrappedContent)
+            defer { harness.closeHostWindow() }
+            harness.installOffscreenWindow(scrollers: scrollers)
+            harness.renderFirstScreen()
+            harness.finishLayout()
+            harness.forceOverscrollPastBottomWithoutViewportSync()
+            harness.simulateWindowFocusDidResign()
+            harness.simulateWindowFocusDidBecome()
+            harness.waitForFocusToSettle()
+            XCTAssertNil(harness.unlaidCharacter, "a change of focus must not lay the file out again")
+            XCTAssertEqual(harness.currentScrollOffsetY, harness.maxScrollOffsetY, accuracy: 1)
+            XCTAssertEqual(harness.visibleLines.upperBound, Self.wrappedLineCount)
+        }
+    }
+
+    /// Plugging in a mouse gives every open editor a scroll bar that takes up
+    /// width, and unplugging it takes that away. The text follows at once, not
+    /// when the window next gets focus.
+    func testAnotherKindOfScrollBarKeepsTheTextOnScreen() {
         let harness = EditorLargeFileHarness(content: Self.wrappedContent)
         defer { harness.closeHostWindow() }
-        harness.installOffscreenWindow()
+        harness.installOffscreenWindow(scrollers: .overlay)
         harness.renderFirstScreen()
         harness.finishLayout()
-        harness.forceOverscrollPastBottomWithoutViewportSync()
-        harness.simulateWindowFocusDidResign()
-        harness.simulateWindowFocusDidBecome()
-        harness.waitForFocusToSettle()
-        XCTAssertEqual(harness.currentScrollOffsetY, harness.maxScrollOffsetY, accuracy: 1)
-        XCTAssertEqual(harness.visibleLines.upperBound, 50_000)
+        harness.setScrollOffsetY(200_000)
+        let top = harness.screenTop
+        for (scrollers, name) in [(NSScroller.Style.legacy, "one that takes up width"), (.overlay, "one that does not")] {
+            harness.scrollView.scrollerStyle = scrollers
+            harness.scrollView.layoutSubtreeIfNeeded()
+            XCTAssertEqual(harness.scrollView.contentView.frame.width < harness.scrollView.frame.width, scrollers == .legacy, name)
+            XCTAssertEqual(harness.documentView.frame.width, harness.scrollView.contentView.bounds.width, accuracy: 1, name)
+            assertTop(of: harness, is: top, "right after, \(name)")
+            harness.finishLayout { assertTop(of: harness, is: top, "during layout, \(name)") }
+            assertTop(of: harness, is: top, "after layout, \(name)")
+        }
+    }
+
+    /// A person sees the text on screen. Its position counts from the top of the
+    /// file, so it is an estimate until the text above is laid out.
+    private func assertTop(
+        of harness: EditorLargeFileHarness, is expected: (text: String, offset: CGFloat), _ message: String, line: UInt = #line
+    ) {
+        let top = harness.screenTop
+        XCTAssertEqual(top.text, expected.text, message, line: line)
+        XCTAssertEqual(top.offset, expected.offset, accuracy: 1, message, line: line)
     }
 
     func testLargeHarnMakeFirstResponderDoesNotReopenExpandedRange() throws {

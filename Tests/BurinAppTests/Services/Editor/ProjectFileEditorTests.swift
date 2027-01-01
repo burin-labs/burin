@@ -9,12 +9,12 @@ final class ProjectFileEditorTests: XCTestCase {
     private var directory: URL!
     private let documents = OpenDocuments()
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("file editor \(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    override func tearDownWithError() throws {
+    override func tearDown() async throws {
         documents.closeAll()
         try FileManager.default.removeItem(at: directory)
     }

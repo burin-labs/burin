@@ -67,7 +67,10 @@ struct MainWindowChrome: NSViewRepresentable {
         view.buttonSpace = buttonSpace
         view.conversation = conversation
         view.didMove = didMove
-        if let window = view.window { didMove(window) }
+        if let window = view.window {
+            conversation.isInWindow = true
+            didMove(window)
+        }
         view.apply()
         view.follow(documents)
     }
@@ -88,6 +91,7 @@ struct MainWindowChrome: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             documents?.isInWindow = window != nil
+            conversation?.isInWindow = window != nil
             didMove(window)
             apply()
             showEdited()

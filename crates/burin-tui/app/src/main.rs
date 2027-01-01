@@ -176,6 +176,7 @@ fn invoked_as_harn() -> bool {
 }
 
 fn main() -> Result<()> {
+    burin_tui_host::declare_burin_process();
     // The private startup handshake must precede normal bootstrap diagnostics.
     if burin_tui_engine::run_process_guardian_if_requested() {
         unreachable!("Harn process guardian execution does not return");
@@ -583,24 +584,31 @@ fn main() -> Result<()> {
     // Put fd 2 back before the terminal is handed over, so anything written
     // during or after teardown reaches the person rather than the pipe.
     drop(runtime_stderr);
-    ratatui::restore();
+    // The terminal may be the thing that closed, and then every write to it
+    // fails. `ratatui::restore` and `eprintln!` panic on that, which ended an
+    // ordinary quit in a crash, so nothing from here on may require it.
+    let _ = ratatui::try_restore();
+    let mut stderr = std::io::stderr();
     match result? {
         UiExit::Finished { skipped, resume } => {
             if let Some(skipped) = skipped {
-                eprintln!("burin: quit did not wait any longer; {skipped}.");
+                let _ = writeln!(stderr, "burin: quit did not wait any longer; {skipped}.");
             }
             if let Some(command) = resume {
                 #[cfg(not(windows))]
-                eprintln!("To resume this session:\n  {command}");
+                let _ = writeln!(stderr, "To resume this session:\n  {command}");
                 #[cfg(windows)]
-                eprintln!("To resume this session in PowerShell:\n  {command}");
+                let _ = writeln!(stderr, "To resume this session in PowerShell:\n  {command}");
             }
             // Cleanup still on the blocking pool must not hold the process open.
             runtime.shutdown_timeout(RUNTIME_SHUTDOWN_GRACE);
             Ok(())
         }
         UiExit::Forced => {
-            eprintln!("burin: forced quit; the session was not fully saved.");
+            let _ = writeln!(
+                stderr,
+                "burin: forced quit; the session was not fully saved."
+            );
             std::process::exit(130);
         }
     }
@@ -842,6 +850,8 @@ async fn run_ui(
     let (key_tx, key_rx) = mpsc::unbounded_channel();
     let input_pause = Arc::new(AtomicBool::new(false));
     spawn_hangup_watch(key_tx.clone());
+    // Weak, so this does not keep the channel open once the input thread ends.
+    let hangup_tx = key_tx.downgrade();
     spawn_input_thread(key_tx, input_pause.clone());
     let color_profile = startup.color_profile;
     let mut mouse_applied = startup.mouse_capture;
@@ -857,7 +867,16 @@ async fn run_ui(
                 set_mouse_capture(app.mouse_capture);
                 mouse_applied = app.mouse_capture;
             }
-            render_app(&mut terminal, app, color_profile)
+            let drawn = render_app(&mut terminal, app, color_profile);
+            if drawn.as_ref().is_err_and(terminal_closed) {
+                // The terminal closed under this frame. Quit as the hangup
+                // does; failing here would skip the rest of the quit.
+                if let Some(hangup_tx) = hangup_tx.upgrade() {
+                    let _ = hangup_tx.send(AppInput::TerminalClosed);
+                }
+                return Ok(());
+            }
+            drawn
         },
     )
     .await
@@ -1297,6 +1316,21 @@ fn render_app(
         let _ = view::draw(frame, &app.view(), &render_config);
     })?;
     Ok(())
+}
+
+/// Whether a frame failed because its terminal closed. The write's own error
+/// says so; asking the descriptor does not, since macOS still calls a closed
+/// terminal a terminal.
+#[cfg(unix)]
+fn terminal_closed(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.raw_os_error() == Some(libc::EIO))
+}
+
+#[cfg(not(unix))]
+fn terminal_closed(_: &anyhow::Error) -> bool {
+    !std::io::stdout().is_terminal()
 }
 
 /// Forward every mapped input, reporting the first send failure so the caller

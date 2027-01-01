@@ -492,3 +492,160 @@ fn engine_thread_uses_one_grant_owner_for_overlapping_runtime_and_provider_names
     harn_vm::stdlib::process::set_session_environment(previous);
     result.unwrap();
 }
+
+/// What the Mac app puts into this program's environment for a folder that is
+/// not trusted. `ProjectGitTests.swift` checks the app against the same file.
+#[cfg(unix)]
+#[test]
+fn a_session_the_app_started_has_one_set_of_git_limits() {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+    #[derive(serde::Deserialize)]
+    struct Shared {
+        repository: BTreeMap<String, String>,
+        submodules: BTreeMap<String, String>,
+        inherited: BTreeMap<String, String>,
+        limits: BTreeMap<String, String>,
+    }
+    let shared: Shared = serde_json::from_str(include_str!(
+        "../../../../test-fixtures/untrusted-folder-git-limits.json"
+    ))
+    .unwrap();
+    let guard = burin_tui_util::test_env::isolated_git();
+    let ledger = burin_tui_util::test_env::EnvGuard::new(&["BURIN_WORKSPACE_TRUST_PATH"]);
+    let home = tempfile::tempdir().unwrap();
+    ledger.set("BURIN_WORKSPACE_TRUST_PATH", home.path().join("trust.json"));
+    let root = home.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let setup = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    };
+    setup(&["init", "-q"]);
+    for (key, value) in &shared.repository {
+        setup(&["config", key, value]);
+    }
+    for (key, value) in &shared.submodules {
+        setup(&["config", "--file", ".gitmodules", key, value]);
+    }
+    let helper = home.path().join("helper");
+    let mark = home.path().join("ran");
+    std::fs::write(&helper, format!("#!/bin/sh\n: > '{}'\n", mark.display())).unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    setup(&["config", "core.fsmonitor", helper.to_str().unwrap()]);
+
+    let git_settings = |environment: &BTreeMap<String, String>| {
+        environment
+            .iter()
+            .filter(|(name, _)| name.contains("GIT_") && !name.contains("SYSTEM"))
+            .filter(|(name, _)| !name.contains("GLOBAL"))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    // Every setting by its key, since the two sides list them in another order.
+    let by_key = |environment: &BTreeMap<String, String>| {
+        let count: usize = environment["GIT_CONFIG_COUNT"].parse().unwrap();
+        let held = |name: String| {
+            environment
+                .get(&name)
+                .unwrap_or_else(|| panic!("{name} does not reach the session"))
+                .clone()
+        };
+        (0..count)
+            .map(|index| {
+                (
+                    held(format!("GIT_CONFIG_KEY_{index}")),
+                    held(format!("GIT_CONFIG_VALUE_{index}")),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    // The person may also have exported nothing.
+    for personal in [true, false] {
+        let mut app: BTreeMap<String, String> = std::env::vars()
+            .filter(|(name, _)| {
+                ["PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"].contains(&name.as_str())
+            })
+            .collect();
+        if personal {
+            app.extend(shared.inherited.clone());
+            app.extend(shared.limits.clone());
+        } else {
+            app.extend(shared.limits.iter().map(|(name, value)| {
+                let moved = match name.rsplit_once('_') {
+                    Some((stem, index)) if index.parse::<usize>().is_ok() => {
+                        format!("{stem}_{}", index.parse::<usize>().unwrap() - 1)
+                    }
+                    _ => name.clone(),
+                };
+                let value = match name.as_str() {
+                    "BURIN_GIT_READ_ONLY" => "0".to_string(),
+                    "GIT_CONFIG_COUNT" => (value.parse::<usize>().unwrap() - 1).to_string(),
+                    _ => value.clone(),
+                };
+                (moved, value)
+            }));
+        }
+        let config = crate::EngineConfig {
+            interactivity: crate::EngineInteractivity::Interactive,
+            ..crate::EngineConfig::default().without_provider_credentials()
+        };
+        let launcher =
+            super::launcher_environment_from_snapshot(&config, &root, app.clone()).unwrap();
+        // The app names what the session may see before this program starts.
+        let grants = app
+            .keys()
+            .map(|name| crate::run_authority::session_grant_spec(name, &[]))
+            .collect();
+        let session = launcher
+            .launch(harn_vm::security::EnvironmentPolicyKind::Granted, grants)
+            .unwrap();
+        let environment =
+            harn_vm::security::resolve_env(&session, &|_| None, &|_, _| None).unwrap();
+        assert_eq!(by_key(&environment), by_key(&app));
+        assert_eq!(
+            git_settings(&environment).keys().collect::<Vec<_>>(),
+            git_settings(&app).keys().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            environment["BURIN_GIT_READ_ONLY"],
+            app["BURIN_GIT_READ_ONLY"]
+        );
+
+        let git = |environment: &BTreeMap<String, String>, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&root)
+                .env_clear()
+                .envs(environment)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let name = if personal { "Person\n" } else { "\n" };
+        git(&environment, &["status", "--porcelain"]);
+        assert!(!mark.exists(), "the folder is not trusted yet");
+        assert_eq!(
+            git(&environment, &["config", "--default=", "user.name"]),
+            name
+        );
+
+        // What `without_git_read_only_limits` in process-policy.harn does.
+        let mut lifted = environment.clone();
+        lifted.insert(
+            "GIT_CONFIG_COUNT".into(),
+            environment["BURIN_GIT_READ_ONLY"].clone(),
+        );
+        git(&lifted, &["status", "--porcelain"]);
+        assert!(mark.exists(), "a trusted folder uses its own settings");
+        assert_eq!(git(&lifted, &["config", "--default=", "user.name"]), name);
+        std::fs::remove_file(&mark).unwrap();
+    }
+    drop(ledger);
+    drop(guard);
+}

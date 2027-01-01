@@ -265,7 +265,7 @@ extension LLMPanelView {
     @ViewBuilder
     var attachedImagesStrip: some View {
         if !attachedImages.isEmpty {
-            ImageAttachmentStrip(images: $attachedImages, horizontalPadding: 10)
+            ImageAttachmentStrip(images: $composer.images, horizontalPadding: 10)
         }
     }
 

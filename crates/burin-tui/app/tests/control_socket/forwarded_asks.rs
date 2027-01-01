@@ -99,7 +99,7 @@ fn spawn_ask_run_with_verifier(
         "native",
     );
     let lane = acquire_headless_process_lane();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     command
         .arg("headless")
         .arg("--project")
@@ -154,7 +154,7 @@ fn spawn_ask_run_with_verifier(
 }
 
 #[test]
-fn a_refused_prepared_verifier_is_named_in_the_persisted_eval_report() {
+fn a_refused_prepared_verifier_is_named_in_the_persisted_events() {
     const VERIFIER: &str = "printf prepared-verifier-refusal > refusal-marker";
     for allow in [true, false] {
         let project = socket_project_dir();
@@ -199,42 +199,41 @@ fn a_refused_prepared_verifier_is_named_in_the_persisted_eval_report() {
             run.stdout
         );
 
-        let root = bundled_pipelines_dir()
-            .ancestors()
-            .nth(4)
-            .expect("repository root")
-            .to_path_buf();
-        let output = Command::new(root.join("scripts/harnw"))
-            .current_dir(&root)
-            .args(["run", "--read-only-root"])
-            .arg(project)
-            .arg(root.join("scripts/tests/fixtures/refused-verifier-report.harn"))
-            .env("REFUSED_VERIFIER_EVENT_DIR", project.join("events"))
-            .output()
-            .expect("read persisted events through the owning eval report");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let report: Value = serde_json::from_slice(&output.stdout).expect("eval report JSON");
-        assert_eq!(report["count"], if allow { 0 } else { 1 }, "{report}");
-        assert_eq!(report["read_errors"], json!([]), "{report}");
-        if !allow {
-            assert_eq!(
-                report["nonAdvisoryGates"],
-                json!(["host_rejected"]),
-                "{report}"
-            );
-            assert_eq!(
-                report["examples"][0]["denied_commands"],
-                json!([VERIFIER]),
-                "{report}"
-            );
-            assert_eq!(report["nonAdvisorySubjects"], json!([format!("host_rejected: {VERIFIER} (approval rule: ask-before-verifier; denying rule not recorded)")]), "{report}");
-            assert_eq!(report["terminal"], true, "{report}");
+        let updates = persisted_tool_updates(&project.join("events"));
+        let denials: Vec<_> = updates
+            .iter()
+            .map(|update| &update["raw_output"]["denial"])
+            .filter(|denial| denial.is_object())
+            .collect();
+        if allow {
+            assert!(denials.is_empty(), "{denials:?}");
+            assert!(updates.iter().any(|update| update["status"] == "completed"));
+        } else {
+            assert_eq!(denials.len(), 1, "{denials:?}");
+            assert_eq!(denials[0]["gate"], "host_rejected");
+            assert_eq!(denials[0]["denied_commands"], json!([VERIFIER]));
+            assert_eq!(updates.last().expect("updates")["status"], "failed");
         }
     }
+}
+
+/// Every tool call update of a run, in the order its event log kept them.
+fn persisted_tool_updates(dir: &Path) -> Vec<Value> {
+    let logs = std::fs::read_dir(dir).expect("the run's event log");
+    let mut updates = Vec::new();
+    for path in logs.map(|entry| entry.expect("event log entry").path()) {
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "jsonl")
+        {
+            let text = std::fs::read_to_string(&path).expect("read the event log");
+            let events = text
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).expect("event"));
+            updates.extend(events.filter(|event| event["type"] == "tool_call_update"));
+        }
+    }
+    updates
 }
 
 /// Block until the run lists a waiting ask, and return it.

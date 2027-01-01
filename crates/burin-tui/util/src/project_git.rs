@@ -24,6 +24,9 @@ pub const READ_ONLY_VARIABLE: &str = "BURIN_GIT_READ_ONLY";
 
 const COUNT: &str = "GIT_CONFIG_COUNT";
 
+/// Not a number, which Git reports as an error before it does anything.
+const UNAVAILABLE: &str = "unavailable";
+
 const READ_ONLY_ENVIRONMENT: [(&str, &str); 3] = [
     ("GIT_OPTIONAL_LOCKS", "0"),
     // Reading a missing object must not contact a remote.
@@ -44,6 +47,17 @@ const PROGRAM_SETTINGS: [(&str, &str); 10] = [
     ("gpg.ssh.program", "false"),
 ];
 
+const FILTER_OFF: [(&str, &str); 4] = [
+    ("clean", ""),
+    ("smudge", ""),
+    ("process", ""),
+    ("required", "false"),
+];
+
+/// Git has no "none" for these. An empty command makes a diff that asks for it
+/// fail, and `cat` returns the text unchanged.
+const DIFF_OFF: [(&str, &str); 2] = [("command", ""), ("textconv", "cat")];
+
 /// `git` in `directory`, running none of the folder's programs until the folder
 /// is trusted.
 pub fn project_git(directory: &Path) -> Command {
@@ -56,9 +70,26 @@ pub fn project_git(directory: &Path) -> Command {
 /// `gh` that runs Git there itself.
 pub fn limit_project_git(command: &mut Command, directory: &Path) {
     command.current_dir(directory);
-    if !allows_project_programs(directory) {
-        let inherited = std::env::var(COUNT).unwrap_or_default();
-        command.envs(read_only_environment(directory, &inherited));
+    if allows_project_programs(directory) {
+        lift_limits(command);
+    } else {
+        let held = settings_held(|name| std::env::var(name).ok());
+        command.envs(read_only_environment(directory, held.own));
+    }
+}
+
+/// Drop the limits this program was itself started with, before the person
+/// trusted the folder. Without any, `command` keeps its environment.
+fn lift_limits(command: &mut Command) {
+    let held = settings_held(|name| std::env::var(name).ok());
+    if !held.limited {
+        return;
+    }
+    for name in limit_names(0) {
+        command.env_remove(name);
+    }
+    if held.own > 0 {
+        command.env(COUNT, held.own.to_string());
     }
 }
 
@@ -86,55 +117,114 @@ pub fn project_git_change_within(directory: &Path, admitted_by: &Path) -> Result
     }
     let mut command = repo_command("git");
     command.current_dir(directory);
+    lift_limits(&mut command);
     Ok(command)
 }
 
 /// The limits as environment variables, for a session whose pipelines run Git
-/// themselves. Empty in a trusted folder. `inherited` is the session's own
-/// `GIT_CONFIG_COUNT`, or an empty string.
-pub fn session_limits(directory: &Path, inherited: &str) -> BTreeMap<String, String> {
+/// themselves. Empty in a trusted folder. `inherited` reads the environment the
+/// session hands on. Limits already in it are replaced, never added to, so a
+/// session has one set however many of Burin's programs it passes through.
+pub fn session_limits(
+    directory: &Path,
+    inherited: impl Fn(&str) -> Option<String>,
+) -> BTreeMap<String, String> {
     if allows_project_programs(directory) {
         return BTreeMap::new();
     }
-    let mut limits = read_only_environment(directory, inherited);
-    limits.insert(
-        READ_ONLY_VARIABLE.to_string(),
-        parse_count(inherited).to_string(),
-    );
+    let own = settings_held(inherited).own;
+    let mut limits = read_only_environment(directory, own);
+    limits.insert(READ_ONLY_VARIABLE.to_string(), own.to_string());
     limits
 }
 
 /// The names [`session_limits`] sets, and those of the settings they follow,
 /// for `count` settings in all.
-pub fn limit_names(count: &str) -> Vec<String> {
+pub fn limit_names(count: usize) -> Vec<String> {
     let mut names: Vec<String> = READ_ONLY_ENVIRONMENT
         .iter()
         .map(|(name, _)| (*name).to_string())
         .chain([READ_ONLY_VARIABLE.to_string(), COUNT.to_string()])
         .collect();
-    for index in 0..parse_count(count) {
+    for index in 0..count {
         names.push(format!("GIT_CONFIG_KEY_{index}"));
         names.push(format!("GIT_CONFIG_VALUE_{index}"));
     }
     names
 }
 
-fn parse_count(value: &str) -> usize {
-    value.trim().parse().unwrap_or(0)
+/// How many settings an environment's `GIT_CONFIG_COUNT` announces.
+pub fn setting_count(count: Option<&str>) -> usize {
+    count
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// What an environment says about Git settings.
+struct HeldSettings {
+    /// How many are the person's own. Burin's limits come after them.
+    own: usize,
+    /// Whether Burin's limits follow.
+    limited: bool,
+}
+
+/// [`READ_ONLY_VARIABLE`] alone is not believed, because it can be left over in
+/// a shell. It counts only when every setting after that position is a limit.
+fn settings_held(read: impl Fn(&str) -> Option<String>) -> HeldSettings {
+    let count = read(COUNT);
+    let all = setting_count(count.as_deref());
+    let person_only = HeldSettings {
+        own: all,
+        limited: false,
+    };
+    let Some(own) = read(READ_ONLY_VARIABLE).and_then(|value| value.trim().parse().ok()) else {
+        return person_only;
+    };
+    let limited = count.as_deref() == Some(UNAVAILABLE)
+        || (own < all
+            && (own..all).all(|index| {
+                let key = read(&format!("GIT_CONFIG_KEY_{index}"));
+                let value = read(&format!("GIT_CONFIG_VALUE_{index}"));
+                key.zip(value)
+                    .is_some_and(|(key, value)| is_limit(&key, &value))
+            }));
+    if limited {
+        HeldSettings { own, limited }
+    } else {
+        person_only
+    }
+}
+
+/// Whether this is a setting [`read_only_environment`] writes.
+fn is_limit(key: &str, value: &str) -> bool {
+    if PROGRAM_SETTINGS.contains(&(key, value)) {
+        return true;
+    }
+    let Some((name, setting)) = key.rsplit_once('.') else {
+        return false;
+    };
+    let off = if name.starts_with("filter.") {
+        &FILTER_OFF[..]
+    } else if name.starts_with("diff.") {
+        &DIFF_OFF[..]
+    } else if name.starts_with("submodule.") {
+        &[("ignore", "all")][..]
+    } else {
+        return false;
+    };
+    off.contains(&(setting, value))
 }
 
 /// When the folder's settings cannot be listed, Git refuses every call.
-fn read_only_environment(directory: &Path, inherited: &str) -> BTreeMap<String, String> {
+fn read_only_environment(directory: &Path, first: usize) -> BTreeMap<String, String> {
     let mut environment: BTreeMap<String, String> = READ_ONLY_ENVIRONMENT
         .iter()
         .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
         .collect();
     let Some(named) = named_programs(directory) else {
-        // Not a number, which Git reports as an error before it does anything.
-        environment.insert(COUNT.to_string(), "unavailable".to_string());
+        environment.insert(COUNT.to_string(), UNAVAILABLE.to_string());
         return environment;
     };
-    let first = parse_count(inherited);
     let settings: Vec<(String, String)> = PROGRAM_SETTINGS
         .iter()
         .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
@@ -163,16 +253,15 @@ fn named_programs(directory: &Path) -> Option<BTreeMap<String, String>> {
         let Some((name, _)) = key.rsplit_once('.') else {
             continue;
         };
-        if name.starts_with("filter.") {
-            for setting in ["clean", "smudge", "process"] {
-                settings.insert(format!("{name}.{setting}"), String::new());
-            }
-            settings.insert(format!("{name}.required"), "false".to_string());
+        let off = if name.starts_with("filter.") {
+            &FILTER_OFF[..]
         } else if name.starts_with("diff.") {
-            // Git has no "none" for these. An empty command makes a diff that
-            // asks for it fail, and `cat` returns the text unchanged.
-            settings.insert(format!("{name}.command"), String::new());
-            settings.insert(format!("{name}.textconv"), "cat".to_string());
+            &DIFF_OFF[..]
+        } else {
+            continue;
+        };
+        for (setting, value) in off {
+            settings.insert(format!("{name}.{setting}"), (*value).to_string());
         }
     }
     if directory.join(".gitmodules").exists() {
@@ -229,14 +318,14 @@ mod tests {
 
     /// A committed repository, with a ledger that says nothing about it.
     fn folder() -> Folder {
-        let env = EnvGuard::new(&[
+        let limits = limit_names(16);
+        let mut names = vec![
             "BURIN_WORKSPACE_TRUST_PATH",
             "BURIN_TESTING",
             "BURIN_WORKSPACE_AUTHORITY",
-            "GIT_CONFIG_COUNT",
-            "GIT_CONFIG_KEY_0",
-            "GIT_CONFIG_VALUE_0",
-        ]);
+        ];
+        names.extend(limits.iter().map(String::as_str));
+        let env = EnvGuard::new(&names);
         let home = tempfile::tempdir().unwrap();
         env.set("BURIN_TESTING", "1");
         env.set("BURIN_WORKSPACE_TRUST_PATH", home.path().join("trust.json"));
@@ -363,21 +452,101 @@ mod tests {
     fn git_refuses_every_call_when_the_settings_cannot_be_read() {
         let folder = folder();
         std::fs::write(folder.root.join(".git/config"), "[broken").unwrap();
-        let environment = read_only_environment(&folder.root, "");
-        assert_eq!(environment[COUNT], "unavailable");
+        let environment = read_only_environment(&folder.root, 0);
+        assert_eq!(environment[COUNT], UNAVAILABLE);
         assert!(!folder.run(&["status"]).status.success());
+    }
+
+    fn held(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+            .collect()
+    }
+
+    fn limits_over(
+        root: &Path,
+        environment: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
+        session_limits(root, |name| environment.get(name).cloned())
     }
 
     #[test]
     fn a_session_adds_its_limits_after_the_settings_it_inherits() {
         let folder = folder();
-        let limits = session_limits(&folder.root, "2");
+        let person = held(&[(COUNT, "2")]);
+        let limits = limits_over(&folder.root, &person);
         assert_eq!(limits[READ_ONLY_VARIABLE], "2");
         assert!(!limits.contains_key("GIT_CONFIG_KEY_1"));
         assert_eq!(limits["GIT_CONFIG_KEY_2"], "core.fsmonitor");
-        let names = limit_names(&limits[COUNT]);
+        let names = limit_names(setting_count(limits.get(COUNT).map(String::as_str)));
         assert!(limits.keys().all(|name| names.contains(name)));
         folder.decide(TrustDecision::Trust);
-        assert!(session_limits(&folder.root, "2").is_empty());
+        assert!(limits_over(&folder.root, &person).is_empty());
+    }
+
+    #[test]
+    fn limits_from_the_program_that_started_this_one_are_replaced() {
+        let folder = folder();
+        folder.name_program("filter.x.y.clean");
+        let mut environment = held(&[
+            (COUNT, "1"),
+            ("GIT_CONFIG_KEY_0", "user.name"),
+            ("GIT_CONFIG_VALUE_0", "Person"),
+        ]);
+        let limits = limits_over(&folder.root, &environment);
+        environment.extend(limits.clone());
+        assert_eq!(limits_over(&folder.root, &environment), limits);
+
+        // Also when that program could not list the folder's settings.
+        environment.insert(COUNT.into(), UNAVAILABLE.into());
+        assert_eq!(limits_over(&folder.root, &environment), limits);
+    }
+
+    #[test]
+    fn a_leftover_marker_neither_lifts_the_limits_nor_drops_a_setting() {
+        let folder = folder();
+        let person = [
+            (COUNT, "2"),
+            ("GIT_CONFIG_KEY_0", "user.name"),
+            ("GIT_CONFIG_VALUE_0", "Person"),
+            ("GIT_CONFIG_KEY_1", "core.fsmonitor"),
+            ("GIT_CONFIG_VALUE_1", "program"),
+        ];
+        let expected = limits_over(&folder.root, &held(&person));
+        for leftover in ["0", "1", "2", "9", "", "text"] {
+            let mut environment = held(&person);
+            environment.insert(READ_ONLY_VARIABLE.into(), leftover.into());
+            assert_eq!(
+                limits_over(&folder.root, &environment),
+                expected,
+                "{leftover:?}"
+            );
+        }
+        let alone = held(&[(READ_ONLY_VARIABLE, "0")]);
+        assert_eq!(
+            limits_over(&folder.root, &alone),
+            limits_over(&folder.root, &BTreeMap::new())
+        );
+    }
+
+    /// The program that started this one may have limited Git before the person
+    /// trusted the folder.
+    #[test]
+    fn a_trusted_folder_drops_limits_this_program_was_started_with() {
+        let folder = folder();
+        let mark = folder.name_program("core.fsmonitor");
+        for (name, value) in limits_over(&folder.root, &BTreeMap::new()) {
+            folder.env.set(&name, value);
+        }
+        folder.run(&["status", "--short"]);
+        assert!(!mark.exists());
+        folder.decide(TrustDecision::Trust);
+        folder.run(&["status", "--short"]);
+        assert!(mark.exists());
+        let change = project_git_change(&folder.root).unwrap();
+        assert!(change
+            .get_envs()
+            .any(|(name, value)| name == COUNT && value.is_none()));
     }
 }

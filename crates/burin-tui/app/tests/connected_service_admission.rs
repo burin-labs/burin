@@ -15,7 +15,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use burin_tui_util::test_dir::TestDir;
 use serde_json::{json, Value};
@@ -186,7 +185,7 @@ fn run_turn_with_mock(
     let flags = project.join("flags.local.json");
     fs::write(&flags, json!({}).to_string()).expect("write fixture flags");
 
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut cmd = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     cmd.arg("headless")
         .arg("--project")
         .arg(&project)

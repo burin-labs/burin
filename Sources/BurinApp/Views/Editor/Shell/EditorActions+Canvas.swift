@@ -55,7 +55,7 @@ extension EditorView {
         }
         dashboardHomeViewModel.configure(projectRoot: root)
 
-        let chatHistory = ChatHistoryService.shared
+        let chatHistory = conversation.chatHistory
         let existingThreadId = comment.threadId.flatMap { UUID(uuidString: $0) }
         let hasExistingThread = existingThreadId.flatMap { chatHistory.conversation(id: $0) } != nil
         let conversationId: UUID

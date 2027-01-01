@@ -746,6 +746,9 @@ final class NativeEditorDocumentView: NSView {
         let availableTextWidth = resolveTextWidth(requestedTextWidth)
         let provisionalHeight = max(textView.frame.height, clipBounds.height)
         let isNewWidth = abs(textView.frame.width - availableTextWidth) > 0.5
+        // AppKit shrinks the view to its text otherwise, and a click below a
+        // short text misses it.
+        textView.minSize.height = clipBounds.height
         if isNewWidth, wasLaidOut { heldLine = topVisibleLine() }
 
         // Resolve the text width before TextKit lays out wrapped lines so
