@@ -4012,3 +4012,5 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "Не удалось удалить «%@». Данные по-прежнему сохранены на этом Mac.";
 "“%@” could not be renamed." = "Не удалось переименовать «%@».";
 "Loading messages…" = "Загрузка сообщений…";
+"Breakpoints aren't available in %@ files because this file type is not executable." = "Точки останова недоступны в файлах %@, так как файлы этого типа не выполняются.";
+"This tab is pinned. Unpin it to close it." = "Эта вкладка закреплена. Открепите её, чтобы закрыть.";

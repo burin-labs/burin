@@ -4013,3 +4013,5 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "„%@“ konnte nicht gelöscht werden. Die Sitzung ist weiterhin auf diesem Mac gespeichert.";
 "“%@” could not be renamed." = "„%@“ konnte nicht umbenannt werden.";
 "Loading messages…" = "Nachrichten werden geladen …";
+"Breakpoints aren't available in %@ files because this file type is not executable." = "In %@-Dateien gibt es keine Haltepunkte, weil dieser Dateityp nicht ausführbar ist.";
+"This tab is pinned. Unpin it to close it." = "Dieser Tab ist angeheftet. Löse ihn, um ihn zu schließen.";

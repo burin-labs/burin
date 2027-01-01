@@ -4013,3 +4013,5 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "“%@” could not be deleted. It is still saved on this Mac.";
 "“%@” could not be renamed." = "“%@” could not be renamed.";
 "Loading messages…" = "Loading messages…";
+"Breakpoints aren't available in %@ files because this file type is not executable." = "Breakpoints aren't available in %@ files because this file type is not executable.";
+"This tab is pinned. Unpin it to close it." = "This tab is pinned. Unpin it to close it.";

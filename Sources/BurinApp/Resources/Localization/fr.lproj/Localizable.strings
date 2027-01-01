@@ -4013,3 +4013,5 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "Impossible de supprimer « %@ ». L’élément est toujours enregistré sur ce Mac.";
 "“%@” could not be renamed." = "Impossible de renommer « %@ ».";
 "Loading messages…" = "Chargement des messages…";
+"Breakpoints aren't available in %@ files because this file type is not executable." = "Les points d’arrêt ne sont pas disponibles dans les fichiers %@, car ce type de fichier n’est pas exécutable.";
+"This tab is pinned. Unpin it to close it." = "Cet onglet est épinglé. Désépinglez-le pour le fermer.";

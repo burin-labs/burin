@@ -86,6 +86,47 @@ final class CommandFailureTests: XCTestCase {
         XCTAssertTrue(wait { HoverTooltipWindow.current == nil })
     }
 
+    func testAnAnswerFindsTheEditorWithoutTheKeyboard() {
+        let editor = NativeEditorTextView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        let field = NSTextField(frame: CGRect(x: 0, y: 200, width: 300, height: 20))
+        open(Color.clear)
+        let content = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 220))
+        content.addSubview(field)
+        window.contentView = content
+        XCTAssertNil(HoverTooltipWindow.editor(in: window))
+        content.addSubview(editor)
+        window.makeFirstResponder(field)
+        XCTAssertTrue(HoverTooltipWindow.editor(in: window) === editor)
+    }
+
+    /// Before, it only raised the number at the bell.
+    func testRunWithoutAConfigurationOpensTheWindowThatMakesOne() {
+        let environment = ["BURIN_UI_AUTOMATION": "1", "BURIN_UI_TEST_PROJECT_PATH": folder.path]
+        let saved = ProcessInfo.processInfo.environment
+        for (key, value) in environment { setenv(key, value, 1) }
+        defer {
+            for key in environment.keys {
+                if let value = saved[key] { setenv(key, value, 1) } else { unsetenv(key) }
+            }
+        }
+        let fileSystem = FileSystemModel()
+        open(EditorView(
+            initialProjectPath: folder.path, launchOptions: FirstRunLaunchOptions(arguments: []),
+            services: EditorServices(), fileSystem: fileSystem
+        ))
+        XCTAssertTrue(wait { fileSystem.rootPath != nil }, "the project never opened")
+        RunConfigurationManager.shared.configurations = []
+        window.sheet = nil
+
+        NotificationCenter.default.post(name: .runSelectedConfiguration, object: nil)
+
+        XCTAssertTrue(wait {
+            self.window.sheet?.contentView.map {
+                !AccessibilityProbe.elements(L10n.RunConfigurations.add, in: $0).isEmpty
+            } ?? false
+        }, "the window with the run configurations did not open")
+    }
+
     private func open(_ view: some View) {
         let frame = CGRect(x: -9000, y: -9000, width: 1280, height: 800)
         window = SheetWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
