@@ -1078,6 +1078,12 @@ final class Session {
         return ["differing": counts]
     }
 
+    /// How many windows the app has, and how many are dialogs waiting for an answer.
+    func dialogs() throws -> [String: Any] {
+        guard let all = read(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement], !all.isEmpty else { throw Failure("the app exposes no windows") }
+        return ["windows": all.count, "dialogs": all.filter { read($0, kAXModalAttribute) as? Bool == true || read($0, kAXSubroleAttribute) as? String == kAXDialogSubrole }.count]
+    }
+
     func still(_ command: [String: Any]) throws -> [String: Any] {
         _ = try live().settle(after: nowNs() - 1, quietMs: command["quiet_ms"] as? Double ?? 1_000,
                               timeoutMs: command["timeout_ms"] as? Double ?? 30_000)
@@ -1132,6 +1138,7 @@ final class Session {
                                                          width: (part[2] - part[0]) * frame.width, height: (part[3] - part[1]) * frame.height))]
         case "matches": return try matches(command)
         case "still": return try still(command)
+        case "dialogs": return try dialogs()
         case "usage": return try usage(pid)
         case "png": try live().savePNG(command["path"] as? String ?? ""); return [:]
         case "quit": return quit()

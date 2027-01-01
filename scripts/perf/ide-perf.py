@@ -48,6 +48,7 @@ MODEL_PORT = 18434
 # The middle of the editor's text, as window fractions: left, top, right, bottom.
 # From the window's top left, in points: past the round buttons, to the sidebar's edge.
 TITLE_ICONS, TITLE_TOLERANCE = [74, 2, 236, 36], 20
+STANDING = ("title_", "open_folder_")
 OUTLINE_ROWS = [0.01, 0.58, 0.16, 0.95]
 PANELS = {"showFileSidebar": True, "showLLMPanel": True, "showTerminal": True, "showDebugBar": True, "showSessionPane": False,
           "fileTreePosition": "left", "llmPanelPosition": "right", "terminalPosition": "bottom", "bottomPanelSelectedTab": "terminal",
@@ -903,6 +904,53 @@ class Trial:
             raise Invalid("the second window does not show the folder it was asked to open")
         return {}
 
+    def choose_folder(self):
+        """File > Open for a second folder: one dialog, and then the window in
+        front shows that folder."""
+        other = self.work / "other-project"
+        other.mkdir(exist_ok=True)
+        (other / "notes.txt").write_text("A second window.\n")
+        self.driver("act", key="cmd+o", measure=False)
+        time.sleep(2)
+        if self.driver("dialogs")["dialogs"] != 1:
+            raise Invalid("File > Open did not show exactly one dialog")
+        self.driver("act", key="cmd+shift+g", measure=False)
+        time.sleep(1)
+        self.driver("act", text=str(other).lower(), measure=False)  # The driver types no capitals.
+        time.sleep(1)
+        for _ in range(2):  # The path, then the dialog.
+            self.driver("act", key="return", measure=False)
+            time.sleep(1)
+        time.sleep(5)
+        self.driver("png", path=str(self.options.out / f"{self.label}-{self.now}.png"))
+        asked_again = self.driver("dialogs")["dialogs"]
+        if asked_again:
+            self.driver("act", key="escape", measure=False)
+            time.sleep(5)
+        shown = self.driver("labelled", prefix="notes.txt")["found"]
+        wrong = ["it asked for a folder a second time"] * bool(asked_again) + ["the window in front does not show the folder"] * (not shown)
+        if wrong:
+            raise Invalid(f"after File > Open, {' and '.join(wrong)}")
+        return {}
+
+    def open_folder_after_close(self):
+        """A closed window must not answer File > Open."""
+        if not self.extra_windows:
+            raise Invalid("no window was closed first, so this would prove nothing")
+        return self.choose_folder()
+
+    def open_folder_two_windows(self):
+        """With two windows open, only the one in front may answer File > Open."""
+        self.driver("quit")
+        prepare_burin_home(self.work / "home", self.project, self.work / "other-project")
+        self.launch()
+        self.driver("frame", size=WINDOW)
+        self.driver("act", open=str(self.project), min_area=0.02, timeout_ms=60_000)
+        time.sleep(10)
+        if self.driver("dialogs")["windows"] != 2:
+            raise Invalid("there are not two windows, so this would prove nothing")
+        return self.choose_folder()
+
     def outline(self):
         """What the symbol outline does for a click, and what it tells
         accessibility. It writes findings and gives no verdict. It does not use
@@ -1205,12 +1253,13 @@ class Trial:
             self.measure("first_click", self.first_click)
         # Closer looks, by name only, each in an app of its own.
         (self.project / "nested.swift").write_text(nested_source()[0])
-        looks = {"outline": ([], self.outline), "second_window": ([], self.second_window), "open_ready": ([], self.open_ready), "large_scroll": ([], self.large_scroll), "resize_anchor": ([], self.resize_anchor),
+        looks = {"outline": ([], self.outline), "second_window": ([], self.second_window), "open_folder_after_close": ([], self.open_folder_after_close),
+                 "open_folder_two_windows": ([], self.open_folder_two_windows), "open_ready": ([], self.open_ready), "large_scroll": ([], self.large_scroll), "resize_anchor": ([], self.resize_anchor),
                  **{f"gutter_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.gutter_looks(scheme)) for scheme in ("light", "dark")},
                  **{f"title_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.title_bar(scheme)) for scheme in ("light", "dark")}}
         for name, (args, body) in looks.items():
-            # Every new Burin bundle gets the title bar check, asked for or not.
-            standing = name.startswith("title_") and self.is_burin and self.label == "head" and self.index == 1
+            # Every new Burin bundle gets these checks, asked for or not.
+            standing = name.startswith(STANDING) and self.is_burin and self.label == "head" and self.index == 1
             if name in (self.options.scenarios or []) or standing:
                 self.relaunch(*args)
                 self.measure(name, body)
@@ -1218,7 +1267,7 @@ class Trial:
     def skips(self, name):
         if name == "launch_cold" and self.options.in_place:
             return True  # Its pages may still be cached, so the name would be false.
-        return bool(self.options.scenarios) and not name.startswith("title_") and name not in self.options.scenarios
+        return bool(self.options.scenarios) and not name.startswith(STANDING) and name not in self.options.scenarios
 
 
 # ----------------------------------------------------------------- commands
