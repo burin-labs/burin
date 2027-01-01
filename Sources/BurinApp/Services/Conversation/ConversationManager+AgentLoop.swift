@@ -571,7 +571,6 @@ extension ConversationManager {
             if HarnNaturalTurnEnd.finishedWork(terminalOutcome) {
                 monitorIdleTurnSettled(completed: true)
                 reportNaturalTurnWarning(naturalEnd, delegate: delegate)
-                delegate.noteGoalResult(receipt.goalOutcome)
                 let transcriptPath = persistedRunPath ?? currentRunRecordPath ?? ""
                 if let persistedRunPath, !persistedRunPath.isEmpty {
                     let inspector = HarnSessionInspector.shared

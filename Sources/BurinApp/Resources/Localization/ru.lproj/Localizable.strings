@@ -3998,9 +3998,3 @@
 "Stop Reply" = "Остановить ответ";
 "%@ is open with unsaved changes" = "Файл %1$@ открыт и содержит несохранённые изменения";
 "Choose another name or folder, or cancel and save that file first." = "Выберите другое имя или папку либо отмените и сначала сохраните этот файл.";
-"Burin could not tell whether the goal was met." = "Burin не смог определить, достигнута ли цель.";
-"Goal met." = "Цель достигнута.";
-"Goal not met." = "Цель не достигнута.";
-"Goal not met: %lld of %lld requirements." = "Цель не достигнута: выполнено требований %1$lld из %2$lld.";
-"Goal partly met." = "Цель достигнута частично.";
-"Goal partly met: %lld of %lld requirements." = "Цель достигнута частично: выполнено требований %1$lld из %2$lld.";

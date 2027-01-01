@@ -1916,7 +1916,7 @@ Options:
 
 | Code | Meaning |
 | ---: | --- |
-| `0` | The command succeeded; for `agent`, it ended normally and its checks did not refuse the work. Read the JSON `goal_outcome` for whether the goal was met. |
+| `0` | The command succeeded; for `agent`, it ended normally and its checks did not refuse the work. This does not say the goal was met. The JSON `goal_outcome` stays `unknown` unless a run declares requirements, which no Burin mode does. Read `completed`, and the check results in `completion_receipt`. |
 | `1` | The command failed, or the agent stopped before completing the task. Read the JSON `terminal` record to tell a policy stop from a failure. |
 | `2` | The arguments were invalid; nothing ran. |
 | `70` | The agent ran but produced no final response. |

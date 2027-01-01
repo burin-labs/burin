@@ -3999,9 +3999,3 @@
 "Stop Reply" = "Antwort stoppen";
 "%@ is open with unsaved changes" = "%1$@ ist mit ungespeicherten Änderungen geöffnet";
 "Choose another name or folder, or cancel and save that file first." = "Wählen Sie einen anderen Namen oder Ordner, oder brechen Sie ab und sichern Sie zuerst diese Datei.";
-"Burin could not tell whether the goal was met." = "Burin konnte nicht feststellen, ob das Ziel erreicht wurde.";
-"Goal met." = "Ziel erreicht.";
-"Goal not met." = "Ziel nicht erreicht.";
-"Goal not met: %lld of %lld requirements." = "Ziel nicht erreicht: %1$lld von %2$lld Anforderungen.";
-"Goal partly met." = "Ziel teilweise erreicht.";
-"Goal partly met: %lld of %lld requirements." = "Ziel teilweise erreicht: %1$lld von %2$lld Anforderungen.";
