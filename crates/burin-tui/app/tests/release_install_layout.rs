@@ -227,7 +227,8 @@ fn assert_readonly_runtime_for_two_user_homes(installed: &Path, package: &Path) 
             repo_pipelines().parent().unwrap().join("bin/harn"),
         )
         .env("OPENAI_API_KEY", SYNTHETIC_SECRET)
-        .env("BURIN_SKIP_KEYCHAIN", "1");
+        .env("BURIN_SKIP_KEYCHAIN", "1")
+        .env("BURIN_TEST_KEYS_ONLY", "1");
     with_hermetic_burin_home(&mut status, first.path());
     with_hermetic_harn_roots(&mut status, first.path());
     let status_output = status.output().unwrap();
@@ -280,7 +281,8 @@ fn assert_readonly_runtime_for_two_user_homes(installed: &Path, package: &Path) 
         .args(["--task", "Say hello."])
         .env("BURIN_PROVIDER_CATALOG", catalog)
         .env("OPENAI_API_KEY", SYNTHETIC_SECRET)
-        .env("BURIN_SKIP_KEYCHAIN", "1");
+        .env("BURIN_SKIP_KEYCHAIN", "1")
+        .env("BURIN_TEST_KEYS_ONLY", "1");
     with_hermetic_burin_home(&mut agent, second.path());
     with_hermetic_harn_roots(&mut agent, second.path());
     let turn = agent.output().unwrap();
@@ -364,7 +366,8 @@ fn an_installed_burin_resolves_the_pipelines_shipped_beside_it() {
         .current_dir(project.path())
         .env_remove("BURIN_PIPELINE_DIR")
         .env_remove("BURIN_PIPELINE")
-        .env("BURIN_SKIP_KEYCHAIN", "1");
+        .env("BURIN_SKIP_KEYCHAIN", "1")
+        .env("BURIN_TEST_KEYS_ONLY", "1");
     with_hermetic_burin_home(&mut cmd, project.path());
     with_hermetic_harn_roots(&mut cmd, project.path());
 
