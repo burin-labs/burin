@@ -23,8 +23,8 @@
 //! `--nocapture`.
 
 /// Stable prefix identifying a machine-readable test-skip marker line. The
-/// `Check that the tests started and finished` step in
-/// `.github/workflows/ci.yml` greps for this exact token.
+/// `Fail on unexpected test skips` gate in `.github/workflows/ci.yml`
+/// greps for this exact token.
 pub const TEST_SKIP_MARKER: &str = "BURIN_TEST_SKIP";
 
 /// Render the marker line for a skipped test. THE single owner of the marker's

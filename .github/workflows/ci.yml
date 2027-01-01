@@ -84,11 +84,9 @@ jobs:
           } 2>&1 | tee "$RUNNER_TEMP/rust-tests.log"
       - &rust-test-evidence
         name: Check that the tests started and finished
-        # A test that lacks something it needs prints a BURIN_TEST_SKIP line and
-        # returns, which Cargo counts as a pass. None may do so here.
+        # An empty or cut-off run must not read as green.
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: |
-          log="$RUNNER_TEMP/rust-tests.log"
           awk '
             /^running [0-9]+ tests?$/ { groups++; started += $2 }
             /^test result: / { results++; passed += $4; failed += $6; ignored += $8 }
@@ -98,8 +96,14 @@ jobs:
               printf "%d tests in %d programs started, %d in %d finished: %d passed, %d failed, %d ignored\n", \
                 started, groups, finished, results, passed, failed, ignored
               exit !(passed > 0 && started == finished && groups == results)
-            }' "$log"
-          if grep -oE 'BURIN_TEST_SKIP name=[^ ]+ reason=[^ ]+' "$log"; then
+            }' "$RUNNER_TEMP/rust-tests.log"
+      - &rust-test-skips
+        name: Fail on unexpected test skips
+        # A test that lacks something it needs prints this line and returns, which
+        # Cargo counts as a pass. The runner has all of it, so none may do so.
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: |
+          if grep -oE 'BURIN_TEST_SKIP name=[^ ]+ reason=[^ ]+' "$RUNNER_TEMP/rust-tests.log"; then
             echo "::error::The tests named above skipped themselves."
             exit 1
           fi
@@ -150,6 +154,7 @@ jobs:
             | select(.key % 2 == ${{ matrix.half }} - 1) | "--test " + .value' | tr '\n' ' ')"
           make -C ../.. test ARGS="--workspace --no-fail-fast $suites" 2>&1 | tee "$RUNNER_TEMP/rust-tests.log"
       - *rust-test-evidence
+      - *rust-test-skips
 
   harn:
     name: Harn pipelines
