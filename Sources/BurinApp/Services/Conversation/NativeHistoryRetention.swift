@@ -164,14 +164,16 @@ enum NativeHistoryRetention {
         )
     }
 
+    /// Ends the sweep when the calling task is cancelled.
     static func sweep(
         projectRoot: String,
+        keep: [String] = [],
         binaryResolver: BinaryResolver = resolveBinary,
-        commandRunner: CommandRunner = runCommand
+        commandRunner: CommandRunner = runCancellableCommand
     ) async throws -> NativeHistoryRetentionReceipt {
         try await execute(
             projectRoot: projectRoot,
-            arguments: ["sessions", "sweep"],
+            arguments: ["sessions", "sweep"] + keep.map { "--keep=\($0)" },
             timeoutSeconds: 120,
             binaryResolver: binaryResolver,
             commandRunner: commandRunner
@@ -240,6 +242,23 @@ enum NativeHistoryRetention {
             projectRoot: projectRoot,
             environment: environment,
             timeoutSeconds: timeoutSeconds
+        )
+    }
+
+    private static func runCancellableCommand(
+        binaryPath: String,
+        arguments: [String],
+        projectRoot: String,
+        environment: [String: String],
+        timeoutSeconds: TimeInterval
+    ) async -> BoundedCLIProcessResult {
+        await BoundedCLIProcessRunner.run(
+            binaryPath: binaryPath,
+            arguments: arguments,
+            projectRoot: projectRoot,
+            environment: environment,
+            timeoutSeconds: timeoutSeconds,
+            endsWhenCancelled: true
         )
     }
 }

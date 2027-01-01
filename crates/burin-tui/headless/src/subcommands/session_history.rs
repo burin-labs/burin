@@ -30,11 +30,13 @@ pub(super) fn run_retention(project_root: &str, args: &SessionsArgs) -> Result<V
 }
 
 /// `sessions sweep`: apply the configured window now and report the receipt.
-pub(super) fn run_sweep(project_root: &str) -> Result<Value> {
-    let receipt = history_retention::sweep_project(
+/// `--keep` names chats that someone has open.
+pub(super) fn run_sweep(project_root: &str, args: &SessionsArgs) -> Result<Value> {
+    let receipt = history_retention::sweep_project_keeping(
         project_root,
         &history_retention::load(),
         SystemTime::now(),
+        &args.keep,
     );
     Ok(receipt_value(receipt))
 }

@@ -341,11 +341,11 @@ struct SavedDispatcherDecision: Codable, Equatable {
 @MainActor
 final class ChatHistoryService: ObservableObject {
     typealias CanonicalSessionLoader = @Sendable (HarnCanonicalSessionStore) throws -> [HarnCanonicalSession]
-    typealias RetentionSweeper = @Sendable (String) async throws -> NativeHistoryRetentionReceipt
 
     /// Replaceable so a test can hold or fail one read of the shared history.
     var canonicalSessionLoader: CanonicalSessionLoader
-    let retentionSweeper: RetentionSweeper
+    /// Nil without a project.
+    let cleanUp: ChatCleanUp?
 
     @Published var conversations: [SavedConversation] = []
     /// Every switch, from any entry point, bumps `activeConversationChanges`;
@@ -354,6 +354,7 @@ final class ChatHistoryService: ObservableObject {
         didSet {
             guard oldValue != activeConversationId else { return }
             activeConversationChanges &+= 1
+            if !isListing { cleanUp?.end() }
             rememberOpenChat()
             hydrateOpenedChat()
         }
@@ -390,8 +391,14 @@ final class ChatHistoryService: ObservableObject {
     /// The project these chats are stored in, for good: every read and write
     /// goes there, whichever project another window has open.
     let projectRoot: String?
-    private(set) var isLoaded = false
+    enum ListState { case loading, loaded, unavailable }
+    /// Whether the saved chats are listed. Nothing else waits for them.
+    @Published private(set) var listState: ListState
+    /// Set while an answer from the store is put on screen, which is nothing a
+    /// person did.
+    var isListing = false
     private var loading: Task<Void, Never>?
+    private var loads = 0
     /// Changes on their way, by project: a list made when a project opens again
     /// shares the server with the one before it.
     private static var writes: [String: Int] = [:]
@@ -402,13 +409,14 @@ final class ChatHistoryService: ObservableObject {
         canonicalSessionLoader: @escaping CanonicalSessionLoader = { store in
             try store.listSessions()
         },
-        retentionSweeper: @escaping RetentionSweeper = { projectRoot in
-            try await NativeHistoryRetention.sweep(projectRoot: projectRoot)
+        retentionSweeper: @escaping ChatCleanUp.Sweeper = { projectRoot, keep in
+            try await NativeHistoryRetention.sweep(projectRoot: projectRoot, keep: keep)
         }
     ) {
         self.projectRoot = projectRoot
         self.canonicalSessionLoader = canonicalSessionLoader
-        self.retentionSweeper = retentionSweeper
+        cleanUp = projectRoot.map { ChatCleanUp(projectRoot: $0, sweeper: retentionSweeper) }
+        listState = projectRoot == nil ? .loaded : .loading
     }
 
     /// Load the project's chats. Every window on the project shares one load: a
@@ -417,21 +425,34 @@ final class ChatHistoryService: ObservableObject {
         if let loading { return await loading.value }
         guard let projectRoot else { return }
         stopsServer = false
+        listState = .loading
+        loads &+= 1
+        let thisLoad = loads
         let task = Task {
-            do {
-                _ = try await retentionSweeper(projectRoot)
-            } catch {
-                chatHistoryLogger.error(
-                    "Local history retention could not run for \(projectRoot, privacy: .private(mask: .hash)): \(error.localizedDescription, privacy: .public)"
-                )
+            let isListed = await loadConversations(isFirst: true)
+            // The project was closed and opened again meanwhile.
+            guard thisLoad == loads else { return }
+            guard isListed else {
+                listState = .unavailable
+                loading = nil
+                return
             }
-            await loadConversations()
+            listState = .loaded
+            // A chat begun while the list was on its way is in it, and stays selected.
+            if conversations.isEmpty {
+                isListing = true
+                createConversation()
+                isListing = false
+            }
             SpotlightIndexingService.shared.reconcileConversations(conversations, projectRoot: projectRoot)
             detectResumableConversation()
-            isLoaded = true
         }
         loading = task
         await task.value
+    }
+
+    func loadInBackground() {
+        Task { await load() }
     }
 
     /// Whether a path names this chat list's project.
@@ -458,7 +479,7 @@ final class ChatHistoryService: ObservableObject {
     func lastWindowClosed() {
         // Other processes may change the store before a window opens again.
         loading = nil
-        isLoaded = false
+        cleanUp?.stop()
         stopsServer = true
         stopUnusedServer()
     }

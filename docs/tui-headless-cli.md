@@ -360,6 +360,7 @@ burin headless sessions retention            # show the window and last receipt
 burin headless sessions retention 14         # keep two weeks
 burin headless sessions retention forever    # keep everything
 burin headless sessions sweep                # apply the window now
+burin headless sessions sweep --keep <id>     # the same, but keep this session
 burin headless sessions clear --yes          # forget this project's history
 ```
 

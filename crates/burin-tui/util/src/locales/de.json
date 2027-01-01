@@ -4,6 +4,7 @@
   "Prompt edits for `--branch-from`: a JSON array of Harn source edits": "Prompt-Änderungen für `--branch-from`: ein JSON-Array mit Änderungen am Harn-Quellcode",
   "Run the tool's check in this project, which promotion requires": "Die Prüfung des Tools in diesem Projekt ausführen, was für die Übernahme erforderlich ist",
   "Serve exactly N recorded model calls instead of planning from the edits": "Gibt genau N aufgezeichnete Modellaufrufe wieder, statt die Wiederholungen anhand der Änderungen zu bestimmen",
+  "Session to keep however old it is (`sweep` only). Repeat for more.": "Sitzung, die unabhängig von ihrem Alter erhalten bleibt (nur `sweep`). Für weitere wiederholen.",
   "{name} needs an API key. Press k to add one.": "{name} benötigt einen API-Schlüssel. Drücke k, um einen hinzuzufügen.",
   "Type a task and press Enter to start.": "Gib eine Aufgabe ein und drücke Enter.",
   " of the ${cap:.4} cap": " von maximal ${cap:.4}",

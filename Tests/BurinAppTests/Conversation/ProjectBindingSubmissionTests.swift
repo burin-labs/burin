@@ -267,7 +267,7 @@ final class ProjectBindingSubmissionTests: XCTestCase {
         let service = ChatHistoryService(projectRoot: root, canonicalSessionLoader: { _ in
             reads.withLock { $0 += 1 }
             return []
-        }, retentionSweeper: { _ in throw NSError(domain: "unused-retention", code: 1) })
+        }, retentionSweeper: { _, _ in throw NSError(domain: "unused-retention", code: 1) })
         await service.load()
         let draft = service.createConversation(title: "First prompt awaiting canonical admission")
 

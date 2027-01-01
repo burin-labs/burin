@@ -86,6 +86,15 @@ extension ConversationManager {
         }
     }
 
+    /// Typing before the saved chats are listed begins a chat of its own.
+    /// Otherwise the text would end up in whichever chat the list opens.
+    func noteTyping(_ text: String) {
+        let history = chatHistory
+        guard usesChatHistorySessionGoal, history.isFor(projectRoot), history.listState != .loaded,
+              history.activeConversationId == nil, text.trimmedNonEmpty != nil else { return }
+        savedConversationID = history.createConversation()
+    }
+
     /// Adopt the selected session before asynchronous transcript loading begins.
     func prepareTranscriptRestore(sessionID: String?, conversationID: UUID? = nil) {
         if let conversationID { savedConversationID = conversationID }

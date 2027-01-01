@@ -78,6 +78,7 @@ struct AgentModeView: View {
             Divider()
 
             SessionReadinessBanner(report: sessionReadiness.report)
+            ChatListStatus(chatHistory: conversation.chatHistory)
 
             if let goal = conversation.activeSessionGoal {
                 SessionGoalBannerView(goal: goal)
@@ -481,7 +482,10 @@ struct AgentModeView: View {
                     isProcessing: runtime.isProcessing,
                     canSteerActiveRun: conversation.canSteerActiveRun
                 ))
-                .onChange(of: inputText) { mentionManager.checkForMention(in: inputText) }
+                .onChange(of: inputText) {
+                        mentionManager.checkForMention(in: inputText)
+                        conversation.noteTyping(inputText)
+                    }
                 .onChange(of: isInputFocused) { mentionManager.isInputFocused = isInputFocused }
                 .onAppear {
                     mentionManager.activate(
