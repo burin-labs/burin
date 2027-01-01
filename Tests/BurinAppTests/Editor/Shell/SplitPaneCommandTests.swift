@@ -106,7 +106,7 @@ final class SplitPaneCommandTests: XCTestCase {
         let editors = editors
         editors[0].setSelectedRange(NSRange(location: 0, length: 0))
         editors[0].insertText("typed\n", replacementRange: NSRange(location: 0, length: 0))
-        let pane = PaneID()
+        let pane = split.focusedPane
         func accept() {
             inlineEdits.accept(
                 .init(originalCode: "original", editedCode: "a longer text", range: NSRange(location: 6, length: 8)),
@@ -136,7 +136,7 @@ final class SplitPaneCommandTests: XCTestCase {
         let edits = InlineEditService { request, _ in
             try await withCheckedThrowingContinuation { answers[request.instruction] = $0 }
         }
-        let panes = [PaneID(), PaneID()]
+        let panes = split.root.allPanes
         func ask(_ name: String, _ pane: PaneID, _ document: DocumentModel) async {
             edits.request(.init(instruction: name, code: "original", range: NSRange(location: 0, length: 8)), in: pane, of: document)
             await TestWait.until("the request") { answers[name] != nil }
@@ -163,15 +163,44 @@ final class SplitPaneCommandTests: XCTestCase {
         await TestWait.until("its answer") { code(panes[0], right) != nil }
     }
 
+    /// People select complete lines, indentation and last line break included.
+    func testAnAnswerFitsTheLinesItReplaces() async throws {
+        let cases: [(what: String, code: String, answer: String, edited: String)] = [
+            ("trimmed by the model", "    a()\n    b()\n", "x()\n    y()", "    x()\n    y()\n"),
+            ("fenced", "    a()\n    b()\n", "```swift\n    x()\n    y()\n```", "    x()\n    y()\n"),
+            ("fenced, and the fence closed late", "\ta()\n", "```\n\n\tx()\n\n```\n", "\tx()\n"),
+            ("indented further", "  a()\n", "    x()\n", "    x()\n"),
+            ("blank lines around", "\n  a()\n\n", "x()", "\n  x()\n\n"),
+            ("within a line", "a()", "x()\n", "x()"),
+            ("only white space chosen", "  \n", "x()", "  x()\n"),
+            ("fences that are the code", "```\na\n```\n", "```\nx\n```", "```\nx\n```\n"),
+            ("Windows line breaks", "  a()\r\n  b()\r\n", "x()\n  y()", "  x()\r\n  y()\r\n"),
+            ("a part of a line in such a file", "a()", "x()\ny()", "x()\r\ny()")
+        ]
+        let pane = split.focusedPane
+        for (what, code, answer, edited) in cases {
+            let isWindowsFile = edited.contains("\r\n")
+            let above = isWindowsFile ? "above\r\n" : "above\n", below = "below"
+            right.change(to: above + code + below, basedOn: right.content)
+            let edits = InlineEditService { _, _ in answer }
+            let range = NSRange(location: above.utf16.count, length: code.utf16.count)
+            edits.request(.init(instruction: "", code: code, range: range), in: pane, of: right)
+            await TestWait.until("the end of the request") { edits.state(in: pane, of: right) != .writing }
+            guard case .ready(let result) = edits.state(in: pane, of: right) else { XCTFail(what); continue }
+            edits.accept(result, in: pane, of: right)
+            XCTAssertEqual(Array(right.content.utf8), Array((above + edited + below).utf8), "\(what): \(right.content.debugDescription)")
+        }
+    }
+
     /// Shown as an edit, an empty answer would delete the code.
     func testWithoutAnAnswerThereIsNoEdit() async {
-        let pane = PaneID()
+        let pane = split.focusedPane
         let request = InlineEditService.Request(instruction: "", code: "original", range: NSRange(location: 0, length: 8))
-        for error in [nil, CocoaError(.fileNoSuchFile)] {
+        for (answer, error) in [("", nil), (" \n```\n\n```\n", nil), ("", CocoaError(.fileNoSuchFile))] {
             NotificationManager.shared.notifications.removeAll()
             let edits = InlineEditService { _, _ in
                 if let error { throw error }
-                return ""
+                return answer
             }
             edits.request(request, in: pane, of: left)
             XCTAssertEqual(edits.state(in: pane, of: left), .writing)

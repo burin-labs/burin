@@ -75,10 +75,13 @@ final class InlineEditService: ObservableObject {
             edits[place] = nil
         }
         let place = Place(pane: pane, document: ObjectIdentifier(document))
+        let lineBreak = Self.lineBreak(in: document.content)
         let task = Task { [weak self, write, filePath = document.filePath, fileName = document.fileName] in
             var code = ""
             var problem: String?
-            do { code = try await write(request, filePath) } catch { problem = error.localizedDescription }
+            do {
+                code = Self.fit(try await write(request, filePath), inPlaceOf: request.code, lineBreak: lineBreak)
+            } catch { problem = error.localizedDescription }
             guard !Task.isCancelled, let self else { return }
             // Shown as an edit, an empty answer would delete the code.
             guard !code.isEmpty else {
@@ -110,6 +113,12 @@ final class InlineEditService: ObservableObject {
         edits.removeValue(forKey: Place(pane: pane, document: ObjectIdentifier(document)))?.task.cancel()
     }
 
+    private static func lineBreak(in text: String) -> String {
+        let text = text as NSString
+        let first = text.range(of: "\n", options: .literal).location
+        return first != NSNotFound && first > 0 && text.character(at: first - 1) == 0x0D ? "\r\n" : "\n"
+    }
+
     private static func askModel(_ request: Request, filePath: String) async throws -> String {
         let file = URL(fileURLWithPath: filePath)
         let runner = LightweightPipelineRunner(
@@ -124,19 +133,40 @@ final class InlineEditService: ObservableObject {
                 "selectedCode": .string(request.code)
             ])
         )
-        return stripMarkdownFences(answer ?? "")
+        return answer ?? ""
     }
 
-    private static func stripMarkdownFences(_ text: String) -> String {
-        var cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleaned.hasPrefix("```") {
-            if let firstNewline = cleaned.firstIndex(of: "\n") {
-                cleaned = String(cleaned[cleaned.index(after: firstNewline)...])
-            }
-            if cleaned.hasSuffix("```") {
-                cleaned = String(cleaned.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-        return cleaned
+    // MARK: - Fitting the answer
+
+    /// The answer in place of `code`. Models put fences around it and leave off
+    /// the white space at its ends; kept that way, the first line would move
+    /// left and the line below would join the last. Empty if there is no code.
+    private static func fit(_ answer: String, inPlaceOf code: String, lineBreak: String) -> String {
+        let code = code.replacingOccurrences(of: "\r\n", with: "\n")
+        let answer = withoutFences(answer.replacingOccurrences(of: "\r\n", with: "\n"), unlessIn: code)
+        guard let start = answer.firstIndex(where: { !$0.isWhitespace }),
+              let end = answer.lastIndex(where: { !$0.isWhitespace }) else { return "" }
+        let lineStart = answer[..<start].lastIndex(of: "\n").map(answer.index(after:)) ?? answer.startIndex
+
+        let space = code.prefix(while: \.isWhitespace)
+        let hasCode = space.endIndex < code.endIndex
+        let before = hasCode ? space : space.prefix { $0 != "\n" }
+        let after = hasCode ? String(code.reversed().prefix(while: \.isWhitespace).reversed()) : String(space.dropFirst(before.count))
+        let blankLines = before.lastIndex(of: "\n").map { before[...$0] } ?? ""
+        let indentation = before.dropFirst(blankLines.count)
+        // An answer that is indented further was meant to be.
+        let isIndented = answer[lineStart..<start].hasPrefix(indentation)
+        let fitted = blankLines + (isIndented ? "" : indentation) + answer[(isIndented ? lineStart : start)...end] + after
+        return fitted.replacingOccurrences(of: "\n", with: lineBreak)
+    }
+
+    /// Fences in `code` itself, as in a Markdown file, belong to it.
+    private static func withoutFences(_ answer: String, unlessIn code: String) -> String {
+        func isFenced(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("```") }
+        guard isFenced(answer), !isFenced(code) else { return answer }
+        var lines = answer.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
+        lines.removeFirst()
+        if lines.last?.trimmingCharacters(in: .whitespaces) == "```" { lines.removeLast() }
+        return lines.joined(separator: "\n")
     }
 }
