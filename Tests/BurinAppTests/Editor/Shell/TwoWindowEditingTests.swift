@@ -14,6 +14,24 @@ final class TwoWindowEditingTests: XCTestCase {
         windows = []
     }
 
+    func testAClosedWindowLetsGoOfWhatItHeld() throws {
+        weak var services: EditorServices?
+        try autoreleasepool {
+            let window = try MountedEditorWindow(files: ["first.txt": "one\n"])
+            XCTAssertTrue(window.wait { window.fileSystem.rootPath != nil }, "the project never opened")
+            window.open("first.txt")
+            services = window.services
+            // The hook that lets a test drive the app holds the last window.
+            EditorAutomationRuntime.resetForTests()
+            window.close()
+        }
+        let end = Date().addingTimeInterval(15)
+        while services != nil, Date() < end {
+            autoreleasepool { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05)) }
+        }
+        XCTAssertNil(services, "the closed window's objects are still held")
+    }
+
     func testTypingInOneWindowLeavesTheOthersCaretAndScrollAlone() throws {
         let lines = (1...400).map { "line \($0)" }
         let first = try MountedEditorWindow(files: ["shared.txt": lines.joined(separator: "\n")], opensProject: false)
