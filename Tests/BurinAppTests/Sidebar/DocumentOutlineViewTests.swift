@@ -157,6 +157,20 @@ final class DocumentOutlineViewTests: XCTestCase {
         XCTAssertEqual(eager.rows.map(\.name), ["late"])
     }
 
+    func testAnEmptyAnswerIsAskedForAgainOnItsOwnButNotForEver() {
+        let loading = outline([], emptyRetryInterval: .milliseconds(10))
+        wait(for: "a few more questions") { asked > 2 }
+        answer = [symbol("late", 0...1)]
+        wait { !loading.rows.isEmpty }
+
+        asked = 0
+        let plain = outline([], emptyRetryInterval: .milliseconds(1))
+        wait(for: "the last question") { asked == 7 }
+        TestWait.steady("the requests", turns: 50) { asked }
+        XCTAssertEqual(asked, 7)
+        XCTAssertEqual(plain.rows, [])
+    }
+
     func testGoingBackToAFileShowsItsOutlineAsItWasLeft() throws {
         let outline = outline([symbol("Class", 0...5, [symbol("a", 1...2)])])
         outline.toggle(try id("Class", in: outline))
