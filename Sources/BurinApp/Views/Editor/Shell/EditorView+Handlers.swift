@@ -57,10 +57,8 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .modelChanged)) { _ in
             Task { await configureConversation() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .applyCodeCreateNewFile)) { notification in
-            guard let code = notification.userInfo?["code"] as? String else { return }
-            let language = notification.userInfo?["language"] as? String ?? ""
-            createNewFileWithContent(code, language: language)
+        .onReceive(services.codeDestination.newFiles) { file in
+            createNewFileWithContent(file.code, language: file.language)
         }
         .onReceive(NotificationCenter.default.publisher(for: .restartCurrentLSP)) { _ in
             handleRestartCurrentLSP()
@@ -255,21 +253,17 @@ extension EditorView {
             NotificationCenter.default.post(name: .focusAIChatInput, object: nil)
         }
         .onReceive(NotificationCenter.default.publisher(for: .sendSelectionToAI)) { _ in
-            NotificationCenter.default.post(name: .getEditorSelection, object: nil)
+            guard let selection = services.codeDestination.selection() else { return }
+            let filePath = selection.filePath ?? ""
+            showLLMPanel = true
+            conversation.sendMessage(
+                aiExplanationMessage(selection: selection.text, filePath: filePath),
+                displayText: "Explain, \(URL(fileURLWithPath: filePath).lastPathComponent)"
+            )
         }
         .onReceive(NotificationCenter.default.publisher(for: .runLastBuildCommand)) { _ in
             if fileSystem.rootPath != nil, canLaunchProjectCommand() {
                 conversation.sendMessage("Run the build command for this project and report any errors.")
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .editorSelectionResult)) { notification in
-            if let selection = notification.userInfo?["selection"] as? String,
-               let filePath = notification.userInfo?["filePath"] as? String {
-                showLLMPanel = true
-                conversation.sendMessage(
-                    aiExplanationMessage(selection: selection, filePath: filePath),
-                    displayText: "Explain, \(URL(fileURLWithPath: filePath).lastPathComponent)"
-                )
             }
         }
     }

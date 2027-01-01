@@ -67,6 +67,10 @@ struct NativeCodeEditorView: NSViewRepresentable {
     /// Line starts of the open text. The coordinator maintains it; the views
     /// around the editor read it.
     var lineIndex = EditorLineIndex()
+    /// The pane this editor fills is the one in use.
+    var isPaneInUse = false
+    /// The person moved to this editor.
+    var onUse: (() -> Void)?
 
     func makeCoordinator() -> Coordinator {
         // By the time the view is on screen a small file is parsed.
@@ -185,6 +189,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
             onRunTest: onRunTest,
             onBreakpointToggle: onBreakpointToggle
         ))
+        updateUse(in: context)
         context.coordinator.installObservers()
         context.coordinator.setupEventMonitors()
 
@@ -195,6 +200,22 @@ struct NativeCodeEditorView: NSViewRepresentable {
         }
 
         return scrollView
+    }
+
+    /// An editor is in use once its pane is, also before anyone clicks in it.
+    private func updateUse(in context: Context) {
+        let coordinator = context.coordinator
+        coordinator.codeDestination = context.environment.codeDestination
+        coordinator.onUse = onUse
+        if isPaneInUse, !coordinator.isPaneInUse, let textView = coordinator.textView {
+            coordinator.codeDestination?.use(textView)
+        }
+        coordinator.isPaneInUse = isPaneInUse
+    }
+
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        guard let textView = coordinator.textView else { return }
+        coordinator.codeDestination?.remove(textView)
     }
 
     // swiftlint:disable:next function_body_length
@@ -211,6 +232,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         let didDiffHighlightsChange = context.coordinator.diffHighlightLines != diffHighlightLines
         let didTextColorChange = context.coordinator.defaultTextColor != textColor
 
+        updateUse(in: context)
         context.coordinator.filePath = filePath
         context.coordinator.language = language
         context.coordinator.themeColors = themeColors
@@ -352,7 +374,13 @@ final class NativeEditorTextView: NSTextView {
         preserveVisibleOriginForResponderTransition {
             didChangeResponder = super.becomeFirstResponder()
         }
+        if didChangeResponder { editorCoordinator?.wasFocused() }
         return didChangeResponder
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        editorCoordinator?.codeDestination?.refresh()
     }
 
     override func resignFirstResponder() -> Bool {

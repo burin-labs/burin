@@ -294,6 +294,7 @@ struct EditorView: View {
 
     private var editorContentWithLayoutPersistence: some View {
         editorContentWithZoomCommands
+        .environment(\.codeDestination, services.codeDestination)
         // Once per drag, after it settles: saving updates window state.
         .onReceive(paneSizes.objectWillChange.debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)) { _ in
             saveLayoutDimensions()

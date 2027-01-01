@@ -136,22 +136,10 @@ extension CodeEditorView {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .inlineAIEdit)) { _ in
-                NotificationCenter.default.post(
-                    name: .getEditorSelectionForInlineEdit,
-                    object: nil,
-                    userInfo: ["filePath": filePath]
-                )
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .editorSelectionForInlineEdit)) { notification in
-                if let selection = notification.userInfo?["selection"] as? String,
-                   let range = notification.userInfo?["range"] as? NSRange,
-                   let sourcePath = notification.userInfo?["filePath"] as? String,
-                   sourcePath == filePath,
-                   !selection.isEmpty {
-                    inlineEdit.selectedCode = selection
-                    inlineEdit.selectionRange = range
-                    inlineEdit.isVisible = true
-                }
+                guard let selection = codeDestination?.selection(in: lineIndex) else { return }
+                inlineEdit.selectedCode = selection.text
+                inlineEdit.selectionRange = selection.range
+                inlineEdit.isVisible = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .probeTypecheckSelection)) { _ in
                 guard EditorStateProvider.shared.activeFilePath == filePath else { return }
@@ -166,6 +154,19 @@ extension CodeEditorView {
     private func isFromThisEditor(_ notification: Notification) -> Bool {
         guard let source = notification.object as? EditorLineIndex else { return true }
         return source === lineIndex
+    }
+
+    /// Once, in the document, however many panes show it.
+    func accept(_ result: InlineEditService.InlineEditResult) {
+        let text = document.content
+        guard let edited = result.applied(to: text) else {
+            NotificationManager.shared.addNotification(.warning(
+                "This code has changed since you asked for the edit, so the edit wasn\u{2019}t applied."
+            ))
+            return
+        }
+        document.change(to: edited, basedOn: text)
+        inlineEditService.discardResult()
     }
 
     // MARK: - Content Change Handler

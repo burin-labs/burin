@@ -70,7 +70,9 @@ extension CodeEditorView {
             onEditorAction: handleEditorAction,
             gutterData: gutterData,
             syntax: document.syntax,
-            lineIndex: lineIndex
+            lineIndex: lineIndex,
+            isPaneInUse: isPaneInUse,
+            onUse: onUse
         )
     }
 

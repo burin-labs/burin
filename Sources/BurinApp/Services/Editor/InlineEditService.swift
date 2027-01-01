@@ -13,7 +13,8 @@ import BurinCore
 final class InlineEditService: ObservableObject {
     static let shared = InlineEditService()
 
-    @Published var isProcessing = false
+    /// The file an edit is being written for.
+    @Published var fileBeingEdited: String?
     @Published var pendingResult: InlineEditResult?
     /// Streaming partial result — updates live as the model generates
     @Published var streamingPreview: String = ""
@@ -23,6 +24,14 @@ final class InlineEditService: ObservableObject {
         let editedCode: String
         let filePath: String
         let selectionRange: NSRange
+
+        /// Nil if the code to edit is no longer there.
+        func applied(to text: String) -> String? {
+            let text = text as NSString
+            guard NSMaxRange(selectionRange) <= text.length,
+                  text.substring(with: selectionRange).isSameText(as: originalCode) else { return nil }
+            return text.replacingCharacters(in: selectionRange, with: editedCode)
+        }
     }
 
     func requestEdit(
@@ -31,7 +40,7 @@ final class InlineEditService: ObservableObject {
         filePath: String,
         selectionRange: NSRange
     ) {
-        isProcessing = true
+        fileBeingEdited = filePath
         streamingPreview = ""
 
         let fileName = URL(fileURLWithPath: filePath).lastPathComponent
@@ -61,27 +70,11 @@ final class InlineEditService: ObservableObject {
                 selectionRange: selectionRange
             )
             streamingPreview = ""
-            isProcessing = false
+            fileBeingEdited = nil
         }
     }
 
-    func acceptResult() {
-        guard let result = pendingResult else { return }
-
-        NotificationCenter.default.post(
-            name: .applyInlineEdit,
-            object: nil,
-            userInfo: [
-                "editedCode": result.editedCode,
-                "range": result.selectionRange,
-                "filePath": result.filePath
-            ]
-        )
-
-        pendingResult = nil
-    }
-
-    func rejectResult() {
+    func discardResult() {
         pendingResult = nil
     }
 

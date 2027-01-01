@@ -65,7 +65,10 @@ struct SplitEditorView: View {
                     themeManager: themeManager,
                     filePath: path,
                     onNavigate: onNavigate,
-                    onFixWithAI: onFixWithAI
+                    onFixWithAI: onFixWithAI,
+                    isPaneInUse: isFocused,
+                    // A click in the text never reaches the tap below.
+                    onUse: { if splitState.focusedPane != paneID { splitState.focusedPane = paneID } }
                 )
                 .background(themeManager.colors.editorBackground)
                 .id("\(paneID.id)-\(path)")

@@ -199,6 +199,16 @@ extension NativeCodeEditorView {
         private nonisolated(unsafe) var boundsObserver: NSObjectProtocol?
         private nonisolated(unsafe) var frameObserver: NSObjectProtocol?
         nonisolated(unsafe) var notificationObservers: [NSObjectProtocol] = []
+        weak var codeDestination: CodeDestination?
+        /// The pane this editor fills is the one in use.
+        var isPaneInUse = false
+        var onUse: (() -> Void)?
+
+        func wasFocused() {
+            guard let textView else { return }
+            codeDestination?.use(textView)
+            onUse?()
+        }
 
         init(
             text: Binding<String>,

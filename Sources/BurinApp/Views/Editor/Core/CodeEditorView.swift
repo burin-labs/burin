@@ -21,6 +21,12 @@ struct CodeEditorView: View {
     /// Callback to request an AI fix for a diagnostic (filePath, line, message)
     var onFixWithAI: ((String, Int, String) -> Void)?
 
+    /// The pane this editor fills is the one in use.
+    var isPaneInUse = true
+    /// The person moved to this editor.
+    var onUse: (() -> Void)?
+
+    @Environment(\.codeDestination) var codeDestination
     @ObservedObject var lspManager = LSPManager.shared
     @ObservedObject var diagnosticsManager = DiagnosticsManager.shared
     @ObservedObject var gitGutter = GitGutterService.shared
@@ -222,21 +228,21 @@ struct CodeEditorView: View {
                         }
 
                         // Inline edit result diff preview
-                        if let result = inlineEditService.pendingResult {
+                        if let result = inlineEditService.pendingResult, result.filePath == filePath {
                             VStack {
                                 Spacer()
                                 InlineEditResultView(
                                     original: result.originalCode,
                                     edited: result.editedCode,
-                                    onAccept: { inlineEditService.acceptResult() },
-                                    onReject: { inlineEditService.rejectResult() }
+                                    onAccept: { accept(result) },
+                                    onReject: { inlineEditService.discardResult() }
                                 )
                             }
                             .padding(20)
                         }
 
                         // Processing indicator
-                        if inlineEditService.isProcessing {
+                        if inlineEditService.fileBeingEdited == filePath {
                             VStack {
                                 Spacer()
                                 HStack(spacing: 8) {
