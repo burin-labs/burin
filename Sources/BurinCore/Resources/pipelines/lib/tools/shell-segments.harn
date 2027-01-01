@@ -99,3 +99,53 @@ pub fn command_policy_shell_parts(command: string) -> list<ShellCommandPart> {
 pub fn command_policy_shell_segments(command: string) -> list<string> {
   return command_policy_shell_parts(command).map({ part -> part.command }).to_list()
 }
+
+// Words that run the word after them as the command.
+const COMMAND_WRAPPERS: list<string> = [
+  "command",
+  "doas",
+  "env",
+  "exec",
+  "nice",
+  "nohup",
+  "sudo",
+  "time",
+  "xargs",
+]
+
+// Wrapper options that take the next word as their value. A bare number after
+// an option (`nice -n 5`, `xargs -P 4`) is its value too.
+const WRAPPER_OPTIONS_WITH_VALUE: list<string> = [
+  "-I",
+  "-S",
+  "-a",
+  "-u",
+  "--split-string",
+  "--unset",
+]
+
+/**
+ * The words of one simple command from the program it really runs: past
+ * leading `VAR=value` assignments and wrappers (`sudo`, `env -i X=1`, `xargs
+ * -n 1`) with their own options.
+ */
+pub fn words_past_wrappers(words: list<string>) -> list<string> {
+  let i = 0
+  let in_wrapper = false
+  while i < len(words) {
+    const word = words[i]
+    if regex_match(r"^[A-Za-z_][A-Za-z0-9_]*=", word) != nil {
+      i = i + 1
+    } else if COMMAND_WRAPPERS.contains(word) {
+      in_wrapper = true
+      i = i + 1
+    } else if in_wrapper && word.starts_with("-") {
+      const takes_next = WRAPPER_OPTIONS_WITH_VALUE.contains(word)
+        || regex_match(r"^[0-9]+$", words[i + 1] ?? "") != nil
+      i = i + (takes_next ? 2 : 1)
+    } else {
+      break
+    }
+  }
+  return words[i:len(words)]
+}

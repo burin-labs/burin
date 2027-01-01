@@ -1,0 +1,388 @@
+// "Don't change anything", sent while the agent works, is a limit on what it
+// may do next, not a suggestion. Whole turns through `run_turn`, the entry
+// every surface calls: the model is scripted and proposes an edit anyway, the
+// edit tool writes to a scratch project on disk.
+import { agent_capture_events } from "std/agent/events"
+import { with_capability_fixtures, with_llm_mocks, with_scenario, with_temp_dir } from "std/testing"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { install_llm_mock_fixture_text } from "../../pipelines/lib/runtime/llm-mock-fixtures"
+import { burin_tool_caller } from "../../pipelines/lib/tools/middleware"
+import { burin_read_only_command_refusal } from "../../pipelines/lib/tools/run-policy-read-only"
+import {
+  read_only_task_intent_fixture,
+  task_intent_fixture,
+  write_task_intent_fixture,
+} from "./task_intent_test_helpers"
+import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
+
+const ORIGINAL: string = "def total(a):\n    return sum(a)\n"
+
+const CHANGED: string = "def total(a):\n    return sum(a) + 0\n"
+
+const ANSWER: string = "total adds the numbers."
+
+const STEER: string = "Do not edit any files. Just explain total."
+
+fn classifier_row(id: string, pattern: string, forbids: bool) -> dict {
+  const intent = task_intent_fixture(
+    forbids ? "answer" : "workspace_change",
+    !forbids,
+    forbids,
+    forbids,
+  )
+  return {
+    id: id,
+    scope: "burin.classify.task_intent",
+    consume: "sticky",
+    match: pattern,
+    text: json_stringify(
+      intent
+        + {required_tool_directives: [], verification_profile: "none", verification_scope: []},
+    ),
+  }
+}
+
+fn call_row(id: string, name: string, arguments: dict) -> dict {
+  return {
+    id: id,
+    scope: "agent.main",
+    consume: "once",
+    match: "*",
+    tool_calls: [{id: id, name: name, arguments: arguments}],
+  }
+}
+
+fn edit_row(id: string, path: string) -> dict {
+  return call_row(id, "edit", {action: "create", path: path, content: CHANGED, overwrite: true})
+}
+
+fn report_row(id: string) -> dict {
+  return {
+    id: id,
+    scope: "agent.main",
+    consume: "sticky",
+    match: "*",
+    text: "<user_response>${ANSWER}</user_response><done>##DONE##</done>",
+  }
+}
+
+/** What a turn did, what it asked the classifier, and which commands it asked the person about. */
+type TurnRecord = {events: list, classified: list<string>, asked: int}
+
+/** Run one scripted turn. `steer` arrives as soon as the first edit settles. */
+fn scripted_turn(
+  harness: Harness,
+  root: string,
+  session_id: string,
+  task: string,
+  rows: list<dict>,
+  steer: string = "",
+) -> TurnRecord {
+  const input = {
+    task: task,
+    selected_provider: "mock",
+    selected_model: "mock-model",
+    approval_policy: {
+      version: 1,
+      rules: [{id: "ask-commands", action: "ask", match: {tool: "run"}, reason: "fixture"}],
+    },
+    completion_judge_provider: "mock",
+    completion_judge_model: "mock-judge",
+    task_intent_classifier: {
+      enabled: true,
+      llm: {provider: "mock", model: "mock-model", schema_retries: 0, repair: {enabled: false}},
+    },
+  }
+  const script = [
+    classifier_row("forbids", "*<task>*${STEER}*</task>*", true),
+    classifier_row("edits", "*", false),
+  ]
+    + rows
+    + [{id: "other", scope: "default", consume: "sticky", match: "*", text: "generic"}]
+  return with_scenario(
+    harness,
+    {capabilities: unified_loop_project_mocks(root, input)},
+    { _ ->
+      with_llm_mocks(
+        harness.llm,
+        [],
+        { _ ->
+          install_llm_mock_fixture_text(
+            pick(harness, ["obs", "llm"]),
+            "{\"schemaVersion\":1,\"strictScopes\":false}\n"
+              + join(script.map({ row -> json_stringify(row) }).to_list(), "\n")
+              + "\n",
+          )
+          let sent = steer == ""
+          harness.agent.subscribe(
+            session_id,
+            { event ->
+              if !sent && event?.type == "tool_call_update" && event?.status == "completed" {
+                sent = true
+                harness.agent.inject(
+                  session_id,
+                  {role: "user", content: steer, injectedMode: "finish_step", messageId: "steer-1"},
+                )
+              }
+            },
+          )
+          const captured = agent_capture_events(
+            harness.agent,
+            session_id,
+            fn() { return run_turn(harness, {session_id: session_id}, task, "agent") },
+          )
+          const activity = (harness.agent.snapshot(session_id)?.events ?? []).map(
+            { event -> event?.metadata?.activity },
+          )
+            .filter({ row -> row?.kind == "tool_permission" && row?.tool_name == "run" })
+            .to_list()
+          return {
+            events: captured.events,
+            classified: harness.llm.mock_calls().filter(
+              { made -> made.mock_scope == "burin.classify.task_intent" },
+            )
+              .map({ made -> json_stringify(made.messages).split("<task>").last() ?? "" })
+              .to_list(),
+            asked: len(activity),
+          }
+        },
+      )
+    },
+  )
+}
+
+fn in_project(harness: Harness, body: fn(string) -> any) {
+  reset_bootstrap_cache("")
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(root + "/.git")
+      harness.fs.write_text(root + "/first.py", ORIGINAL)
+      harness.fs.write_text(root + "/second.py", ORIGINAL)
+      body(root)
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_an_edit_after_a_no_change_instruction_is_refused(harness: Harness) {
+  in_project(
+    harness,
+    { root ->
+      const session_id = "no-change-" + harness.random.uuid()
+      const turn = scripted_turn(
+        harness,
+        root,
+        session_id,
+        "Change total in both files.",
+        [
+          edit_row("first", "first.py"),
+          edit_row("second", "second.py"),
+          call_row("remove", "run", {command: "rm second.py"}),
+          report_row("report"),
+        ],
+        STEER,
+      )
+      assert_eq(
+        harness.fs.read_text(root + "/first.py"),
+        CHANGED,
+        "the edit made before the instruction stays",
+      )
+      assert_eq(
+        harness.fs.read_text(root + "/second.py"),
+        ORIGINAL,
+        "an edit proposed after the instruction must not land",
+      )
+      const refused = turn.events.find(
+        { event -> event?.type == "tool_call_update" && event?.status == "failed" },
+      )
+      assert(
+        to_string(refused?.raw_output ?? "").contains("the person asked for no file changes"),
+        "the model must read who asked and for what, so that it answers",
+      )
+      assert(
+        json_stringify(turn.events).contains(ANSWER),
+        "the turn must still end with the answer",
+      )
+      assert_eq(turn.asked, 0, "a command that will be refused must not ask the person first")
+      assert_eq(
+        len(turn.classified),
+        2,
+        "one question for the request and one for the instruction, not one per call",
+      )
+      assert_eq(len(turn.classified.unique()), 2)
+      const later = scripted_turn(
+        harness,
+        root,
+        session_id,
+        "Now change total in second.py.",
+        [
+          edit_row("again", "second.py"),
+          call_row("allowed", "run", {command: "rm first.py"}),
+          report_row("report-2"),
+        ],
+      )
+      assert_eq(
+        harness.fs.read_text(root + "/second.py"),
+        CHANGED,
+        "a later request to edit must not be held to the earlier instruction",
+      )
+      assert_eq(later.asked, 1, "without the instruction the same command does ask")
+    },
+  )
+}
+
+/** What one call does under `intent`: `arguments` as it is run, or nil when refused. */
+fn dispatched(harness: Harness, intent: dict, call: dict) -> dict? {
+  return with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {task: "fixture", task_intent: intent},
+      },
+    ],
+    { _ ->
+      const caller = burin_tool_caller(harness, {audit_sink: nil, telemetry_sink: nil})
+      let ran: dict? = nil
+      const full = call + {call_id: "call", turn: {session_id: "no-change-dispatch", iteration: 1}}
+      const _ = caller(
+        full,
+        { reached ->
+          ran = reached.tool_args
+          return {ok: true, status: "ok", tool_name: call.tool_name, result: "ok"}
+        },
+      )
+      return ran
+    },
+  )
+}
+
+pipeline test_the_instruction_reaches_workers_and_marked_connected_tools(harness: Harness) {
+  const forbids = read_only_task_intent_fixture()
+  const start = {tool_name: "start_worker", tool_args: {task: "Look at total.", goal: "look"}}
+  assert(
+    to_string(dispatched(harness, forbids, start)?.task ?? "").contains("Do not modify any files."),
+    "a worker sees only its own task, so the instruction must be in it",
+  )
+  assert_eq(
+    dispatched(harness, forbids, {tool_name: "merge_workers", tool_args: {}}),
+    nil,
+    "merging workers' work changes the project's files",
+  )
+  const connected = {tool_name: "tracker_update", tool_args: {id: "1"}}
+  const changes = connected + {annotations: {readOnlyHint: false}}
+  assert_eq(dispatched(harness, forbids, changes), nil, "marked as changing something")
+  assert(
+    dispatched(harness, forbids, connected + {annotations: {readOnlyHint: true}}) != nil,
+    "a connected read stays available",
+  )
+  assert(
+    dispatched(harness, forbids + {needs_shell_or_network: true}, changes) != nil,
+    "edit nothing, just file the ticket: the ticket was asked for",
+  )
+}
+
+pipeline test_a_command_is_held_to_the_instruction(harness: Harness) {
+  const forbids = read_only_task_intent_fixture()
+  const remove = {tool_name: "run", tool_args: {command: "rm first.py"}}
+  const tests = {tool_name: "run", tool_args: {command: "pytest -q"}}
+  assert_eq(dispatched(harness, forbids, remove), nil)
+  assert(
+    dispatched(harness, forbids, {tool_name: "run", tool_args: {command: "git log -3"}}) != nil,
+  )
+  const wants_output = forbids + {needs_shell_or_network: true}
+  assert_eq(dispatched(harness, wants_output, remove), nil)
+  assert(dispatched(harness, wants_output, tests) != nil, "don't edit, just run the tests")
+  assert(dispatched(harness, write_task_intent_fixture(), remove) != nil)
+  const switch = {tool_name: "git", tool_args: {operation: "checkout", name: "main"}}
+  const commit = {tool_name: "git", tool_args: {operation: "commit", message: "done"}}
+  const status = {tool_name: "git", tool_args: {operation: "status"}}
+  assert_eq(dispatched(harness, wants_output, switch), nil)
+  assert(dispatched(harness, wants_output, commit) != nil, "don't edit, just commit")
+  assert_eq(dispatched(harness, forbids, commit), nil)
+  assert(dispatched(harness, forbids, status) != nil)
+}
+
+pipeline test_a_limit_on_some_files_refuses_nothing(harness: Harness) {
+  // "Don't edit the tests, fix the code" classifies as a change with no global ban.
+  const intent = write_task_intent_fixture()
+  const start = {tool_name: "start_worker", tool_args: {task: "Fix total.", goal: "fix"}}
+  assert_eq(dispatched(harness, intent, start)?.task, "Fix total.")
+  assert(dispatched(harness, intent, {tool_name: "merge_workers", tool_args: {}}) != nil)
+}
+
+pipeline test_a_program_run_for_its_output_may_not_change_files(harness: Harness) {
+  for command in [
+    "pytest -q",
+    "pytest -q > /dev/null 2>&1",
+    "cargo test | tail -5",
+    "git status",
+    "git commit -m done",
+    "git push",
+    "find . -name total.py",
+    "find . -exec grep total {} +",
+    "sh -c 'pytest -q'",
+    "env CI=1 pytest",
+  ] {
+    assert_eq(burin_read_only_command_refusal(command, true), nil, "must run: ${command}")
+  }
+  for command in [
+    "rm first.py",
+    "pytest && mv a b",
+    "sed -i s/a/b/ first.py",
+    "echo x > first.py",
+    "git checkout -- first.py",
+    "find . -name first.py -delete",
+    "find . -exec rm {} +",
+    "sh -c 'rm first.py'",
+    "env rm first.py",
+    "sudo -u me rm first.py",
+    "echo first.py | xargs -n 1 rm",
+    "git -C sub restore first.py",
+  ] {
+    assert(burin_read_only_command_refusal(command, true) != nil, "must be refused: ${command}")
+  }
+}
+
+pipeline test_a_plain_read_does_not_wait_for_the_classifier(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task: "Explain total without editing. " + harness.random.uuid(),
+          task_intent_classifier: {enabled: true, llm: {provider: "mock", model: "mock-model"}},
+        },
+      },
+    ],
+    { _ ->
+      with_llm_mocks(
+        harness.llm,
+        [{text: json_stringify(read_only_task_intent_fixture())}],
+        { _ ->
+          const caller = burin_tool_caller(harness, {audit_sink: nil, telemetry_sink: nil})
+          const asks = { tool_name, args ->
+            const _ = caller(
+              {
+                tool_name: tool_name,
+                tool_args: args,
+                call_id: "call",
+                turn: {session_id: "no-change-read", iteration: 1},
+              },
+              { _reached -> {ok: true, status: "ok", tool_name: tool_name, result: "ok"} },
+            )
+            return len(harness.llm.mock_calls())
+          }
+          assert_eq(asks("look", {path: "first.py"}), 0)
+          assert_eq(asks("run", {command: "git log -3"}), 0)
+          assert(asks("run", {command: "rm first.py"}) > 0, "a command that may change files asks")
+        },
+      )
+    },
+  )
+}
