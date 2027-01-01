@@ -139,7 +139,7 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
     let notificationManager: NotificationManager
 
     var projectRoot: String?
-    private var startedProcess: Process?
+    var startedOrchestrator: (process: Process, projectRoot: String)?
     var cliOutputMode: HarnCLIOutputMode = .unresolved
     var didEmitLegacyFallbackWarning = false
     var hitlRequestsByID: [String: HitlRequestSummary] = [:]
@@ -533,7 +533,7 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
             process.standardError = logHandle
             try ChildProcessLaunch.launch(process)
 
-            startedProcess = process
+            startedOrchestrator = (process, projectRoot)
             runtimeState = .starting
             lastError = nil
 

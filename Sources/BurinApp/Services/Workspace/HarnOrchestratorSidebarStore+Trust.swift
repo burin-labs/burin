@@ -17,6 +17,18 @@ extension HarnOrchestratorSidebarStore {
             ? String(localized: "No Harn binary found.") : ProjectPrograms.needsTrustMessage
     }
 
+    /// Stops the orchestrator this window started once its folder is not
+    /// trusted. It gets a moment to finish what it is doing.
+    func stopIfTrustWasTakenAway(grace: TimeInterval = 5) {
+        guard let (process, root) = startedOrchestrator, !trustsFolder(root) else { return }
+        startedOrchestrator = nil
+        guard process.isRunning else { return }
+        process.terminate()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + grace) {
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
+    }
+
     func refreshTrust() async {
         guard let projectRoot else { return }
         guard let binaryPath = binaryResolver(projectRoot) else {

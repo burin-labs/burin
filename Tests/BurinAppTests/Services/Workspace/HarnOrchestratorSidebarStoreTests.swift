@@ -321,6 +321,31 @@ final class HarnOrchestratorSidebarStoreTests: XCTestCase {
         XCTAssertTrue(store.triggers.isEmpty)
     }
 
+    func testLosingFolderTrustStopsTheOrchestratorBurinStarted() async throws {
+        let trusted = TrustAnswer()
+        let projectRoot = try makeProjectRoot()
+        let store = makeStore(
+            projectRoot: projectRoot, cli: makeJSONModeCLI(), isHealthy: true, trustsFolder: { _ in trusted.value }
+        )
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["60"]
+        try process.run()
+        defer { process.terminate() }
+        store.startedOrchestrator = (process, projectRoot.path)
+
+        trusted.value = true
+        store.stopIfTrustWasTakenAway()
+        XCTAssertNotNil(store.startedOrchestrator)
+        XCTAssertTrue(process.isRunning)
+
+        trusted.value = false
+        store.stopIfTrustWasTakenAway()
+        for _ in 0..<100 where process.isRunning { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertFalse(process.isRunning)
+        XCTAssertNil(store.startedOrchestrator)
+    }
+
     func testOlderHarnFallsBackToLegacyTextAndWarnsDevTools() async throws {
         let projectRoot = try makeProjectRoot()
         let cli = MockHarnCLI(
