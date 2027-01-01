@@ -199,6 +199,11 @@ jobs:
       - name: Check the documentation links and the menu and shortcut catalog
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: ./scripts/harnw run scripts/check-documentation-contracts.harn
+      - name: Check the tool names and parameters that prompts mention
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: |
+          node --no-warnings scripts/tests/test-check-tool-name-references.ts
+          node --no-warnings scripts/check-tool-name-references.ts
       - name: Run the pipeline regression tests
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         env:
