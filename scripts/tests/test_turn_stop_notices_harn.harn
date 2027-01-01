@@ -10,11 +10,7 @@ type NoticeTranslations = dict<string, string>
 fn fixture(fs: HarnessFs) -> string {
   const repository = dirname(dirname(fs.source_dir()))
   const root = fs.mkdtemp_in_workspace("turn-stop-")
-  for path in [
-    "spec/turn-stop-notices.json",
-    "scripts/config/gate-read-scope.json",
-    "burin-portal/src/generated/harn-protocol.ts",
-  ] {
+  for path in ["spec/turn-stop-notices.json", "Sources/BurinCore/ACP/HarnProtocol.generated.swift"] {
     const destination = path_join(root, path)
     fs.mkdir(dirname(destination))
     fs.write_text(destination, fs.read_text(path_join(repository, path)))
@@ -128,12 +124,14 @@ pipeline test_turn_stop_generator_preserves_product_code_and_recovers_both_artif
 pipeline test_turn_stop_vocabulary_uses_real_protocol_syntax_and_refuses_incomplete_values(
   harness: Harness,
 ) {
-  const source = r#"export const AGENT_TERMINAL_CLASSES = ["first", "second"] as const"#
+  const source =
+    r#"struct HarnAgentTerminalClass { static let allCases: [Self] = ["first", "second"].map { Self(rawValue: $0) } }"#
   assert_eq(terminal_classes(harness.ast, source), ["first", "second"])
   for invalid in [
-    r#"const quoted = 'export const AGENT_TERMINAL_CLASSES = ["first"] as const'"#,
+    "let quoted = " + json_stringify(source),
     "// ${source}",
-    "export const AGENT_TERMINAL_CLASSES = [] as const",
+    source.replace("HarnAgentTerminalClass", "HarnAgentTerminalKind"),
+    source.replace("\"first\", \"second\"", ""),
     source.replace("\"second\"", "\"first\""),
     source.replace("\"second\"", "computed"),
     source.replace("\"second\"", "...computed"),
@@ -142,7 +140,7 @@ pipeline test_turn_stop_vocabulary_uses_real_protocol_syntax_and_refuses_incompl
     source.replace("[\"first\"", "[,\"first\""),
     source.replace("\"first\",", "\"first\",,"),
     "${source}\n${source}",
-    "${source}\nfunction broken( {",
+    "${source}\nfunc broken( {",
   ] {
     assert(
       is_err(
@@ -157,18 +155,18 @@ pipeline test_turn_stop_vocabulary_uses_real_protocol_syntax_and_refuses_incompl
   defer {
     harness.fs.delete(root)
   }
-  const path = path_join(root, "burin-portal/src/generated/harn-protocol.ts")
+  const protocol = "Sources/BurinCore/ACP/HarnProtocol.generated.swift"
+  const path = path_join(root, protocol)
   const actual = harness.fs.read_text(path)
   const classes = terminal_classes(harness.ast, actual)
   assert(len(classes) > 0 && classes.contains("context_overflow"))
   const changed = actual.replace(
     "\"context_overflow\",",
-    "\"context_overflow\",\n  \"new_terminal\",",
+    "\"context_overflow\",\n        \"new_terminal\",",
   )
   assert(changed != actual)
   harness.fs.write_text(path, changed)
   assert_eq(len(terminal_classes(harness.ast, changed)), len(classes) + 1)
-  const protocol = "burin-portal/src/generated/harn-protocol.ts"
   for attempt in [
     try {
       turn_stop_artifacts(pick(harness, ["fs", "ast"]), root)
