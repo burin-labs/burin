@@ -8,6 +8,7 @@
 
 import Foundation
 import AppKit
+import BurinCore
 import os
 
 private let unsavedChangesLog = Logger(subsystem: "com.burin.code", category: "UnsavedChanges")
@@ -104,6 +105,20 @@ final class UnsavedChangesManager: ObservableObject {
             .appendingPathComponent("unsaved")
     }
 
+    /// Deletes the copies Burin wrote, and nothing else that is in their folder.
+    private func removeCopies() {
+        guard let root = projectRoot, let cacheDir = cacheDirectory,
+              ProjectHousekeeping.link(on: ".burin/unsaved", in: root) == nil,
+              let names = try? FileManager.default.contentsOfDirectory(atPath: cacheDir.path) else { return }
+        for name in names where name.hasSuffix(".burin-unsaved") {
+            do {
+                try ProjectHousekeeping.removeFile(".burin/unsaved/\(name)", in: root)
+            } catch {
+                unsavedChangesLog.error("Failed to remove a copy of unsaved text: \(error.localizedDescription)")
+            }
+        }
+    }
+
     /// Suppress caching until the next `clearCache()` call or explicit resume.
     func suppressCaching() {
         cachingSuppressed = true
@@ -111,7 +126,11 @@ final class UnsavedChangesManager: ObservableObject {
 
     /// Persist unsaved content to disk for crash recovery.
     func cacheUnsavedContent() {
-        guard !cachingSuppressed, let cacheDir = cacheDirectory else { return }
+        guard !cachingSuppressed, let root = projectRoot, let cacheDir = cacheDirectory else { return }
+        if let link = ProjectHousekeeping.link(on: ".burin/unsaved", in: root) {
+            unsavedChangesLog.error("Unsaved text is not copied: \(link.localizedDescription, privacy: .private(mask: .hash))")
+            return
+        }
         do {
             try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         } catch {
@@ -119,19 +138,7 @@ final class UnsavedChangesManager: ObservableObject {
             return
         }
 
-        // Clear old cache
-        do {
-            let existing = try FileManager.default.contentsOfDirectory(atPath: cacheDir.path)
-            for file in existing {
-                do {
-                    try FileManager.default.removeItem(atPath: cacheDir.appendingPathComponent(file).path)
-                } catch {
-                    unsavedChangesLog.error("Failed to remove stale unsaved cache file \(file, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-                }
-            }
-        } catch {
-            unsavedChangesLog.error("Failed to enumerate unsaved cache directory \(cacheDir.path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-        }
+        removeCopies()
 
         // Write current unsaved content
         for (path, doc) in unsavedDocuments {
@@ -234,14 +241,8 @@ final class UnsavedChangesManager: ObservableObject {
     }
 
     func clearCache() {
-        guard let cacheDir = cacheDirectory else { return }
-        do {
-            try FileManager.default.removeItem(at: cacheDir)
-        } catch {
-            if (error as NSError).code != NSFileNoSuchFileError {
-                unsavedChangesLog.error("Failed to clear unsaved cache directory \(cacheDir.path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-            }
-        }
+        guard projectRoot != nil else { return }
+        removeCopies()
         cachingSuppressed = false
     }
 
