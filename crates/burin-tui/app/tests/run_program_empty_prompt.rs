@@ -338,6 +338,7 @@ async fn assert_empty_headless_prompt_reaches_the_program(env: &EnvGuard) {
             pipeline.to_string_lossy().into_owned(),
             "",
             json!({}),
+            None,
             Duration::from_secs(15),
             Duration::from_secs(30),
         )

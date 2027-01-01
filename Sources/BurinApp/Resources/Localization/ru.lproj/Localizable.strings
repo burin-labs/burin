@@ -1275,7 +1275,7 @@
 "Files: %lld" = "Файлы: %1$lld";
 "Files: %lld, +%lld / -%lld" = "Файлы: %1$lld, +%2$lld / -%3$lld";
 "Fill %lld/%lld" = "Заполнено %1$lld/%2$lld";
-"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day." = "Заполнить пробелы в описаниях репозиториев. По умолчанию выключено; вызовы модели ограничены $0.25 на проект в день.";
+"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model." = "Заполнить пробелы в описаниях репозиториев. По умолчанию выключено; вызовы модели ограничены $0.25 на проект в день. Когда вы открываете доверенный проект, имена файлов, пути и короткие фрагменты отправляются выбранной модели.";
 "Filter" = "Фильтр";
 "Filter files..." = "Фильтровать файлы...";
 "Filter locals" = "Фильтровать локальные";
@@ -1298,7 +1298,6 @@
 "Findings" = "Найденные проблемы";
 "Fingerprint" = "Отпечаток";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Отпечаток точного запроса. Повторный вызов должен ему соответствовать. Нажмите, чтобы скопировать.";
-"Finish or stop the current run before forgetting its history." = "Завершите или остановите текущий запуск, прежде чем забыть его историю.";
 "Finish setup without opening the demo project" = "Завершить настройку без открытия демонстрационного проекта";
 "Finished" = "Завершено";
 "Finishing dictation" = "Завершение диктовки";
@@ -3222,11 +3221,12 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "Этот выбор модели и сохранённые ключи API общие для терминала Burin и безэкранных запусков на этом Mac.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "Эта модель активна, но Burin не смог сохранить её для будущих сеансов: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "Эта модель работает на этом Mac. Ничего не отправляется провайдеру, и нет оплаты за токены.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "Это навсегда удалит сохранённые сеансы проекта, результаты инструментов, diff'ы и историю подсказок с этого Mac.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "Это навсегда удалит сохранённые сеансы проекта, результаты инструментов, diff'ы и историю подсказок с этого Mac. Ответы, которые ещё выполняются в этом проекте, будут остановлены.";
 "This persona produces no typed handoffs." = "Эта персона не создаёт текстовых передаваний.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Этот режим отклоняет выбранную модель: в каталоге указано, что она обучается на API-трафике, и нет способа это отключить. Выберите другую модель для отправки запросов.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Этот проект рекомендует расширения (%1$lld): %2$@. Откройте Extensions → Marketplace, чтобы просмотреть их.";
 "This project requires the following tools:" = "Для этого проекта требуются следующие инструменты:";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "История этого проекта ещё используется, поэтому ничего не удалено. Подождите немного и повторите попытку.";
 "This recording is empty." = "Эта запись пуста.";
 "This name is in use, so it opens under a new one." = "Это имя уже занято, поэтому файл откроется под новым именем.";
 "This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back." = "Этот файл открыт с другими несохранёнными изменениями. При восстановлении они будут заменены, вернуть их можно командой «Отменить».";
@@ -3941,7 +3941,7 @@
 "Live rule diagnostics" = "Диагностика правил в реальном времени";
 "Run workspace rule packs as inline diagnostics and quick fixes." = "Запускать наборы правил рабочего пространства как встроенную диагностику и быстрые исправления.";
 "Fill gaps with a model" = "Заполнять пробелы с помощью модели";
-"Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac." = "Выключено, пока вы не включите. Облачные модели получают короткие фрагменты файлов; локальные модели остаются на этом Mac.";
+"Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac." = "Выключено, пока вы не включите. Когда вы открываете доверенный проект, имена файлов, пути и короткие фрагменты отправляются выбранной модели. Локальные модели остаются на этом Mac.";
 "Keep for this project" = "Сохранить для этого проекта";
 "Don’t keep" = "Не сохранять";
 "Not kept yet" = "Ещё не сохранено";
@@ -3984,6 +3984,8 @@
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "Не удалось загрузить сообщения этого чата. Они по-прежнему сохранены на этом Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "Не удалось удалить «%@». Данные по-прежнему сохранены на этом Mac.";
 "“%@” could not be renamed." = "Не удалось переименовать «%@».";
+"The goal could not be saved." = "Не удалось сохранить цель.";
+"The rating could not be saved." = "Не удалось сохранить оценку.";
 "Loading messages…" = "Загрузка сообщений…";
 "Breakpoints aren't available in %@ files because this file type is not executable." = "Точки останова недоступны в файлах %@, так как файлы этого типа не выполняются.";
 "This tab is pinned. Unpin it to close it." = "Эта вкладка закреплена. Открепите её, чтобы закрыть.";

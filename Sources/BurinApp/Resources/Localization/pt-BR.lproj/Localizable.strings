@@ -1276,7 +1276,7 @@
 "Files: %lld" = "Arquivos: %1$lld";
 "Files: %lld, +%lld / -%lld" = "Arquivos: %1$lld, +%2$lld / -%3$lld";
 "Fill %lld/%lld" = "Preencher %1$lld/%2$lld";
-"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day." = "Preencha as lacunas nas descrições do repositório. Desativado por padrão; as chamadas do modelo são limitadas a $0.25 por projeto por dia.";
+"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model." = "Preencha as lacunas nas descrições do repositório. Desativado por padrão; as chamadas do modelo são limitadas a $0.25 por projeto por dia. Ao abrir um projeto confiável, nomes de arquivos, caminhos e trechos curtos são enviados ao modelo escolhido.";
 "Filter" = "Filtrar";
 "Filter files..." = "Filtrar arquivos...";
 "Filter locals" = "Filtrar locais";
@@ -1299,7 +1299,6 @@
 "Findings" = "Descobertas";
 "Fingerprint" = "Impressão digital";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Impressão digital da solicitação exata. Uma chamada reproduzida deve corresponder a ela. Clique para copiar.";
-"Finish or stop the current run before forgetting its history." = "Conclua ou pare a execução atual antes de esquecer seu histórico.";
 "Finish setup without opening the demo project" = "Concluir a configuração sem abrir o projeto de demonstração";
 "Finished" = "Concluído";
 "Finishing dictation" = "Finalizando ditado";
@@ -3222,11 +3221,12 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "Esta escolha de modelo e as chaves de API salvas são compartilhadas com o terminal Burin e com execuções sem interface gráfica neste Mac.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "Este modelo está ativo, mas o Burin não pôde salvá-lo para sessões futuras: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "Este modelo é executado neste Mac. Nada é enviado a um provedor e não há custo por token.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "Isso remove permanentemente deste Mac as sessões salvas, os resultados de ferramentas, os diffs e o histórico de prompts deste projeto.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "Isso remove permanentemente deste Mac as sessões salvas, os resultados de ferramentas, os diffs e o histórico de prompts deste projeto. As respostas ainda em andamento neste projeto serão interrompidas.";
 "This persona produces no typed handoffs." = "Esta persona não produz entregas digitadas.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Esta postura recusa o modelo selecionado: o catálogo registra que ele treina com tráfego de API e não oferece nenhum controle para impedir isso. Escolha outro modelo para enviar solicitações.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Este projeto recomenda extensões (%1$lld): %2$@. Abra Extensões → Marketplace para revisar.";
 "This project requires the following tools:" = "Este projeto requer as seguintes ferramentas:";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "O histórico deste projeto ainda está em uso, então nada foi excluído. Aguarde um momento e tente novamente.";
 "This recording is empty." = "Esta gravação está vazia.";
 "This name is in use, so it opens under a new one." = "Este nome já está em uso, então o arquivo será aberto com um novo.";
 "This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back." = "Este arquivo está aberto com outras alterações não salvas. A restauração as substitui, e Desfazer as traz de volta.";
@@ -3942,7 +3942,7 @@
 "Live rule diagnostics" = "Diagnósticos de regras em tempo real";
 "Run workspace rule packs as inline diagnostics and quick fixes." = "Executa os pacotes de regras do espaço de trabalho como diagnósticos em linha e correções rápidas.";
 "Fill gaps with a model" = "Preencher lacunas com um modelo";
-"Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac." = "Desativado até você ativar. Modelos na nuvem recebem trechos curtos de arquivos; modelos locais ficam neste Mac.";
+"Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac." = "Desativado até você ativar. Ao abrir um projeto confiável, nomes de arquivos, caminhos e trechos curtos são enviados ao modelo escolhido. Modelos locais ficam neste Mac.";
 "Keep for this project" = "Manter para este projeto";
 "Don’t keep" = "Não manter";
 "Not kept yet" = "Ainda não mantida";
@@ -3985,6 +3985,8 @@
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "Não foi possível carregar as mensagens desta conversa. Elas continuam salvas neste Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "Não foi possível excluir “%@”. O item continua salvo neste Mac.";
 "“%@” could not be renamed." = "Não foi possível renomear “%@”.";
+"The goal could not be saved." = "Não foi possível salvar o objetivo.";
+"The rating could not be saved." = "Não foi possível salvar a avaliação.";
 "Loading messages…" = "Carregando mensagens…";
 "Breakpoints aren't available in %@ files because this file type is not executable." = "Pontos de interrupção não estão disponíveis em arquivos %@ porque esse tipo de arquivo não é executável.";
 "This tab is pinned. Unpin it to close it." = "Esta aba está fixada. Desafixe-a para fechá-la.";
