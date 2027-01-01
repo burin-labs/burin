@@ -44,6 +44,7 @@ final class EditorLargeFileHarness {
         scrollView.documentView = documentView
 
         coordinator.textView = textView
+        coordinator.documentText = textView.string
         coordinator.scrollView = scrollView
         coordinator.documentView = documentView
         coordinator.gutterView = gutterView
