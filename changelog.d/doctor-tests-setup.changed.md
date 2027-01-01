@@ -1,0 +1,1 @@
+- `/doctor` tests the engine, saving, folder trust and your model key, and says how to fix what fails.

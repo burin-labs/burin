@@ -14,7 +14,6 @@ pub import {
   derived_test_commands,
   derived_test_filter_template,
   load_scan_result,
-  resolved_project_topology,
 } from "./project-facts"
 import { host_hook_stats, host_record_run, host_run_root } from "./runtime"
 

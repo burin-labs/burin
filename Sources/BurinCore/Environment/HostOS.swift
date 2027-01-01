@@ -46,8 +46,4 @@ public enum HostOS: String, Sendable, Codable, Equatable, CaseIterable {
         return .unknown
         #endif
     }
-
-    public var isLinux: Bool {
-        self == .linuxApt || self == .linuxPacman || self == .linuxOther
-    }
 }

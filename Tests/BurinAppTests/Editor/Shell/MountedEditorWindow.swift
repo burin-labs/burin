@@ -8,7 +8,7 @@ import XCTest
 /// to run, and none can while an `async` test pumps the run loop.
 @MainActor
 final class MountedEditorWindow {
-    let services = EditorServices()
+    let services: EditorServices
     let fileSystem: FileSystemModel
     let hosting: NSHostingView<EditorView>
     let directory: URL
@@ -19,9 +19,9 @@ final class MountedEditorWindow {
     /// `beside` opens a second window on that window's project.
     init(
         files: [String: String] = [:], beside other: MountedEditorWindow? = nil, opensProject: Bool = true,
-        fileSystem: FileSystemModel = FileSystemModel(), prepare: (URL) throws -> Void = { _ in }
+        services: EditorServices = EditorServices(), fileSystem: FileSystemModel = FileSystemModel(), prepare: (URL) throws -> Void = { _ in }
     ) throws {
-        let services = services
+        self.services = services
         self.fileSystem = fileSystem
         ownsDirectory = other == nil
         directory = other?.directory ?? FileManager.default.temporaryDirectory

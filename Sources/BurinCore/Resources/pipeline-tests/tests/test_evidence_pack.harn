@@ -272,10 +272,6 @@ pipeline test_path_accessors_read_typed_list(harness: Harness, task: any) {
   assert(evidence_test_dir(harness.clock, items) == "tests", "test_dir accessor")
   assert(evidence_skill_dir(harness.clock, items) == "tests", "skill_dir accessor")
   assert(evidence_project_dir(harness.clock, items) == ".", "project_dir accessor")
-  assert(
-    evidence_verification_command(harness.clock, items) == "uv run pytest -q tests/test_foo.py",
-    "verification_command accessor",
-  )
 }
 
 /**
@@ -383,9 +379,8 @@ pipeline test_sibling_pattern_accessor(harness: Harness, task: any) {
 }
 
 /**
- * discovery_surface items with role=candidate_dir surface via discovery_dirs;
- * a co-located role=discovery_meta item carries the aggregate task_shape /
- * keywords / sample_paths that downstream context composers render.
+ * Among discovery_surface items, the role=discovery_meta item carries the
+ * aggregate task_shape / keywords / sample_paths.
  */
 pipeline test_discovery_surface_aggregate(harness: Harness, task: any) {
   const meta = typed_evidence_item(
@@ -424,8 +419,6 @@ pipeline test_discovery_surface_aggregate(harness: Harness, task: any) {
     "ranked candidate from structural / affinity scoring fallback",
   )
   const items = [meta, candidate_a, candidate_b]
-  const dirs = discovery_dirs(harness.clock, items)
-  assert(len(dirs) == 2, "candidate_dir items must surface as discovery_dirs")
   assert(
     evidence_discovery_task_shape(harness.clock, items) == "feature",
     "task_shape from meta item",

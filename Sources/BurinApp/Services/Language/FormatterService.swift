@@ -131,11 +131,6 @@ final class FormatterService: ObservableObject {
         objectWillChange.send()
     }
 
-    /// Invalidate the resolved command cache (e.g., after PATH changes)
-    func invalidateCommandCache() {
-        resolvedCommandCache.removeAll()
-    }
-
     // MARK: - UserDefaults Keys
 
     private enum Keys {

@@ -36,7 +36,7 @@ Commands:
   gui                     Emit a GUI handoff link for the current project/session context
   keys                    Manage provider credentials
   import                  Import compatible agent config / skills from another tool
-  import-pack             Import and run a trusted local .harnpack bundle
+  import-pack             Import a trusted local .harnpack bundle
   learn                   Manage learned skill proposals
   memory                  See and change what Burin learned about this project
   librarian               Manage prompt-librarian candidates
@@ -102,7 +102,7 @@ Options:
 | [`gui`](#gui) | implemented | Emit a Burin Code GUI handoff link. |
 | [`keys`](#keys) | implemented | Manage provider credentials. |
 | [`import`](#import) | harn-delegated | Import compatible agent config and skills from another tool. |
-| [`import-pack`](#import-pack) | implemented | Import and run a trusted local .harnpack bundle. |
+| [`import-pack`](#import-pack) | implemented | Import a trusted local .harnpack bundle. |
 | [`learn`](#learn) | harn-delegated | Manage learned skill proposals. |
 | [`librarian`](#librarian) | harn-delegated | Manage prompt-librarian candidates. |
 | [`memory`](#memory) | harn-delegated | See and change what Burin learned about this project. |
@@ -1024,7 +1024,7 @@ Options:
 ### `import-pack`
 
 ```text
-Positional: the `.harnpack` bundle path (local only; URLs are refused). Flags: `--allow-unsigned`, `--remember-unsigned` (mutually exclusive), `--trigger-id <id>`, `--event-id <id>`. Validates, trusts, and then actually runs the bundle's workflow, so its network and tool effects are the pack's. Writes a receipt under `.burin/receipts/`; `--remember-unsigned` also records trust in `~/.burin/harnpack-trust.json`. Unsigned packs are refused without one of the two trust flags.
+Positional: the `.harnpack` bundle path (local only; URLs are refused). Flags: `--allow-unsigned`, `--remember-unsigned` (mutually exclusive), `--trigger-id <id>`, `--event-id <id>`. Checks the bundle and its trust, but does not run its steps. Writes a receipt under `.burin/receipts/`; `--remember-unsigned` also records trust in `~/.burin/harnpack-trust.json`. Unsigned packs are refused without one of the two trust flags.
 
 Usage: burin headless import-pack [OPTIONS] <PATH>
 

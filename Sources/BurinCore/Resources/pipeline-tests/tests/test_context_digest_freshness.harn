@@ -1,5 +1,4 @@
 import { with_scenario } from "std/testing"
-import { ensure_skills_exist } from "../../pipelines/lib/host/enrichment-strategy"
 import {
   ContextDigestArtifact,
   ContextDigestManifest,
@@ -103,30 +102,6 @@ pipeline test_malformed_project_intake_blocks_prompt_digest_lookup(harness: Harn
     },
     { _ ->
       assert(!host_context_digests_are_usable(), "malformed freshness authority must fail closed")
-      return nil
-    },
-  )
-}
-
-pipeline test_stale_context_digest_count_regenerates_legacy_skills(harness: Harness) {
-  with_scenario(
-    harness,
-    {
-      capabilities: [
-        {
-          capability: "project",
-          method: "intake_status",
-          unregistered_ok: true,
-          result: stale_intake_status(2),
-        },
-        {capability: "project", method: "generate_skills", unregistered_ok: true, result: 3},
-      ],
-    },
-    { _ ->
-      assert(
-        ensure_skills_exist(harness) == 3,
-        "stale generated digests should trigger regeneration",
-      )
       return nil
     },
   )

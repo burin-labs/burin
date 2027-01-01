@@ -1,4 +1,3 @@
-import "../../context/prompt-format"
 import { BurinArtifact, burin_artifact } from "../../types/artifact"
 import { as_dict } from "../../types/coerce"
 import { first_order_plan_ready, first_order_plan_valid } from "./plan-readiness"

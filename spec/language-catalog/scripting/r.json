@@ -6,7 +6,17 @@
         "kind": "deterministic_in_place",
         "check": "Rscript -e 'styler::style_file(commandArgs(TRUE)[1], dry = \"fail\")' $FILE",
         "apply": "Rscript -e 'styler::style_file(commandArgs(TRUE)[1])' $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?style-files['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       }
     ],
     "verifierConfigPaths": [
