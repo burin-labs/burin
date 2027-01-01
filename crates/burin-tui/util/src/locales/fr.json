@@ -2083,5 +2083,7 @@
   "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "Aucune mise à jour n'a été installée. Pour une installation téléchargée, récupérez la dernière version sur https://github.com/burin-labs/burin-releases/releases, extrayez l'archive de votre plateforme et remplacez le paquet installé complet. Si un gestionnaire de paquets a installé burin, mettez-le à jour avec ce même gestionnaire de paquets.",
   "{summary}. Not removed: {}": "{summary}. Non supprimé : {0}",
   "{} is a link; replace it with a real folder": "{0} est un lien ; remplacez-le par un vrai dossier",
-  "{} has files Burin did not write": "{0} contient des fichiers que Burin n'a pas écrits"
+  "{} has files Burin did not write": "{0} contient des fichiers que Burin n'a pas écrits",
+  "Burin stopped this reply because the folder is no longer trusted.": "Burin a arrêté cette réponse car le dossier n'est plus approuvé.",
+  "A server it started in the background may still be running.": "Un serveur lancé en arrière-plan est peut-être encore en cours d’exécution."
 }

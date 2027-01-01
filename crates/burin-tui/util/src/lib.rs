@@ -150,6 +150,7 @@ pub mod permissions_config;
 pub mod plan_review;
 pub mod privacy_profile;
 pub mod private_state;
+pub mod process_identity;
 pub mod product_info;
 pub mod provider_env;
 pub mod repo_command;
@@ -174,6 +175,7 @@ pub mod skill_activation;
 mod skill_activation_dogfood;
 pub mod skill_catalog;
 pub mod skill_state;
+pub mod started_programs;
 #[cfg(feature = "support-report")]
 pub mod support_report;
 #[rustfmt::skip]

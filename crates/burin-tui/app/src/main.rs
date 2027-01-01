@@ -520,6 +520,7 @@ fn main() -> Result<()> {
         &transport_config,
         &startup_options.session,
     ));
+    burin_tui_util::started_programs::follow();
     let live_session = runtime.block_on(start_live_harn_session_resuming(
         &transport_config,
         &responder,
@@ -1207,6 +1208,10 @@ async fn run_ui_with_input(
         }
         drop(frames);
         drop(transport);
+        if !app.project_programs_allowed() {
+            // What the old engine was still starting when trust went away.
+            burin_tui_util::started_programs::end_all();
+        }
 
         let project_root = responder.project_root().to_string_lossy().into_owned();
         let request = StartupSessionRequest::Load { session_id };
@@ -1251,6 +1256,7 @@ async fn run_ui_with_input(
         } else if app.session_id.is_some() {
             app.set_ui_notice(Some("Session reconnected.".to_string()));
         }
+        app.tell_reply_stopped_for_lost_trust();
         if let Err(error) = app.request_queued_session_timeline_query(transport.as_ref()) {
             app.harn_timeline.record_error(error);
         }
