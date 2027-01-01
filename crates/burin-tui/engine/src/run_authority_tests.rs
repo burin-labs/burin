@@ -610,6 +610,8 @@ fn prepared_run_declares_the_git_signing_block_it_grants() {
     guard.set("GIT_CONFIG_KEY_0", "user.signingkey");
     guard.set("GIT_CONFIG_VALUE_0", "/nonexistent/id_ed25519");
     let project = tempfile::tempdir().expect("project");
+    // Until a folder is trusted its limits take this block's place.
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&project.path().to_string_lossy());
     let engine = EngineConfig::default().non_interactive();
     let contract = prepare_fixture(HeadlessPreparedRunConfig {
         intent_id: "git-signing-environment".to_string(),

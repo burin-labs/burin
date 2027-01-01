@@ -12,17 +12,6 @@ enum MainWindowTitle {
     }
 }
 
-/// Names the project first, so the Window menu and Mission Control tell two
-/// projects apart before they tell two files apart.
-struct WindowNaming: ViewModifier {
-    let selection: SelectedFile
-    let projectName: String?
-
-    func body(content: Content) -> some View {
-        content.navigationTitle(MainWindowTitle.text(projectName: projectName, filePath: selection.path))
-    }
-}
-
 /// Room the window's buttons take from the leftmost pane header.
 @MainActor
 final class WindowButtonSpace: ObservableObject {
@@ -50,9 +39,13 @@ extension NSWindow {
 /// An empty unified compact toolbar makes the title bar one header tall and
 /// centers the window's buttons in it. The headers draw there themselves,
 /// except in agent mode, which keeps a plain title bar with its title.
+///
+/// It also sets the window's title. `navigationTitle` must not be used here:
+/// SwiftUI shows the title again, over the headers, each time that changes.
 struct MainWindowChrome: NSViewRepresentable {
     static let toolbarIdentifier = NSToolbar.Identifier("burin.mainWindow")
 
+    let title: String
     let representedPath: String?
     let backgroundColor: Color
     let headersFillTitleBar: Bool
@@ -68,6 +61,7 @@ struct MainWindowChrome: NSViewRepresentable {
         view.representedURL = representedPath.flatMap { path in
             FileManager.default.fileExists(atPath: path) ? URL(fileURLWithPath: path) : nil
         }
+        view.title = title
         view.color = NSColor(backgroundColor)
         view.headersFillTitleBar = headersFillTitleBar
         view.buttonSpace = buttonSpace
@@ -79,6 +73,7 @@ struct MainWindowChrome: NSViewRepresentable {
     }
 
     final class BindingView: NSView {
+        var title = ""
         var representedURL: URL?
         var color: NSColor?
         var headersFillTitleBar = true
@@ -110,6 +105,7 @@ struct MainWindowChrome: NSViewRepresentable {
                 window.titlebarSeparatorStyle = .none
                 toolbar.isVisible = !window.styleMask.contains(.fullScreen)
             }
+            if window.title != title { window.title = title }
             window.titleVisibility = headersFillTitleBar ? .hidden : .visible
             window.representedURL = representedURL
             window.titlebarAppearsTransparent = true

@@ -379,10 +379,6 @@ private struct TabItemView<MenuContent: View>: View {
     @Binding var openTabPaths: [String]
     let pinnedTabPaths: Set<String>
 
-    /// Goes back to false when the press ends or a drag takes it over, which
-    /// calls no `onEnded`.
-    @GestureState private var hasSelected = false
-
     var body: some View {
         let fileName = URL(fileURLWithPath: path).lastPathComponent
 
@@ -398,14 +394,7 @@ private struct TabItemView<MenuContent: View>: View {
             closeHelp: L10n.withShortcut(L10n.TabBar.closeTab, for: .closeTab),
             onClose: onClose
         )
-        // Fire the tab switch on mouse-down, not mouse-up, so clicks feel
-        // instant even when the user is holding down to drag. DragGesture
-        // with minimumDistance: 0 delivers onChanged at press-time.
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in if !hasSelected { onSelect() } }
-                .updating($hasSelected) { _, hasSelected, _ in hasSelected = true }
-        )
+        .onPress(perform: onSelect)
         .simultaneousGesture(
             TapGesture(count: 2).onEnded { onDoubleClick() }
         )

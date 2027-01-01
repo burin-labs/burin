@@ -766,6 +766,11 @@ impl BurinHostResponder {
         let root = project_root.into();
         let project_root = std::fs::canonicalize(&root).unwrap_or(root);
         let workers = workers::WorkerPool::new(config.workers.clone());
+        if config.explicit_workspace_trust == Some(TrustLevel::Trusted) {
+            burin_tui_util::workspace_trust::declare_trusted_for_run(
+                &project_root.to_string_lossy(),
+            );
+        }
         BurinHostResponder {
             project_root,
             config,
@@ -1006,6 +1011,7 @@ impl BurinHostResponder {
 
         match capability {
             "credentials" => self.dispatch_credentials(op, &args),
+            "session" => self.dispatch_session(op, &args),
             "session_inputs" => self.dispatch_session_inputs(op, &args),
             "settings" => self.dispatch_settings(op, &args),
             "folders" => self.dispatch_folders(op, &args),
@@ -1060,6 +1066,19 @@ impl BurinHostResponder {
             }
             _ => unsupported_host_call(name),
         }
+    }
+
+    /// Whether the folder a running turn asks about is trusted now. An answer
+    /// for any other folder is "no", so that question is put again.
+    fn dispatch_session(&self, op: &str, args: &Value) -> HostResponse {
+        if op != "workspace_trusted" {
+            return unsupported_host_call(&format!("session.{op}"));
+        }
+        let asked = std::fs::canonicalize(str_field(args, "root")).ok();
+        let here = std::fs::canonicalize(&self.project_root).ok();
+        HostResponse::Ok(Value::Bool(
+            asked.is_some() && asked == here && self.workspace_is_trusted(),
+        ))
     }
 
     fn dispatch_builtin_call(&self, params: &Value) -> HostResponse {

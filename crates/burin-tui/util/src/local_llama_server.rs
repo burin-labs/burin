@@ -270,6 +270,9 @@ pub fn run_launcher(
             script.display()
         ));
     }
+    if script.starts_with(project_root) {
+        crate::project_git::require_trust(project_root.as_ref())?;
+    }
     let output = crate::repo_command::repo_command(&script)
         .arg(action)
         .current_dir(project_root)

@@ -196,6 +196,10 @@ final class DocumentOutline {
     @ObservationIgnored private var version = 0
     @ObservationIgnored private var request: Task<Void, Never>?
     @ObservationIgnored private var answeredAt: ContinuousClock.Instant?
+    /// Asks again after an empty answer, a few times and ever later.
+    @ObservationIgnored private var retry: Task<Void, Never>?
+    @ObservationIgnored private var retries = 0
+    private static let mostRetries = 6
 
     /// What was shown for recently shown files, so going back to one shows its
     /// outline at once and as it was left.
@@ -218,7 +222,8 @@ final class DocumentOutline {
     ///   - openingDelay: How long a file stays on screen before it is asked about,
     ///     so stepping through tabs asks nothing.
     ///   - emptyRetryInterval: A server that is still indexing answers with nothing.
-    ///     After this long, moving the caret asks it again.
+    ///     After this long it is asked again, then after twice as long, and so on.
+    ///     Moving the caret asks it at once if this long has passed.
     init(
         openingDelay: Duration = .milliseconds(300),
         emptyRetryInterval: Duration = .seconds(2),
@@ -251,6 +256,8 @@ final class DocumentOutline {
         }
         listSymbols()
         request?.cancel()
+        retry?.cancel()
+        retries = 0
         if newPath != nil { ask(after: openingDelay) }
     }
 
@@ -319,6 +326,7 @@ final class DocumentOutline {
     private func ask(after delay: Duration = .zero) {
         guard let path else { return }
         request?.cancel()
+        retry?.cancel()
         answeredAt = nil
         let asked = version
         request = Task { [load] in
@@ -339,11 +347,24 @@ final class DocumentOutline {
             symbols = built.symbols
             identifiers = built.identifiers
             answeredAt = .now
+            if symbols.isEmpty { askAgainLater() } else { retries = 0 }
             if collapsed != self.collapsed || isListed != (lists > 0) {
                 listSymbols()
             } else {
                 listSymbols(built.isSame ? rows : built.rows)
             }
+        }
+    }
+
+    /// Nothing announces that a server has finished indexing.
+    private func askAgainLater() {
+        guard retries < Self.mostRetries else { return }
+        let delay = emptyRetryInterval * (1 << retries)
+        retries += 1
+        retry = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.ask()
         }
     }
 

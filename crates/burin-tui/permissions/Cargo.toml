@@ -16,8 +16,6 @@ anyhow = { workspace = true }
 dunce = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
-hex = { workspace = true }
-sha2 = { workspace = true }
 burin-tui-util = { path = "../util" }
 burin-tui-durable-file = { path = "../durable-file" }
 
@@ -27,3 +25,5 @@ burin-tui-durable-file = { path = "../durable-file" }
 # serialize against the other crates' tests here.
 burin-tui-util = { path = "../util", features = ["test-support"] }
 tempfile = "3"
+hex = { workspace = true }
+sha2 = { workspace = true }

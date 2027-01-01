@@ -620,6 +620,9 @@ extension ModelRegistryTests {
         let key = try XCTUnwrap(catalog.provider(named: "groq")?.authEnvKeys.first)
         XCTAssertEqual(registry.selectedProvider, .groq)
         let project = tempDirectory.path
+        // A folder's own keys count only once it is trusted.
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: project)
+        defer { WorkspaceTrustStore.shared.forget(projectRoot: project) }
         try XCTSkipIf(registry.selectedRoute(in: project).supply != .unavailable, "this machine has a key for the provider")
 
         let changed = expectation(forNotification: WatchedEnvFile.didChange, object: nil) { _ in

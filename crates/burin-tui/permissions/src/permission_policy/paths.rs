@@ -115,14 +115,6 @@ fn burin_home() -> PathBuf {
     burin_tui_util::paths::burin_home().unwrap_or_else(|| PathBuf::from(".").join(".burin"))
 }
 
-fn absolutize(path: &str) -> PathBuf {
-    let p = PathBuf::from(path);
-    if p.is_absolute() {
-        return p;
-    }
-    std::env::current_dir().map(|cwd| cwd.join(&p)).unwrap_or(p)
-}
-
 
 // ---- load / save ------------------------------------------------------------
 
