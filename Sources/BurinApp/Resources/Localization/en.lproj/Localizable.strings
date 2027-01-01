@@ -1318,7 +1318,6 @@
 "Fingerprint" = "Fingerprint";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Fingerprint of the exact request. A replayed call must match it. Click to copy.";
 "Finish editing path" = "Finish editing path";
-"Finish or stop the current run before forgetting its history." = "Finish or stop the current run before forgetting its history.";
 "Finish setup without opening the demo project" = "Finish setup without opening the demo project";
 "Finished" = "Finished";
 "Finishing dictation" = "Finishing dictation";
@@ -3253,7 +3252,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "This model is active, but Burin couldn't save it for future sessions: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped.";
 "This persona produces no typed handoffs." = "This persona produces no typed handoffs.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "This project recommends extensions (%1$lld): %2$@. Open Extensions → Marketplace to review.";

@@ -1318,7 +1318,6 @@
 "Fingerprint" = "指纹";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "精确请求的指纹。重放的调用必须与之匹配。点击可复制。";
 "Finish editing path" = "完成编辑路径";
-"Finish or stop the current run before forgetting its history." = "在忘记其历史记录之前，请先完成或停止当前运行。";
 "Finish setup without opening the demo project" = "完成设置而不打开演示项目";
 "Finished" = "已完成";
 "Finishing dictation" = "正在结束听写";
@@ -3253,7 +3252,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "此模型选择和已保存的 API 密钥会与 Burin 终端以及这台 Mac 上的无头运行共享。";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "此模型当前处于活动状态，但 Burin 无法将其保存以供将来会话使用：%1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "此模型在这台 Mac 上运行。不会向提供方发送任何内容，也没有按令牌计费。";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "这将从此 Mac 上永久移除此项目保存的会话、工具结果、差异和提示词历史。";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "这将从此 Mac 上永久移除此项目保存的会话、工具结果、差异和提示词历史。此项目中仍在进行的回复将被停止。";
 "This persona produces no typed handoffs." = "此角色不会生成键入式交接内容。";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "此姿态拒绝所选模型：目录记录显示它会使用 API 流量进行训练，而且没有提供停止该行为的控制项。请选择其他模型发送请求。";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "此项目推荐扩展（%1$lld）：%2$@。打开“扩展”→“市场”以查看。";

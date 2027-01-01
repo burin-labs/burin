@@ -1318,7 +1318,6 @@
 "Fingerprint" = "Empreinte";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Empreinte de la requête exacte. Un appel rejoué doit y correspondre. Cliquez pour copier.";
 "Finish editing path" = "Terminer la modification du chemin";
-"Finish or stop the current run before forgetting its history." = "Terminez ou arrêtez l’exécution en cours avant d’oublier son historique.";
 "Finish setup without opening the demo project" = "Terminer la configuration sans ouvrir le projet de démonstration";
 "Finished" = "Terminé";
 "Finishing dictation" = "Fin de la dictée";
@@ -3253,7 +3252,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "Ce choix de modèle et les clés API enregistrées sont partagés avec le terminal Burin et les exécutions sans interface sur ce Mac.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "Ce modèle est actif, mais Burin n’a pas pu l’enregistrer pour les sessions futures : %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "Ce modèle s’exécute sur ce Mac. Rien n’est envoyé à un fournisseur et il n’y a aucun coût par jeton.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "Cela supprime définitivement de ce Mac les sessions enregistrées, les résultats d’outils, les diffs et l’historique des invites de ce projet.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "Cela supprime définitivement de ce Mac les sessions enregistrées, les résultats d’outils, les diffs et l’historique des invites de ce projet. Les réponses encore en cours dans ce projet seront arrêtées.";
 "This persona produces no typed handoffs." = "Cette persona ne produit aucun transfert saisi.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Cette posture refuse le modèle sélectionné : le catalogue indique qu’il s’entraîne sur le trafic API et n’offre aucun contrôle pour l’empêcher. Choisissez un autre modèle pour envoyer des requêtes.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Ce projet recommande des extensions (%1$lld) : %2$@. Ouvrez Extensions → Marketplace pour les consulter.";

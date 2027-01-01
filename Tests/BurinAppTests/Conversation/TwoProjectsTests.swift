@@ -485,6 +485,8 @@ final class TwoProjectsTests: XCTestCase {
         let path = HarnCanonicalSessionStore(projectRoot: pane.folder).databaseURL.path
         XCTAssertEqual(sqlite3_open_v2(path, &database, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         defer { sqlite3_close(database) }
+        // Harn may be writing to it.
+        sqlite3_busy_timeout(database, 5_000)
         var statement: OpaquePointer?
         XCTAssertEqual(sqlite3_prepare_v2(database, sql, -1, &statement, nil), SQLITE_OK)
         defer { sqlite3_finalize(statement) }
@@ -613,6 +615,24 @@ extension TwoProjectsTests {
         XCTAssertFalse(side.isProcessing)
         XCTAssertTrue(side.entries.isEmpty)
         XCTAssertTrue(side.deferredSessionGoalCommands.isEmpty)
+        await settle(6)
+        XCTAssertEqual(try stored(in: pane).map(\.id), [], "nothing may be written back")
+        XCTAssertEqual(try sessions("SELECT DISTINCT session_id FROM session_events", in: pane), [])
+    }
+
+    func testClearingTheHistoryStopsATurnInTheMainPane() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
+        let pane = try await open("alpha")
+        try await send("First question", in: pane)
+        XCTAssertTrue(pane.manager.startTurn("Second question", images: [], contentBlocks: []))
+        try await waitUntil("the turn to reach the store") {
+            (try? self.sessions(holding: "Second question", in: pane))?.isEmpty == false
+        }
+        XCTAssertTrue(pane.manager.isProcessing, "the history must be cleared during the turn")
+
+        _ = try await pane.history.forgetProjectHistory(projectRoot: pane.folder.path)
+        XCTAssertFalse(pane.manager.isProcessing)
+        XCTAssertTrue(pane.manager.entries.isEmpty)
         await settle(6)
         XCTAssertEqual(try stored(in: pane).map(\.id), [], "nothing may be written back")
         XCTAssertEqual(try sessions("SELECT DISTINCT session_id FROM session_events", in: pane), [])

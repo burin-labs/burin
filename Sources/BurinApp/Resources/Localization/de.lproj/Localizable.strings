@@ -1318,7 +1318,6 @@
 "Fingerprint" = "Fingerabdruck";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Fingerabdruck der genauen Anfrage. Ein wiederholter Aufruf muss damit übereinstimmen. Klicken zum Kopieren.";
 "Finish editing path" = "Pfadbearbeitung beenden";
-"Finish or stop the current run before forgetting its history." = "Beende oder stoppe den aktuellen Lauf, bevor sein Verlauf vergessen wird.";
 "Finish setup without opening the demo project" = "Einrichtung abschließen, ohne das Demo-Projekt zu öffnen";
 "Finished" = "Abgeschlossen";
 "Finishing dictation" = "Diktat wird abgeschlossen";
@@ -3253,7 +3252,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "Diese Modellauswahl und gespeicherten API-Schlüssel werden mit dem Burin-Terminal und headless Ausführungen auf diesem Mac gemeinsam verwendet.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "Dieses Modell ist aktiv, aber Burin konnte es nicht für zukünftige Sitzungen speichern: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "Dieses Modell läuft auf diesem Mac. Es werden keine Daten an einen Anbieter gesendet, und es fallen keine Kosten pro Token an.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "Dies entfernt die gespeicherten Sitzungen, Werkzeugergebnisse, Diffs und den Prompt-Verlauf dieses Projekts dauerhaft von diesem Mac.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "Dies entfernt die gespeicherten Sitzungen, Werkzeugergebnisse, Diffs und den Prompt-Verlauf dieses Projekts dauerhaft von diesem Mac. Antworten, die in diesem Projekt noch laufen, werden gestoppt.";
 "This persona produces no typed handoffs." = "Diese Persona erzeugt keine getippten Übergaben.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Diese Haltung lehnt das ausgewählte Modell ab: Der Katalog vermerkt, dass es mit API-Verkehr trainiert wird, und bietet keine Möglichkeit, das zu stoppen. Wähle ein anderes Modell, um Anfragen zu senden.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Dieses Projekt empfiehlt Erweiterungen (%1$lld): %2$@. Öffne Erweiterungen → Marketplace, um sie zu prüfen.";

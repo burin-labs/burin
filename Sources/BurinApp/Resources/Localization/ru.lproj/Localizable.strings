@@ -1317,7 +1317,6 @@
 "Fingerprint" = "Отпечаток";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Отпечаток точного запроса. Повторный вызов должен ему соответствовать. Нажмите, чтобы скопировать.";
 "Finish editing path" = "Завершить редактирование пути";
-"Finish or stop the current run before forgetting its history." = "Завершите или остановите текущий запуск, прежде чем забыть его историю.";
 "Finish setup without opening the demo project" = "Завершить настройку без открытия демонстрационного проекта";
 "Finished" = "Завершено";
 "Finishing dictation" = "Завершение диктовки";
@@ -3253,7 +3252,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "Этот выбор модели и сохранённые ключи API общие для терминала Burin и безэкранных запусков на этом Mac.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "Эта модель активна, но Burin не смог сохранить её для будущих сеансов: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "Эта модель работает на этом Mac. Ничего не отправляется провайдеру, и нет оплаты за токены.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "Это навсегда удалит сохранённые сеансы проекта, результаты инструментов, diff'ы и историю подсказок с этого Mac.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "Это навсегда удалит сохранённые сеансы проекта, результаты инструментов, diff'ы и историю подсказок с этого Mac. Ответы, которые ещё выполняются в этом проекте, будут остановлены.";
 "This persona produces no typed handoffs." = "Эта персона не создаёт текстовых передаваний.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Этот режим отклоняет выбранную модель: в каталоге указано, что она обучается на API-трафике, и нет способа это отключить. Выберите другую модель для отправки запросов.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Этот проект рекомендует расширения (%1$lld): %2$@. Откройте Extensions → Marketplace, чтобы просмотреть их.";
