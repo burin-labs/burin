@@ -170,15 +170,6 @@ struct HandoffRequestSummary: Identifiable, Equatable {
         handoff.allowedSideEffects.map(AgentHandoffRedactor.redacted)
     }
 
-    var sourceReceiptTexts: [String] {
-        var values = handoff.receiptLinks.map(\.displayText).filter { !$0.isEmpty }
-        if let parentRunID = handoff.parentRunID?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !parentRunID.isEmpty {
-            values.insert("parent_run_id=\(parentRunID)", at: 0)
-        }
-        return values
-    }
-
     var sourceReceipts: [AgentHandoffReceiptLink] {
         handoff.receiptLinks
     }

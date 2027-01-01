@@ -43,9 +43,7 @@ public struct HarnPromptDeliveryCapability: Sendable, Equatable {
         self.deliveries = deliveries
     }
 
-    public var isAdvertised: Bool { !deliveries.isEmpty }
     public var supportsSteer: Bool { deliveries.contains(.steer) }
-    public var supportsQueue: Bool { deliveries.contains(.queue) }
 }
 
 /// Capability advertisement for Harn `session/remind` queue controls. Older
@@ -65,8 +63,6 @@ public struct HarnSessionReminderCapability: Sendable, Equatable {
         self.supportsPendingList = supportsPendingList
         self.supportsPendingRevoke = supportsPendingRevoke
     }
-
-    public var isAdvertised: Bool { !modes.isEmpty }
 }
 
 /// Parse `agentCapabilities.promptCapabilities.delivery` from an

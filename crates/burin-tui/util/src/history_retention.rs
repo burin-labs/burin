@@ -9,9 +9,9 @@
 //!
 //! Two operations, one owner:
 //!
-//! - [`sweep_project`] applies the configured window at session start. It removes
-//!   the chats last used before the cutoff and the spooled files last written
-//!   before it, then writes a receipt naming what it removed. A
+//! - [`sweep_project`] runs at session start. It removes the chats a person
+//!   deleted, whatever the window, then the chats last used before the cutoff and
+//!   the spooled files last written before it. Its receipt names what went. A
 //!   sweep that found nothing and a sweep that was disabled are different
 //!   receipts, so an inert setting cannot pass for a tuned one.
 //! - [`clear_project`] is "forget what you saw": it removes the local record
@@ -37,9 +37,11 @@ use serde_json::Value;
 
 use crate::burin_dir::{ensure_project_burin_dir, linked_folder};
 use crate::config_file::{self, ConfigFileError};
+use crate::open_chats::{self, Deletion, OpenIn};
 use crate::private_state::write_private_atomic;
 use crate::session_catalog::{canonical_session_store_path, open_canonical_store_for_maintenance};
 use crate::session_config::config_path;
+use crate::sha256::sha256_hex;
 
 const TUI_KEY: &str = "tui";
 const HISTORY_KEY: &str = "history";
@@ -96,11 +98,14 @@ pub fn cleared_with_sessions() -> &'static str {
     crate::localization::translate("tool results, diffs, conversation logs, pasted text and images, refused edits, notes typed with /feedback, and prompt history")
 }
 
-/// Chats another program has open are not protected, so the question says so.
-pub fn clear_reaches_open_conversations() -> &'static str {
-    crate::localization::translate(
-        "A conversation open in another window or in the Mac app goes too.",
-    )
+/// What a clear does with chats other windows show. The Mac app does not say yet
+/// which chats it has open.
+pub fn clear_reaches_open_conversations(project_root: &str) -> &'static str {
+    crate::localization::translate(if open_chats::can_protect(project_root) {
+        "A conversation open in another terminal window stays; one open in the Mac app goes too."
+    } else {
+        "A conversation open in another window or in the Mac app goes too."
+    })
 }
 
 /// What a clear leaves, so that nobody expects it to take back changes.
@@ -122,9 +127,8 @@ impl SpooledArtifact {
         }
     }
 
-    /// The conversation a file in this folder belongs to, if its name says so.
-    fn conversation(self, name: &str) -> Option<&str> {
-        let suffixes: &[&str] = match self {
+    const fn conversation_suffixes(self) -> &'static [&'static str] {
+        match self {
             Self::ChatHistory => &[".json"],
             Self::Conversations => &[
                 ".json",
@@ -133,8 +137,32 @@ impl SpooledArtifact {
                 ".feedback.jsonl.lock",
             ],
             _ => &[],
-        };
-        suffixes.iter().find_map(|suffix| name.strip_suffix(suffix))
+        }
+    }
+
+    /// The conversation a file in this folder belongs to, if its name says so.
+    fn conversation(self, name: &str) -> Option<&str> {
+        self.conversation_suffixes()
+            .iter()
+            .find_map(|suffix| name.strip_suffix(suffix))
+    }
+
+    /// The names of the files one chat has in this folder.
+    fn files_of(self, id: &str) -> Vec<String> {
+        // An imported id is not always one of Harn's, and must not lead elsewhere.
+        if Path::new(id).file_name() != Some(id.as_ref()) {
+            return Vec::new();
+        }
+        if matches!(self, Self::ConversationLogs) {
+            let is_uuid = is_uuid(id, |c| c.is_ascii_hexdigit());
+            return vec![if is_uuid {
+                format!("{}.md", id.to_ascii_lowercase())
+            } else {
+                format!("{}.md", sha256_hex(id.as_bytes()))
+            }];
+        }
+        let suffixes = self.conversation_suffixes().iter();
+        suffixes.map(|suffix| format!("{id}{suffix}")).collect()
     }
 
     /// Whether Burin gives a file in this folder such a name. Anything else
@@ -185,9 +213,9 @@ impl SpooledArtifact {
 
     fn record_removed(self, receipt: &mut RetentionReceipt, removed: usize) {
         match self {
-            Self::ToolResults => receipt.tool_results_removed = removed,
-            Self::ToolDiffs => receipt.tool_diffs_removed = removed,
-            Self::ConversationLogs => receipt.conversation_logs_removed = removed,
+            Self::ToolResults => receipt.tool_results_removed += removed,
+            Self::ToolDiffs => receipt.tool_diffs_removed += removed,
+            Self::ConversationLogs => receipt.conversation_logs_removed += removed,
             Self::ChatAssets => receipt.chat_assets_cleared = removed > 0,
             Self::ComposerPastes
             | Self::RejectedEdits
@@ -287,7 +315,7 @@ pub enum RetentionOutcome {
 pub struct SessionStoreCounts {
     pub soft_deleted: usize,
     pub hard_deleted: usize,
-    /// Explicitly selected current conversation preserved by a project clear.
+    /// Open conversations preserved by a project clear.
     #[serde(default)]
     pub open_preserved: usize,
 }
@@ -447,24 +475,18 @@ pub fn sweep_project(
     config: &HistoryRetentionConfig,
     now: SystemTime,
 ) -> RetentionReceipt {
-    let Some(window) = config.window() else {
-        let mut receipt = RetentionReceipt::new(
-            RetentionOutcome::Disabled,
-            project_root,
-            config.retention_days,
-            now,
-        );
-        record_receipt(project_root, &mut receipt);
-        return receipt;
-    };
-    let cutoff = now.checked_sub(window).unwrap_or(UNIX_EPOCH);
+    let window = config.window();
+    let cutoff = window.map(|window| now.checked_sub(window).unwrap_or(UNIX_EPOCH));
     let mut receipt = RetentionReceipt::new(
-        RetentionOutcome::NothingToDo,
+        match window {
+            Some(_) => RetentionOutcome::NothingToDo,
+            None => RetentionOutcome::Disabled,
+        },
         project_root,
         config.retention_days,
         now,
     );
-    receipt.cutoff = Some(rfc3339(cutoff));
+    receipt.cutoff = cutoff.map(rfc3339);
     // The maintenance lease is exclusive, so hold it only for the store work.
     // The artifact sweep below touches the filesystem, not the session store,
     // and keeping the lease across it would block every ordinary reader of
@@ -481,11 +503,14 @@ pub fn sweep_project(
                 return receipt;
             }
         };
-        match sweep_session_store(&store, window, now) {
-            Ok(counts) => receipt.session_store = counts,
-            Err(error) => receipt.errors.push(format!("session store: {error}")),
+        if let Err(error) = sweep_session_store(project_root, &store, window, now, &mut receipt) {
+            receipt.errors.push(format!("session store: {error}"));
         }
     }
+    let Some(cutoff) = cutoff else {
+        record_receipt(project_root, &mut receipt);
+        return receipt;
+    };
     for artifact in AGE_SCOPED_ARTIFACTS {
         let directory = artifact.directory();
         if let Some(link) = linked_folder(project_root, directory) {
@@ -522,9 +547,10 @@ pub fn sweep_project(
 /// safe under that connection.
 ///
 /// `keep_session` names the session a live engine is still appending to; it
-/// is left in place so the running conversation keeps persisting. Its files
+/// is left in place so the running conversation keeps persisting, and so are
+/// the conversations other windows have open. Their files
 /// stay too: those that carry its id, and of the others everything changed
-/// since it began, because their names do not say whose they are.
+/// since the first of them began, because their names do not say whose they are.
 pub fn clear_project(
     project_root: &str,
     keep_session: Option<&str>,
@@ -546,7 +572,7 @@ pub fn clear_project(
                 return receipt;
             }
         };
-        delete_inactive_sessions(&store, keep_session, &mut receipt)
+        delete_inactive_sessions(project_root, &store, keep_session, &mut receipt)
     };
     if !receipt.errors.is_empty() {
         // The chats are still there, and so are their files: try again.
@@ -556,8 +582,25 @@ pub fn clear_project(
         record_receipt(project_root, &mut receipt);
         return receipt;
     }
-    // A conversation the store does not know may have begun at any time.
-    let kept_since = keep_session.map(|_| sessions.kept_since.unwrap_or(UNIX_EPOCH));
+    let mut kept = sessions.kept;
+    // Whoever clears history must not believe everything is gone when it is not.
+    if sessions.open_in_terminal > 0 {
+        receipt.kept.push(localized_format!(
+            "{} conversation(s) open in a terminal window. To remove them, close them and clear the history again",
+            sessions.open_in_terminal
+        ));
+    }
+    if sessions.open_in_mac_app > 0 {
+        receipt.kept.push(localized_format!(
+            "{} conversation(s) open in the Mac app. To remove them, close them and clear the history again",
+            sessions.open_in_mac_app
+        ));
+    }
+    if let Some(id) = keep_session.filter(|id| kept.iter().all(|(kept, _)| kept != id)) {
+        // The store does not know it, so it may have begun at any time.
+        kept.push((id.to_string(), UNIX_EPOCH));
+    }
+    let kept_since = kept.iter().map(|(_, began)| *began).min();
     for artifact in CLEARED_ARTIFACTS {
         if let Some(link) = linked_folder(project_root, artifact.directory()) {
             note_link(&mut receipt, &link);
@@ -567,7 +610,7 @@ pub fn clear_project(
         let directory = Path::new(project_root).join(&relative);
         let goes = |name: &str, modified: SystemTime| {
             if let Some(id) = artifact.conversation(name) {
-                let is_kept = keep_session.is_some_and(|kept| kept.eq_ignore_ascii_case(id));
+                let is_kept = kept.iter().any(|(kept, _)| kept.eq_ignore_ascii_case(id));
                 return if is_kept {
                     Fate::Stays
                 } else if artifact.is_burin_file(name) || sessions.deleted.iter().any(|d| d == id) {
@@ -593,10 +636,10 @@ pub fn clear_project(
         };
         if done.removed > 0 {
             artifact.record_removed(&mut receipt, done.removed);
-            receipt.removed_paths.push(relative);
+            if !receipt.removed_paths.contains(&relative) {
+                receipt.removed_paths.push(relative);
+            }
         }
-        // Whoever clears history must not believe everything is gone when it
-        // is not.
         if done.stayed > 0 {
             receipt.kept.push(localized_format!(
                 "{} has files the open conversation may still need",
@@ -635,11 +678,14 @@ pub fn clear_project(
 #[derive(Default)]
 struct ClearedSessions {
     deleted: Vec<String>,
-    /// When the conversation that was kept began.
-    kept_since: Option<SystemTime>,
+    /// The open conversations, with the time each began.
+    kept: Vec<(String, SystemTime)>,
+    open_in_terminal: usize,
+    open_in_mac_app: usize,
 }
 
 fn delete_inactive_sessions(
+    project_root: &str,
     store: &SqliteSessionStore,
     keep_session: Option<&str>,
     receipt: &mut RetentionReceipt,
@@ -654,65 +700,87 @@ fn delete_inactive_sessions(
         }
     };
     for meta in sessions {
-        if keep_session.is_some_and(|live| live == meta.id.as_str()) {
+        let alone = match keep_session {
+            Some(live) if live == meta.id => None,
+            _ => match Deletion::claim(project_root, [meta.id.as_str()]) {
+                Ok(alone) => Some(alone),
+                Err(program) => {
+                    match program {
+                        OpenIn::Terminal => cleared.open_in_terminal += 1,
+                        OpenIn::MacApp => cleared.open_in_mac_app += 1,
+                    }
+                    None
+                }
+            },
+        };
+        let Some(_alone) = alone else {
             receipt.session_store.open_preserved += 1;
             let began = Duration::from_millis(u64::try_from(meta.created_at_ms).unwrap_or(0));
-            cleared.kept_since = Some(UNIX_EPOCH + began);
+            cleared.kept.push((meta.id, UNIX_EPOCH + began));
             continue;
-        }
-        if let Err(error) = block_on(store.hard_delete(&meta.id)) {
-            receipt
-                .errors
-                .push(format!("session store: {}: {error}", meta.id));
+        };
+        if let Err(error) = delete_session(project_root, store, &meta.id, receipt) {
+            receipt.errors.push(format!("session store: {error}"));
             break;
         }
-        receipt.session_store.hard_deleted += 1;
         cleared.deleted.push(meta.id);
     }
     cleared
 }
 
-/// Delete the chats nobody has used within `window`, each in one transaction.
+/// Delete the chats a person deleted, and with a `window` those nobody has used
+/// within it, each in one transaction.
 ///
 /// Age counts from a chat's last change: an old chat still in use stays. Harn's
 /// `RetentionPolicy` counts from its creation, so it does not decide here.
 ///
 /// The caller holds the exclusive maintenance lease, so nothing writes meanwhile.
+/// A chat some window shows stays whole, however long ago it was last used.
 fn sweep_session_store(
+    project_root: &str,
     store: &SqliteSessionStore,
-    window: Duration,
+    window: Option<Duration>,
     now: SystemTime,
-) -> Result<SessionStoreCounts, String> {
+    receipt: &mut RetentionReceipt,
+) -> Result<(), String> {
     let now_ms = epoch_ms(now);
     let sessions = list_all_sessions(store)?;
-    let mut counts = SessionStoreCounts::default();
     for family in session_families(&sessions) {
-        for session in &family {
-            if session.status == SessionStatus::SoftDeleted && session.soft_deleted_at_ms.is_some()
-            {
-                delete_session(store, &session.id, &mut counts)?;
+        let (live, deleted): (Vec<_>, Vec<_>) = family
+            .into_iter()
+            .filter(|session| match session.status {
+                SessionStatus::Open | SessionStatus::Closed => true,
+                SessionStatus::SoftDeleted => session.soft_deleted_at_ms.is_some(),
+                _ => false,
+            })
+            .partition(|session| session.status != SessionStatus::SoftDeleted);
+        for session in deleted {
+            if let Ok(_alone) = Deletion::claim(project_root, [session.id.as_str()]) {
+                delete_session(project_root, store, &session.id, receipt)?;
             }
         }
-        let live: Vec<_> = family
-            .into_iter()
-            .filter(|session| matches!(session.status, SessionStatus::Open | SessionStatus::Closed))
-            .collect();
-        if !live
-            .iter()
-            .all(|session| is_unused(session, window, now_ms))
+        let Some(window) = window else { continue };
+        if live.is_empty()
+            || !live
+                .iter()
+                .all(|session| is_unused(session, window, now_ms))
         {
             continue;
         }
+        let ids = live.iter().map(|session| session.id.as_str());
+        let Ok(_alone) = Deletion::claim(project_root, ids) else {
+            continue;
+        };
         for session in live {
             let current = block_on(store.describe(&session.id))
                 .map_err(|error| format!("{}: {error}", session.id))?;
             if !is_unused(&current, window, now_ms) {
                 break;
             }
-            delete_session(store, &session.id, &mut counts)?;
+            delete_session(project_root, store, &session.id, receipt)?;
         }
     }
-    Ok(counts)
+    Ok(())
 }
 
 /// Whether `session` was last used at least `window` ago. A time that cannot be
@@ -770,13 +838,60 @@ fn list_all_sessions(store: &SqliteSessionStore) -> Result<Vec<SessionMeta>, Str
 }
 
 fn delete_session(
+    project_root: &str,
     store: &SqliteSessionStore,
     id: &str,
-    counts: &mut SessionStoreCounts,
+    receipt: &mut RetentionReceipt,
 ) -> Result<(), String> {
-    block_on(store.hard_delete(id)).map_err(|error| format!("{id}: {error}"))?;
-    counts.hard_deleted += 1;
+    for path in erase_chat(project_root, store, id)? {
+        let artifact = if path.extension().is_some_and(|extension| extension == "md") {
+            SpooledArtifact::ConversationLogs
+        } else {
+            SpooledArtifact::Conversations
+        };
+        artifact.record_removed(receipt, 1);
+        let folder = format!(".burin/{}", artifact.directory());
+        if receipt.outcome == RetentionOutcome::Cleared && !receipt.removed_paths.contains(&folder)
+        {
+            receipt.removed_paths.push(folder);
+        }
+    }
+    receipt.session_store.hard_deleted += 1;
     Ok(())
+}
+
+/// Remove everything that belongs to one chat: its files, then its record.
+/// Every way to delete a chat ends here. The caller holds its [`Deletion`].
+///
+/// The record goes last, so that a file that could not be removed is tried again.
+/// Tool results and diffs do not say whose they are, so they go by age.
+pub(crate) fn erase_chat(
+    project_root: &str,
+    store: &SqliteSessionStore,
+    id: &str,
+) -> Result<Vec<PathBuf>, String> {
+    let mut removed = Vec::new();
+    for artifact in [
+        SpooledArtifact::Conversations,
+        SpooledArtifact::ConversationLogs,
+    ] {
+        if linked_folder(project_root, artifact.directory()).is_some() {
+            continue;
+        }
+        let folder = Path::new(project_root)
+            .join(".burin")
+            .join(artifact.directory());
+        for name in artifact.files_of(id) {
+            let path = folder.join(name);
+            match fs::remove_file(&path) {
+                Ok(()) => removed.push(path),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("{}: {error}", path.display())),
+            }
+        }
+    }
+    block_on(store.hard_delete(id)).map_err(|error| format!("{id}: {error}"))?;
+    Ok(removed)
 }
 
 /// Say once that what lies behind `link` was left alone.
@@ -869,6 +984,7 @@ fn rfc3339(time: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::open_chats::OpenChat;
     use crate::session_catalog::open_canonical_store;
     use harn_session_store::{AppendEvent, SessionEventKind};
 
@@ -1148,10 +1264,7 @@ mod tests {
         let now = SystemTime::now();
         let old = seed_session(&root);
         set_times(&root, &old, now, 4000, 4000);
-        let forever = HistoryRetentionConfig {
-            retention_days: KEEP_FOREVER,
-        };
-        sweep_project(&root, &forever, now);
+        sweep_project(&root, &FOREVER, now);
         assert!(session_exists(&root, &old));
     }
 
@@ -1161,13 +1274,67 @@ mod tests {
         let root = dir.to_string_lossy().into_owned();
         let chat = seed_session(&root);
         let deleted = seed_sub_session(&root, &chat);
-        {
-            let store = open_canonical_store(canonical_session_store_path(&root)).unwrap();
-            block_on(store.soft_delete(&deleted)).unwrap();
-        }
+        mark_deleted(&root, &deleted);
         sweep(&root, SystemTime::now());
         assert!(!session_exists(&root, &deleted));
         assert!(session_exists(&root, &chat));
+    }
+
+    const FOREVER: HistoryRetentionConfig = HistoryRetentionConfig {
+        retention_days: KEEP_FOREVER,
+    };
+
+    /// Marks a chat as deleted without removing it, as Harn's local server can.
+    fn mark_deleted(root: &str, id: &str) {
+        let store = open_canonical_store(canonical_session_store_path(root)).unwrap();
+        block_on(store.soft_delete(id)).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_chat_goes_even_when_history_is_kept_forever() {
+        let dir = tempdir();
+        let root = dir.to_string_lossy().into_owned();
+        let (deleted, chat) = (seed_session(&root), seed_session(&root));
+        mark_deleted(&root, &deleted);
+        let files = |id: &str| {
+            [
+                dir.join(format!(".burin/conversations/{id}.feedback.jsonl")),
+                dir.join(format!(".burin/logs/{id}.md")),
+            ]
+        };
+        let now = SystemTime::now();
+        for path in files(&deleted).iter().chain(&files(&chat)) {
+            touch_with_age(path, now, days(0));
+        }
+
+        let receipt = sweep_project(&root, &FOREVER, now);
+
+        assert_eq!(receipt.session_store.hard_deleted, 1, "{receipt:?}");
+        assert!(!session_exists(&root, &deleted));
+        assert!(files(&deleted).iter().all(|path| !path.exists()));
+        assert!(session_exists(&root, &chat));
+        assert!(files(&chat).iter().all(|path| path.exists()));
+    }
+
+    #[test]
+    fn a_deleted_chat_stays_while_a_window_of_either_app_has_it_open() {
+        for program in [OpenIn::Terminal, OpenIn::MacApp] {
+            for config in [FOREVER, HistoryRetentionConfig::default()] {
+                let dir = tempdir();
+                let root = dir.to_string_lossy().into_owned();
+                let chat = seed_session(&root);
+                mark_deleted(&root, &chat);
+                let much_later = SystemTime::now() + days(400);
+
+                let window = OpenChat::claim(&root, &chat, program).expect("window");
+                sweep_project(&root, &config, much_later);
+                assert!(session_exists(&root, &chat), "{program:?}");
+
+                drop(window);
+                sweep_project(&root, &config, much_later);
+                assert!(!session_exists(&root, &chat), "{program:?}");
+            }
+        }
     }
 
     #[test]
@@ -1308,6 +1475,40 @@ mod tests {
         "conversations/0d5f2c1e-3b4a-4c5d-8e6f-7a8b9c0d1e2f.feedback.jsonl.lock",
         "conversations/0D5F2C1E-3B4A-4C5D-8E6F-7A8B9C0D1E2F.json",
     ];
+
+    #[test]
+    fn a_chat_open_in_another_window_survives_every_cleanup() {
+        let dir = tempdir();
+        let root = dir.to_string_lossy().into_owned();
+        let parent = seed_session(&root);
+        let open = seed_sub_session(&root, &parent);
+        let other = seed_session(&root);
+        let window = OpenChat::claim(&root, &open, OpenIn::Terminal).expect("window");
+        let much_later = SystemTime::now() + days(400);
+
+        sweep(&root, much_later);
+        assert!(session_exists(&root, &open));
+        assert!(session_exists(&root, &parent), "its parts stay with it");
+        assert!(!session_exists(&root, &other));
+
+        let notes = dir.join(format!(".burin/conversations/{open}.feedback.jsonl"));
+        touch_with_age(&notes, much_later, days(0));
+        let in_mac_app = seed_session(&root);
+        let mac_window = OpenChat::claim(&root, &in_mac_app, OpenIn::MacApp).expect("window");
+        let summary = clear_project(&root, None, much_later).summary();
+        assert!(session_exists(&root, &open));
+        assert!(session_exists(&root, &in_mac_app));
+        assert!(notes.exists());
+        for place in ["a terminal window", "the Mac app"] {
+            let note = format!("1 conversation(s) open in {place}. To remove them, close them");
+            assert!(summary.contains(&note), "{summary}");
+        }
+
+        drop((window, mac_window));
+        clear_project(&root, None, much_later);
+        assert!(!session_exists(&root, &open));
+        assert!(!notes.exists());
+    }
 
     #[test]
     fn clear_keeps_the_files_of_the_open_conversation() {

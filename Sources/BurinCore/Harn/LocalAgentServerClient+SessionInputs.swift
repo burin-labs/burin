@@ -25,6 +25,12 @@ extension LocalAgentServerClient {
             throw HarnVMError.sessionInputTransferFailed
         }
     }
+
+    private static func livePathComponent(_ value: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?#")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
 }
 
 enum SessionInputTransfer {

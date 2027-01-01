@@ -51,36 +51,6 @@ impl fmt::Display for McpItemKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct McpAllowlistItem {
-    pub server: String,
-    pub kind: McpItemKind,
-    pub name: String,
-    pub enabled: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpAllowlist {
-    #[serde(default = "default_schema_version")]
-    pub schema_version: u32,
-    #[serde(default = "default_true")]
-    pub default_enabled: bool,
-    #[serde(default)]
-    pub items: Vec<McpAllowlistItem>,
-}
-
-impl Default for McpAllowlist {
-    fn default() -> Self {
-        Self {
-            schema_version: MCP_ALLOWLIST_SCHEMA_VERSION,
-            default_enabled: true,
-            items: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct McpCatalog {
     pub schema_version: u32,
     pub default_enabled: bool,
@@ -187,14 +157,6 @@ impl McpStdioServerConfig {
     }
 }
 
-fn default_schema_version() -> u32 {
-    MCP_ALLOWLIST_SCHEMA_VERSION
-}
-
-fn default_true() -> bool {
-    true
-}
-
 pub fn user_mcp_config_path() -> Result<PathBuf, String> {
     paths::config_dir()
         .map(|dir| dir.join("mcp.json"))
@@ -209,9 +171,8 @@ pub fn project_mcp_config_path(project_root: &str) -> PathBuf {
 /// workspace or a folder that is not trusted. Each server listed there is a
 /// command Harn starts when a turn begins.
 pub(crate) fn readable_project_mcp_config_path(project_root: &str) -> Option<PathBuf> {
-    (crate::workspace_authority::project_config_readable()
-        && crate::workspace_trust::allows_project_programs(project_root.as_ref()))
-    .then(|| project_mcp_config_path(project_root))
+    crate::workspace_authority::project_config_readable(project_root.as_ref())
+        .then(|| project_mcp_config_path(project_root))
 }
 
 pub fn load_catalog_request(project_root: &str) -> Result<Value, String> {

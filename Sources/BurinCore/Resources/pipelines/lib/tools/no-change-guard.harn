@@ -1,0 +1,171 @@
+// lib/tools/no-change-guard.harn
+//
+// "Don't change anything" is a limit on dispatch. The task-intent classifier
+// decides what the person's latest words mean; this file only applies it, so a
+// person who says it mid-run is obeyed from the next tool call on. An
+// unclassified request limits nothing. Where a person can answer, a request that
+// leaves it open is asked about before the first change (change-consent.harn).
+import { shell_command_from_argv } from "std/command"
+import { GitCommandRequest, git_command_plan } from "std/git"
+import { host_pipeline_input } from "../host/runtime"
+import { person_allows_changes } from "../runtime/change-consent"
+import {
+  active_task_intent,
+  task_intent_confident,
+  task_intent_forbids_file_changes,
+  task_intent_needs_shell_or_network,
+  task_intent_requires_workspace_write,
+} from "../runtime/task-intent"
+import { tool_annotations_registry } from "./annotations"
+import {
+  burin_read_only_command_error,
+  burin_read_only_command_refusal,
+  burin_read_only_run_args_refusal,
+} from "./run-policy-read-only"
+import { burin_tool_args } from "./tool-call-shape"
+
+const FILE_WRITE_CAPABILITIES: list<string> = ["write_text", "apply_edit", "delete"]
+
+/** The argument that carries the person's request to a worker, by tool. */
+const WORKER_REQUEST_ARGS: dict = {start_worker: "task", steer_worker: "text"}
+
+/** Whether one of Burin's own tools writes the project's files, by its registry entry. */
+fn writes_project_files(annotations: dict) -> bool {
+  const workspace = annotations?.capabilities?.workspace ?? []
+  return (annotations?.capabilities?.workers ?? []).contains("merge")
+    || FILE_WRITE_CAPABILITIES.any({ capability -> workspace.contains(capability) })
+}
+
+/** A worker reads only what it is sent, so it is sent the person's limit too. */
+fn with_limit_for_worker(fs: HarnessFs, call: dict, arg: string) -> dict {
+  const args = burin_tool_args(call)
+  const limit = fs.render_prompt("prompts/no-change-guard/worker-limit.harn.prompt", {}).trim()
+  const limited = args + {[arg]: "${to_string(args[arg] ?? "")}\n\n${limit}"}
+  return call + {tool_args: limited, arguments: limited}
+}
+
+/** The refusal the model reads, naming what was not done. */
+fn no_change_refusal(fs: HarnessFs, action: string) -> string {
+  return fs.render_prompt("prompts/no-change-guard/refused.harn.prompt", {action: action}).trim()
+}
+
+fn not_agreed_refusal(fs: HarnessFs, action: string) -> string {
+  return fs.render_prompt("prompts/no-change-guard/not-agreed.harn.prompt", {action: action}).trim()
+}
+
+/** The result a refused call returns in place of its own. */
+fn refused_result(call: dict, message: string, summary: string) -> dict {
+  const tool_name = to_string(call?.tool_name ?? "")
+  return {
+    ok: false,
+    status: "blocked",
+    tool_name: tool_name,
+    tool_call_id: call?.call_id,
+    arguments: burin_tool_args(call),
+    result: message,
+    rendered_result: message,
+    observation: "[result of ${tool_name}]\n${message}\n[end of ${tool_name} result]\n",
+    error: message,
+    error_category: "permission_denied",
+    audit: {
+      summary: summary,
+      layers: [{name: "with_no_change_instruction", status: "refused"}],
+    },
+  }
+}
+
+/**
+ * Whether the person leaves open if files may change and can be asked. A tool
+ * that is no file change for certain (a worker, a connected tool, a program run
+ * for its output) never raises the question.
+ */
+fn must_ask(harness: Harness, intent: dict, call: dict) -> bool {
+  const tool_name = to_string(call?.tool_name ?? "")
+  const changes_files = if tool_name == "run" || tool_name == "git" {
+    command_refusal(tool_name, burin_tool_args(call), true) != nil
+  } else {
+    writes_project_files(tool_annotations_registry()[tool_name] ?? {})
+  }
+  return changes_files && task_intent_confident(intent)
+    && !task_intent_requires_workspace_write(intent)
+    && host_pipeline_input(harness.env)?.question_ui_available == true
+}
+
+/**
+ * Why a command is refused when no file may change, or nil. With
+ * `runs_programs` the request also needs a program's output ("don't edit
+ * anything, just run the tests"), so only commands that change files are.
+ */
+fn command_refusal(tool_name: string, args: dict, runs_programs: bool) -> string? {
+  if tool_name == "run" {
+    return burin_read_only_run_args_refusal(args, runs_programs)
+  }
+  // A request the planner rejects reaches the git tool, which explains it.
+  const plan = try {
+    git_command_plan(schema_expect(args, schema_of(GitCommandRequest)))
+  } catch {
+    nil
+  }
+  if !(plan?.mutating ?? false) {
+    return nil
+  }
+  return burin_read_only_command_refusal(shell_command_from_argv(plan.argv), runs_programs)
+}
+
+/**
+ * Refuse file changes, and pass the limit to workers, while the person's latest words forbid them.
+ */
+pub fn with_no_change_instruction(harness: Harness) {
+  return { call, next ->
+    const tool_name = to_string(call?.tool_name ?? "")
+    const own = tool_annotations_registry()[tool_name]
+    const worker_arg = WORKER_REQUEST_ARGS[tool_name]
+    const marks = call?.annotations
+    const connected_change = own == nil
+      && (marks?.destructiveHint == true || marks?.readOnlyHint == false)
+    // What the strictest reading allows needs no classifier, so a plain read
+    // never waits for one.
+    const command = tool_name == "run" || tool_name == "git"
+    const may_change = if command {
+      command_refusal(tool_name, burin_tool_args(call), false) != nil
+    } else {
+      worker_arg != nil || connected_change || writes_project_files(own ?? {})
+    }
+    if !may_change {
+      return next(call)
+    }
+    const intent = active_task_intent(harness)
+    if !task_intent_forbids_file_changes(intent) {
+      if must_ask(harness, intent, call)
+        && !person_allows_changes(harness, to_string(call?.turn?.session_id ?? "")) {
+        return refused_result(
+          call,
+          not_agreed_refusal(harness.fs, tool_name),
+          "refused: the person did not agree to file changes",
+        )
+      }
+      return next(call)
+    }
+    if worker_arg != nil {
+      return next(with_limit_for_worker(harness.fs, call, worker_arg))
+    }
+    // A connected tool says only that it changes something, so a request that
+    // needs an outside action ("edit nothing, just file the ticket") keeps it.
+    if connected_change && task_intent_needs_shell_or_network(intent) {
+      return next(call)
+    }
+    let message = no_change_refusal(harness.fs, tool_name)
+    if command {
+      const reason = command_refusal(
+        tool_name,
+        burin_tool_args(call),
+        task_intent_needs_shell_or_network(intent),
+      )
+      if reason == nil {
+        return next(call)
+      }
+      message = burin_read_only_command_error(harness.fs, reason)
+    }
+    return refused_result(call, message, "refused: the person said not to change files")
+  }
+}

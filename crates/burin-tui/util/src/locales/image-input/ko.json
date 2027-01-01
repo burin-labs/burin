@@ -1,0 +1,6 @@
+{
+  "Removed the attached images.": "첨부한 이미지를 제거했습니다.",
+  "The current model": "현재 모델",
+  "{current} cannot see images. Your image is still attached. Choose a model that can with /model, or type /image remove.": "{current}은(는) 이미지를 볼 수 없습니다. 이미지는 아직 첨부되어 있습니다. /model로 이미지를 볼 수 있는 모델을 선택하거나 /image remove를 입력하세요.",
+  "{current} cannot see images. Your image is still attached. Press Ctrl+P to switch to {label}, or type /image remove.": "{current}은(는) 이미지를 볼 수 없습니다. 이미지는 아직 첨부되어 있습니다. Ctrl+P를 눌러 {label}(으)로 전환하거나 /image remove를 입력하세요."
+}

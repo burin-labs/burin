@@ -176,9 +176,6 @@ class LSPManager: ObservableObject {
                 trackedLSPPids[serverId, default: []].insert(pid)
             }
             lspLog.info("[LSP] \(serverName) started successfully")
-            NotificationManager.shared.addNotification(
-                .success("LSP server started: \(serverName)")
-            )
             return true
         } catch {
             await client.stop()

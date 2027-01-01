@@ -30,10 +30,6 @@ public struct ProviderCredentialProjection: Sendable, Equatable {
     public let granted: [String: String]
     public let omitted: [ProviderCredentialOmission]
 
-    public var omittedEnvKeys: [String] {
-        omitted.map(\.envKey).sorted()
-    }
-
     public var isStagingFailure: Bool {
         omitted.contains { $0.kind == .stagingFailed }
     }

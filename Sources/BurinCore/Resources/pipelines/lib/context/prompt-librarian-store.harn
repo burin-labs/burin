@@ -620,49 +620,6 @@ pub fn prompt_librarian_set_opted_out(
   return {opted_out: opted_out}
 }
 
-pub fn prompt_librarian_record_override(
-  harness: Harness,
-  id: string,
-  workspace_root: string = host_project_root(harness),
-) -> dict {
-  const root = pl_text(workspace_root)
-  const fragment_id = pl_text(id)
-  if root == "" {
-    return {is_error: true, error: "workspace_root is required"}
-  }
-  if !pl_valid_id(fragment_id) {
-    return {is_error: true, error: pl_invalid_id_error(fragment_id)}
-  }
-  const state = prompt_librarian_state(harness, root)
-  const existing = pl_state_utility(state)[fragment_id] ?? {}
-  const score = to_float(existing?.score ?? 1.0) * 0.5
-  const override_count = to_int(existing?.overrideCount ?? existing?.override_count ?? 0) + 1
-  const injection_count = to_int(existing?.injectionCount ?? existing?.injection_count ?? 0)
-  let utility = pl_state_utility(state)
-  let entry = {injectionCount: injection_count, overrideCount: override_count, score: score}
-  if existing?.lastInjectedAt != nil || existing?.last_injected_at != nil {
-    entry = entry
-      + {lastInjectedAt: pl_date(existing?.lastInjectedAt ?? existing?.last_injected_at)}
-  }
-  utility = utility + {[fragment_id]: entry}
-  const saved = pl_save_error(
-    pl_save_state(
-      harness,
-      root,
-      pl_state_with_parts(
-        state,
-        utility,
-        pl_state_session_fragments(state),
-        pl_state_opted_out(state),
-      ),
-    ),
-  )
-  if saved != "" {
-    return {is_error: true, error: saved}
-  }
-  return {score: score, override_count: override_count}
-}
-
 pub fn prompt_librarian_evict_below_floor(
   harness: Harness,
   workspace_root: string = host_project_root(harness),

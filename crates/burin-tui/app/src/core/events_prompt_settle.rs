@@ -37,7 +37,14 @@ pub(super) fn settle_prompt_result(app: &mut App, result: &Value) {
             TurnOutcome::Completed
         }
     };
+    let goal = app.turn_acc.goal_outcome.clone();
+    let cancelled = outcome == TurnOutcome::Cancelled;
+    let completed = outcome == TurnOutcome::Completed;
     finish_turn(app, outcome);
+    if let Some(goal) = goal.filter(|_| !cancelled) {
+        // A stop already holds the status line with its reason.
+        crate::core::goal_outcome::present(app, &goal, completed);
+    }
 }
 
 /// Settle the running turn from its failure, for either kind of turn.

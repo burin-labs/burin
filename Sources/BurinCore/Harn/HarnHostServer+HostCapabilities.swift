@@ -241,6 +241,13 @@ extension HarnHostServer {
         return .object(object)
     }
 
+    /// Say whether a person can answer a question here, whatever the payload says.
+    private func withQuestionSurface(_ payload: ACPValue) async -> ACPValue {
+        guard var object = payload.objectValue else { return payload }
+        object["question_ui_available"] = await .bool(delegate.agentCanAskQuestion())
+        return .object(object)
+    }
+
     /// Fill in the host-owned `connected_services` key.
     ///
     /// Which connectors the agent may use is a machine-global host fact — it
@@ -720,7 +727,8 @@ extension HarnHostServer {
                     op: "pipeline_input",
                     params: params
                 ) ?? self.defaultRuntimePipelineInput()
-                let delivered = await self.withHostOwnedConnectedServices(self.withHostOwnedUserLanguage(payload))
+                let hosted = await self.withQuestionSurface(self.withHostOwnedUserLanguage(payload))
+                let delivered = await self.withHostOwnedConnectedServices(hosted)
                 self.recordPipelineInput(delivered)
                 return delivered
             },

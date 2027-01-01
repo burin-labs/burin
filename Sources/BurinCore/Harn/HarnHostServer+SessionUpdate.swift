@@ -628,10 +628,6 @@ extension HarnHostServer {
         return nil
     }
 
-    private func firstInt(in objects: [[String: ACPValue]?], keys: [String]) -> Int? {
-        firstValue(in: objects, keys: keys)?.intValue
-    }
-
     private func firstObject(
         in objects: [[String: ACPValue]?],
         keys: [String]

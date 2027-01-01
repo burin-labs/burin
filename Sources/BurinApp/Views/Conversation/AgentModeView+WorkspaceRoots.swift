@@ -42,14 +42,7 @@ extension AgentModeView {
 
     private func launchHandoff(targetPath: String, scopeAlert: ScopeAlertReminderContext?) {
         let envelope = makeHandoffEnvelope(targetPath: targetPath, scopeAlert: scopeAlert)
-        if HandoffLaunchStore.shared.launch(envelope) {
-            NotificationManager.shared.addNotification(
-                .success(
-                    "Opening handoff window",
-                    detail: URL(fileURLWithPath: envelope.targetPrimaryPath, isDirectory: true).lastPathComponent
-                )
-            )
-        }
+        HandoffLaunchStore.shared.launch(envelope)
     }
 
     private func makeHandoffEnvelope(

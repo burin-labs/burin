@@ -434,9 +434,8 @@ pub fn render_status(report: &ConnectStatusReport) -> String {
     lines.join("\n")
 }
 
-/// Render a setup plan as plain lines, mirroring the SwiftUI
-/// `ConnectorSetupPlanRenderer`. This SURFACES the command for the user to run;
-/// it never executes interactive auth.
+/// Render a setup plan as plain lines. This SURFACES the command for the user
+/// to run; it never executes interactive auth.
 pub fn render_setup_plan(plan: &ConnectorSetupPlan) -> String {
     let mut lines = vec![format!(
         "{}: {}",

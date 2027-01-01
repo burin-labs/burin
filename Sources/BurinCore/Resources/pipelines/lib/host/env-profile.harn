@@ -342,36 +342,6 @@ pub fn env_profile_from_value(value: unknown) -> EnvironmentProfile? {
   }
 }
 
-/**
- * Replace the setup-command projection while preserving every other profile
- * fact. Eval provisioning adds a small set of fixture-only commands through
- * this owner so the typed profile is never reopened with dictionary merging.
- */
-pub fn env_profile_with_setup_commands(
-  profile: EnvironmentProfile,
-  value: unknown,
-) -> EnvironmentProfile {
-  const setup_commands = env_profile_normalize_commands(value)
-  guard setup_commands != nil else {
-    throw "environment profile setup commands are malformed"
-  }
-  return EnvironmentProfile {
-    schemaVersion: profile.schemaVersion,
-    packageManagers: profile.packageManagers,
-    runtimes: profile.runtimes,
-    setupCommands: setup_commands,
-    testCommands: profile.testCommands,
-    serviceCommands: profile.serviceCommands,
-    checkCommands: profile.checkCommands,
-    conventionFiles: profile.conventionFiles,
-    lockFiles: profile.lockFiles,
-    containerRequirements: profile.containerRequirements,
-    artifactPolicies: profile.artifactPolicies,
-    concurrencyGuards: profile.concurrencyGuards,
-    mcpConfigPolicy: profile.mcpConfigPolicy,
-  }
-}
-
 fn env_profile_empty() -> EnvironmentProfile {
   return EnvironmentProfile {
     schemaVersion: 1,

@@ -226,6 +226,7 @@ pub struct App {
     /// session id has to follow `session_id` when a session is loaded. Both
     /// are app-loop facts, so the app owns the binding.
     pub session_control: Option<session_control::SessionControlBinding>,
+    shown_chat: Option<open_chat::ShownChat>,
     /// Whether the connected Harn runtime advertised ACP `session/load`.
     pub session_load_supported: bool,
     /// Whether the active Harn route advertises image prompt support (ACP
@@ -360,6 +361,10 @@ pub struct App {
     /// whether a hosted provider credential exists. The trust and
     /// saved-destination facts are read fresh when the card is due.
     pub first_run_hosted_credential: bool,
+    /// Whether this start asks where requests run at all.
+    pub first_run_asks_destination: bool,
+    /// Nothing could answer at startup, and the folder's `.env` waits for trust.
+    pub awaits_folder_keys: bool,
     pub model_suggestion: Option<burin_host_core::ModelRoute>,
     pub model_suggestion_providers: Vec<String>,
     pub model_after_privacy_restart: Option<burin_host_core::ModelRoute>,
@@ -437,6 +442,8 @@ pub struct App {
     /// Set by `/restart-harn`; the interactive owner loop tears down the
     /// in-process ACP transport and reloads the current session.
     pub restart_harn_requested: bool,
+    /// The folder was trusted during a turn: reconnect once that turn ends.
+    pub restart_after_turn: bool,
     /// Follows the folder's trust, which another window can take away.
     pub trust_watch: Option<burin_tui_util::workspace_trust::TrustWatch>,
     /// A reply was stopped because of that, and the person still has to be
@@ -725,6 +732,7 @@ mod host_config;
 mod mcp;
 mod model_select;
 mod notices;
+mod open_chat;
 mod overlays;
 pub(crate) mod project_permissions;
 mod prompt_deliveries;
@@ -830,6 +838,7 @@ impl App {
             ready_indicator_active: false,
             session_control_rx: None,
             session_control: None,
+            shown_chat: None,
             session_load_supported: true,
             image_input_supported: true,
             pending_session_load: None,
@@ -867,6 +876,8 @@ impl App {
             workspace_trust_prompted: false,
             github_login_can_be_offered: false,
             first_run_hosted_credential: false,
+            first_run_asks_destination: false,
+            awaits_folder_keys: false,
             model_suggestion: None,
             model_suggestion_providers: Vec::new(),
             model_after_privacy_restart: None,
@@ -903,6 +914,7 @@ impl App {
             should_quit: false,
             quit_store_cleanup: None,
             restart_harn_requested: false,
+            restart_after_turn: false,
             trust_watch: None,
             stopped_for_lost_trust: false,
             pending_privacy_edit: None,

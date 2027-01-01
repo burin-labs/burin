@@ -16,7 +16,7 @@ import {
   record_completion_receipt,
   record_completion_receipt_contract,
 } from "../../pipelines/lib/runtime/completion-receipt"
-import { task_completion_requirement_contract } from "../../pipelines/lib/runtime/task-requirements"
+import { acceptance_contract } from "./acceptance_contract_fixture"
 import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
 import { fixture_repo, with_repository } from "./repository_commit_checks_test_helpers"
 
@@ -139,15 +139,7 @@ pub fn observe_loop(
           acceptance_items: items,
         },
       )
-      const contract: CompletionRequirementContract = task_completion_requirement_contract(
-        items,
-        if declared_verifier {
-          VERIFY
-        } else {
-          ""
-        },
-      )
-        ?? {requirements: []}
+      const contract: CompletionRequirementContract = acceptance_contract(items, declared_verifier)
       record_completion_receipt_contract(harness.runtime, sid, contract)
       const captured = with_repository(
         harness.testing,

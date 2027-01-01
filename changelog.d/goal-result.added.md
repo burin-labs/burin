@@ -1,0 +1,1 @@
+- A finished reply says whether its goal was met, partly met or not met.

@@ -314,6 +314,8 @@ class HoverTooltipNSView: NSView {
 
 class HoverTooltipWindow: NSPanel {
     static var current: HoverTooltipWindow?
+    /// Asked for with a key, so letting go of Command must not close it.
+    private(set) var isAtCaret = false
 
     init(content: HoverTooltipContent, at point: NSPoint, in parentWindow: NSWindow) {
         super.init(
@@ -374,11 +376,33 @@ class HoverTooltipWindow: NSPanel {
     }
 
     static func show(markdown: String, at point: NSPoint, in parentWindow: NSWindow, language: String? = nil) {
+        show(HoverMarkdownParser.parse(markdown, language: language), at: point, in: parentWindow)
+    }
+
+    private static func show(_ content: HoverTooltipContent, at point: NSPoint, in parentWindow: NSWindow) {
         dismiss()
-        let content = HoverMarkdownParser.parse(markdown, language: language)
         guard !content.sections.isEmpty else { return }
         current = HoverTooltipWindow(content: content, at: point, in: parentWindow)
         current?.orderFront(nil)
+    }
+
+    /// What a command found out, at the caret of the editor in use.
+    static func showAtCaret(_ content: HoverTooltipContent, of textView: NSTextView? = nil) {
+        guard let textView = textView ?? NSApp.keyWindow?.firstResponder as? NativeEditorTextView,
+              let window = textView.window else { return }
+        let caret = textView.firstRect(forCharacterRange: textView.selectedRange(), actualRange: nil)
+        show(content, at: NSPoint(x: caret.minX, y: caret.maxY), in: window)
+        current?.isAtCaret = true
+    }
+
+    /// One line that closes by itself, or earlier at the next key.
+    static func showAnswer(_ answer: String, of textView: NSTextView? = nil) {
+        showAtCaret(HoverTooltipContent(symbolName: "", sections: [.documentation(answer)]), of: textView)
+        BurinAccessibilityAnnouncementCenter.announce(answer)
+        let shown = current
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            if let shown, shown === current { dismiss() }
+        }
     }
 
     /// Leaves a box alone that another window is showing.
