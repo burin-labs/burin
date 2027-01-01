@@ -34,6 +34,7 @@ fn run_readiness_case(
         .env("HOME", root)
         .env("BURIN_HOME", root.join(".burin"))
         .env("BURIN_SKIP_KEYCHAIN", "1")
+        .env("BURIN_TEST_KEYS_ONLY", "1")
         .env("PATH", "/usr/bin:/bin")
         .env("BURIN_PROVIDER_CATALOG", catalog)
         .env("LOCAL_LLM_BASE_URL", "http://127.0.0.1:1")
