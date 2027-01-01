@@ -71,11 +71,10 @@ extension ConversationManager {
         let isLost = replyTrust?.wasTrusted == true && isTrusted == false
         let stops = (isProcessing || admittingTurn) && (isLost || activeVMBridge?.outlivesFolderTrust == true)
         if stops {
-            let (bridge, host) = (activeVMBridge, runtimeState.activeTranscriptHost)
+            let bridge = activeVMBridge
             let usedTools = entries.reversed().prefix { $0.kind != .userMessage }.contains { $0.kind == .toolCall }
             cancelCurrentOperation()
             bridge?.endPrograms()
-            host?.endTerminals()
             workspaceRuntime.retire()
             appendConversationSystemEntry(usedTools ? "\(Self.stoppedWithoutTrust) \(Self.serverMayStillRun)" : Self.stoppedWithoutTrust)
         }
