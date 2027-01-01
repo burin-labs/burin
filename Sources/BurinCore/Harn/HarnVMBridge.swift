@@ -389,10 +389,10 @@ public final class HarnVMBridge: @unchecked Sendable {
         // then withholds it from ordinary children through its environment owner.
         childEnvironment[PrivacyProfile.hostBoundaryEnvironmentKey] = boundary
         process.environment = childEnvironment
-        mirrorHarnStderrVerbose = Self.isVerboseHarnStderrMirroringEnabled(
-            environment: childEnvironment
-        )
+        mirrorHarnStderrVerbose = Self.isVerboseHarnStderrMirroringEnabled(environment: childEnvironment)
 
+        // An answer can be written after the program closed its end. That must not end this process.
+        ProcessSignalSupport.ignoreSIGPIPE()
         try turnAdmission.perform(for: launchTurnID) { try ChildProcessLaunch.launch(process) }
         ProcessSignalSupport.isolateInOwnProcessGroup(pid: process.processIdentifier)
         startReading()
