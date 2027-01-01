@@ -788,7 +788,6 @@
   "↓ {below} more line below",
   "↓ {below} more lines below",
   "⏱ pace: {label}",
-  "⚙ runtime, {}",
   "⚠ Files changed: {count}; not verified. Run a check or /review to inspect.",
   "✓ Verified — `{command}` passed.",
   "✗ Verify failed: `{command}` — fix before relying on this turn.",

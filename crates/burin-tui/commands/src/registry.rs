@@ -263,13 +263,6 @@ pub fn is_known_slash_input(token: &str, custom: &[crate::custom::CustomSlashCom
     known_builtin || custom.iter().any(|command| is_prefix(&command.name))
 }
 
-/// Render status-aware slash help from the same registry the picker and
-/// dispatcher use.
-#[must_use]
-pub fn format_help() -> String {
-    format_help_for("")
-}
-
 /// Render slash help, optionally focused by command, alias, category, or search
 /// text.
 #[must_use]
