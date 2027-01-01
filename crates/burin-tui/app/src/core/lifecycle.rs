@@ -180,7 +180,7 @@ impl App {
     /// Whether a new card waits: for the open one, which would never get its
     /// answer, or for a key or secret being entered, whose Enter would answer
     /// the card and whose text a question would show and send.
-    pub(crate) fn card_must_wait(&self) -> bool {
+    pub fn card_must_wait(&self) -> bool {
         self.approval.is_some() || self.pending_credential_entry.is_some()
     }
 
