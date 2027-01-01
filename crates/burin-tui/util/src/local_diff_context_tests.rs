@@ -20,6 +20,7 @@ fn options(source: &str) -> LocalDiffContextOptions {
         source: source.to_string(),
         base_task: None,
         max_diff_bytes: DEFAULT_MAX_DIFF_BYTES,
+        protected: crate::protected_paths::ProtectedPaths::default(),
     }
 }
 

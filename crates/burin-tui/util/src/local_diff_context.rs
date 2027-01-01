@@ -16,6 +16,7 @@ use serde_json::json;
 
 use crate::github_context::truncate_bytes;
 use crate::github_pr_context::{GitHubPrContext, DEFAULT_MAX_DIFF_BYTES};
+use crate::protected_paths::ProtectedPaths;
 use crate::review_diff_projection::project_review_diff;
 
 const SCHEMA: &str = "burin.local_diff_trigger.v1";
@@ -26,6 +27,7 @@ pub struct LocalDiffContextOptions {
     pub source: String,
     pub base_task: Option<String>,
     pub max_diff_bytes: usize,
+    pub protected: ProtectedPaths,
 }
 
 /// Build the agent task for a local unified diff.
@@ -53,7 +55,7 @@ pub fn build_agent_task(options: &LocalDiffContextOptions) -> Result<GitHubPrCon
     } else {
         options.max_diff_bytes
     };
-    let reviewed = project_review_diff(&raw);
+    let reviewed = project_review_diff(&raw, &options.protected);
     let (diff_text, truncated) = truncate_bytes(&reviewed, max_diff_bytes);
     let stats = DiffStats::of(&raw);
     Ok(GitHubPrContext {
