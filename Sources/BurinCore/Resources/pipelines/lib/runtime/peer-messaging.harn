@@ -24,26 +24,7 @@ pub fn peer_messaging_enabled(harness: Harness) -> bool {
 }
 
 /**
- * Send a structured message to a peer session's inbox. Best-effort: returns
- * `false` when the flag is OFF, the host lacks the capability, or delivery
- * fails. `kind` is one of log/msg/question/handoff/hw/done/intent_query/
- * intent_verdict. `data` carries the optional structured payload (e.g.
- * `{paths: [...]}` for an intent_query, `{verdict: "release"}` for a verdict).
- */
-pub fn peer_message_send(
-  harness: Harness,
-  sender: string,
-  recipient: string,
-  kind: string,
-  text: string,
-  data: dict?,
-  reply_to: string?,
-) -> bool {
-  return peer_message_send_with_id(harness, sender, recipient, kind, text, data, reply_to, "")
-}
-
-/**
- * As `peer_message_send`, but with an explicit message `id`. Used by the intent
+ * Send one message, with an explicit message `id`. Used by the intent
  * handshake so the querier KNOWS the id the responder will echo back in
  * `reply_to` (the host otherwise auto-generates the id). An empty `message_id`
  * lets the host mint one.
@@ -146,8 +127,7 @@ pub fn peer_query_intent(
     query_id,
   )
   // Bounded poll of MY inbox for the peer's reply. The responder answers on its
-  // own turn boundary / heartbeat (it drains queries via
-  // `respond_to_intent_queries`), so we poll, then `sleep` a short interval, up
+  // own turn boundary / heartbeat, so we poll, then `sleep` a short interval, up
   // to a wall-clock deadline. `sleep` is mock-aware (it advances virtual time
   // under the test clock), so this never blocks a deterministic test. An
   // unresponsive peer simply hits the deadline and returns "timeout", and the
@@ -174,48 +154,6 @@ pub fn peer_query_intent(
     harness.clock.sleep_ms(poll_interval_ms)
   }
   return "timeout"
-}
-
-/**
- * Responder side: drain any inbound `intent_query` messages and answer each with
- * an `intent_verdict`. Answers "release" when MY current hot paths no longer
- * overlap the queried paths (I have moved on), else "keep". Called on the gate
- * path and the turn-boundary heartbeat so a query is answered promptly. Returns
- * the number of queries answered.
- *
- * `my_hot_paths` is the agent's own intended-mutation glob set (the same set the
- * presence gate seeds) — a single source of truth, no new state.
- */
-pub fn respond_to_intent_queries(harness: Harness, me: string, my_hot_paths: list) -> int {
-  if !peer_messaging_enabled(harness) {
-    return 0
-  }
-  const queries = peer_message_poll(harness, me, "intent_query")
-  let answered = 0
-  for query in queries ?? [] {
-    const asker = to_string(query?.from ?? "").trim()
-    if asker == "" {
-      continue
-    }
-    const queried_paths = query?.data?.paths ?? []
-    const still_need = paths_overlap(my_hot_paths ?? [], queried_paths)
-    const verdict = if still_need {
-      "keep"
-    } else {
-      "release"
-    }
-    const _ = peer_message_send(
-      harness,
-      me,
-      asker,
-      "intent_verdict",
-      "Intent verdict for the queried paths.",
-      {verdict: verdict},
-      to_string(query?.id ?? ""),
-    )
-    answered = answered + 1
-  }
-  return answered
 }
 
 /**

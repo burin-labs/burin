@@ -72,6 +72,7 @@ final class NativeHistoryRetentionTests: XCTestCase {
     func testProjectConfigurationSweepsBeforeReadingCanonicalHistory() async {
         let steps = MutexBox<[String]>(initialState: [])
         let service = ChatHistoryService(
+            projectRoot: "/tmp/retention-order",
             canonicalSessionLoader: { _ in
                 steps.withLock { $0.append("load") }
                 return []
@@ -89,7 +90,7 @@ final class NativeHistoryRetentionTests: XCTestCase {
             }
         )
 
-        await service.configure(projectRoot: "/tmp/retention-order")
+        await service.load()
 
         XCTAssertEqual(steps.withLock { $0 }, ["sweep:/tmp/retention-order", "load"])
     }
@@ -99,6 +100,7 @@ final class NativeHistoryRetentionTests: XCTestCase {
         let steps = MutexBox<[String]>(initialState: [])
         let projectRoot = "/tmp/duplicate-retention-order"
         let service = ChatHistoryService(
+            projectRoot: projectRoot,
             canonicalSessionLoader: { _ in
                 steps.withLock { $0.append("load") }
                 return []
@@ -117,9 +119,9 @@ final class NativeHistoryRetentionTests: XCTestCase {
             }
         )
 
-        let firstConfiguration = Task { await service.configure(projectRoot: projectRoot) }
+        let firstConfiguration = Task { await service.load() }
         await gate.waitUntilSuspended()
-        let duplicateConfiguration = Task { await service.configure(projectRoot: projectRoot) }
+        let duplicateConfiguration = Task { await service.load() }
         await Task.yield()
 
         XCTAssertEqual(steps.withLock { $0 }, ["sweep:\(projectRoot)"])
@@ -130,46 +132,9 @@ final class NativeHistoryRetentionTests: XCTestCase {
 
         XCTAssertEqual(steps.withLock { $0 }, ["sweep:\(projectRoot)", "load"])
 
-        await service.configure(projectRoot: projectRoot)
+        await service.load()
 
         XCTAssertEqual(steps.withLock { $0 }, ["sweep:\(projectRoot)", "load"])
-    }
-
-    func testAStaleSweepCannotProjectTheNewProjectsHistoryUnderTheOldRoot() async {
-        let gate = AsyncTestGate()
-        let steps = MutexBox<[String]>(initialState: [])
-        let service = ChatHistoryService(
-            canonicalSessionLoader: { _ in
-                steps.withLock { $0.append("load") }
-                return []
-            },
-            retentionSweeper: { projectRoot in
-                steps.withLock { $0.append("sweep:\(projectRoot)") }
-                if projectRoot == "/tmp/project-a" {
-                    await gate.suspendUntilReleased()
-                }
-                return NativeHistoryRetentionReceipt(
-                    schemaVersion: 1,
-                    outcome: .nothingToDo,
-                    projectRoot: projectRoot,
-                    retentionDays: 30,
-                    summary: "history retention: nothing to remove",
-                    errors: []
-                )
-            }
-        )
-
-        let staleConfiguration = Task { await service.configure(projectRoot: "/tmp/project-a") }
-        await gate.waitUntilSuspended()
-        await service.configure(projectRoot: "/tmp/project-b")
-        await gate.release()
-        await staleConfiguration.value
-
-        XCTAssertEqual(service.projectRoot, "/tmp/project-b")
-        XCTAssertEqual(
-            steps.withLock { $0 },
-            ["sweep:/tmp/project-a", "sweep:/tmp/project-b", "load"]
-        )
     }
 }
 

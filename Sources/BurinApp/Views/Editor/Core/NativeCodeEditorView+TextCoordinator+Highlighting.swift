@@ -101,6 +101,14 @@ extension NativeCodeEditorView.Coordinator {
     }
 
     func applyFoldVisuals() {
+        guard let documentView else { return layOutFolds() }
+        documentView.keepingPlace {
+            layOutFolds()
+            return []
+        }
+    }
+
+    private func layOutFolds() {
         guard let textView,
               let textStorage = textView.textStorage,
               let layoutManager = textView.layoutManager,

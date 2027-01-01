@@ -28,27 +28,6 @@ pub type ReviewOwnershipRegistry = {
   contracts: list<ReviewOwnershipContract>,
 }
 
-/** Resolution is per file; repository-level fallback never invents a module owner. */
-pub type ReviewOwnershipResolution = {
-  repository: string,
-  granularity: "owner" | "repository",
-  basis: "owner_risk" | "repository_fallback" | "label_light" | "label_thorough",
-  depth: ReviewOwnershipDepth,
-  owner: string?,
-  labelOverride: "light" | "thorough" | nil,
-}
-
-/** The source census is visible even when no Burin owner map applies. */
-pub type ReviewOwnershipCensus = {
-  granularity: "owner" | "repository",
-  planned: int,
-  owned: int,
-  unowned: list<string>,
-  owners: list<string>,
-  depth: ReviewOwnershipDepth,
-  basis: string,
-}
-
 /** One routed source group. Its diff contains paths from exactly one owner. */
 pub type ReviewOwnershipDiffGroup = {
   owner: string,
@@ -96,21 +75,4 @@ pub type ReviewOwnershipExecutionCensus = {
   joinsFailed: int,
   contractIds: list<string>,
   failedJoinIds: list<string>,
-}
-
-/** Tracked-path facts are measured outside the checker sandbox and passed in. */
-pub type ReviewOwnershipPathFacts = {
-  repository: string,
-  trackedCount: int,
-  reviewablePaths: list<string>,
-}
-
-pub type ReviewOwnershipCoverageReport = {
-  repository: string,
-  trackedCount: int,
-  reviewableCount: int,
-  granularity: "owner" | "repository",
-  ownedCount: int,
-  unownedPaths: list<string>,
-  depth: ReviewOwnershipDepth,
 }

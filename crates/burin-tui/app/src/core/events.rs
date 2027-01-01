@@ -36,8 +36,8 @@ use super::followups::{generate_follow_up_suggestions, turn_convergence_notice};
 use super::lifecycle::stopped_tool_call_preview;
 use super::turn_notices::{
     cancelled_turn_edit_recovery_notice, escalation_receipt_notice,
-    failed_turn_edit_recovery_notice, guidance_resolution_notice, loop_stuck_notice, review_notice,
-    stance_transition_notice, string_path,
+    failed_turn_edit_recovery_notice, guidance_protection_notice, guidance_resolution_notice,
+    loop_stuck_notice, review_notice, stance_transition_notice, string_path,
 };
 use super::{
     App, ApprovalReplyKind, ConversationPersistenceFailureStage, ConversationPersistenceState,
@@ -879,6 +879,11 @@ fn apply_agent_event(app: &mut App, params: &Value) {
                     resolution.delivered_count(),
                     resolution.omitted_count(),
                 ));
+                for file in &resolution.guidance_files {
+                    if let Some(notice) = guidance_protection_notice(&file.path, &file.skipped) {
+                        app.timeline.push_notice(notice);
+                    }
+                }
             }
             app.runtime.set_guidance_resolution(resolution);
         }
@@ -1234,7 +1239,10 @@ fn finish_turn_inner(app: &mut App, record_follow_up_metrics: bool, outcome: Tur
     // portal, feedback anchoring, and replay can see this session at all. Silent
     // persistence loss is the bug (#4480); a write failure is surfaced LOUDLY.
     if had_active_prompt {
+        // This write makes a new record where the chat's own was deleted.
+        app.warn_if_shown_chat_was_deleted();
         persist_interactive_conversation_turn(app);
+        app.note_shown_chat_is_saved();
         super::session_naming::name_session_once(app);
     }
 }

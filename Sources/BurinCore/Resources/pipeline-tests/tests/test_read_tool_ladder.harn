@@ -1,11 +1,9 @@
-// The read-tool decision procedure has one owner, and every independent surface renders it.
+// The read-tool decision procedure has one owner, and plan mode renders it.
 //
-// Six prompts used to state this ladder in six wordings, including three that
-// were assembled into the same planning turn. They agreed on the
-// rule, so nothing failed while they drifted — the wordings simply grew apart,
-// each new surface copying whichever neighbour it sat next to. Stage-local
-// planner guidance now owns the graph path; these sites are separate product
-// paths that still need the same mechanically rendered rule.
+// Several prompts once stated this ladder in their own wording and drifted
+// apart. Add any new surface that includes the ladder to `ladder_sites()`.
+const LADDER_OWNER: string = "@partials/read-tool-ladder.harn.prompt"
+
 /** Every rendered line that carries the ladder. */
 fn ladder_lines(fs: HarnessFs, asset: string, bindings: dict) -> list<string> {
   let found: list<string> = []
@@ -28,21 +26,7 @@ fn ladder_line(fs: HarnessFs, asset: string, bindings: dict) -> string {
 
 /** Each site, with the bindings its production caller passes. */
 fn ladder_sites() -> list<dict> {
-  return [
-    {
-      asset: "@partials/planner.harn.prompt",
-      bindings: {stage: "planner", allow_code_bundle: true, done_sentinel: "##DONE##"},
-    },
-    {
-      // This asset gates the whole tool-choice block on `allow_code_bundle`
-      // and rendered nothing without it long before the ladder had an owner.
-      // Binding it true is what reaches the line; leaving the gate alone is
-      // what keeps a stage that lacks the tool seeing exactly what it saw.
-      asset: "@partials/tool-call-syntax.harn.prompt",
-      bindings: {allow_code_bundle: true, done_sentinel: "##DONE##"},
-    },
-    {asset: "@prompts/mode/plan-system.harn.prompt", bindings: {}},
-  ]
+  return [{asset: "@prompts/mode/plan-system.harn.prompt", bindings: {}}]
 }
 
 /**
@@ -63,10 +47,9 @@ pipeline test_every_surface_renders_the_ladder_once(harness: Harness) {
  * teaching two rules.
  */
 pipeline test_every_surface_renders_the_same_ladder(harness: Harness) {
-  const sites = ladder_sites()
-  const first = ladder_line(harness.fs, to_string(sites[0].asset), sites[0].bindings ?? {})
-  assert(first != "", "the first site must render exactly one ladder line")
-  for site in sites {
+  const first = ladder_line(harness.fs, LADDER_OWNER, {allow_code_bundle: true})
+  assert(first != "", "the owner must render exactly one ladder line")
+  for site in ladder_sites() {
     const line = ladder_line(harness.fs, to_string(site.asset), site.bindings ?? {})
     assert(
       line == first,
@@ -85,19 +68,10 @@ pipeline test_every_surface_renders_the_same_ladder(harness: Harness) {
  * false and would silently drop the tier at every other site.
  */
 pipeline test_code_bundle_tier_is_gated_on_the_tool_being_available(harness: Harness) {
-  const asset = "@partials/planner.harn.prompt"
-  const armed = ladder_line(
-    harness.fs,
-    asset,
-    {stage: "planner", allow_code_bundle: true, done_sentinel: "##DONE##"},
-  )
+  const armed = ladder_line(harness.fs, LADDER_OWNER, {allow_code_bundle: true})
   assert(armed.contains("bundle(...)"), "the armed ladder must name bundle: ${armed}")
   assert(armed.contains("code_bundle(...)"), "the armed ladder must name code_bundle: ${armed}")
-  const withheld = ladder_line(
-    harness.fs,
-    asset,
-    {stage: "planner", allow_code_bundle: false, done_sentinel: "##DONE##"},
-  )
+  const withheld = ladder_line(harness.fs, LADDER_OWNER, {allow_code_bundle: false})
   assert(withheld.contains("bundle(...)"), "the withheld ladder still names bundle: ${withheld}")
   assert(
     !withheld.contains("code_bundle(...)"),

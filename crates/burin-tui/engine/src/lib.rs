@@ -193,7 +193,7 @@ pub use bring_up::{
 /// declare a session's environment without linking `harn-serve` themselves.
 /// Harn owns the schema; Burin only fills it in.
 pub use harn_serve::adapters::acp::AcpSessionEnvironmentConfig;
-pub use permission_policy::evaluate_permission_policy;
+pub use permission_policy::{evaluate_permission_policy, protected_paths};
 
 #[cfg(test)]
 mod external_read_roots_tests;

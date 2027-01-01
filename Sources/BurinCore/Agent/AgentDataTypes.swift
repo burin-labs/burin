@@ -44,12 +44,3 @@ public struct StructuralHints: Sendable {
         self.analogousSourceFiles = analogousSourceFiles
     }
 }
-
-public struct ExecutionResult {
-    public var filesCreated: Int = 0
-    public var filesModified: Int = 0
-    public var errors: [String] = []
-    public var rejectedEdits: [(file: String, reason: String)] = []
-
-    public init() {}
-}

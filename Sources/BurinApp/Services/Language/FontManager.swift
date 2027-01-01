@@ -19,34 +19,16 @@ class FontManager {
 
     private var registered = false
 
+    static var bundledFontURLs: [URL] {
+        BurinAppResources.bundle.urls(forResourcesWithExtension: "ttf", subdirectory: "Fonts") ?? []
+    }
+
     func registerBundledFonts() {
         guard !registered else { return }
         registered = true
-
-        let fontNames = [
-            "JetBrainsMonoNerdFontMono-Regular",
-            "JetBrainsMonoNerdFontMono-Bold",
-            "JetBrainsMonoNerdFontMono-Italic",
-            "Manrope-Variable"
-        ]
-
-        for name in fontNames {
-            // Try Bundle.main first (for .app bundles)
-            if let url = Bundle.main.url(forResource: name, withExtension: "ttf") {
-                var error: Unmanaged<CFError>?
-                CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error)
-                continue
-            }
-
-            // Try SPM-style resource path relative to source
-            let spmPath = (
-                (#filePath as NSString).deletingLastPathComponent as NSString
-            ).appendingPathComponent("../Resources/Fonts/\(name).ttf")
-            if FileManager.default.fileExists(atPath: spmPath) {
-                let fileURL = URL(fileURLWithPath: spmPath)
-                var error: Unmanaged<CFError>?
-                CTFontManagerRegisterFontsForURL(fileURL as CFURL, .process, &error)
-            }
+        // A font that is already installed on this Mac reports an error; the installed copy is used.
+        for url in Self.bundledFontURLs {
+            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
         }
     }
 

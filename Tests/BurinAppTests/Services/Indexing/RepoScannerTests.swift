@@ -354,6 +354,8 @@ final class RepoScannerTests: XCTestCase {
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
+        // Records the path rules, as every real save does. Without them the scan counts as outdated.
+        try DirectoryMetadataStore().save(to: root)
         try encoder.encode(cached).write(to: URL(fileURLWithPath: ScanResultCache.persistedPath(projectRoot: root)))
         try "let later = 2\n".write(
             toFile: (root as NSString).appendingPathComponent("later.swift"),

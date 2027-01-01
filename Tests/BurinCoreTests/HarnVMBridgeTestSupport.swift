@@ -8,13 +8,6 @@ import AcceptanceSupport
 import CollaborationEngine
 @testable import BurinCore
 
-/// Poll interval for the fake-harn stdin-log readiness loops below. Kept short
-/// (10 ms) so the many bridge tests that share these helpers converge almost as
-/// soon as the python subprocess writes its line, instead of paying up to a
-/// 50 ms quantum of dead wall-clock per check. Each helper's overall deadline
-/// (a few seconds) is unchanged, so a slow CI host still gets the same budget.
-private let fakeHarnLogPollNanoseconds: UInt64 = 10_000_000
-
 // MARK: - Helpers
 
 func makePipelineConfig() -> AgentPipelineConfig {
@@ -389,16 +382,25 @@ func makeHarnTestBridge(binaryPath: String, config: HarnVMConfig) -> HarnVMBridg
     HarnAgentTurn(binaryPath: binaryPath, config: config).bridge
 }
 
-func flowAtomNotifications(in log: URL, count: Int) async throws -> [[String: Any]] {
-    let deadline = Date().addingTimeInterval(2)
-    while Date() < deadline {
-        let notifications = try readFlowAtomNotifications(in: log)
-        if notifications.count >= count {
-            return Array(notifications.prefix(count))
-        }
-        try await Task.sleep(nanoseconds: fakeHarnLogPollNanoseconds)
+/// Waits until the fake Harn, a process of its own, has logged what a test looks for.
+/// A line may be half written when it is read; the next look sees all of it.
+private func logged<Found>(_ what: String, in log: URL, _ read: @Sendable (URL) throws -> Found?) async -> Found? {
+    await TestWait.until("\(what) in the fake Harn's log", lastSeen: fakeHarnLogMethods(in: log)) {
+        (try? read(log)) != nil
     }
-    return try readFlowAtomNotifications(in: log)
+    return try? read(log)
+}
+
+private func fakeHarnLogMethods(in log: URL) -> String {
+    guard let lines = try? readFakeHarnLog(in: log) else { return "no readable log" }
+    return lines.isEmpty ? "an empty log" : lines.map { $0["method"] as? String ?? "a reply" }.joined(separator: ", ")
+}
+
+func flowAtomNotifications(in log: URL, count: Int) async throws -> [[String: Any]] {
+    _ = await logged("\(count) flow/atom_emitted", in: log) { log in
+        try readFlowAtomNotifications(in: log).count >= count ? true : nil
+    }
+    return Array(try readFlowAtomNotifications(in: log).prefix(count))
 }
 
 func readFlowAtomNotifications(in log: URL) throws -> [[String: Any]] {
@@ -409,18 +411,7 @@ func readFlowAtomNotifications(in log: URL) throws -> [[String: Any]] {
 
 /// Wait for the first delivery `session/prompt` in the fake-harn log.
 func deliveryPromptRequest(in log: URL) async throws -> [String: Any] {
-    let deadline = Date().addingTimeInterval(2)
-    while Date() < deadline {
-        if let request = try readDeliveryPromptRequest(in: log) {
-            return request
-        }
-        try await Task.sleep(nanoseconds: fakeHarnLogPollNanoseconds)
-    }
-    if let request = try readDeliveryPromptRequest(in: log) {
-        return request
-    }
-    XCTFail("delivery session/prompt did not arrive within deadline")
-    return [:]
+    await logged("a delivery session/prompt", in: log, readDeliveryPromptRequest) ?? [:]
 }
 
 func readDeliveryPromptRequest(in log: URL) throws -> [String: Any]? {
@@ -430,18 +421,7 @@ func readDeliveryPromptRequest(in log: URL) throws -> [String: Any]? {
 }
 
 func sessionRemindNotification(in log: URL) async throws -> [String: Any] {
-    let deadline = Date().addingTimeInterval(2)
-    while Date() < deadline {
-        if let notification = try readSessionRemindNotification(in: log) {
-            return notification
-        }
-        try await Task.sleep(nanoseconds: fakeHarnLogPollNanoseconds)
-    }
-    if let notification = try readSessionRemindNotification(in: log) {
-        return notification
-    }
-    XCTFail("session/remind notification did not arrive within deadline")
-    return [:]
+    await logged("session/remind", in: log, readSessionRemindNotification) ?? [:]
 }
 
 func readSessionRemindNotification(in log: URL) throws -> [String: Any]? {
@@ -457,18 +437,7 @@ func readJSONRPCRequest(in log: URL, method: String) throws -> [String: Any]? {
 }
 
 func jsonRPCRequest(in log: URL, method: String) async throws -> [String: Any] {
-    let deadline = Date().addingTimeInterval(2)
-    while Date() < deadline {
-        if let request = try readJSONRPCRequest(in: log, method: method) {
-            return request
-        }
-        try await Task.sleep(nanoseconds: fakeHarnLogPollNanoseconds)
-    }
-    if let request = try readJSONRPCRequest(in: log, method: method) {
-        return request
-    }
-    XCTFail("\(method) request did not arrive within deadline")
-    return [:]
+    await logged("a \(method) request", in: log) { try readJSONRPCRequest(in: $0, method: method) } ?? [:]
 }
 
 func flowAtomContent(_ notification: [String: Any]) -> String? {

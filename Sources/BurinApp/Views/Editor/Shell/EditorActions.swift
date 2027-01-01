@@ -48,6 +48,7 @@ extension EditorView {
 
     func saveWithFormatting(doc: DocumentModel, path: String) async {
         let formatter = FormatterService.shared
+        doc.willSave.send()
 
         // Trim trailing whitespace before saving
         if formatter.trimTrailingWhitespace {
@@ -79,7 +80,7 @@ extension EditorView {
         guard !fileTabs.isEmpty else { return }
 
         if isHomeTabOpen, isHomeTabActive {
-            selectedFilePath = offset >= 0 ? fileTabs.first : fileTabs.last
+            openToType(offset >= 0 ? fileTabs.first : fileTabs.last)
             return
         }
 
@@ -89,7 +90,7 @@ extension EditorView {
         if isHomeTabOpen, !fileTabs.indices.contains(newIdx) {
             activateHomeDashboard()
         } else {
-            selectedFilePath = fileTabs[(newIdx + fileTabs.count) % fileTabs.count]
+            openToType(fileTabs[(newIdx + fileTabs.count) % fileTabs.count])
         }
     }
 
@@ -97,41 +98,36 @@ extension EditorView {
 
     /// Ensure a document is loaded and tracked for the given path.
     @discardableResult
-    private func ensureDocumentLoaded(for path: String) -> Bool {
-        if openDocuments[path] == nil {
-            let doc = DocumentModel(filePath: path)
-            if let error = doc.lastError {
-                NotificationManager.shared.addNotification(.error("Could not open \(doc.fileName)", detail: error))
-                if selectedFilePath == path { selectedFilePath = openTabPaths.last }
-                return false
-            }
-            openDocuments[path] = doc
+    func ensureDocumentLoaded(for path: String) -> Bool {
+        do {
+            let document = try openDocuments.open(path)
+            if let root = fileSystem.rootPath { document.projects.insert(root) }
+        } catch {
+            NotificationManager.shared.addNotification(.error("Could not open \(error.fileName)", detail: error.reason))
+            if selectedFilePath == path { selectedFilePath = openTabPaths.last }
+            return false
         }
         if !openTabPaths.contains(path) { openTabPaths.append(path) }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
         return true
     }
 
-    func restoreRecoveredFiles(_ files: [RecoverableFile]) {
+    func restoreRecoveredFiles(_ files: [RecoverableFile], of offered: [RecoverableFile]) {
+        var restored: [String] = []
         for file in files {
-            openFile(at: file.originalPath)
-            guard let doc = openDocuments[file.originalPath] else { continue }
+            let path = file.destination(openDocuments: OpenDocuments.everywhere)
+            openFile(at: path)
+            guard let doc = openDocuments[path] else { continue }
+            // One step, so that Undo brings back what was there.
             if !doc.content.isSameText(as: file.cachedContent) {
                 doc.change(to: file.cachedContent, basedOn: doc.content)
             }
+            if file.isDraft { doc.markAsUnsavedDraft() }
+            restored.append(path)
         }
-        if let first = files.first {
-            selectedFilePath = first.originalPath
-        }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
-    }
-
-    func discardRecoveredFiles(_ files: [RecoverableFile]) {
-        for file in files {
-            guard let doc = openDocuments[file.originalPath] else { continue }
-            doc.reloadFromDiskSync()
-        }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
+        if let first = restored.first { selectedFilePath = first }
+        // The text has a new copy before the old one goes.
+        UnsavedChangesManager.shared.updateCrashCopies()
+        CrashCopies.shared.restored(files, of: offered)
     }
 
     func openFile(at path: String) {
@@ -147,7 +143,7 @@ extension EditorView {
     func openFileAsPreview(at path: String) {
         // If already open as a permanent tab, just select it
         if openTabPaths.contains(path) && previewTabPath != path {
-            selectedFilePath = path
+            openToType(path)
             return
         }
         guard ensureDocumentLoaded(for: path) else { return }
@@ -163,7 +159,7 @@ extension EditorView {
 
         // Open the new file as preview
         previewTabPath = path
-        selectedFilePath = path
+        openToType(path)
     }
 
     /// Promote the current preview tab to a permanent tab.
@@ -185,10 +181,8 @@ extension EditorView {
         openTabPaths.removeAll { $0 == path }
         pinnedTabPaths.remove(path)
         if previewTabPath == path { previewTabPath = nil }
-        openDocuments[path]?.stopWatching()
-        openDocuments.removeValue(forKey: path)
-        UnsavedChangesManager.shared.openDocuments = openDocuments
-        if selectedFilePath == path { selectedFilePath = openTabPaths.last }
+        openDocuments.close(path)
+        if selectedFilePath == path { openToType(openTabPaths.last) }
         tabCloseRequest?.paths.removeAll { $0 == path }
     }
 
@@ -211,7 +205,7 @@ extension EditorView {
             removeClosedTab(path: path)
         }
         if let original = tabCloseRequest?.originalSelection, openTabPaths.contains(original) {
-            selectedFilePath = original
+            openToType(original)
         }
         tabCloseRequest = nil
     }
@@ -227,7 +221,7 @@ extension EditorView {
     }
 
     func closeOtherTabs(keeping path: String) {
-        selectedFilePath = path
+        openToType(path)
         requestTabClosures(openTabPaths.filter { $0 != path })
     }
 
@@ -252,11 +246,12 @@ extension EditorView {
         let path = UntitledFilePlanner.nextUntitledPath(
             selectedFilePath: resolvedSelectedPath,
             projectRoot: fileSystem.rootPath,
-            openDocumentPaths: Set(openDocuments.keys)
+            // A name in use in another window would open that window's file.
+            openDocumentPaths: Set(OpenDocuments.everywhere.keys)
         )
         openFile(at: path)
         openDocuments[path]?.markAsUnsavedDraft()
-        selectedFilePath = path
+        openToType(path)
     }
 
     // MARK: - New File with Content (from AI Apply)
@@ -267,13 +262,14 @@ extension EditorView {
         let path = UntitledFilePlanner.nextUntitledPath(
             selectedFilePath: resolvedSelectedPath,
             projectRoot: fileSystem.rootPath,
-            openDocumentPaths: Set(openDocuments.keys),
+            // A name in use in another window would open that window's file.
+            openDocumentPaths: Set(OpenDocuments.everywhere.keys),
             preferredExtension: ext
         )
         openFile(at: path)
         openDocuments[path]?.change(to: content, basedOn: "")
         openDocuments[path]?.markAsUnsavedDraft()
-        selectedFilePath = path
+        openToType(path)
     }
 
     private static func fileExtension(forLanguage language: String) -> String {
@@ -297,7 +293,7 @@ extension EditorView {
     // MARK: - Save All
 
     func saveAllOpenFiles() {
-        let draftPaths = openDocuments.compactMap { path, doc in
+        let draftPaths = openDocuments.all.compactMap { path, doc in
             doc.hasUnsavedChanges && doc.isUntitledDraft ? path : nil
         }
         if let firstDraftPath = draftPaths.first {
@@ -308,7 +304,7 @@ extension EditorView {
                 )
             }
         }
-        for (path, doc) in openDocuments where doc.hasUnsavedChanges && !doc.isUntitledDraft {
+        for (path, doc) in openDocuments.all where doc.hasUnsavedChanges && !doc.isUntitledDraft {
             Task { await saveWithFormatting(doc: doc, path: path) }
         }
     }
@@ -360,9 +356,9 @@ extension EditorView {
     }
 
     private func remapDraftDocument(from oldPath: String, to newPath: String) {
-        guard let doc = openDocuments.removeValue(forKey: oldPath) else { return }
+        guard let doc = openDocuments[oldPath] else { return }
         doc.prepareForFirstSave(at: newPath)
-        openDocuments[newPath] = doc
+        openDocuments.rename(oldPath, to: newPath)
         openTabPaths = openTabPaths.map { $0 == oldPath ? newPath : $0 }
         tabCloseRequest?.paths = tabCloseRequest?.paths.map { $0 == oldPath ? newPath : $0 } ?? []
 
@@ -380,7 +376,6 @@ extension EditorView {
         if let session = mergeConflictSessions.removeValue(forKey: oldPath) {
             mergeConflictSessions[newPath] = session
         }
-        UnsavedChangesManager.shared.openDocuments = openDocuments
         editorActionsLogger.info(
             "Promoted untitled draft from \(oldPath, privacy: .private(mask: .hash)) to \(newPath, privacy: .private(mask: .hash))"
         )
@@ -507,7 +502,7 @@ extension EditorView {
                                 colors: colors,
                                 action: {
                                     openFile(at: path)
-                                    selectedFilePath = path
+                                    openToType(path)
                                 }
                             )
                         }
@@ -555,7 +550,7 @@ extension EditorView {
         } else {
             fileSystem.revealFile(path: path)
             openFile(at: path)
-            selectedFilePath = path
+            openToType(path)
         }
     }
 
@@ -570,7 +565,7 @@ extension EditorView {
                 }
                 NotificationManager.shared.addNotification(.success("Pushed successfully"))
             } catch {
-                NotificationManager.shared.addNotification(.error("Push failed", detail: error.localizedDescription))
+                showFailure(String(localized: "Push failed"), error)
             }
         }
     }
@@ -584,9 +579,20 @@ extension EditorView {
                 }
                 NotificationManager.shared.addNotification(.success("Pulled successfully"))
             } catch {
-                NotificationManager.shared.addNotification(.error("Pull failed", detail: error.localizedDescription))
+                showFailure(String(localized: "Pull failed"), error)
             }
         }
+    }
+
+    /// For something the person asked for, over the window they asked in.
+    private func showFailure(_ title: String, _ error: Error) {
+        guard let window = services.window else {
+            return NotificationManager.shared.addNotification(.error(title, detail: error.localizedDescription))
+        }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = error.localizedDescription
+        alert.beginSheetModal(for: window)
     }
 
     // MARK: - Workspace State Persistence
@@ -611,6 +617,7 @@ extension EditorView {
             showMinimap: true,
             splitPanes: nil,
             pinnedTabPaths: Array(pinnedTabPaths),
+            previewTabPath: previewTabPath,
             tabStates: tabStates,
             openCanvasIds: openCanvases.map { $0.canvasId },
             activeCanvasId: activeCanvasId,
@@ -622,15 +629,40 @@ extension EditorView {
 
     func saveWorkspaceState() {
         guard let workspace = fileSystem.workspace else { return }
-        workspaceManager.save(state: currentWorkspaceState(), for: workspace)
-        // Cache unsaved content for crash recovery
-        UnsavedChangesManager.shared.cacheUnsavedContent()
+        // Until the last tabs are back, saving would lose them.
+        if restoredRoot == workspace.primary.path { workspaceManager.save(state: currentWorkspaceState(), for: workspace) }
+        UnsavedChangesManager.shared.updateCrashCopies()
     }
 
-    func restoreWorkspaceState() -> Bool {
+    /// Keeps a project's tabs for next time and closes them.
+    func leaveProjectTabs(of workspace: Workspace?) {
+        if let workspace {
+            if restoredRoot == workspace.primary.path {
+                // At once, because this project may be the next one opened again.
+                workspaceManager.saveImmediately(state: currentWorkspaceState(), for: workspace)
+            }
+            resetEditorStateForWorkspaceSwitch()
+            gitHubService.leave(workspace.primary.path)
+        }
+        restoredRoot = nil
+    }
+
+    /// Brings a project's last tabs back, once, however often and from whichever
+    /// mode it is opened. They come back behind what the user opened meanwhile.
+    func bringBackProjectTabs(of root: String) {
+        guard restoredRoot != root, fileSystem.workspace?.primary.path == root else { return }
+        restoreWorkspaceState()
+        restoredRoot = root
+        saveWorkspaceState()
+    }
+
+    private func restoreWorkspaceState() {
         guard let workspace = fileSystem.workspace,
-              let state = workspaceManager.load(for: workspace) else { return false }
+              let state = workspaceManager.load(for: workspace) else { return }
         let root = workspace.primary.path
+        // A file asked for from outside Burin opens right after this.
+        let isFileComing = conversation.pendingSystemIntegrationAction?.action.opensSpecificFile(inProject: root) == true
+        let canSelect = hasNothingOpen && !isFileComing
 
         paneSizes.fileTree = CGFloat(state.fileTreeWidth)
         paneSizes.assistant = CGFloat(state.llmPanelWidth)
@@ -640,10 +672,14 @@ extension EditorView {
         fileSystem.restoreExpandedDirectories(state.expandedDirectoryPaths)
 
         // Restore open tabs and selected file
-        for path in state.openTabPaths {
-            openFile(at: path)
+        // One preview at a time: what the person looks at now comes first.
+        let openedMeanwhile = openTabPaths
+        for path in state.openTabPaths where path != state.previewTabPath { openFile(at: path) }
+        if let preview = state.previewTabPath, state.openTabPaths.contains(preview),
+           previewTabPath == nil, !openedMeanwhile.contains(preview), ensureDocumentLoaded(for: preview) {
+            previewTabPath = preview
         }
-        if let selected = state.selectedFilePath ?? state.openTabPaths.first {
+        if canSelect, let selected = state.selectedFilePath ?? state.openTabPaths.first {
             selectedFilePath = selected
         }
 
@@ -660,7 +696,7 @@ extension EditorView {
                 }
             }
             // Scroll the selected file to its saved cursor position
-            if let selected = selectedFilePath,
+            if canSelect, let selected = selectedFilePath,
                let line = state.tabState(for: selected)?.cursorPosition {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     NotificationCenter.default.post(
@@ -672,24 +708,24 @@ extension EditorView {
             }
         }
 
-        restoreCanvasState(from: state)
+        restoreCanvasState(from: state, canSelect: canSelect)
         if state.isHomeTabOpen == true {
             isHomeTabOpen = true
             dashboardHomeViewModel.configure(projectRoot: root)
-            if state.isHomeTabActive == true {
+            if canSelect, state.isHomeTabActive == true {
                 activateHomeDashboard()
             }
         }
-        return true
     }
 
-    func openInitialProjectLandingIfNeeded() async {
+    /// Meanwhile the person may open something, or another project, which has
+    /// nothing open either and must not get this one's file.
+    func openInitialProjectLandingIfNeeded(_ opening: UUID?, of root: String?) async {
         guard hasNothingOpen else { return }
 
-        if let preferred = await fileSystem.preferredLandingFilePath() {
-            // The scan yielded the main actor, so re-check that the user has
-            // not opened something in the meantime.
-            guard hasNothingOpen else { return }
+        let preferred = await fileSystem.preferredLandingFilePath()
+        guard isStill(opening, root), hasNothingOpen else { return }
+        if let preferred {
             openFile(at: preferred)
             selectedFilePath = preferred
             projectLandingSuggestions = []
@@ -697,7 +733,7 @@ extension EditorView {
         }
 
         let suggestions = await fileSystem.landingSuggestions(limit: 3)
-        guard hasNothingOpen else { return }
+        guard isStill(opening, root), hasNothingOpen else { return }
         projectLandingSuggestions = suggestions
     }
 

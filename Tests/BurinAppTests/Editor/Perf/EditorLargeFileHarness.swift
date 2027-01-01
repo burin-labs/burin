@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import XCTest
 @testable import BurinApp
@@ -10,6 +11,7 @@ final class EditorLargeFileHarness {
     let documentView: NativeEditorDocumentView
     let coordinator: NativeCodeEditorView.Coordinator
     private(set) var hostWindow: NSWindow?
+    private var pendingViewportRecoveries = 0
 
     private let content: String
     private let nsContent: NSString
@@ -43,6 +45,7 @@ final class EditorLargeFileHarness {
         scrollView.documentView = documentView
 
         coordinator.textView = textView
+        coordinator.documentText = textView.string
         coordinator.scrollView = scrollView
         coordinator.documentView = documentView
         coordinator.gutterView = gutterView
@@ -141,6 +144,45 @@ final class EditorLargeFileHarness {
         return window
     }
 
+    /// A window that is never put on screen, so these tests run anywhere. The
+    /// editor's delays are the app's own from here on. Scroll bars that take up
+    /// width are what people with a mouse have, and some test machines.
+    func installOffscreenWindow(scrollers: NSScroller.Style) {
+        coordinator.viewportRecoveryScheduler = { [weak self] delay, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                MainActor.assumeIsolated {
+                    work()
+                    self?.pendingViewportRecoveries -= 1
+                }
+            }
+        }
+        scrollView.scrollerStyle = scrollers
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: .titled, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = scrollView
+        window.makeFirstResponder(textView)
+        hostWindow = window
+        scrollView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(scrollView.contentView.frame.width < scrollView.frame.width, scrollers == .legacy, "the scroll bar's width")
+    }
+
+    /// Until everything a change of focus schedules has run; `check` runs on the way.
+    func waitForFocusToSettle(_ check: () -> Void = {}) {
+        TestWait.oneTurn()
+        TestWait.until("the editor catch up with the focus") {
+            check()
+            return pendingViewportRecoveries == 0
+        }
+    }
+
+    /// The first line on screen and how far below the top edge it starts.
+    var screenTop: (text: String, offset: CGFloat) {
+        guard let layoutManager = textView.layoutManager else { return ("", 0) }
+        let glyph = layoutManager.glyphIndexForCharacter(at: visibleCharacters.lowerBound)
+        let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        return (firstVisibleText, line.minY + textView.textContainerOrigin.y - currentScrollOffsetY)
+    }
+
     func closeHostWindow() {
         guard let window = hostWindow else { return }
         window.orderOut(nil)
@@ -155,36 +197,8 @@ final class EditorLargeFileHarness {
 
     func simulateWindowFocusDidBecome() {
         guard let window = hostWindow else { return }
+        pendingViewportRecoveries += 1
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
-    }
-
-    func simulateWindowFocusLossAndReturn() {
-        guard let window = hostWindow else { return }
-
-        window.makeFirstResponder(nil)
-        window.resignKey()
-        simulateWindowFocusDidResign()
-        window.makeKeyAndOrderFront(nil)
-        _ = window.makeFirstResponder(textView)
-        simulateWindowFocusDidBecome()
-    }
-
-    func simulateFocusChurn(
-        iterations: Int,
-        extraOffset: CGFloat = 1200,
-        useRealWindowTransitions: Bool = false
-    ) {
-        guard iterations > 0 else { return }
-
-        for _ in 0..<iterations {
-            forceOverscrollPastBottomWithoutViewportSync(extra: extraOffset)
-            if useRealWindowTransitions {
-                simulateWindowFocusLossAndReturn()
-            } else {
-                simulateWindowFocusDidResign()
-                simulateWindowFocusDidBecome()
-            }
-        }
     }
 
     func renderFirstScreen() {
@@ -214,6 +228,25 @@ final class EditorLargeFileHarness {
         scrollView.setFrameSize(NSSize(width: width, height: scrollView.frame.height))
         scrollView.tile()
         documentView.syncLayoutToViewport()
+    }
+
+    func insert(_ text: String, at location: Int) {
+        textView.replaceCharacters(in: NSRange(location: location, length: 0), with: text)
+        textView.didChangeText()
+    }
+
+    /// Forces the whole layout in one call, outside the app's own gradual one.
+    func layOutWholeFile() {
+        guard let container = textView.textContainer else { return }
+        textView.layoutManager?.ensureLayout(for: container)
+    }
+
+    func isOnScreen(_ character: Int) -> Bool { visibleCharacters.contains(character) }
+
+    /// The first line on screen, as it reads now.
+    var firstVisibleText: String {
+        let text = textView.string as NSString
+        return text.substring(with: text.lineRange(for: NSRange(location: visibleCharacters.lowerBound, length: 0)))
     }
 
     func insertAtEnd(_ text: String) {
@@ -261,11 +294,6 @@ final class EditorLargeFileHarness {
     }
 
     func setScrollOffsetY(_ offsetY: CGFloat) {
-        scrollView.contentView.scroll(to: NSPoint(x: 0, y: offsetY))
-        scrollView.reflectScrolledClipView(scrollView.contentView)
-    }
-
-    func setSystemScrollOffsetY(_ offsetY: CGFloat) {
         scrollView.contentView.scroll(to: NSPoint(x: 0, y: offsetY))
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
@@ -326,12 +354,15 @@ final class EditorLargeFileHarness {
 
     /// Runs the main loop until the whole file is laid out. A slow machine
     /// needs far longer than a fast one, so this waits for it to happen.
-    func finishLayout(timeout: TimeInterval = 60, file: StaticString = #filePath, line: UInt = #line) {
+    func finishLayout(timeout: TimeInterval = 60, file: StaticString = #filePath, line: UInt = #line, _ check: () -> Void = {}) {
         let start = Date()
         let deadline = start.addingTimeInterval(timeout)
         while unlaidCharacter != nil, Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            check()
         }
+        // The last slice still has to give the document its final height.
+        TestWait.steady("the document's height", file: file, line: line) { documentHeight }
         print("Layout of \(nsContent.length) characters finished after \(String(format: "%.2f", -start.timeIntervalSinceNow)) s")
         XCTAssertNil(unlaidCharacter, "the file was never fully laid out", file: file, line: line)
     }

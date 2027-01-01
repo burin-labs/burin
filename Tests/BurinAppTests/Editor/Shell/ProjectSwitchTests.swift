@@ -1,0 +1,201 @@
+import AcceptanceSupport
+import BurinCore
+import XCTest
+@testable import BurinApp
+
+/// Opening another project before the last one has finished opening must not
+/// cost either of them the tabs it had.
+@MainActor
+final class ProjectSwitchTests: XCTestCase {
+    /// Holds the opening of a project until the test lets it go on.
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: Set<String> = []
+        private var open: Set<String> = []
+
+        func pass(_ project: String) {
+            lock.withLock { _ = waiting.insert(project) }
+            while !lock.withLock({ open.contains(project) }) { usleep(5000) }
+        }
+
+        func holds(_ project: String) -> Bool { lock.withLock { waiting.contains(project) && !open.contains(project) } }
+        func letGo(_ project: String) { lock.withLock { _ = open.insert(project) } }
+    }
+
+    private let gate = Gate()
+    private var window: MountedEditorWindow!
+    private var folder: URL!
+    private var savedDetector: RunConfigurationManager.ConfigurationDetector?
+
+    /// Two projects with saved tabs, and a window with neither open.
+    private func openWindow(fileSystem: FileSystemModel = FileSystemModel()) throws {
+        AccessibilityProbe.enable()
+        folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ProjectSwitch-\(UUID().uuidString)").resolvingSymlinksInPath()
+        for project in ["first", "second"] {
+            try FileManager.default.createDirectory(at: folder.appendingPathComponent(project), withIntermediateDirectories: true)
+            for name in ["a.txt", "b.txt", "c.txt"] {
+                try name.write(toFile: path(project, name), atomically: true, encoding: .utf8)
+            }
+            var state = WorkspaceState.empty
+            state.openTabPaths = savedTabs(project)
+            state.selectedFilePath = path(project, "b.txt")
+            WorkspaceStateManager.shared.saveImmediately(state: state, for: Workspace(primaryPath: path(project)))
+        }
+        savedDetector = RunConfigurationManager.shared.detectConfigurations
+        RunConfigurationManager.shared.detectConfigurations = { [gate] in gate.pass($0); return [] }
+        window = try MountedEditorWindow(opensProject: false, fileSystem: fileSystem)
+        window.settle(0.5)
+    }
+
+    override func tearDown() async throws {
+        guard folder != nil else { return }
+        for project in ["first", "second"] {
+            gate.letGo(path(project))
+            WorkspaceStateManager.shared.clear(for: Workspace(primaryPath: path(project)))
+        }
+        if let savedDetector { RunConfigurationManager.shared.detectConfigurations = savedDetector }
+        window?.close()
+        window = nil
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    func testAProjectLeftWhileItOpensKeepsItsTabs() throws {
+        try openWindow()
+        open("first")
+        choose("first", "c.txt")
+        open("second")
+        letASaveFinish()
+        XCTAssertTrue(Set(savedTabs(inFileOf: "first")).isSuperset(of: savedTabs("first")))
+
+        finishBoth()
+    }
+
+    func testTheProjectLeftDoesNotEndTheOpeningOfTheNext() throws {
+        try openWindow()
+        open("first")
+        open("second")
+        gate.letGo(path("first"))
+        window.settle(0.5)
+        XCTAssertTrue(saysItIsOpening(), "the first project ended the opening of the second")
+        choose("second", "c.txt")
+        letASaveFinish()
+        XCTAssertEqual(savedTabs(inFileOf: "second"), savedTabs("second"), "saved before its tabs were back")
+
+        finishBoth()
+        XCTAssertEqual(window.services.selection.path, path("second", "c.txt"))
+    }
+
+    func testGoingStraightBackKeepsATabOpenedJustBefore() throws {
+        try openWindow()
+        gate.letGo(path("first"))
+        window.fileSystem.openFolder(at: path("first"))
+        TestWait.until("the first project's tabs") { isOpen("first", "b.txt") }
+        choose("first", "c.txt")
+        open("second")
+        window.fileSystem.openFolder(at: path("first"))
+        TestWait.until("the first project's tabs again") { isOpen("first", "b.txt") }
+        XCTAssertTrue(isOpen("first", "c.txt"))
+    }
+
+    /// The project left has no saved tabs, so Burin looks for a file to show first.
+    func testAFileFoundForTheProjectLeftStaysOutOfTheNext() throws {
+        let search = Gate()
+        try openWindow(fileSystem: FileSystemModel(preferredLandingScanner: { root in
+            search.pass(root)
+            return root + "/a.txt"
+        }))
+        WorkspaceStateManager.shared.clear(for: Workspace(primaryPath: path("first")))
+        gate.letGo(path("first"))
+        window.fileSystem.openFolder(at: path("first"))
+        TestWait.until("the search for a first file") { search.holds(path("first")) }
+
+        open("second")
+        search.letGo(path("first"))
+        window.settle(0.5)
+        XCTAssertNil(window.services.selection.path)
+
+        gate.letGo(path("second"))
+        TestWait.until("the second project's tabs") { isOpen("second", "b.txt") }
+        letASaveFinish()
+        XCTAssertEqual(window.services.selection.path, path("second", "b.txt"))
+        XCTAssertEqual(savedTabs(inFileOf: "second"), savedTabs("second"))
+    }
+
+    /// Its review would be out of sight of the project it is about.
+    func testAPullRequestClosesWithItsProject() throws {
+        try openWindow()
+        try closesItsPullRequest(whenLeaving: "first")
+    }
+
+    func testAPullRequestClosesWithAProjectOpenedThroughALink() throws {
+        try openWindow()
+        try FileManager.default.createSymbolicLink(atPath: path("linked"), withDestinationPath: path("first"))
+        defer { gate.letGo(path("linked")) }
+        try closesItsPullRequest(whenLeaving: "linked")
+    }
+
+    private func closesItsPullRequest(whenLeaving project: String) throws {
+        open(project)
+        let service = window.services.gitHubService
+        let root = try XCTUnwrap(window.fileSystem.rootPath)
+        var isDetected = false
+        // As its panel does when it shows.
+        Task { await service.detectRepo(projectRoot: root); isDetected = true }
+        TestWait.until("the repository looked up") { isDetected }
+        let json = """
+        {"id": 1, "number": 7, "title": "A change", "state": "open", "user": {"id": 1, "login": "someone", "avatar_url": ""},
+         "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+         "head": {"ref": "change", "sha": "abc"}, "base": {"ref": "main", "sha": "def", "repo": {"full_name": "example/first"}}}
+        """
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        service.open(try decoder.decode(GitHubPR.self, from: Data(json.utf8)))
+        window.settle(0.3)
+        XCTAssertNotNil(service.review)
+
+        open("second")
+        TestWait.until("the pull request closed") { service.review == nil }
+    }
+
+    private func path(_ project: String, _ name: String = "") -> String {
+        folder.appendingPathComponent(project).appendingPathComponent(name).standardizedFileURL.path
+    }
+
+    private func savedTabs(_ project: String) -> [String] { ["a.txt", "b.txt"].map { path(project, $0) } }
+
+    private func savedTabs(inFileOf project: String) -> [String] {
+        WorkspaceStateManager.shared.load(for: Workspace(primaryPath: path(project)))?.openTabPaths ?? []
+    }
+
+    private func isOpen(_ project: String, _ name: String) -> Bool { window.services.documents[path(project, name)] != nil }
+
+    private func open(_ project: String) {
+        XCTAssertTrue(window.fileSystem.openFolder(at: path(project)))
+        TestWait.until("the \(project) project opening") { gate.holds(path(project)) }
+    }
+
+    private func choose(_ project: String, _ name: String) {
+        window.services.selection.path = path(project, name)
+        TestWait.until("the chosen file") { isOpen(project, name) }
+    }
+
+    private func saysItIsOpening() -> Bool {
+        let hosting = window.hosting
+        guard let frame = hosting.window?.convertToScreen(hosting.convert(hosting.bounds, to: nil)) else { return false }
+        return AccessibilityProbe.texts(in: hosting, inside: frame).contains(L10n.ProjectLanding.opening)
+    }
+
+    /// Tabs are saved one second after they change.
+    private func letASaveFinish() { window.settle(2) }
+
+    private func finishBoth() {
+        gate.letGo(path("first"))
+        gate.letGo(path("second"))
+        TestWait.until("the second project's tabs") { isOpen("second", "a.txt") && isOpen("second", "b.txt") }
+        letASaveFinish()
+        for project in ["first", "second"] {
+            XCTAssertTrue(Set(savedTabs(inFileOf: project)).isSuperset(of: savedTabs(project)), "\(project) lost tabs")
+        }
+    }
+}

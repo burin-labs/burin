@@ -1,0 +1,1 @@
+- Burin now ends when its terminal is gone, also when the system sends no signal. Before, it could stay behind and keep a processor core busy.

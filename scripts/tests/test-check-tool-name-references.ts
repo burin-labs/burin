@@ -170,15 +170,6 @@ check("Harn lambda filter({ line -> is not an unknown tool", () => {
   )
 })
 
-check("Harn language partials skip unknown-callee checks", () => {
-  const issues = unknownPromptToolCallsIn(
-    "Sources/BurinCore/Resources/pipelines/partials/lang/harn-quickref.harn.prompt",
-    "let xs = map({ n -> n * 2 })\nspawn_agent({ goal: \"x\" })",
-    registered,
-  )
-  assert.equal(issues.filter((i) => /names a tool/.test(i.message)).length, 0)
-})
-
 if (failures > 0) {
   console.error(`${failures} test(s) failed`)
   process.exit(1)

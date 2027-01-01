@@ -28,47 +28,33 @@ extension EditorView {
             return
         }
 
-        if let oldWorkspace {
-            workspaceManager.save(state: currentWorkspaceState(), for: oldWorkspace)
-            ChatHistoryService.shared.flushPendingSave()
-        }
-
-        if oldRoot != nil {
-            resetEditorStateForWorkspaceSwitch()
-        }
-
-        isOpeningProject = newRoot != nil
-        defer { isOpeningProject = false }
+        if oldWorkspace != nil { conversation.chatHistory.flushPendingSave() }
+        leaveProjectTabs(of: oldWorkspace)
+        let opening = beginOpening(newRoot)
+        defer { finishOpening(opening) }
 
         await configureConversation()
-        guard fileSystem.workspace?.primary.path == newRoot else { return }
+        guard isStill(opening, newRoot) else { return }
         configuredConversationRoot = newRoot
         if let workspace = newWorkspace {
             await configureServices(for: workspace)
+            guard isStill(opening, newRoot) else { return }
             seedPendingHandoffIfNeeded(for: workspace)
         }
 
-        let shouldOpenTargetFileOnly = newRoot.map { root in
+        let isFileComing = newRoot.map { root in
             conversation.pendingSystemIntegrationAction?.action.opensSpecificFile(inProject: root) == true
         } ?? false
-        let restoredWorkspace = shouldOpenTargetFileOnly ? false : restoreWorkspaceState()
+        if let newRoot { bringBackProjectTabs(of: newRoot) }
         applyAutomationBootstrapIfNeeded()
-        if !shouldOpenTargetFileOnly && (!restoredWorkspace || (
-            selectedFilePath == nil &&
-            openTabPaths.isEmpty &&
-            activeCanvasId == nil &&
-            activeMultibufferId == nil &&
-            !isHomeTabActive
-        )) {
-            await openInitialProjectLandingIfNeeded()
-        }
+        if !isFileComing { await openInitialProjectLandingIfNeeded(opening, of: newRoot) }
+        guard isStill(opening, newRoot) else { return }
 
-        if CrashDetectionService.shared.previousSessionCrashed {
-            let files = CrashDetectionService.shared.recoverableFiles()
-            if !files.isEmpty {
-                recoverableFiles = files
-                showRecoveryPrompt = true
-            }
+        if let newRoot {
+            let left = await CrashCopies.shared.left(in: newRoot)
+            guard isStill(opening, newRoot) else { return }
+            recoverableFiles = left
+            showRecoveryPrompt = !left.isEmpty
         }
 
         finishProjectBinding(newWorkspace)
@@ -90,14 +76,12 @@ extension EditorView {
         guard let workspace = fileSystem.workspace else { return }
         conversation.stopIfTrustWasTakenAway()
         await configureConversation()
+        guard fileSystem.workspace?.primary.path == workspace.primary.path else { return }
         await configureServices(for: workspace)
     }
 
     func resetEditorStateForWorkspaceSwitch() {
-        for path in openTabPaths {
-            openDocuments[path]?.stopWatching()
-        }
-        openDocuments = [:]
+        openDocuments.closeAll()
         openTabPaths = []
         pinnedTabPaths = []
         previewTabPath = nil
@@ -110,6 +94,7 @@ extension EditorView {
         isHomeTabOpen = false
         isHomeTabActive = false
         dashboardHomeViewModel.configure(projectRoot: nil)
+        conversation.worktreeInfo = nil
         isEnriching = false
         dismissEnrichmentPrompt()
         enrichmentEstimate = nil
@@ -127,12 +112,11 @@ extension EditorView {
             WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
         }
         TestRunnerService.shared.detectTestRunner(projectRoot: root)
-        UnsavedChangesManager.shared.projectRoot = root
-        await ChatHistoryService.shared.configure(projectRoot: root)
+        await conversation.chatHistory.load()
         guard fileSystem.workspace?.primary.path == root,
-              ChatHistoryService.shared.projectRoot == root else { return }
-        if ChatHistoryService.shared.conversations.isEmpty {
-            ChatHistoryService.shared.createConversation()
+              conversation.chatHistory.isFor(root) else { return }
+        if conversation.chatHistory.conversations.isEmpty {
+            conversation.chatHistory.createConversation()
         }
         // Evaluate the preconditions a turn depends on while the user is still
         // orienting. The runtime check stages a copy of the package projection
@@ -149,14 +133,8 @@ extension EditorView {
         }
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()
-        CoverageService.shared.configure(projectRoot: root)
         recentProjects.recordProject(path: root, name: workspace.primary.displayName)
-        if secrets.hasGitHubToken {
-            gitHubService.configure(token: secrets.githubToken)
-            Task { await gitHubService.detectRepo(projectRoot: root) }
-        }
         canvasStore = getOrCreateCanvasStore(projectRoot: root)
-        ACPBridge.shared.configure(projectRoot: root)
         extensionRegistry.scan(projectRoot: root, workspaceTrust: trustLevel)
         for entry in extensionRegistry.contributions(ofKind: ContributionKind.theme) {
             guard let file = entry.contribution.config["file"]?.stringValue else { continue }
@@ -187,9 +165,7 @@ extension EditorView {
 
     func handleOpenTabPathsChanged(_: [String]) {
         saveWorkspaceState()
-        UnsavedChangesManager.shared.openDocuments = openDocuments
         EditorStateProvider.shared.openTabPaths = openTabPaths
-        EditorStateProvider.shared.unsavedPaths = Set(openDocuments.filter { $0.value.hasUnsavedChanges }.map { $0.key })
         publishAutomationSnapshot()
     }
 
@@ -228,7 +204,7 @@ extension EditorView {
             if let path = notification.userInfo?["filePath"] as? String {
                 let resolved = resolveWorkspaceRelativePath(path)
                 fileSystem.revealFile(path: resolved)
-                selectedFilePath = resolved
+                show(resolved, askedBy: notification)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .openPromptTemplateSpan)) { notification in
@@ -249,7 +225,7 @@ extension EditorView {
                     )
                     let resolved = resolveWorkspaceRelativePath(span.templateUri)
                     fileSystem.revealFile(path: resolved)
-                    selectedFilePath = resolved
+                    openToType(resolved)
                     // Let the document load before addressing its native editor.
                     try? await Task.sleep(nanoseconds: 100_000_000)
                     let location: [AnyHashable: Any] = [
@@ -316,7 +292,7 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .fileTreeOpenPermanent)) { notification in
             if let path = notification.userInfo?["path"] as? String {
                 openFile(at: path)
-                selectedFilePath = path
+                openToType(path)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .previewTabPromote)) { notification in
@@ -325,6 +301,11 @@ extension EditorView {
                 promotePreviewTab()
             }
         }
+    }
+
+    /// Agents post the same notification, and must not take the keyboard.
+    func show(_ path: String, askedBy notification: Notification) {
+        if notification.userInfo?[Notification.isFromPerson] as? Bool == true { openToType(path) } else { selectedFilePath = path }
     }
 
     func resolveWorkspaceRelativePath(_ path: String) -> String {
@@ -384,15 +365,16 @@ extension EditorView {
             runSelectedConfiguration: launchPreferredRunConfiguration
         ))
         .onReceive(NotificationCenter.default.publisher(for: .toggleSidebar)) { _ in
-            showLLMPanel.toggle()
+            paneSizes.toggle(.agent, &showLLMPanel)
         }
         .onReceive(NotificationCenter.default.publisher(for: .toggleFileSidebar)) { _ in
-            showFileSidebar.toggle()
+            paneSizes.toggle(.fileTree, &showFileSidebar)
         }
         .modifier(DebugObserversModifier(
             debugBar: $debugBar,
             isDebugging: debugManager.isDebugging,
             showSessionPane: $showSessionPane,
+            paneSizes: paneSizes,
             showTerminal: $showTerminal,
             bottomPanelTab: $bottomPanelTab,
             layoutPreference: $layoutPreference,

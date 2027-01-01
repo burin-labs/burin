@@ -28,8 +28,12 @@ pub struct EnvironmentDiagnosisProbe {
   reason: string?
 }
 
-/** The finite installed-vs-declared runtime comparison vocabulary. */
-pub type EnvironmentDiagnosisVersionStatus = "match" | "mismatch" | "tool-missing"
+/**
+ * The finite installed-vs-declared runtime comparison vocabulary. `unknown`
+ * means the version was not learned, for example because the program did not
+ * answer in time. It is neither a match nor a gap to repair.
+ */
+pub type EnvironmentDiagnosisVersionStatus = "match" | "mismatch" | "tool-missing" | "unknown"
 
 /**
  * Runtime-version fact map. `tool` is a Harn reserved keyword and cannot be a
@@ -72,32 +76,10 @@ pub struct EnvironmentDiagnosis {
 const ENV_DIAGNOSE_LOCALE_ENV = {LC_MESSAGES: "C", DOTNET_CLI_UI_LANGUAGE: "en"}
 
 const ENV_DIAGNOSE_VERSION_SPECS = [
-  {
-    tool: "ruby",
-    declared_from: ".ruby-version",
-    command: "ruby --version",
-    pattern: "ruby\\s+(\\d+\\.\\d+\\.\\d+)",
-  },
-  {
-    tool: "node",
-    declared_from: ".nvmrc",
-    command: "node --version",
-    pattern: "v?(\\d+\\.\\d+\\.\\d+)",
-  },
-  {
-    tool: "python",
-    declared_from: ".python-version",
-    command: "",
-    pattern: "Python\\s+(\\d+\\.\\d+\\.\\d+)",
-  },
+  {tool: "ruby", declared_from: ".ruby-version", pattern: "ruby\\s+(\\d+\\.\\d+\\.\\d+)"},
+  {tool: "node", declared_from: ".nvmrc", pattern: "v?(\\d+\\.\\d+\\.\\d+)"},
+  {tool: "python", declared_from: ".python-version", pattern: "Python\\s+(\\d+\\.\\d+\\.\\d+)"},
 ]
-
-fn env_diagnose_version_command(harness: Harness, spec: dict) -> string {
-  if spec?.tool == "python" {
-    return resolve_logical_executable(harness, "python") + " --version"
-  }
-  return to_string(spec?.command ?? "")
-}
 
 const ENV_DIAGNOSE_DEPENDENCY_MARKERS = [
   {ecosystem: "node", lockfile: "package.json", missing_marker: "node_modules"},
@@ -266,7 +248,8 @@ pub fn env_diagnose_first_executable_token(command: string) -> string? {
   return nil
 }
 
-fn env_diagnose_executable_exists(harness: Harness, root: string, executable: string) -> bool {
+/** Whether the executable is on this host, or nil when the lookup gave no answer. */
+fn env_diagnose_executable_exists(harness: Harness, root: string, executable: string) -> bool? {
   if executable.contains("/") || executable.contains("\\") {
     const path = if starts_with(executable, "/") {
       executable
@@ -281,7 +264,10 @@ fn env_diagnose_executable_exists(harness: Harness, root: string, executable: st
     "command -v ${shell_quote_arg(harness.system, executable)}",
     3000,
   )
-  return result.exit_code == 0 && result.stdout.trim() != ""
+  if result.answer == "no_answer" {
+    return nil
+  }
+  return result.answer == "answered" && result.stdout.trim() != ""
 }
 
 fn env_diagnose_verify_probe(
@@ -303,9 +289,9 @@ fn env_diagnose_verify_probe(
     triedPaths: nil,
     scope: nil,
     served: nil,
-    reason: nil,
+    reason: found == nil ? "the lookup did not answer, so this was not measured" : nil,
   }
-  if found {
+  if found != false {
     return EnvironmentDiagnosisVerifyProbe {probes: [probe], missing_tools: []}
   }
   return EnvironmentDiagnosisVerifyProbe {
@@ -337,20 +323,26 @@ fn env_diagnose_version_facts(
     if !declared {
       continue
     }
-    const probe = env_diagnose_run_shell(
+    const probe = host_process_probe(
       harness.tools,
       root,
-      env_diagnose_version_command(harness, spec),
-      5000,
+      {
+        mode: "argv",
+        argv: [resolve_logical_executable(harness, spec.tool), "--version"],
+        timeout_ms: 5000,
+        env: ENV_DIAGNOSE_LOCALE_ENV,
+        env_mode: "patch",
+      },
     )
-    const output = probe.stdout
     let installed = ""
-    if probe.exit_code == 0 {
-      const captures = regex_captures(to_string(spec.pattern), output)
+    if probe.answer == "answered" {
+      const captures = regex_captures(to_string(spec.pattern), probe.stdout)
       installed = to_string((captures[0]?.groups ?? [])[0] ?? "")
     }
-    const status: EnvironmentDiagnosisVersionStatus = if !installed {
+    const status: EnvironmentDiagnosisVersionStatus = if probe.answer == "missing" {
       "tool-missing"
+    } else if !installed {
+      "unknown"
     } else if installed == declared
       || starts_with(installed, "${declared}.") {
       "match"
@@ -365,14 +357,21 @@ fn env_diagnose_version_facts(
           declared: declared,
           installed: if installed {
             installed
-          } else {
+          } else if status == "tool-missing" {
             "missing"
+          } else {
+            "unknown"
           },
           status: status,
         },
       ]
   }
   return facts
+}
+
+/** A measured gap. An `unknown` version asks nobody to install anything. */
+fn env_diagnose_version_is_gap(fact: EnvironmentDiagnosisVersionFact) -> bool {
+  return ["mismatch", "tool-missing"].contains(fact["status"])
 }
 
 // --- Uninstalled declared dependencies ---------------------------------------------
@@ -516,7 +515,7 @@ fn env_diagnose_recommendations(
   }
   let broken_runtime_tools: list<string> = []
   for fact in versions {
-    if fact["status"] != "match" {
+    if env_diagnose_version_is_gap(fact) {
       const tool_name = fact["tool"]
       if tool_name && !broken_runtime_tools.contains(tool_name) {
         broken_runtime_tools = broken_runtime_tools + [tool_name]
@@ -608,7 +607,7 @@ pub fn env_diagnose(
   )
   let version_blockers = false
   for fact in versions {
-    if ["mismatch", "tool-missing"].contains(fact["status"]) {
+    if env_diagnose_version_is_gap(fact) {
       version_blockers = true
     }
   }

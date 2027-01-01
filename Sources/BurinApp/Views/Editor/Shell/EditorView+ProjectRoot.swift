@@ -11,11 +11,28 @@ import BurinCore
 extension EditorView {
     // MARK: - Workspace Change
 
-    func handleWorkspaceChange(_ newWorkspace: Workspace?) async {
-        isOpeningProject = newWorkspace != nil
-        defer { isOpeningProject = false }
+    func beginOpening(_ root: String?) -> UUID? {
+        opening = root.map { _ in UUID() }
+        return opening
+    }
+
+    func finishOpening(_ mine: UUID?) {
+        if opening == mine { opening = nil }
+    }
+
+    /// Whether the window still wants the project this handler opens.
+    func isStill(_ mine: UUID?, _ root: String?) -> Bool {
+        opening == mine && fileSystem.workspace?.primary.path == root
+    }
+
+    /// Agent mode's counterpart of `handleWorkspaceChanged`. Both are the same
+    /// project when only its trust or its folders changed.
+    func handleWorkspaceChange(from oldWorkspace: Workspace?, to newWorkspace: Workspace?) async {
+        if oldWorkspace?.primary.path != newWorkspace?.primary.path { leaveProjectTabs(of: oldWorkspace) }
+        let opening = beginOpening(newWorkspace?.primary.path)
+        defer { finishOpening(opening) }
         await configureConversation()
-        guard fileSystem.workspace?.primary.path == newWorkspace?.primary.path else { return }
+        guard isStill(opening, newWorkspace?.primary.path) else { return }
         configuredConversationRoot = newWorkspace?.primary.path
         guard let workspace = newWorkspace else { return }
         let root = workspace.primary.path
@@ -25,28 +42,23 @@ extension EditorView {
         if trustLevel.allowsProjectCapabilities {
             WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
         }
-        await ChatHistoryService.shared.configure(projectRoot: root)
-        guard fileSystem.workspace?.primary.path == root,
-              ChatHistoryService.shared.projectRoot == root else { return }
-        if ChatHistoryService.shared.conversations.isEmpty {
-            ChatHistoryService.shared.createConversation()
+        await conversation.chatHistory.load()
+        guard isStill(opening, root),
+              conversation.chatHistory.isFor(root) else { return }
+        if conversation.chatHistory.conversations.isEmpty {
+            conversation.chatHistory.createConversation()
         }
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()
-
-        CoverageService.shared.configure(projectRoot: root)
         recentProjects.recordProject(
             path: root,
             name: workspace.primary.displayName
         )
-        if secrets.hasGitHubToken {
-            gitHubService.configure(token: secrets.githubToken)
-            Task { await gitHubService.detectRepo(projectRoot: root) }
-        }
 
         // Detect worktree context and propagate to agent
         Task {
             let ctx = await gitService.detectWorktreeContext(at: root)
+            guard fileSystem.workspace?.primary.path == root else { return }
             if ctx.isWorktree, let mainPath = ctx.mainRepoPath {
                 conversation.worktreeInfo = WorktreeContext(
                     isWorktree: true,
@@ -58,6 +70,7 @@ extension EditorView {
                 conversation.worktreeInfo = nil
             }
         }
+        bringBackProjectTabs(of: root) // for when the user leaves agent mode
         finishProjectBinding(workspace)
         drainPendingSystemIntegrationAction()
     }
@@ -66,17 +79,17 @@ extension EditorView {
 
     @ViewBuilder
     var prPanelContent: some View {
-        if let pr = selectedPR {
+        if let review = gitHubService.review {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    Button(action: { selectedPR = nil }, label: {
+                    Button(action: { gitHubService.open(nil) }, label: {
                         Image(systemName: "chevron.left")
                             .font(.burin(BurinFontSize.label))
                             .foregroundColor(.secondary)
                     })
                     .buttonStyle(.plain)
 
-                    Text("PR #\(pr.number)")
+                    Text("PR #\(review.pullRequest.number)")
                         .font(.burin(BurinFontSize.body, weight: .medium))
                         .foregroundColor(.primary)
                     Spacer()
@@ -85,12 +98,18 @@ extension EditorView {
                 .padding(.vertical, 6)
                 Divider()
 
-                GitHubPRDetailView(pr: pr, gitHubService: gitHubService)
+                GitHubPRDetailView(
+                    review: review, gitHubService: gitHubService,
+                    conversation: conversation, sessionReadiness: services.sessionReadiness
+                ) { pullRequest in
+                    if conversation.startReviewWithAITurn(of: pullRequest) { showPRPanel = false }
+                }
+                .id(ObjectIdentifier(review))
             }
         } else {
             GitHubPRListView(
                 gitHubService: gitHubService,
-                selectedPR: $selectedPR
+                projectRoot: fileSystem.rootPath
             )
         }
     }

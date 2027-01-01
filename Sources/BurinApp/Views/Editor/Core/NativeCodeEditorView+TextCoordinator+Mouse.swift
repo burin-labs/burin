@@ -2,9 +2,8 @@
 //  NativeCodeEditorView+TextCoordinator+Mouse.swift
 //  burin
 //
-//  Mouse and hover handlers for the text-view coordinator: focus-viewport
-//  recovery on window deactivation, scroll-to-line helpers, cmd-click goto
-//  definition, column-select, plus the hover-tooltip and cmd-hover-underline
+//  Mouse and hover handlers for the text-view coordinator: scroll-to-line
+//  helpers, cmd-click goto definition, column-select, plus the hover-tooltip and cmd-hover-underline
 //  pipelines that drive the LSP definition preview.
 //
 
@@ -13,52 +12,6 @@ import LSPClient
 import SwiftUI
 
 extension NativeCodeEditorView.Coordinator {
-    func captureAndPreserveFocusViewport() {
-        guard let scrollView else { return }
-        focusTransitionOrigin = scrollView.contentView.bounds.origin
-    }
-
-    func restoreFocusViewportAfterDelay(
-        count: Int,
-        phase: Int = 0,
-        includeAnimationFrame: Bool = false
-    ) {
-        guard count > phase,
-              let focusOrigin = focusTransitionOrigin,
-              let scrollView else { return }
-
-        let delay = includeAnimationFrame ? TimeInterval(phase) * 0.05 : 0
-        viewportRecoveryScheduler(delay) { [weak self] in
-            guard let self,
-                  let focusTransitionOrigin,
-                  focusTransitionOrigin == focusOrigin,
-                  self.scrollView === scrollView,
-                  let textView = self.textView,
-                  textView.window != nil
-            else { return }
-
-            let clampedOrigin = self.clampedScrollOrigin(focusOrigin, in: scrollView)
-            scrollView.contentView.scroll(to: clampedOrigin)
-            scrollView.reflectScrolledClipView(scrollView.contentView)
-            scrollView.verticalScroller?.needsDisplay = true
-            if phase + 1 < count {
-                self.restoreFocusViewportAfterDelay(count: count, phase: phase + 1, includeAnimationFrame: includeAnimationFrame)
-            } else {
-                self.focusTransitionOrigin = nil
-            }
-        }
-    }
-
-    private func clampedScrollOrigin(_ origin: NSPoint, in scrollView: NSScrollView) -> NSPoint {
-        let documentHeight = scrollView.documentView?.frame.height ?? 0
-        let clipHeight = scrollView.contentView.bounds.height
-        let maxOffsetY = max(0, documentHeight - clipHeight)
-        return NSPoint(
-            x: origin.x,
-            y: min(max(0, origin.y), maxOffsetY)
-        )
-    }
-
     func scrollToLine(_ line: Int, in textView: NSTextView) {
         guard let lineRange = characterRange(forLine: line, in: textView) else { return }
         let caret = NSRange(location: lineRange.location, length: 0)
@@ -365,6 +318,7 @@ extension NativeCodeEditorView.Coordinator {
         hoverTimer?.invalidate()
         hoverTimer = nil
         lastHoverCharIndex = -1
+        hoverRequest += 1
     }
 
     private func showHoverTooltip(at point: NSPoint, charIndex: Int, in textView: NSTextView) {
@@ -372,9 +326,10 @@ extension NativeCodeEditorView.Coordinator {
               let filePath else { return }
 
         let pos = textView.lspPosition(at: charIndex)
+        let request = hoverRequest
         Task { @MainActor in
             guard let result = await LSPManager.shared.hover(path: filePath, line: pos.line, character: pos.character),
-                  let window = textView.window else { return }
+                  let window = textView.window, self.hoverRequest == request else { return }
 
             let viewPoint = textView.convert(point, to: nil)
             let screenPoint = window.convertPoint(toScreen: viewPoint)
@@ -388,9 +343,10 @@ extension NativeCodeEditorView.Coordinator {
               let filePath else { return }
 
         let pos = textView.lspPosition(at: charIndex)
+        let request = hoverRequest
         Task { @MainActor in
             guard let result = await LSPManager.shared.hover(path: filePath, line: pos.line, character: pos.character),
-                  let window = textView.window else { return }
+                  let window = textView.window, self.hoverRequest == request else { return }
 
             let viewPoint = textView.convert(point, to: nil)
             let screenPoint = window.convertPoint(toScreen: viewPoint)
