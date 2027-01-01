@@ -7,7 +7,7 @@
 //!
 //! Pipeline-backed (`harn run <pipeline.harn> -- args`, unwrap envelope):
 //! `context`, `import`, `learn`, `librarian`, `plan-review`,
-//! `pr-monitor`, `repo-hud`, `path-metadata`, `subagents`. `eval`, `setup`, and
+//! `pr-monitor`, `path-metadata`, `subagents`. `eval`, `setup`, and
 //! `teardown` are refused before dispatch; see `surface_disposition`.
 //!
 //! Native-backed (`harn <args>` directly): `repl`, `persona`, `merge-captain`,
@@ -101,11 +101,6 @@ pub fn run_pr_monitor(project_root: &str, args: &PassthroughArgs) -> Result<Valu
         Duration::from_secs(300),
         Duration::from_secs(900),
     )
-}
-
-/// `repo-hud` — `infra/repo-hud-preview.harn` (action-token subcommand).
-pub fn run_repo_hud(project_root: &str, args: &PassthroughArgs) -> Result<Value> {
-    driver::run_pipeline(project_root, "repo-hud", &args.args, false, &Map::new())
 }
 
 /// `plan-review` — `oneshot/review-markdown-plan.harn` with markdown prompt/schema input.

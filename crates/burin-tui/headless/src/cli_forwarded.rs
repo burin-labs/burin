@@ -28,25 +28,6 @@ impl ImportArgs {
     }
 }
 
-/// Preview the Project HUD context block for one directory.
-#[derive(Debug, Args)]
-pub struct RepoHudArgs {
-    /// Action to perform.
-    #[arg(value_parser = ["preview"], default_value = "preview")]
-    pub action: String,
-    /// Directory to inspect (defaults to the project root).
-    pub directory: Option<String>,
-    /// Fact-detail level.
-    #[arg(long, value_parser = ["off", "deterministic", "stored_facts", "path_scoped"])]
-    pub level: Option<String>,
-    /// Maximum number of facts to include.
-    #[arg(long)]
-    pub entry_limit: Option<u32>,
-    /// Maximum rendered line budget.
-    #[arg(long)]
-    pub line_budget: Option<u32>,
-}
-
 /// Output flags accepted by the Harn-delegated management commands.
 #[derive(Debug, Args)]
 pub struct ManagementOutputArgs {
@@ -868,24 +849,5 @@ impl PermissionsArgs {
             action: Some(action.to_string()),
             rest,
         }
-    }
-}
-
-impl RepoHudArgs {
-    pub fn to_passthrough(&self) -> PassthroughArgs {
-        let mut args = vec![self.action.clone()];
-        if let Some(directory) = &self.directory {
-            args.push(directory.clone());
-        }
-        if let Some(level) = &self.level {
-            args.extend(["--level".to_string(), level.clone()]);
-        }
-        if let Some(limit) = self.entry_limit {
-            args.extend(["--entry-limit".to_string(), limit.to_string()]);
-        }
-        if let Some(budget) = self.line_budget {
-            args.extend(["--line-budget".to_string(), budget.to_string()]);
-        }
-        PassthroughArgs { args }
     }
 }

@@ -158,7 +158,6 @@ extension SettingsView {
                         let trimmed = githubTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
                         await BurinCredentialClient.shared.set("github", value: trimmed)
                         secrets.githubToken = trimmed
-                        GitHubService.shared.configure(token: trimmed)
                     }
                 }
             ))

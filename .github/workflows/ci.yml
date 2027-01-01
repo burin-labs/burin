@@ -11,7 +11,9 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: public-ci-${{ github.ref }}
+  # Each merge gets its own run: GitHub keeps one waiting run per group, so merges
+  # in a row replaced each other and a broken main went unseen.
+  group: public-ci-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -199,6 +201,11 @@ jobs:
       - name: Check the documentation links and the menu and shortcut catalog
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: ./scripts/harnw run scripts/check-documentation-contracts.harn
+      - name: Check the tool names and parameters that prompts mention
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: |
+          node --no-warnings scripts/tests/test-check-tool-name-references.ts
+          node --no-warnings scripts/check-tool-name-references.ts
       - name: Run the pipeline regression tests
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         env:
@@ -206,6 +213,18 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/harn-test"
           TMPDIR="$RUNNER_TEMP/harn-test" ./scripts/harnw test Sources/BurinCore/Resources/pipeline-tests/tests/ --parallel
+      - name: Check that every script a run starts with compiles
+        # Harn refuses `host_call` in the script a run starts with and allows it
+        # in imported modules. The tests import the scripts, so they miss that.
+        # Last, because it changes the checkout.
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: |
+          grep -q '^trusted_host_dispatch' harn.toml # Without this line there, the step would check nothing.
+          sed -i '/^trusted_host_dispatch/d' harn.toml
+          grep -rlE '^(pub )?pipeline ' Sources/*/Resources --include='*.harn' \
+            --exclude-dir=pipeline-tests --exclude-dir=harn-package-state > "$RUNNER_TEMP/start-scripts"
+          wc -l "$RUNNER_TEMP/start-scripts"
+          xargs ./scripts/harnw check < "$RUNNER_TEMP/start-scripts"
 
   # The Swift package links one Rust library and its tests drive one Rust binary.
   # Each has its own job, because together they took 31 minutes on one runner.
@@ -312,7 +331,7 @@ jobs:
           path: *swift-package-paths
           key: ${{ steps.packages.outputs.cache-primary-key }}
       - name: Build the package
-        run: make -o host-core swift-build ARGS=--build-tests
+        run: make -o host-core -o tui-binary swift-build ARGS=--build-tests
       - name: Run the Swift tests
         id: swift-tests
         # A CI runner has no login keychain to unlock; window-driving UI tests

@@ -49,6 +49,7 @@ enum SettingsRow: String, CaseIterable {
     case inlineSuggestionHistory = "agent.inline-suggestion-history"
     case defaultShell = "agent.default-shell"
     case maxAgentSteps = "agent.max-agent-steps"
+    case spendingLimit = "agent.spending-limit"
     case aiProjectCreation = "agent.ai-project-creation"
     case autoUpdateSkills = "agent.auto-update-skills"
     case proactiveEnvironmentSuggestions = "agent.proactive-environment-suggestions"
@@ -165,7 +166,7 @@ private extension SettingsRow {
                 category: .agent,
                 section: SettingsL10n.Agent.approvalsAndSafety,
                 title: String(localized: "Prompt-injection protection models"),
-                help: String(localized: "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML."),
+                help: String(localized: "Chats don't use these models yet, so none can be installed here."),
                 synonyms: ["guard"]
             )
         case .diffReviewStyle:
@@ -210,6 +211,9 @@ private extension SettingsRow {
         case .maxAgentSteps:
             return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.workingWithTheAgent, title: SettingsL10n.Agent.maxAgentSteps,
                                    help: SettingsL10n.Agent.maxAgentStepsHelp)
+        case .spendingLimit:
+            return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.workingWithTheAgent, title: SettingsL10n.Agent.spendingLimit,
+                                   help: SettingsL10n.Agent.spendingLimitHelp)
         case .aiProjectCreation:
             return SettingsRowCopy(category: .agent, section: projectAndCost, title: SettingsL10n.Agent.aiProjectCreation,
                                    help: SettingsL10n.Agent.aiProjectCreationHelp)

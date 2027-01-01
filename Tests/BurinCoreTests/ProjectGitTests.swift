@@ -270,7 +270,7 @@ final class ProjectGitTests: XCTestCase {
         let config = HarnVMConfig(
             timeoutSeconds: 60, extraEnvironment: ["HARN_SECRET_PROVIDERS": "env"].merging(personal) { _, new in new }
         )
-        let launcher = try XCTUnwrap(HarnVMBridge.findRuntimeLauncher(config: config))
+        let launcher = try XCTUnwrap(HarnVMBridge.findRuntimeLauncher())
         let processModule = try SubprocessIntegrationTestSupport.harnStringLiteral(XCTUnwrap(HarnVMBridge.resolvePipeline(
             named: "lib/host/process", projectRoot: root, workspaceTrust: .trusted
         )))

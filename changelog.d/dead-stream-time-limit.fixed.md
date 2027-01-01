@@ -1,0 +1,1 @@
+- A headless reply whose model stream sends only keep-alives now stops at its time limit.

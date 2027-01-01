@@ -169,9 +169,7 @@ extension EditorView {
 
     func closeTab(path: String) {
         if pinnedTabPaths.contains(path) {
-            NotificationManager.shared.addNotification(
-                .info("Tab is pinned — unpin it first to close")
-            )
+            HoverTooltipWindow.showAnswer(String(localized: "This tab is pinned. Unpin it to close it."))
             return
         }
         requestTabClosures([path])
@@ -565,7 +563,7 @@ extension EditorView {
                 }
                 NotificationManager.shared.addNotification(.success("Pushed successfully"))
             } catch {
-                NotificationManager.shared.addNotification(.error("Push failed", detail: error.localizedDescription))
+                showFailure(String(localized: "Push failed"), error)
             }
         }
     }
@@ -579,9 +577,20 @@ extension EditorView {
                 }
                 NotificationManager.shared.addNotification(.success("Pulled successfully"))
             } catch {
-                NotificationManager.shared.addNotification(.error("Pull failed", detail: error.localizedDescription))
+                showFailure(String(localized: "Pull failed"), error)
             }
         }
+    }
+
+    /// For something the person asked for, over the window they asked in.
+    private func showFailure(_ title: String, _ error: Error) {
+        guard let window = services.window else {
+            return NotificationManager.shared.addNotification(.error(title, detail: error.localizedDescription))
+        }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = error.localizedDescription
+        alert.beginSheetModal(for: window)
     }
 
     // MARK: - Workspace State Persistence
@@ -631,6 +640,7 @@ extension EditorView {
                 workspaceManager.saveImmediately(state: currentWorkspaceState(), for: workspace)
             }
             resetEditorStateForWorkspaceSwitch()
+            gitHubService.leave(workspace.primary.path)
         }
         restoredRoot = nil
     }
@@ -763,7 +773,8 @@ extension EditorView {
         guard canLaunchProjectCommand() else { return }
         let manager = RunConfigurationManager.shared
         guard let config = manager.configurationToRun(activeFilePath: selectedFilePath) else {
-            NotificationManager.shared.addNotification(.info("No run configuration is available for this project."))
+            // Where one is made.
+            if fileSystem.rootPath == nil { NSSound.beep() } else { showRunConfigurationEditor = true }
             return
         }
         launchRunConfiguration(config)

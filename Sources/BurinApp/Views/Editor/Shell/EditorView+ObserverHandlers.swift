@@ -134,10 +134,6 @@ extension EditorView {
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()
         recentProjects.recordProject(path: root, name: workspace.primary.displayName)
-        if secrets.hasGitHubToken {
-            gitHubService.configure(token: secrets.githubToken)
-            Task { await gitHubService.detectRepo(projectRoot: root) }
-        }
         canvasStore = getOrCreateCanvasStore(projectRoot: root)
         extensionRegistry.scan(projectRoot: root, workspaceTrust: trustLevel)
         for entry in extensionRegistry.contributions(ofKind: ContributionKind.theme) {
@@ -461,32 +457,30 @@ extension EditorView {
     }
 
     func checkEnrichmentNeeded() {
+        enrichmentCheckTask?.cancel()
         guard let result = RepoScanner.shared.scanResult,
               let root = fileSystem.rootPath else {
-            enrichmentEstimate = nil
-            enrichmentReadinessStatus = .hidden
-            dismissEnrichmentPrompt()
+            showEnrichmentCheck(nil)
             return
         }
-        let intake = ProjectIntakeStatus.capture(projectRoot: root, scanResult: result)
-        guard intake.shouldAttemptEnrichment else {
-            enrichmentEstimate = nil
-            enrichmentReadinessStatus = .hidden
-            dismissEnrichmentPrompt()
-            return
+        // The check reads the dates of the project's files, so it runs in the background.
+        enrichmentCheckTask = Task {
+            let check = await Task.detached(priority: .utility) { () -> EnrichmentCheck? in
+                let intake = ProjectIntakeStatus.capture(projectRoot: root, scanResult: result)
+                guard intake.shouldAttemptEnrichment else { return nil }
+                let estimate = DirectoryMetadataEnricher.estimateCost(scanResult: result, projectRoot: root)
+                return estimate.directories > 0 ? EnrichmentCheck(intake: intake, estimate: estimate) : nil
+            }.value
+            guard !Task.isCancelled, fileSystem.rootPath == root else { return }
+            showEnrichmentCheck(check)
         }
-        let estimate = DirectoryMetadataEnricher.estimateCost(scanResult: result, projectRoot: root)
-        guard estimate.directories > 0 else {
-            enrichmentEstimate = nil
-            enrichmentReadinessStatus = .hidden
-            dismissEnrichmentPrompt()
-            return
-        }
-        enrichmentEstimate = estimate
-        enrichmentReadinessStatus = ProjectContextReadinessStatus.resolve(
-            intake: intake,
-            hasEstimate: true
-        )
+    }
+
+    private func showEnrichmentCheck(_ check: EnrichmentCheck?) {
+        enrichmentEstimate = check?.estimate
+        enrichmentReadinessStatus = check.map {
+            ProjectContextReadinessStatus.resolve(intake: $0.intake, hasEstimate: true)
+        } ?? .hidden
         dismissEnrichmentPrompt()
     }
 
@@ -537,4 +531,9 @@ extension EditorView {
             contentViewObserversLogger.error("Failed to save enrichment metadata for \(projectRoot, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
     }
+}
+
+private struct EnrichmentCheck: Sendable {
+    let intake: ProjectIntakeStatus
+    let estimate: DirectoryMetadataEnricher.CostEstimate
 }

@@ -37,7 +37,7 @@ final class UnifiedReviewModelTests: XCTestCase {
         let path = dir + "/kept.swift"
         try "line1\nCHANGED".write(toFile: path, atomically: true, encoding: .utf8)
 
-        manager.recordKeptEdit(filePath: path, oldContent: "line1\nline2", newContent: "line1\nCHANGED", toolName: "edit")
+        manager.recordKeptEdit(filePath: path, oldContent: "line1\nline2", newContent: "line1\nCHANGED", toolName: "edit", writer: .assistant(roots: [dir]))
 
         XCTAssertFalse(manager.hasPendingEdits, "a kept edit must not raise the pending banner or status-bar count")
         XCTAssertEqual(manager.pendingEdits.first?.status, .accepted)
@@ -63,7 +63,7 @@ final class UnifiedReviewModelTests: XCTestCase {
         // Simulate the default flow: the edit is already applied on disk.
         try new.write(toFile: path, atomically: true, encoding: .utf8)
 
-        manager.addPendingEdit(filePath: path, oldContent: old, newContent: new, toolName: "write_file", existedBefore: true)
+        manager.addPendingEdit(filePath: path, oldContent: old, newContent: new, toolName: "write_file", writer: .assistant(roots: [dir]), existedBefore: true)
         manager.rejectEdit(id: manager.pendingEdits[0].id)
 
         let disk = try String(contentsOfFile: path, encoding: .utf8)
@@ -82,7 +82,7 @@ final class UnifiedReviewModelTests: XCTestCase {
         let new = "brand new\ncontent"
         try new.write(toFile: path, atomically: true, encoding: .utf8)
 
-        manager.addPendingEdit(filePath: path, oldContent: "", newContent: new, toolName: "write_file", existedBefore: false)
+        manager.addPendingEdit(filePath: path, oldContent: "", newContent: new, toolName: "write_file", writer: .assistant(roots: [dir]), existedBefore: false)
         manager.rejectEdit(id: manager.pendingEdits[0].id)
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: path), "Rejecting a newly-created file must remove it, not leave it empty")
@@ -102,7 +102,7 @@ final class UnifiedReviewModelTests: XCTestCase {
         let old = "original"
         try old.write(toFile: path, atomically: true, encoding: .utf8)
 
-        manager.addPendingEdit(filePath: path, oldContent: old, newContent: "proposed", toolName: "write_file", existedBefore: true)
+        manager.addPendingEdit(filePath: path, oldContent: old, newContent: "proposed", toolName: "write_file", writer: .assistant(roots: [dir]), existedBefore: true)
         manager.acceptEdit(id: manager.pendingEdits[0].id)
 
         let disk = try String(contentsOfFile: path, encoding: .utf8)
@@ -145,7 +145,7 @@ final class UnifiedReviewModelTests: XCTestCase {
 
         let path = dir + "/accept.swift"
         try "original".write(toFile: path, atomically: true, encoding: .utf8)
-        manager.addPendingEdit(filePath: path, oldContent: "original", newContent: "proposed", toolName: "write_file", existedBefore: true)
+        manager.addPendingEdit(filePath: path, oldContent: "original", newContent: "proposed", toolName: "write_file", writer: .assistant(roots: [dir]), existedBefore: true)
         manager.acceptEdit(id: manager.pendingEdits[0].id)
         await fulfillment(of: [written], timeout: 10)
 
@@ -168,7 +168,7 @@ final class UnifiedReviewModelTests: XCTestCase {
         let path = dir + "/doomed.swift"
         // delete_file trashes the file during the turn; the review then
         // confirms the deletion. Accepting must not resurrect it as empty.
-        manager.addPendingEdit(filePath: path, oldContent: "to be deleted", newContent: "", toolName: "delete_file", existedBefore: true)
+        manager.addPendingEdit(filePath: path, oldContent: "to be deleted", newContent: "", toolName: "delete_file", writer: .assistant(roots: [dir]), existedBefore: true)
         manager.acceptEdit(id: manager.pendingEdits[0].id)
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: path), "Accepting a deletion keeps the file gone")
@@ -183,7 +183,7 @@ final class UnifiedReviewModelTests: XCTestCase {
         defer { try? FileManager.default.removeItem(atPath: dir) }
 
         let path = dir + "/saved.swift"
-        manager.addPendingEdit(filePath: path, oldContent: "keep me", newContent: "", toolName: "delete_file", existedBefore: true)
+        manager.addPendingEdit(filePath: path, oldContent: "keep me", newContent: "", toolName: "delete_file", writer: .assistant(roots: [dir]), existedBefore: true)
         manager.rejectEdit(id: manager.pendingEdits[0].id)
 
         let disk = try String(contentsOfFile: path, encoding: .utf8)
@@ -200,12 +200,37 @@ final class UnifiedReviewModelTests: XCTestCase {
 
         let path = dir + "/truncated.swift"
         try "".write(toFile: path, atomically: true, encoding: .utf8)
-        manager.addPendingEdit(filePath: path, oldContent: "had content", newContent: "", toolName: "write_file", existedBefore: true)
+        manager.addPendingEdit(filePath: path, oldContent: "had content", newContent: "", toolName: "write_file", writer: .assistant(roots: [dir]), existedBefore: true)
         manager.acceptEdit(id: manager.pendingEdits[0].id)
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: path), "An accepted empty write_file is a truncation, not a deletion")
         XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "")
         manager.pendingEdits.removeAll()
+    }
+
+    /// A link put there after the edit must not be followed by the review.
+    @MainActor
+    func testReviewingAnAssistantsEditDoesNotFollowALink() throws {
+        let manager = PendingEditsManager.shared
+        manager.pendingEdits.removeAll()
+        defer { manager.pendingEdits.removeAll() }
+        let (dir, outside) = (try makeTempDir(), try makeTempDir())
+        defer { for folder in [dir, outside] { try? FileManager.default.removeItem(atPath: folder) } }
+        let secret = outside + "/a.swift"
+        try "secret".write(toFile: secret, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(atPath: dir + "/file.swift", withDestinationPath: secret)
+        try FileManager.default.createSymbolicLink(atPath: dir + "/folder", withDestinationPath: outside)
+
+        for name in ["file.swift", "folder/a.swift"] {
+            for existedBefore in [true, false] {
+                manager.addPendingEdit(
+                    filePath: dir + "/" + name, oldContent: existedBefore ? "old" : "", newContent: "new",
+                    toolName: "write_file", writer: .assistant(roots: [dir]), existedBefore: existedBefore
+                )
+                manager.rejectEdit(id: try XCTUnwrap(manager.pendingEdits.last).id)
+                XCTAssertEqual(try? String(contentsOfFile: secret, encoding: .utf8), "secret", name)
+            }
+        }
     }
 
     // MARK: - Inline edit override
@@ -220,7 +245,7 @@ final class UnifiedReviewModelTests: XCTestCase {
         let path = dir + "/edited.swift"
         try "original".write(toFile: path, atomically: true, encoding: .utf8)
 
-        manager.addPendingEdit(filePath: path, oldContent: "original", newContent: "agent version", toolName: "write_file", existedBefore: true)
+        manager.addPendingEdit(filePath: path, oldContent: "original", newContent: "agent version", toolName: "write_file", writer: .assistant(roots: [dir]), existedBefore: true)
         let id = manager.pendingEdits[0].id
         manager.setEditedContent(editId: id, content: "human adjusted version")
         XCTAssertTrue(manager.pendingEdits[0].isEdited)
@@ -235,7 +260,7 @@ final class UnifiedReviewModelTests: XCTestCase {
     func testSettingEditedContentEqualToProposalClearsOverride() async throws {
         let manager = PendingEditsManager.shared
         manager.pendingEdits.removeAll()
-        manager.addPendingEdit(filePath: "/tmp/none.swift", oldContent: "a", newContent: "b", toolName: "write_file")
+        manager.addPendingEdit(filePath: "/tmp/none.swift", oldContent: "a", newContent: "b", toolName: "write_file", writer: .person())
         let id = manager.pendingEdits[0].id
         manager.setEditedContent(editId: id, content: "b")
         XCTAssertFalse(manager.pendingEdits[0].isEdited, "Editing back to the proposal is not a real edit")
@@ -267,7 +292,7 @@ final class UnifiedReviewModelTests: XCTestCase {
         let path = dir + "/partial.swift"
         try new.write(toFile: path, atomically: true, encoding: .utf8)
 
-        manager.addPendingEdit(filePath: path, oldContent: old, newContent: new, toolName: "write_file", existedBefore: true)
+        manager.addPendingEdit(filePath: path, oldContent: old, newContent: new, toolName: "write_file", writer: .assistant(roots: [dir]), existedBefore: true)
         let edit = manager.pendingEdits[0]
         XCTAssertEqual(edit.hunks.count, 2, "Two distant changes should form two hunks")
 

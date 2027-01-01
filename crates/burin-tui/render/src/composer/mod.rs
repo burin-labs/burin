@@ -563,6 +563,15 @@ impl Composer {
         text
     }
 
+    /// Take the text and its chips, leaving attached images for the next message.
+    /// A command line sends no image, so it must not use one up.
+    pub fn take_command(&mut self) -> String {
+        let images = std::mem::take(&mut self.images);
+        let text = self.take();
+        self.images = images;
+        text
+    }
+
     // --- Trigger detection (lightweight signals; the app drives the pickers) ---
 
     /// True iff the buffer is a single line starting with `/` and containing no

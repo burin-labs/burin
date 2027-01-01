@@ -4,7 +4,6 @@
     "Sources/BurinCore/Resources/pipelines/data/bundled_catalogs_generated.harn": 2,
     "Sources/BurinCore/Resources/pipelines/data/framework-catalog.harn": 1,
     "Sources/BurinCore/Resources/pipelines/health/preflight.harn": 1,
-    "Sources/BurinCore/Resources/pipelines/infra/repo-hud-preview.harn": 1,
     "Sources/BurinCore/Resources/pipelines/lib/agent/prompt-floor.harn": 6,
     "Sources/BurinCore/Resources/pipelines/lib/context/builder-shards/system-prompt.harn": 6,
     "Sources/BurinCore/Resources/pipelines/lib/context/churn-grounded-facts.harn": 1,
