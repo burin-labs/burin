@@ -2,7 +2,7 @@
 "Trust this folder to run its code." = "Vertraue diesem Ordner, um seinen Code auszuführen.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin hat diese Antwort angehalten, weil dem Ordner nicht mehr vertraut wird.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Der Code in %@ hat sich geändert, während Burin gearbeitet hat. Es wurde nichts ersetzt.";
-"Open %@ to accept this edit. Nothing was replaced." = "Öffnen Sie %@, um diese Bearbeitung zu übernehmen. Es wurde nichts ersetzt.";
+"Open %@ to accept this edit. Nothing was replaced." = "Öffne %@, um diese Bearbeitung zu übernehmen. Es wurde nichts ersetzt.";
 "A server it started in the background may still be running." = "Ein im Hintergrund gestarteter Server läuft möglicherweise noch.";
 "Code intelligence is off until you trust it." = "Code-Unterstützung ist aus, bis du ihm vertraust.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Agentenfragen, Genehmigungen sowie abgeschlossene, fehlgeschlagene oder verpasste Workflow-Sitzungen werden hier angezeigt.";
