@@ -63,8 +63,9 @@ final class MountedEditorWindow {
 
     func open(_ name: String) {
         NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": path(name)])
-        settle(1)
+        wait { services.conversation.activeFilePath == path(name) }
         XCTAssertEqual(services.conversation.activeFilePath, path(name), "the switch never happened")
+        settle(1)
     }
 
     func settle(_ seconds: TimeInterval) {

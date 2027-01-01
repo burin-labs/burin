@@ -177,15 +177,24 @@ final class DocumentSyntaxTests: XCTestCase {
     /// Typing that resumes during the full parse after a pause gets its colors
     /// at once.
     func testAKeyDoesNotWaitForTheFullParseAfterAPause() async {
-        let syntax = DocumentSyntax(longestWait: 30)
-        let start = (1...3_000).map { "## Part \($0)\n\nSome *text* here.\n```swift\nlet value\($0) = 1\n```\n" }.joined()
+        let parses = DispatchQueue(label: "full parses")
+        let syntax = DocumentSyntax(longestWait: 30, pause: 60, fullParses: parses)
+        let start = (1...6_000).map { "## Part \($0)\n\nSome *text* here.\n```swift\nlet value\($0) = 1\n```\n" }.joined()
         let range = NSRange(location: 0, length: 60)
         _ = syntax.spans(for: start, language: "md", in: range, viewer: viewer)
         let paused = "x" + start
         _ = syntax.spans(for: paused, language: "md", in: range, viewer: viewer)
         XCTAssertEqual(fullParses(of: paused), 0)
+        // The parse follows `isDue` on its queue, so then it has begun.
+        let isDue = MutexBox(initialState: false)
+        parses.suspend()
+        parses.async { isDue.withLock { $0 = true } }
         let full = Task { @MainActor in await syntax.settle() }
         await Task.yield()
+        _ = hasTree(syntax)
+        parses.resume()
+        while !isDue.withLock({ $0 }) { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(5))
         let resumed = "x" + paused
         XCTAssertNotNil(syntax.spans(for: resumed, language: "md", in: range, viewer: viewer))
         XCTAssertEqual(fullParses(of: paused), 0, "the key waited for the full parse")
@@ -196,6 +205,43 @@ final class DocumentSyntaxTests: XCTestCase {
             syntax.spans(for: resumed, language: "md", in: range, viewer: viewer),
             MultiLanguageHighlighter().spans(for: resumed, language: "md", in: range)
         )
+    }
+
+    /// Typing with short pauses must not leave a full parse behind for each, and
+    /// closing the file must leave none.
+    func testFullParsesDoNotPileUp() async {
+        let held = DispatchQueue(label: "full parses")
+        var syntax: DocumentSyntax? = DocumentSyntax(longestWait: 30, pause: 0.01, fullParses: held)
+        let range = NSRange(location: 0, length: 40)
+        var code = "```swift\nlet first = 1\n```\n" + String(repeating: "Some *text*.\n", count: 20)
+        _ = syntax?.spans(for: code, language: "md", in: range, viewer: viewer)
+        func typeWithPauses() async -> [String] {
+            var typed: [String] = []
+            for _ in 1...5 {
+                code += "x"
+                typed.append(code)
+                _ = syntax?.spans(for: code, language: "md", in: range, viewer: viewer)
+                // Long enough for the pause to end and its full parse to be due.
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+            return typed
+        }
+        held.suspend()
+        var typed = await typeWithPauses()
+        held.resume()
+        await syntax?.settle()
+        XCTAssertEqual(typed.map(fullParses), [0, 0, 0, 0, 1])
+
+        held.suspend()
+        typed = await typeWithPauses()
+        weak let closed = syntax
+        syntax = nil
+        XCTAssertNil(closed)
+        // Freeing the tree runs on the file's own queue, before this does.
+        try? await Task.sleep(for: .milliseconds(200))
+        held.resume()
+        held.sync {}
+        XCTAssertEqual(typed.map(fullParses), [0, 0, 0, 0, 0], "a closed file was parsed")
     }
 
     /// Once an answer came too late, the next key does not wait for its own.

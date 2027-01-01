@@ -36,10 +36,15 @@ final class DocumentSyntax {
     private var lastTime: TimeInterval = 0
     var longestWait: TimeInterval
     private let viewers = NSHashTable<AnyObject>.weakObjects()
-    private let worker = Worker()
+    private let worker: Worker
 
-    nonisolated init(longestWait: TimeInterval = DocumentSyntax.longestWait) {
+    /// `pause` is how long nobody types before the whole text is parsed again.
+    nonisolated init(
+        longestWait: TimeInterval = DocumentSyntax.longestWait, pause: TimeInterval = 0.5,
+        fullParses: DispatchQueue = DispatchQueue(label: "com.burin.code.syntax.full", qos: .utility)
+    ) {
         self.longestWait = longestWait
+        worker = Worker(fullParses: fullParses, pause: pause)
         worker.didStartOver = { [weak self] in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.didCatchUp.send() } }
         }
@@ -139,10 +144,13 @@ final class DocumentSyntax {
 
     /// Settles colors that edits may have left wrong, without the pause.
     func settle() async {
-        await withCheckedContinuation { continuation in
+        while await withCheckedContinuation({ continuation in
             worker.queue.async { [worker] in
-                worker.startOver { _ in continuation.resume() }
+                worker.startOver { _ in continuation.resume(returning: worker.needsStartOver) }
             }
+        }) {
+            // Another parse is under way, or an edit came in between.
+            try? await Task.sleep(for: .milliseconds(5))
         }
     }
 
@@ -198,15 +206,28 @@ final class DocumentSyntax {
         }
     }
 
-    /// Everything here but the queues is used on `queue` only.
+    /// Everything here that changes, but `editCount`, is used on `queue` only.
     private final class Worker: @unchecked Sendable {
         let queue = DispatchQueue(label: "com.burin.code.syntax", qos: .userInitiated)
-        private let fullParses = DispatchQueue(label: "com.burin.code.syntax.full", qos: .utility)
+        private let fullParses: DispatchQueue
+        private let pause: TimeInterval
+        private var lastFullParse: TimeInterval = 0
+        private var isStartingOver = false
         private var highlighter: MultiLanguageHighlighter?
         private var lastShown: Shown?
         /// Counts the texts an editor has shown and the trees dropped.
-        private(set) var edits = 0
+        private(set) var edits: Int {
+            get { editCount.withLock { $0 } }
+            set { editCount.withLock { $0 = newValue } }
+        }
+        /// Also read by a full parse that is about to begin.
+        private let editCount = MutexBox(initialState: 0)
         var didStartOver: @Sendable () -> Void = {}
+
+        init(fullParses: DispatchQueue, pause: TimeInterval) {
+            self.fullParses = fullParses
+            self.pause = pause
+        }
 
         func spans(for text: String, language: String, in range: NSRange) -> [SyntaxSpan] {
             let highlighter = highlighter ?? MultiLanguageHighlighter()
@@ -221,27 +242,44 @@ final class DocumentSyntax {
             lastShown = shown
             let spans = spans(for: shown.text, language: shown.language, in: shown.range)
             if highlighter?.mayBeStale == true {
-                queue.asyncAfter(deadline: .now() + 0.5) { [weak self, edits] in
-                    guard let self, edits == self.edits, self.highlighter?.mayBeStale == true else { return }
-                    self.startOver { isNew in if isNew { self.didStartOver() } }
-                }
+                startOverSoon()
             }
             return spans
         }
 
+        private func startOverSoon() {
+            queue.asyncAfter(deadline: .now() + max(pause, lastFullParse)) { [weak self, edits] in
+                guard let self, edits == self.edits, !self.isStartingOver else { return }
+                self.startOver { isNew in if isNew { self.didStartOver() } }
+            }
+        }
+
+        var needsStartOver: Bool { lastShown != nil && highlighter?.mayBeStale == true }
+
         /// Parses the whole text into a new tree beside the old one, so a key
-        /// pressed meanwhile does not wait for it. An edit makes it useless.
+        /// pressed meanwhile does not wait for it. An edit makes it useless, and
+        /// the next one begins after a new pause. Only one runs at a time.
         func startOver(_ done: @escaping @Sendable (_ isNew: Bool) -> Void) {
-            guard let shown = lastShown, highlighter?.mayBeStale == true else { return done(false) }
+            guard needsStartOver, !isStartingOver, let shown = lastShown else { return done(false) }
+            isStartingOver = true
             fullParses.async { [edits] in
-                nonisolated(unsafe) let fresh = MultiLanguageHighlighter()
-                _ = fresh.spans(for: shown.text, language: shown.language, in: shown.range)
+                nonisolated(unsafe) var fresh: MultiLanguageHighlighter?
+                let start = ProcessInfo.processInfo.systemUptime
+                if edits == self.edits {
+                    fresh = MultiLanguageHighlighter()
+                    _ = fresh?.spans(for: shown.text, language: shown.language, in: shown.range)
+                }
+                let time = ProcessInfo.processInfo.systemUptime - start
                 self.queue.async {
-                    let isNew = edits == self.edits
+                    self.isStartingOver = false
+                    if fresh != nil { self.lastFullParse = time }
+                    let isNew = fresh != nil && edits == self.edits
                     if isNew {
                         nonisolated(unsafe) let old = self.highlighter
                         self.highlighter = fresh
                         self.fullParses.async { withExtendedLifetime(old) {} }
+                    } else if self.needsStartOver {
+                        self.startOverSoon()
                     }
                     done(isNew)
                 }
