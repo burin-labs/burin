@@ -1,5 +1,5 @@
 {
-  "originHash" : "6b4f1c71d5a68623be08c197ac77a0cdf369f01ddff838bc27ce748d5f19a374",
+  "originHash" : "44bc558c9817f45deb54d024ccbb60d7ad13e9007be488c528f77a5e09278a7c",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -345,7 +345,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/burin-labs/tree-sitter-grammars-spm.git",
       "state" : {
-        "revision" : "d69a266fa36b884791fc95fee6bf24f31186b651"
+        "revision" : "d69a266fa36b884791fc95fee6bf24f31186b651",
+        "version" : "0.1.0"
       }
     },
     {

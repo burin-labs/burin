@@ -167,7 +167,7 @@ let guiPackageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/tree-sitter/swift-tree-sitter.git", from: "0.9.0"),
     // C++, C#, Kotlin, PHP, Ruby, Scala, SQL and TypeScript: upstream's files at
     // fixed revisions, without upstream's history, which is a 1.9 GB download.
-    .package(url: "https://github.com/burin-labs/tree-sitter-grammars-spm.git", revision: "d69a266fa36b884791fc95fee6bf24f31186b651"),
+    .package(url: "https://github.com/burin-labs/tree-sitter-grammars-spm.git", exact: "0.1.0"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-go.git", from: "0.25.0"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-rust.git", from: "0.24.0"),
     // Pinned below 0.25.0: that tag's SPM manifest gates scanner.c behind a
