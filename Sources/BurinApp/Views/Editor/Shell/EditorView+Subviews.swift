@@ -164,10 +164,10 @@ struct EditorView: View {
         self.initialProjectPath = initialProjectPath
         self.launchOptions = launchOptions
         let shouldShowFirstRunWizard = launchOptions.demoRequested
-            || FirstRunWizardStore.standard.shouldPresentOnLaunch
+            || launchOptions.welcomesNewUsers && FirstRunWizardStore.standard.shouldPresentOnLaunch
         self._showFirstRunWizard = State(initialValue: shouldShowFirstRunWizard)
         self._showOnboarding = State(
-            initialValue: !shouldShowFirstRunWizard
+            initialValue: !shouldShowFirstRunWizard && launchOptions.welcomesNewUsers
                 && !UserDefaults.standard.bool(forKey: "burin_hasCompletedOnboarding")
         )
     }

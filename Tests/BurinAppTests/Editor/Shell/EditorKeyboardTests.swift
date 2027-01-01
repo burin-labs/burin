@@ -121,6 +121,34 @@ final class EditorKeyboardTests: XCTestCase {
         try expectTypingGoesTo("other.go", at: 15)
     }
 
+    func testANewFileTakesTypingAndAClickAnywhere() throws {
+        try openWindow()
+        _ = elements(L10n.TabBar.createNewFile).first?.accessibilityPerformPress()
+        TestWait.until("the new file") { self.window.services.selection.path != self.window.path("main.go") }
+        let name = URL(fileURLWithPath: try XCTUnwrap(window.services.selection.path)).lastPathComponent
+        TestWait.until("its editor") { self.editorShowing(name) != nil }
+        window.settle(1)
+        let editor = try XCTUnwrap(editorShowing(name))
+        let pane = try XCTUnwrap(editor.enclosingScrollView)
+        let middle = pane.convert(CGPoint(x: pane.bounds.midX, y: pane.bounds.midY), to: nil)
+        let hit = window.hosting.window?.contentView?.superview?.hitTest(middle)
+        XCTAssertTrue(hit === editor, "a click in the middle goes to \(String(describing: hit)), the text is \(editor.frame)")
+        try expectTypingGoesTo(name)
+    }
+
+    func testAShortFileCannotBeScrolled() throws {
+        try openWindow()
+        let editor = try XCTUnwrap(editorShowing("main.go"))
+        let pane = try XCTUnwrap(editor.enclosingScrollView)
+        for height in [800, 500, 900] as [CGFloat] {
+            window.hosting.frame.size.height = height
+            window.settle(0.5)
+            let visible = pane.contentView.bounds.height
+            XCTAssertEqual(pane.documentView?.frame.height ?? 0, visible, accuracy: 0.5, "in a window \(height) high")
+            XCTAssertEqual(editor.frame.height, visible, accuracy: 0.5, "in a window \(height) high")
+        }
+    }
+
     func testAFileComesBackWithItsCaret() throws {
         try openWindow(showing: ["other.go", "main.go"])
         try XCTUnwrap(editorShowing("main.go")).setSelectedRange(NSRange(location: 9, length: 0))
@@ -139,6 +167,25 @@ final class EditorKeyboardTests: XCTestCase {
         TestWait.until("the file") { self.editorShowing("other.go") != nil }
         window.settle(0.3)
         XCTAssertNotNil(chat.currentEditor(), "the agent's file took the keyboard")
+    }
+
+    func testAFileOpenedByALinkTakesTypingUnlessAMessageIsHalfWritten() throws {
+        try openWindow()
+        let (root, oldProvider) = (window.path(""), AssistiveCommandRouter.projectRootProvider)
+        AssistiveCommandRouter.projectRootProvider = { root }
+        defer { AssistiveCommandRouter.projectRootProvider = oldProvider }
+        let chat = emptyField()
+        chat.currentEditor()?.insertText("half a message")
+        let link = try XCTUnwrap(URL(string: "burin://assistive/open-file?path=other.go"))
+        XCTAssertTrue(AssistiveCommandRouter.route(link))
+        TestWait.until("the file") { self.editorShowing("other.go") != nil }
+        window.settle(0.3)
+        XCTAssertNotNil(chat.currentEditor(), "the link cut off a message")
+
+        chat.stringValue = ""
+        let back = try XCTUnwrap(URL(string: "burin://assistive/open-file?path=main.go"))
+        XCTAssertTrue(AssistiveCommandRouter.route(back))
+        try expectTypingGoesTo("main.go")
     }
 
     func testAFieldWithTextInItKeepsTheKeyboard() throws {
