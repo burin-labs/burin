@@ -222,7 +222,8 @@ final class ProjectHousekeepingTests: XCTestCase {
 
     func testALinkIsReportedOnce() throws {
         try link(".burin", to: other)
-        var reported: [String] = []
+        // No queue: the observer runs during the write, on this thread.
+        nonisolated(unsafe) var reported: [String] = []
         let observer = NotificationCenter.default.addObserver(forName: ProjectHousekeeping.isRefused, object: nil, queue: nil) {
             if let link = $0.object as? ProjectHousekeeping.LinkedFolder { reported.append(link.path) }
         }
