@@ -26,11 +26,6 @@ struct BlameLine: Equatable {
     let date: Date
     let summary: String
 
-    /// Returns a human-readable relative time string.
-    var relativeTime: String {
-        date.timeAgo()
-    }
-
     /// Author name truncated to fit the blame gutter.
     func truncatedAuthor(_ maxChars: Int = 12) -> String {
         if author.count <= maxChars { return author }
