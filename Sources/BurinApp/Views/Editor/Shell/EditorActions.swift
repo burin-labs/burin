@@ -616,16 +616,17 @@ extension EditorView {
     }
 
     func saveWorkspaceState() {
-        // Until a project is open, this would save over the tabs it is about to restore.
-        guard let workspace = fileSystem.workspace, !isOpeningProject else { return }
+        guard let workspace = fileSystem.workspace, workspace.primary.path == restoredProject else { return }
         workspaceManager.save(state: currentWorkspaceState(), for: workspace)
         UnsavedChangesManager.shared.updateCrashCopies()
     }
 
     func restoreWorkspaceState() -> Bool {
-        guard let workspace = fileSystem.workspace,
-              let state = workspaceManager.load(for: workspace) else { return false }
+        guard let workspace = fileSystem.workspace else { return false }
         let root = workspace.primary.path
+        if restoredProject == root { return true }
+        defer { restoredProject = root }
+        guard let state = workspaceManager.load(for: workspace) else { return false }
         // Opening a project takes a while. A file chosen meanwhile stays on screen.
         let chosen = selectedFilePath
 

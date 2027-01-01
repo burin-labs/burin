@@ -29,7 +29,10 @@ extension EditorView {
         }
 
         if let oldWorkspace {
-            workspaceManager.save(state: currentWorkspaceState(), for: oldWorkspace)
+            // At once, because the next open may be of this project again.
+            if restoredProject == oldRoot {
+                workspaceManager.saveImmediately(state: currentWorkspaceState(), for: oldWorkspace)
+            }
             ChatHistoryService.shared.flushPendingSave()
         }
 
@@ -37,14 +40,15 @@ extension EditorView {
             resetEditorStateForWorkspaceSwitch()
         }
 
-        isOpeningProject = newRoot != nil
-        defer { isOpeningProject = false }
+        let opening = beginOpening(newRoot)
+        defer { finishOpening(opening) }
 
         await configureConversation()
-        guard fileSystem.workspace?.primary.path == newRoot else { return }
+        guard isStill(opening, newRoot) else { return }
         configuredConversationRoot = newRoot
         if let workspace = newWorkspace {
             await configureServices(for: workspace)
+            guard isStill(opening, newRoot) else { return }
             seedPendingHandoffIfNeeded(for: workspace)
         }
 
@@ -52,6 +56,7 @@ extension EditorView {
             conversation.pendingSystemIntegrationAction?.action.opensSpecificFile(inProject: root) == true
         } ?? false
         let restoredWorkspace = shouldOpenTargetFileOnly ? false : restoreWorkspaceState()
+        restoredProject = newRoot
         applyAutomationBootstrapIfNeeded()
         if !shouldOpenTargetFileOnly && (!restoredWorkspace || (
             selectedFilePath == nil &&
@@ -62,7 +67,8 @@ extension EditorView {
         )) {
             await openInitialProjectLandingIfNeeded()
         }
-        isOpeningProject = false
+        guard isStill(opening, newRoot) else { return }
+        finishOpening(opening)
         saveWorkspaceState()
 
         if let newRoot {
@@ -95,6 +101,7 @@ extension EditorView {
     }
 
     func resetEditorStateForWorkspaceSwitch() {
+        restoredProject = nil
         openDocuments.closeAll()
         openTabPaths = []
         pinnedTabPaths = []
@@ -178,6 +185,8 @@ extension EditorView {
         }
         await configureConversation()
         configuredConversationRoot = fileSystem.workspace?.primary.path
+        // A project opened in agent mode has not had its tabs back yet.
+        if opening == nil, restoredProject == nil { _ = restoreWorkspaceState() }
         applyAutomationBootstrapIfNeeded()
         registerSystemIntegrationHandler()
     }

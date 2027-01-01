@@ -42,7 +42,13 @@ struct EditorView: View {
     @State var projectLandingSuggestions: [String] = []
     /// True while a project open is still running its off-actor scans, so the
     /// landing screen can say so instead of the window looking hung (bc#6610).
-    @State var isOpeningProject = false
+    var isOpeningProject: Bool { opening != nil }
+    /// The project open still running. A later one takes its place, and only
+    /// its own handler ends it.
+    @State var opening: UUID?
+    /// The project whose tabs are back. Until then, what is on screen must not
+    /// be saved over what the project had open last time.
+    @State var restoredProject: String?
     /// The workspace `configureConversation()` last ran for. Re-entering a view
     /// branch — an agent-first toggle, say — is not a reason to run it again.
     @State var configuredConversationRoot: String?

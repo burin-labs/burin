@@ -11,11 +11,25 @@ import BurinCore
 extension EditorView {
     // MARK: - Workspace Change
 
+    func beginOpening(_ root: String?) -> UUID? {
+        opening = root.map { _ in UUID() }
+        return opening
+    }
+
+    func finishOpening(_ mine: UUID?) {
+        if opening == mine { opening = nil }
+    }
+
+    /// Whether the window still wants the project this handler opens.
+    func isStill(_ mine: UUID?, _ root: String?) -> Bool {
+        opening == mine && fileSystem.workspace?.primary.path == root
+    }
+
     func handleWorkspaceChange(_ newWorkspace: Workspace?) async {
-        isOpeningProject = newWorkspace != nil
-        defer { isOpeningProject = false }
+        let opening = beginOpening(newWorkspace?.primary.path)
+        defer { finishOpening(opening) }
         await configureConversation()
-        guard fileSystem.workspace?.primary.path == newWorkspace?.primary.path else { return }
+        guard isStill(opening, newWorkspace?.primary.path) else { return }
         configuredConversationRoot = newWorkspace?.primary.path
         guard let workspace = newWorkspace else { return }
         let root = workspace.primary.path
