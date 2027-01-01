@@ -128,5 +128,9 @@ pipeline test_identical_siblings_promote_deterministically(harness: Harness) {
   assert(len(first) == 1, "identical siblings collapse")
   assert(first[0]?.id == "tests-tests", "promoted id uses the task and common parent")
   assert(first[0]?.directory == "tests", "common parent owns the promoted digest")
+  assert(
+    first[0]?.source_directories.sorted() == ["tests/integration", "tests/unit"],
+    "the promoted digest names the folders it was built from",
+  )
   assert(first[0]?.body.starts_with("# Create test file in tests/"), "header follows promotion")
 }

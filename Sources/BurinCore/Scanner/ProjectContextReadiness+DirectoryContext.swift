@@ -10,14 +10,10 @@ import Foundation
 extension ProjectContextReadiness {
     static func contextDigestComponent(
         projectRoot: String,
-        metadataStore: DirectoryMetadataStore,
+        inventory: ContextDigestInventory,
         intake: ProjectIntakeStatus,
         drift: ContextDigestDriftInventory
     ) -> ProjectContextReadinessComponent {
-        let inventory = ContextDigestInventory.capture(
-            projectRoot: projectRoot,
-            metadataStore: metadataStore
-        )
         let manifestArtifacts = ContextDigestManifest.load(projectRoot: projectRoot)?.artifacts ?? []
         var artifactsByFile: [String: ContextDigestManifest.Artifact] = [:]
         for artifact in manifestArtifacts where artifactsByFile[artifact.file] == nil {
