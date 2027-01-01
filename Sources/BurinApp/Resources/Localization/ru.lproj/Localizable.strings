@@ -355,7 +355,6 @@
 "Add your %@ API key in Settings to use this model." = "Добавьте свой API-ключ %1$@ в «Настройки», чтобы использовать эту модель.";
 "Added" = "Добавлено";
 "Adding…" = "Добавление…";
-"Adds a Live / Replay / Mock bar to the agent panel for deterministic runs. It stays visible whenever a non-live mode is active." = "Добавляет панель Live / Replay / Mock в панель агента для детерминированных запусков. Она остаётся видимой, когда активен не live-режим.";
 "Adds the Personas picker to the agent panel. Personas are saved agent setups you can reuse. A referenced persona always shows, even when this is off." = "Добавляет выбор Personas в панель агента. Personas — это сохранённые настройки агента, которые можно повторно использовать. Упомянутая persona всегда отображается, даже если эта опция выключена.";
 "Adjust the filters above to see more entries." = "Настройте фильтры выше, чтобы увидеть больше записей.";
 "Admin merge" = "Слияние администратором";
@@ -369,9 +368,7 @@
 "Agent model picker" = "Выбор модели агента";
 "Agent pane layout" = "Макет панели агента";
 "Agent response complete." = "Ответ агента завершён.";
-"Agent run mode" = "Режим запуска агента";
 "Agent sessions" = "Сеансы агента";
-"Agent testbench controls" = "Элементы управления тестовым стендом агента";
 "Agent timeline" = "Временная шкала агента";
 "Agent tokens" = "Токены агента";
 "Agent transcript" = "Транскрипт агента";
@@ -414,7 +411,6 @@
 "Analyze conventions" = "Анализировать соглашения";
 "Analyze now" = "Анализировать сейчас";
 "Analyze requested." = "Анализ запрошен.";
-"Annotations" = "Аннотации";
 "Answer" = "Ответ";
 "Answer with selected choices" = "Ответить, используя выбранные варианты";
 "Anthropic" = "Anthropic";
@@ -669,20 +665,15 @@
 "Child" = "Дочерний";
 "Child tool operations" = "Операции дочерних инструментов";
 "Child tools" = "Дочерние инструменты";
-"Choose %@" = "Выберите %1$@";
 "Choose %@ and add prompt to message" = "Выберите %1$@ и добавьте запрос в сообщение";
-"Choose Mock Fixture" = "Выбрать мок-фикстуру";
-"Choose Replay Tape" = "Выбрать ленту воспроизведения";
 "Choose System, Light, or Dark color scheme." = "Выберите цветовую схему: System, Light или Dark.";
 "Choose a linked worktree, create a new worktree, or open git actions" = "Выберите связанную worktree, создайте новую worktree или откройте действия git";
-"Choose a mock LLM fixture." = "Выберите тестовую фикстуру LLM.";
 "Choose a model" = "Выберите модель";
 "Choose a model size and how much time it spends reasoning." = "Выберите размер модели и сколько времени она тратит на рассуждение.";
 "Choose a model to continue." = "Выберите модель, чтобы продолжить.";
 "Choose a name before creating this file on disk." = "Выберите имя, прежде чем создавать этот файл на диске.";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "Выберите пресет, который задаёт, какие функции редактора видны по умолчанию. Ниже можно переопределить отдельные функции.";
 "Choose a project folder to start browsing files" = "Выберите папку проекта, чтобы начать просмотр файлов";
-"Choose a replay tape." = "Выберите ленту воспроизведения.";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "Выберите задачу, чтобы посмотреть её временную шкалу, сводку результата и созданные артефакты.";
 "Choose an open file tab that is hidden beyond the tab bar" = "Выберите открытую вкладку файла, которая скрыта за пределами панели вкладок";
 "Choose template" = "Выберите шаблон";
@@ -1132,7 +1123,6 @@
 "Edit files yourself with AI guidance and review" = "Редактируйте файлы самостоятельно с помощью ИИ-подсказок и проверки";
 "Edit jumps" = "Редактировать переходы";
 "Edit keybindings.json" = "Редактировать keybindings.json";
-"Edit path" = "Редактировать путь";
 "Edit source code. Multi-cursor selections are announced as they change." = "Редактирование исходного кода. Выделения с несколькими курсорами озвучиваются по мере изменения.";
 "Edit the file name before the first save" = "Редактировать имя файла до первого сохранения";
 "Edit with Assistant..." = "Редактировать с помощью Assistant...";
@@ -1269,7 +1259,6 @@
 "Failed to launch the Harn binary: %@" = "Не удалось запустить двоичный файл Harn: %1$@";
 "Failed to load execution evidence." = "Не удалось загрузить доказательства выполнения.";
 "Failed to load timeline." = "Не удалось загрузить временную шкалу.";
-"Failed to prepare replay fixture: %@" = "Не удалось подготовить фикстуру для повтора: %1$@";
 "Failed to query trust records." = "Не удалось запросить записи доверия.";
 "Failed to stage: %@" = "Не удалось поместить в индекс: %1$@";
 "Failed to start orchestrator: %@" = "Не удалось запустить оркестратор: %1$@";
@@ -1316,7 +1305,6 @@
 "Findings" = "Найденные проблемы";
 "Fingerprint" = "Отпечаток";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Отпечаток точного запроса. Повторный вызов должен ему соответствовать. Нажмите, чтобы скопировать.";
-"Finish editing path" = "Завершить редактирование пути";
 "Finish or stop the current run before forgetting its history." = "Завершите или остановите текущий запуск, прежде чем забыть его историю.";
 "Finish setup without opening the demo project" = "Завершить настройку без открытия демонстрационного проекта";
 "Finished" = "Завершено";
@@ -1571,7 +1559,6 @@
 "Invalid GitHub API URL" = "Неверный URL API GitHub";
 "Invalid HITL MCP response payload." = "Недопустимая полезная нагрузка ответа HITL MCP.";
 "Invalid HITL notification payload." = "Недопустимая полезная нагрузка уведомления HITL.";
-"Invalid JSON on line %lld." = "Недопустимый JSON в строке %1$lld.";
 "Invalid regex" = "Неверное регулярное выражение";
 "Invalid remote pointer URL." = "Неверный URL удалённого указателя.";
 "Invalid response from GitHub" = "Неверный ответ от GitHub";
@@ -1659,7 +1646,6 @@
 "Lines %lld-%lld" = "Строки %1$lld-%2$lld";
 "Lines %lld–%lld" = "Строки %1$lld–%2$lld";
 "Listening on device" = "Прослушивание на устройстве";
-"Live" = "В прямом эфире";
 "Ln %lld" = "Стр. %1$lld";
 "Ln %lld, Col %lld" = "Стр. %1$lld, колонка %2$lld";
 "Load skill" = "Загрузить навык";
@@ -1766,9 +1752,6 @@
 "Missing approval" = "Требуется одобрение";
 "Missing bundled HITL MCP server script." = "Отсутствует встроенный скрипт сервера HITL MCP.";
 "Missing manifest secret env vars: %@" = "Отсутствуют секретные переменные окружения манифеста: %1$@";
-"Mock" = "Мок";
-"Mock LLM fixture not found." = "Тестовый шаблон LLM не найден.";
-"Mock fixture" = "Тестовый шаблон";
 "Modal" = "Модальное окно";
 "Mode" = "Режим";
 "Model" = "Модель";
@@ -1874,7 +1857,6 @@
 "No activity yet" = "Пока нет активности";
 "No agent sessions yet" = "Пока нет сеансов агента";
 "No agent-authored workflow proposals waiting for review." = "Ожидающих проверки предложений по рабочим процессам от агента нет.";
-"No annotations on this event." = "У этого события нет аннотаций.";
 "No approval blockers or dead-lettered events." = "Нет блокировок на одобрение или событий в dead-letter.";
 "No artifacts recorded for this delegated task." = "Для этой делегированной задачи нет записанных артефактов.";
 "No auto-learned preferences saved yet." = "Автоматически выученных предпочтений пока нет.";
@@ -1950,7 +1932,6 @@
 "No pending changes" = "Нет ожидающих изменений";
 "No pending fragments" = "Нет ожидающих фрагментов";
 "No pending handoffs" = "Нет ожидающих передач";
-"No pending overlay writes at this point." = "На данный момент нет ожидающих записей overlay.";
 "No pending permission requests." = "Нет ожидающих запросов на разрешение.";
 "No pending requests" = "Нет ожидающих запросов";
 "No personas available" = "Нет доступных персон.";
@@ -2213,7 +2194,6 @@
 "Output tokens" = "Токены вывода";
 "Outside spend" = "Расходы вне системы";
 "Outside the workspace" = "Вне рабочей области";
-"Overlay Diff" = "Наложить различия";
 "Override" = "Переопределить";
 "Override drain decision" = "Переопределить решение по сливу";
 "Override executable-file filtering and keep breakpoint controls enabled in docs, config, and other non-executable files." = "Переопределить фильтрацию исполняемых файлов и оставить элементы управления точками останова включёнными в документации, конфигурации и других неисполняемых файлах.";
@@ -2256,7 +2236,6 @@
 "Path:" = "Путь:";
 "Pause" = "Пауза";
 "Pause all panes" = "Поставить на паузу все панели";
-"Pause teaching replay" = "Поставить на паузу воспроизведение обучения";
 "Pause to evaluate" = "Пауза для оценки";
 "Paused" = "Приостановлено";
 "Paused for subagent input" = "Приостановлено из-за ввода субагента";
@@ -2305,7 +2284,6 @@
 "Planned action" = "Запланированное действие";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "Воспроизводить негромкий системный звук, когда запуск агента завершается, завершается с ошибкой или отменяется.";
 "Play sound" = "Воспроизвести звук";
-"Play teaching replay" = "Воспроизвести обучающий повтор";
 "Port" = "Порт";
 "Pre-flight" = "Предварительная проверка";
 "Predicate" = "Предикат";
@@ -2457,7 +2435,6 @@
 "Refresh conventions" = "Обновить соглашения";
 "Refresh policy" = "Обновить политику";
 "Refresh pull requests" = "Обновить pull request'ы";
-"Refresh replay tapes" = "Обновить ленты воспроизведения";
 "Refresh skill catalog" = "Обновить каталог навыков";
 "Region" = "Регион";
 "Regular expression" = "Регулярное выражение";
@@ -2549,9 +2526,6 @@
 "Replay event" = "Повторить событие";
 "Replay failed." = "Повтор не удался.";
 "Replay of" = "Повтор";
-"Replay tape" = "Лента повтора";
-"Replay tape has no LLM records." = "В ленте повтора нет записей LLM.";
-"Replay tape not found." = "Лента повтора не найдена.";
 "Reply" = "Ответить";
 "Reply..." = "Ответить...";
 "Repo" = "Репозиторий";
@@ -3152,7 +3126,6 @@
 "Task / prompt" = "Задача / запрос";
 "Task title is required." = "Название задачи обязательно.";
 "Tasks" = "Задачи";
-"Teaching Frame" = "Учебный пример";
 "Team" = "Команда";
 "Teardown command" = "Команда очистки";
 "Teardown commands" = "Команды очистки";
@@ -3169,8 +3142,6 @@
 "Test command" = "Команда теста";
 "Test commands" = "Команды теста";
 "Test run" = "Запуск теста";
-"Testbench annotation header is invalid." = "Заголовок аннотации testbench недействителен.";
-"Testbench annotation record is invalid." = "Запись аннотации testbench недействительна.";
 "Testing…" = "Тестирование…";
 "Tests run: %lld" = "Выполнено тестов: %1$lld";
 "Tests: %lld" = "Тестов: %1$lld";
@@ -3259,7 +3230,6 @@
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Этот режим отклоняет выбранную модель: в каталоге указано, что она обучается на API-трафике, и нет способа это отключить. Выберите другую модель для отправки запросов.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Этот проект рекомендует расширения (%1$lld): %2$@. Откройте Extensions → Marketplace, чтобы просмотреть их.";
 "This project requires the following tools:" = "Для этого проекта требуются следующие инструменты:";
-"This recording has an invalid event." = "У этой записи есть недопустимое событие.";
 "This recording is empty." = "Эта запись пуста.";
 "This recording kept only a fingerprint of the request, not the request itself." = "Эта запись сохранила только отпечаток запроса, а не сам запрос.";
 "This recording's header is invalid." = "Заголовок этой записи недействителен.";
@@ -3704,7 +3674,6 @@
 "validation ok" = "проверка успешна";
 "value" = "значение";
 "via %@, %@" = "через %1$@, %2$@";
-"vtime" = "vtime";
 "waiting for remote graph…" = "ожидание удалённого графа…";
 "warning" = "предупреждение";
 "workspace, %@" = "рабочая область, %1$@";
@@ -3919,18 +3888,13 @@
 "Type a check for this task, such as a test that fails today." = "Введите проверку для этой задачи, например тест, который сейчас не проходит.";
 "Passed before the agent worked" = "Проходила до работы агента";
 "Permissions & privacy" = "Разрешения и конфиденциальность";
-"Calls" = "Вызовы";
-"Teaching" = "Обучение";
 "Model call" = "Вызов модели";
 "No call ran live, so there are no new answers to compare." = "Ни один вызов не выполнялся вживую, поэтому новых ответов для сравнения нет.";
-"More for these runs" = "Ещё для этих запусков";
 "Close the new run form" = "Закрыть форму нового запуска";
 "See every call, edit its prompt text, and replay with your edits." = "Просматривайте каждый вызов, правьте текст промпта и повторяйте запуск со своими правками.";
 "Click prompt text below to edit it." = "Нажмите на текст промпта ниже, чтобы изменить его.";
 "Open run" = "Открыть запуск";
 "This run has no model calls." = "В этом запуске нет вызовов модели.";
-"Show its events" = "Показать события";
-"Show runs as" = "Показывать запуски как";
 "Call details" = "Сведения о вызове";
 "%lld prompt files" = "Файлов промптов: %lld";
 "Removed lines are the original's; added lines are the replay's." = "Удалённые строки взяты из оригинала, добавленные — из повтора.";
@@ -4000,3 +3964,7 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "Не удалось удалить «%@». Данные по-прежнему сохранены на этом Mac.";
 "“%@” could not be renamed." = "Не удалось переименовать «%@».";
 "Loading messages…" = "Загрузка сообщений…";
+"This project uses prepared answers, not a model." = "В этом проекте используются заготовленные ответы, а не модель.";
+"Use a real model" = "Использовать настоящую модель";
+"No file with prepared answers is set." = "Файл с заготовленными ответами не задан.";
+"The file with prepared answers is missing." = "Файл с заготовленными ответами не найден.";

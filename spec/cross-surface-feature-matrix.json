@@ -2394,7 +2394,7 @@
       ],
       "ide": {
         "status": "supported",
-        "seam": "Testbench replay sidebar + docs/replay/01-annotation-format.md + HarnWorkflowRunReceiptRunner.swift"
+        "seam": "Recorded runs in the Replay sidebar + HarnWorkflowRunReceiptRunner.swift"
       },
       "tui": {
         "status": "supported",

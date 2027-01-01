@@ -37,19 +37,24 @@ fn glob_workspace_relative_path(harness: Harness, raw_path: string) -> string {
   return workspace_relative_path(raw_path, host_project_root(harness) ?? "")
 }
 
+/** The requested depth clamped to 0..64, or -1 (unlimited) when absent or not a number. */
+fn listing_max_depth(params: dict) -> int {
+  const requested = to_int(params?.max_depth ?? params?.depth)
+  return if requested == nil {
+    -1
+  } else {
+    min(max(requested, 0), 64)
+  }
+}
+
 /** Find workspace files by a bounded glob-like path pattern. */
 pub fn agent_glob_result(harness: Harness, params: dict) -> ToolHandlerDispatchResult {
   const pattern = params?.pattern ?? params?.query ?? params?.path ?? ""
   guard pattern else {
     return tool_handler_rejected("Error: glob requires `pattern`", "schema_validation")
   }
-  const raw_limit = params?.limit ?? params?.max_results ?? 80
-  const limit = min(max(to_int(raw_limit), 1), 500)
-  const raw_max_depth = params?.max_depth ?? params?.depth
-  let max_depth: int = -1
-  if raw_max_depth != nil {
-    max_depth = min(max(to_int(raw_max_depth), 0), 64)
-  }
+  const limit = min(max(to_int(params?.limit ?? params?.max_results) ?? 80, 1), 500)
+  const max_depth = listing_max_depth(params)
   // `host_list_entries` anchors each relative folder to the selected project.
   const requested_folder = (params?.folder ?? ".").trim()
   let pending: list = [{path: requested_folder ? requested_folder : ".", depth: 0}]
@@ -135,12 +140,8 @@ pub fn agent_glob(harness: Harness, params: dict) -> string {
 pub fn agent_recursive_listing(harness: Harness, params: dict) -> string {
   const requested_folder = to_string(params?.folder ?? ".").trim()
   const start = requested_folder ? requested_folder : "."
-  const raw_max_depth = params?.max_depth ?? params?.depth
-  let max_depth: int = -1
-  if raw_max_depth != nil {
-    max_depth = min(max(to_int(raw_max_depth), 0), 64)
-  }
-  const line_cap = min(max(to_int(params?.line_cap ?? 400), 4), 4000)
+  const max_depth = listing_max_depth(params)
+  const line_cap = min(max(to_int(params?.line_cap) ?? 400, 4), 4000)
   // Breadth-first directory walk. Each dequeued directory yields a block of its
   // immediate children (dirs suffixed `/`, name-sorted); child directories are
   // enqueued so they render their own block later — shallow structure first.

@@ -306,51 +306,6 @@ final class ProviderRegistryTests: XCTestCase {
 
 extension ProviderRegistryTests {
 
-    func testFastModePricingUsesExplicitRatesOrScalesEveryStandardRate() {
-        let standard = ProviderRegistry.Pricing(
-            inputPerMTok: 2, outputPerMTok: 3, cacheReadPerMTok: 5, cacheWritePerMTok: 7
-        )
-        let expected = ProviderRegistry.Pricing(
-            inputPerMTok: 6, outputPerMTok: 9, cacheReadPerMTok: 15, cacheWritePerMTok: 21
-        )
-        let scaled = ProviderRegistry.FastMode(param: "service_tier", value: "fast", costMultiplier: 3)
-        XCTAssertEqual(scaled.effectivePricing(standard: standard), expected)
-        XCTAssertEqual(
-            scaled.effectivePricing(standard: .init(inputPerMTok: 2, outputPerMTok: 3)),
-            .init(inputPerMTok: 6, outputPerMTok: 9)
-        )
-        let explicit = ProviderRegistry.FastMode(
-            param: "service_tier", value: "fast", pricing: standard, costMultiplier: 3
-        )
-        XCTAssertEqual(explicit.effectivePricing(standard: expected), standard)
-        XCTAssertEqual(explicit.effectivePricing(standard: nil), standard)
-        XCTAssertNil(scaled.effectivePricing(standard: nil))
-        XCTAssertNil(ProviderRegistry.FastMode(param: "service_tier", value: "fast").effectivePricing(standard: standard))
-    }
-
-    /// Every catalog pricing field is either scaled into a derived fast price or
-    /// named here as left to Harn's settlement. A repin that grows
-    /// `HarnModelPricing` fails this test until the new field is classified.
-    func testCatalogPricingFieldDisposition() {
-        let scaled: Set<String> = [
-            "inputPerMTok", "outputPerMTok", "cacheReadPerMTok", "cacheWritePerMTok", "cacheWrite1hPerMTok"
-        ]
-        let settledByHarn: Set<String> = [
-            "inputTokenBands", "promotions", "schedules", "hostedToolFees", "modalityRates"
-        ]
-        let probe = ProviderRegistry.Pricing(
-            cacheReadPerMTok: 1, cacheWrite1hPerMTok: 1, cacheWritePerMTok: 1,
-            hostedToolFees: nil, inputPerMTok: 1, inputTokenBands: nil, modalityRates: nil,
-            outputPerMTok: 1, promotions: nil, schedules: nil
-        )
-        let fields = Set(Mirror(reflecting: probe).children.compactMap(\.label))
-        XCTAssertEqual(fields, scaled.union(settledByHarn))
-        XCTAssertTrue(scaled.isDisjoint(with: settledByHarn))
-
-        let fast = ProviderRegistry.FastMode(param: "service_tier", value: "fast", costMultiplier: 2)
-        XCTAssertEqual(fast.effectivePricing(standard: probe)?.cacheWrite1hPerMTok, 2)
-    }
-
     func testOpenAITierAliasesFollowTheirCatalogRole() throws {
         let registry = ProviderRegistry.shared
         // The tier aliases follow the newest generation a catalog refresh

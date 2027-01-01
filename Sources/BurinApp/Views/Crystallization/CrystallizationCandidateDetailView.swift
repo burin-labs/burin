@@ -876,7 +876,7 @@ enum CrystallizationDetailActions {
         NotificationCenter.default.post(
             name: .openFileInEditor,
             object: nil,
-            userInfo: ["filePath": absolutePath]
+            userInfo: ["filePath": absolutePath, Notification.isFromPerson: true]
         )
     }
 

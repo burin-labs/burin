@@ -55,18 +55,6 @@ struct MermaidBlock: ChatContentBlock {
     let rawContent: String
 }
 
-struct ImageBlock: ChatContentBlock {
-    let blockType: ChatBlockType
-    let rawContent: String
-    let imageData: Data
-
-    init(data: Data) {
-        self.imageData = data
-        self.rawContent = "<image: \(data.count) bytes>"
-        self.blockType = .image(data: data)
-    }
-}
-
 struct TableBlock: ChatContentBlock {
     let blockType: ChatBlockType = .table
     let rawContent: String
