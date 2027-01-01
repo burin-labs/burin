@@ -227,7 +227,7 @@ struct BreadcrumbSegment: Identifiable {
     var iconColor = Color.clear
     /// Full path to the folder/file this segment represents
     var fullPath: String?
-    /// As wide as there is room for, instead of its whole text.
+    /// As wide as there is room for, but left out below about ten characters.
     var isShortened = false
 
     enum Kind {
@@ -302,7 +302,7 @@ private struct BreadcrumbSegmentView: View {
                 Text(segment.label)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .frame(idealWidth: segment.isShortened ? BurinZoom.shared.size(40) : nil)
+                    .frame(idealWidth: segment.isShortened ? BurinZoom.shared.size(70) : nil)
 
                 if segment.kind != .scope {
                     Image(systemName: "chevron.down")
