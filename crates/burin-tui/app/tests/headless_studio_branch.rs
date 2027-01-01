@@ -102,7 +102,6 @@ fn native_branch_projects_the_declared_verifier_binding_before_validation() {
         );
     };
     assert_executed(&baseline, code);
-    let recorded_calls = provider.requests().len() as u64;
     let original_storage = common::file_inventory(workspace(&baseline).parent().unwrap());
     let branch_recording = artifacts.path().join("branch");
     let (stdout, code) = common::run_headless_with_env(
@@ -129,16 +128,9 @@ fn native_branch_projects_the_declared_verifier_binding_before_validation() {
     assert_eq!(branch["studio"]["branch"]["served_calls"], 0, "{branch}");
     assert!(branch["studio"]["branch"]["live_calls"].as_u64().unwrap() > 0);
 
-    // Everything before the last model call comes from the recording, random
-    // ids included. An id drawn anew there makes the replay diverge.
-    assert!(
-        std::fs::read_to_string(recording.join("run.tape"))
-            .unwrap()
-            .contains("Random.uuid:"),
-        "the recorded run drew no random id, so this replay would prove nothing"
-    );
-    let served_calls = recorded_calls - 1;
-    assert!(served_calls > 0);
+    // Taking the first model call from the recording must also bring back the
+    // random id drawn right after it.
+    let served_recording = artifacts.path().join("served");
     let (stdout, code) = common::run_headless_with_env(
         project.path(),
         &[
@@ -148,9 +140,9 @@ fn native_branch_projects_the_declared_verifier_binding_before_validation() {
             "--branch-from",
             recording.to_str().unwrap(),
             "--live-after",
-            &served_calls.to_string(),
+            "1",
             "--record-tape",
-            artifacts.path().join("served").to_str().unwrap(),
+            served_recording.to_str().unwrap(),
             "--timeout",
             common::AGENT_TEST_TIMEOUT_SECONDS,
         ],
@@ -159,15 +151,36 @@ fn native_branch_projects_the_declared_verifier_binding_before_validation() {
     );
     let served: Value = serde_json::from_str(&stdout).unwrap();
     let report = &served["studio"]["branch"];
+    assert!(report.is_object(), "{served}");
     assert!(report["divergence"].is_null(), "{served}");
-    assert_eq!(report["served_calls"], served_calls, "{served}");
-    assert!(report["served_reads"].as_u64().unwrap() > 0, "{served}");
+    assert_eq!(report["served_calls"], 1, "{served}");
     assert!(report["live_calls"].as_u64().unwrap() > 0, "{served}");
+    assert_eq!(
+        random_id_after_first_call(&served_recording),
+        random_id_after_first_call(&recording)
+    );
     assert_executed(&served, code);
     assert_eq!(
         common::file_inventory(workspace(&baseline).parent().unwrap()),
         original_storage
     );
+}
+
+fn random_id_after_first_call(recording: &Path) -> String {
+    std::fs::read_to_string(recording.join("run.tape"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| {
+            record["kind"]["after_calls"] == 1
+                && record["kind"]["key"]
+                    .as_str()
+                    .is_some_and(|key| key.starts_with("Random.uuid:"))
+        })
+        .expect("the run reads a random id after its first model call")["kind"]["value"]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 fn json(path: &Path) -> Value {
