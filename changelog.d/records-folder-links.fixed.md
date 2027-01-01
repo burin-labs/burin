@@ -1,0 +1,1 @@
+- Burin no longer keeps its records where a linked `.burin` folder leads, or a linked folder in it. It names the link at startup, and the session goes on without those records. The code index is not covered yet.

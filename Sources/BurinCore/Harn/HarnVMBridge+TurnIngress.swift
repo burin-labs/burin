@@ -6,6 +6,15 @@ extension HarnVMBridge {
         return turnAdmission.accepts(turnID)
     }
 
+    /// Lets what the request does ask, right before it, whether the reply still runs.
+    func carryOut(
+        _ request: ACPRequest, turnID: UUID?, handler: (ACPRequest) async throws -> ACPValue
+    ) async throws -> ACPValue {
+        let admission = turnAdmission
+        let isWanted: @Sendable () -> Bool = { admission.accepts(turnID) }
+        return try await HostRequest.$isWanted.withValue(isWanted) { try await handler(request) }
+    }
+
     private func matchesSession(_ incoming: String?) -> Bool {
         guard let incoming, !incoming.isEmpty, let sessionId, !sessionId.isEmpty else { return false }
         return incoming == sessionId

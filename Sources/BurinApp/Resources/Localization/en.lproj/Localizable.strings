@@ -1,5 +1,7 @@
 "Trust this folder to use Git here." = "Trust this folder to use Git here.";
 "Trust this folder to run its code." = "Trust this folder to run its code.";
+"Burin stopped this reply because the folder is no longer trusted." = "Burin stopped this reply because the folder is no longer trusted.";
+"A server it started in the background may still be running." = "A server it started in the background may still be running.";
 "Code intelligence is off until you trust it." = "Code intelligence is off until you trust it.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here.";
 "Back to Workflows" = "Back to Workflows";
@@ -2497,7 +2499,7 @@
 "Remove from conversation" = "Remove from conversation";
 "Remove from recent projects" = "Remove from recent projects";
 "Remove only" = "Remove only";
-"Remove saved sessions and tool output older than this window when a project opens." = "Remove saved sessions and tool output older than this window when a project opens.";
+"When a project opens, remove chats not used for this long and tool output written before then." = "When a project opens, remove chats not used for this long and tool output written before then.";
 "Remove selected configuration" = "Remove selected configuration";
 "Remove signer" = "Remove signer";
 "Remove the attached MCP resource from this message" = "Remove the attached MCP resource from this message";
@@ -2790,7 +2792,7 @@
 "Saved keys could not be checked in Keychain. Check that Burin can access Keychain, then retry." = "Saved keys could not be checked in Keychain. Check that Burin can access Keychain, then retry.";
 "Saved memory." = "Saved memory.";
 "Saved rewind content is damaged." = "Saved rewind content is damaged.";
-"Saved sessions, tool results, diffs, and prompt history stay on this Mac. The retention sweep runs before this project’s history is opened." = "Saved sessions, tool results, diffs, and prompt history stay on this Mac. The retention sweep runs before this project’s history is opened.";
+"Saved chats, tool results, diffs, and prompt history stay on this Mac. A chat is removed once it has not been used for the chosen time. Tool results, diffs, and logs go by when they were written." = "Saved chats, tool results, diffs, and prompt history stay on this Mac. A chat is removed once it has not been used for the chosen time. Tool results, diffs, and logs go by when they were written.";
 "Saved to" = "Saved to";
 "Saved workspace checkpoint is damaged." = "Saved workspace checkpoint is damaged.";
 "Saved your change in this window. The current run could not receive it and has been stopped. Send another message to retry." = "Saved your change in this window. The current run could not receive it and has been stopped. Send another message to retry.";
