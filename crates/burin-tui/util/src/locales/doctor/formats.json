@@ -1,4 +1,6 @@
 [
+  "MCP server {server}: {program} was not found. Install it or correct the name.",
+  "MCP servers: the settings could not be read. {reason}",
   "Saving conversations: failed. {reason}",
   "Sign-in: checking {provider}",
   "Sign-in: could not reach {provider}. Check that you are online and the address is right.",
