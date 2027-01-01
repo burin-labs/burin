@@ -560,20 +560,19 @@ fn item_score(item: &PickerItem, pattern: &Pattern, matcher: &mut Matcher) -> Op
     .max()
 }
 
-/// The other name that made this row match, when it matches better than the
-/// label does and no other text of the row matches better still.
+/// The other name that made this row match, when the label does not match and
+/// no other text of the row matches better.
 fn matched_alias<'a>(
     item: &'a PickerItem,
     pattern: &Pattern,
     matcher: &mut Matcher,
 ) -> Option<&'a str> {
-    let best = item_score(item, pattern, matcher)?;
-    let label = fuzzy_text_score(&item.label, pattern, matcher);
-    item.aliases
-        .iter()
-        .map(String::as_str)
-        .find(|alias| fuzzy_text_score(alias, pattern, matcher) == Some(best))
-        .filter(|_| label < Some(best))
+    if fuzzy_text_score(&item.label, pattern, matcher).is_some() {
+        return None;
+    }
+    let best = item_score(item, pattern, matcher);
+    let mut names = item.aliases.iter().map(String::as_str);
+    names.find(|alias| fuzzy_text_score(alias, pattern, matcher) == best)
 }
 
 /// Build the styled [`Line`] for one row: `> ` caret + label (+ dim detail).
@@ -800,11 +799,11 @@ mod tests {
     #[test]
     fn a_row_found_by_another_name_shows_that_name() {
         let mut item = PickerItem::with_detail("v4", "DeepSeek V4 Pro", "Together");
-        item.aliases = vec!["tog-deepseek".into(), "together-v4".into()];
+        item.aliases = vec!["tog-deepseek".into(), "v4-pro".into()];
         let mut picker = ListPicker::new(vec![item, PickerItem::new("other", "Other")]);
         for (query, row) in [
             ("", "> DeepSeek V4 Pro  Together"),
-            ("deepseek v4", "> DeepSeek V4 Pro  Together"),
+            ("v4", "> DeepSeek V4 Pro  Together"),
             ("tog-deep", "> DeepSeek V4 Pro (tog-deepseek)  Together"),
         ] {
             picker.set_query(query);
