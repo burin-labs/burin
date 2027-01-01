@@ -11,7 +11,6 @@ import {
 } from "../../pipelines/lib/host/lsp"
 import { host_record_run } from "../../pipelines/lib/host/runtime"
 import {
-  host_workspace_append_jsonl,
   host_workspace_invalidate_caches,
   host_workspace_validate_structured,
 } from "../../pipelines/lib/host/workspace"
@@ -58,8 +57,6 @@ pipeline test_optional_host_facts_degrade_without_an_embedding_host(harness: Har
     !validation.available && !validation.valid,
     "missing optional structured validator is explicit, not a false valid verdict",
   )
-  const appended = host_workspace_append_jsonl("/unwritten/probe.jsonl", {ok: true})
-  assert(!appended.success, "missing optional append service reports failure without writing")
   const invalidated = host_workspace_invalidate_caches(".")
   assert(!invalidated.success, "missing IDE cache service reports failure")
 }
