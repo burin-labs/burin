@@ -3258,6 +3258,7 @@
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "このポスチャーは選択されたモデルを拒否します。カタログには API トラフィックで学習すると記録されており、それを停止する制御はありません。リクエストを送るには別のモデルを選択してください。";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "このプロジェクトでは拡張機能（%1$lld）を推奨しています: %2$@。確認するには Extensions → Marketplace を開いてください。";
 "This project requires the following tools:" = "このプロジェクトには次のツールが必要です:";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "このプロジェクトの履歴はまだ使用中のため、何も削除されませんでした。少し待ってからもう一度お試しください。";
 "This recording has an invalid event." = "このrecordingには無効なイベントがあります。";
 "This recording is empty." = "このrecordingは空です。";
 "This recording kept only a fingerprint of the request, not the request itself." = "この記録には、リクエスト自体ではなくリクエストのフィンガープリントのみが保持されています。";

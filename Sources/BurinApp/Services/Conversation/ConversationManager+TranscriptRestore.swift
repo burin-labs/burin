@@ -60,14 +60,19 @@ extension ConversationManager {
     /// Lets go of a deleted chat, in the main pane, a side pane or another window.
     /// A running turn stops first: it would write the chat back.
     func followDeletion(_ deletion: ChatHistoryService.Deletion) {
-        let showsSession = deletion.sessionID.map { $0 == representedSessionID } ?? false
-        guard showsSession || savedChatID == deletion.chatID else { return }
+        if let chat = deletion.chatID {
+            let showsSession = deletion.sessionID.map { $0 == representedSessionID } ?? false
+            guard showsSession || savedChatID == chat else { return }
+        }
         switch deletion.stage {
         case .started:
             // Commands held for the end of the turn would run on this session.
             deferredSessionGoalCommands = []
-            if isProcessing || admittingTurn { cancelCurrentOperation() }
-        case .finished: clearConversation(sessionIsGone: true)
+            if isProcessing || admittingTurn {
+                if let agentTask { deletion.stoppedTurns.append(agentTask) }
+                cancelCurrentOperation()
+            }
+        case .finished: clearConversation()
         }
     }
 

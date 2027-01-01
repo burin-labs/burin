@@ -3258,6 +3258,7 @@
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "This project recommends extensions (%1$lld): %2$@. Open Extensions → Marketplace to review.";
 "This project requires the following tools:" = "This project requires the following tools:";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "This project’s history is still in use, so nothing was deleted. Wait a moment and try again.";
 "This recording has an invalid event." = "This recording has an invalid event.";
 "This recording is empty." = "This recording is empty.";
 "This recording kept only a fingerprint of the request, not the request itself." = "This recording kept only a fingerprint of the request, not the request itself.";

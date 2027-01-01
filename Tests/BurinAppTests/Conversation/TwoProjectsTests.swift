@@ -595,13 +595,81 @@ extension TwoProjectsTests {
         try await assertGone(sessions, from: pane)
     }
 
+    func testClearingTheHistoryStopsATurnInAnotherPane() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
+        let pane = try await open("alpha")
+        try await send("Main question", in: pane)
+        let side = pane.panel.makeBlankPane(index: 2).conversation
+        defer { side.workspaceRuntime.retire() }
+        XCTAssertTrue(side.startTurn("Side question", images: [], contentBlocks: []))
+        try await waitUntil("the side turn to reach the store") {
+            (try? self.sessions(holding: "Side question", in: pane))?.isEmpty == false
+        }
+        XCTAssertTrue(side.isProcessing, "the history must be cleared during the turn")
+        side.handleGoalCommand("/goal set Ship it")
+        XCTAssertFalse(side.deferredSessionGoalCommands.isEmpty, "the command must wait for the turn")
+
+        _ = try await pane.history.forgetProjectHistory(projectRoot: pane.folder.path)
+        XCTAssertFalse(side.isProcessing)
+        XCTAssertTrue(side.entries.isEmpty)
+        XCTAssertTrue(side.deferredSessionGoalCommands.isEmpty)
+        await settle(6)
+        XCTAssertEqual(try stored(in: pane).map(\.id), [], "nothing may be written back")
+        XCTAssertEqual(try sessions("SELECT DISTINCT session_id FROM session_events", in: pane), [])
+    }
+
+    func testLeavingAChatKeepsItsGoal() async throws {
+        let pane = try await open("alpha")
+        let first = try await chat("With a goal", in: pane)
+        try await setGoal(in: pane.manager)
+        let session = try XCTUnwrap(pane.manager.representedSessionID)
+        let events = "SELECT event_id FROM session_events WHERE session_id = '\(session)'"
+        let before = try sessions(events, in: pane)
+
+        try await chat("Another", in: pane)
+        await settle(4)
+        XCTAssertNil(pane.manager.activeSessionGoal, "the other chat has none")
+        pane.panel.newChat()
+        await settle(4)
+        XCTAssertEqual(try sessions(events, in: pane), before, "leaving a chat writes nothing to it")
+
+        pane.panel.switchToChat(first)
+        try await waitUntil("the goal") { pane.manager.activeSessionGoal?.objective == "Ship it" }
+        pane.manager.handleGoalCommand("/goal clear")
+        try await waitUntil("the goal to go") { pane.manager.activeSessionGoal == nil }
+    }
+
+    /// What a deleted chat was written back as: a cleared goal and no message.
+    func testAChatWithOnlyAClearedGoalIsNotListed() async throws {
+        let pane = try await open("alpha")
+        try await chat("A real chat", in: pane)
+        let real = try XCTUnwrap(pane.manager.representedSessionID)
+        let side = pane.panel.makeBlankPane(index: 2).conversation
+        defer { side.workspaceRuntime.retire() }
+        let empty = UUID().uuidString.lowercased()
+        side.representedSessionID = empty
+        try await setGoal(in: side)
+        XCTAssertEqual(try Set(stored(in: pane).map(\.id)), [real, empty], "a goal is something the person wrote")
+
+        side.handleGoalCommand("/goal clear")
+        try await waitUntil("the goal to go") { side.activeSessionGoal == nil }
+        XCTAssertEqual(try stored(in: pane).map(\.id), [real])
+        XCTAssertEqual(try sessions("SELECT id FROM sessions WHERE id = '\(empty)'", in: pane), [empty], "hidden, not deleted")
+
+        try await pane.history.canonicalSessionClient().updateCanonicalSession(sessionID: empty, title: "My name", titlePinned: true)
+        XCTAssertEqual(try Set(stored(in: pane).map(\.id)), [real, empty], "nor is a chat with a name hidden")
+    }
+
     /// One chat without a goal and one with, because clearing a goal writes.
     private func deleteChats(in pane: Pane, open: (String) async throws -> ConversationManager) async throws {
         var deleted: [String] = []
         for question in ["No goal", "With a goal"] {
             let manager = try await open(question)
             let session = try XCTUnwrap(manager.representedSessionID)
-            if question == "With a goal" { try await setGoal(in: manager) }
+            if question == "With a goal" {
+                try await setGoal(in: manager)
+                XCTAssertEqual(try sessions(holding: "Ship it", in: pane), [session], "the goal is this chat's")
+            }
             let row = try XCTUnwrap(pane.history.conversations.first { $0.canonicalSessionID == session }?.id)
             pane.history.deleteConversation(id: row)
             try await waitUntil("the chat to go") { pane.history.conversation(id: row) == nil }

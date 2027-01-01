@@ -3258,6 +3258,7 @@
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Esta postura rechaza el modelo seleccionado: el catálogo registra que entrena con tráfico de API y no ofrece ningún control para detenerlo. Elige otro modelo para enviar solicitudes.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Este proyecto recomienda extensiones (%1$lld): %2$@. Abre Extensiones → Marketplace para revisar.";
 "This project requires the following tools:" = "Este proyecto requiere las siguientes herramientas:";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "El historial de este proyecto todavía está en uso, así que no se eliminó nada. Espera un momento y vuelve a intentarlo.";
 "This recording has an invalid event." = "Esta grabación tiene un evento no válido.";
 "This recording is empty." = "Esta grabación está vacía.";
 "This recording kept only a fingerprint of the request, not the request itself." = "Esta grabación conservó solo una huella digital de la solicitud, no la solicitud en sí.";

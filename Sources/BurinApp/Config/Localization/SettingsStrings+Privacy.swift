@@ -53,6 +53,7 @@ extension SettingsL10n {
             String(localized: "The local history helper returned unsupported receipt version \(version).")
         }
         static let unexpectedProject = String(localized: "The local history helper returned a receipt for a different project.")
+        static let historyInUse = String(localized: "This project’s history is still in use, so nothing was deleted. Wait a moment and try again.")
         static let operationSuperseded = String(localized: "The open project changed before the local history operation finished.")
     }
 }

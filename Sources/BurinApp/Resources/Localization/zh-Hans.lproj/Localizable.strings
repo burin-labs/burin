@@ -3258,6 +3258,7 @@
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "此姿态拒绝所选模型：目录记录显示它会使用 API 流量进行训练，而且没有提供停止该行为的控制项。请选择其他模型发送请求。";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "此项目推荐扩展（%1$lld）：%2$@。打开“扩展”→“市场”以查看。";
 "This project requires the following tools:" = "此项目需要以下工具：";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "此项目的历史记录仍在使用中，因此未删除任何内容。请稍候再试。";
 "This recording has an invalid event." = "此录制包含无效事件。";
 "This recording is empty." = "此录制为空。";
 "This recording kept only a fingerprint of the request, not the request itself." = "此记录仅保留了请求的指纹，而不是请求本身。";

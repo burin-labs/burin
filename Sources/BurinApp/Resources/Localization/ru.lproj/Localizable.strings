@@ -3258,6 +3258,7 @@
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Этот режим отклоняет выбранную модель: в каталоге указано, что она обучается на API-трафике, и нет способа это отключить. Выберите другую модель для отправки запросов.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Этот проект рекомендует расширения (%1$lld): %2$@. Откройте Extensions → Marketplace, чтобы просмотреть их.";
 "This project requires the following tools:" = "Для этого проекта требуются следующие инструменты:";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "История этого проекта ещё используется, поэтому ничего не удалено. Подождите немного и повторите попытку.";
 "This recording has an invalid event." = "У этой записи есть недопустимое событие.";
 "This recording is empty." = "Эта запись пуста.";
 "This recording kept only a fingerprint of the request, not the request itself." = "Эта запись сохранила только отпечаток запроса, а не сам запрос.";

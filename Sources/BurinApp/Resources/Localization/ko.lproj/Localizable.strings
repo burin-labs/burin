@@ -3258,6 +3258,7 @@
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "이 설정은 선택한 모델을 거부합니다. 카탈로그에는 해당 모델이 API 트래픽으로 학습한다는 기록이 있으며, 이를 중지할 수 있는 제어 기능이 없습니다. 요청을 보내려면 다른 모델을 선택하세요.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "이 프로젝트는 확장(%1$lld)을 권장합니다: %2$@. 검토하려면 Extensions → Marketplace를 여세요.";
 "This project requires the following tools:" = "이 프로젝트에는 다음 도구가 필요합니다:";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "이 프로젝트의 기록이 아직 사용 중이어서 아무것도 삭제되지 않았습니다. 잠시 후 다시 시도하세요.";
 "This recording has an invalid event." = "이 녹음에는 잘못된 이벤트가 있습니다.";
 "This recording is empty." = "이 녹음은 비어 있습니다.";
 "This recording kept only a fingerprint of the request, not the request itself." = "이 기록에는 요청 자체가 아니라 요청의 지문만 보관되어 있습니다.";

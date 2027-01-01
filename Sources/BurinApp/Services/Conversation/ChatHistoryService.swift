@@ -364,10 +364,20 @@ final class ChatHistoryService: ObservableObject {
     let canonicalTimelineHydrations = PassthroughSubject<BindingContext, Never>()
     var canonicalTimelineHydrationIDs: [UUID: UUID] = [:]
     /// A deletion on its way, for every pane and window of the project.
-    struct Deletion {
-        let chatID: UUID
+    @MainActor
+    final class Deletion {
+        /// Nil for every chat of the project.
+        let chatID: UUID?
         let sessionID: String?
         let stage: DeletionStage
+        /// Turns that panes stopped for it. They may write until they have ended.
+        var stoppedTurns: [Task<Void, Never>] = []
+
+        init(chatID: UUID?, sessionID: String?, stage: DeletionStage) {
+            self.chatID = chatID
+            self.sessionID = sessionID
+            self.stage = stage
+        }
     }
     enum DeletionStage: Equatable { case started, finished(wasOpen: Bool) }
     let deletions = PassthroughSubject<Deletion, Never>()
@@ -548,14 +558,16 @@ final class ChatHistoryService: ObservableObject {
         guard isFor(expectedProjectRoot) else {
             throw NativeHistoryRetentionError.operationSuperseded
         }
-        let receipt = try await NativeHistoryRetention.clear(projectRoot: projectRoot)
+        let started = Deletion(chatID: nil, sessionID: nil, stage: .started)
+        deletions.send(started)
+        let receipt = try await NativeHistoryRetention.clear(
+            projectRoot: projectRoot,
+            afterTurns: started.stoppedTurns
+        )
         SpotlightIndexingService.shared.removeAllConversations(projectRoot: projectRoot)
         // A reload keeps chats the store does not list, and these were deleted.
-        let deleted = conversations
         conversations = []
-        for chat in deleted {
-            deletions.send(.init(chatID: chat.id, sessionID: chat.canonicalSessionID, stage: .finished(wasOpen: false)))
-        }
+        deletions.send(.init(chatID: nil, sessionID: nil, stage: .finished(wasOpen: false)))
         activeConversationId = nil
         await loadConversations()
         resumableConversationId = nil

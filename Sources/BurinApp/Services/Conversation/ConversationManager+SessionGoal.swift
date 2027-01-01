@@ -61,6 +61,10 @@ extension ConversationManager {
         if let currentACPSessionId, !currentACPSessionId.isEmpty {
             return currentACPSessionId
         }
+        // Between turns a side chat's goal is still its session's.
+        if let representedSessionID, !representedSessionID.isEmpty {
+            return representedSessionID
+        }
         if let currentHarnRegistrySessionId {
             return currentHarnRegistrySessionId.uuidString
         }
@@ -102,21 +106,10 @@ extension ConversationManager {
                 args: ["show"],
                 sessionID: sessionID
             )
-            if outcome.goalStateResolved {
+            // The pane may show another chat by now.
+            if outcome.goalStateResolved, sessionID == self.sessionGoalIdentifier(createIfNeeded: false) {
                 self.activeSessionGoal = outcome.goal
             }
-        }
-    }
-
-    func clearSessionGoalForCurrentConversation() {
-        let sessionID = sessionGoalIdentifier(createIfNeeded: false)
-        activeSessionGoal = nil
-        Task { [projectRoot] in
-            _ = await Self.runSessionGoalPipeline(
-                projectRoot: projectRoot,
-                args: ["clear"],
-                sessionID: sessionID
-            )
         }
     }
 
