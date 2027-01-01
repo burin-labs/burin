@@ -938,11 +938,11 @@ fn in_flight_activity_is_the_last_transcript_row_below_the_user_message() {
                 DEFAULT_VISIBLE_TURNS,
                 &cache,
                 &cfg(),
-                Some(TurnActivity {
+                Some(TranscriptTail::Activity(TurnActivity {
                     elapsed: std::time::Duration::from_secs(45),
                     since_activity: None,
                     detail: Some("book_test_flight"),
-                }),
+                })),
                 0,
             );
         })

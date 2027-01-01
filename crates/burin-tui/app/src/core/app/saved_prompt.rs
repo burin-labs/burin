@@ -1,0 +1,135 @@
+//! Messages Harn stores before their turn, and sending one again.
+
+use burin_tui_engine::AcpClientTransport;
+use burin_tui_state::{MessageRole, TimelineKind};
+use serde_json::{json, Value};
+
+use super::super::background_update::PromptSave;
+use super::{App, PendingCommandResponse};
+
+/// The newest message when nothing has answered it.
+pub(in crate::core) struct UnansweredPrompt {
+    pub text: String,
+    pub echoed_message_id: String,
+    /// The id Harn stored it under.
+    pub message_id: String,
+}
+
+impl App {
+    /// Ask Harn to store a submitted message now. Only a prompt that would go
+    /// out at once is stored early; any other waits in Burin's own queue.
+    pub(in crate::core) fn request_prompt_save(
+        &mut self,
+        transport: &dyn AcpClientTransport,
+        ticket: u64,
+        echoed_message_id: &str,
+        blocks: &[Value],
+    ) -> PromptSave {
+        if !self.can_prompt_now() || self.offline_demo.is_some() {
+            return PromptSave::No;
+        }
+        let Some(session_id) = self.session_id.clone() else {
+            return PromptSave::No;
+        };
+        let mut params =
+            burin_tui_protocol::session_prompt_content_params(&session_id, blocks.to_vec());
+        params["messageId"] = json!(self.prompt_identity(echoed_message_id));
+        match transport.request("session/save_prompt", params) {
+            Ok(id) => {
+                self.pending_command_responses
+                    .insert(id, PendingCommandResponse::SavePrompt { ticket });
+                PromptSave::Asked
+            }
+            Err(_) => PromptSave::No,
+        }
+    }
+
+    /// Ask Harn to drop the message being taken back, once it is known to be
+    /// stored. Nothing follows it in the history, because no turn can start
+    /// until this is settled.
+    pub(in crate::core) fn request_prompt_take_back(&mut self, transport: &dyn AcpClientTransport) {
+        let Some(pending) = self.prompt_take_back.as_mut() else {
+            return;
+        };
+        let PromptSave::Stored(Some(index)) = pending.save else {
+            return;
+        };
+        // Asked once: the answer, an error, or the time limit ends it.
+        pending.save = PromptSave::Stored(None);
+        let ticket = pending.ticket;
+        let request = self.session_id.as_ref().map(|session_id| {
+            transport.request(
+                burin_tui_protocol::method::SESSION_TRUNCATE,
+                burin_tui_protocol::session_truncate_params(session_id, index, "prompt_taken_back"),
+            )
+        });
+        match request {
+            Some(Ok(id)) => {
+                self.pending_command_responses
+                    .insert(id, PendingCommandResponse::TakeBackPrompt { ticket });
+            }
+            _ => super::super::actions::finish_take_back(self, ticket, false),
+        }
+    }
+
+    /// The newest message, when the conversation ends with it and nothing is on
+    /// its way to answer it. Tool rows and replies both count as an answer.
+    pub(in crate::core) fn unanswered_prompt(&self) -> Option<UnansweredPrompt> {
+        if self.turn_in_flight() || !self.can_prompt_now() || !self.queued_prompts.is_empty() {
+            return None;
+        }
+        let message = self
+            .timeline
+            .iter()
+            .rev()
+            .find_map(|item| match &item.kind {
+                TimelineKind::Message(message) if message.role == MessageRole::System => None,
+                TimelineKind::Message(message) => Some(Some(message)),
+                TimelineKind::ToolCall(_) => Some(None),
+                _ => None,
+            })??;
+        if message.role != MessageRole::User {
+            return None;
+        }
+        Some(UnansweredPrompt {
+            text: message.text.clone(),
+            echoed_message_id: message.id.clone(),
+            message_id: self.sent_prompt_identity(&message.id)?,
+        })
+    }
+
+    /// Start a turn for a stored message. Harn has its content, so the prompt
+    /// goes out empty and nothing is stored or shown twice.
+    pub(in crate::core) fn send_prompt_again(
+        &mut self,
+        transport: &dyn AcpClientTransport,
+        text: &str,
+        echoed_message_id: &str,
+        message_id: &str,
+    ) -> anyhow::Result<()> {
+        let session_id = match self.session_id.clone() {
+            Some(session_id) if self.can_prompt_now() => session_id,
+            _ => anyhow::bail!("the conversation is not ready"),
+        };
+        self.timeline.begin_turn();
+        self.rebind_prompt_identity(message_id, echoed_message_id);
+        self.begin_turn_state(text, Some(message_id.to_string()));
+        self.warn_if_shown_chat_was_deleted();
+        let params = json!({"sessionId": session_id, "messageId": message_id, "prompt": []});
+        let id = transport.request(burin_tui_protocol::method::SESSION_PROMPT, params)?;
+        self.active_prompt_id = Some(id);
+        Ok(())
+    }
+
+    /// Whether a prompt sent now would start a turn in the shown conversation.
+    fn can_prompt_now(&self) -> bool {
+        self.session_id.is_some()
+            && self.pending_privacy_edit.is_none()
+            && self.pending_session_load.is_none()
+            && self.pending_session_recap_restore.is_none()
+            && self.pending_session_reset.is_none()
+            && !self.session_goal_clear_pending_or_failed()
+            && !self.prompt_deliveries.has_live()
+            && self.session_inputs_ready()
+    }
+}

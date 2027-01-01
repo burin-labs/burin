@@ -37,6 +37,14 @@ pub enum PendingCommandResponse {
     PendingPrompts,
     /// `/doctor`: any answer shows that the engine is running.
     Doctor,
+    /// Storing a message before its checkpoint, by checkpoint ticket.
+    SavePrompt {
+        ticket: u64,
+    },
+    /// Removing a stored message the person took back.
+    TakeBackPrompt {
+        ticket: u64,
+    },
     CanonicalForkHistory(canonical_fork::CanonicalForkRequest),
     ForkSession,
     WorkspaceAnchor(workspace_anchor::WorkspaceAnchorCommand),
@@ -80,6 +88,9 @@ impl PendingCommandResponse {
             Self::Doctor => burin_tui_util::localization::translate("Engine: answers").to_string(),
             Self::CanonicalForkHistory(_) => unreachable!("history is decoded before rendering"),
             Self::ForkSession => unreachable!("fork results are validated before rendering"),
+            Self::SavePrompt { .. } | Self::TakeBackPrompt { .. } => {
+                unreachable!("the parked prompt takes these answers")
+            }
             Self::WorkspaceAnchor(command) => command.render_response(result),
             Self::RestoreToolCall { .. } | Self::ReviewRestore(_) => {
                 unreachable!("restore results are validated before rendering")
@@ -107,6 +118,9 @@ impl PendingCommandResponse {
             }
             Self::CanonicalForkHistory(_) | Self::ForkSession => {
                 burin_tui_util::localization::translate("Conversation fork")
+            }
+            Self::SavePrompt { .. } | Self::TakeBackPrompt { .. } => {
+                unreachable!("the parked prompt takes these answers")
             }
             Self::WorkspaceAnchor(_) => {
                 burin_tui_util::localization::translate("Workspace anchor command")

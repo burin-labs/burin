@@ -2082,5 +2082,9 @@
   "{} has files the open conversation may still need": "{0}에 열려 있는 대화에 아직 필요할 수 있는 파일이 있습니다",
   "{} has files that match no saved conversation": "{0}에 저장된 어떤 대화와도 일치하지 않는 파일이 있습니다",
   "Burin stopped this reply because the folder is no longer trusted.": "폴더를 더 이상 신뢰하지 않으므로 Burin이 이 응답을 중지했습니다.",
-  "A server it started in the background may still be running.": "백그라운드에서 시작한 서버가 아직 실행 중일 수 있습니다."
+  "A server it started in the background may still be running.": "백그라운드에서 시작한 서버가 아직 실행 중일 수 있습니다.",
+  "Not answered. /retry sends it again.": "답변이 없습니다. /retry로 다시 보냅니다.",
+  "Could not take the message back. It stays in the conversation.": "메시지를 취소할 수 없습니다. 대화에 그대로 남습니다.",
+  "There is no unanswered message to send again.": "다시 보낼 답변 없는 메시지가 없습니다.",
+  "Send the last message again when it got no answer.": "답변을 받지 못한 마지막 메시지를 다시 보냅니다."
 }

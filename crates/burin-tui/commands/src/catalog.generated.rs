@@ -240,6 +240,16 @@ pub(super) const COMMANDS: &[SlashCommand] = &[
         dispatch_class: CommandDispatchClass::ConversationMutating,
     },
     SlashCommand {
+        name: "/retry",
+        aliases: &[],
+        summary: "Send the last message again when it got no answer.",
+        category: CommandCategory::Workspace,
+        usage: "/retry",
+        status: CommandStatus::Supported,
+        status_note: None,
+        dispatch_class: CommandDispatchClass::ConversationMutating,
+    },
+    SlashCommand {
         name: "/rewind",
         aliases: &[],
         summary: "Pick an earlier message to rewind to, the same as pressing Esc twice.",

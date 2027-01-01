@@ -2082,5 +2082,9 @@
   "{} has files the open conversation may still need": "{0} has files the open conversation may still need",
   "{} has files that match no saved conversation": "{0} has files that match no saved conversation",
   "Burin stopped this reply because the folder is no longer trusted.": "Burin stopped this reply because the folder is no longer trusted.",
-  "A server it started in the background may still be running.": "A server it started in the background may still be running."
+  "A server it started in the background may still be running.": "A server it started in the background may still be running.",
+  "Not answered. /retry sends it again.": "Not answered. /retry sends it again.",
+  "Could not take the message back. It stays in the conversation.": "Could not take the message back. It stays in the conversation.",
+  "There is no unanswered message to send again.": "There is no unanswered message to send again.",
+  "Send the last message again when it got no answer.": "Send the last message again when it got no answer."
 }

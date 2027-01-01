@@ -1,0 +1,1 @@
+- A message you send in the terminal is saved before Burin prepares the turn, so closing Burin right after Enter no longer loses it. A message without an answer says so, and `/retry` sends it again with its attachments.

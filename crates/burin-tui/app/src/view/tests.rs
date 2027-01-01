@@ -228,6 +228,7 @@ impl ViewFixture {
             queued_session_timeline_subscribe: false,
             queued_mcp_auth: None,
             transcript_cache: &self.transcript_cache,
+            unanswered: false,
         }
     }
 }

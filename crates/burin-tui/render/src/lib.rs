@@ -71,7 +71,7 @@ pub use tool_call::{
     verbose_block, ToolCallView, ToolResultSpoolView, ToolStatus,
 };
 pub use transcript::{
-    render_transcript, transcript_text, visible_turns_from_env, TranscriptCache,
+    render_transcript, transcript_text, visible_turns_from_env, TranscriptCache, TranscriptTail,
     DEFAULT_VISIBLE_TURNS, FOLLOW_TRANSCRIPT_TAIL,
 };
 pub use workspace_trust::{

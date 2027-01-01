@@ -148,7 +148,7 @@ pub fn dispatch_with_flags(
         }
 
         // ---- Context-delegated: tool-call surfaces ----------------------
-        "/copy" | "/expand" | "/peek" | "/restore" | "/rewind" | "/show-paste" => {
+        "/copy" | "/expand" | "/peek" | "/restore" | "/retry" | "/rewind" | "/show-paste" => {
             ctx.tool_call_action(canonical, args)
         }
 
@@ -780,6 +780,7 @@ mod tests {
         assert_routes("/x all", "tool_call_action"); // alias
         assert_routes("/peek", "tool_call_action");
         assert_routes("/restore last", "tool_call_action");
+        assert_routes("/retry", "tool_call_action");
         assert_routes("/rewind", "tool_call_action");
         assert_routes("/rewind redo", "tool_call_action");
         assert_routes("/debug", "tool_call_action");

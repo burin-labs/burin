@@ -491,6 +491,25 @@
       "dispatch_class": "conversation_mutating"
     },
     {
+      "name": "/retry",
+      "aliases": [],
+      "summary": "Send the last message again when it got no answer.",
+      "category": "workspace",
+      "usage": "/retry",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
       "name": "/rewind",
       "aliases": [],
       "summary": "Pick an earlier message to rewind to, the same as pressing Esc twice.",

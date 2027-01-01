@@ -17,6 +17,9 @@ pub enum BackgroundUpdate {
     Notice(String),
     /// `/doctor` gave the engine long enough to answer `request_id`.
     DoctorEngineOverdue { request_id: u64 },
+    /// Harn had long enough to take the message of `ticket` back out of the
+    /// history.
+    PromptTakeBackOverdue { ticket: u64 },
     /// A connected-service setup process finished successfully. Apply the
     /// durable enablement choice and refresh the host's next-turn projection on
     /// the UI thread; the background worker never mutates application state.
@@ -63,6 +66,23 @@ pub struct PendingCheckpointSubmission {
     pub echoed_message_id: String,
     /// Which checkpoint worker this submission waits on. Unique per submit.
     pub ticket: u64,
+    /// Whether the message is in the history already.
+    pub save: PromptSave,
+    /// Set when `/retry` sends a stored message again: the id it is stored
+    /// under. Harn has its content, attachments included.
+    pub retry_of: Option<String>,
+}
+
+/// How far saving a submitted message has come. Harn stores it before the
+/// checkpoint starts, so closing Burin in between does not lose it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptSave {
+    /// Not stored. Its turn brings it.
+    No,
+    /// Harn has been asked and has not answered.
+    Asked,
+    /// Stored, at this place in the history if Harn named one.
+    Stored(Option<usize>),
 }
 
 /// What the checkpoint worker found.

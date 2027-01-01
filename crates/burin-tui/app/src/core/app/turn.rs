@@ -47,7 +47,9 @@ impl App {
     /// anything that must not start alongside a turn (another prompt, a session
     /// switch, a model change) waits for it too.
     pub fn turn_in_flight(&self) -> bool {
-        self.is_turn_active() || self.pending_checkpoint_submission.is_some()
+        self.is_turn_active()
+            || self.pending_checkpoint_submission.is_some()
+            || self.prompt_take_back.is_some()
     }
 
     /// True while a submitted prompt is holding the session before it reaches
@@ -377,6 +379,9 @@ impl App {
         self.warn_if_shown_chat_was_deleted();
         let mut params = burin_tui_protocol::session_prompt_content_params(&session_id, blocks);
         params["messageId"] = serde_json::json!(prompt_identity);
+        // A prompt that was not stored before its checkpoint is stored now,
+        // ahead of everything the turn does first.
+        params["saveOnArrival"] = serde_json::json!(true);
         let id = transport.request(burin_tui_protocol::method::SESSION_PROMPT, params)?;
         self.active_prompt_id = Some(id);
         if let Some(demo) = self.offline_demo.as_mut() {

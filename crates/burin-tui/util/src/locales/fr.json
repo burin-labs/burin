@@ -2082,5 +2082,9 @@
   "{} has files the open conversation may still need": "{0} contient des fichiers dont la conversation ouverte peut encore avoir besoin",
   "{} has files that match no saved conversation": "{0} contient des fichiers qui ne correspondent à aucune conversation enregistrée",
   "Burin stopped this reply because the folder is no longer trusted.": "Burin a arrêté cette réponse car le dossier n'est plus approuvé.",
-  "A server it started in the background may still be running.": "Un serveur lancé en arrière-plan est peut-être encore en cours d’exécution."
+  "A server it started in the background may still be running.": "Un serveur lancé en arrière-plan est peut-être encore en cours d’exécution.",
+  "Not answered. /retry sends it again.": "Sans réponse. /retry le renvoie.",
+  "Could not take the message back. It stays in the conversation.": "Impossible de retirer le message. Il reste dans la conversation.",
+  "There is no unanswered message to send again.": "Aucun message sans réponse à renvoyer.",
+  "Send the last message again when it got no answer.": "Renvoyer le dernier message s'il est resté sans réponse."
 }

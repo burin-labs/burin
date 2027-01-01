@@ -18,7 +18,7 @@ use crate::commands::AppCommandContext;
 
 use crate::core::app::{App, PendingCredentialTarget};
 use crate::core::background_update::{
-    BackgroundUpdate, PendingCheckpointSubmission, PromptCheckpointOutcome,
+    BackgroundUpdate, PendingCheckpointSubmission, PromptCheckpointOutcome, PromptSave,
 };
 
 const DEFAULT_EMBED_THRESHOLD_BYTES: u64 = 100 * 1024;
@@ -203,30 +203,107 @@ fn submit_prompt_with_checkpoint_policy(
     // `git gc`) across the whole worktree: measured at ~2s on this repository
     // and unbounded when another Burin process holds the lock. Run inline, that
     // is exactly as long as the keyboard and the screen are dead.
-    start_prompt_checkpoint(app, text, blocks, typed_prompt);
-    Ok(())
-}
-
-/// Hand the pre-turn checkpoint to a worker and park the prompt until it lands.
-fn start_prompt_checkpoint(app: &mut App, text: String, blocks: Vec<Value>, typed_prompt: String) {
     // Answer Enter at once: the prompt goes on the transcript and the turn
     // clock starts now, not when the checkpoint lands a second or two later.
     // Until then the prompt looked swallowed. If the turn never starts, the
-    // bubble is retracted and the text goes back to the composer.
+    // bubble is retracted and the text goes back to the composer, unless the
+    // message is stored by then.
     let echoed_message_id = app.timeline.append_message(MessageRole::User, text.clone());
     app.scroll = FOLLOW_TRANSCRIPT_TAIL;
     app.last_prompt_checkpoint_ticket += 1;
     let ticket = app.last_prompt_checkpoint_ticket;
-    app.pending_checkpoint_submission = Some(PendingCheckpointSubmission {
-        text,
-        blocks,
-        typed_prompt,
-        echoed_message_id,
-        ticket,
-    });
+    let save = app.request_prompt_save(transport, ticket, &echoed_message_id, &blocks);
+    park_prompt(
+        app,
+        PendingCheckpointSubmission {
+            text,
+            blocks,
+            typed_prompt,
+            echoed_message_id,
+            ticket,
+            save,
+            retry_of: None,
+        },
+    );
+    Ok(())
+}
+
+/// Send the newest message again when nothing has answered it. Harn continues
+/// the stored message, so its bubble, id, and attachments stay.
+pub(crate) fn retry_unanswered_prompt(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+) -> Result<()> {
+    let Some(unanswered) = app.unanswered_prompt() else {
+        app.set_notice(burin_tui_util::localization::translate(
+            "There is no unanswered message to send again.",
+        ));
+        return Ok(());
+    };
+    if !should_create_git_checkpoint(app, PromptCheckpointPolicy::Configured) {
+        return app.send_prompt_again(
+            transport,
+            &unanswered.text,
+            &unanswered.echoed_message_id,
+            &unanswered.message_id,
+        );
+    }
+    app.last_prompt_checkpoint_ticket += 1;
+    let ticket = app.last_prompt_checkpoint_ticket;
+    park_prompt(
+        app,
+        PendingCheckpointSubmission {
+            text: unanswered.text,
+            blocks: Vec::new(),
+            typed_prompt: String::new(),
+            echoed_message_id: unanswered.echoed_message_id,
+            ticket,
+            save: PromptSave::Stored(None),
+            retry_of: Some(unanswered.message_id),
+        },
+    );
+    Ok(())
+}
+
+/// Park a prompt until its checkpoint lands. The checkpoint waits for Harn's
+/// answer to the save, so the message is on disk before the slow part starts.
+fn park_prompt(app: &mut App, pending: PendingCheckpointSubmission) {
+    let (ticket, save) = (pending.ticket, pending.save);
+    app.pending_checkpoint_submission = Some(pending);
     // Routine preparation is part of starting the turn. Keep the working
     // indicator and cancellation active; disclose the checkpoint if it fails.
     app.runtime.mark_running(None);
+    if save != PromptSave::Asked {
+        start_prompt_checkpoint(app, ticket);
+    }
+}
+
+/// Harn answered the save of the message parked under `ticket`.
+pub(in crate::core) fn prompt_save_answered(app: &mut App, ticket: u64, save: PromptSave) {
+    if let Some(pending) = app
+        .pending_checkpoint_submission
+        .as_mut()
+        .filter(|pending| pending.ticket == ticket)
+    {
+        pending.save = save;
+        start_prompt_checkpoint(app, ticket);
+    } else if let Some(pending) = app
+        .prompt_take_back
+        .as_mut()
+        .filter(|pending| pending.ticket == ticket)
+    {
+        pending.save = save;
+        match save {
+            PromptSave::No => finish_take_back(app, ticket, true),
+            PromptSave::Stored(None) => finish_take_back(app, ticket, false),
+            // The next runtime pass asks Harn to remove it.
+            PromptSave::Asked | PromptSave::Stored(Some(_)) => {}
+        }
+    }
+}
+
+/// Hand the pre-turn checkpoint to a worker.
+fn start_prompt_checkpoint(app: &mut App, ticket: u64) {
     let project_root = app.project_root.clone();
     let updates = app.background_sender();
     // A plain thread, not `spawn_blocking`: this path is reached from every
@@ -261,7 +338,7 @@ fn deliver_prompt_checkpoint_locally(app: &mut App, outcome: PromptCheckpointOut
     let Some(pending) = app.pending_checkpoint_submission.take() else {
         return;
     };
-    withdraw_echoed_prompt(app, &pending);
+    release_unsent_prompt(app, &pending);
     if let PromptCheckpointOutcome::Failed(message) = outcome {
         app.set_ui_notice_sticky(Some(format!(
             "Could not create Git checkpoint; prompt was not submitted: {message}"
@@ -303,16 +380,24 @@ pub(in crate::core) fn deliver_pending_checkpoint_submission(
     app.set_ui_notice(None);
     let queued_before = app.queued_prompts.len();
     // The bubble went up on Enter, so the submit must not echo it again.
-    let result = app.submit_prompt_blocks_with_existing_echo(
-        transport,
-        &pending.text,
-        pending.blocks.clone(),
-        pending.echoed_message_id.clone(),
-    );
+    let result = match &pending.retry_of {
+        Some(message_id) => app.send_prompt_again(
+            transport,
+            &pending.text,
+            &pending.echoed_message_id,
+            message_id,
+        ),
+        None => app.submit_prompt_blocks_with_existing_echo(
+            transport,
+            &pending.text,
+            pending.blocks.clone(),
+            pending.echoed_message_id.clone(),
+        ),
+    };
     if !app.is_turn_active() && app.queued_prompts.len() == queued_before {
         // Neither sent nor held for later (the send failed, or a restore was
         // still loading), so the early echo would claim a turn that never ran.
-        withdraw_echoed_prompt(app, &pending);
+        release_unsent_prompt(app, &pending);
     }
     if result.is_ok() {
         if let Some(id) = checkpoint_id {
@@ -367,8 +452,76 @@ pub(in crate::core) fn cancel_pending_checkpoint_submission(
 ) -> Option<CancelledCheckpointSubmission> {
     let pending = app.pending_checkpoint_submission.take()?;
     let deferred_command = app.discard_deferred_conversation_command();
-    withdraw_echoed_prompt(app, &pending);
+    release_unsent_prompt(app, &pending);
     Some(CancelledCheckpointSubmission { deferred_command })
+}
+
+/// Esc before the turn started: the person takes the message back. A stored one
+/// has to leave the history first, so that no model ever reads two versions of
+/// it; its bubble stays until Harn confirms that.
+pub(in crate::core) fn take_back_parked_prompt(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+) -> Option<CancelledCheckpointSubmission> {
+    let removable = app
+        .pending_checkpoint_submission
+        .as_ref()
+        .is_some_and(|pending| {
+            matches!(
+                pending.save,
+                PromptSave::Asked | PromptSave::Stored(Some(_))
+            )
+        });
+    if !removable {
+        return cancel_pending_checkpoint_submission(app);
+    }
+    let pending = app.pending_checkpoint_submission.take()?;
+    let ticket = pending.ticket;
+    app.prompt_take_back = Some(pending);
+    app.runtime.set_running_phase(None);
+    app.runtime.set_status(AgentStatus::Idle);
+    let updates = app.background_sender();
+    std::thread::spawn(move || {
+        std::thread::sleep(TAKE_BACK_LIMIT);
+        let _ = updates.send(BackgroundUpdate::PromptTakeBackOverdue { ticket });
+    });
+    app.request_prompt_take_back(transport);
+    let deferred_command = app.discard_deferred_conversation_command();
+    Some(CancelledCheckpointSubmission { deferred_command })
+}
+
+/// How long Harn has to take a message back before it counts as staying.
+const TAKE_BACK_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Harn removed the message from the history, or did not.
+pub(in crate::core) fn finish_take_back(app: &mut App, ticket: u64, removed: bool) {
+    let Some(pending) = app
+        .prompt_take_back
+        .take_if(|pending| pending.ticket == ticket)
+    else {
+        return;
+    };
+    if removed {
+        withdraw_echoed_prompt(app, &pending);
+    } else {
+        app.set_ui_notice_sticky(Some(
+            burin_tui_util::localization::translate(
+                "Could not take the message back. It stays in the conversation.",
+            )
+            .to_string(),
+        ));
+    }
+}
+
+/// End a prompt whose turn never started. A stored message stays where it is
+/// and shows as not answered; any other goes back to the composer.
+fn release_unsent_prompt(app: &mut App, pending: &PendingCheckpointSubmission) {
+    if pending.save == PromptSave::No {
+        withdraw_echoed_prompt(app, pending);
+    } else {
+        app.runtime.set_running_phase(None);
+        app.runtime.set_status(AgentStatus::Idle);
+    }
 }
 
 /// Undo the early echo of a prompt whose turn never started: drop its bubble,
