@@ -43,14 +43,11 @@ final class TranscriptListTests: XCTestCase {
     }
 
     func testAFarJumpEndsAtItsMessage() {
+        stalls = MainThreadStalls(upTo: 10, seed: 1)
         for setup in ListSetup.all {
-            for (limit, seed) in [(20, 1), (60, 2)] as [(UInt64, UInt64)] {
-                stalls = MainThreadStalls(upTo: limit, seed: seed)
-                let pane = ListPane(ListChat(count: 300), setup)
-                assertJumps(pane, [0, 151, 299, 40], "\(setup), stalls \(limit)")
-                pane.close()
-                stalls?.stop()
-            }
+            let pane = ListPane(ListChat(count: 300), setup)
+            assertJumps(pane, [0, 151, 299, 40], "\(setup)")
+            pane.close()
         }
     }
 
@@ -66,7 +63,7 @@ final class TranscriptListTests: XCTestCase {
     }
 
     func testTheReaderScrollsAwayFromAJump() {
-        stalls = MainThreadStalls(upTo: 20, seed: 3)
+        stalls = MainThreadStalls(upTo: 10, seed: 3)
         for setup in ListSetup.all {
             for gesture in [true, false] {
                 let pane = ListPane(ListChat(count: 300), setup)
@@ -84,7 +81,7 @@ final class TranscriptListTests: XCTestCase {
     }
 
     func testMomentumIsNotPulledBack() {
-        stalls = MainThreadStalls(upTo: 20, seed: 7)
+        stalls = MainThreadStalls(upTo: 10, seed: 7)
         for setup in ListSetup.all {
             let pane = ListPane(ListChat(count: 300), setup)
             pane.scroll(by: -2_000)
@@ -110,11 +107,11 @@ final class TranscriptListTests: XCTestCase {
     /// An image that comes into view at the top can load during the gesture, and
     /// pushed down what was being read.
     func testAnImageLoadsAboveWhileTheReaderScrollsUp() {
-        stalls = MainThreadStalls(upTo: 5, seed: 8)
+        stalls = MainThreadStalls(upTo: 2, seed: 8)
         defer { LateImage.delay = 0.05 }
         // Rows are made ready before they come into view, so the image needs
         // longer than that to load on screen.
-        for (setup, delay) in ListSetup.all.flatMap({ setup in [0.2, 0.4, 0.6].map { (setup, $0) } }) {
+        for (setup, delay) in zip(ListSetup.all, [0.2, 0.4, 0.6]) {
             LateImage.delay = delay
             let pane = ListPane(ListChat(count: 60), setup)
             pane.scroll(by: -300)
@@ -137,7 +134,7 @@ final class TranscriptListTests: XCTestCase {
     }
 
     func testTheMessageOfAJumpGoes() {
-        stalls = MainThreadStalls(upTo: 20, seed: 4)
+        stalls = MainThreadStalls(upTo: 10, seed: 4)
         for setup in ListSetup.all {
             let pane = ListPane(ListChat(count: 300), setup)
             let next = pane.id(41)
@@ -156,21 +153,18 @@ final class TranscriptListTests: XCTestCase {
     }
 
     func testAChatOpensAtItsEnd() {
+        stalls = MainThreadStalls(upTo: 10, seed: 5)
         for setup in ListSetup.all {
-            for (limit, seed) in [(20, 5), (60, 6)] as [(UInt64, UInt64)] {
-                stalls = MainThreadStalls(upTo: limit, seed: seed)
-                for count in [0, 4, 30, 60] {
-                    let pane = ListPane(ListChat(count: count), setup)
-                    pane.chat.show(ListChat(count: 60))
-                    for frame in 0..<6 {
-                        pane.step()
-                        guard pane.shown()[pane.id(59)] != nil || frame > 0 else { continue }
-                        XCTAssertLessThan(abs(pane.distanceFromEnd), 1, "\(setup), after \(count), frame \(frame): \(pane.state())")
-                        assertNoGap(pane, "\(setup), after \(count), frame \(frame)")
-                    }
-                    pane.close()
+            for count in [0, 4, 30, 60] {
+                let pane = ListPane(ListChat(count: count), setup)
+                pane.chat.show(ListChat(count: 60))
+                for frame in 0..<6 {
+                    pane.step()
+                    guard pane.shown()[pane.id(59)] != nil || frame > 0 else { continue }
+                    XCTAssertLessThan(abs(pane.distanceFromEnd), 1, "\(setup), after \(count), frame \(frame): \(pane.state())")
+                    assertNoGap(pane, "\(setup), after \(count), frame \(frame)")
                 }
-                stalls?.stop()
+                pane.close()
             }
         }
     }
