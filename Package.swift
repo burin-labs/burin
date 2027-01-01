@@ -472,7 +472,7 @@ let package = Package(
         ),
         .target(
             name: "AcceptanceSupport",
-            dependencies: ["BurinCore"],
+            dependencies: ["BurinCore", "XCTestReceipts"],
             path: "Tests/AcceptanceSupport",
             swiftSettings: warningsAsErrors
         )
