@@ -767,6 +767,39 @@ pipeline test_a_copy_kept_for_rewinding_stays_closed(harness: Harness) {
   )
 }
 
+pipeline test_a_folder_with_kept_copies_is_not_deleted(harness: Harness) {
+  in_project(
+    harness,
+    [],
+    { call, root, _at ->
+      const copy = captured_copy(harness, root)
+      sh(
+        harness,
+        root,
+        "mkdir -p .burin/conversations .burin/plans spare/inner && echo chat > .burin/conversations/a.json "
+          + "&& echo plan > .burin/plans/a.md && ln -s ../.harn spare/linked",
+      )
+      const kept = [copy, ".burin/conversations/a.json", "other.txt"]
+      for path in [".harn", ".burin", "src/../.harn", "spare/linked/", root, "."] {
+        const answer = call("delete", {path: path})
+        for file in kept {
+          assert(harness.fs.exists(path_join(root, file)), path + " took " + file + ": " + answer)
+        }
+        assert(answer.contains("keeps its own copies"), path + ": " + answer)
+      }
+      assert(
+        call("look", {folder: ".burin"}).contains("plans"),
+        "looking at the folder stays allowed",
+      )
+      call("delete", {path: ".burin/plans"})
+      call("delete", {path: "spare/inner"})
+      for path in [".burin/plans", "spare/inner"] {
+        assert(!harness.fs.exists(path_join(root, path)), path + " holds no copies and can go")
+      }
+    },
+  )
+}
+
 pipeline test_kept_copies_are_closed_and_what_burin_points_to_is_open(harness: Harness) {
   const known = harness.fs.read_text(
     path_join(harness.fs.source_dir(), "../../burin-artifact-catalog.json"),

@@ -257,6 +257,20 @@ pub fn kept_copy_path(harness: Harness, paths: list<string>) -> string? {
   return nil
 }
 
+/** Whether a folder holds a place with such copies, so deleting it would take them along. */
+pub fn holds_kept_copies(harness: Harness, path: string) -> bool {
+  const full = is_absolute(path) ? path : path_join(host_project_root(harness), path)
+  for store in copy_stores(harness) {
+    for name in len(store.names) == 0 ? ["."] : store.names {
+      const place = path_join(store.folder, name)
+      if harness.fs.exists(place) && place_inside(harness.fs, place, full) != nil {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 /**
  * The files in `paths` that the rules protect, as if each were opened with `look`.
  *

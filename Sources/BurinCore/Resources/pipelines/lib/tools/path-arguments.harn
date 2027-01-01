@@ -8,6 +8,7 @@
  */
 import {
   UNCHECKED,
+  holds_kept_copies,
   kept_copy_path,
   path_rule_action,
   stored_path,
@@ -127,12 +128,24 @@ pub fn checked_path_arguments(harness: Harness, tool_name: string, args: dict) -
   if declared.refusal != "" {
     return declared
   }
-  const copy = kept_copy_path(harness, named_paths(tool_name, declared.args))
+  const paths = named_paths(tool_name, declared.args)
+  const copy = kept_copy_path(harness, paths)
   if copy != nil {
     return {
       args: declared.args,
       refusal:
         "`${copy}` is where Burin keeps its own copies of files and results. Open the file itself instead.",
+    }
+  }
+  if tool_annotations_registry()[tool_name]?.kind == "delete" {
+    for path in paths {
+      if holds_kept_copies(harness, path) {
+        return {
+          args: declared.args,
+          refusal:
+            "`${path}` also holds folders where Burin keeps its own copies of files and results, so it can't be deleted as a whole.",
+        }
+      }
     }
   }
   return {args: declared.args, refusal: link_refusal(harness, tool_name, declared.args)}
