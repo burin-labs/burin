@@ -26,14 +26,6 @@ extension SettingsView {
             SettingsToggle(.dispatcherMode, isOn: $dispatcherModeEnabled)
 
             SettingsToggle(
-                .agentTestbench,
-                isOn: Binding(
-                    get: { UserDefaults.standard.bool(forKey: "burin_showAgentTestbench") },
-                    set: { UserDefaults.standard.set($0, forKey: "burin_showAgentTestbench") }
-                )
-            )
-
-            SettingsToggle(
                 .showPersonas,
                 isOn: Binding(
                     get: { UserDefaults.standard.bool(forKey: "burin_showPersonas") },

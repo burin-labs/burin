@@ -773,7 +773,7 @@ private struct RunTapeSource: Sendable {
     /// The record's kind fields, from Harn's nested `kind` object or a flat record.
     func payload(of range: Range<Int>) -> [String: HarnValue]? {
         guard let raw = try? JSONDecoder().decode([String: HarnValue].self, from: data[range]) else { return nil }
-        return (try? TestbenchTapeRecord(raw: raw))?.payload
+        return raw["kind"]?.asDict.map { raw.merging($0) { $1 } } ?? raw
     }
 
     func render(at range: Range<Int>) throws -> RunPromptRender? {
