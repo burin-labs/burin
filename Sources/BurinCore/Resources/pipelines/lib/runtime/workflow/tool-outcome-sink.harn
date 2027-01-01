@@ -434,7 +434,7 @@ pub fn tool_outcome_event_router(harness: Harness, session_id: string, event: di
 /** Install the sink once per open session, also when a chat is opened again. */
 pub fn install_tool_outcome_sink(harness: Harness, session_id: string) -> nil {
   const added = listen_once(
-    pick(harness, ["agent", "runtime"]),
+    pick(harness, ["agent", "random", "runtime"]),
     session_id,
     loop_key(session_id, "sink_installed"),
     { event -> tool_outcome_event_router(harness, session_id, event) },

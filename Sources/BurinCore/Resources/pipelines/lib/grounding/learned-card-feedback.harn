@@ -170,7 +170,7 @@ pub fn install_learned_card_feedback(harness: Harness, session_id: string) -> ni
     return nil
   }
   const added = listen_once(
-    pick(harness, ["agent", "runtime"]),
+    pick(harness, ["agent", "random", "runtime"]),
     session_id,
     state_key(session_id, "installed"),
     { event -> handle_tool_result(harness, session_id, event) },

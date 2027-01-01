@@ -1,4 +1,5 @@
 import { with_temp_dir } from "std/testing"
+import { listen_once } from "../../pipelines/lib/runtime/session-listener"
 
 fn repo_root(fs: HarnessFs) -> string {
   let current = fs.cwd()
@@ -43,4 +44,50 @@ pipeline test_tool_result_check_works_after_a_chat_is_reopened(harness: Harness)
       assert_eq(run_program(harness, state), {seen: [2, 2], waiting: 0})
     },
   )
+}
+
+/**
+ * Harn notes when a session was opened in whole seconds. A chat closed and opened again within one
+ * second must still get its listener, and only one.
+ */
+pipeline test_a_chat_reopened_within_the_same_second_gets_one_listener(harness: Harness) {
+  const session_id = "same-second-" + harness.random.uuid()
+  const key = "burin.test.${session_id}"
+  let seen: list<string> = []
+  const listen = { ->
+    listen_once(
+      pick(harness, ["agent", "random", "runtime"]),
+      session_id,
+      key,
+      { event -> seen = seen + [to_string(event?.type ?? "")] },
+    )
+  }
+  const opened_at = { -> harness.agent.snapshot(session_id)?.created_at }
+  let same_second = false
+  while !same_second {
+    assert(listen(), "a newly opened session has no listener yet")
+    const first = opened_at()
+    harness.agent.close(session_id)
+    harness.agent.open(session_id)
+    same_second = opened_at() == first
+    if !same_second {
+      harness.agent.close(session_id)
+    }
+  }
+  assert(listen(), "the reopened session needs its own listener")
+  assert(!listen(), "an open session must not get a second listener")
+  seen = []
+  harness.agent.emit_event(
+    session_id,
+    "tool_call",
+    {tool_call_id: "c1", tool_name: "look", raw_input: {}},
+  )
+  harness.agent.emit_event(
+    session_id,
+    "typed_checkpoint",
+    {schema: "burin.test.v1", listener: key, note: "for the handler"},
+  )
+  assert_eq(seen, ["tool_call", "typed_checkpoint"])
+  harness.agent.close(session_id)
+  harness.runtime.store_delete(key)
 }
