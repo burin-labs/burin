@@ -206,6 +206,15 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/harn-test"
           TMPDIR="$RUNNER_TEMP/harn-test" ./scripts/harnw test Sources/BurinCore/Resources/pipeline-tests/tests/ --parallel
+      - name: Check that every script a run starts with compiles
+        # Harn refuses `host_call` in the script a run starts with and allows it
+        # in imported modules. The tests import the scripts, so they miss that.
+        # Last, because it changes the checkout.
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: |
+          sed -i '/^trusted_host_dispatch/d' harn.toml
+          grep -rlE '^(pub )?pipeline ' Sources/*/Resources --include='*.harn' \
+            --exclude-dir=pipeline-tests --exclude-dir=harn-package-state | xargs ./scripts/harnw check
 
   # The Swift package links one Rust library and its tests drive one Rust binary.
   # Each has its own job, because together they took 31 minutes on one runner.
