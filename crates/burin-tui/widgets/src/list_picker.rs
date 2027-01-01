@@ -597,14 +597,19 @@ fn item_line(
     }
     let caret = if is_selected { "> " } else { "  " };
     let available = usize::from(width).saturating_sub(caret.chars().count());
-    let label = Span::raw(truncate_to_width(&item.label, available));
+    let mut label = item.label.clone();
+    if let Some(alias) = matched_alias {
+        // Both names only if the badge and the first fact, a model's provider, fit too.
+        let both = format!("{label} ({alias})");
+        let badge = item.badge.as_deref().unwrap_or_default();
+        let detail = item.detail.as_deref().unwrap_or_default();
+        let fact = detail.split(", ").next().unwrap_or_default();
+        let fits = Span::raw(format!("{both} [{badge}]  {fact}…")).width() <= available;
+        label = if fits { both } else { alias.to_string() };
+    }
+    let label = Span::raw(truncate_to_width(&label, available));
     let mut used = label.width();
     let mut spans = vec![Span::raw(caret), label];
-    if let Some(alias) = matched_alias {
-        let alias = truncate_to_width(&format!(" ({alias})"), available.saturating_sub(used));
-        used += Span::raw(alias.as_str()).width();
-        spans.push(Span::raw(alias));
-    }
     if let Some(badge) = item.badge.as_deref().filter(|badge| !badge.is_empty()) {
         let badge_available = available.saturating_sub(used + 3);
         if badge_available > 0 {
@@ -827,6 +832,26 @@ mod tests {
             .collect::<String>();
         assert!(text.chars().count() <= 32, "{text}");
         assert!(text.contains('…'), "{text}");
+    }
+
+    #[test]
+    fn a_narrow_row_shows_the_matched_name_instead_of_both() {
+        let item = PickerItem::with_badge_detail(
+            "v4",
+            "DeepSeek V4 Pro",
+            "unavailable",
+            "Together AI, needs a key",
+        );
+        for (width, row) in [
+            (52, "  together-deepseek [unavailable]  Together AI, nee…"),
+            (
+                65,
+                "  DeepSeek V4 Pro (together-deepseek) [unavailable]  Together AI…",
+            ),
+        ] {
+            let line = item_line(&item, Some("together-deepseek"), false, width, TEST_MUTED);
+            assert_eq!(line.to_string(), row);
+        }
     }
 
     #[test]
