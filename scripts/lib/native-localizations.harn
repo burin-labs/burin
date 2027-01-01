@@ -40,6 +40,12 @@ pub fn native_localized_lookup_census(source: string) -> NativeLookupCensus {
       const template = native_swift_literal(regex_replace(INSERTION, INSERTED, literal))
       require template != nil, "Unreadable inserted value: ${literal}"
       templates.push(template ?? "")
+      // An inserted value can look up texts of its own.
+      for insertion in schema_expect(regex_captures(INSERTION, literal), schema_of(Captures)) {
+        const inner = native_localized_lookup_census(substring(insertion.match, 2))
+        literals = literals + inner.literals
+        templates = templates + inner.templates
+      }
     } else if value.trim() != "" {
       literals.push(value)
     }

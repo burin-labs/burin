@@ -55,6 +55,14 @@ pipeline test_inserted_values_match_the_catalog_key_whatever_they_contain() {
   assert(native_catalog_template("Sent to %@") != lookup.templates[1])
 }
 
+pipeline test_texts_inside_an_inserted_value_are_read_too() {
+  const lookup = native_localized_lookup_census(
+    "String(localized: \"Cost \\(cost), \\(on ? String(localized: \"Selected\") : String(localized: \"Not selected\"))\")",
+  )
+  assert_eq(lookup.literals, ["Selected", "Not selected"])
+  assert_eq(lookup.templates, ["Cost ⟨…⟩, ⟨…⟩"])
+}
+
 pipeline test_native_lookup_census_preserves_multiline_indentation_and_continuations() {
   const lookup = native_localized_lookup_census(
     "String(localized: \"\"\"\n    First \\\n    second.\n      More \"detail\".\n    // This is string content.\n    \"\"\")\nString(localized: \"\"\"\n    Room: \\(room)\n    \"\"\")",
