@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "Vertraue diesem Ordner, um Git hier zu verwenden.";
 "Trust this folder to run its code." = "Vertraue diesem Ordner, um seinen Code auszuführen.";
+"Burin stopped debugging because the folder is no longer trusted." = "Burin hat das Debugging beendet, weil dem Ordner nicht mehr vertraut wird.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin hat diese Antwort angehalten, weil dem Ordner nicht mehr vertraut wird.";
+"The model returned no code for %@. Nothing was changed." = "Das Modell hat keinen Code für %@ geliefert. Es wurde nichts geändert.";
+"Burin could not edit %@. Nothing was changed." = "Burin konnte %@ nicht bearbeiten. Es wurde nichts geändert.";
+"Burin stopped this edit because the folder is no longer trusted." = "Burin hat diese Bearbeitung angehalten, weil dem Ordner nicht mehr vertraut wird.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Der Code in %@ hat sich geändert, während Burin gearbeitet hat. Es wurde nichts ersetzt.";
 "Open %@ to accept this edit. Nothing was replaced." = "Öffne %@, um diese Bearbeitung zu übernehmen. Es wurde nichts ersetzt.";
 "A server it started in the background may still be running." = "Ein im Hintergrund gestarteter Server läuft möglicherweise noch.";
@@ -4001,3 +4005,9 @@
 "Stop Reply" = "Antwort stoppen";
 "%@ is open with unsaved changes" = "%1$@ ist mit ungespeicherten Änderungen geöffnet";
 "Choose another name or folder, or cancel and save that file first." = "Wählen Sie einen anderen Namen oder Ordner, oder brechen Sie ab und sichern Sie zuerst diese Datei.";
+"Burin could not tell whether the goal was met." = "Burin konnte nicht feststellen, ob das Ziel erreicht wurde.";
+"Goal met." = "Ziel erreicht.";
+"Goal not met." = "Ziel nicht erreicht.";
+"Goal not met: %lld of %lld requirements." = "Ziel nicht erreicht: %1$lld von %2$lld Anforderungen.";
+"Goal partly met." = "Ziel teilweise erreicht.";
+"Goal partly met: %lld of %lld requirements." = "Ziel teilweise erreicht: %1$lld von %2$lld Anforderungen.";

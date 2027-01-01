@@ -199,7 +199,10 @@ fn write_mock(dir: &Path, commands: &[String]) -> PathBuf {
                 "scope": "agent.main",
                 "consume": "once",
                 "match": "*",
-                "tool_calls": [{"name": "run", "arguments": {"command": command}}]
+                // In the foreground, so a slow machine's build still ends before the turn does.
+                "tool_calls": [{"name": "run", "arguments": {
+                    "command": command, "background": false, "timeout_ms": 50_000
+                }}]
             })
             .to_string(),
         );
@@ -352,7 +355,10 @@ fn a_confined_verifier_reports_its_applied_wrapper_separately_from_preflight() {
             json!({"id":"auxiliary", "scope":"default", "consume":"sticky", "match":"*", "text":"generic"}).to_string(),
         ];
         if verify {
-            rows.push(json!({"id":"verify", "scope":"agent.main", "consume":"once", "match":"*", "tool_calls":[{"name":"verify", "arguments":{}}]}).to_string());
+            // The second call waits for the first one's check if a slow machine is still at it.
+            for id in ["verify", "verify-again"] {
+                rows.push(json!({"id":id, "scope":"agent.main", "consume":"once", "match":"*", "tool_calls":[{"name":"verify", "arguments":{}}]}).to_string());
+            }
         }
         rows.push(json!({"id":"finish", "scope":"agent.main", "consume":"sticky", "match":"*", "text":"Done.\n\n<done>##DONE##</done>"}).to_string());
         rows.push(completion_judge_done_mock("The fixture turn completed.").to_string());
@@ -454,7 +460,7 @@ fn a_confined_verifier_reports_its_applied_wrapper_separately_from_preflight() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|event| event["tool_name"] == "verify" && event["status"] == "completed")
+                .rfind(|event| event["tool_name"] == "verify" && event["status"] == "completed")
                 .expect("the real verifier completed")["raw_output"];
             assert_eq!(verified["schema"], "harn.agent_tool_handler_result.v2");
             assert_eq!(

@@ -116,6 +116,67 @@ final class DAPAdapterLaunchTests: XCTestCase {
         }
     }
 
+    /// The adapter and the program it debugs are both deaf to a polite stop, and
+    /// the program is in a session of its own, as a debugger may start it.
+    func testTakingTrustAwayEndsTheDebuggerAndTheProgram() async throws {
+        let adapter = #"""
+        import json, os, signal, subprocess, sys
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        def send(message):
+            payload = json.dumps(dict(message, seq=1)).encode()
+            sys.stdout.buffer.write(('Content-Length: %d\r\n\r\n' % len(payload)).encode() + payload)
+            sys.stdout.buffer.flush()
+        while True:
+            headers = {}
+            while True:
+                line = sys.stdin.buffer.readline()
+                if not line: signal.pause()
+                if line == b'\r\n': break
+                key, value = line.decode().split(':', 1)
+                headers[key.lower()] = value.strip()
+            request = json.loads(sys.stdin.buffer.read(int(headers['content-length'])))
+            command = request['command']
+            if command == 'launch':
+                program = subprocess.Popen(['/bin/sh', '-c', "trap '' TERM HUP INT; while :; do sleep 0.05; done"],
+                                           start_new_session=True)
+                with open('programs.part', 'w') as file: file.write('%d %d' % (os.getpid(), program.pid))
+                os.rename('programs.part', 'programs')
+            if command == 'disconnect': continue
+            send({'type': 'response', 'request_seq': request['seq'], 'command': command, 'success': True, 'body': {}})
+            if command == 'initialize': send({'type': 'event', 'event': 'initialized'})
+        """#
+        let manager = DebugManager.shared
+        await manager.startSession(
+            config: DebugAdapterConfig(adapterPath: "/usr/bin/python3", adapterArgs: ["-u", "-c", adapter], type: "test"),
+            projectRoot: folder,
+            launchArgs: DebugLaunchConfig(program: "test", args: [], cwd: folder, env: [:], stopOnEntry: false, type: "test")
+        )
+        let note = URL(fileURLWithPath: folder).appendingPathComponent("programs")
+        var programs: [Int32] = []
+        defer { programs.forEach { kill($0, SIGKILL) } }
+        func wait(_ seconds: TimeInterval, for isTrue: () -> Bool) async -> Bool {
+            let end = Date().addingTimeInterval(seconds)
+            while !isTrue(), Date() < end { try? await Task.sleep(for: .milliseconds(20)) }
+            return isTrue()
+        }
+        let started = await wait(20) {
+            programs = ((try? String(contentsOf: note, encoding: .utf8)) ?? "").split(separator: " ").compactMap { Int32($0) }
+            return programs.count == 2
+        }
+        XCTAssertTrue(started, "the program to debug never ran")
+        XCTAssertTrue(manager.isDebugging)
+        let lines = manager.outputLog.count
+
+        WorkspaceTrustStore(filePath: WorkspaceTrustStore.shared.path).setTrustLevel(.untrusted, forProjectRoot: folder)
+        let ended = await wait(2) { programs.allSatisfy { kill($0, 0) != 0 } }
+        XCTAssertTrue(ended, "the debugger or its program goes on")
+        let stopped = await wait(2) { !manager.isDebugging }
+        XCTAssertTrue(stopped, "debugging goes on")
+        let told = manager.outputLog.dropFirst(lines).filter { $0.text.contains("no longer trusted") }
+        XCTAssertEqual(told.count, 1)
+        XCTAssertNil(manager.client)
+    }
+
     func testFailedAdapterStartKeepsItsFailureAfterCleanup() async throws {
         let manager = DebugManager.shared
         let entry = HarnSessionEntry(kind: .debugLaunch, label: "missing adapter", projectRoot: folder)

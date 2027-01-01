@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "Confía en esta carpeta para usar Git aquí.";
 "Trust this folder to run its code." = "Confía en esta carpeta para ejecutar su código.";
+"Burin stopped debugging because the folder is no longer trusted." = "Burin detuvo la depuración porque la carpeta ya no es de confianza.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin detuvo esta respuesta porque la carpeta ya no es de confianza.";
+"The model returned no code for %@. Nothing was changed." = "El modelo no devolvió código para %@. No se cambió nada.";
+"Burin could not edit %@. Nothing was changed." = "Burin no pudo editar %@. No se cambió nada.";
+"Burin stopped this edit because the folder is no longer trusted." = "Burin detuvo esta edición porque la carpeta ya no es de confianza.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "El código de %@ cambió mientras Burin trabajaba. No se reemplazó nada.";
 "Open %@ to accept this edit. Nothing was replaced." = "Abre %@ para aceptar esta edición. No se reemplazó nada.";
 "A server it started in the background may still be running." = "Es posible que un servidor iniciado en segundo plano siga en ejecución.";
@@ -4001,3 +4005,9 @@
 "Stop Reply" = "Detener respuesta";
 "%@ is open with unsaved changes" = "%1$@ está abierto con cambios sin guardar";
 "Choose another name or folder, or cancel and save that file first." = "Elige otro nombre u otra carpeta, o cancela y guarda primero ese archivo.";
+"Burin could not tell whether the goal was met." = "Burin no pudo determinar si se cumplió el objetivo.";
+"Goal met." = "Objetivo cumplido.";
+"Goal not met." = "Objetivo no cumplido.";
+"Goal not met: %lld of %lld requirements." = "Objetivo no cumplido: %1$lld de %2$lld requisitos.";
+"Goal partly met." = "Objetivo cumplido en parte.";
+"Goal partly met: %lld of %lld requirements." = "Objetivo cumplido en parte: %1$lld de %2$lld requisitos.";

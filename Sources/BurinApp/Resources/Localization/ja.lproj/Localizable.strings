@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "ここで Git を使うには、このフォルダを信頼してください。";
 "Trust this folder to run its code." = "コードを実行するには、このフォルダを信頼してください。";
+"Burin stopped debugging because the folder is no longer trusted." = "フォルダが信頼されなくなったため、Burinはデバッグを停止しました。";
 "Burin stopped this reply because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの返信を停止しました。";
+"The model returned no code for %@. Nothing was changed." = "モデルは %@ のコードを返しませんでした。何も変更されていません。";
+"Burin could not edit %@. Nothing was changed." = "Burin は %@ を編集できませんでした。何も変更されていません。";
+"Burin stopped this edit because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの編集を停止しました。";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin の処理中に %@ のコードが変更されました。何も置き換えられていません。";
 "Open %@ to accept this edit. Nothing was replaced." = "この編集を受け入れるには %@ を開いてください。何も置き換えられていません。";
 "A server it started in the background may still be running." = "バックグラウンドで起動したサーバーがまだ動作している可能性があります。";
@@ -4001,3 +4005,9 @@
 "Stop Reply" = "返信を停止";
 "%@ is open with unsaved changes" = "%1$@ は未保存の変更がある状態で開いています";
 "Choose another name or folder, or cancel and save that file first." = "別の名前またはフォルダを選ぶか、キャンセルして先にそのファイルを保存してください。";
+"Burin could not tell whether the goal was met." = "目標を達成できたかどうか、Burin は判断できませんでした。";
+"Goal met." = "目標を達成しました。";
+"Goal not met." = "目標は未達成です。";
+"Goal not met: %lld of %lld requirements." = "目標は未達成です: 要件 %2$lld 件中 %1$lld 件。";
+"Goal partly met." = "目標を一部達成しました。";
+"Goal partly met: %lld of %lld requirements." = "目標を一部達成しました: 要件 %2$lld 件中 %1$lld 件。";

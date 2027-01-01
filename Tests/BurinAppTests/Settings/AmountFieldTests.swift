@@ -5,6 +5,20 @@ import XCTest
 @testable import BurinApp
 @testable import BurinCore
 
+/// Tells when the row has taken in a key press.
+private final class Keys: ObservableObject {
+    @Published var pressed = 0
+    /// The last key press SwiftUI has updated the row for.
+    var drawn = 0
+}
+
+private struct Typed<Row: View>: View {
+    @ObservedObject var keys: Keys
+    let row: Row
+
+    var body: some View { row.onChange(of: keys.pressed) { keys.drawn = keys.pressed } }
+}
+
 /// Types into the real rows, in a window that is never on screen.
 @MainActor
 final class AmountFieldTests: XCTestCase {
@@ -23,7 +37,8 @@ final class AmountFieldTests: XCTestCase {
         if let before { try before.write(to: file) } else { try? FileManager.default.removeItem(at: file) }
     }
 
-    /// The system's number field saved 125 for 1.25 in a German region.
+    /// The system's number field saved 125 for 1.25 in a German region, because it
+    /// read the amount after every letter.
     func testBothDecimalMarksWorkInEveryRegionAndThousandsAreNotGuessed() throws {
         for (region, mark) in [("de_DE", ","), ("en_US", ".")] {
             let amounts: [(String, Double?)] = [
@@ -31,7 +46,8 @@ final class AmountFieldTests: XCTestCase {
                 ("1,250", nil), ("1.250", nil), ("1.250,00", nil), ("1,250.00", nil), ("", nil), ("0", nil), ("-1", nil)
             ]
             for (text, amount) in amounts {
-                let field = try type(text, into: SpendingLimitSettingsRow(), region: region)
+                let field = try type(
+                    text, into: SpendingLimitSettingsRow(), region: region, byLetter: ["1.25", "1,25"].contains(text))
                 XCTAssertEqual(saved, 3, "\(text) was saved before it was finished")
                 window.makeFirstResponder(nil)
                 let shown = "\(amount ?? 3)".replacingOccurrences(of: ".0", with: "").replacingOccurrences(of: ".", with: mark)
@@ -79,30 +95,34 @@ final class AmountFieldTests: XCTestCase {
 
     private var saved: Double? { AgentSettings.load().spendingLimits.maxCostUsd }
 
-    /// Starts from a limit of 3 and replaces it letter by letter, as the keyboard does.
+    /// Starts from a limit of 3 and replaces it, at once or letter by letter.
     @discardableResult
     private func type(
-        _ text: String, into row: some View, region: String
+        _ text: String, into row: some View, region: String, byLetter: Bool = false
     ) throws -> NSTextField {
         try AgentSettings.saveMaxCostUsd(3)
+        let keys = Keys()
         window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 120),
                           styleMask: [.titled, .closable], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.contentViewController = NSHostingController(
-            rootView: row.environment(\.locale, Locale(identifier: region)))
+            rootView: Typed(keys: keys, row: row).environment(\.locale, Locale(identifier: region)))
         TestWait.until("the amount's field") { amountField() != nil }
         let field = try XCTUnwrap(amountField())
         XCTAssertTrue(window.makeFirstResponder(field))
         let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
         editor.selectAll(nil)
-        editor.deleteBackward(nil)
-        TestWait.steady("the empty field") { editor.string }
-        // Another window that closes meanwhile changes nothing.
-        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: NSWindow())
-        for letter in text {
-            editor.insertText(String(letter), replacementRange: editor.selectedRange())
-            TestWait.steady("the field") { editor.string }
+        func press(_ key: () -> Void) {
+            key()
+            keys.pressed += 1
+            TestWait.until("the row updated") { keys.drawn == keys.pressed }
         }
+        press { editor.deleteBackward(nil) }
+        for part in byLetter ? text.map(String.init) : [text] {
+            press { editor.insertText(part, replacementRange: editor.selectedRange()) }
+        }
+        // Another window that closes meanwhile saves nothing.
+        press { NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: NSWindow()) }
         XCTAssertEqual(editor.string, text, "the field changed what was typed")
         return field
     }

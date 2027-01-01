@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "여기서 Git을 사용하려면 이 폴더를 신뢰하세요.";
 "Trust this folder to run its code." = "코드를 실행하려면 이 폴더를 신뢰하세요.";
+"Burin stopped debugging because the folder is no longer trusted." = "폴더가 더 이상 신뢰되지 않아 Burin이 디버깅을 중지했습니다.";
 "Burin stopped this reply because the folder is no longer trusted." = "폴더를 더 이상 신뢰하지 않으므로 Burin이 이 답변을 중지했습니다.";
+"The model returned no code for %@. Nothing was changed." = "모델이 %@에 대한 코드를 반환하지 않았습니다. 변경된 내용은 없습니다.";
+"Burin could not edit %@. Nothing was changed." = "Burin이 %@ 파일을 편집하지 못했습니다. 변경된 내용은 없습니다.";
+"Burin stopped this edit because the folder is no longer trusted." = "폴더를 더 이상 신뢰하지 않으므로 Burin이 이 편집을 중지했습니다.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin이 작업하는 동안 %@의 코드가 변경되었습니다. 바뀐 내용은 없습니다.";
 "Open %@ to accept this edit. Nothing was replaced." = "이 편집을 수락하려면 %@ 파일을 여세요. 바뀐 내용은 없습니다.";
 "A server it started in the background may still be running." = "백그라운드에서 시작한 서버가 아직 실행 중일 수 있습니다.";
@@ -4001,3 +4005,9 @@
 "Stop Reply" = "답변 중지";
 "%@ is open with unsaved changes" = "%1$@이(가) 저장되지 않은 변경 사항이 있는 상태로 열려 있습니다";
 "Choose another name or folder, or cancel and save that file first." = "다른 이름이나 폴더를 선택하거나, 취소하고 해당 파일을 먼저 저장하세요.";
+"Burin could not tell whether the goal was met." = "Burin이 목표 달성 여부를 확인하지 못했습니다.";
+"Goal met." = "목표를 달성했습니다.";
+"Goal not met." = "목표를 달성하지 못했습니다.";
+"Goal not met: %lld of %lld requirements." = "목표를 달성하지 못했습니다: 요구 사항 %2$lld개 중 %1$lld개.";
+"Goal partly met." = "목표를 일부 달성했습니다.";
+"Goal partly met: %lld of %lld requirements." = "목표를 일부 달성했습니다: 요구 사항 %2$lld개 중 %1$lld개.";

@@ -1,6 +1,7 @@
 import {
   native_catalog_copy_keys,
   native_catalog_errors,
+  native_catalog_template,
   native_copy_literal_fields,
   native_guard_catalog_copy_keys,
   native_localized_lookup_census,
@@ -53,7 +54,11 @@ fn main(harness: Harness) {
   }
   harness.stdio.println("shared owner templates=${len(shared_keys)}")
   let localized = 0
-  let interpolated = 0
+  let inserted = 0
+  let templates: dict<string, bool> = {}
+  for key in english.keys() {
+    templates = templates + {[native_catalog_template(key)]: true}
+  }
   const paths = harness.fs.glob("**/*.swift", {base: SWIFT_SOURCES, ignore_policy: "project"})
   if len(paths) == 0 {
     throw "Native localization census measured zero Swift sources under ${SWIFT_SOURCES}"
@@ -62,16 +67,24 @@ fn main(harness: Harness) {
     const source = harness.fs.read_text(path) ?? ""
     const lookup = native_localized_lookup_census(source)
     localized = localized + len(lookup.literals)
-    interpolated = interpolated + lookup.interpolated
+    inserted = inserted + len(lookup.templates)
     for key in lookup.literals {
       // A lone symbol or letter, such as a shortcut, needs no translation.
       if english[key] == nil && regex_match(r"\p{L}{2}", key) != nil {
         failures.push("Localized text has no native catalog entry (${path}): ${key}")
       }
     }
+    for template in lookup.templates {
+      if templates[template] == nil && regex_match(r"\p{L}{2}", template) != nil {
+        failures.push(
+          "Text with inserted values has no native catalog entry (${path}): ${template}",
+        )
+      }
+    }
   }
   require localized > 0, "Native localization census measured zero explicit lookup literals"
-  harness.stdio.println("fixed texts=${localized} texts with inserted values=${interpolated}")
+  require inserted > 0, "Native localization census measured zero texts with inserted values"
+  harness.stdio.println("fixed texts=${localized} texts with inserted values=${inserted}")
   for locale in ["es", "fr", "de", "pt-BR", "it", "ja", "ko", "zh-Hans", "ru"] {
     const translated = parse_native_catalog(
       harness.fs.read_text("${CATALOGS}/${locale}.lproj/Localizable.strings"),
