@@ -75,9 +75,11 @@ enum TextDocumentChange {
     static func event(from old: String, to new: String) -> TextDocumentContentChangeEvent {
         var old = old
         var new = new
-        let edit = old.withUTF8 { old in new.withUTF8 { new in edit(from: old, to: new) } }
-        guard let edit else { return TextDocumentContentChangeEvent(text: new) }
-        return TextDocumentContentChangeEvent(range: edit.range, text: edit.text)
+        let change: (range: Range<Position>, text: String)? = old.withUTF8 { old in
+            new.withUTF8 { new in Self.edit(from: old, to: new) }
+        }
+        guard let change else { return TextDocumentContentChangeEvent(text: new) }
+        return TextDocumentContentChangeEvent(range: change.range, text: change.text)
     }
 
     private static func edit(
