@@ -36,19 +36,6 @@ final class UnsavedWorkTests: XCTestCase {
         }
     }
 
-    /// Holds a project while it opens, until the test lets it go on.
-    private final class Gate: @unchecked Sendable {
-        private let lock = NSLock()
-        private var waits = false
-        private var isOpen = false
-        var isWaiting: Bool { lock.withLock { waits } }
-        func letGo() { lock.withLock { isOpen = true } }
-        func pass() async {
-            lock.withLock { waits = true }
-            while !lock.withLock({ isOpen }) { try? await Task.sleep(for: .milliseconds(10)) }
-        }
-    }
-
     private var windows: [TestWindow] = []
     private var held: [ProjectServices] = []
     private var directory: URL!
@@ -383,7 +370,7 @@ final class UnsavedWorkTests: XCTestCase {
     }
 
     func testAFileOpensThoughTheChatsCannotBeLoaded() throws {
-        let (gate, slow) = (Gate(), ProjectServices.at(path("one")))
+        let (gate, slow) = (OpeningGate(), ProjectServices.at(path("one")))
         slow.chatHistory.retentionSweeper = { _ in
             await gate.pass()
             throw CocoaError(.fileReadNoPermission)
@@ -527,8 +514,8 @@ final class UnsavedWorkTests: XCTestCase {
     }
 
     /// The project stays "opening" until the gate lets it go on.
-    private func holdOpening(of project: String) -> Gate {
-        let (gate, services) = (Gate(), ProjectServices.at(path(project)))
+    private func holdOpening(of project: String) -> OpeningGate {
+        let (gate, services) = (OpeningGate(), ProjectServices.at(path(project)))
         held.append(services)
         let sweep = services.chatHistory.retentionSweeper
         services.chatHistory.retentionSweeper = { root in

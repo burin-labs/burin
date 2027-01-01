@@ -68,3 +68,16 @@ extension CrashCopies {
         }.sorted()
     }
 }
+
+/// Holds a project while it opens, until the test lets it go on.
+final class OpeningGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waits = false
+    private var isOpen = false
+    var isWaiting: Bool { lock.withLock { waits } }
+    func letGo() { lock.withLock { isOpen = true } }
+    func pass() async {
+        lock.withLock { waits = true }
+        while !lock.withLock({ isOpen }) { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+}
