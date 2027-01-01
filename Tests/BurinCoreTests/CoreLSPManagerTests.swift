@@ -108,8 +108,11 @@ final class CoreLSPManagerTests: XCTestCase {
         let root = URL(fileURLWithPath: tempDir)
         let folders = ["project", "trusted", "refused", "never-asked"].map { root.appendingPathComponent($0) }
         for folder in folders { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
-        XCTAssertNotNil(WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: folders[1].path))
-        XCTAssertNotNil(WorkspaceTrustStore.shared.setTrustLevel(.untrusted, forProjectRoot: folders[2].path))
+        // A store of its own, so that no answer reaches a person's real one.
+        let trust = WorkspaceTrustStore(filePath: root.appendingPathComponent("workspace-trust.json").path)
+        guard trust.path.hasPrefix(tempDir + "/") else { return XCTFail("the store is outside the test's folder") }
+        XCTAssertNotNil(trust.setTrustLevel(.trusted, forProjectRoot: folders[1].path))
+        XCTAssertNotNil(trust.setTrustLevel(.untrusted, forProjectRoot: folders[2].path))
 
         let expected: [(package: String?, heard: [String])] = [(nil, ["project", "trusted"]), (folders[0].path, ["project"])]
         for (package, heard) in expected {
@@ -123,7 +126,7 @@ final class CoreLSPManagerTests: XCTestCase {
             config.scopeRoot = package
             let manager = CoreLSPManager(
                 projectRoot: folders[0].path, additionalRoots: folders.dropFirst().map(\.path),
-                registry: LSPServerRegistry(configs: [config])
+                registry: LSPServerRegistry(configs: [config]), trustStore: trust
             )
             await manager.startServers(forExtensions: ["vendor"])
             let names = try JSONDecoder().decode([String].self, from: Data(contentsOf: URL(fileURLWithPath: server.path + ".folders")))

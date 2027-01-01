@@ -30,6 +30,7 @@ public final class CoreLSPManager: @unchecked Sendable {
 
     /// Folders added to the workspace beside `projectRoot`.
     private let additionalRoots: [String]
+    private let trustStore: WorkspaceTrustStore
 
     private struct RunningServer {
         let client: LanguageServerClient
@@ -65,8 +66,10 @@ public final class CoreLSPManager: @unchecked Sendable {
         projectRoot: String,
         additionalRoots: [String] = [],
         registry: LSPServerRegistry? = nil,
-        workspaceTrust: WorkspaceTrustLevel? = nil
+        workspaceTrust: WorkspaceTrustLevel? = nil,
+        trustStore: WorkspaceTrustStore = .shared
     ) {
+        self.trustStore = trustStore
         self.projectRoot = LSPServerRegistry.normalizedPath(projectRoot)
         self.additionalRoots = additionalRoots.map(LSPServerRegistry.normalizedPath)
         self.projectDiscoveryEnabled = registry == nil
@@ -126,7 +129,7 @@ public final class CoreLSPManager: @unchecked Sendable {
             // A server can run a folder's build scripts, and adding a folder
             // does not ask for trust. One with its own package serves only that.
             let added = resolved.workspaceRoot == nil
-                ? additionalRoots.filter { WorkspaceTrustStore.shared.allowsProjectPrograms(in: $0) } : []
+                ? additionalRoots.filter(trustStore.allowsProjectPrograms(in:)) : []
             try await client.start(projectRoot: resolved.workspaceRoot ?? projectRoot, addedFolders: added)
             let documents = documentSnapshots.withLock { $0 }
             for (path, snapshot) in documents where resolved.fileExtensions.contains(fileExtension(path)) && resolved.contains(path: path) {
