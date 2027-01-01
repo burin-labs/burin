@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import AcceptanceSupport
 import Darwin
 import XCTest
 @testable import BurinApp
@@ -88,9 +89,7 @@ final class TerminalTests: XCTestCase {
 
         // `end()` signals this number, and another program can have it by then.
         session.terminal.send(txt: "exit\n")
-        let end = Date().addingTimeInterval(15)
-        while session.isAlive, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
-        XCTAssertFalse(session.isAlive, "the shell never exited")
+        TestWait.until("the shell exit") { !session.isAlive }
         XCTAssertEqual(session.terminal.process.shellPid, 0)
     }
 
