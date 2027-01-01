@@ -31,5 +31,8 @@
   "Permissions saved. Reconnecting to apply them.": "Permissions saved. Reconnecting to apply them.",
   "Project permissions": "Project permissions",
   "Project permissions were not saved. Reopen this folder to review its access.": "Project permissions were not saved. Reopen this folder to review its access.",
-  "The project permissions file changed. Review it again before allowing it.": "The project permissions file changed. Review it again before allowing it."
+  "The project permissions file changed. Review it again before allowing it.": "The project permissions file changed. Review it again before allowing it.",
+  "{path} leads to a file outside the project and wasn't read.": "{path} leads to a file outside the project and wasn't read.",
+  "{path} wasn't read, because a path rule protects it or a file it imports.": "{path} wasn't read, because a path rule protects it or a file it imports.",
+  "{path} wasn't read, because the path rules couldn't be checked.": "{path} wasn't read, because the path rules couldn't be checked."
 }

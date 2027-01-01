@@ -781,15 +781,9 @@ function checkPromptAssetExamples(): Issue[] {
  * was skipped, which is how a model-facing `create({...})` example would
  * never have been asked "is this a real tool?".
  *
- * Harn language docs (`harn-quickref.harn.prompt`) teach `map({`, `filter({`,
- * and `spawn_agent({` as language/stdlib — not Burin agent tools. Skip that
- * generated file. Also skip lambda/HOF shape `{ ident ->` so a glob
- * `.filter({ line ->` example is not a fake tool.
+ * Skip lambda/HOF shape `{ ident ->` so a glob `.filter({ line ->` example is
+ * not a fake tool.
  */
-function isHarnLanguagePrompt(file: string): boolean {
-  return file.endsWith("harn-quickref.harn.prompt")
-}
-
 function looksLikeToolCallArgs(source: string, callIndex: number, matched: string): boolean {
   const brace = callIndex + matched.length - 1
   const bodyStart = source.slice(brace + 1)
@@ -802,22 +796,20 @@ function unknownPromptToolCallsIn(
   registered: Set<string>,
 ): Issue[] {
   const issues: Issue[] = []
-  if (!isHarnLanguagePrompt(file)) {
-    for (const call of source.matchAll(/\b([a-z_][a-z0-9_]*)\s*\(\s*\{/g)) {
-      const ident = call[1]
-      const editAction = EDIT_ACTIONS_THAT_ARE_NOT_TOOLS.has(ident)
-      if (isPromptToolName(ident, registered) || TOOL_CALL_PLACEHOLDERS.has(ident)) continue
-      if (!looksLikeToolCallArgs(source, call.index ?? 0, call[0])) continue
-      issues.push({
-        severity: "error",
-        file,
-        line: (source.slice(0, call.index).match(/\n/g) ?? []).length + 1,
-        message: editAction
-          ? `${ident}({...}) is an edit action; call edit with action: "${ident}" instead.`
-          : `${ident}({...}) names a tool that is not in the registered surface. ` +
-            `This check is not suppressible: prompt copy may mention tools, not invent them.`,
-      })
-    }
+  for (const call of source.matchAll(/\b([a-z_][a-z0-9_]*)\s*\(\s*\{/g)) {
+    const ident = call[1]
+    const editAction = EDIT_ACTIONS_THAT_ARE_NOT_TOOLS.has(ident)
+    if (isPromptToolName(ident, registered) || TOOL_CALL_PLACEHOLDERS.has(ident)) continue
+    if (!looksLikeToolCallArgs(source, call.index ?? 0, call[0])) continue
+    issues.push({
+      severity: "error",
+      file,
+      line: (source.slice(0, call.index).match(/\n/g) ?? []).length + 1,
+      message: editAction
+        ? `${ident}({...}) is an edit action; call edit with action: "${ident}" instead.`
+        : `${ident}({...}) names a tool that is not in the registered surface. ` +
+          `This check is not suppressible: prompt copy may mention tools, not invent them.`,
+    })
   }
   issues.push(...checkEditActionOfferedAsTool(file, source, registered))
   return issues

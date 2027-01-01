@@ -119,12 +119,4 @@ extension DebugManager {
         )
         return .started
     }
-
-    /// True when the currently open file has a registered DAP adapter
-    /// (installed or not). Used by the editor toolbar to light up the
-    /// play button without promising success.
-    static func isDebuggable(fileExtension ext: String) -> Bool {
-        if ext.lowercased() == "harn" { return true }
-        return DAPAdapterCatalog.shared.config(forExtension: ext) != nil
-    }
 }

@@ -60,11 +60,11 @@ struct LoadSkillPickerView: View {
                         LazyVStack(spacing: 0) {
                             ForEach(Array(filteredSkills.enumerated()), id: \.element.id) { index, skill in
                                 skillRow(skill, isSelected: index == selectedIndex)
-                                    .id(index)
-                                    .onTapGesture {
+                                    .rowButton {
                                         selectedIndex = index
                                         loadSelectedSkill()
                                     }
+                                    .id(index)
                             }
                         }
                     }

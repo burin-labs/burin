@@ -51,6 +51,9 @@ pub enum LocalStartup {
     Demo(OfflineDemo),
     /// A measured unavailable local route has a keyed hosted alternative.
     Suggest { route: burin_host_core::ModelRoute },
+    /// Nothing can answer yet, but the folder has a `.env` that waits for
+    /// trust. The folder opens, so the person can be asked about it.
+    AwaitsFolderKeys,
 }
 
 /// The notice for a session running an installed model that is not the
@@ -119,6 +122,9 @@ pub fn configure(
     if readiness.state != RouteReadinessState::Ready {
         if let Some(route) = readiness.suggestion {
             return Ok((selected, LocalStartup::Suggest { route }));
+        }
+        if burin_tui_util::provider_env::dotenv_awaits_trust(project_root) {
+            return Ok((selected, LocalStartup::AwaitsFolderKeys));
         }
         return Ok((selected, LocalStartup::Demo(prepare_demo()?)));
     }

@@ -8,6 +8,7 @@
  */
 import { agent_look } from "../host/look"
 import { agent_glob, agent_search } from "../host/tools"
+import { dispatch_child_call } from "../tools/child-call"
 import { BundleToolCall, bundle_tool_call_from_value, tool_call_result } from "../types/tool-call"
 
 /** Normalize a bundled child op so minor schema drift does not waste a turn. */
@@ -43,16 +44,17 @@ pub fn tool_bundle(harness: Harness, ops: list) -> list {
 
 /** Dispatch a single child tool call by name. */
 pub fn run_child(harness: Harness, tool_name: string, args: dict) -> dict | string {
-  if tool_name == "look" {
-    return agent_look(harness, args ?? {})
+  const handlers = {
+    look: { own -> agent_look(harness, own) },
+    search: { own -> agent_search(harness, own) },
+    glob: { own -> agent_glob(harness, own) },
   }
-  if tool_name == "search" {
-    return agent_search(harness, args ?? {})
+  const handler = handlers[tool_name]
+  if handler == nil {
+    return {error: "unknown bundled tool: ${tool_name}"}
   }
-  if tool_name == "glob" {
-    return agent_glob(harness, args ?? {})
-  }
-  return {error: "unknown bundled tool: ${tool_name}"}
+  const result = dispatch_child_call(harness, tool_name, args ?? {}, handler)
+  return result.ok ? result.text : {error: result.text}
 }
 
 /** Handle and format one bundle request for the user-facing tool surface. */
