@@ -69,8 +69,6 @@ pub const CLARIFICATION_CHANNEL_USER_TURN: string = "user_turn"
 
 pub const CLARIFICATION_CHANNEL_PARENT_REPORT: string = "parent_report"
 
-pub const CLARIFICATION_CHANNEL_FINAL_REPORT: string = "final_report"
-
 /**
  * Every lane kind the floor knows about. Exposed so a test can enumerate the
  * lanes and assert each one's floor rather than hardcoding a list that silently

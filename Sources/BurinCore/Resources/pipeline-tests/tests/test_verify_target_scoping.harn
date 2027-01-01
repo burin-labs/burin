@@ -3,6 +3,7 @@ import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspac
 import { language_for_path } from "../../pipelines/lib/lang/runtime"
 import { shell_quote_arg } from "../../pipelines/lib/lang/shell"
 import { test_file_command_for_path } from "../../pipelines/lib/lang/test-file-command"
+import { profile_for_test_path } from "../../pipelines/lib/runtime/test-command"
 // tests/test_verify_target_scoping.harn
 //
 // `verify` must resolve to a command that exercises the changed files.
@@ -23,11 +24,7 @@ import { test_file_command_for_path } from "../../pipelines/lib/lang/test-file-c
 // These tests therefore pin DIRECTION with a sibling control: the shell change
 // and the Swift change must resolve DIFFERENTLY, and the shell one must name
 // the file it changed.
-import {
-  command_is_scoped_to_target,
-  resolve_test_command,
-} from "../../pipelines/lib/runtime/test-command"
-import { profile_for_test_path } from "../../pipelines/lib/runtime/test-command"
+import { resolve_test_command } from "../../pipelines/lib/runtime/test-command"
 
 const SHELL_TEST = "scripts/tests/test_public_fleet_privacy_sh.sh"
 
@@ -155,22 +152,5 @@ pipeline test_bats_runner_does_not_reclassify_the_language(harness: Harness) {
   assert(
     language_for_path(harness, SHELL_TEST) == "shell",
     "control: a .sh file is still detected as shell",
-  )
-}
-
-/** The predicate that decides whether a result is evidence about the change. */
-pipeline test_scoped_to_target_reads_both_ways() {
-  assert(
-    command_is_scoped_to_target("bash " + SHELL_TEST, SHELL_TEST),
-    "a command naming the file is scoped to it",
-  )
-  assert(
-    !command_is_scoped_to_target("swift test --disable-sandbox", SHELL_TEST),
-    "the project suite is not scoped to a file it never names",
-  )
-  assert(!command_is_scoped_to_target("", SHELL_TEST), "an empty command is not scoped to anything")
-  assert(
-    !command_is_scoped_to_target("bash " + SHELL_TEST, ""),
-    "no target path means nothing to be scoped to",
   )
 }

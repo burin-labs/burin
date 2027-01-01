@@ -39,6 +39,7 @@ import { as_list } from "../types/coerce"
 import { planned_change_arguments, tool_plans_its_files } from "./checked-change"
 import { with_edit_target_mistake_counter } from "./edit-target-mistake-counter"
 import { with_missing_dep_diagnostic } from "./missing-dep-diagnostic"
+import { with_no_change_instruction } from "./no-change-guard"
 import { checked_path_arguments, closed_place_refusal } from "./path-arguments"
 import { outline_contains_symbol } from "./result-format"
 import { argv_command_from_value, shell_command_from_value } from "./run-command-normalize"
@@ -1313,6 +1314,7 @@ fn with_run_outcome_annotation() {
 fn burin_tool_caller_layers(harness: Harness, opts: dict) -> list {
   let layers: list = []
   layers = layers + [with_burin_tool_name_aliases(harness)]
+  layers = layers + [with_no_change_instruction(harness)]
   // Typed run/verify envelope. Immediately inside the alias layer so
   // `call.tool_name` is already canonical, and outside every advisory/redaction
   // layer so the annotation survives onto the recorded result.

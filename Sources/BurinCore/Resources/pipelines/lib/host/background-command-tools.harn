@@ -73,6 +73,7 @@ fn background_command_result(
     ),
     result.sandbox_denial,
     egress,
+    result.sandbox_network,
   )
   if result.status == "blocked" || result.status == "consent_denied" {
     return outcome + {dispatch_error: true, dispatch_error_category: "permission_denied"}

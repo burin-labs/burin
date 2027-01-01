@@ -26,6 +26,7 @@ use tokio::time::{interval, Duration, MissedTickBehavior};
 
 use burin_tui_headless::control_socket::RemoteControl;
 
+use super::app::WaitingApproval;
 use super::metadata_preparation::{defer_host_request, DeferredHostReply};
 use render_request::RenderRequest;
 
@@ -181,6 +182,10 @@ where
     render(app)?;
 
     loop {
+        if show_waiting_approval(app, transport, responder.as_ref())? {
+            scheduler.clear();
+            render(app)?;
+        }
         if app.offer_project_permissions() || app.offer_folder_consent() {
             render(app)?;
         }
@@ -413,6 +418,7 @@ where
                         frame_repaint |= scheduler.accept(request);
                         frame_repaint |= app.take_settle_repaint();
                     }
+                    frame_repaint |= show_waiting_approval(app, transport, responder.as_ref())?;
                     Ok(())
                 })?;
                 if input_repaint || frame_repaint {
@@ -521,10 +527,50 @@ where
     Ok(())
 }
 
+/// Show the oldest waiting card once no other is open. Returns whether anything
+/// changed: a waiting request may also be settled by the answer before it.
+fn show_waiting_approval<H>(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+    responder: &H,
+) -> Result<bool>
+where
+    H: HostResponder,
+{
+    let mut changed = false;
+    while app.approval.is_none() {
+        let Some(waiting) = app.waiting_approvals.pop_front() else {
+            break;
+        };
+        changed = true;
+        match waiting {
+            WaitingApproval::Card(card) => app.show_or_queue_approval(*card),
+            // Its turn is over or another chat is open: nobody should be asked.
+            WaitingApproval::Request {
+                ref session,
+                prompt,
+                ..
+            } if *session != app.session_id
+                || (prompt.is_some() && prompt != app.active_prompt_id) =>
+            {
+                waiting.refuse(transport)?;
+            }
+            WaitingApproval::Request {
+                id, method, params, ..
+            } => {
+                let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+                handle_frame_render_request(app, transport, responder, true, &frame.to_string())?;
+            }
+        }
+    }
+    app.count_waiting_approvals();
+    Ok(changed)
+}
+
 /// The refusal for a consent question that arrives after the person stopped
 /// the turn, in the reply shape its method expects, or `None` for a request
 /// that is not a consent question.
-fn stopped_turn_consent_reply(method: &str, params: &Value) -> Option<Value> {
+pub(super) fn stopped_turn_consent_reply(method: &str, params: &Value) -> Option<Value> {
     if method == burin_tui_protocol::method::SESSION_REQUEST_PERMISSION {
         return Some(burin_tui_protocol::permission_cancelled_outcome());
     }
@@ -666,6 +712,9 @@ where
             } else {
                 ApprovalState::new()
             };
+            if app.request_waits(id, method, params) {
+                return Ok(RenderRequest::None);
+            }
             app.approval = Some(PendingApproval {
                 request,
                 state,
@@ -836,6 +885,9 @@ where
                     }
                     SessionApprovalDecision::Prompt { trust } => trust,
                 };
+                if app.request_waits(id, method, params) {
+                    return Ok(RenderRequest::None);
+                }
                 app.approval = Some(PendingApproval {
                     request,
                     state: ApprovalState::new(),

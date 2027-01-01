@@ -203,7 +203,21 @@
         "kind": "deterministic_in_place",
         "check": "rubocop --only Layout --format quiet $FILE",
         "apply": "rubocop --autocorrect --only Layout --format quiet $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [
+            ".rubocop.yml",
+            ".config/.rubocop.yml",
+            ".config/rubocop/config.yml"
+          ],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?rubocop['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       }
     ]
   }

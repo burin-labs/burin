@@ -41,12 +41,7 @@
 "%@ (%@) — %@" = "%1$@ (%2$@) — %3$@";
 "%@ (%@), %@" = "%1$@ (%2$@)、%3$@";
 "%@ (%@), %@, %@ token context" = "%1$@ (%2$@)、%3$@、%4$@ トークンコンテキスト";
-"%@ (installed)" = "%1$@（インストール済み）";
-"%@ (installed, failed verification)" = "%1$@（インストール済み、検証失敗）";
-"%@ (installed, verified)" = "%1$@（インストール済み、検証済み）";
 "%@ (need %@)" = "%1$@（%2$@が必要）";
-"%@ (not installed)" = "%1$@（未インストール）";
-"%@ (not installed, gated)" = "%1$@（未インストール、制限あり）";
 "%@ (⌘⇧T)" = "%1$@ (⌘⇧T)";
 "%@ - %lld matches" = "%1$@ - %2$lld 件の一致";
 "%@ -> %@" = "%1$@ -> %2$@";
@@ -256,7 +251,6 @@
 "A set time" = "時刻を指定";
 "A turn fails" = "ターンが失敗する";
 "A turn finishes" = "ターンが完了する";
-"A verified neural model is installed but not selected as the active preference. Local ML uses the built-in heuristic classifier with Spotlight framing until you choose an installed verified model as Active." = "検証済みのニューラルモデルはインストールされていますが、アクティブな設定としては選択されていません。Local ML は、インストール済みの検証済みモデルを Active に選ぶまで、Spotlight のフレーミングを使う内蔵ヒューリスティック分類器を使用します。";
 "A2A hop" = "A2A ホップ";
 "AGENTS.md" = "AGENTS.md";
 "AI" = "AI";
@@ -273,7 +267,6 @@
 "About" = "概要";
 "About Burin Code" = "Burin Code について";
 "Accept" = "受け入れる";
-"Accept %@ and Install" = "%1$@ を受け入れてインストール";
 "Accept & save to .burin/context-packs" = ".burin/context-packs に受け入れて保存";
 "Accept & save to repo" = "リポジトリに受け入れて保存";
 "Accept A" = "A を受け入れる";
@@ -311,7 +304,6 @@
 "Active" = "有効";
 "Active (%lld)" = "アクティブ (%1$lld)";
 "Active / cap" = "有効 / 上限";
-"Active model" = "有効なモデル";
 "Active session" = "有効なセッション";
 "Activity" = "アクティビティ";
 "Activity only" = "アクティビティのみ";
@@ -774,12 +766,14 @@
 "Commit" = "コミット";
 "Commit & Push" = "コミットしてプッシュ";
 "Commit Changes" = "変更をコミット";
+"Commit failed" = "コミットに失敗しました";
 "Commit message" = "コミットメッセージ";
 "Commit message..." = "コミットメッセージ...";
 "Commit..." = "コミット...";
 "Commits" = "コミット";
 "Commits: %lld" = "コミット: %1$lld";
 "Committed to " = "にコミット済み ";
+"Committed, but the push failed" = "コミットしましたが、プッシュに失敗しました";
 "Compact transcript before switching" = "切り替え前にトランスクリプトを圧縮";
 "Compare" = "比較";
 "Compare conflict" = "競合を比較";
@@ -1184,7 +1178,7 @@
 "Event" = "イベント";
 "Event %@" = "イベント %1$@";
 "Events" = "イベント";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection - the built-in heuristic by default, or a neural model you download with `harn guard install`. A flagged score also gates injection->write attacks." = "Spotlight のすべてに加えて、未信頼のコンテンツを行ごとにマーキングし、最も強力なフレーミングを行うオンデバイス分類器を備えています。既定では内蔵のヒューリスティックを使用し、`harn guard install` でダウンロードしたニューラルモデルも使用できます。フラグ付きスコアは injection->write 攻撃も制限します。";
+"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Spotlight のすべてに加えて、未信頼のコンテンツを内蔵のヒューリスティックでインジェクションについて評価するオンデバイス分類器を備えています。フラグ付きスコアは injection->write 攻撃も制限します。";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Spotlight のすべてに加えて、最も強力なフレーミングのために未信頼のコンテンツを行ごとにマーキングします。";
 "Evidence" = "証拠";
 "Evidence gap, %@" = "証拠のギャップ、%1$@";
@@ -1492,6 +1486,9 @@
 "Import community theme JSON files or share your own. Imported themes are stored under ~/.burin/themes/ and persist across launches." = "コミュニティテーマのJSONファイルをインポートするか、独自のテーマを共有してください。インポートしたテーマは ~/.burin/themes/ に保存され、起動をまたいで保持されます。";
 "Import context pack…" = "コンテキストパックをインポート…";
 "Import failed" = "インポートに失敗しました";
+"Pack imported" = "パックをインポートしました";
+"The steps in this pack were not run." = "このパックのステップは実行されていません。";
+"Steps in this pack:" = "このパックのステップ:";
 "Import or export this chat, create a task from it, or clear it" = "このチャットをインポートまたはエクスポートし、そこからタスクを作成するか、消去します";
 "Import session bundle..." = "セッションバンドルをインポート...";
 "Import theme..." = "テーマをインポート...";
@@ -1542,7 +1539,6 @@
 "Install extension “%@”?" = "拡張機能 “%1$@” をインストールしますか？";
 "Install failed: %@" = "インストールに失敗しました: %1$@";
 "Install for repo" = "リポジトリにインストール";
-"Install guard model?" = "ガードモデルをインストールしますか？";
 "Install third-party extension?" = "サードパーティ製拡張機能をインストールしますか？";
 "Installed" = "インストール済み";
 "Installed %@ successfully." = "%1$@ を正常にインストールしました。";
@@ -1692,7 +1688,7 @@
 "Manage Worktrees" = "ワークツリーを管理";
 "Manage Worktrees..." = "ワークツリーを管理...";
 "Manage personas..." = "ペルソナを管理...";
-"Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Web ページや MCP ツールの結果に、エージェントに向けた指示が含まれていないかを確認するオプションのオンデバイスモデルです。プロンプトインジェクション防御がローカルMLのときに使用されます。";
+"Chats don't use these models yet, so none can be installed here." = "チャットはまだこれらのモデルを使用しないため、ここではインストールできません。";
 "Manifest" = "マニフェスト";
 "Manifest default (%@)" = "マニフェストのデフォルト (%1$@)";
 "Manifest file" = "マニフェストファイル";
@@ -1805,16 +1801,13 @@
 "Needs review" = "要確認";
 "Needs setup" = "セットアップが必要";
 "Needs setup." = "設定が必要です。";
-"Neural guard model is active for Local ML scoring; Spotlight framing still applies." = "ニューラルガードモデルが Local ML のスコアリングでアクティブです。Spotlight のフレーミングは引き続き適用されます。";
-"Model checking is ready" = "モデルによるチェックを利用できます";
-"Neural runtime companion is not bundled. Local ML uses the built-in heuristic classifier with Spotlight framing until a verified model and neural companion are available." = "ニューラルランタイムのコンパニオンは同梱されていません。検証済みモデルとニューラルコンパニオンが利用可能になるまで、Local ML は Spotlight のフレーミングを使う内蔵ヒューリスティック分類器を使用します。";
-"Model checking is turned off" = "モデルによるチェックはオフです";
-"Neural runtime is disabled. Local ML uses the built-in heuristic classifier with Spotlight framing until the neural runtime flag is enabled and a verified model is installed." = "ニューラルランタイムは無効です。ニューラルランタイムフラグが有効になり、検証済みモデルがインストールされるまで、Local ML は Spotlight のフレーミングを使う内蔵ヒューリスティック分類器を使用します。";
-"Model checking isn't included in this build" = "このビルドにはモデルによるチェックが含まれていません";
 "Never" = "なし";
 "Never refreshed" = "未更新";
 "New" = "新規";
 "New Canvas" = "新しいキャンバス";
+"New commits arrived. Check that your line comments are still on the right lines." = "新しいコミットがあります。行コメントが正しい行に付いているか確認してください。";
+"Files not shown by GitHub: %lld. You can comment or request changes, but not approve." = "GitHubが表示しないファイル: %1$lld。コメントや変更の依頼はできますが、承認はできません。";
+"The chat is busy. Try again when it has finished." = "チャットは処理中です。終わってからもう一度お試しください。";
 "New File" = "新規ファイル";
 "New File..." = "新規ファイル...";
 "New Folder" = "新規フォルダ";
@@ -1877,6 +1870,7 @@
 "No crystallization bundles" = "結晶化バンドルはありません";
 "No custom themes imported yet." = "カスタムテーマはまだインポートされていません。";
 "No debug session" = "デバッグセッションはありません";
+"No definition found" = "定義が見つかりません";
 "No delegated tasks" = "委任されたタスクはありません";
 "No diagnostics" = "診断はありません";
 "No directory context drift" = "ディレクトリのコンテキストドリフトはありません";
@@ -1900,6 +1894,7 @@
 "No harn.toml found in this workspace." = "このワークスペースに harn.toml が見つかりません。";
 "No hypothesis selected" = "仮説が選択されていません";
 "No importable settings found for this editor." = "このエディタにインポート可能な設定は見つかりませんでした。";
+"No information" = "情報がありません";
 "No inline diff summary" = "インライン差分の要約はありません";
 "No inline preview available — this repair will be requested from the server." = "インラインプレビューは利用できません — この修復はサーバーに要求されます。";
 "No install recipe for %@ on this OS." = "この OS には %1$@ 用のインストールレシピがありません。";
@@ -1944,6 +1939,7 @@
 "No recorded model calls in this run." = "この実行では記録されたモデル呼び出しはありません。";
 "No recorded retry attempts." = "記録された再試行はありません。";
 "No recorded runs" = "記録された実行はありません";
+"No references found" = "参照が見つかりません";
 "No registered local triggers." = "登録済みのローカルトリガーはありません。";
 "No remembered rules at this layer yet." = "このレイヤーにはまだ記憶されたルールがありません。";
 "No repair workers dispatched for this repo this sweep." = "このリポジトリの今回のスイープでは、修復ワーカーは派遣されていません。";
@@ -1978,7 +1974,6 @@
 "No usable installed model was found. Install a model or choose another provider." = "使用可能なインストール済みモデルが見つかりませんでした。モデルをインストールするか、別のプロバイダを選択してください。";
 "No variables" = "変数はありません";
 "No variables in this conversation" = "この会話に変数はありません";
-"No verified installed neural model is available. Local ML uses the built-in heuristic classifier with Spotlight framing until you install and verify a model." = "インストール済みで検証済みのニューラルモデルがありません。モデルをインストールして検証するまで、Local ML は Spotlight のフレーミングを使う内蔵ヒューリスティック分類器を使用します。";
 "No widget runtimes" = "ウィジェットのランタイムはありません";
 "No worker queues have pending local jobs." = "ワーカーキューに保留中のローカルジョブはありません。";
 "No workflow notifications" = "ワークフロー通知はありません";
@@ -2284,7 +2279,6 @@
 "Port" = "ポート";
 "Pre-flight" = "事前確認";
 "Predicate" = "述語";
-"Preferred model after installation" = "インストール後の推奨モデル";
 "Preparing dictation" = "音声入力を準備中";
 "Preparing the on-device model… titles use the cloud until it's ready." = "オンデバイスモデルを準備しています… 準備が整うまでタイトルはクラウドを使用します。";
 "Prerequisites" = "前提条件";
@@ -2351,12 +2345,14 @@
 "Publisher: %@" = "公開元: %1$@";
 "Publisher: %@ (first-party)" = "公開元: %1$@（ファーストパーティ）";
 "Pull" = "プル";
+"Pull failed" = "プルに失敗しました";
 "Pull request created." = "プルリクエストが作成されました。";
 "Pull requests" = "プルリクエスト";
 "Pull requests panel" = "プルリクエストパネル";
 "Purge all" = "すべて消去";
 "Purge all selected DLQ entries?" = "選択したすべての DLQ エントリを完全に削除しますか？";
 "Push" = "プッシュ";
+"Push failed" = "プッシュに失敗しました";
 "Pushed" = "プッシュ済み";
 "Queries" = "クエリ";
 "Question" = "質問";
@@ -2448,7 +2444,6 @@
 "Rejected (%lld)" = "却下済み（%1$lld）";
 "Rejection reasons" = "却下理由";
 "Relaunch" = "再起動";
-"Release %@" = "%1$@ を解放";
 "Release tag" = "リリースタグ";
 "Reload" = "再読み込み";
 "Reload changed files and branch status" = "変更されたファイルとブランチの状態を再読み込み";
@@ -3013,6 +3008,7 @@
 "Stage All" = "すべてステージング";
 "Stage Changes" = "変更をステージング";
 "Stage every unstaged file" = "未ステージのファイルをすべてステージング";
+"Stage failed" = "ステージングに失敗しました";
 "Stage file" = "ファイルをステージング";
 "Staged edits to the prompt files. The recorded run is unchanged until you keep them." = "プロンプトファイルへの編集をステージングしました。記録された実行内容は、保持するまで変更されません。";
 "Staged files: %lld" = "ステージング済みファイル: %1$lld";
@@ -3339,6 +3335,7 @@
 "Unsafe checkpoint path: %@" = "安全でないcheckpoint path: %1$@";
 "Unstage" = "ステージ解除";
 "Unstage All" = "すべてステージ解除";
+"Unstage failed" = "ステージング解除に失敗しました";
 "Unstage file" = "ファイルのステージングを解除";
 "Unsupported handoff envelope kind: %@." = "サポートされていないhandoff envelope kind: %1$@。";
 "Until %@" = "%1$@ まで";

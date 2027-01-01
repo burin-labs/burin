@@ -81,19 +81,6 @@ if [ ! -x "${GAUNTLET_BIN}" ]; then
   exit 1
 fi
 
-# The first turn runs on the IDE's bundled runtime, not bare Harn, because the
-# two host commands differently (#11554). A caller that staged it keeps it.
-if [ -z "${BURIN_CLI_BINARY:-}" ] && [ -z "${FIRST_RUN_GAUNTLET_IDE_RUNTIME_SKIP:-}" ]; then
-  echo "Building the IDE runtime..."
-  make tui-binary
-  TUI_DIR="${ROOT_DIR}/crates/burin-tui"
-  # Cargo reads a relative CARGO_TARGET_DIR from the folder it builds in.
-  TARGET_DIR="${CARGO_TARGET_DIR:-target}"
-  [[ "${TARGET_DIR}" = /* ]] || TARGET_DIR="${TUI_DIR}/${TARGET_DIR}"
-  BURIN_CLI_BINARY="${TARGET_DIR}/debug/burin"
-  export BURIN_CLI_BINARY
-fi
-
 # A private temp root binds Harn's command artifacts to this invocation.
 COMMAND_OUTPUT_DIR="${INVOCATION_DIR}/command-output"
 COMMAND_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/burin-first-run-commands.XXXXXXXX")"

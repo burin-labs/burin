@@ -1,0 +1,29 @@
+import { CompletionRequirement, CompletionRequirementContract } from "std/agent/options_types"
+
+/**
+ * Build the acceptance contract a receipt test needs.
+ *
+ * A verifier row closes on its own receipt. With a declared verifier, an
+ * authored row accepts only evidence from the run. Without one, the assistant's
+ * reply is the only evidence.
+ */
+pub fn acceptance_contract(items: list, declared_verifier: bool) -> CompletionRequirementContract {
+  let requirements: list<CompletionRequirement> = []
+  for item in items {
+    requirements = requirements
+      + [
+        {
+          requirement_id: item.id,
+          name: item.text,
+          evidence_roles: if item.source == "verify_command" {
+            ["deterministic_verification"]
+          } else if declared_verifier {
+            ["deterministic_verification", "mutation_summary"]
+          } else {
+            ["assistant_output"]
+          },
+        },
+      ]
+  }
+  return {requirements: requirements}
+}

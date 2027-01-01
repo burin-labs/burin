@@ -105,10 +105,6 @@ final class FeedbackService: ObservableObject {
 
         feedbackLog.append(feedback)
         appendToLog(feedback)
-
-        NotificationManager.shared.addNotification(
-            .success("Feedback recorded: \(input.rating == .good ? "thumbs up" : "thumbs down")")
-        )
     }
 
     // MARK: - Persistence (JSONL)

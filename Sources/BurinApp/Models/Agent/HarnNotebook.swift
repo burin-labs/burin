@@ -81,10 +81,6 @@ class HarnNotebook: ObservableObject {
         cells.removeAll { $0.id == id }
     }
 
-    func moveCell(from source: IndexSet, to destination: Int) {
-        cells.move(fromOffsets: source, toOffset: destination)
-    }
-
     func clearOutputs() {
         for index in cells.indices {
             cells[index].output = ""

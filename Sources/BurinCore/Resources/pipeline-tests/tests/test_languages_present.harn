@@ -8,7 +8,6 @@ import { with_capability_fixtures, with_temp_dir } from "std/testing"
 import { detect_active_skill_report } from "../../pipelines/lib/context/skill-activation"
 import { ranked_dispatch_ids_for_grounding } from "../../pipelines/lib/grounding/lang-authoring"
 import { host_metadata_set } from "../../pipelines/lib/host/metadata"
-import { languages_present_under } from "../../pipelines/lib/host/project-facts"
 import {
   host_fs_cache_invalidate_all,
   host_project_root_reset_cache,
@@ -80,7 +79,6 @@ pipeline test_languages_present_replace_the_project_primary_language(harness: Ha
     harness,
     { root ->
       // A directory holding two languages names neither.
-      assert_eq(languages_present_under(harness, "tools"), ["go", "python"])
       assert_eq(
         profile_for_test_path(harness, "tools")?.id,
         nil,

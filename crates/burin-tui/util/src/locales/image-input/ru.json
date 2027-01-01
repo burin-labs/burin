@@ -1,0 +1,6 @@
+{
+  "Removed the attached images.": "Прикреплённые изображения удалены.",
+  "The current model": "Текущая модель",
+  "{current} cannot see images. Your image is still attached. Choose a model that can with /model, or type /image remove.": "{current} не видит изображения. Изображение осталось прикреплённым. Выберите подходящую модель через /model или введите /image remove.",
+  "{current} cannot see images. Your image is still attached. Press Ctrl+P to switch to {label}, or type /image remove.": "{current} не видит изображения. Изображение осталось прикреплённым. Нажмите Ctrl+P, чтобы перейти на {label}, или введите /image remove."
+}

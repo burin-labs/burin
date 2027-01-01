@@ -41,12 +41,7 @@
 "%@ (%@) — %@" = "%1$@ (%2$@) — %3$@";
 "%@ (%@), %@" = "%1$@ (%2$@), %3$@";
 "%@ (%@), %@, %@ token context" = "%1$@ (%2$@), %3$@, %4$@ 토큰 컨텍스트";
-"%@ (installed)" = "%1$@ (설치됨)";
-"%@ (installed, failed verification)" = "%1$@ (설치됨, 검증 실패)";
-"%@ (installed, verified)" = "%1$@ (설치됨, 검증됨)";
 "%@ (need %@)" = "%1$@ (필요 %2$@)";
-"%@ (not installed)" = "%1$@ (미설치)";
-"%@ (not installed, gated)" = "%1$@ (미설치, 제한됨)";
 "%@ (⌘⇧T)" = "%1$@ (⌘⇧T)";
 "%@ - %lld matches" = "%1$@ - %2$lld개 일치";
 "%@ -> %@" = "%1$@ -> %2$@";
@@ -256,7 +251,6 @@
 "A set time" = "시간 설정";
 "A turn fails" = "턴이 실패합니다";
 "A turn finishes" = "턴이 완료됩니다";
-"A verified neural model is installed but not selected as the active preference. Local ML uses the built-in heuristic classifier with Spotlight framing until you choose an installed verified model as Active." = "검증된 신경망 모델이 설치되어 있지만 활성 기본값으로 선택되어 있지 않습니다. 로컬 ML은 설치된 검증 모델을 활성으로 선택할 때까지 Spotlight 프레이밍과 함께 내장 휴리스틱 분류기를 사용합니다.";
 "A2A hop" = "A2A 홉";
 "AGENTS.md" = "AGENTS.md";
 "AI" = "AI";
@@ -273,7 +267,6 @@
 "About" = "정보";
 "About Burin Code" = "Burin Code 정보";
 "Accept" = "수락";
-"Accept %@ and Install" = "%1$@을 수락하고 설치";
 "Accept & save to .burin/context-packs" = "수락하고 .burin/context-packs에 저장";
 "Accept & save to repo" = "수락하고 저장소에 저장";
 "Accept A" = "A 수락";
@@ -311,7 +304,6 @@
 "Active" = "활성";
 "Active (%lld)" = "활성(%1$lld)";
 "Active / cap" = "활성 / 한도";
-"Active model" = "활성 모델";
 "Active session" = "활성 세션";
 "Activity" = "활동";
 "Activity only" = "활동만";
@@ -774,12 +766,14 @@
 "Commit" = "커밋";
 "Commit & Push" = "커밋 및 푸시";
 "Commit Changes" = "변경 사항 커밋";
+"Commit failed" = "커밋 실패";
 "Commit message" = "커밋 메시지";
 "Commit message..." = "커밋 메시지...";
 "Commit..." = "커밋...";
 "Commits" = "커밋";
 "Commits: %lld" = "커밋: %1$lld";
 "Committed to " = "다음에 커밋됨 ";
+"Committed, but the push failed" = "커밋했지만 푸시에 실패했습니다";
 "Compact transcript before switching" = "전환 전 압축된 대화 기록";
 "Compare" = "비교";
 "Compare conflict" = "충돌 비교";
@@ -1184,7 +1178,7 @@
 "Event" = "이벤트";
 "Event %@" = "이벤트 %1$@";
 "Events" = "이벤트";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection - the built-in heuristic by default, or a neural model you download with `harn guard install`. A flagged score also gates injection->write attacks." = "Spotlight의 모든 기능에 더해, 신뢰할 수 없는 콘텐츠를 주입에 대해 점수화하는 온디바이스 분류기가 포함됩니다 - 기본적으로는 내장 휴리스틱을 사용하며, `harn guard install`로 다운로드한 신경망 모델을 사용할 수도 있습니다. 플래그된 점수는 주입->쓰기 공격도 차단합니다.";
+"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Spotlight의 모든 기능에 더해, 신뢰할 수 없는 콘텐츠를 내장 휴리스틱으로 주입에 대해 점수화하는 온디바이스 분류기가 포함됩니다. 플래그된 점수는 주입->쓰기 공격도 차단합니다.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Spotlight의 모든 기능에 더해, 가장 강력한 프레이밍을 위해 신뢰할 수 없는 콘텐츠를 줄 단위로 표시합니다.";
 "Evidence" = "증거";
 "Evidence gap, %@" = "증거 격차, %1$@";
@@ -1492,6 +1486,9 @@
 "Import community theme JSON files or share your own. Imported themes are stored under ~/.burin/themes/ and persist across launches." = "커뮤니티 테마 JSON 파일을 가져오거나 직접 공유하세요. 가져온 테마는 ~/.burin/themes/ 아래에 저장되며 실행 간에도 유지됩니다.";
 "Import context pack…" = "컨텍스트 팩 가져오기…";
 "Import failed" = "가져오기에 실패했습니다";
+"Pack imported" = "팩을 가져왔습니다";
+"The steps in this pack were not run." = "이 팩의 단계는 실행되지 않았습니다.";
+"Steps in this pack:" = "이 팩의 단계:";
 "Import or export this chat, create a task from it, or clear it" = "이 채팅을 가져오거나 내보내고, 여기서 작업을 만들거나, 지우세요";
 "Import session bundle..." = "세션 번들 가져오기...";
 "Import theme..." = "테마 가져오기...";
@@ -1542,7 +1539,6 @@
 "Install extension “%@”?" = "확장 프로그램 “%1$@”을(를) 설치하시겠습니까?";
 "Install failed: %@" = "설치 실패: %1$@";
 "Install for repo" = "저장소에 설치";
-"Install guard model?" = "가드 모델을 설치하시겠습니까?";
 "Install third-party extension?" = "타사 확장 프로그램을 설치하시겠습니까?";
 "Installed" = "설치됨";
 "Installed %@ successfully." = "%1$@ 설치 완료.";
@@ -1692,7 +1688,7 @@
 "Manage Worktrees" = "작업 트리 관리";
 "Manage Worktrees..." = "작업 트리 관리...";
 "Manage personas..." = "페르소나 관리...";
-"Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "웹 페이지와 MCP 도구 결과에 에이전트를 겨냥한 지시가 있는지 확인하는 선택형 온디바이스 모델입니다. 프롬프트 주입 방어가 로컬 ML로 설정되어 있을 때 사용됩니다.";
+"Chats don't use these models yet, so none can be installed here." = "채팅에서 아직 이 모델을 사용하지 않으므로 여기에서 설치할 수 없습니다.";
 "Manifest" = "매니페스트";
 "Manifest default (%@)" = "매니페스트 기본값 (%1$@)";
 "Manifest file" = "매니페스트 파일";
@@ -1805,16 +1801,13 @@
 "Needs review" = "검토 필요";
 "Needs setup" = "설정 필요";
 "Needs setup." = "설정이 필요합니다.";
-"Neural guard model is active for Local ML scoring; Spotlight framing still applies." = "로컬 ML 점수화에 대해 신경망 가드 모델이 활성화되어 있습니다. Spotlight 프레이밍은 계속 적용됩니다.";
-"Model checking is ready" = "모델 검사 준비됨";
-"Neural runtime companion is not bundled. Local ML uses the built-in heuristic classifier with Spotlight framing until a verified model and neural companion are available." = "신경망 런타임 구성 요소가 번들에 포함되어 있지 않습니다. 검증된 모델과 신경망 구성 요소를 사용할 수 있을 때까지 로컬 ML은 Spotlight 프레이밍과 함께 내장 휴리스틱 분류기를 사용합니다.";
-"Model checking is turned off" = "모델 검사가 꺼져 있음";
-"Neural runtime is disabled. Local ML uses the built-in heuristic classifier with Spotlight framing until the neural runtime flag is enabled and a verified model is installed." = "신경망 런타임이 비활성화되어 있습니다. 신경망 런타임 플래그를 활성화하고 검증된 모델을 설치할 때까지 로컬 ML은 Spotlight 프레이밍과 함께 내장 휴리스틱 분류기를 사용합니다.";
-"Model checking isn't included in this build" = "이 빌드에는 모델 검사가 포함되어 있지 않음";
 "Never" = "안 함";
 "Never refreshed" = "아직 새로고침되지 않음";
 "New" = "새로 만들기";
 "New Canvas" = "새 캔버스";
+"New commits arrived. Check that your line comments are still on the right lines." = "새 커밋이 있습니다. 줄 댓글이 올바른 줄에 있는지 확인하세요.";
+"Files not shown by GitHub: %lld. You can comment or request changes, but not approve." = "GitHub에 표시되지 않은 파일: %1$lld개. 댓글을 달거나 변경을 요청할 수 있지만 승인할 수는 없습니다.";
+"The chat is busy. Try again when it has finished." = "채팅이 작업 중입니다. 끝난 뒤 다시 시도하세요.";
 "New File" = "새 파일";
 "New File..." = "새 파일...";
 "New Folder" = "새 폴더";
@@ -1877,6 +1870,7 @@
 "No crystallization bundles" = "결정화 번들이 없습니다";
 "No custom themes imported yet." = "아직 가져온 사용자 지정 테마가 없습니다.";
 "No debug session" = "디버그 세션이 없습니다";
+"No definition found" = "정의를 찾을 수 없음";
 "No delegated tasks" = "위임된 작업이 없습니다";
 "No diagnostics" = "진단이 없습니다";
 "No directory context drift" = "디렉터리 컨텍스트 드리프트가 없습니다";
@@ -1900,6 +1894,7 @@
 "No harn.toml found in this workspace." = "이 작업 공간에서 harn.toml을 찾을 수 없습니다.";
 "No hypothesis selected" = "선택된 가설이 없습니다";
 "No importable settings found for this editor." = "이 편집기에서 가져올 수 있는 설정을 찾지 못했습니다.";
+"No information" = "정보 없음";
 "No inline diff summary" = "인라인 diff 요약 없음";
 "No inline preview available — this repair will be requested from the server." = "사용 가능한 인라인 미리보기가 없습니다 — 이 수리는 서버에 요청됩니다.";
 "No install recipe for %@ on this OS." = "이 운영체제에는 %1$@에 대한 설치 레시피가 없습니다.";
@@ -1944,6 +1939,7 @@
 "No recorded model calls in this run." = "이 실행에는 기록된 모델 호출이 없습니다.";
 "No recorded retry attempts." = "기록된 재시도 시도가 없습니다.";
 "No recorded runs" = "기록된 실행이 없음";
+"No references found" = "참조를 찾을 수 없음";
 "No registered local triggers." = "등록된 로컬 트리거가 없습니다.";
 "No remembered rules at this layer yet." = "이 계층에는 아직 기억된 규칙이 없습니다.";
 "No repair workers dispatched for this repo this sweep." = "이 저장소의 이번 스윕에 배포된 복구 작업자가 없습니다.";
@@ -1978,7 +1974,6 @@
 "No usable installed model was found. Install a model or choose another provider." = "사용 가능한 설치된 모델을 찾을 수 없습니다. 모델을 설치하거나 다른 제공자를 선택하세요.";
 "No variables" = "변수가 없음";
 "No variables in this conversation" = "이 대화에 변수가 없음";
-"No verified installed neural model is available. Local ML uses the built-in heuristic classifier with Spotlight framing until you install and verify a model." = "검증된 설치된 신경망 모델을 사용할 수 없습니다. 모델을 설치하고 검증할 때까지 로컬 ML은 Spotlight 프레이밍과 함께 내장 휴리스틱 분류기를 사용합니다.";
 "No widget runtimes" = "위젯 런타임이 없습니다";
 "No worker queues have pending local jobs." = "작업자 큐에 보류 중인 로컬 작업이 없습니다.";
 "No workflow notifications" = "워크플로 알림이 없음";
@@ -2284,7 +2279,6 @@
 "Port" = "포트";
 "Pre-flight" = "사전 점검";
 "Predicate" = "술어";
-"Preferred model after installation" = "설치 후 선호 모델";
 "Preparing dictation" = "받아쓰기 준비 중";
 "Preparing the on-device model… titles use the cloud until it's ready." = "기기 내 모델을 준비하는 중… 준비될 때까지 제목은 클라우드를 사용합니다.";
 "Prerequisites" = "사전 요구 사항";
@@ -2351,12 +2345,14 @@
 "Publisher: %@" = "게시자: %1$@";
 "Publisher: %@ (first-party)" = "게시자: %1$@ (자사)";
 "Pull" = "가져오기";
+"Pull failed" = "가져오기 실패";
 "Pull request created." = "풀 리퀘스트가 생성되었습니다.";
 "Pull requests" = "풀 리퀘스트";
 "Pull requests panel" = "풀 리퀘스트 패널";
 "Purge all" = "모두 삭제";
 "Purge all selected DLQ entries?" = "선택한 모든 DLQ 항목을 삭제하시겠습니까?";
 "Push" = "푸시";
+"Push failed" = "푸시 실패";
 "Pushed" = "푸시됨";
 "Queries" = "쿼리";
 "Question" = "질문";
@@ -2448,7 +2444,6 @@
 "Rejected (%lld)" = "거부됨(%1$lld)";
 "Rejection reasons" = "거부 사유";
 "Relaunch" = "다시 실행";
-"Release %@" = "%1$@ 릴리스";
 "Release tag" = "릴리스 태그";
 "Reload" = "다시 불러오기";
 "Reload changed files and branch status" = "변경된 파일 및 브랜치 상태 다시 불러오기";
@@ -3013,6 +3008,7 @@
 "Stage All" = "모두 스테이지";
 "Stage Changes" = "변경 사항 스테이지";
 "Stage every unstaged file" = "스테이징되지 않은 모든 파일을 스테이지";
+"Stage failed" = "스테이징 실패";
 "Stage file" = "파일 스테이징";
 "Staged edits to the prompt files. The recorded run is unchanged until you keep them." = "프롬프트 파일에 대한 수정 사항을 스테이징했습니다. 유지하기 전까지 기록된 실행은 변경되지 않습니다.";
 "Staged files: %lld" = "스테이징된 파일: %1$lld";
@@ -3339,6 +3335,7 @@
 "Unsafe checkpoint path: %@" = "안전하지 않은 체크포인트 경로: %1$@";
 "Unstage" = "스테이징 해제";
 "Unstage All" = "모두 스테이징 해제";
+"Unstage failed" = "스테이징 해제 실패";
 "Unstage file" = "파일 스테이징 해제";
 "Unsupported handoff envelope kind: %@." = "지원되지 않는 handoff envelope 종류: %1$@.";
 "Until %@" = "%1$@까지";

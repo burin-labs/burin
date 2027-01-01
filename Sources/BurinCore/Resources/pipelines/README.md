@@ -52,8 +52,7 @@ rules.
 - `oneshot/` — single-shot pipelines (code review, inline edit, ghost text,
   notification summary, CLI help) with their own `*-system.harn.prompt`.
 - `eval/` — eval-facing pipeline glue. `pr/`, `captain/`, `subagents/`,
-  `session/`, `personas/`, `workflow/`, `health/`, `infra/`, `auth/`,
-  `path-metadata/`, `knowledge/`, `data/` — the remaining product surfaces.
+  `session/`, `health/`, `infra/`, `path-metadata/`, `knowledge/`, `data/` — the remaining product surfaces.
 
 ## Tests
 
