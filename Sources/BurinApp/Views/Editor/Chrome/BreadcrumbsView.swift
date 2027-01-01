@@ -54,8 +54,6 @@ struct BreadcrumbsView: View {
                 result.append(BreadcrumbSegment(
                     kind: .folder,
                     label: folder,
-                    icon: "folder",
-                    iconColor: BurinColors.textMuted,
                     fullPath: currentPath
                 ))
             }
@@ -109,7 +107,7 @@ struct BreadcrumbsView: View {
                     HStack(spacing: BurinSpacing.xs) {
                         separator
                         part(BreadcrumbSegment(
-                            kind: .scope, label: currentScope, icon: "", iconColor: .clear, isShortened: true
+                            kind: .scope, label: currentScope, isShortened: true
                         ))
                     }
                     .padding(.leading, BurinSpacing.xs)
@@ -225,8 +223,8 @@ struct BreadcrumbSegment: Identifiable {
     }
     let kind: Kind
     var label: String
-    let icon: String
-    let iconColor: Color
+    var icon = ""
+    var iconColor = Color.clear
     /// Full path to the folder/file this segment represents
     var fullPath: String?
     /// As wide as there is room for, instead of its whole text.
