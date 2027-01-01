@@ -320,7 +320,7 @@ open class CoreToolExecutor {
     }
 
     static func validateResolvedPath(
-        _ resolved: String, roots: [String], ownFolders: [String] = Self.ownFolders
+        _ resolved: String, roots: [String], ownFolders: [String] = CoreToolExecutor.ownFolders
     ) -> String? {
         if let refusal = ownFolderRefusal(resolved, roots: roots, ownFolders: ownFolders) { return refusal }
         return roots.contains { pathIsContained(resolved, inRoot: $0) } ? nil : outsideMessage(resolved, roots: roots)
@@ -340,7 +340,7 @@ open class CoreToolExecutor {
 
     /// Takes the path as the call wrote it: once links are followed, its name is gone.
     static func ownFolderRefusal(
-        _ path: String, roots: [String], ownFolders: [String] = Self.ownFolders
+        _ path: String, roots: [String], ownFolders: [String] = CoreToolExecutor.ownFolders
     ) -> String? {
         guard ownFolders.contains(where: { linksInto($0, path: path, project: roots.first ?? "") }) else { return nil }
         return "Path '\(path)' leads into Burin's own folder, which is closed to the assistant."
