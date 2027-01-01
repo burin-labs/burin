@@ -159,6 +159,10 @@ class RunConfigurationManager: ObservableObject {
         var known = Set(configurations.map { $0.launchIdentity(projectRoot: standardizedPath) })
         for var config in detected where known.insert(config.launchIdentity(projectRoot: standardizedPath)).inserted {
             config.id = config.foundId(projectRoot: standardizedPath)
+            // An edited entry keeps the id it was found with.
+            while configurations.contains(where: { $0.id == config.id }) {
+                config.id = UUID(stableFor: config.id.uuidString)
+            }
             configurations.append(config)
         }
         // Restore the choice. Someone may have added the chosen entry's command
@@ -176,10 +180,11 @@ class RunConfigurationManager: ObservableObject {
     }
 
     func updateConfiguration(_ config: RunConfiguration) {
-        if let idx = configurations.firstIndex(where: { $0.id == config.id }) {
-            configurations[idx] = config
-            save()
-        }
+        guard let idx = configurations.firstIndex(where: { $0.id == config.id }), configurations[idx] != config else { return }
+        configurations[idx] = config
+        // Found entries are not saved, so an edited one becomes the person's own.
+        configurations[idx].isAutoDetected = false
+        save()
     }
 
     func removeConfiguration(id: UUID) {

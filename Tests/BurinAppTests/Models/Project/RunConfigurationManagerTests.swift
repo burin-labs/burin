@@ -186,6 +186,40 @@ final class RunConfigurationManagerTests: XCTestCase {
         }
     }
 
+    func testAnEditToAFoundEntryIsKept() async throws {
+        try #"{"scripts": {"dev": "vite", "lint": "eslint ."}}"#.write(
+            toFile: (tempDir as NSString).appendingPathComponent("package.json"), atomically: true, encoding: .utf8
+        )
+        func open() async -> RunConfigurationManager {
+            let manager = RunConfigurationManager(configDirectory: runConfigDir)
+            await manager.loadForProject(tempDir)
+            return manager
+        }
+        let first = await open()
+        var entry = try XCTUnwrap(first.configurations.last)
+        let (name, command) = (entry.name, entry.command)
+        first.selectConfiguration(id: entry.id)
+        // The editor hands each entry back unchanged when it shows it.
+        first.updateConfiguration(entry)
+        XCTAssertTrue(try XCTUnwrap(first.configurations.last).isAutoDetected)
+        entry.name = "Check"
+        first.updateConfiguration(entry)
+
+        // The same command under a new name still hides the found entry.
+        let second = await open()
+        XCTAssertEqual(second.selectedConfig?.name, "Check")
+        XCTAssertEqual(second.configurations.filter { $0.command == command }.map(\.name), ["Check"])
+
+        // A new command brings the found entry back beside it.
+        entry = try XCTUnwrap(second.selectedConfig)
+        entry.command += " --fix"
+        second.updateConfiguration(entry)
+        let third = await open()
+        XCTAssertEqual(third.selectedConfig?.command, command + " --fix")
+        XCTAssertEqual(third.configurations.filter { $0.command == command }.map(\.name), [name])
+        XCTAssertEqual(Set(third.configurations.map(\.id)).count, third.configurations.count, "two entries share an id")
+    }
+
     func testTheMenuMarksTheConfigurationThatRuns() throws {
         guard #available(macOS 14.4, *) else { throw XCTSkip("NSHostingMenu needs macOS 14.4") }
         let manager = RunConfigurationManager(configDirectory: runConfigDir)
