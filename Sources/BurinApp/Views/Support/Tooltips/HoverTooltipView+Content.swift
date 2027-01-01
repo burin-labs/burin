@@ -23,24 +23,12 @@ class HoverTooltipNSView: NSView {
         self.content = content
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        setupAppearance()
+        applyTooltipChrome()
         buildContent()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
-    }
-
-    private func setupAppearance() {
-        layer?.cornerRadius = 6
-        layer?.borderWidth = 1
-        layer?.borderColor = HoverTooltipPalette.border.cgColor
-        layer?.backgroundColor = HoverTooltipPalette.background.cgColor
-        shadow = NSShadow()
-        shadow?.shadowColor = HoverTooltipPalette.shadow
-        shadow?.shadowBlurRadius = 8
-        shadow?.shadowOffset = NSSize(width: 0, height: -2)
     }
 
     private func buildContent() {
@@ -310,16 +298,34 @@ class HoverTooltipNSView: NSView {
     }
 }
 
+private extension NSView {
+    func applyTooltipChrome() {
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.borderWidth = 1
+        layer?.borderColor = HoverTooltipPalette.border.cgColor
+        layer?.backgroundColor = HoverTooltipPalette.background.cgColor
+        shadow = NSShadow()
+        shadow?.shadowColor = HoverTooltipPalette.shadow
+        shadow?.shadowBlurRadius = 8
+        shadow?.shadowOffset = NSSize(width: 0, height: -2)
+    }
+}
+
 // MARK: - Hover Tooltip Window
 
+/// The one box the editor shows beside the pointer: a type and its
+/// documentation, or a variable's value while a program is paused.
 class HoverTooltipWindow: NSPanel {
     static var current: HoverTooltipWindow?
     /// Asked for with a key, so letting go of Command must not close it.
     private(set) var isAtCaret = false
+    let showsValue: Bool
 
-    init(content: HoverTooltipContent, at point: NSPoint, in parentWindow: NSWindow) {
+    private init(_ document: NSView, showsValue: Bool) {
+        self.showsValue = showsValue
         super.init(
-            contentRect: NSRect(origin: point, size: NSSize(width: 450, height: 200)),
+            contentRect: NSRect(x: 0, y: 0, width: 450, height: 200),
             styleMask: [.nonactivatingPanel],
             backing: .buffered,
             defer: true
@@ -332,6 +338,7 @@ class HoverTooltipWindow: NSPanel {
         backgroundColor = .clear
         hidesOnDeactivate = true
         acceptsMouseMovedEvents = true
+        becomesKeyOnlyIfNeeded = true
 
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
@@ -339,19 +346,19 @@ class HoverTooltipWindow: NSPanel {
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
 
-        let tooltipView = HoverTooltipNSView(content: content)
-        scrollView.documentView = tooltipView
+        scrollView.documentView = document
+        if showsValue {
+            scrollView.scrollerStyle = .overlay
+            scrollView.applyTooltipChrome()
+            scrollView.layer?.masksToBounds = true
+        }
 
         contentView = scrollView
+    }
 
-        // Size the window to content
-        let contentSize = tooltipView.intrinsicContentSize
-        let width = min(contentSize.width + 16, 450)
-        let height = min(contentSize.height + 16, 350)
-
-        // Position above the hover point
-        let origin = NSPoint(x: point.x, y: point.y + 4)
-        setFrame(NSRect(origin: origin, size: NSSize(width: width, height: height)), display: true)
+    /// Opens above `anchor`, or below it where the screen ends.
+    private func open(_ size: NSSize, beside anchor: NSRect, in parentWindow: NSWindow) {
+        setFrame(NSRect(origin: NSPoint(x: anchor.minX, y: anchor.maxY), size: size), display: true)
 
         // Ensure window stays on screen
         if let screen = parentWindow.screen {
@@ -360,7 +367,7 @@ class HoverTooltipWindow: NSPanel {
                 frame.origin.x = screen.visibleFrame.maxX - frame.width
             }
             if frame.maxY > screen.visibleFrame.maxY {
-                frame.origin.y = point.y - frame.height - 4
+                frame.origin.y = anchor.minY - frame.height
             }
             if frame.minX < screen.visibleFrame.minX {
                 frame.origin.x = screen.visibleFrame.minX
@@ -369,21 +376,69 @@ class HoverTooltipWindow: NSPanel {
         }
 
         parentWindow.addChildWindow(self, ordered: .above)
+        orderFront(nil)
+        Self.current = self
     }
+
+    /// So that a selected value can be copied.
+    override var canBecomeKey: Bool { showsValue }
 
     func containsScreenPoint(_ point: NSPoint, margin: CGFloat = 0) -> Bool {
         frame.insetBy(dx: -margin, dy: -margin).contains(point)
     }
 
     static func show(markdown: String, at point: NSPoint, in parentWindow: NSWindow, language: String? = nil) {
+        // Whichever answer comes first, a value is what the reader wants.
+        guard current?.showsValue != true else { return }
         show(HoverMarkdownParser.parse(markdown, language: language), at: point, in: parentWindow)
     }
 
     private static func show(_ content: HoverTooltipContent, at point: NSPoint, in parentWindow: NSWindow) {
         dismiss()
         guard !content.sections.isEmpty else { return }
-        current = HoverTooltipWindow(content: content, at: point, in: parentWindow)
-        current?.orderFront(nil)
+        let view = HoverTooltipNSView(content: content)
+        // The view can be measured only once it is in its window.
+        let window = HoverTooltipWindow(view, showsValue: false)
+        let fitting = view.intrinsicContentSize
+        window.open(
+            NSSize(width: min(fitting.width + 16, 450), height: min(fitting.height + 16, 350)),
+            beside: NSRect(x: point.x, y: point.y - 4, width: 0, height: 8), in: parentWindow
+        )
+    }
+
+    /// As large as `value` up to `largest`, where it scrolls. `word` is on screen.
+    static func show(value: NSAttributedString, largest: NSSize, beside word: NSRect, in parentWindow: NSWindow) {
+        dismiss()
+        let inset = NSSize(width: 10, height: 8)
+        let text = NSTextView(usingTextLayoutManager: false)
+        text.isEditable = false
+        text.drawsBackground = false
+        text.textContainerInset = inset
+        text.textContainer?.lineFragmentPadding = 0
+        text.textStorage?.setAttributedString(value)
+        // A large value is laid out only as far as it is seen.
+        text.layoutManager?.allowsNonContiguousLayout = true
+        let room = NSRect(x: 0, y: 0, width: largest.width - inset.width * 2, height: largest.height)
+        text.textContainer?.widthTracksTextView = false
+        text.textContainer?.size = NSSize(width: room.width, height: .greatestFiniteMagnitude)
+        guard let layout = text.layoutManager, let container = text.textContainer else { return }
+        layout.ensureLayout(forBoundingRect: room, in: container)
+        // `usedRect(for:)` is as wide as the container with this kind of layout.
+        var used = NSRect.zero
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(forBoundingRect: room, in: container)) { _, line, _, _, _ in
+            used = used.union(line)
+        }
+        let size = NSSize(
+            width: min(ceil(used.maxX) + inset.width * 2, largest.width),
+            height: min(ceil(used.maxY) + inset.height * 2, largest.height)
+        )
+        text.minSize = size
+        text.maxSize = NSSize(width: size.width, height: .greatestFiniteMagnitude)
+        text.isVerticallyResizable = true
+        text.isHorizontallyResizable = false
+        text.setFrameSize(size)
+        text.sizeToFit()
+        HoverTooltipWindow(text, showsValue: true).open(size, beside: word, in: parentWindow)
     }
 
     /// What a command found out, at the caret of the editor in use.

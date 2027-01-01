@@ -3,14 +3,15 @@
 //  burin
 //
 //  Hover-to-evaluate for the native editor: when the debugger is paused on
-//  a `.harn` file, hovering an identifier shows a popover with its live
-//  value. The controller owns the NSTrackingArea, debounce timer, and
-//  popover, and is attached to a single NSTextView. It is a no-op when
-//  `DebugManager.shared.isPaused` is false.
+//  a `.harn` file, hovering an identifier shows its live value in the
+//  editor's tooltip window. The controller owns the NSTrackingArea and
+//  debounce timer, and is attached to a single NSTextView. It is a no-op
+//  when `DebugManager.shared.isPaused` is false.
 //
 
 import AppKit
-import SwiftUI
+import Combine
+import LSPClient
 
 /// A responder because macOS sends a tracking area's owner the methods of
 /// `NSResponder` by name. An owner without them raises an error at every event,
@@ -22,15 +23,25 @@ final class HoverEvalController: NSResponder {
     // `nonisolated(unsafe)`: written only on the main actor; also read in
     // `deinit`, which has exclusive access to the dying instance.
     private nonisolated(unsafe) var debounceTimer: Timer?
-    private let popover = NSPopover()
-    private var lastIdentifier: String?
+    /// The word under the pointer whose value is shown or being looked up.
+    private var hovered: NSRange?
+    private var lookup: Task<Void, Never>?
+    private weak var tooltip: HoverTooltipWindow?
+    private var pauses: AnyCancellable?
+    private let evaluate: @MainActor (String) async -> String?
 
-    init(textView: NSTextView) {
+    init(
+        textView: NSTextView,
+        evaluate: @escaping @MainActor (String) async -> String? = {
+            await DebugManager.shared.evaluate(expression: $0, context: "hover")
+        }
+    ) {
         self.textView = textView
+        self.evaluate = evaluate
         super.init()
-        popover.behavior = .transient
-        popover.animates = false
         installTrackingArea()
+        // A step or a resume makes the value that is showing out of date.
+        pauses = DebugManager.shared.$isPaused.dropFirst().sink { [weak self] _ in self?.cancel() }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -64,76 +75,67 @@ final class HoverEvalController: NSResponder {
             cancel()
             return
         }
-        let location = textView.convert(event.locationInWindow, from: nil)
-        scheduleHover(at: location)
+        pointerMoved(to: textView.convert(event.locationInWindow, from: nil))
     }
 
-    override func mouseExited(with _: NSEvent) { cancel() }
-
-    private func scheduleHover(at location: NSPoint) {
-        debounceTimer?.invalidate()
-        debounceTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.fireHover(at: location) }
-        }
+    /// The pointer also leaves the editor when it moves onto the value, to
+    /// scroll or copy it. The editor then closes it once the pointer leaves.
+    override func mouseExited(with _: NSEvent) {
+        if isShowing, tooltip?.containsScreenPoint(NSEvent.mouseLocation) == true { return }
+        cancel()
     }
 
-    private func cancel() {
-        debounceTimer?.invalidate()
-        debounceTimer = nil
-        if popover.isShown { popover.performClose(nil) }
-        lastIdentifier = nil
-    }
+    private var isShowing: Bool { tooltip != nil && tooltip === HoverTooltipWindow.current }
 
-    private func fireHover(at location: NSPoint) {
-        guard let textView,
-              let identifier = identifier(at: location, in: textView)
-        else {
-            popover.performClose(nil)
+    func pointerMoved(to location: NSPoint) {
+        guard let textView, let word = word(at: location, in: textView) else {
+            cancel()
             return
         }
-        if identifier == lastIdentifier, popover.isShown { return }
-        lastIdentifier = identifier
+        if word == hovered, isShowing || lookup != nil { return }
+        cancel()
+        hovered = word
+        debounceTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.look(up: word) }
+        }
+    }
 
-        Task { @MainActor in
-            guard DebugManager.shared.isPaused else { return }
+    @objc private func cancel() {
+        debounceTimer?.invalidate()
+        debounceTimer = nil
+        lookup?.cancel()
+        lookup = nil
+        hovered = nil
+        NotificationCenter.default.removeObserver(self)
+        if isShowing { HoverTooltipWindow.dismiss() }
+    }
+
+    private func look(up word: NSRange) {
+        guard let textView, word.upperBound <= (textView.string as NSString).length else { return }
+        let identifier = (textView.string as NSString).substring(with: word)
+        lookup = Task { [weak self, evaluate] in
             // Prefer the already-fetched local: DAP `evaluate` on Harn
             // returns the source declaration (`let chat_kind: unknown`)
             // rather than the runtime value. The scopes/variables path
             // that feeds the Locals sidebar has the real value + type, so
             // match identifier against those first and only fall back to
             // `evaluate` for expressions that aren't in any scope.
-            if let hit = lookupInScopes(identifier: identifier) {
-                present(identifier: identifier, value: hit.display, anchor: location, in: textView)
-                return
-            }
-            let result = await DebugManager.shared.evaluate(
-                expression: identifier,
-                context: "hover"
-            )
-            guard DebugManager.shared.isPaused, let value = result else { return }
-            if value.hasPrefix("Cannot evaluate") || value.hasPrefix("Error:") {
-                return
-            }
-            present(identifier: identifier, value: value, anchor: location, in: textView)
+            let local = self?.lookupInScopes(identifier: identifier)
+            var value = local?.value
+            if value == nil { value = await evaluate(identifier) }
+            guard !Task.isCancelled, let self else { return }
+            self.lookup = nil
+            guard DebugManager.shared.isPaused, let value,
+                  !value.hasPrefix("Cannot evaluate"), !value.hasPrefix("Error:") else { return }
+            self.present(identifier, type: local?.type, value: value, at: word)
         }
     }
 
-    private func lookupInScopes(identifier: String) -> (display: String, type: String?)? {
-        for (_, vars) in DebugManager.shared.variables {
-            if let match = vars.first(where: { $0.name == identifier }) {
-                let display: String
-                if let type = match.type, !type.isEmpty {
-                    display = "\(match.value)  : \(type)"
-                } else {
-                    display = match.value
-                }
-                return (display, match.type)
-            }
-        }
-        return nil
+    private func lookupInScopes(identifier: String) -> DAPVariable? {
+        DebugManager.shared.variables.values.joined().first { $0.name == identifier }
     }
 
-    private func identifier(at point: NSPoint, in textView: NSTextView) -> String? {
+    private func word(at point: NSPoint, in textView: NSTextView) -> NSRange? {
         guard let layoutManager = textView.layoutManager,
               let textContainer = textView.textContainer
         else { return nil }
@@ -149,7 +151,8 @@ final class HoverEvalController: NSResponder {
         guard glyphRect.contains(containerPoint) else { return nil }
         let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
         let nsString = textView.string as NSString
-        guard charIndex < nsString.length else { return nil }
+        // The end of a line and the space after a word are not part of it.
+        guard charIndex < nsString.length, isIdentifierChar(nsString.character(at: charIndex)) else { return nil }
         var start = charIndex
         var end = charIndex
         while start > 0, isIdentifierChar(nsString.character(at: start - 1)) {
@@ -158,9 +161,8 @@ final class HoverEvalController: NSResponder {
         while end < nsString.length, isIdentifierChar(nsString.character(at: end)) {
             end += 1
         }
-        guard end > start else { return nil }
-        let word = nsString.substring(with: NSRange(location: start, length: end - start))
-        guard let first = word.first, first.isLetter || first == "_" else { return nil }
+        let word = NSRange(location: start, length: end - start)
+        guard let first = nsString.substring(with: word).first, first.isLetter || first == "_" else { return nil }
         return word
     }
 
@@ -170,37 +172,42 @@ final class HoverEvalController: NSResponder {
         return char.isLetter || char.isNumber || char == "_"
     }
 
-    private func present(identifier: String, value: String, anchor: NSPoint, in textView: NSTextView) {
-        let viewModel = HoverEvalViewModel(identifier: identifier, value: value)
-        let host = NSHostingController(rootView: HoverEvalPopover(model: viewModel))
-        popover.contentViewController = host
-        let anchorRect = NSRect(x: anchor.x, y: anchor.y, width: 1, height: 1)
-        popover.show(relativeTo: anchorRect, of: textView, preferredEdge: .maxY)
-    }
-}
-
-private struct HoverEvalViewModel {
-    let identifier: String
-    let value: String
-}
-
-private struct HoverEvalPopover: View {
-    let model: HoverEvalViewModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(model.identifier)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.secondary)
-            Divider()
-            ScrollView {
-                Text(model.value)
-                    .font(.system(size: 12, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxWidth: 360, maxHeight: 220)
+    private func present(_ identifier: String, type: String?, value: String, at word: NSRange) {
+        guard let textView, let window = textView.window,
+              let layoutManager = textView.layoutManager, let container = textView.textContainer,
+              word.upperBound <= (textView.string as NSString).length else { return }
+        // The editor's size, so that the value follows its zoom.
+        let size = textView.font?.pointSize ?? NSFont.systemFontSize
+        let text = NSMutableAttributedString(string: identifier, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: size, weight: .semibold),
+            .foregroundColor: HoverTooltipPalette.secondaryText
+        ])
+        let plain = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        if let type, !type.isEmpty {
+            text.append(NSAttributedString(string: ": \(type)", attributes: [
+                .font: plain, .foregroundColor: HoverTooltipPalette.secondaryText
+            ]))
         }
-        .padding(8)
+        text.append(NSAttributedString(string: "\n\(value)", attributes: [
+            .font: plain, .foregroundColor: HoverTooltipPalette.primaryText
+        ]))
+
+        let glyphs = layoutManager.glyphRange(forCharacterRange: word, actualCharacterRange: nil)
+        let line = layoutManager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+        var rect = layoutManager.boundingRect(forGlyphRange: glyphs, in: container)
+        // All of the line stays in view.
+        (rect.origin.y, rect.size.height) = (line.minY, line.height)
+        let origin = textView.textContainerOrigin
+        rect = textView.convert(rect.offsetBy(dx: origin.x, dy: origin.y), to: nil)
+        HoverTooltipWindow.show(
+            value: text, largest: NSSize(width: size * 30, height: size * 18),
+            beside: window.convertToScreen(rect), in: window
+        )
+        tooltip = HoverTooltipWindow.current
+        if let clip = textView.enclosingScrollView?.contentView {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(cancel), name: NSView.boundsDidChangeNotification, object: clip
+            )
+        }
     }
 }
