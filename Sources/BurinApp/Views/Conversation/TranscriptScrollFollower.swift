@@ -29,8 +29,22 @@ final class TranscriptScrollFollower: ObservableObject {
     private var isResizing = false
     /// Scrolls to a row, also one that is not laid out.
     var scrollToRow: ((String) -> Void)?
-    /// The message jumped to, until the reader moves on.
-    private var jump: (row: String, start: TimeInterval)?
+    /// The message jumped to, until the reader does anything or the chat goes on.
+    private var jump: String? {
+        didSet {
+            if let old = jumpEnd, jump == nil {
+                NSEvent.removeMonitor(old)
+                jumpEnd = nil
+            } else if jump != nil, jumpEnd == nil {
+                let input: NSEvent.EventTypeMask = [.keyDown, .scrollWheel, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+                jumpEnd = NSEvent.addLocalMonitorForEvents(matching: input) { [weak self] event in
+                    MainActor.assumeIsolated { self?.endJump() }
+                    return event
+                }
+            }
+        }
+    }
+    private var jumpEnd: Any?
     /// How long the list has stayed still there; it is asked again until `arrived`.
     private var stillTurns = 0
     private static let arrived = 5
@@ -61,6 +75,7 @@ final class TranscriptScrollFollower: ObservableObject {
         observers = []
         scrollView = nil
         isReaderScrolling = false
+        jump = nil
     }
 
     /// Moves to the newest message and stays there.
@@ -75,25 +90,21 @@ final class TranscriptScrollFollower: ObservableObject {
     /// until it stays still, and again whenever the list moves itself.
     func jump(to row: String) {
         if isFollowing { isFollowing = false }
-        jump = (row, ProcessInfo.processInfo.systemUptime)
+        jump = row
         stillTurns = 0
         keepJumping()
     }
 
+    func endJump() { jump = nil }
+
     private func keepJumping() {
-        guard let now = jump else { return }
-        // Keys and a plain mouse wheel scroll without announcing it, and a click may open a row.
-        if let event = NSApp.currentEvent, event.timestamp > now.start,
-           [.keyDown, .scrollWheel, .leftMouseDown, .leftMouseUp].contains(event.type) {
-            jump = nil
-            return
-        }
+        guard let row = jump else { return }
         let before = geometry
-        scrollToRow?(now.row)
+        scrollToRow?(row)
         scrollView?.window?.contentView?.layoutSubtreeIfNeeded()
         stillTurns = geometry == before ? stillTurns + 1 : 0
         if stillTurns == Self.arrived {
-            if let end = geometry, end.end - end.offset <= Self.tolerance { follow() }
+            if let now = geometry, now.end - now.offset <= Self.tolerance { follow() }
         } else {
             DispatchQueue.main.async { [weak self] in self?.keepJumping() }
         }

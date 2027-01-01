@@ -163,6 +163,9 @@ struct TranscriptView<
             .overlay(alignment: .bottom) {
                 JumpToLatestButton(follower: follower)
             }
+            .onChange(of: items.last?.id) {
+                follower.endJump()
+            }
             .onChange(of: latestOwnMessageID) {
                 follower.follow()
             }

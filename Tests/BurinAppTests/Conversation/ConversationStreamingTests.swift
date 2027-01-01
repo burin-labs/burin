@@ -206,6 +206,42 @@ final class ConversationStreamingTests: XCTestCase {
         XCTAssertTrue(try pane.visibleWords().contains("Question 40:"))
     }
 
+    /// Whatever the person does next, or a new message, ends the jump for good.
+    func testAJumpDoesNotPullTheReaderBack() throws {
+        let pane = try MountedAssistantPane(messageCount: 300)
+        defer { pane.close() }
+        let location = NSPoint(x: 10, y: 10)
+        let key = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: location, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\u{F72D}", charactersIgnoringModifiers: "\u{F72D}", isARepeat: false, keyCode: 121
+        ))
+        let click = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: location, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        let wheel = try XCTUnwrap(CGEvent(
+            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -10, wheel2: 0, wheel3: 0
+        ).flatMap(NSEvent.init(cgEvent:)))
+        let endings: [(String, () -> Void)] = [
+            ("a key", { NSApp.sendEvent(key) }),
+            ("a click", { NSApp.sendEvent(click) }),
+            ("the mouse wheel", { NSApp.sendEvent(wheel) }),
+            ("a new message", { pane.manager.tree.append(
+                entry: ChatEntry(kind: .assistantText, text: "More", origin: .transcript, stream: .conversation), parentId: nil
+            ) })
+        ]
+        for (name, end) in endings {
+            try pane.jump(to: pane.manager.entries[151])
+            pane.waitForAnimations()
+            end()
+            pane.settle()
+            try pane.moveWhileResizing(by: -1_200)
+            let reading = try pane.offset()
+            pane.waitForAnimations()
+            XCTAssertEqual(try pane.offset(), reading, accuracy: 100, name)
+        }
+    }
+
     /// A far jump is still correcting itself when the reader takes over.
     func testScrollingEndsAJump() throws {
         let pane = try MountedAssistantPane(messageCount: 300)
