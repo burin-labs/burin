@@ -1050,7 +1050,6 @@
 "Disabled" = "Отключено";
 "Disables prompt-injection defenses. Only safe for offline sessions with no untrusted inputs and no secrets present." = "Отключает защиту от prompt injection. Безопасно только для автономных сеансов без непроверенных входных данных и без секретов.";
 "Discard" = "Отбросить";
-"Discard & Quit" = "Отбросить и выйти";
 "Discard All" = "Отбросить всё";
 "Discard Changes" = "Отбросить изменения";
 "Discard changes" = "Отбросить изменения";
@@ -2736,7 +2735,6 @@
 "Sandboxed" = "В песочнице";
 "Save" = "Сохранить";
 "Save All" = "Сохранить всё";
-"Save All & Quit" = "Сохранить всё и выйти";
 "Save File" = "Сохранить файл";
 "Save New File" = "Сохранить новый файл";
 "Save all" = "Сохранить всё";
@@ -3163,7 +3161,6 @@
 "The default. Reads and edits in this project go ahead on their own. A reviewer model approves routine commands and asks you about anything it will not approve. A project you have not trusted stays read-only." = "По умолчанию. Чтение и правки в этом проекте выполняются автоматически. Модель-ревьюер одобряет обычные команды и спрашивает вас обо всём, что не может одобрить. Проект, которому вы не доверяли, остаётся доступен только для чтения.";
 "The editor is showing detected project values until the saved profile is fixed." = "Редактор показывает обнаруженные значения проекта, пока не исправлен сохранённый профиль.";
 "The editor is showing detected sync paths until the saved manifest is fixed." = "Редактор показывает обнаруженные пути синхронизации, пока не исправлен сохранённый манифест.";
-"The following files have unsaved changes:\n\n%@\n\nDo you want to save them before quitting?" = "Следующие файлы имеют несохранённые изменения:\n\n%1$@\n\nСохранить их перед выходом?";
 "The function %@ will rewind to its entry point. Tool calls, file writes, or LLM round-trips already performed in this frame are not undone." = "Функция %1$@ будет откатана до точки входа. Вызовы инструментов, записи файлов или обмены с LLM, уже выполненные в этом кадре, не отменяются.";
 "The handoff URL could not be created." = "Не удалось создать URL передачи.";
 "The handoff URL is missing its envelope query parameter." = "В URL передачи отсутствует параметр envelope.";
@@ -3972,3 +3969,8 @@
 "Use a real model" = "Использовать настоящую модель";
 "No file with prepared answers is set." = "Файл с заготовленными ответами не задан.";
 "The file with prepared answers is missing." = "Файл с заготовленными ответами не найден.";
+"The assistant is still working" = "Ассистент ещё работает";
+"The reply being written now will stop." = "Ответ, который сейчас пишется, будет остановлен.";
+"Stop Reply" = "Остановить ответ";
+"%@ is open with unsaved changes" = "Файл %1$@ открыт и содержит несохранённые изменения";
+"Choose another name or folder, or cancel and save that file first." = "Выберите другое имя или папку либо отмените и сначала сохраните этот файл.";

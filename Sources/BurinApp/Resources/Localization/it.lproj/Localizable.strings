@@ -1051,7 +1051,6 @@
 "Disabled" = "Disabilitato";
 "Disables prompt-injection defenses. Only safe for offline sessions with no untrusted inputs and no secrets present." = "Disabilita le difese contro le prompt injection. Sicuro solo per sessioni offline senza input non attendibili e senza segreti presenti.";
 "Discard" = "Scarta";
-"Discard & Quit" = "Scarta e chiudi";
 "Discard All" = "Scarta tutto";
 "Discard Changes" = "Scarta le modifiche";
 "Discard changes" = "Scarta le modifiche";
@@ -2736,7 +2735,6 @@
 "Sandboxed" = "In ambiente isolato";
 "Save" = "Salva";
 "Save All" = "Salva tutto";
-"Save All & Quit" = "Salva tutto e esci";
 "Save File" = "Salva file";
 "Save New File" = "Salva nuovo file";
 "Save all" = "Salva tutto";
@@ -3163,7 +3161,6 @@
 "The default. Reads and edits in this project go ahead on their own. A reviewer model approves routine commands and asks you about anything it will not approve. A project you have not trusted stays read-only." = "Il predefinito. Le letture e le modifiche in questo progetto procedono automaticamente. Un modello revisore approva i comandi di routine e ti chiede conferma per tutto ciò che non approverà. Un progetto di cui non ti fidi rimane in sola lettura.";
 "The editor is showing detected project values until the saved profile is fixed." = "L'editor mostra i valori del progetto rilevati finché il profilo salvato non viene corretto.";
 "The editor is showing detected sync paths until the saved manifest is fixed." = "L'editor mostra i percorsi di sincronizzazione rilevati finché il manifest salvato non viene corretto.";
-"The following files have unsaved changes:\n\n%@\n\nDo you want to save them before quitting?" = "I seguenti file hanno modifiche non salvate:\n\n%1$@\n\nVuoi salvarli prima di uscire?";
 "The function %@ will rewind to its entry point. Tool calls, file writes, or LLM round-trips already performed in this frame are not undone." = "La funzione %1$@ tornerà al suo punto di ingresso. Le chiamate agli strumenti, le scritture dei file o i round-trip LLM già eseguiti in questo frame non vengono annullati.";
 "The handoff URL could not be created." = "Non è stato possibile creare l'URL di handoff.";
 "The handoff URL is missing its envelope query parameter." = "L’URL di handoff non contiene il parametro di query envelope.";
@@ -3973,3 +3970,8 @@
 "Use a real model" = "Usa un modello reale";
 "No file with prepared answers is set." = "Nessun file con risposte preparate è impostato.";
 "The file with prepared answers is missing." = "Il file con le risposte preparate non è presente.";
+"The assistant is still working" = "L’assistente è ancora al lavoro";
+"The reply being written now will stop." = "La risposta in corso di scrittura verrà interrotta.";
+"Stop Reply" = "Interrompi risposta";
+"%@ is open with unsaved changes" = "%1$@ è aperto con modifiche non salvate";
+"Choose another name or folder, or cancel and save that file first." = "Scegli un altro nome o un’altra cartella, oppure annulla e salva prima quel file.";

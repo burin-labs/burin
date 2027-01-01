@@ -137,6 +137,9 @@ class DebugManager: ObservableObject {
 
     var client: DebugAdapterClient?
     private var projectRoot: String = ""
+    /// The window the session was started in. There is one debugger for the
+    /// whole app, and it stops while another project is in front.
+    weak var window: EditorServices?
     private var lastLaunchConfig: DebugLaunchConfig?
     private var lastAdapterConfig: DebugAdapterConfig?
     /// Last human prompt used to launch a debug session, persisted across
@@ -187,9 +190,12 @@ class DebugManager: ObservableObject {
 
     // MARK: - Session lifecycle
 
-    func startSession(config: DebugAdapterConfig, projectRoot: String, launchArgs: DebugLaunchConfig) async {
+    func startSession(
+        config: DebugAdapterConfig, projectRoot: String, launchArgs: DebugLaunchConfig, in window: EditorServices? = nil
+    ) async {
         guard ProjectPrograms.mayRun(in: projectRoot) else { return }
         self.projectRoot = projectRoot
+        self.window = window
         self.lastAdapterConfig = config
         self.lastLaunchConfig = launchArgs
         let newClient = DebugAdapterClient()
@@ -462,7 +468,7 @@ class DebugManager: ObservableObject {
         }
 
         await stopSession()
-        await startSession(config: adapterConfig, projectRoot: root, launchArgs: launchConfig)
+        await startSession(config: adapterConfig, projectRoot: root, launchArgs: launchConfig, in: window)
         preLaunchHook = nil
     }
 

@@ -473,10 +473,10 @@ struct AgentContextWorkbenchObserverModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onReceive(NotificationCenter.default.publisher(for: .openAgentContextWorkbench)) { _ in
+            .onWindowCommand(.openAgentContextWorkbench) { _ in
                 showAgentContextWorkbench = true
             }
-            .onReceive(NotificationCenter.default.publisher(for: .cycleOutputStyle)) { _ in
+            .onWindowCommand(.cycleOutputStyle) { _ in
                 cycleOutputStyle()
             }
             .background(

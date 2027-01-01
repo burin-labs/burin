@@ -315,7 +315,7 @@ extension EditorView {
             }
             NotificationCenter.default.post(
                 name: .focusAIChatInput,
-                object: nil,
+                object: services,
                 userInfo: [
                     AssistiveCommandUserInfoKey.insertText: steer,
                     AssistiveCommandUserInfoKey.appendText: false,

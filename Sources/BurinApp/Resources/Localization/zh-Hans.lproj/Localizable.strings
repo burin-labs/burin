@@ -1051,7 +1051,6 @@
 "Disabled" = "已禁用";
 "Disables prompt-injection defenses. Only safe for offline sessions with no untrusted inputs and no secrets present." = "禁用提示注入防御。仅适用于没有不受信任输入且不存在任何机密的离线会话。";
 "Discard" = "放弃";
-"Discard & Quit" = "放弃并退出";
 "Discard All" = "全部放弃";
 "Discard Changes" = "放弃更改";
 "Discard changes" = "放弃更改";
@@ -2736,7 +2735,6 @@
 "Sandboxed" = "已沙盒化";
 "Save" = "保存";
 "Save All" = "全部保存";
-"Save All & Quit" = "全部保存并退出";
 "Save File" = "保存文件";
 "Save New File" = "保存新文件";
 "Save all" = "全部保存";
@@ -3163,7 +3161,6 @@
 "The default. Reads and edits in this project go ahead on their own. A reviewer model approves routine commands and asks you about anything it will not approve. A project you have not trusted stays read-only." = "默认选项。这个项目中的读取和编辑会自行进行。审阅模型会批准常规命令，并就任何它不会批准的内容询问你。你尚未信任的项目会保持只读。";
 "The editor is showing detected project values until the saved profile is fixed." = "在已保存的配置文件修复之前，编辑器会显示检测到的项目值。";
 "The editor is showing detected sync paths until the saved manifest is fixed." = "在已保存的清单修复之前，编辑器会显示检测到的同步路径。";
-"The following files have unsaved changes:\n\n%@\n\nDo you want to save them before quitting?" = "以下文件有未保存的更改：\n\n%1$@\n\n是否要在退出前保存它们？";
 "The function %@ will rewind to its entry point. Tool calls, file writes, or LLM round-trips already performed in this frame are not undone." = "函数 %1$@ 将回退到其入口点。此帧中已执行的工具调用、文件写入或 LLM 往返不会被撤销。";
 "The handoff URL could not be created." = "无法创建交接 URL。";
 "The handoff URL is missing its envelope query parameter." = "回接 URL 缺少其 envelope 查询参数。";
@@ -3973,3 +3970,8 @@
 "Use a real model" = "使用真实模型";
 "No file with prepared answers is set." = "未设置包含预先准备的回答的文件。";
 "The file with prepared answers is missing." = "缺少包含预先准备的回答的文件。";
+"The assistant is still working" = "助手仍在工作";
+"The reply being written now will stop." = "正在撰写的回复将停止。";
+"Stop Reply" = "停止回复";
+"%@ is open with unsaved changes" = "%1$@ 已打开，且有未保存的更改";
+"Choose another name or folder, or cancel and save that file first." = "请选择其他名称或文件夹，或取消并先保存该文件。";

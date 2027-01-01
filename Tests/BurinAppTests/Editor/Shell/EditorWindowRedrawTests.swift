@@ -50,6 +50,7 @@ final class EditorWindowRedrawTests: XCTestCase {
         window.contentView = nil
         window = nil
         hosting = nil
+        services.documents.closeAll()
         services = nil
         EditorView.initialLayout = savedLayout
         try FileManager.default.removeItem(at: directory)
