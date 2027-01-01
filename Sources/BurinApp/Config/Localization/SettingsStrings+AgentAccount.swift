@@ -52,7 +52,7 @@ extension SettingsL10n {
         static let spendingLimitHelp = String(localized: "In US dollars. When a session reaches this amount, the agent stops. Raise the limit, then send a message to continue. A reply that is already running keeps the old limit.")
         static let limitSpending = String(localized: "Limit spending per session")
         static let noSpendingLimit = String(localized: "No limit")
-        static func spendingLimitNotSaved(example: String) -> String {
+        static func amountNotSaved(example: String) -> String {
             String(format: String(localized: "Not saved. Enter an amount like %@, without a thousands separator."), example)
         }
         static let nameSessionsFromWork = String(localized: "Name sessions from the work")
