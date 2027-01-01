@@ -261,6 +261,18 @@ final class ProjectBindingSubmissionTests: XCTestCase {
         XCTAssertFalse(queued.isCurrent(generation: afterStop))
     }
 
+    func testAProjectWithoutChatsBeginsOneForAllItsWindows() async {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let service = ChatHistoryService(projectRoot: root, canonicalSessionLoader: { _ in [] }, retentionSweeper: { _, _ in
+            throw NSError(domain: "unused-retention", code: 1)
+        })
+        service.loadInBackground()
+        service.loadInBackground()
+        await TestWait.until("the chat") { !service.conversations.isEmpty }
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(service.conversations.map(\.id), [service.activeConversationId])
+    }
+
     func testRepeatedProjectConfigurationPreservesTheUnsavedFirstConversation() async {
         let reads = MutexBox(initialState: 0)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
@@ -269,14 +281,12 @@ final class ProjectBindingSubmissionTests: XCTestCase {
             return []
         }, retentionSweeper: { _, _ in throw NSError(domain: "unused-retention", code: 1) })
         await service.load()
-        let begun = service.conversations.map(\.id)
-        XCTAssertEqual(begun.count, 1, "a project without chats begins one")
         let draft = service.createConversation(title: "First prompt awaiting canonical admission")
 
         await service.load()
 
         XCTAssertEqual(reads.withLock { $0 }, 1)
         XCTAssertEqual(service.activeConversationId, draft)
-        XCTAssertEqual(service.conversations.map(\.id), [draft] + begun)
+        XCTAssertEqual(service.conversations.map(\.id), [draft])
     }
 }

@@ -438,12 +438,6 @@ final class ChatHistoryService: ObservableObject {
                 return
             }
             listState = .loaded
-            // A chat begun while the list was on its way is in it, and stays selected.
-            if conversations.isEmpty {
-                isListing = true
-                createConversation()
-                isListing = false
-            }
             SpotlightIndexingService.shared.reconcileConversations(conversations, projectRoot: projectRoot)
             detectResumableConversation()
         }
@@ -451,8 +445,16 @@ final class ChatHistoryService: ObservableObject {
         await task.value
     }
 
+    /// For a window, which shows a chat. It gets an empty one if there is none
+    /// yet, or if the person began none while the list was on its way.
     func loadInBackground() {
-        Task { await load() }
+        Task {
+            await load()
+            guard listState == .loaded, conversations.isEmpty else { return }
+            isListing = true
+            createConversation()
+            isListing = false
+        }
     }
 
     /// Whether a path names this chat list's project.
