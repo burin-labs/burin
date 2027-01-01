@@ -1336,6 +1336,9 @@
       "gradlew",
       "gradlew.bat"
     ],
+    "generatedDirectoryNames": [
+      ".gradle"
+    ],
     "testDirectoryNames": [
       "test",
       "tests"
@@ -2393,6 +2396,12 @@
       "setup.py",
       "setup.cfg"
     ],
+    "generatedDirectoryNames": [
+      "__pycache__",
+      ".pytest_cache",
+      ".mypy_cache",
+      ".ruff_cache"
+    ],
     "testDirectoryNames": [
       "tests",
       "test"
@@ -2855,6 +2864,31 @@
             },
             "testField": "name",
             "outputField": "stdout"
+          },
+          {
+            "kind": "unstructured",
+            "detectRegexes": [
+              "Summary \\[\\s*[0-9.]+s\\]\\s+[0-9/]+ tests? run:"
+            ],
+            "passedPatterns": [
+              "Summary \\[\\s*[0-9.]+s\\]\\s+[0-9/]+ tests? run: (\\d+) passed"
+            ],
+            "failedPatterns": [
+              "Summary \\[\\s*[0-9.]+s\\]\\s+[0-9/]+ tests? run: [^\\n]*?(\\d+) failed"
+            ],
+            "errorPatterns": [
+              "Summary \\[\\s*[0-9.]+s\\]\\s+[0-9/]+ tests? run: [^\\n]*?(\\d+) timed out"
+            ],
+            "timePatterns": [
+              "Summary \\[\\s*([0-9.]+s)\\]"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*(?:FAIL|TIMEOUT|ABORT|SIG[A-Z]+) \\[[^\\]]*\\]\\s+(?:\\(\\s*\\d+/\\d+\\)\\s+)?(\\S.*?)\\s*$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
           },
           {
             "kind": "unstructured",
@@ -3511,6 +3545,9 @@
     "projectChecks": [{"manifest": "Package.swift", "test": "swift test", "build": "swift build"}],
     "packageManifests": [
       "Package.swift"
+    ],
+    "generatedDirectoryNames": [
+      ".build"
     ],
     "testDirectoryNames": [
       "Tests"

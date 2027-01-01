@@ -1,0 +1,231 @@
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { with_capability_fixtures } from "std/testing"
+import { parse_test_output } from "../../pipelines/lib/host/test-output"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { clear_session_evidence } from "../../pipelines/lib/runtime/evidence/history"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { with_project } from "./intent-test-fixtures"
+import { write_task_intent_fixture } from "./task_intent_test_helpers"
+import { runtime_input_mocks } from "./test_fixtures"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+// Recorded from cargo-nextest: the summary line, then one line per failure.
+const NEXTEST_PASS: string = "     Summary [ 110.886s] 1614 tests run: 1614 passed, 4990 skipped\n"
+
+const NEXTEST_FAIL: string =
+  "        FAIL [   9.750s] (1617/1619) harn-vm-core runtime_stack::tests::parser_reaching_crates_create_threads_only_through_the_owner\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 563 filtered out; finished in 9.74s\n     Summary [ 128.507s] 1619 tests run: 1618 passed, 1 failed, 4963 skipped\n        FAIL [   9.750s] (1617/1619) harn-vm-core runtime_stack::tests::parser_reaching_crates_create_threads_only_through_the_owner\nerror: test run failed\n"
+
+const NEXTEST_SLOW: string =
+  "     Summary [1256.504s] 15154 tests run: 15149 passed (1 slow), 5 failed, 697 skipped\n"
+
+const NEXTEST_ZERO: string =
+  "    Starting 0 tests across 1 binary (4 tests skipped)\n------------\n     Summary [   0.000s] 0 tests run: 0 passed, 4 skipped\nerror: no tests to run\n"
+
+pipeline test_nextest_summary_counts_are_read(harness: Harness) {
+  const passing = parse_test_output(harness, NEXTEST_PASS, 0, "cargo nextest run")
+  assert_eq(passing?.status, "passed", json_stringify(passing))
+  assert_eq([passing?.total, passing?.passed, passing?.failed], [1614, 1614, 0])
+  const failing = parse_test_output(harness, NEXTEST_FAIL, 100, "cargo nextest run --workspace")
+  assert_eq(failing?.status, "failed", json_stringify(failing))
+  assert_eq([failing?.total, failing?.passed, failing?.failed], [1619, 1618, 1])
+  assert_eq(
+    (failing?.failures ?? []).map({ failure -> failure.name }).to_list(),
+    [
+      "harn-vm-core runtime_stack::tests::parser_reaching_crates_create_threads_only_through_the_owner",
+    ],
+  )
+  const slow = parse_test_output(harness, NEXTEST_SLOW, 100, "cargo nextest run")
+  assert_eq([slow?.passed, slow?.failed], [15149, 5], json_stringify(slow))
+  const none = parse_test_output(harness, NEXTEST_ZERO, 4, "cargo nextest run")
+  assert(none?.status != "passed", json_stringify(none))
+}
+
+fn dispatched(harness: Harness, id: string, tool: string, args: dict) -> dict {
+  const result = agent_dispatch_tool_call(
+    harness.tools,
+    {id: id, name: tool, arguments: args},
+    select_tools(harness, [tool]),
+  )
+  return {role: "tool", tool_name: tool, tool_call_id: id, result: result}
+}
+
+/** Edit fixture.py for real, run `command` for real, and ask the completion gate. */
+fn gate_after(
+  harness: Harness,
+  tool: string,
+  command: string,
+  pytest_body: string,
+  times: int = 1,
+) -> dict {
+  let status: dict = {}
+  host_project_root_reset_cache()
+  with_project(
+    harness.fs,
+    [
+      {name: "fixture.py", body: "def answer():\n    return 0\n"},
+      {name: "first.txt", body: "zero\n"},
+      {name: ".gitignore", body: ".venv/\n"},
+      {name: ".venv/installed", body: "yes\n"},
+      {name: "bin/pytest", body: "#!/bin/sh\n" + pytest_body},
+    ],
+    { root ->
+      const ready = harness.process.run(
+        {
+          program: "sh",
+          args: [
+            "-c",
+            "chmod +x bin/pytest && git init -q . && git add -A && git -c user.name=t -c user.email=t@example.test commit -qm start",
+          ],
+          cwd: root,
+        },
+      )
+      assert(ready.success, ready.stderr)
+      const sid = harness.agent.open(nil)
+      try {
+        with_capability_fixtures(
+          harness.testing,
+          runtime_input_mocks(
+            {
+              task: "Update the files.",
+              task_intent: write_task_intent_fixture(),
+              session_id: sid,
+              verify_command: command,
+            },
+          )
+            + [
+              {capability: "workspace", method: "project_root", result: root, repeat: true},
+              {
+                capability: "permission",
+                method: "request",
+                unregistered_ok: true,
+                result: {approved: true},
+                repeat: true,
+              },
+            ],
+          { _ ->
+            const _ = seed_session_goal(
+              harness.agent,
+              sid,
+              "Update the files.",
+              {verify_command: command},
+            )
+            const records = [
+              dispatched(
+                harness,
+                "edit-1",
+                "edit",
+                {
+                  action: "exact_patch",
+                  path: "fixture.py",
+                  old_string: "return 0",
+                  new_string: "return 1",
+                },
+              ),
+              dispatched(
+                harness,
+                "edit-2",
+                "edit",
+                {action: "exact_patch", path: "first.txt", old_string: "zero", new_string: "first"},
+              ),
+            ]
+            let checks: list<dict> = []
+            for turn in range(times) {
+              checks = checks
+                + [
+                  dispatched(
+                    harness,
+                    "check-${turn}",
+                    tool,
+                    tool == "verify" ? {} : {command: command, intent: "test"},
+                  ),
+                ]
+            }
+            status = burin_completion_verification_status(
+              harness,
+              workflow_completion_gate_payload(records + checks) + {session_id: sid},
+            )
+              + {record: json_stringify(checks)}
+          },
+        )
+      } finally {
+        reset_session_goal(harness.agent, sid)
+        clear_session_evidence(harness.runtime, sid)
+        harness.agent.close(sid)
+      }
+      return nil
+    },
+  )
+  host_project_root_reset_cache()
+  return status
+}
+
+const FAKE_SUMMARY: string =
+  "printf '================ 1 passed in 0.01s ================\\n' && ./bin/pytest fixture.py"
+
+const REAL_SUMMARY: string = "printf 'setup ready\\n' && ./bin/pytest fixture.py"
+
+pipeline test_an_earlier_stage_cannot_print_the_test_summary(harness: Harness) {
+  const faked = gate_after(harness, "run", FAKE_SUMMARY, "echo ready\n")
+  assert_eq(faked?.ok, false, json_stringify(faked))
+  const real = gate_after(
+    harness,
+    "run",
+    REAL_SUMMARY,
+    "echo '================ 1 passed in 0.01s ================'\n",
+  )
+  assert_eq(real?.ok, true, json_stringify(real))
+}
+
+const SELF_CHANGING: string = "grep -Fx first first.txt && printf 'changed\\n' > first.txt"
+
+pipeline test_a_check_that_changes_what_it_checked_does_not_pass(harness: Harness) {
+  const by_run = gate_after(harness, "run", SELF_CHANGING, "")
+  assert_eq(by_run?.ok, false, json_stringify(by_run))
+}
+
+pipeline test_the_verify_tool_cannot_change_what_it_checked(harness: Harness) {
+  const by_verify = gate_after(harness, "verify", SELF_CHANGING, "")
+  assert_eq(by_verify?.ok, false, json_stringify(by_verify))
+}
+
+pipeline test_an_unchanged_check_still_passes(harness: Harness) {
+  for tool in ["run", "verify"] {
+    const kept = gate_after(harness, tool, "grep -Fx first first.txt", "")
+    assert_eq(kept?.ok, true, tool + " " + json_stringify(kept))
+  }
+}
+
+/** A test runner's own cache is not a change to what it checked. */
+pipeline test_a_test_cache_does_not_void_the_pass(harness: Harness) {
+  const body =
+    "mkdir -p .pytest_cache __pycache__ && date > .pytest_cache/last && date > __pycache__/a.pyc\necho '================ 1 passed in 0.01s ================'\n"
+  for tool in ["run", "verify"] {
+    const kept = gate_after(harness, tool, "./bin/pytest fixture.py", body)
+    assert_eq(kept?.ok, true, tool + " " + json_stringify(kept))
+  }
+}
+
+/** A formatter inside the check changes files once; the next, clean run counts. */
+pipeline test_a_formatting_check_counts_once_nothing_changes(harness: Harness) {
+  const formats =
+    "sed -i.bak 's/return 1$/return 1  # ok/' fixture.py && rm fixture.py.bak && echo '== 1 passed in 0.01s =='\n"
+  for tool in ["run", "verify"] {
+    const first = gate_after(harness, tool, "./bin/pytest fixture.py", formats)
+    assert_eq(first?.ok, false, tool + " " + json_stringify(first))
+    const second = gate_after(harness, tool, "./bin/pytest fixture.py", formats, 2)
+    assert_eq(second?.ok, true, tool + " " + json_stringify(second))
+  }
+}
+
+pipeline test_a_failing_check_that_changes_files_still_reports_its_failure(harness: Harness) {
+  const failing = gate_after(
+    harness,
+    "verify",
+    "./bin/pytest fixture.py",
+    "echo '# seen' >> fixture.py\necho '== 1 failed in 0.01s =='\nexit 1\n",
+  )
+  assert_eq(failing?.ok, false)
+  assert_eq(failing?.failed_after_last_write, true, json_stringify(failing))
+}

@@ -184,6 +184,9 @@
     "packageManifests": [
       "Package.swift"
     ],
+    "generatedDirectoryNames": [
+      ".build"
+    ],
     "testDirectoryNames": [
       "Tests"
     ],

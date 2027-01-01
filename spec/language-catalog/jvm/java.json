@@ -161,6 +161,9 @@
       "gradlew",
       "gradlew.bat"
     ],
+    "generatedDirectoryNames": [
+      ".gradle"
+    ],
     "testDirectoryNames": [
       "test",
       "tests"

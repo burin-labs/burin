@@ -253,6 +253,12 @@
       "setup.py",
       "setup.cfg"
     ],
+    "generatedDirectoryNames": [
+      "__pycache__",
+      ".pytest_cache",
+      ".mypy_cache",
+      ".ruff_cache"
+    ],
     "testDirectoryNames": [
       "tests",
       "test"
