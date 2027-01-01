@@ -296,7 +296,7 @@ fn search_dispatch(harness: Harness, params: dict) -> ToolHandlerDispatchResult 
     invoke_params = invoke_params + {include_hidden: params.include_hidden}
   }
   // Forward an explicit match cap so a caller-supplied `max_matches`/
-  // `max_results` actually reaches `host_search`/`host_search_ranked` instead
+  // `max_results` actually reaches `host_search_result`/`host_search_ranked_result` instead
   // of silently falling back to `host_search_request`'s default of 80.
   const max_matches = params?.max_matches ?? params?.max_results
   if max_matches != nil {

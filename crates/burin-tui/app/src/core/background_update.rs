@@ -15,6 +15,8 @@ pub enum BackgroundUpdate {
     },
     /// Append a notice to the transcript and status bar.
     Notice(String),
+    /// `/doctor` gave the engine long enough to answer `request_id`.
+    DoctorEngineOverdue { request_id: u64 },
     /// A connected-service setup process finished successfully. Apply the
     /// durable enablement choice and refresh the host's next-turn projection on
     /// the UI thread; the background worker never mutates application state.

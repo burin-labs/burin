@@ -387,25 +387,22 @@ fn slash_doctor_reports_startup_diagnostics_on_demand() {
         let notice = run_command(&mut app, &transport, "/doctor")
             .expect("doctor")
             .expect("doctor text");
-        assert_eq!(
-            notice,
-            format!(
-                concat!(
-                    "Burin doctor\n",
-                    "Project: {}\n",
-                    "Session: not started\n",
-                    "Custom commands: 0 loaded\n",
-                    "Startup diagnostics: 2\n",
-                    "- Workspace check: dirty checkout\n",
-                    "- Custom command /help is shadowed\n",
-                    "{}\n\n",
-                    "Related commands: /settings, /debug, /stats, /env profile doctor, ",
-                    "/env sync doctor, /worktree-prune"
-                ),
-                expected_root.display(),
-                burin_tui_engine::loopback_status_line()
-            )
-        );
+        assert!(notice.starts_with(&format!(
+            "Burin doctor\nProject: {}\nSession: not started\n",
+            expected_root.display()
+        )));
+        assert!(notice.ends_with(&format!(
+            concat!(
+                "Custom commands: 0 loaded\n",
+                "Startup diagnostics: 2\n",
+                "- Workspace check: dirty checkout\n",
+                "- Custom command /help is shadowed\n",
+                "{}\n\n",
+                "Related commands: /settings, /debug, /stats, /env profile doctor, ",
+                "/env sync doctor, /worktree-prune"
+            ),
+            burin_tui_engine::loopback_status_line()
+        )));
     }
 }
 

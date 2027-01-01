@@ -608,16 +608,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/first-action.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/input-normalization.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/context/builder-shards/mod.harn"
     },
     {
@@ -784,11 +774,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/context/project-probe.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/prompt-format.harn"
     },
     {
       "kind": "resource",
@@ -1354,6 +1339,11 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/host/prompts/sandbox-file-access.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/sandbox-local-connection.harn.prompt"
     },
     {
       "kind": "resource",

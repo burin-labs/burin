@@ -203,27 +203,6 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
             documentationDriftUnverifiedCount: inventory.unverifiedCount
         )
     }
-
-    /// Single-line summary suitable for `/context` output and the TUI status
-    /// bar. Empty string when there's nothing to surface.
-    public var statusLine: String {
-        if pendingCount == 0 && runningLane == nil && documentationDriftCount == 0 {
-            return ""
-        }
-        var parts: [String] = []
-        parts.append("Pending: \(pendingCount)")
-        if let runningLane {
-            parts.append("Running: \(runningLane)")
-        } else {
-            parts.append("Running: 0")
-        }
-        if documentationDriftCount > 0 {
-            parts.append(
-                "Directory context drift: \(documentationDriftCount) (\(documentationDriftStaleCount) stale, \(documentationDriftUnverifiedCount) unverified)"
-            )
-        }
-        return parts.metadataJoined()
-    }
 }
 
 public struct ProjectContextReadiness: Codable, Equatable, Sendable {
@@ -538,48 +517,6 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
             "maintenance_running_lane": .string(maintenance.runningLane ?? ""),
             "maintenance_documentation_drift_count": .int(maintenance.documentationDriftCount)
         ])
-    }
-
-    public func renderCompactText(maxArtifacts: Int = 12) -> String {
-        var lines: [String] = [
-            "Context readiness: \(ready ? "ready" : executionReadiness)",
-            "Project: \(projectRoot)",
-            "Summary: \(oneLineSummary)"
-        ]
-
-        let maintenanceLine = maintenance.statusLine
-        if !maintenanceLine.isEmpty {
-            lines.append("Maintenance: \(maintenanceLine)")
-        }
-
-        lines.append("")
-
-        for component in components {
-            let stale = component.stale ? " stale" : ""
-            lines.append("- \(component.title): \(component.state)\(stale) - \(component.summary)")
-        }
-
-        if !gaps.isEmpty {
-            lines.append("")
-            lines.append("Gaps:")
-            lines.append(contentsOf: gaps.map { "- \($0)" })
-        }
-
-        let shownArtifacts = traceArtifacts.prefix(max(0, maxArtifacts))
-        if !shownArtifacts.isEmpty {
-            lines.append("")
-            lines.append("Loaded context artifacts:")
-            for artifact in shownArtifacts {
-                let path = artifact.relativePath.map { " \($0)" } ?? ""
-                lines.append(
-                    "- \(artifact.id) [\(artifact.freshness)] \(artifact.source)\(path)"
-                )
-            }
-        }
-
-        lines.append("")
-        lines.append("Affordances: /context analyze")
-        return lines.joined(separator: "\n")
     }
 }
 

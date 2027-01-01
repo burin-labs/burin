@@ -106,8 +106,6 @@ struct EditorView: View {
     /// built artifact path (Rust/Go/C/C++/Swift).
     @State var pendingLaunchEditorConfig: DAPLanguageConfig?
     @State var showPRPanel = false
-    @State var selectedPR: GitHubPR?
-    @StateObject var gitHubService = GitHubService.shared
     @State var mergeConflictSessions: [String: MergeConflictSession] = [:]
 
     // Multibuffer state

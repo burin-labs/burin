@@ -1086,22 +1086,3 @@ pub fn tool_annotations_registry() -> dict {
     investigate: investigate_annotations() + {title: "Investigate"},
   }
 }
-
-/**
- * The tool names whose annotation declares a workspace WRITE side effect — the
- * tools that can change files on disk. Derived from the registry's
- * `side_effect_level` rather than hand-listed, so a new write-capable tool joins
- * this set the moment it is annotated. Consumers that must decide "did any
- * write-capable call actually reach the executor?" (eval failure classification,
- * for one) read this instead of matching tool names by hand.
- */
-pub fn workspace_write_tool_names() -> list<string> {
-  const registry = tool_annotations_registry()
-  let names: list<string> = []
-  for name in keys(registry).sorted() {
-    if to_string(registry[name]?.side_effect_level ?? "") == "workspace_write" {
-      names = names + [name]
-    }
-  }
-  return names
-}

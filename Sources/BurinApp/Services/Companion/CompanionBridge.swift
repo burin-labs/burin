@@ -651,11 +651,6 @@ extension CompanionBridge {
 
 extension CompanionBridge {
 
-    /// Surfaces a short host message on every paired, connected device.
-    func broadcastNotice(_ text: String) {
-        broadcast(.notice(Notice(text: text)))
-    }
-
     private func broadcast(_ message: CompanionMessage) {
         for client in clients.values {
             guard let channel = client.activeChannel else { continue }

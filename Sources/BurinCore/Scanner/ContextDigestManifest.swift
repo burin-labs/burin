@@ -330,10 +330,6 @@ public struct ContextDigestDriftInventory: Codable, Equatable, Sendable {
         records.count
     }
 
-    public var affectedArtifactCount: Int {
-        Set(records.map(\.artifactFile)).count
-    }
-
     public var affectedTokenCount: Int {
         var seen: Set<String> = []
         return records.reduce(0) { total, record in
