@@ -499,6 +499,7 @@ public enum SettingsRegistry {
         "sessionTitles.mode",
         "fileBlurbs.enabled",
         "rewind.confirmation",
+        "githubCliLogin.decision",
         "tui.history.retentionDays"
     ]
 
