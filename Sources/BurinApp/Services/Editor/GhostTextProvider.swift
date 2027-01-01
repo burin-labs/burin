@@ -15,7 +15,7 @@ protocol GhostTextProvider: Sendable {
     var modelID: String { get }
     var providerName: String { get }
 
-    func complete(prefix: String, suffix: String, language: String) async -> GhostTextCompletion?
+    func complete(prefix: String, suffix: String, language: String, path: String) async -> GhostTextCompletion?
 }
 
 struct GhostTextCompletion: Sendable {
@@ -36,7 +36,7 @@ struct HarnGhostTextProvider: GhostTextProvider {
     var modelID: String { route.modelID }
     var providerName: String { route.providerName }
 
-    func complete(prefix: String, suffix: String, language: String) async -> GhostTextCompletion? {
+    func complete(prefix: String, suffix: String, language: String, path: String) async -> GhostTextCompletion? {
         // Resolving the provider environment stages a credential into Harn's
         // keyring, which blocks on the system keychain. It happens here, inside
         // the asynchronous request, so choosing a provider never blocks the
@@ -52,6 +52,7 @@ struct HarnGhostTextProvider: GhostTextProvider {
                 "prefix": .string(prefix),
                 "suffix": .string(suffix),
                 "language": .string(language),
+                "path": .string(path),
                 "selected_model": .string(route.modelID),
                 "selected_provider": .string(route.providerName)
             ]),

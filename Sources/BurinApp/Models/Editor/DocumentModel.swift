@@ -231,6 +231,8 @@ class DocumentModel: ObservableObject {
     /// Sent as soon as `content` has changed. Editors listen to this and do not
     /// wait to be redrawn: a covered window may not be for a long time.
     let didChange = PassthroughSubject<Void, Never>()
+    /// Where the caret was when this file's editor last left the screen.
+    var lastSelection: NSRange?
 
     /// The syntax colors of `content`, shared by everything that shows it.
     let syntax = DocumentSyntax()

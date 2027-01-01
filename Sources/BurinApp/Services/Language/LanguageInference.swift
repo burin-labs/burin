@@ -30,22 +30,6 @@ enum LanguageInference {
         return nil
     }
 
-    /// Detect from content string directly (for files not yet saved)
-    static func detectFromContent(_ content: String) -> String? {
-        guard !content.isEmpty else { return nil }
-
-        if let shebang = detectFromShebang(content) {
-            return shebang
-        }
-
-        let lines = content.components(separatedBy: "\n")
-        if lines.count >= 3 {
-            return detectFromPatterns(lines)
-        }
-
-        return nil
-    }
-
     // MARK: - Shebang Detection
 
     private static func detectFromShebang(_ content: String) -> String? {

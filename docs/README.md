@@ -14,7 +14,7 @@ how-to guides, reference, and explanation. The rules for writing them are in the
 ## Complete a task
 
 - [Customize Burin](customization/) with modes, prompts, and settings.
-- [Hooks](hooks.md) run your own commands at agent lifecycle points.
+- [Hooks](hooks.md) run your own commands at agent lifecycle points, in the Mac app only.
 - [Imports](imports.md) bring settings and history in from other tools.
 - [Editor extension](editor-extension.md) connects VS Code to Burin.
 

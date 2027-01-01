@@ -18,9 +18,12 @@ extension DirectoryMetadataStore {
     /// without overwriting Tier 2 (LLM-enriched) data like isTestDirectory,
     /// test/framework, codebase/codePatterns, etc.
     public static func build(
-        from scanResult: ScanResult,
+        from completeResult: ScanResult,
         mergeInto existing: DirectoryMetadataStore? = nil
     ) -> DirectoryMetadataStore {
+        // Signatures and imports are lines of a file, and a folder's description may quote them.
+        var scanResult = completeResult
+        scanResult.leaveOutKeptBackText()
         var store = existing ?? DirectoryMetadataStore()
 
         var dirSymbols: [String: [SymbolRecord]] = [:]

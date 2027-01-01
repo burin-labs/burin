@@ -222,16 +222,6 @@ impl StatusLine {
         self
     }
 
-    /// Extend the left group with pre-built spans as one segment, when non-empty.
-    pub fn push_left_spans(&mut self, kind: SegmentKind, spans: Vec<Span<'static>>) -> &mut Self {
-        self.push_left(Segment::new(kind, spans))
-    }
-
-    /// Extend the right group with pre-built spans as one segment, when non-empty.
-    pub fn push_right_spans(&mut self, kind: SegmentKind, spans: Vec<Span<'static>>) -> &mut Self {
-        self.push_right(Segment::new(kind, spans))
-    }
-
     /// Render into a single [`Line`] for `width` columns.
     ///
     /// The right group (session telemetry — spend / tokens) is laid out first

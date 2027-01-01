@@ -1,5 +1,21 @@
 import { section } from "std/context"
+import { text_to_show } from "../lib/host/file-access"
 import "../lib/runtime/one-shot"
+
+const SAMPLE_LINES = 60
+
+/** The start of each sample file, under the folder it stands for. */
+fn rendered_samples(harness: Harness, files: list) -> string {
+  let samples = ""
+  for file in files {
+    const text = text_to_show(harness, to_string(file?.path ?? ""))
+    if text != "" {
+      const start = join(text.split("\n").take(SAMPLE_LINES).to_list(), "\n")
+      samples = samples + "### ${file?.dir}\n```\n${start}\n```\n\n"
+    }
+  }
+  return samples
+}
 
 /** Extract reusable templates from code samples. */
 pipeline template_discovery(harness: Harness) {
@@ -9,12 +25,17 @@ pipeline template_discovery(harness: Harness) {
     pipeline_result(harness, "")
     return
   }
+  const samples = rendered_samples(harness, ctx?.files ?? [])
+  if samples == "" {
+    pipeline_result(harness, "")
+    return
+  }
   const result: unknown = run_one_shot(
     harness,
     "template-discovery",
     "Extract reusable templates",
     harness.fs.render_prompt("template-extraction-system.harn.prompt", {}),
-    [section("language", "Language: ${ctx?.language}"), section("samples", ctx?.samples)],
+    [section("language", "Language: ${ctx?.language}"), section("samples", samples)],
   )
   pipeline_result(harness, one_shot_text(result))
 }

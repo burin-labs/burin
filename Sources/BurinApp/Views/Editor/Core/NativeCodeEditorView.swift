@@ -62,6 +62,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var onBreakpointCommand: ((Int) -> Void)?
     var onEditorAction: ((EditorAction) -> Void)?
     var gutterData: GutterData
+    /// Set for the pane that files open in.
+    var selection: SelectedFile?
     /// The document's syntax colors, shared with its other panes and its minimap.
     var syntax = DocumentSyntax()
     /// Line starts of the open text. The coordinator maintains it; the views
@@ -135,7 +137,9 @@ struct NativeCodeEditorView: NSViewRepresentable {
         textView.lateRelease = textView.textStorage.map(LateRelease.init)
         textView.string = text
         // Setting the text leaves the caret after its last character.
-        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        let length = (text as NSString).length
+        let start = min(document?.lastSelection?.location ?? 0, length)
+        textView.setSelectedRange(NSRange(location: start, length: min(document?.lastSelection?.length ?? 0, length - start)))
         textView.setAccessibilityLabel(editorAccessibilityLabel)
         textView.setAccessibilityHelp(String(localized: "Edit source code. Multi-cursor selections are announced as they change."))
 
@@ -186,20 +190,18 @@ struct NativeCodeEditorView: NSViewRepresentable {
             onRunTest: onRunTest,
             onBreakpointToggle: onBreakpointToggle
         ))
+        context.coordinator.selection = selection
         context.coordinator.installObservers()
         context.coordinator.setupEventMonitors()
 
         DispatchQueue.main.async {
             documentView.syncLayoutToViewport()
+            if start > 0 { textView.scrollRangeToVisible(textView.selectedRange()) }
             context.coordinator.applyHighlighting()
             gutterView.needsDisplay = true
         }
 
         return scrollView
-    }
-
-    static func dismantleNSView(_: NSScrollView, coordinator: Coordinator) {
-        coordinator.stopColoring()
     }
 
     // swiftlint:disable:next function_body_length
@@ -273,6 +275,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
             context.coordinator.lastAppliedFoldedLines = foldedLines
         }
 
+        context.coordinator.selection = selection
         context.coordinator.document = document
         context.coordinator.takeDocumentText(document?.content ?? text)
 
@@ -298,6 +301,14 @@ struct NativeCodeEditorView: NSViewRepresentable {
             }
             context.coordinator.gutterView?.needsDisplay = true
         }
+    }
+
+    /// Every way of closing or changing a file ends here. The coordinator is
+    /// gone by the time the text view leaves the window.
+    static func dismantleNSView(_: NSScrollView, coordinator: Coordinator) {
+        coordinator.closeFloatingViews()
+        coordinator.stopColoring()
+        if let textView = coordinator.textView { coordinator.document?.lastSelection = textView.selectedRange() }
     }
 
     private var editorAccessibilityLabel: String {
@@ -357,6 +368,7 @@ final class NativeEditorTextView: NSTextView {
         preserveVisibleOriginForResponderTransition {
             didChangeResponder = super.becomeFirstResponder()
         }
+        if didChangeResponder { editorCoordinator?.postCaret(hasMoved: false) }
         return didChangeResponder
     }
 
@@ -365,7 +377,22 @@ final class NativeEditorTextView: NSTextView {
         preserveVisibleOriginForResponderTransition {
             didChangeResponder = super.resignFirstResponder()
         }
+        if didChangeResponder { editorCoordinator?.closeFloatingViews() }
         return didChangeResponder
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // Not now: SwiftUI is still putting the window together.
+        guard window != nil else { return }
+        DispatchQueue.main.async { [weak self] in self?.editorCoordinator?.postCaret(hasMoved: false) }
+        editorCoordinator?.takeKeyboardSoon()
+    }
+
+    func takeKeyboard() {
+        guard let window, window.firstResponder !== self, window.makeFirstResponder(self) else { return }
+        // A jump that follows must be able to scroll.
+        advanceResponderTransition(restoring: false)
     }
 
     /// The click that focuses the editor also places the caret, so the
@@ -725,6 +752,9 @@ final class NativeEditorDocumentView: NSView {
         let availableTextWidth = resolveTextWidth(requestedTextWidth)
         let provisionalHeight = max(textView.frame.height, clipBounds.height)
         let isNewWidth = abs(textView.frame.width - availableTextWidth) > 0.5
+        // AppKit shrinks the view to its text otherwise, and a click below a
+        // short text misses it.
+        textView.minSize.height = clipBounds.height
         if isNewWidth, wasLaidOut { heldLine = topVisibleLine() }
 
         // Resolve the text width before TextKit lays out wrapped lines so

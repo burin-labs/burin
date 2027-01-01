@@ -19,7 +19,7 @@ extension EditorView {
             if showProjectSearch, let root = fileSystem.rootPath {
                 ProjectSearchView(
                     isPresented: $showProjectSearch,
-                    selectedFilePath: selectedFileBinding,
+                    selectedFilePath: chosenFile(),
                     projectRoot: root,
                     onEditAll: { results, query in
                         if let doc = MultibufferService.shared.createFromSearchResults(results, query: query) {
@@ -215,7 +215,7 @@ extension EditorView {
                     activeMultibufferId = nil
                     isHomeTabActive = false
                     openFile(at: path)
-                    selectedFilePath = path
+                    openToType(path)
                 }
             )
         } else if let cid = activeCanvasId,
@@ -230,7 +230,7 @@ extension EditorView {
                     activeCanvasId = nil
                     isHomeTabActive = false
                     openFile(at: path)
-                    selectedFilePath = path
+                    openToType(path)
                 },
                 onAskAgent: { comment in
                     askAgent(from: comment, on: canvas)
@@ -283,7 +283,7 @@ extension EditorView {
                         tabManager: terminalTabManager
                     )
                 case .problems:
-                    ProblemPanelView(diagnosticsManager: diagnosticsManager, selectedFilePath: selectedFileBinding)
+                    ProblemPanelView(diagnosticsManager: diagnosticsManager, selectedFilePath: chosenFile())
                 case .output:
                     HarnLogsView()
                 }

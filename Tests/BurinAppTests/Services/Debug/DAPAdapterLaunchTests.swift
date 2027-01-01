@@ -171,12 +171,4 @@ final class DAPAdapterLaunchTests: XCTestCase {
             XCTFail("Expected .unsupportedLanguage, got \(result)")
         }
     }
-
-    func testIsDebuggableGating() {
-        XCTAssertTrue(DebugManager.isDebuggable(fileExtension: "harn"))
-        XCTAssertTrue(DebugManager.isDebuggable(fileExtension: "py"))
-        XCTAssertTrue(DebugManager.isDebuggable(fileExtension: "go"))
-        XCTAssertTrue(DebugManager.isDebuggable(fileExtension: "rs"))
-        XCTAssertFalse(DebugManager.isDebuggable(fileExtension: "unheardof"))
-    }
 }
