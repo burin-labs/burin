@@ -7,6 +7,7 @@
 //
 
 import BurinCore
+import Combine
 import Foundation
 
 /// One window's inline edits. Each belongs to the pane and document it was
@@ -49,18 +50,34 @@ final class InlineEditService: ObservableObject {
         let document: ObjectIdentifier
     }
 
-    private struct Edit {
-        weak var document: DocumentModel?
-        var state: State
-        let task: Task<Void, Never>
+    /// Dropping it ends the model's work on it.
+    private final class Edit {
+        var state = State.writing
+        private let task: Task<Void, Never>
+
+        init(_ task: Task<Void, Never>) { self.task = task }
+        deinit { task.cancel() }
     }
 
     @Published private var edits: [Place: Edit] = [:]
     typealias Writer = @MainActor (Request, _ filePath: String) async throws -> String
     private let write: Writer
 
-    init(write: @escaping Writer = InlineEditService.askModel) {
+    private var closings: AnyCancellable?
+
+    init(documents: OpenDocuments, split: EditorSplitState, write: @escaping Writer = InlineEditService.askModel) {
         self.write = write
+        // On the next turn: a renamed document is closed and opened again.
+        closings = documents.changes.merge(with: split.$root.map { _ in })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak documents, weak split] in
+                MainActor.assumeIsolated {
+                    guard let self, !self.edits.isEmpty else { return }
+                    let panes = split?.root.allPanes ?? []
+                    let open = documents.map { $0.isInWindow ? $0.all.values.map(ObjectIdentifier.init) : [] } ?? []
+                    self.edits = self.edits.filter { panes.contains($0.key.pane) && open.contains($0.key.document) }
+                }
+            }
     }
 
     func state(in pane: PaneID, of document: DocumentModel) -> State? {
@@ -70,10 +87,6 @@ final class InlineEditService: ObservableObject {
     /// Takes the place of an earlier edit in the same pane and document.
     func request(_ request: Request, in pane: PaneID, of document: DocumentModel) {
         discard(in: pane, of: document)
-        for (place, edit) in edits where edit.document == nil {
-            edit.task.cancel()
-            edits[place] = nil
-        }
         let place = Place(pane: pane, document: ObjectIdentifier(document))
         let lineBreak = Self.lineBreak(in: document.content)
         let task = Task { [weak self, write, filePath = document.filePath, fileName = document.fileName] in
@@ -91,9 +104,10 @@ final class InlineEditService: ObservableObject {
                 ))
                 return
             }
+            objectWillChange.send()
             edits[place]?.state = .ready(Result(originalCode: request.code, editedCode: code, range: request.range))
         }
-        edits[place] = Edit(document: document, state: .writing, task: task)
+        edits[place] = Edit(task)
     }
 
     /// One step to undo, in every pane that shows the document.
@@ -110,7 +124,7 @@ final class InlineEditService: ObservableObject {
     }
 
     func discard(in pane: PaneID, of document: DocumentModel) {
-        edits.removeValue(forKey: Place(pane: pane, document: ObjectIdentifier(document)))?.task.cancel()
+        edits[Place(pane: pane, document: ObjectIdentifier(document))] = nil
     }
 
     private static func lineBreak(in text: String) -> String {

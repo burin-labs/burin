@@ -133,7 +133,7 @@ final class SplitPaneCommandTests: XCTestCase {
     /// asked for, and a second one in the same place replaces the first.
     func testInlineEditsKeepApart() async throws {
         var answers: [String: CheckedContinuation<String, Error>] = [:]
-        let edits = InlineEditService { request, _ in
+        let edits = InlineEditService(documents: documents, split: split) { request, _ in
             try await withCheckedThrowingContinuation { answers[request.instruction] = $0 }
         }
         let panes = split.root.allPanes
@@ -182,7 +182,7 @@ final class SplitPaneCommandTests: XCTestCase {
             let isWindowsFile = edited.contains("\r\n")
             let above = isWindowsFile ? "above\r\n" : "above\n", below = "below"
             right.change(to: above + code + below, basedOn: right.content)
-            let edits = InlineEditService { _, _ in answer }
+            let edits = InlineEditService(documents: documents, split: split) { _, _ in answer }
             let range = NSRange(location: above.utf16.count, length: code.utf16.count)
             edits.request(.init(instruction: "", code: code, range: range), in: pane, of: right)
             await TestWait.until("the end of the request") { edits.state(in: pane, of: right) != .writing }
@@ -192,13 +192,39 @@ final class SplitPaneCommandTests: XCTestCase {
         }
     }
 
+    /// A model that nobody is waiting for costs money.
+    func testARequestEndsWithItsPaneItsFileAndItsWindow() async throws {
+        var stopped = 0
+        func writer(_ request: InlineEditService.Request, _ path: String) async throws -> String {
+            do { try await Task.sleep(for: .seconds(600)) } catch { stopped += 1 }
+            return "late"
+        }
+        var edits: InlineEditService? = InlineEditService(documents: documents, split: split, write: writer)
+        let panes = split.root.allPanes
+        let request = InlineEditService.Request(instruction: "", code: "original", range: NSRange(location: 0, length: 8))
+        edits?.request(request, in: panes[0], of: left)
+        edits?.request(request, in: panes[1], of: right)
+        edits?.request(request, in: panes[1], of: left)
+        documents.rename(left.filePath, to: left.filePath + ".moved")
+        await TestWait.until("the change of the rename", { documents["\(left.filePath).moved"] != nil })
+
+        split.closePane(panes[0])
+        await TestWait.until("the closed pane's request stopped") { stopped == 1 }
+        XCTAssertEqual(edits?.state(in: panes[1], of: left), .writing, "renaming a file keeps its request")
+        documents.close(right.filePath)
+        await TestWait.until("the closed file's request stopped") { stopped == 2 }
+        XCTAssertEqual(edits?.state(in: panes[1], of: left), .writing)
+        edits = nil
+        await TestWait.until("the closed window's request stopped") { stopped == 3 }
+    }
+
     /// Shown as an edit, an empty answer would delete the code.
     func testWithoutAnAnswerThereIsNoEdit() async {
         let pane = split.focusedPane
         let request = InlineEditService.Request(instruction: "", code: "original", range: NSRange(location: 0, length: 8))
         for (answer, error) in [("", nil), (" \n```\n\n```\n", nil), ("", CocoaError(.fileNoSuchFile))] {
             NotificationManager.shared.notifications.removeAll()
-            let edits = InlineEditService { _, _ in
+            let edits = InlineEditService(documents: documents, split: split) { _, _ in
                 if let error { throw error }
                 return answer
             }
@@ -245,7 +271,7 @@ final class SplitPaneCommandTests: XCTestCase {
         split.split(direction: .horizontal)
         split.selectFile(right.filePath)
         destination = CodeDestination()
-        inlineEdits = InlineEditService { _, _ in "" }
+        inlineEdits = InlineEditService(documents: documents, split: split) { _, _ in "" }
         let hosting = NSHostingView(rootView: SplitEditorView(
             splitState: split,
             themeManager: .shared,

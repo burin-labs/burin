@@ -24,7 +24,7 @@ final class OpenDocuments {
 
     /// Everything open in this window. Reading it does not make a view follow it.
     private(set) var all: [String: DocumentModel] = [:]
-    /// Sent after a document is opened, closed or renamed.
+    /// Sent after a document is opened, closed or renamed, or the window closed.
     let changes = PassthroughSubject<Void, Never>()
 
     /// False once the window has closed. App-wide handlers may keep this object
@@ -33,6 +33,7 @@ final class OpenDocuments {
         didSet {
             guard isInWindow != oldValue else { return }
             Self.record(self)
+            changes.send()
             guard !isInWindow else { return }
             for document in all.values where !Self.isInSomeWindow(document) { document.syntax.freeTree() }
         }
