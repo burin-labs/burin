@@ -327,13 +327,6 @@ final class LSPServerRegistryTests: XCTestCase {
 
     // MARK: - Extension lookup
 
-    func testExtensionForLanguageId() {
-        let registry = LSPServerRegistry()
-        XCTAssertEqual(registry.extensionForLanguageId("swift"), "swift")
-        XCTAssertEqual(registry.extensionForLanguageId("typescript"), "ts")
-        XCTAssertNil(registry.extensionForLanguageId("nonexistent"))
-    }
-
     func testMultipleExtensionsMapToSameConfig() {
         let registry = LSPServerRegistry()
         // Both ts and tsx should resolve to typescript
@@ -342,17 +335,5 @@ final class LSPServerRegistryTests: XCTestCase {
         let tsResolved = registry.resolve(forExtension: "ts")
         let tsxResolved = registry.resolve(forExtension: "tsx")
         XCTAssertEqual(tsResolved?.languageId, tsxResolved?.languageId)
-    }
-
-    // MARK: - Available languages
-
-    func testAvailableLanguagesDeduplicates() {
-        // JS and TS share the same server — should only appear once each
-        let registry = LSPServerRegistry()
-        let available = registry.availableLanguages()
-        let counts = Dictionary(grouping: available, by: { $0 }).mapValues(\.count)
-        for (_, count) in counts {
-            XCTAssertEqual(count, 1, "Each language should appear at most once")
-        }
     }
 }

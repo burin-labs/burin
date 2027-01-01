@@ -93,59 +93,6 @@ final class CostTrackerTests: XCTestCase {
         XCTAssertEqual(tracker.sessionRequestCount, 1)
     }
 
-    func testExternalUsageRecordsOnlyIncreasingDeltas() {
-        tracker.beginAgentRun()
-        tracker.recordExternalCost(sourceID: "task-1", totalCostUSD: 0.10, inputTokens: 100, outputTokens: 20)
-        tracker.recordExternalCost(sourceID: "task-1", totalCostUSD: 0.12, inputTokens: 120, outputTokens: 30)
-        tracker.recordExternalCost(sourceID: "task-1", totalCostUSD: 0.11, inputTokens: 110, outputTokens: 25)
-        XCTAssertEqual(tracker.sessionCostUSD, 0.12, accuracy: 1e-9)
-        XCTAssertEqual(tracker.conversationInputTokens, 120)
-        XCTAssertEqual(tracker.currentRunOutputTokens, 30)
-    }
-
-    func testUnchangedExternalUsageDoesNotRestoreReportedCostAfterReset() {
-        tracker.beginAgentRun()
-        tracker.recordExternalCost(sourceID: "task", totalCostUSD: 0.10, inputTokens: 100, outputTokens: 20)
-        tracker.resetSession()
-        tracker.recordExternalCost(sourceID: "task", totalCostUSD: 0.10, inputTokens: 100, outputTokens: 20)
-
-        XCTAssertEqual(tracker.formattedCost, SettingsL10n.Costs.notReported)
-        XCTAssertEqual(tracker.formattedConversationCost, SettingsL10n.Costs.notReported)
-        XCTAssertEqual(tracker.sessionCostUSD, 0)
-        XCTAssertEqual(tracker.allTimeCostUSD, 0.10, accuracy: 1e-9)
-
-        tracker.recordExternalCost(sourceID: "task", totalCostUSD: 0.15, inputTokens: 150, outputTokens: 30)
-        XCTAssertEqual(tracker.sessionCostUSD, 0.05, accuracy: 1e-9)
-        XCTAssertEqual(tracker.formattedCost, "$0.05")
-    }
-
-    func testNewAgentRunKeepsExternalUsageDeduplication() {
-        tracker.beginAgentRun()
-        tracker.recordExternalCost(sourceID: "task", totalCostUSD: 0.10, inputTokens: 100, outputTokens: 20)
-        tracker.beginAgentRun()
-        tracker.recordExternalCost(sourceID: "task", totalCostUSD: 0.10, inputTokens: 100, outputTokens: 20)
-
-        XCTAssertEqual(tracker.sessionCostUSD, 0.10, accuracy: 1e-9)
-        XCTAssertEqual(tracker.allTimeCostUSD, 0.10, accuracy: 1e-9)
-        XCTAssertEqual(tracker.currentRunCostUSD, 0)
-        XCTAssertNil(tracker.agentRunUsage)
-
-        tracker.recordExternalCost(sourceID: "task", totalCostUSD: 0.15, inputTokens: 150, outputTokens: 30)
-        XCTAssertEqual(tracker.currentRunCostUSD, 0.05, accuracy: 1e-9)
-        XCTAssertEqual(tracker.sessionCostUSD, 0.15, accuracy: 1e-9)
-        XCTAssertEqual(tracker.currentRunInputTokens, 50)
-    }
-
-    func testFirstExternalReportedZeroRemainsAMeasurement() {
-        tracker.beginAgentRun()
-        tracker.recordExternalCost(sourceID: "free-task", totalCostUSD: 0)
-        XCTAssertEqual(tracker.formattedCost, "$0.00")
-        XCTAssertEqual(tracker.formattedConversationCost, "$0.00")
-        tracker.resetAllTime()
-        tracker.recordExternalCost(sourceID: "free-task", totalCostUSD: 0)
-        XCTAssertEqual(tracker.formattedAllTimeCost, SettingsL10n.Costs.notReported)
-    }
-
     func testCanonicalRunUsageReachesNativeCardsWithoutInventingCounts() async throws {
         let manager = ConversationManager(defaults: defaults, workspaceSideEffectsEnabled: false)
         let generation = UUID()

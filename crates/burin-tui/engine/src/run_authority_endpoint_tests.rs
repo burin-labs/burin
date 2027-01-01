@@ -82,6 +82,7 @@ fn prepared_provider_endpoint_uses_each_project_snapshot_without_exporting_it() 
         ("project-b", "https://endpoint-b.invalid/v1"),
     ] {
         let project = tempfile::tempdir().expect(name);
+        burin_tui_util::workspace_trust::declare_trusted_for_run(&project.path().to_string_lossy());
         std::fs::write(
             project.path().join(".env"),
             format!("{endpoint_key}={endpoint}\n"),
