@@ -77,7 +77,7 @@ extension TestbenchReplayStore {
         let base = originalDir.lastPathComponent.components(separatedBy: "-replay-")[0]
         let run = StudioRunProcess(
             binary: binary, projectRoot: projectRoot,
-            directory: StudioRunProcess.directory(in: originalDir.deletingLastPathComponent(), prefix: "\(base)-replay"),
+            directory: StudioRunProcess.directory(projectRoot: projectRoot, prefix: "\(base)-replay"),
             arguments: ["--branch-from", originalDir.path, "--prompt-edits", editsFile.path] + (mode.isEmpty ? [] : ["--mode", mode])
         )
         replay = StudioReplay(originalTapePath: originalTape, replayTapePath: run.tape.path, edits: edits,

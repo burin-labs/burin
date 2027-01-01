@@ -11,15 +11,17 @@
 //! `studio-run.json`, which names the task, model, run flags and workspace seed, and
 //! `studio-result.json`, written when the run closes with the result of the run's
 //! check command, its wall time and cost. Seeds live in
-//! `~/.burin/studio/seeds/`, outside every project, so a run directory can sit
-//! in the project's `.harn-runs/`. A branch writes its own directory of the
-//! same shape with its own retained seed, so it can be branched again.
+//! `~/.burin/studio/seeds/`, outside every project. The caller names the run
+//! directory; the Mac app keeps its own in `~/.burin/studio/runs/`. A branch
+//! writes its own directory of the same shape with its own retained seed, so it
+//! can be branched again.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context, Result};
+use burin_tui_durable_file::{restrict_directory_to_owner, restrict_file_to_owner};
 use harn_hostlib::workspace_checkpoint::{
     tape_effect_observer, ReplayWorkspace, SavedReplayWorkspace, SeedLimits,
 };
@@ -229,8 +231,7 @@ fn user_state_roots() -> Result<Vec<PathBuf>> {
     Ok(vec![root])
 }
 
-/// Private storage for workspace seeds, outside every project, so a run
-/// directory can sit in the project's `.harn-runs/` where Studio lists runs.
+/// Private storage for workspace seeds, outside every project.
 fn seed_storage_path() -> Result<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
         anyhow!("HOME is not set, so there is nowhere to keep the workspace seed")
@@ -283,6 +284,21 @@ fn claim_record_directory(dir: &Path) -> Result<()> {
             dir.display()
         )
     })
+}
+
+/// Make every file of a closed recording readable only by its owner. Until
+/// then the run directory's own mode keeps others out.
+fn restrict_recording(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => {
+                restrict_directory_to_owner(&entry.path());
+                restrict_recording(&entry.path());
+            }
+            Ok(kind) if kind.is_file() => restrict_file_to_owner(&entry.path()),
+            _ => {}
+        }
+    }
 }
 
 /// The armed branch scope, if any, for the engine thread to enter.
@@ -583,6 +599,7 @@ impl StudioRun {
                 dir.join(RESULT_FILE_NAME),
                 serde_json::to_vec_pretty(&result).unwrap_or_default(),
             );
+            restrict_recording(dir);
             eprintln!("{}", recording_saved_notice(dir));
         }
         if self.replay_refusal.is_some() {

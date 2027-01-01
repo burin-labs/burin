@@ -3891,7 +3891,7 @@
 "You stopped the recording." = "Você parou a gravação.";
 "Check command, such as make test" = "Comando de verificação, como make test";
 "The run passes when this command exits 0 in the agent's copy of the project." = "A execução passa quando este comando termina com 0 na cópia do projeto do agente.";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "Grave uma execução acima. Execuções salvas na pasta .harn-runs deste projeto também aparecem aqui.";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "Grave uma execução acima. Execuções antigas na pasta .harn-runs deste projeto não são mais listadas.";
 "This project isn't trusted, so the agent can read it but can't change its files." = "Este projeto não é confiável, então o agente pode lê-lo, mas não alterar seus arquivos.";
 "Looking up how this project is checked…" = "Procurando como este projeto é verificado…";
 "Your command. Leave it empty to record with no check." = "Seu comando. Deixe vazio para gravar sem verificação.";

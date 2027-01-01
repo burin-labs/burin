@@ -3891,7 +3891,7 @@
 "You stopped the recording." = "You stopped the recording.";
 "Check command, such as make test" = "Check command, such as make test";
 "The run passes when this command exits 0 in the agent's copy of the project." = "The run passes when this command exits 0 in the agent's copy of the project.";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "Record a run above. Runs saved in this project's .harn-runs folder also appear here.";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "Record a run above. Older runs in this project's .harn-runs folder are no longer listed.";
 "This project isn't trusted, so the agent can read it but can't change its files." = "This project isn't trusted, so the agent can read it but can't change its files.";
 "Looking up how this project is checked…" = "Looking up how this project is checked…";
 "Your command. Leave it empty to record with no check." = "Your command. Leave it empty to record with no check.";

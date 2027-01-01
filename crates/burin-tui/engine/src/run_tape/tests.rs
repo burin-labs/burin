@@ -35,6 +35,23 @@ fn run_in_home(case: &str, home: &Path) -> String {
     stderr
 }
 
+/// Only the owner can open a closed recording or anything in it.
+#[cfg(unix)]
+fn assert_private_recording(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    assert!(dir.join(TAPE_FILE_NAME).is_file());
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let meta = std::fs::metadata(&path).unwrap();
+        let expected = if meta.is_dir() { 0o700 } else { 0o600 };
+        let mode = meta.permissions().mode() & 0o777;
+        assert_eq!(mode, expected, "{} has mode {mode:o}", path.display());
+        if meta.is_dir() {
+            pending.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        }
+    }
+}
+
 fn artifact_bytes(dir: &Path) -> Vec<Vec<u8>> {
     [
         TAPE_FILE_NAME,
@@ -251,8 +268,15 @@ fn recording_refusal_child() {
     if ["retained-branch", "local-burin-state", "retention"].contains(&case.as_str()) {
         run_workspace_probe(first.workspace_root(), "baseline", None);
     }
+    if case == "recording-only" {
+        // Harn keeps long texts in files of their own below the tape.
+        std::fs::create_dir_all(run_dir.join("run.tape.cas")).unwrap();
+        std::fs::write(run_dir.join("run.tape.cas/text"), "recorded").unwrap();
+    }
     first.finish(None);
     drop(first);
+    #[cfg(unix)]
+    assert_private_recording(&run_dir);
 
     match case.as_str() {
         "recording-only" => return,
