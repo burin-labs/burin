@@ -417,7 +417,9 @@ final class ProjectContextReadinessTests: XCTestCase {
                     confidence: 1.0,
                     freshness: "fresh",
                     tokenCount: 8,
-                    sourceMetadataDirectories: sourceMetadataDirectories
+                    sourceMetadataDirectories: sourceMetadataDirectories,
+                    fileNamesHash: ContextDigestFolders(projectRoot: projectRoot)
+                        .fileNamesHash(describedBy: Set(sourceMetadataDirectories + ["src"]))
                 )
             ]
         ).save(projectRoot: projectRoot)

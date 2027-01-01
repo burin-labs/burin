@@ -19,7 +19,7 @@ public class DirectoryMetadataEnricher {
     }
 
     /// Cost estimate for enrichment.
-    public struct CostEstimate {
+    public struct CostEstimate: Sendable {
         public let directories: Int
         public let testDirectories: Int
         public let sourceDirectories: Int

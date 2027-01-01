@@ -509,8 +509,7 @@ final class IncrementalContextMaintenanceCoordinatorTests: XCTestCase {
             clock.advance(coordinator.debounceQueue, by: 10)
             try await Task.sleep(nanoseconds: 2_000_000)
         }
-        // The run reports back on the queue right after it is marked as ended.
-        try await Task.sleep(nanoseconds: 50_000_000)
+        // The run is marked as ended in the block that reports back. Let that block finish.
         coordinator.debounceQueue.sync {}
     }
 

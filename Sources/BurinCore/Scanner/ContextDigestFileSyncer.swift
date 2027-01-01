@@ -30,12 +30,14 @@ struct ContextDigestFileSyncer {
             saveContextDigest(digest)
         }
 
+        let folders = ContextDigestFolders(projectRoot: projectRoot)
         let artifacts = digests.map {
             contextDigestArtifact(
                 for: $0,
                 fileName: "\($0.id).md",
                 generatedAt: generatedAt,
-                metadataStore: metadataStore
+                metadataStore: metadataStore,
+                folders: folders
             )
         }
         let manifest = ContextDigestManifest(
@@ -56,12 +58,14 @@ struct ContextDigestFileSyncer {
         for digest: ContextDigest,
         fileName: String,
         generatedAt: Date,
-        metadataStore: DirectoryMetadataStore?
+        metadataStore: DirectoryMetadataStore?,
+        folders: ContextDigestFolders
     ) -> ContextDigestManifest.Artifact {
         let directories = sourceMetadataDirectories(
             for: digest.sourceDirectories ?? [digest.directory ?? ""],
             metadataStore: metadataStore
         )
+        let pathScope = normalizedManifestDirectory(digest.directory ?? "")
         let provenanceHashes = directories.map { directory in
             let metadata = metadataEntry(for: directory, in: metadataStore)
             return ContextDigestManifest.ProvenanceHash(
@@ -74,7 +78,7 @@ struct ContextDigestFileSyncer {
         return ContextDigestManifest.Artifact(
             id: digest.id,
             file: fileName,
-            pathScope: digest.directory ?? ".",
+            pathScope: pathScope,
             language: digest.language,
             outputRole: digest.taskType == "tests" ? "test" : "source",
             contractVersion: metadataStore?.enrichmentContractVersion ?? 0,
@@ -83,7 +87,8 @@ struct ContextDigestFileSyncer {
             confidence: 1.0,
             freshness: "fresh",
             tokenCount: (digest.body.count + 3) / 4,
-            sourceMetadataDirectories: directories
+            sourceMetadataDirectories: directories,
+            fileNamesHash: folders.fileNamesHash(describedBy: Set(directories + [pathScope]))
         )
     }
 

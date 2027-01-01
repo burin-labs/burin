@@ -113,7 +113,9 @@ final class ProjectIntakeStatusTests: XCTestCase {
                     confidence: 1.0,
                     freshness: "fresh",
                     tokenCount: 8,
-                    sourceMetadataDirectories: ["."]
+                    sourceMetadataDirectories: ["."],
+                    fileNamesHash: ContextDigestFolders(projectRoot: tempDir)
+                        .fileNamesHash(describedBy: Set(["."]))
                 )
             ]
         ).save(projectRoot: tempDir)
@@ -371,7 +373,9 @@ final class ProjectIntakeStatusTests: XCTestCase {
                     confidence: 1.0,
                     freshness: "fresh",
                     tokenCount: 8,
-                    sourceMetadataDirectories: sourceMetadataDirectories
+                    sourceMetadataDirectories: sourceMetadataDirectories,
+                    fileNamesHash: ContextDigestFolders(projectRoot: tempDir)
+                        .fileNamesHash(describedBy: Set(sourceMetadataDirectories + [pathScope]))
                 )
             ]
         ).save(projectRoot: tempDir)

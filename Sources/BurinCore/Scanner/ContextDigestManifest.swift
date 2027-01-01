@@ -46,6 +46,9 @@ public struct ContextDigestManifest: Codable, Equatable, Sendable {
         public let freshness: String
         public let tokenCount: Int
         public let sourceMetadataDirectories: [String]
+        /// The names of the files in the described folders, see `ContextDigestFolders`.
+        /// A summary without it is never fresh.
+        public let fileNamesHash: String?
         public let source: String
         public let generationModel: String
 
@@ -62,6 +65,7 @@ public struct ContextDigestManifest: Codable, Equatable, Sendable {
             freshness: String,
             tokenCount: Int,
             sourceMetadataDirectories: [String],
+            fileNamesHash: String? = nil,
             source: String = "context_digest_generator",
             generationModel: String = "deterministic-context-digest-generator"
         ) {
@@ -81,6 +85,7 @@ public struct ContextDigestManifest: Codable, Equatable, Sendable {
             self.sourceMetadataDirectories = sourceMetadataDirectories
                 .map(Self.manifestDirectory)
                 .sorted()
+            self.fileNamesHash = fileNamesHash
             self.source = source
             self.generationModel = generationModel
         }
@@ -194,9 +199,10 @@ public struct ContextDigestManifest: Codable, Equatable, Sendable {
               Set(artifactFiles).count == artifactFiles.count else {
             return []
         }
+        let folders = ContextDigestFolders(projectRoot: projectRoot)
         return artifacts
             .filter { digestSet.contains($0.file) }
-            .filter { artifactIsCurrent($0, metadataStore: metadataStore, projectRoot: projectRoot) }
+            .filter { artifactIsCurrent($0, metadataStore: metadataStore, folders: folders) }
             .map(\.file)
             .sorted()
     }
@@ -204,12 +210,12 @@ public struct ContextDigestManifest: Codable, Equatable, Sendable {
     private func artifactIsCurrent(
         _ artifact: Artifact,
         metadataStore: DirectoryMetadataStore,
-        projectRoot: String
+        folders: ContextDigestFolders
     ) -> Bool {
         guard artifact.contractVersion >= metadataStore.enrichmentContractVersion else {
             return false
         }
-        guard artifact.isFresh(projectRoot: projectRoot) else {
+        guard artifact.isFresh(in: folders) else {
             return false
         }
 

@@ -415,8 +415,8 @@ extension IncrementalContextMaintenanceCoordinator {
                     now: self.clock.now()
                 )
                 : []
-            self.queueStore.endRun(lane: .refresh, now: self.clock.now())
             self.debounceQueue.async {
+                self.queueStore.endRun(lane: .refresh, now: self.clock.now())
                 self.isRefreshRunning = false
                 if self.needsAnotherRefreshPass || !self.pendingRefreshPaths.isEmpty {
                     self.needsAnotherRefreshPass = false
@@ -463,8 +463,8 @@ extension IncrementalContextMaintenanceCoordinator {
                     now: self.clock.now()
                 )
                 : []
-            self.queueStore.endRun(lane: .librarian, now: self.clock.now())
             self.debounceQueue.async {
+                self.queueStore.endRun(lane: .librarian, now: self.clock.now())
                 self.isLibrarianRunning = false
                 if self.needsAnotherLibrarianPass || !self.pendingLibrarianPaths.isEmpty {
                     self.needsAnotherLibrarianPass = false
@@ -512,8 +512,8 @@ extension IncrementalContextMaintenanceCoordinator {
                     now: self.clock.now()
                 )
                 : []
-            self.queueStore.endRun(lane: .churnGroundedEnrichment, now: self.clock.now())
             self.debounceQueue.async {
+                self.queueStore.endRun(lane: .churnGroundedEnrichment, now: self.clock.now())
                 self.isChurnGroundedEnrichmentRunning = false
                 if self.needsAnotherChurnGroundedEnrichmentPass
                     || !self.pendingChurnGroundedEnrichmentPaths.isEmpty {

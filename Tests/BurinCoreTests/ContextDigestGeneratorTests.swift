@@ -198,6 +198,58 @@ final class ContextDigestGeneratorTests: XCTestCase {
         XCTAssertEqual(inTurn(), [])
     }
 
+    func testOnlyVisibleFilesComingOrGoingHideASummary() async throws {
+        let root = try makeProjectRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let earlier = Date().addingTimeInterval(-60)
+        try write("src/main.py", in: root, changed: earlier)
+        try write("src/helper.py", in: root, changed: earlier)
+        let generator = ContextDigestGenerator(
+            projectRoot: root.path,
+            synthesizer: StubContextDigestSynthesizer(
+                result: .digests([sourceDigest(id: "source-src", directory: "src")])
+            )
+        )
+        _ = await generator.generateContextDigests(metadataStore: nil, behaviorNotes: [:], scanResult: nil)
+        func isInTurn() -> Bool {
+            !ContextDigestReminderBuilder.freshDigests(projectRoot: root.path).isEmpty
+        }
+
+        // Finder and a test run change the folder's date without an edit.
+        let later = Date().addingTimeInterval(60)
+        let source = root.appendingPathComponent("src")
+        try write("src/.DS_Store", in: root, changed: later)
+        try FileManager.default.createDirectory(
+            at: source.appendingPathComponent("__pycache__"),
+            withIntermediateDirectories: true
+        )
+        try write("src/__pycache__/main.pyc", in: root, changed: later)
+        try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: source.path)
+        XCTAssertTrue(isInTurn())
+
+        // A moved file keeps its own old date.
+        let helper = source.appendingPathComponent("helper.py")
+        let renamed = source.appendingPathComponent("renamed.py")
+        try FileManager.default.moveItem(at: helper, to: renamed)
+        XCTAssertFalse(isInTurn())
+        try FileManager.default.moveItem(at: renamed, to: helper)
+        XCTAssertTrue(isInTurn())
+
+        try FileManager.default.removeItem(at: helper)
+        XCTAssertFalse(isInTurn())
+    }
+
+    func testOneLookupReadsAFolderOnce() throws {
+        let root = try makeProjectRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folders = ContextDigestFolders(projectRoot: root.path)
+        XCTAssertEqual(folders.files(in: "src")?.map(\.name), [])
+        try write("src/main.py", in: root, changed: Date())
+
+        XCTAssertEqual(folders.files(in: "src")?.map(\.name), [], "the second question is answered from memory")
+        XCTAssertEqual(ContextDigestFolders(projectRoot: root.path).files(in: "src")?.map(\.name), ["main.py"])
+    }
+
     func testASummaryIsAsOldAsTheScanItWasBuiltFrom() async throws {
         let root = try makeProjectRoot()
         defer { try? FileManager.default.removeItem(at: root) }

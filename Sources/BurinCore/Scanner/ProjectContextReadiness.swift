@@ -386,6 +386,7 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
         let normalizedRoot: String
         let scanResult: ScanResult?
         let metadataStore: DirectoryMetadataStore
+        let contextDigests: ContextDigestInventory
         let intake: ProjectIntakeStatus
     }
 
@@ -397,15 +398,18 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
         let normalizedRoot = (projectRoot as NSString).standardizingPath
         let effectiveScanResult = scanResult ?? ScanResultCache.loadLastKnown(projectRoot: normalizedRoot)
         let store = metadataStore ?? DirectoryMetadataStore.load(from: normalizedRoot) ?? DirectoryMetadataStore()
+        let contextDigests = ContextDigestInventory.capture(projectRoot: normalizedRoot, metadataStore: store)
         let intake = ProjectIntakeStatus.capture(
             projectRoot: normalizedRoot,
             scanResult: effectiveScanResult,
-            metadataStore: store
+            metadataStore: store,
+            contextDigests: contextDigests
         )
         return CaptureInputs(
             normalizedRoot: normalizedRoot,
             scanResult: effectiveScanResult,
             metadataStore: store,
+            contextDigests: contextDigests,
             intake: intake
         )
     }
@@ -445,7 +449,7 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
         components.append(
             contextDigestComponent(
                 projectRoot: inputs.normalizedRoot,
-                metadataStore: inputs.metadataStore,
+                inventory: inputs.contextDigests,
                 intake: inputs.intake,
                 drift: contextDigestDrift
             )

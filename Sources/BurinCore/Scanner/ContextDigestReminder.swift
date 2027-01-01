@@ -120,8 +120,9 @@ public enum ContextDigestReminderBuilder {
         guard let manifest = ContextDigestManifest.load(projectRoot: projectRoot) else {
             return []
         }
+        let folders = ContextDigestFolders(projectRoot: projectRoot)
         return manifest.artifacts.compactMap { artifact -> FreshDigest? in
-            guard artifact.isFresh(projectRoot: projectRoot) else {
+            guard artifact.isFresh(in: folders) else {
                 return nil
             }
             let path = (projectRoot as NSString)
