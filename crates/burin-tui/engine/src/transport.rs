@@ -212,7 +212,7 @@ impl ChannelTransport {
         let (response_tx, response_rx, response_trace_thread) =
             traced_response_channel(acp_trace.clone());
         if let Some(login) = &github_login {
-            login.report_first_use_to(&response_tx, burin_tui_util::localization::locale());
+            login.report_first_use_to(&response_tx);
         }
         let github_login_can_be_offered = github_login
             .as_ref()

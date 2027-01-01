@@ -174,10 +174,8 @@ public final class HarnHostServer: Sendable {
         }
     }
 
-    /// Burin's own messages about the person's GitHub login, in the words the
-    /// terminal app uses. `crates/burin-tui/protocol/src/method.rs` names both.
+    /// `crates/burin-tui/protocol/src/method.rs` owns this name.
     static let gitHubLoginQuestionMethod = "burin/githubLoginQuestion"
-    static let gitHubLoginUsedMethod = "$/githubLoginUsed"
 
     // MARK: - Request Dispatch
 
@@ -235,10 +233,6 @@ public final class HarnHostServer: Sendable {
             handleSliceUpdated(params: params)
         case "flow/slice_withdrawn":
             handleSliceWithdrawn(params: params)
-        case Self.gitHubLoginUsedMethod:
-            if let text = params?["text"]?.stringValue {
-                delegate.agentDidReceiveNotice(TranscriptNotice(text: text, level: .info))
-            }
         default:
             break
         }

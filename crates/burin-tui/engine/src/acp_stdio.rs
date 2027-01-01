@@ -74,9 +74,6 @@ pub fn serve_acp_lines(
     let (requests, request_rx) = mpsc::unbounded_channel::<Value>();
     let (frames, mut frame_rx) = mpsc::unbounded_channel::<String>();
     let asking = login.zip(github_login);
-    if let Some((login, locale)) = &asking {
-        login.report_first_use_to(&frames, *locale);
-    }
     let question_frames = frames.clone();
     // Ends with the input, so nothing waits for it.
     std::thread::Builder::new()

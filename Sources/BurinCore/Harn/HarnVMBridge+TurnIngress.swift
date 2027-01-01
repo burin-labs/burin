@@ -70,7 +70,6 @@ extension HarnVMBridge {
         // Process diagnostics have no session presentation or authority.
         if method == "log" || method == "progress" { return true }
         guard turnAdmission.currentID != nil else { return false }
-        if method == HarnHostServer.gitHubLoginUsedMethod { return true }
         let incoming = params?.objectValue?["sessionId"]?.stringValue
         if method == HarnProtocolConstants.harnAgentEventMethod {
             return matchesSession(incoming) && matchesPrompt(params)

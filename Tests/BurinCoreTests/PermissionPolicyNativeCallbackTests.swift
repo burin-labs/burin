@@ -19,17 +19,14 @@ private final class TrustingNativePermissionDelegate: AgentDelegate {
 
 private final class AnsweringNativeQuestionDelegate: AgentDelegate {
     private let asked = MutexBox(initialState: [AgentQuestionRequest]())
-    private let received = MutexBox(initialState: [TranscriptNotice]())
     private let answer: String?
     var questions: Int { asked.withLock { $0.count } }
     var lastQuestion: AgentQuestionRequest? { asked.withLock { $0.last } }
-    var notices: [TranscriptNotice] { received.withLock { $0 } }
     init(answer: String? = "fixture answer") { self.answer = answer }
     func agentDidAskQuestion(_ question: AgentQuestionRequest) async -> String? {
         asked.withLock { $0.append(question) }
         return answer
     }
-    func agentDidReceiveNotice(_ notice: TranscriptNotice) { received.withLock { $0.append(notice) } }
 }
 
 final class PermissionPolicyNativeCallbackTests: XCTestCase {
@@ -94,8 +91,6 @@ final class PermissionPolicyNativeCallbackTests: XCTestCase {
             XCTAssertEqual(delegate.lastQuestion, AgentQuestionRequest(
                 question: "Use it?", type: "approval", options: ["Allow", "Not now"]
             ))
-            server.handleNotification(method: "$/githubLoginUsed", params: .object(["text": .string("Used")]))
-            XCTAssertEqual(delegate.notices, [TranscriptNotice(text: "Used", level: .info)])
         }
     }
 
@@ -109,7 +104,6 @@ final class PermissionPolicyNativeCallbackTests: XCTestCase {
         let turnID = bridge.turnAdmission.currentID
         let question = ACPRequest(id: 1, method: "burin/githubLoginQuestion", params: nil)
         XCTAssertTrue(bridge.acceptsRequest(question, turnID: turnID))
-        XCTAssertTrue(bridge.acceptsNotification(method: "$/githubLoginUsed", params: nil))
         bridge.sessionId = "open"
         XCTAssertFalse(bridge.acceptsRequest(question, turnID: turnID))
     }

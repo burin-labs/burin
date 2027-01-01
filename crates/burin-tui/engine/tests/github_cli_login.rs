@@ -545,10 +545,9 @@ async fn run_probe_in(
             RenderEvent::HostRequest { id, method, params } => transport
                 .pump_host_request(&responder, id, &method, &params)
                 .unwrap(),
-            RenderEvent::Notification { method, params }
+            RenderEvent::Notification { method, .. }
                 if method == burin_tui_protocol::method::GITHUB_LOGIN_USED =>
             {
-                assert_eq!(params["text"], "GitHub access used your gh login");
                 notices += 1;
             }
             RenderEvent::AgentMessageChunk { text: chunk, .. } => text = chunk,
@@ -625,6 +624,7 @@ async fn an_allowed_login_reaches_gh_alone_on_a_harn_that_carries_it() {
         return;
     }
     assert_eq!(probe.gh_grants, 1);
+    assert_eq!(probe.notices, 1, "one first-use notice");
     assert_login_reached_gh_alone(&probe);
 }
 
@@ -640,7 +640,6 @@ fn assert_login_reached_gh_alone(probe: &Probe) {
         probe.auth_token_reads, 1,
         "gh auth token runs once per engine"
     );
-    assert_eq!(probe.notices, 1, "one first-use notice");
     probe.assert_nothing_else_holds_the_login();
 }
 

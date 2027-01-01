@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Settings > Agent: the answer to the question a chat asks about the GitHub login.
 struct GitHubCliLoginRow: View {
-    @State private var isAllowed = GitHubCliLoginSettings.load().decision == .allowed
+    @State private var isAllowed = GitHubCliLoginSettings.isAllowed
     @State private var saveProblem: String?
 
     var body: some View {
@@ -18,12 +18,12 @@ struct GitHubCliLoginRow: View {
                 Text(saveProblem).font(.caption).foregroundColor(BurinColors.warning)
             }
         }
-        .onAppear { isAllowed = GitHubCliLoginSettings.load().decision == .allowed }
+        .onAppear { isAllowed = GitHubCliLoginSettings.isAllowed }
     }
 
     private func save(_ allowed: Bool) {
         do {
-            try GitHubCliLoginSettings.save(allowed ? .allowed : .declined)
+            try GitHubCliLoginSettings.save(allowed: allowed)
             isAllowed = allowed
             saveProblem = nil
         } catch {

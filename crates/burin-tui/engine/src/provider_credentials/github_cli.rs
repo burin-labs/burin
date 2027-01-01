@@ -24,7 +24,6 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use burin_tui_util::github_cli_login::{self, GithubCliLoginDecision};
-use burin_tui_util::localization::Locale;
 use harn_vm::secrets::{RotationHandle, SecretBytes, SecretError, SecretMeta};
 use harn_vm::security::{GrantAudience, GrantSourceSpec, GrantSpec, LauncherEnvironment};
 use zeroize::Zeroizing;
@@ -197,14 +196,10 @@ impl GithubCliLogin {
     }
 
     /// Send the engine's frames one synthetic notice the first time a spawn
-    /// reads the login. It names no value; the apps show it as one quiet
+    /// reads the login. It names no value; the TUI shows it as one quiet
     /// transcript line. Held weakly, so it never keeps the response channel
     /// open past the engine it reports on.
-    pub(crate) fn report_first_use_to(
-        &self,
-        frames: &tokio::sync::mpsc::UnboundedSender<String>,
-        locale: Locale,
-    ) {
+    pub(crate) fn report_first_use_to(&self, frames: &tokio::sync::mpsc::UnboundedSender<String>) {
         let frames = frames.downgrade();
         *self
             .on_first_use
@@ -215,9 +210,7 @@ impl GithubCliLogin {
                     serde_json::json!({
                         "jsonrpc": "2.0",
                         "method": burin_tui_protocol::method::GITHUB_LOGIN_USED,
-                        "params": {
-                            "text": locale.translate("GitHub access used your gh login"),
-                        },
+                        "params": {},
                     })
                     .to_string(),
                 );
