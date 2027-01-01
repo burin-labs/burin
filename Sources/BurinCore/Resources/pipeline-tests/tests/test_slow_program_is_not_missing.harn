@@ -1,0 +1,95 @@
+import { command_run } from "std/command"
+import { with_temp_dir } from "std/testing"
+import {
+  first_program_on_host,
+  logical_command_resolver_install_test_doubles,
+} from "../../pipelines/lib/host/command-resolver"
+import { env_diagnose } from "../../pipelines/lib/host/env-diagnose"
+import { host_process_probe } from "../../pipelines/lib/host/process-probe"
+
+/** Write an executable made-up program and return its path. */
+fn made_up_program(harness: Harness, dir: string, name: string, body: string) -> string {
+  const path = path_join(dir, name)
+  harness.fs.write_text(path, "#!/bin/sh\n" + body + "\n")
+  const chmod = command_run(harness.tools, ["/bin/chmod", "+x", path])
+  assert(chmod.success, "the made-up program must be executable: ${json_stringify(chmod)}")
+  return path
+}
+
+/** The four answers, each from a real program: only an absent one is `missing`. */
+pipeline test_only_an_absent_program_is_missing(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const ask = { argv, timeout_ms ->
+        host_process_probe(harness.tools, dir, {mode: "argv", argv: argv, timeout_ms: timeout_ms})
+          .answer
+      }
+      const quick = made_up_program(harness, dir, "quick", "echo 1.0")
+      const slow = made_up_program(harness, dir, "slow", "sleep 20; echo 1.0")
+      const failing = made_up_program(harness, dir, "failing", "exit 1")
+      const shim = made_up_program(harness, dir, "shim", "echo 'command not found' >&2; exit 127")
+      assert_eq(ask([quick, "--version"], 20000), "answered")
+      assert_eq(ask([slow, "--version"], 500), "no_answer")
+      assert_eq(ask([failing, "--version"], 20000), "failed")
+      assert_eq(ask([shim, "--version"], 20000), "missing")
+      assert_eq(ask([path_join(dir, "absent"), "--version"], 20000), "missing")
+      return nil
+    },
+  )
+}
+
+/**
+ * The fault this guards: the first start of `python3` ran out of time, Burin
+ * took the next name, and the model was told that Python was not found.
+ */
+pipeline test_a_slow_first_choice_is_kept(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const quick = made_up_program(harness, dir, "quick", "echo 1.0")
+      const slow = made_up_program(harness, dir, "slow", "sleep 20; echo 1.0")
+      const absent = path_join(dir, "absent")
+      assert_eq(first_program_on_host(harness.tools, dir, [slow, absent], 500), slow)
+      assert_eq(first_program_on_host(harness.tools, dir, [slow, quick], 500), slow)
+      return nil
+    },
+  )
+}
+
+/** The other direction: absent and failing programs are still passed over. */
+pipeline test_an_absent_or_failing_choice_is_passed_over(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const quick = made_up_program(harness, dir, "quick", "echo 1.0")
+      const failing = made_up_program(harness, dir, "failing", "exit 1")
+      const absent = path_join(dir, "absent")
+      assert_eq(first_program_on_host(harness.tools, dir, [absent, quick], 20000), quick)
+      assert_eq(first_program_on_host(harness.tools, dir, [failing, quick], 20000), quick)
+      assert_eq(first_program_on_host(harness.tools, dir, [failing, absent], 20000), failing)
+      assert_eq(first_program_on_host(harness.tools, dir, [absent], 20000), nil)
+      return nil
+    },
+  )
+}
+
+/** The project diagnosis says "unknown" for a slow program and asks for no repair. */
+pipeline test_the_diagnosis_does_not_call_a_slow_program_missing(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const slow = made_up_program(harness, dir, "slow", "sleep 20; echo Python 3.13.0")
+      harness.fs.write_text(path_join(dir, ".python-version"), "3.13.0\n")
+      harness.fs.write_text(path_join(dir, "Makefile"), "setup:\n\tbrew install python\n")
+      logical_command_resolver_install_test_doubles(harness.runtime, {python: slow})
+      const diagnosis = env_diagnose(harness, dir, "", true)
+      logical_command_resolver_install_test_doubles(harness.runtime, nil)
+      const fact = diagnosis.declared_vs_installed_versions[0]
+      assert_eq(fact?.["status"], "unknown")
+      assert_eq(fact?.["installed"], "unknown")
+      assert_eq(diagnosis.recommendations, [], "nothing to install for an unmeasured version")
+      return nil
+    },
+  )
+}

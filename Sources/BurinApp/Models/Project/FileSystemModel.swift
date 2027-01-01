@@ -925,7 +925,7 @@ extension FileSystemModel {
         if (Self.isRunningUnderXCTest || EditorAutomationSettings.isEnabled) && usesDefaultWorkspaceTrustPrompt {
             if let known { return known }
             if EditorAutomationSettings.isEnabled,
-               EditorAutomationSettings.prompt != nil || StudioReplayAutomation.recordsRun {
+               EditorAutomationSettings.prompt != nil {
                 // Recorded, so the agent's policy reads the same trust the window shows.
                 workspaceTrustStore.setTrustLevel(.trusted, forProjectRoot: root)
                 return .trusted

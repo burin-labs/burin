@@ -52,7 +52,7 @@ class PairReviewService: ObservableObject {
         }
 
         reviewProgress = "Computing diff..."
-        var diff = await gitService.runGit(["diff", "HEAD"], at: root)
+        var diff = await gitService.reviewDiff("HEAD", at: root)
 
         if diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             isReviewing = false

@@ -159,7 +159,7 @@ struct AgentCommandLifecycleCard: View {
                     NotificationCenter.default.post(
                         name: .openFileInEditor,
                         object: nil,
-                        userInfo: ["filePath": path]
+                        userInfo: ["filePath": path, Notification.isFromPerson: true]
                     )
                 }, label: {
                     Text(shortPath(path))

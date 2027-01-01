@@ -622,7 +622,7 @@ fn definition_sites_skip_the_files_the_bundle_already_holds() {
         "HEAD:src/carried.rs:12:pub fn reconcile_budget() {\n",
         "HEAD:src/elsewhere.rs:40:pub fn reconcile_budget() {\n",
     );
-    let sites = definition_sites(raw, &changed, 3);
+    let sites = definition_sites(raw, |path| changed.contains(path), 3);
     assert_eq!(sites.len(), 1, "only the site outside the carried files");
     assert_eq!(sites[0]["path"], json!("src/elsewhere.rs"));
     assert_eq!(sites[0]["number"], json!(40));

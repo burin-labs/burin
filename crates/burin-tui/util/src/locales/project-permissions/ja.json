@@ -31,5 +31,8 @@
   "Permissions saved. Reconnecting to apply them.": "権限を保存しました。適用するために再接続しています。",
   "Project permissions": "プロジェクトの権限",
   "Project permissions were not saved. Reopen this folder to review its access.": "プロジェクトの権限は保存されませんでした。このフォルダを開き直してアクセスを確認してください。",
-  "The project permissions file changed. Review it again before allowing it.": "プロジェクトの権限ファイルが変更されました。許可する前にもう一度確認してください。"
+  "The project permissions file changed. Review it again before allowing it.": "プロジェクトの権限ファイルが変更されました。許可する前にもう一度確認してください。",
+  "{path} leads to a file outside the project and wasn't read.": "{path} はプロジェクト外のファイルを指しているため、読み込まれませんでした。",
+  "{path} wasn't read, because a path rule protects it or a file it imports.": "{path} は、このファイルまたは読み込み先のファイルがパスルールで保護されているため、読み込まれませんでした。",
+  "{path} wasn't read, because the path rules couldn't be checked.": "{path} は、パスルールを確認できなかったため、読み込まれませんでした。"
 }
