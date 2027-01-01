@@ -388,7 +388,7 @@
 "Agent testbench controls" = "Agenten-Testumgebungssteuerung";
 "Agent timeline" = "Agenten-Zeitachse";
 "Agent tokens" = "Agenten-Tokens";
-"Agent transcript" = "Agenten-Transkript";
+"Chat text" = "Chattext";
 "Agent-first mode" = "Agentenorientierter Modus";
 "Agents off" = "Agents aus";
 "Agents ready" = "Agents bereit";
@@ -1366,7 +1366,7 @@
 "Follow" = "Folgen";
 "Follow editor" = "Editor folgen";
 "Font" = "Schriftart";
-"Font scaling" = "Schriftgrößenanpassung";
+"Text sizes" = "Textgrößen";
 "Force push" = "Erzwingen eines Pushs";
 "Forever" = "Für immer";
 "Forget" = "Vergessen";
@@ -2599,7 +2599,9 @@
 "Reset all-time" = "Gesamthistorie zurücksetzen";
 "Reset all-time stats?" = "Gesamtstatistiken zurücksetzen?";
 "Reset everything" = "Alles zurücksetzen";
-"Reset font scaling" = "Schriftskalierung zurücksetzen";
+"Reset text sizes" = "Textgrößen zurücksetzen";
+"Editor text" = "Editortext";
+"Editor and chat text sizes are relative to the whole app." = "Die Textgrößen von Editor und Chat gelten relativ zur gesamten App.";
 "Reset parse-time samples" = "Parsezeit-Beispiele zurücksetzen";
 "Reset session" = "Sitzung zurücksetzen";
 "Reset session stats?" = "Sitzungsstatistiken zurücksetzen?";
@@ -3352,7 +3354,7 @@
 "Type to search symbols" = "Symbole suchen";
 "Type:" = "Typ:";
 "Typed atom conflict" = "Konflikt mit typisierten Atomen";
-"UI chrome" = "UI-Chrome";
+"Whole app" = "Gesamte App";
 "UI font:" = "UI-Schriftart:";
 "URL" = "URL";
 "URL is required" = "URL ist erforderlich";

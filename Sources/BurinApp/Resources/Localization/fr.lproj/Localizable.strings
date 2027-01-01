@@ -388,7 +388,7 @@
 "Agent testbench controls" = "Commandes du banc de test de l’agent";
 "Agent timeline" = "Chronologie de l'agent";
 "Agent tokens" = "Jetons de l'agent";
-"Agent transcript" = "Transcription de l'agent";
+"Chat text" = "Texte du chat";
 "Agent-first mode" = "Mode agent d'abord";
 "Agents off" = "Agents désactivés";
 "Agents ready" = "Agents prêts";
@@ -1366,7 +1366,7 @@
 "Follow" = "Suivre";
 "Follow editor" = "Suivre l’éditeur";
 "Font" = "Police";
-"Font scaling" = "Mise à l’échelle de la police";
+"Text sizes" = "Tailles du texte";
 "Force push" = "Forcer le push";
 "Forever" = "Toujours";
 "Forget" = "Oublier";
@@ -2599,7 +2599,9 @@
 "Reset all-time" = "Réinitialiser tout l'historique";
 "Reset all-time stats?" = "Réinitialiser les statistiques de tout l'historique ?";
 "Reset everything" = "Tout réinitialiser";
-"Reset font scaling" = "Réinitialiser l'échelle de la police";
+"Reset text sizes" = "Réinitialiser les tailles du texte";
+"Editor text" = "Texte de l’éditeur";
+"Editor and chat text sizes are relative to the whole app." = "Les tailles du texte de l’éditeur et du chat sont relatives à toute l’app.";
 "Reset parse-time samples" = "Réinitialiser les échantillons du temps d'analyse";
 "Reset session" = "Réinitialiser la session";
 "Reset session stats?" = "Réinitialiser les statistiques de la session ?";
@@ -3352,7 +3354,7 @@
 "Type to search symbols" = "Tapez pour rechercher des symboles";
 "Type:" = "Type :";
 "Typed atom conflict" = "Conflit d’atome typé";
-"UI chrome" = "Chromes de l’interface";
+"Whole app" = "Toute l’app";
 "UI font:" = "Police de l’interface :";
 "URL" = "URL";
 "URL is required" = "L’URL est requise";

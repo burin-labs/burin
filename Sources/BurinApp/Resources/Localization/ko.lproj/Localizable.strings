@@ -388,7 +388,7 @@
 "Agent testbench controls" = "에이전트 테스트벤치 컨트롤";
 "Agent timeline" = "에이전트 타임라인";
 "Agent tokens" = "에이전트 토큰";
-"Agent transcript" = "에이전트 대화 내용";
+"Chat text" = "채팅 텍스트";
 "Agent-first mode" = "에이전트 우선 모드";
 "Agents off" = "에이전트 꺼짐";
 "Agents ready" = "에이전트 준비됨";
@@ -1366,7 +1366,7 @@
 "Follow" = "따라가기";
 "Follow editor" = "에디터 따라가기";
 "Font" = "글꼴";
-"Font scaling" = "글꼴 크기 조정";
+"Text sizes" = "텍스트 크기";
 "Force push" = "강제 푸시";
 "Forever" = "영구적으로";
 "Forget" = "잊기";
@@ -2599,7 +2599,9 @@
 "Reset all-time" = "전체 기록 재설정";
 "Reset all-time stats?" = "전체 기록 통계를 재설정하시겠습니까?";
 "Reset everything" = "모든 항목 재설정";
-"Reset font scaling" = "글꼴 크기 조정 재설정";
+"Reset text sizes" = "텍스트 크기 재설정";
+"Editor text" = "에디터 텍스트";
+"Editor and chat text sizes are relative to the whole app." = "에디터와 채팅의 텍스트 크기는 앱 전체 크기를 기준으로 합니다.";
 "Reset parse-time samples" = "파싱 시간 샘플 재설정";
 "Reset session" = "세션 재설정";
 "Reset session stats?" = "세션 통계를 재설정하시겠습니까?";
@@ -3352,7 +3354,7 @@
 "Type to search symbols" = "기호를 검색하려면 입력하세요";
 "Type:" = "유형:";
 "Typed atom conflict" = "입력된 원자 충돌";
-"UI chrome" = "인터페이스 요소";
+"Whole app" = "앱 전체";
 "UI font:" = "UI 글꼴:";
 "URL" = "URL";
 "URL is required" = "URL이 필요합니다";

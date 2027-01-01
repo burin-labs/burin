@@ -20,16 +20,19 @@ extension SettingsView {
         }
 
         Section {
-            zoomControl(String(localized: "UI chrome"), .ui)
-            zoomControl(String(localized: "Editor"), .editor)
-            zoomControl(String(localized: "Agent transcript"), .agentTranscript)
+            zoomControl(String(localized: "Whole app"), .ui)
+            zoomControl(String(localized: "Editor text"), .editor)
+            zoomControl(String(localized: "Chat text"), .agentTranscript)
 
-            Button("Reset font scaling") {
+            Button("Reset text sizes") {
                 BurinZoom.shared.reset()
             }
             .buttonStyle(.burinStandard)
         } header: {
             SettingsSectionHeader(SettingsRow.fontScaling.title, anchor: .row(.fontScaling))
+        } footer: {
+            Text("Editor and chat text sizes are relative to the whole app.")
+                .font(.burin(BurinFontSize.label))
         }
 
         Section {

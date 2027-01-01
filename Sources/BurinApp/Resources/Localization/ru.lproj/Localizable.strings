@@ -387,7 +387,7 @@
 "Agent testbench controls" = "Элементы управления тестовым стендом агента";
 "Agent timeline" = "Временная шкала агента";
 "Agent tokens" = "Токены агента";
-"Agent transcript" = "Транскрипт агента";
+"Chat text" = "Текст чата";
 "Agent-first mode" = "Режим с приоритетом агента";
 "Agents off" = "Агенты выключены";
 "Agents ready" = "Агенты готовы";
@@ -1365,7 +1365,7 @@
 "Follow" = "Следовать";
 "Follow editor" = "Следовать за редактором";
 "Font" = "Шрифт";
-"Font scaling" = "Масштаб шрифта";
+"Text sizes" = "Размеры текста";
 "Force push" = "Принудительно отправить";
 "Forever" = "Навсегда";
 "Forget" = "Забыть";
@@ -2599,7 +2599,9 @@
 "Reset all-time" = "Сбросить за всё время";
 "Reset all-time stats?" = "Сбросить статистику за всё время?";
 "Reset everything" = "Сбросить всё";
-"Reset font scaling" = "Сбросить масштаб шрифта";
+"Reset text sizes" = "Сбросить размеры текста";
+"Editor text" = "Текст редактора";
+"Editor and chat text sizes are relative to the whole app." = "Размеры текста редактора и чата задаются относительно всего приложения.";
 "Reset parse-time samples" = "Сбросить образцы времени разбора";
 "Reset session" = "Сбросить сеанс";
 "Reset session stats?" = "Сбросить статистику сеанса?";
@@ -3352,7 +3354,7 @@
 "Type to search symbols" = "Введите, чтобы найти символы";
 "Type:" = "Тип:";
 "Typed atom conflict" = "Конфликт типизированного атома";
-"UI chrome" = "Оформление интерфейса";
+"Whole app" = "Всё приложение";
 "UI font:" = "Шрифт интерфейса:";
 "URL" = "URL";
 "URL is required" = "Требуется URL";
