@@ -281,24 +281,15 @@ struct EditorView: View {
         }
     }
 
-    private var editorContentWithZoomCommands: some View {
+    private var editorContentWithHandoffCommand: some View {
         editorModeContainer
-        .onReceive(NotificationCenter.default.publisher(for: .zoomIn)) { _ in
-            BurinZoom.shared[.ui] += 1
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .zoomOut)) { _ in
-            BurinZoom.shared[.ui] -= 1
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .zoomReset)) { _ in
-            BurinZoom.shared[.ui] = 0
-        }
         .onReceive(NotificationCenter.default.publisher(for: .openRepoWithHandoff)) { _ in
             handleOpenHandoffCommandSelection()
         }
     }
 
     private var editorContentWithLayoutPersistence: some View {
-        editorContentWithZoomCommands
+        editorContentWithHandoffCommand
         // Once per drag, after it settles: saving updates window state.
         .onReceive(paneSizes.objectWillChange.debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)) { _ in
             saveLayoutDimensions()

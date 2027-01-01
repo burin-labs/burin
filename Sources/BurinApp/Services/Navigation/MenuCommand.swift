@@ -90,6 +90,13 @@ enum MenuCommand {
             NotificationCenter.default.post(name: .findInFile, object: nil)
             return
         }
+        // The zoom is the whole app's. Posted, every open window would take a step.
+        switch name {
+        case .zoomIn: BurinZoom.shared[.ui] += 1; return
+        case .zoomOut: BurinZoom.shared[.ui] -= 1; return
+        case .zoomReset: BurinZoom.shared[.ui] = 0; return
+        default: break
+        }
         switch KeybindingAction.behindMenuItem(name)?.route {
         case .debugger(let command):
             command.perform()
