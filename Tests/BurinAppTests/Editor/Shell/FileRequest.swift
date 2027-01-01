@@ -1,3 +1,4 @@
+import BurinCore
 import Foundation
 @testable import BurinApp
 
@@ -50,5 +51,20 @@ final class FileRequest {
     var report: String {
         note("the end")
         return steps.joined(separator: "; ")
+    }
+}
+
+extension CrashCopies {
+    /// The files below `folder` a crash would leave a copy of now.
+    static func files(in folder: URL) -> [String] {
+        shared.finish()
+        let copies = URL(fileURLWithPath: BurinPlatformPaths.burinFile("recovery/unsaved"))
+        let all = (try? FileManager.default.contentsOfDirectory(at: copies, includingPropertiesForKeys: nil)) ?? []
+        return all.compactMap { url in
+            guard let data = try? Data(contentsOf: url),
+                  let copy = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let path = copy["path"] as? String, path.hasPrefix(folder.path) else { return nil }
+            return URL(fileURLWithPath: path).lastPathComponent
+        }.sorted()
     }
 }

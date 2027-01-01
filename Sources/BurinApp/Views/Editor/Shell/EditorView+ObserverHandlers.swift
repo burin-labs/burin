@@ -82,6 +82,8 @@ extension EditorView {
 
     func resetEditorStateForWorkspaceSwitch() {
         openDocuments.closeAll()
+        // Edits just given up must not be offered after a crash.
+        UnsavedChangesManager.shared.updateCrashCopies()
         openTabPaths = []
         pinnedTabPaths = []
         previewTabPath = nil

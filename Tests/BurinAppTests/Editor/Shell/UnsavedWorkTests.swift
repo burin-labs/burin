@@ -130,6 +130,27 @@ final class UnsavedWorkTests: XCTestCase {
         XCTAssertEqual(text("one/notes.txt"), "saved")
     }
 
+    func testTextGivenUpIsNotOfferedAfterACrashWhileTheNextProjectOpens() throws {
+        let window = try open("one")
+        try edit(window, "one/notes.txt")
+        UnsavedChangesManager.shared.updateCrashCopies()
+        XCTAssertEqual(CrashCopies.files(in: directory), ["notes.txt"])
+
+        let (gate, slow) = (Gate(), ProjectServices.at(path("two")))
+        let sweep = slow.chatHistory.retentionSweeper
+        slow.chatHistory.retentionSweeper = { root in
+            await gate.pass()
+            return try await sweep(root)
+        }
+        answer = .discard
+        XCTAssertTrue(window.files.openFolder(at: path("two")))
+        wait { gate.isWaiting }
+        XCTAssertNotNil(window.services.conversation.openingWorkspace, "the project was open already")
+        XCTAssertEqual(CrashCopies.files(in: directory), [])
+        gate.letGo()
+        wait { window.services.conversation.openingWorkspace == nil }
+    }
+
     func testStayingKeepsTheWorktreeThatIsOpen() {
         let files = FileSystemModel()
         XCTAssertTrue(files.openFolder(at: path("one")))
@@ -472,10 +493,13 @@ final class UnsavedWorkTests: XCTestCase {
         XCTAssertTrue(window.services.documents.isInWindow)
         XCTAssertEqual(asked.count, 2)
         XCTAssertEqual(unsaved(window), ["edited"])
+        UnsavedChangesManager.shared.updateCrashCopies()
+        XCTAssertEqual(CrashCopies.files(in: directory), ["notes.txt"])
 
         answer = .discard
         button.performClick(nil)
         settle(0.5)
+        XCTAssertEqual(CrashCopies.files(in: directory), [], "a crash would offer what was given up")
         XCTAssertFalse(window.services.documents.isInWindow)
         XCTAssertEqual(asked.count, 3)
         XCTAssertFalse(UnsavedChangesManager.shared.hasUnsavedChanges, "quitting would ask again")

@@ -60,7 +60,10 @@ final class EditorServices: ObservableObject {
         if conversation.isProcessing { conversation.cancelCurrentOperation() }
         // Quitting must not ask again about edits just given up, but has to
         // about those nobody was asked about.
-        if didAnswerForEdits { documents.closeAll() }
+        if didAnswerForEdits {
+            documents.closeAll()
+            UnsavedChangesManager.shared.updateCrashCopies()
+        }
         documents.isInWindow = false
     }
 }
