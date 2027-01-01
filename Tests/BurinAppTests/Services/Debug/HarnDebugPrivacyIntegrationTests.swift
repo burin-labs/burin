@@ -23,7 +23,11 @@ final class HarnDebugPrivacyIntegrationTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("debug-provider-privacy-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root.path)
+        defer {
+            WorkspaceTrustStore.shared.forget(projectRoot: root.path)
+            try? FileManager.default.removeItem(at: root)
+        }
         let receipt = root.appendingPathComponent("requests.json")
         let fixture = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
