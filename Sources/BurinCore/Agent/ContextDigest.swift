@@ -26,6 +26,8 @@ public struct ContextDigest: Codable, Identifiable, Sendable {
     public var language: String
     public var taskType: String
     public var directory: String?
+    /// The folders a summary shared by several folders was built from.
+    public var sourceDirectories: [String]?
 
     /// The markdown body — this IS the context injected into the agent prompt.
     /// Contains: imports, patterns, validation commands, known gotchas, etc.
@@ -37,7 +39,7 @@ public struct ContextDigest: Codable, Identifiable, Sendable {
 
     public init(
         id: String, name: String, language: String, taskType: String,
-        directory: String? = nil, body: String = "",
+        directory: String? = nil, sourceDirectories: [String]? = nil, body: String = "",
         testCommand: String? = nil, pipelineName: String? = nil
     ) {
         self.id = id
@@ -45,6 +47,7 @@ public struct ContextDigest: Codable, Identifiable, Sendable {
         self.language = language
         self.taskType = taskType
         self.directory = directory
+        self.sourceDirectories = sourceDirectories
         self.body = body
         self.testCommand = testCommand
         self.pipelineName = pipelineName
@@ -58,12 +61,13 @@ public struct ContextDigest: Codable, Identifiable, Sendable {
         language = try container.decode(String.self, forKey: .language)
         taskType = try container.decode(String.self, forKey: .taskType)
         directory = try container.decodeIfPresent(String.self, forKey: .directory)
+        sourceDirectories = try container.decodeIfPresent([String].self, forKey: .sourceDirectories)
         body = try container.decodeIfPresent(String.self, forKey: .body) ?? ""
         testCommand = try container.decodeIfPresent(String.self, forKey: .testCommand)
         pipelineName = try container.decodeIfPresent(String.self, forKey: .pipelineName)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, language, taskType, directory, body, testCommand, pipelineName
+        case id, name, language, taskType, directory, sourceDirectories, body, testCommand, pipelineName
     }
 }

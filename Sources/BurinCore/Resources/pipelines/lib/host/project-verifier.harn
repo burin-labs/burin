@@ -37,19 +37,6 @@ pub type HostCheckProgress = {
 }
 
 /**
- * Execute a harness-resolved project verifier under Burin's shared command
- * policy. Resolver trust selects the command; this boundary still preserves the
- * universal credential, egress, consent, and catastrophic-command guards.
- */
-pub fn host_project_verifier_exec(
-  harness: Harness,
-  command: string,
-  session_id: string = "",
-) -> ProcessExecutionResult {
-  return host_project_verifier_run(harness, {mode: "shell", command: command}, session_id)
-}
-
-/**
  * The same boundary for a full process request: argv or shell, a working
  * directory, environment additions, and a `timeout_ms` after which the command
  * comes back `timed_out` (default `HOST_CHECK_WALL_LIMIT_MS`). The request runs

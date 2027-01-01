@@ -31,17 +31,14 @@ import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { gateReadFile, gateReadRoots, gateReadsName, requireEvidence } from "./lib/gate-evidence.ts"
+import { requireEvidence } from "./lib/gate-evidence.ts"
 
-const GATE = "check-tool-name-references"
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ROOT_DIR = path.resolve(SCRIPT_DIR, "..")
-const CATALOG_LAUNCHER = path.resolve(ROOT_DIR, gateReadFile(GATE, "runtimeLauncher"))
-const CATALOG_PRODUCER = path.resolve(ROOT_DIR, gateReadFile(GATE, "toolCatalogProducer"))
-const [PIPELINES_REL] = gateReadRoots(GATE)
-const PIPELINES_DIR = path.resolve(ROOT_DIR, PIPELINES_REL)
-/** Every suffix this gate declared it reads under the pipelines tree. */
-const readsPipelineFile = (name: string): boolean => gateReadsName(GATE, PIPELINES_REL, name)
+const CATALOG_LAUNCHER = path.join(ROOT_DIR, "scripts/harnw")
+const CATALOG_PRODUCER = path.join(ROOT_DIR, "scripts/generate-tool-side-effects.harn")
+const PIPELINES_DIR = path.join(ROOT_DIR, "Sources/BurinCore/Resources/pipelines")
+const readsPipelineFile = (name: string): boolean => name.endsWith(".harn") || name.endsWith(".harn.prompt")
 
 interface Catalog {
   canonical_surface: string[]
@@ -784,15 +781,9 @@ function checkPromptAssetExamples(): Issue[] {
  * was skipped, which is how a model-facing `create({...})` example would
  * never have been asked "is this a real tool?".
  *
- * Harn language docs (`harn-quickref.harn.prompt`) teach `map({`, `filter({`,
- * and `spawn_agent({` as language/stdlib — not Burin agent tools. Skip that
- * generated file. Also skip lambda/HOF shape `{ ident ->` so a glob
- * `.filter({ line ->` example is not a fake tool.
+ * Skip lambda/HOF shape `{ ident ->` so a glob `.filter({ line ->` example is
+ * not a fake tool.
  */
-function isHarnLanguagePrompt(file: string): boolean {
-  return file.endsWith("harn-quickref.harn.prompt")
-}
-
 function looksLikeToolCallArgs(source: string, callIndex: number, matched: string): boolean {
   const brace = callIndex + matched.length - 1
   const bodyStart = source.slice(brace + 1)
@@ -805,22 +796,20 @@ function unknownPromptToolCallsIn(
   registered: Set<string>,
 ): Issue[] {
   const issues: Issue[] = []
-  if (!isHarnLanguagePrompt(file)) {
-    for (const call of source.matchAll(/\b([a-z_][a-z0-9_]*)\s*\(\s*\{/g)) {
-      const ident = call[1]
-      const editAction = EDIT_ACTIONS_THAT_ARE_NOT_TOOLS.has(ident)
-      if (isPromptToolName(ident, registered) || TOOL_CALL_PLACEHOLDERS.has(ident)) continue
-      if (!looksLikeToolCallArgs(source, call.index ?? 0, call[0])) continue
-      issues.push({
-        severity: "error",
-        file,
-        line: (source.slice(0, call.index).match(/\n/g) ?? []).length + 1,
-        message: editAction
-          ? `${ident}({...}) is an edit action; call edit with action: "${ident}" instead.`
-          : `${ident}({...}) names a tool that is not in the registered surface. ` +
-            `This check is not suppressible: prompt copy may mention tools, not invent them.`,
-      })
-    }
+  for (const call of source.matchAll(/\b([a-z_][a-z0-9_]*)\s*\(\s*\{/g)) {
+    const ident = call[1]
+    const editAction = EDIT_ACTIONS_THAT_ARE_NOT_TOOLS.has(ident)
+    if (isPromptToolName(ident, registered) || TOOL_CALL_PLACEHOLDERS.has(ident)) continue
+    if (!looksLikeToolCallArgs(source, call.index ?? 0, call[0])) continue
+    issues.push({
+      severity: "error",
+      file,
+      line: (source.slice(0, call.index).match(/\n/g) ?? []).length + 1,
+      message: editAction
+        ? `${ident}({...}) is an edit action; call edit with action: "${ident}" instead.`
+        : `${ident}({...}) names a tool that is not in the registered surface. ` +
+          `This check is not suppressible: prompt copy may mention tools, not invent them.`,
+    })
   }
   issues.push(...checkEditActionOfferedAsTool(file, source, registered))
   return issues

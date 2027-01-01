@@ -431,18 +431,7 @@ extension HarnHostServer {
                 .trimmingCharacters(in: .whitespacesAndNewlines) else {
             return .string("")
         }
-        if remote.hasPrefix("git@github.com:") {
-            let stripped = String(remote.dropFirst("git@github.com:".count))
-                .replacingOccurrences(of: ".git", with: "")
-            return .string(stripped)
-        }
-        guard let url = URL(string: remote), url.host == "github.com" else {
-            return .string("")
-        }
-        let path = url.path
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .replacingOccurrences(of: ".git", with: "")
-        return .string(path)
+        return .string(GitHubRemote.repository(ofAddress: remote) ?? "")
     }
 
     private func handlePRMonitorScheduleISO(params: ACPValue) -> ACPValue {

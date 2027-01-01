@@ -15,7 +15,6 @@ import os
 import LSPClient
 
 let harnSidebarLogger = Logger(subsystem: "com.burin.code", category: "HarnSidebar")
-let minimumJSONCLIVersion = HarnSemanticVersion(major: 0, minor: 7, patch: 22)
 let trustRecordDisplayLimit = 500
 
 private let defaultHarnBinaryResolver: @Sendable (String) -> String? = { projectRoot in
@@ -134,8 +133,6 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
 
     var projectRoot: String?
     private var startedProcess: Process?
-    var cliOutputMode: HarnCLIOutputMode = .unresolved
-    var didEmitLegacyFallbackWarning = false
     var hitlRequestsByID: [String: HitlRequestSummary] = [:]
     var handoffEventsByID: [String: HandoffEventEntry] = [:]
     var handoffActionsByID: [String: PersonaHandoffActionRecord] = [:]
@@ -324,11 +321,6 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
         dlqFilterTimeWindow = .all
     }
 
-    var selectedTrustRecord: TrustRecordSummary? {
-        guard let selectedTrustRecordID else { return nil }
-        return trustRecords.first(where: { $0.id == selectedTrustRecordID })
-    }
-
     var selectedRunSpanState: RunSpanLoadState {
         guard let selectedRun else { return .idle }
         return spanStateByEventID[selectedRun.eventId] ?? .idle
@@ -376,8 +368,6 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
         selectedRunID = nil
         selectedDlqEntryID = nil
         selectedTrustRecordID = nil
-        cliOutputMode = .unresolved
-        didEmitLegacyFallbackWarning = false
         hitlRequestsByID = [:]
         handoffEventsByID = [:]
         handoffActionStore = projectRoot.map(PersonaHandoffActionStore.init(projectRoot:))
@@ -413,14 +403,8 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
         clearSpanCache()
 
         let environment = environmentProvider(projectRoot)
-        let outputMode = await ensureCLIOutputMode(
-            binaryPath: binaryPath,
-            projectRoot: projectRoot,
-            environment: environment
-        )
 
         guard let inspectResult = await loadInspectResult(
-            mode: outputMode,
             binaryPath: binaryPath,
             projectRoot: projectRoot,
             environment: environment
@@ -457,7 +441,6 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
         workerQueues = queueResult?.workerQueues ?? []
 
         guard let dlqResult = await loadDLQResult(
-            mode: outputMode,
             binaryPath: binaryPath,
             projectRoot: projectRoot,
             environment: environment
@@ -566,15 +549,9 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
         }
 
         let environment = environmentProvider(projectRoot)
-        let outputMode = await ensureCLIOutputMode(
-            binaryPath: binaryPath,
-            projectRoot: projectRoot,
-            environment: environment
-        )
 
         guard let replayResult = await loadReplayResult(
             eventID: eventID,
-            mode: outputMode,
             binaryPath: binaryPath,
             projectRoot: projectRoot,
             environment: environment

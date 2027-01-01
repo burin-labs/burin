@@ -249,56 +249,6 @@ struct HarnWorkerQueueSummary: Identifiable, Equatable {
     var id: String { queue }
 }
 
-struct HarnSemanticVersion: Comparable, Equatable {
-    let major: Int
-    let minor: Int
-    let patch: Int
-
-    var text: String { "\(major).\(minor).\(patch)" }
-
-    static func < (lhs: HarnSemanticVersion, rhs: HarnSemanticVersion) -> Bool {
-        if lhs.major != rhs.major {
-            return lhs.major < rhs.major
-        }
-        if lhs.minor != rhs.minor {
-            return lhs.minor < rhs.minor
-        }
-        return lhs.patch < rhs.patch
-    }
-
-    static func parse(from text: String) -> HarnSemanticVersion? {
-        let pattern = #"(\d+)\.(\d+)\.(\d+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard
-            let match = regex.firstMatch(in: text, range: nsRange),
-            match.numberOfRanges == 4,
-            let major = intCapture(match.range(at: 1), in: text),
-            let minor = intCapture(match.range(at: 2), in: text),
-            let patch = intCapture(match.range(at: 3), in: text)
-        else {
-            return nil
-        }
-        return HarnSemanticVersion(major: major, minor: minor, patch: patch)
-    }
-
-    private static func intCapture(_ range: NSRange, in text: String) -> Int? {
-        guard
-            let swiftRange = Range(range, in: text),
-            let value = Int(text[swiftRange])
-        else {
-            return nil
-        }
-        return value
-    }
-}
-
-enum HarnCLIOutputMode: Equatable {
-    case unresolved
-    case json(version: HarnSemanticVersion?)
-    case legacy(version: HarnSemanticVersion?)
-}
-
 struct HarnSidebarInspectResult {
     let snapshotStatus: String?
     let bind: String?

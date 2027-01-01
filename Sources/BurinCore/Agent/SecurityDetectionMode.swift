@@ -25,8 +25,4 @@ public enum SecurityDetectionMode: String, Sendable, CaseIterable, Equatable {
 
     /// UserDefaults key the GUI persists the selection under.
     public static let defaultsKey = "burin_securityDetectionMode"
-
-    /// UserDefaults key for the optional Harn guard catalog id used by
-    /// `local-ml` mode.
-    public static let guardModelDefaultsKey = "burin_securityGuardModel"
 }

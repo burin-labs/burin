@@ -2,7 +2,7 @@
 //  HarnHostServer+EditPrimitives.swift
 //  BurinCore
 //
-//  Workspace validation, append-only JSONL logging and cache invalidation.
+//  Workspace validation and cache invalidation.
 //
 
 import Foundation
@@ -64,48 +64,6 @@ extension HarnHostServer {
         }
     }
 
-    // MARK: - workspace.append_jsonl
-
-    /// Append a single JSON-serializable record as a line to `path`. Used
-    /// by the patch-diff learnings logger; failure to write is signalled
-    /// via `success: false` but never throws, matching the opportunistic
-    /// semantics the caller expects.
-    func handleWorkspaceAppendJSONL(params: ACPValue) -> ACPValue {
-        let rawPath = params.objectValue?["path"]?.stringValue ?? ""
-        let record = params.objectValue?["record"] ?? params.objectValue?["data"] ?? .null
-        guard !rawPath.isEmpty, case .object = record else {
-            return .object(["success": .bool(false), "message": .string("missing path or record")])
-        }
-        let fullPath = Self.expandTildePath(rawPath, root: environment.projectRoot)
-        let directory = (fullPath as NSString).deletingLastPathComponent
-        try? FileManager.default.createDirectory(
-            atPath: directory, withIntermediateDirectories: true
-        )
-        guard let jsonObject = record.jsonObject,
-              let data = try? JSONSerialization.data(
-            withJSONObject: jsonObject, options: [.sortedKeys]
-        ), let jsonLine = String(data: data, encoding: .utf8) else {
-            return .object(["success": .bool(false), "message": .string("failed to encode record")])
-        }
-        let line = jsonLine + "\n"
-        let fileURL = URL(fileURLWithPath: fullPath)
-        if let handle = try? FileHandle(forWritingTo: fileURL) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: Data(line.utf8))
-            return .object(["success": .bool(true)])
-        }
-        do {
-            try line.write(toFile: fullPath, atomically: true, encoding: .utf8)
-            return .object(["success": .bool(true)])
-        } catch {
-            return .object([
-                "success": .bool(false),
-                "message": .string(error.localizedDescription)
-            ])
-        }
-    }
-
     // MARK: - workspace.invalidate_caches
 
     /// Drop Swift-side read caches for `path` so a subsequent `read_text`
@@ -131,21 +89,5 @@ extension HarnHostServer {
         }
         environment.notifyFilesChanged([fullPath])
         return .object(["success": .bool(true)])
-    }
-
-    // MARK: - helpers
-
-    /// Expand a leading `~` to the user's home directory and resolve any
-    /// other path relative to the project root. JSONL callers use `~`
-    /// paths for learnings logs stored outside the workspace.
-    static func expandTildePath(_ path: String, root: String) -> String {
-        guard !path.isEmpty else { return root }
-        if path.hasPrefix("~") {
-            return (path as NSString).expandingTildeInPath
-        }
-        if path.hasPrefix("/") {
-            return path
-        }
-        return resolvePath(path, root: root)
     }
 }

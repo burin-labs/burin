@@ -21,8 +21,4 @@ struct EditorSelection: Equatable, Hashable {
     var range: NSRange {
         NSRange(location: location, length: length)
     }
-
-    var isCaret: Bool {
-        length == 0
-    }
 }

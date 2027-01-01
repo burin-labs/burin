@@ -11,7 +11,7 @@ import SwiftUI
 
 struct GitHubPRListView: View {
     @ObservedObject var gitHubService: GitHubService
-    @Binding var selectedPR: GitHubPR?
+    let projectRoot: String?
 
     @State private var filterState: PRState = .open
     @State private var filterAuthor: String = ""
@@ -30,6 +30,13 @@ struct GitHubPRListView: View {
             } else {
                 prList
             }
+        }
+        .task(id: projectRoot) {
+            guard let projectRoot,
+                  gitHubService.projectRoot != projectRoot || gitHubService.pullRequests.isEmpty else { return }
+            await gitHubService.detectRepo(projectRoot: projectRoot)
+            guard !Task.isCancelled else { return }
+            await gitHubService.fetchPRs()
         }
     }
 
@@ -92,10 +99,10 @@ struct GitHubPRListView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 ForEach(gitHubService.pullRequests) { pr in
-                    PRRowView(pr: pr, isSelected: selectedPR?.id == pr.id)
+                    PRRowView(pr: pr)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            selectedPR = pr
+                            gitHubService.open(pr)
                         }
                 }
             }
@@ -158,6 +165,8 @@ struct GitHubPRListView: View {
 
     private func refresh() {
         Task {
+            // The project's remote may be another one by now.
+            if let projectRoot { await gitHubService.detectRepo(projectRoot: projectRoot) }
             await gitHubService.fetchPRs(
                 state: filterState,
                 author: filterAuthor.isEmpty ? nil : filterAuthor
@@ -170,7 +179,6 @@ struct GitHubPRListView: View {
 
 struct PRRowView: View {
     let pr: GitHubPR
-    let isSelected: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -219,8 +227,6 @@ struct PRRowView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(isSelected ? BurinColors.accentOverlay : Color.clear)
-        .continuousCornerRadius(BurinCornerRadius.md)
     }
 }
 

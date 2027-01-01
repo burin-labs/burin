@@ -131,9 +131,14 @@ fn submit_prompt_with_checkpoint_policy(
         if command.is_empty() {
             return Ok(());
         }
-        app.composer.take();
+        app.composer.take_command();
         app.composer_menu = None;
         super::bang::run_shell_passthrough(app, &command);
+        return Ok(());
+    }
+    let is_command = parse(&app.composer.text()).is_some();
+    if !is_command && super::image::images_need_another_model(app) {
+        super::image::offer_image_model(app, transport);
         return Ok(());
     }
     // Read chip metadata before `take()` clears it. Slash commands consume
@@ -147,7 +152,11 @@ fn submit_prompt_with_checkpoint_policy(
     } else {
         None
     };
-    let text = app.composer.take();
+    let text = if is_command {
+        app.composer.take_command()
+    } else {
+        app.composer.take()
+    };
     // The raw typed line, captured before any images-only label substitution
     // so history stores exactly what the user typed (#4051).
     let typed_prompt = text.clone();

@@ -32,7 +32,11 @@ struct ContextInspectorView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                readinessSurface
+                if let readiness {
+                    readinessSurface(readiness)
+                } else {
+                    readinessPlaceholder
+                }
                 contextProfileSection
                 inspectorHeader
                 if let snapshot = contextSnapshot {
@@ -138,9 +142,20 @@ struct ContextInspectorView: View {
         contextProfile = summary
     }
 
-    private var readinessSurface: some View {
-        let snapshot = readiness ?? ProjectContextReadiness.capture(projectRoot: projectRoot)
-        return VStack(alignment: .leading, spacing: 12) {
+    private var readinessPlaceholder: some View {
+        HStack(spacing: 8) {
+            Text("Context Readiness")
+                .font(.burin(BurinFontSize.body, weight: .semibold))
+            ProgressView().controlSize(.small)
+            Spacer()
+        }
+        .padding(12)
+        .background(BurinColors.sectionBackground)
+        .continuousCornerRadius(BurinCornerRadius.sm)
+    }
+
+    private func readinessSurface(_ snapshot: ProjectContextReadiness) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 8) {
@@ -334,6 +349,10 @@ struct ContextInspectorView: View {
     }
 
     private func reloadSnapshot() async {
+        // Loading the memories takes longer, so show the rest first.
+        if readiness == nil {
+            readiness = await ProjectContextReadiness.capture(projectRoot: projectRoot, librarianRegistry: nil)
+        }
         let registry = await LibrarianRegistryBuilder.makeAppRegistry()
         await reloadReadiness(registry: registry)
         let snapshots = await registry.query(

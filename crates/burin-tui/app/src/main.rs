@@ -283,6 +283,7 @@ fn main() -> Result<()> {
     // no profile (bc#8381). Intercepted here for the same reason `headless`
     // is: the interactive parser would reject the subcommand.
     if let Some(request) = acp_serve_request(std::env::args())? {
+        request.require_same_version(burin_tui_app::build_info::version())?;
         burin_tui_util::mutation_receipt::declare_invocation("ide", "");
         let engine_config =
             burin_tui_engine::EngineConfig::from_process_with_budget_sandbox_profile_and_mode(
@@ -332,6 +333,9 @@ fn main() -> Result<()> {
     let session_config = load_session_config();
     let model_selection = model_selection_config::load_and_apply_process_environment();
     let credential_store = ProviderCredentialStore::default_durable_source();
+    // A user-created linked worktree has no creation callback. Record its
+    // inherited trust before anything reads the folder's settings.
+    let _ = burin_tui_permissions::discover_worktree_trust(&workspace.root.to_string_lossy());
     let hosted_credential = burin_tui_util::model_catalog::ProviderCatalog::load_for_project(
         &workspace.root.to_string_lossy(),
     )
@@ -350,6 +354,7 @@ fn main() -> Result<()> {
     let mut local_model_notice = None;
     let mut local_startup_model = None;
     let mut model_suggestion = None;
+    let mut awaits_folder_keys = false;
     let offline_demo = if parsed_startup_args.allows_automatic_first_run() && !has_explicit_runtime
     {
         let progress = StartupProgressLine::show("Checking for AI on this device...".into());
@@ -376,6 +381,10 @@ fn main() -> Result<()> {
                 model_suggestion = Some(route);
                 None
             }
+            burin_tui_app::first_run::LocalStartup::AwaitsFolderKeys => {
+                awaits_folder_keys = true;
+                None
+            }
         }
     } else {
         None
@@ -384,9 +393,6 @@ fn main() -> Result<()> {
     // thread, since the engine reads them at startup. Safe: single-threaded
     // setup, no engine task yet.
     let project_root = workspace.root.to_string_lossy().into_owned();
-    // A user-created linked worktree has no creation callback. Record its
-    // inherited trust before the session materializes its permission policy.
-    let _ = burin_tui_permissions::discover_worktree_trust(&project_root);
     ensure_harn_providers_config(&project_root);
     // Local history retention runs before the engine opens the session store.
     // The receipt under `.burin/` is the evidence; `/retention` reads it back.
@@ -573,6 +579,8 @@ fn main() -> Result<()> {
             local_model_notice,
             model_suggestion,
             first_run_hosted_credential,
+            first_run_asks_destination,
+            awaits_folder_keys,
             first_use_warm_allowed,
         },
     ));
@@ -781,6 +789,8 @@ struct InteractiveStartup {
     continue_notice: Option<SessionLoadNotice>,
     /// First-run contract facts gathered before the runtime starts.
     first_run_hosted_credential: bool,
+    first_run_asks_destination: bool,
+    awaits_folder_keys: bool,
     /// Why runtime diagnostics are not being written to disk, when they are
     /// not. Carried rather than dropped: a capture that silently degraded
     /// would leave the person believing diagnostics are being kept.
@@ -912,6 +922,8 @@ async fn run_ui_with_input(
         local_model_notice,
         model_suggestion,
         first_run_hosted_credential,
+        first_run_asks_destination,
+        awaits_folder_keys,
         first_use_warm_allowed,
     } = startup;
     let responder = Arc::new(responder);
@@ -920,6 +932,8 @@ async fn run_ui_with_input(
     let mut app =
         App::new_with_project_root(responder.project_root().to_string_lossy().into_owned());
     app.first_run_hosted_credential = first_run_hosted_credential;
+    app.first_run_asks_destination = first_run_asks_destination;
+    app.awaits_folder_keys = awaits_folder_keys;
     app.model_suggestion = model_suggestion;
     app.load_custom_commands();
     // What a message typed mid-turn does is the user's choice, read once at
@@ -1164,6 +1178,7 @@ async fn run_ui_with_input(
             return Ok(exit);
         }
         app.restart_harn_requested = false;
+        app.restart_after_turn = false;
         let Some(session_id) = app.session_id.clone() else {
             app.set_ui_notice_sticky(Some(
                 "Cannot reconnect: no active session is available.".to_string(),
@@ -1241,6 +1256,7 @@ async fn run_ui_with_input(
         app.model_children = next.model_children;
         app.workspace_checkpoint_on_new = transport_config.acp.is_none();
         frames = next.frames;
+        app.adopt_trusted_folder_keys();
         apply_session_startup(&mut app, next.startup, interactive);
         if let Some(route) = app.model_after_privacy_restart.take() {
             let selector = format!("{}:{}", route.provider, route.model_id);
@@ -1372,17 +1388,40 @@ fn send_all(
 /// then outlived its terminal with a core spinning. Handling the signal also
 /// replaces an abrupt kill with the ordinary quit, which stands down the turn
 /// and every child this session started.
+///
+/// The signal goes only to programs the terminal controls, so a Burin started
+/// without that link also has to look.
 #[cfg(unix)]
 fn spawn_hangup_watch(key_tx: mpsc::UnboundedSender<AppInput>) {
     use tokio::signal::unix::{signal, SignalKind};
     let Ok(mut hangup) = signal(SignalKind::hangup()) else {
         return;
     };
+    // Asked now, because Linux no longer calls a closed terminal one.
+    let reads_terminal = std::io::stdin().is_terminal();
     tokio::spawn(async move {
-        if hangup.recv().await.is_some() {
-            let _ = key_tx.send(AppInput::TerminalClosed);
+        let mut look = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tokio::select! {
+                _ = hangup.recv() => break,
+                _ = look.tick() => if reads_terminal && input_has_hung_up() { break },
+            }
         }
+        let _ = key_tx.send(AppInput::TerminalClosed);
     });
+}
+
+/// Whether the other end of the terminal Burin reads from has closed.
+#[cfg(unix)]
+fn input_has_hung_up() -> bool {
+    // macOS reports a hangup only when asked for it.
+    let mut input = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLHUP,
+        revents: 0,
+    };
+    // SAFETY: one valid entry, and no waiting.
+    unsafe { libc::poll(&mut input, 1, 0) == 1 && input.revents & libc::POLLHUP != 0 }
 }
 
 #[cfg(not(unix))]

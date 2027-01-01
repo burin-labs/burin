@@ -11,7 +11,8 @@ struct SessionInputsSheet: View {
     @State private var name = ""
     @State private var value = ""
     @State private var retention = Retention.session
-    @State private var minutes: UInt32 = 60
+    /// As text: a number format takes 1.25 for 125 in some regions.
+    @State private var minutes = "60"
     @State private var restrictWebsites = false
     @State private var websites = ""
     @State private var eraseClipboard = true
@@ -188,7 +189,7 @@ struct SessionInputsSheet: View {
                     }
                     if retention == .duration {
                         LabeledContent(L10n.SessionInputs.minutes) {
-                            TextField(L10n.SessionInputs.minutes, value: Binding(get: { minutes }, set: { minutes = $0; originalLifetime = nil }), format: .number)
+                            TextField(L10n.SessionInputs.minutes, text: Binding(get: { minutes }, set: { minutes = $0; originalLifetime = nil }))
                                 .textFieldStyle(.burin).frame(width: 90)
                         }
                     }
@@ -226,7 +227,7 @@ struct SessionInputsSheet: View {
                     Task { await add(in: storage) }
                 }
                 .buttonStyle(.burinPrimary)
-                .disabled(controller.isSaving || name.isEmpty || (tab == .secrets && value.isEmpty))
+                .disabled(controller.isSaving || name.isEmpty || (tab == .secrets && value.isEmpty) || chosenRetention == nil)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("session-inputs-save")
             }
@@ -297,7 +298,7 @@ struct SessionInputsSheet: View {
             case .saved: retention = .saved
             case .until(let deadline):
                 retention = .duration
-                minutes = max(1, UInt32(clamping: (deadline > SessionInputsController.now ? deadline - SessionInputsController.now : 0) / 60_000))
+                minutes = "\(max(1, UInt32(clamping: (deadline > SessionInputsController.now ? deadline - SessionInputsController.now : 0) / 60_000)))"
             }
             if case .websites(let origins) = input.spec.usage {
                 restrictWebsites = true
@@ -329,21 +330,22 @@ struct SessionInputsSheet: View {
         focusedField = .value
     }
 
-    private var chosenRetention: InputRetention {
+    /// Nil when the minutes are no whole number.
+    private var chosenRetention: InputRetention? {
         switch retention {
         case .session: .session
-        case .duration: .duration(minutes: minutes)
+        case .duration: UInt32(minutes).map { .duration(minutes: $0) }
         case .saved: .saved
         }
     }
 
     private func add(in storage: HostSessionInputs) async {
+        guard let submittedRetention = chosenRetention else { return }
         error = nil
         let submissionID = draftID
         let submittedValue = value
         let submittedReceipt = pasteReceipt
         let shouldErase = tab == .secrets && eraseClipboard
-        let submittedRetention = chosenRetention
         let submittedDefault = useAsDefault
         let submittedErasePreference = eraseClipboard
         do {
@@ -352,7 +354,7 @@ struct SessionInputsSheet: View {
                 error = L10n.SessionInputs.websitesHint
                 return
             }
-            let draft = try storage.draft(name: name, kind: kind, retention: chosenRetention,
+            let draft = try storage.draft(name: name, kind: kind, retention: submittedRetention,
                                                     websites: sites, nowMs: SessionInputsController.now)
             let spec = InputSpec(name: draft.name, kind: draft.kind, lifetime: originalLifetime ?? draft.lifetime, usage: draft.usage)
             try await controller.add(to: storage, spec: spec, value: submittedValue, replace: replacing)
@@ -379,7 +381,7 @@ struct SessionInputsSheet: View {
             switch preferences.defaultRetention {
             case .session: retention = .session
             case .saved: retention = .saved
-            case .duration(let count): retention = .duration; minutes = count
+            case .duration(let count): retention = .duration; minutes = "\(count)"
             }
         } catch { self.error = sessionInputErrorDescription(error) }
     }

@@ -123,11 +123,6 @@ class ProjectStateManager: ObservableObject {
         languageOverrides[path]
     }
 
-    func clearAllOverrides() {
-        languageOverrides.removeAll()
-        save()
-    }
-
     /// Effective language ID for a file, considering overrides
     func effectiveLanguageId(forPath path: String) -> String {
         if let override = languageOverrides[path] {

@@ -57,60 +57,60 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .modelChanged)) { _ in
             Task { await configureConversation() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .applyCodeCreateNewFile)) { notification in
+        .onWindowCommand(.applyCodeCreateNewFile) { notification in
             guard let code = notification.userInfo?["code"] as? String else { return }
             let language = notification.userInfo?["language"] as? String ?? ""
             createNewFileWithContent(code, language: language)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .restartCurrentLSP)) { _ in
+        .onWindowCommand(.restartCurrentLSP) { _ in
             handleRestartCurrentLSP()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .restartAllLSP)) { _ in
+        .onWindowCommand(.restartAllLSP) { _ in
             lspManager.restartAll()
             NotificationManager.shared.addNotification(
                 .success("Restarting all language servers")
             )
         }
-        .onReceive(NotificationCenter.default.publisher(for: .showLSPStatus)) { _ in
+        .onWindowCommand(.showLSPStatus) { _ in
             handleShowLSPStatus()
         }
     }
 
     private var bodyWithNavigationNotifications: some View {
         bodyWithKeyboardShortcuts
-        .onReceive(NotificationCenter.default.publisher(for: .gitCommit)) { _ in
+        .onWindowCommand(.gitCommit) { _ in
             showGitCommit = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: .toggleDiffView)) { _ in
+        .onWindowCommand(.toggleDiffView) { _ in
             if selectedFilePath != nil {
                 showDiffView.toggle()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .navigateBack)) { _ in
+        .onWindowCommand(.navigateBack) { _ in
             navigateBack()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .navigateForward)) { _ in
+        .onWindowCommand(.navigateForward) { _ in
             navigateForward()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .nextTab)) { _ in
+        .onWindowCommand(.nextTab) { _ in
             switchToAdjacentTab(offset: 1)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .previousTab)) { _ in
+        .onWindowCommand(.previousTab) { _ in
             switchToAdjacentTab(offset: -1)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .gitPush)) { _ in
+        .onWindowCommand(.gitPush) { _ in
             handleGitPush()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .gitPull)) { _ in
+        .onWindowCommand(.gitPull) { _ in
             handleGitPull()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openHomeDashboard)) { _ in
+        .onWindowCommand(.openHomeDashboard) { _ in
             openHomeDashboard()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openWorkflowNotification)) { _ in
+        .onWindowCommand(.openWorkflowNotification) { _ in
             openSidebar(.inbox)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openTrustRecords)) { _ in
+        .onWindowCommand(.openTrustRecords) { _ in
             openSidebar(.trust)
         }
     }
@@ -130,7 +130,6 @@ extension EditorView {
         caret.move(toLine: line, column: column, in: hasMoved ? file : nil)
         if services.window?.isBehindAnotherProject != true {
             EditorStateProvider.shared.cursorLine = line
-            EditorStateProvider.shared.cursorColumn = column
         }
         // The other half of a split can show another file.
         guard file == selectedFilePath else { return }
@@ -207,7 +206,7 @@ extension EditorView {
                         detail: "It will apply on future turns in this conversation."
                     )
                 )
-                NotificationCenter.default.post(name: .focusAIChatInput, object: nil)
+                NotificationCenter.default.post(name: .focusAIChatInput, object: services)
             } catch {
                 NotificationManager.shared.addNotification(
                     .error(
@@ -233,17 +232,17 @@ extension EditorView {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .reviewBranch)) { _ in
+        .onWindowCommand(.reviewBranch) { _ in
             codeReviewService.startReview(gitService: gitService)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .pairReview)) { _ in
+        .onWindowCommand(.pairReview) { _ in
             pairReviewService.startReview(gitService: gitService)
         }
     }
 
     private var withAICommandHandlers: some View {
         withReviewHandlers
-        .onReceive(NotificationCenter.default.publisher(for: .loadSkillFromPalette)) { _ in
+        .onWindowCommand(.loadSkillFromPalette) { _ in
             guard fileSystem.rootPath != nil else {
                 NotificationManager.shared.addNotification(
                     .error("Open a project before loading a skill")
@@ -252,22 +251,22 @@ extension EditorView {
             }
             showLoadSkillPicker = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: .addHook)) { _ in
+        .onWindowCommand(.addHook) { _ in
             handleAddHookSelection()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAIChat)) { _ in
+        .onWindowCommand(.focusAIChat) { _ in
             showLLMPanel = true
-            NotificationCenter.default.post(name: .focusAIChatInput, object: nil)
+            NotificationCenter.default.post(name: .focusAIChatInput, object: services)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .sendSelectionToAI)) { _ in
+        .onWindowCommand(.sendSelectionToAI) { _ in
             NotificationCenter.default.post(name: .getEditorSelection, object: nil)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .runLastBuildCommand)) { _ in
+        .onWindowCommand(.runLastBuildCommand) { _ in
             if fileSystem.rootPath != nil, canLaunchProjectCommand() {
                 conversation.sendMessage("Run the build command for this project and report any errors.")
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .editorSelectionResult)) { notification in
+        .onWindowCommand(.editorSelectionResult) { notification in
             if let selection = notification.userInfo?["selection"] as? String,
                let filePath = notification.userInfo?["filePath"] as? String {
                 showLLMPanel = true
@@ -281,7 +280,7 @@ extension EditorView {
 
     private var withDebugCommandHandlers: some View {
         withDebugSheets(withAICommandHandlers)
-        .onReceive(NotificationCenter.default.publisher(for: .debugNavigateToLine)) { notification in
+        .onWindowCommand(.debugNavigateToLine) { notification in
             if let filePath = notification.userInfo?["filePath"] as? String,
                let line = notification.userInfo?["line"] as? Int {
                 selectedFilePath = filePath
@@ -292,10 +291,10 @@ extension EditorView {
                 )
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .startDebugging)) { _ in
+        .onWindowCommand(.startDebugging) { _ in
             showDebugLaunch = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: .toggleDebugSidebar)) { _ in
+        .onWindowCommand(.toggleDebugSidebar) { _ in
             paneSizes.toggle(.debugSidebar, &showDebugSidebar)
         }
         .onChange(of: debugManager.isDebugging) {
@@ -336,23 +335,26 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .toggleAgentMode)) { _ in
             syncAgentModeFromDefaults()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openWorkflowNotification)) { _ in
+        .onWindowCommand(.openWorkflowNotification) { _ in
             openWorkflowInboxFromAgentMode()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openTrustRecords)) { _ in
+        .onWindowCommand(.openTrustRecords) { _ in
             disableAgentMode()
             openSidebar(.trust)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openFileInEditor), perform: handleAgentModeOpenFile)
+        .onWindowCommand(.openFileInEditor, perform: handleAgentModeOpenFile)
     }
 
     private var agentModePresentationContent: some View {
         agentModeNavigationContent
         .preferredColorScheme(themeManager.activeScheme.swiftUIColorScheme)
-        .onReceive(NotificationCenter.default.publisher(for: .openFolder)) { _ in
+        .onWindowCommand(.openFolder) { _ in
             fileSystem.openFolderDialog()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .newProject)) { _ in
+        .onWindowCommand(.openRecentProject) { notification in
+            if let path = notification.userInfo?["path"] as? String { fileSystem.openFolder(at: path) }
+        }
+        .onWindowCommand(.newProject) { _ in
             showNewProjectWizard = true
         }
     }
@@ -532,7 +534,8 @@ extension EditorView {
         carryConversation: Bool,
         compactTranscript: Bool
     ) -> WorkspaceReanchorChange {
-        let fileSystemChange = fileSystem.reanchorWorkspace(to: path)
+        let fileSystemChange = fileSystem.reanchorWorkspace(to: path, keepsReply: carryConversation)
+        guard fileSystemChange != .cancelled else { return .cancelled }
         let conversationChange = conversation.reanchorWorkspace(
             path: path,
             carryConversation: carryConversation,
@@ -567,6 +570,8 @@ extension EditorView {
         switch change {
         case .reanchored:
             NotificationManager.shared.addNotification(.success("Re-anchored workspace", detail: name))
+        case .cancelled:
+            break
         case .alreadyPrimary:
             NotificationManager.shared.addNotification(.info("That folder is already the primary root", detail: name))
         case .missingWorkspace:

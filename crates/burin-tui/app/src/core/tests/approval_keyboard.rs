@@ -214,6 +214,7 @@ fn deliver_request(app: &mut App, transport: &ChannelTransport, params: &Value, 
     .to_string();
     handle_frame(app, transport, &responder, true, &frame, &mut |_| Ok(()))
         .expect("permission frame");
+    app.keys_ignored_since = None; // the card's first half second is over
 }
 
 /// Type `key` at the parked modal, resolving it through the real keymap so the

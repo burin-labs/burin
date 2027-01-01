@@ -110,6 +110,7 @@ mod tests {
     fn notice_surfaces_session_artifacts_and_skill() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        crate::workspace_trust::declare_trusted_for_run(&root.to_string_lossy());
         let conversations = conversations_dir(&root.to_string_lossy());
         std::fs::create_dir_all(&conversations).unwrap();
         std::fs::write(conversations.join("sess-1.feedback.jsonl"), "{}\n").unwrap();
@@ -136,6 +137,7 @@ mod tests {
     fn finds_project_opencode_analysis_skill() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        crate::workspace_trust::declare_trusted_for_run(&root.to_string_lossy());
         let skill = root
             .join(".opencode")
             .join("skills")

@@ -167,15 +167,6 @@ public struct LanguageConfigRegistry: Sendable {
 
     private let configsByExtension: [String: LanguageConfig]
 
-    /// Union of all languages' package manifest file names.
-    public static var allPackageManifests: Set<String> {
-        var result = Set<String>()
-        for config in shared.configs {
-            if let manifests = config.packageManifests { result.formUnion(manifests) }
-        }
-        return result
-    }
-
     init(canonPackRegistry: CanonPackRegistry = .shared) {
         configs = Self.loadFromResources()
 
@@ -235,12 +226,6 @@ public struct LanguageConfigRegistry: Sendable {
     /// Find the config for a file extension
     public func config(forExtension ext: String) -> LanguageConfig? {
         configsByExtension[CanonPackRegistry.normalizedExtension(ext)]
-    }
-
-    /// All extensions routed to a language config after applying harn-canon
-    /// pack routes first and bundled language JSON extensions as fallback.
-    public var recognizedExtensions: [String] {
-        configsByExtension.keys.sorted()
     }
 
     /// Check if a filename is a test file for any language

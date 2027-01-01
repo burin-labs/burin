@@ -25,6 +25,7 @@ import {
   host_env_list,
   host_env_scan,
 } from "../host/env"
+import { ProcessExecutionResult } from "../host/process"
 import { command_single_words } from "../host/shell-command-shape"
 import { python_module_runner } from "./verifier-runner-shadow"
 import { verify_executable } from "./verify-command"
@@ -369,6 +370,10 @@ const SHELL_MISSING_COMMAND_PATTERNS: list<string> = [
   r"(?im)^env: ['‘]?([^'’\s]+)['’]?: No such file or directory\s*$",
 ]
 
+// `cmd` exits 1 or 9009 where a POSIX shell exits 127, and has one sentence.
+const WINDOWS_MISSING_COMMAND_PATTERN: string =
+  r"(?im)^'([^']+)' is not recognized as an internal or external command"
+
 /**
  * Whether the interpreter itself said it has no module `module` to run, the
  * line `python -m` prints and exits 1 on before anything is imported
@@ -415,10 +420,17 @@ pub fn missing_command_from_shell_output(
     return module
   }
   const runner = verifier_runner(command)
-  guard exit_code == 127 && runner else {
+  const patterns = if exit_code == 127 {
+    SHELL_MISSING_COMMAND_PATTERNS
+  } else if exit_code == 1 || exit_code == 9009 {
+    [WINDOWS_MISSING_COMMAND_PATTERN]
+  } else {
+    []
+  }
+  guard runner else {
     return ""
   }
-  for pattern in SHELL_MISSING_COMMAND_PATTERNS {
+  for pattern in patterns {
     for capture in regex_captures(pattern, text) ?? [] {
       const parts = to_string(capture?.groups?.[0] ?? "").trim().split("/")
       if to_string(parts[len(parts) - 1] ?? "") == runner {
@@ -427,6 +439,22 @@ pub fn missing_command_from_shell_output(
     }
   }
   return ""
+}
+
+/**
+ * Whether a process never ran because its program is missing. Output may quote
+ * any text from a file, so words in it count only as the shell's or the
+ * interpreter's own line naming this program.
+ */
+pub fn process_program_is_missing(result: ProcessExecutionResult) -> bool {
+  return result.status == "spawn_failed" || result.missing_program != nil
+    || result.exit_code == 127
+    || missing_command_from_shell_output(
+      result.command,
+      result.exit_code,
+      result.inline_output + "\n" + result.combined,
+    )
+      != ""
 }
 
 /**

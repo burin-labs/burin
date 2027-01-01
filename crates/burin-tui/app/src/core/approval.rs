@@ -14,6 +14,22 @@ pub enum ApprovalReplyKind {
     /// Burin `host/call` `permission.request` consent shape:
     /// `{ approved: bool, reason: string }`.
     CommandConsent,
+    /// `host/call` `interaction.ask`: the answer as text.
+    Question { multiple: bool },
+}
+
+/// A card that waits for the open one to be answered.
+pub(crate) enum WaitingApproval {
+    /// Read again when its turn comes, so "allow for this session" on the
+    /// card before it, or a file changed since, counts.
+    Request {
+        session: Option<String>,
+        prompt: Option<u64>,
+        id: Value,
+        method: String,
+        params: Value,
+    },
+    Card(Box<PendingApproval>),
 }
 
 /// A pending tool-approval request plus the wire `id` we must answer and the

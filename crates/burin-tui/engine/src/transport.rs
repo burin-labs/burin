@@ -139,10 +139,6 @@ impl ChannelTransport {
         Self::spawn_with_budget(pipeline, BudgetConfig::default())
     }
 
-    pub fn try_spawn(pipeline: Option<String>) -> Result<Self> {
-        Self::try_spawn_with_budget(pipeline, BudgetConfig::default())
-    }
-
     /// Like [`ChannelTransport::spawn`], but configures a hard per-session
     /// spend cap enforced by harn's ACP dispatch budget (burin#1480).
     pub fn spawn_with_budget(pipeline: Option<String>, budget: BudgetConfig) -> Self {

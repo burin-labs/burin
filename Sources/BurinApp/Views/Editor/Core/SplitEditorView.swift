@@ -67,7 +67,9 @@ struct SplitEditorView: View {
                     filePath: path,
                     selection: isFocused ? selection : nil,
                     onNavigate: onNavigate,
-                    onFixWithAI: onFixWithAI
+                    onFixWithAI: onFixWithAI,
+                    isFocusedPane: isFocused,
+                    onFocus: { if splitState.focusedPane != paneID { splitState.focusedPane = paneID } }
                 )
                 .background(themeManager.colors.editorBackground)
                 .id("\(paneID.id)-\(path)")

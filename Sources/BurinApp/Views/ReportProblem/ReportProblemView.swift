@@ -227,7 +227,7 @@ struct ReportProblemObserverModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(HostWindowReader(box: hostWindow))
-            .onReceive(NotificationCenter.default.publisher(for: .reportProblem)) { notification in
+            .onWindowCommand(.reportProblem) { notification in
                 present(notification)
             }
             .sheet(item: $context) { context in

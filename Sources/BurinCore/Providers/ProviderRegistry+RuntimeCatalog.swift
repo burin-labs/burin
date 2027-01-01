@@ -25,7 +25,7 @@ extension ProviderRegistry {
             if let pending = current.catalogInitialization { return pending }
             let pending = Task {
                 do {
-                    guard let launcher = HarnVMBridge.findRuntimeLauncher(config: config) else {
+                    guard let launcher = HarnVMBridge.findRuntimeLauncher() else {
                         throw RuntimeCatalogError.runtimeUnavailable
                     }
                     guard let pipeline = pipelinePath ?? HarnVMBridge.resolvePipeline(

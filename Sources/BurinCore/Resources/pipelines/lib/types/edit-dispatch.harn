@@ -320,26 +320,7 @@ fn edit_range_end_is_strict_numeric(value: unknown) -> bool {
   if kind != "string" {
     return false
   }
-  const text = to_string(value).trim()
-  if text == "" {
-    return false
-  }
-  const chars = text.split("")
-  let index = 0
-  for ch in chars {
-    if index == 0 && (ch == "-" || ch == "+") {
-      if len(chars) == 1 {
-        return false
-      }
-      index = index + 1
-      continue
-    }
-    if ch < "0" || ch > "9" {
-      return false
-    }
-    index = index + 1
-  }
-  return true
+  return regex_match(r"^[+-]?[0-9]+$", to_string(value).trim()) != nil
 }
 
 /**

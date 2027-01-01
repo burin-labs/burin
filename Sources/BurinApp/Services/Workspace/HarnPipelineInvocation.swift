@@ -16,6 +16,14 @@ struct HarnPipelineInvocationError: Error, LocalizedError, Equatable {
 }
 
 enum HarnPipelineInvocation {
+    /// Whether Burin may start a run of its own beside a turn, such as naming
+    /// the chat or wording a notification. Those ask the live model, so they
+    /// don't start in a project whose turns get prepared answers.
+    @MainActor
+    static func mayStartBesideTurn(in projectRoot: String) -> Bool {
+        TestbenchRunSettingsStore.shared.mode(of: projectRoot) == .live
+    }
+
     static func runText(
         pipeline: String,
         projectRoot: String?,

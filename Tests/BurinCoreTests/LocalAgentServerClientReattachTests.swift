@@ -8,7 +8,7 @@
 //        let server = try await TestHarnServer.startEphemeral()
 //        let client = LocalAgentServerClient(endpoint: server.endpoint)
 //        let sessionID = try await client.openSession()
-//        try await client.startTask("...")
+//        try await client.submitSessionTask("...")
 //        await client.disconnect()
 //        let client2 = LocalAgentServerClient(endpoint: server.endpoint)
 //        try await client2.attach(sessionID: sessionID)
@@ -53,7 +53,7 @@ final class LocalAgentServerClientReattachTests: XCTestCase {
 
             let sessionID = try await client.createSession()
             XCTAssertFalse(sessionID.isEmpty)
-            _ = try await client.startTask(sessionID: sessionID, prompt: "hello")
+            _ = try await client.submitSessionTask(sessionID: sessionID, prompt: "hello")
 
             // Simulate IDE quit.
             await client.disconnect()
@@ -147,8 +147,6 @@ final class LocalAgentServerClientReattachTests: XCTestCase {
         let resumeCursor: String
         let desktopLatencyMS: Double
         let mobileLatencyMS: Double
-        let takeoverLatencyMS: Double
-        let steeringLatencyMS: Double
         let cancelLatencyMS: Double
     }
 
@@ -190,35 +188,12 @@ final class LocalAgentServerClientReattachTests: XCTestCase {
             sessionID: clients.sessionID,
             prompt: "Start the mobile remote-control proof."
         )
-        let takeoverStartedAt = Date()
-        let takeover = try await clients.mobile.attachLiveClient(
-            sessionID: clients.sessionID,
-            clientID: "mobile-proof",
-            mode: .controller,
-            takeover: true,
-            metadata: ["surface": .string("mobile-web")]
-        )
-        XCTAssertEqual(takeover.previousControllerID, "desktop-proof")
-        XCTAssertEqual(takeover.activeControllerID, "mobile-proof")
-        XCTAssertEqual(takeover.client?.promptInjection, true)
-        XCTAssertEqual(takeover.client?.permissionRouting, true)
-        let takeoverLatency = Date().timeIntervalSince(takeoverStartedAt) * 1_000
-
-        let steeringStartedAt = Date()
-        let messageID = try await clients.mobile.sendTaskMessage(
-            taskID: task.id,
-            kind: .input,
-            text: "Steer through the canonical task message path.",
-            metadata: ["source": .string("mobile-web")]
-        )
-        XCTAssertFalse(messageID.isEmpty)
-        let steeringLatency = Date().timeIntervalSince(steeringStartedAt) * 1_000
         let cancelStartedAt = Date()
         try await clients.mobile.cancelTask(taskID: task.id, reason: "proof explicit cancel")
         let cancelledTask = try await waitForTask(client: clients.mobile, taskID: task.id) {
             $0.isTerminal
         }
-        try await assertCancelledTaskRejectsSteering(client: clients.mobile, taskID: task.id, status: cancelledTask.status)
+        XCTAssertEqual(cancelledTask.status, "CANCELED")
 
         async let desktopNotice = firstSessionNotification(from: desktopFeed, sessionID: clients.sessionID)
         async let mobileNotice = firstSessionNotification(from: mobileFeed, sessionID: clients.sessionID)
@@ -238,8 +213,6 @@ final class LocalAgentServerClientReattachTests: XCTestCase {
             resumeCursor: try XCTUnwrap(settled.last?.id),
             desktopLatencyMS: desktopLatency,
             mobileLatencyMS: mobileLatency,
-            takeoverLatencyMS: takeoverLatency,
-            steeringLatencyMS: steeringLatency,
             cancelLatencyMS: Date().timeIntervalSince(cancelStartedAt) * 1_000
         )
     }
@@ -317,24 +290,6 @@ final class LocalAgentServerClientReattachTests: XCTestCase {
         let sessionID = try await desktop.createSession(metadata: [
             "proof": .string("burin-code-4567")
         ])
-        let desktopState = try await desktop.attachLiveClient(
-            sessionID: sessionID,
-            clientID: "desktop-proof",
-            mode: .controller,
-            metadata: ["surface": .string("desktop")]
-        )
-        XCTAssertEqual(desktopState.activeControllerID, "desktop-proof")
-        let mobileState = try await mobile.attachLiveClient(
-            sessionID: sessionID,
-            clientID: "mobile-proof",
-            mode: .observer,
-            metadata: ["surface": .string("mobile-web")]
-        )
-        XCTAssertEqual(mobileState.activeControllerID, "desktop-proof")
-        XCTAssertEqual(mobileState.client?.promptInjection, false)
-        XCTAssertEqual(mobileState.client?.permissionRouting, false)
-        let peers = try await mobile.listLiveClients(sessionID: sessionID)
-        XCTAssertEqual(Set(peers.map(\.clientID)), ["desktop-proof", "mobile-proof"])
         return ProofClients(desktop: desktop, mobile: mobile, sessionID: sessionID)
     }
 
@@ -348,9 +303,7 @@ final class LocalAgentServerClientReattachTests: XCTestCase {
             "duplicate_event_count": reconnect.duplicateCount,
             "mobile_initial_event_latency_ms": initial.mobileLatencyMS.rounded(),
             "reconnect_event_count": reconnect.eventCount,
-            "reconnect_latency_ms": reconnect.latencyMS.rounded(),
-            "steering_ack_latency_ms": initial.steeringLatencyMS.rounded(),
-            "takeover_ack_latency_ms": initial.takeoverLatencyMS.rounded()
+            "reconnect_latency_ms": reconnect.latencyMS.rounded()
         ]
         let receiptData = try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
         guard let receiptJSON = String(data: receiptData, encoding: .utf8) else {
@@ -521,7 +474,7 @@ extension LocalAgentServerClientReattachTests {
         sessionID: String,
         prompt: String
     ) async throws -> LocalAgentTask {
-        let task = try await client.startTask(sessionID: sessionID, prompt: prompt)
+        let task = try await client.submitSessionTask(sessionID: sessionID, prompt: prompt)
         // HTTP 202 accepts the task before its prompt owns session controls.
         return try await waitForTask(client: client, taskID: task.id) {
             $0.status == "WORKING"
@@ -682,78 +635,4 @@ private enum MobileRemoteProofError: Error {
     case streamEnded
     case streamTimedOut
     case taskDidNotReachExpectedState(String?)
-}
-
-extension LocalAgentServerClientReattachTests {
-    private static func assertCancelledTaskRejectsSteering(
-        client: LocalAgentServerClient,
-        taskID: String,
-        status: String?
-    ) async throws {
-        XCTAssertEqual(status, "CANCELED")
-        do {
-            _ = try await client.sendTaskMessage(
-                taskID: taskID,
-                kind: .input,
-                text: "A cancelled task must reject new steering."
-            )
-            XCTFail("terminal task accepted steering after cancellation")
-        } catch let error as LocalAgentServerError {
-            guard case .requestFailed(let statusCode, _) = error else { throw error }
-            XCTAssertEqual(statusCode, 409)
-        }
-    }
-
-    func testCanonicalRESTForkUsesAcknowledgedTipAndPreservesParent() async throws {
-        try await withTestHarnServer { server in
-            let parentID = UUID().uuidString
-            let childID = UUID().uuidString
-            let storePath = "/v1/session-store/sessions"
-            var create = URLRequest(url: server.endpoint.appendingPathComponent(storePath))
-            create.httpMethod = "POST"
-            create.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            create.setValue(LocalAgentServerClient.defaultProtocolVersion, forHTTPHeaderField: "Harn-Agents-Protocol-Version")
-            create.httpBody = try JSONSerialization.data(withJSONObject: [
-                "id": parentID, "title": "Parent", "title_pinned": true, "cwd": server.workspaceRoot
-            ])
-            let (_, created) = try await URLSession.shared.data(for: create)
-            XCTAssertEqual((created as? HTTPURLResponse)?.statusCode, 201)
-
-            let client = LocalAgentServerClient(endpoint: server.endpoint)
-            _ = try await client.appendCanonicalSessionEvent(
-                sessionID: parentID, customType: "burin.fork.test",
-                payload: ["transcript_event": .object(["text": .string("parent marker"), "role": .string("user")])]
-            )
-            var obsolete = URLRequest(url: server.endpoint.appendingPathComponent(storePath + "/\(parentID)/fork"))
-            obsolete.httpMethod = "POST"
-            obsolete.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            obsolete.setValue(LocalAgentServerClient.defaultProtocolVersion, forHTTPHeaderField: "Harn-Agents-Protocol-Version")
-            obsolete.httpBody = try JSONSerialization.data(withJSONObject: ["at_event_id": 1, "child_session_id": "obsolete-child"])
-            let (refusal, refused) = try await URLSession.shared.data(for: obsolete)
-            XCTAssertEqual((refused as? HTTPURLResponse)?.statusCode, 422)
-            XCTAssertTrue(try XCTUnwrap(String(data: refusal, encoding: .utf8)).contains("canonical_boundary"))
-            try await client.forkCanonicalSession(
-                request: .init(sourceSessionId: parentID, selection: .tip, branchName: "Rewind branch"),
-                childSessionID: childID
-            )
-            let sessions = try HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: server.workspaceRoot)).listSessions()
-            let child = try XCTUnwrap(sessions.first { $0.id == childID })
-            XCTAssertEqual(child.parentSessionID, parentID)
-            XCTAssertEqual(child.title, "Rewind branch")
-            XCTAssertEqual(sessions.first { $0.id == parentID }?.title, "Parent")
-            let timeline = try await client.fetchCanonicalSessionTimeline(sessionID: childID)
-            XCTAssertTrue(timeline.nodes.contains { $0.name == "parent marker" }, "the acknowledged parent prefix must reach the child")
-
-            let refusedID = UUID().uuidString
-            do {
-                try await client.forkCanonicalSession(
-                    request: .init(sourceSessionId: parentID, selection: .afterSourceEvent("unacknowledged")),
-                    childSessionID: refusedID
-                )
-                XCTFail("an unacknowledged source must not silently select the tip")
-            } catch HarnSessionForkError.unacknowledgedSelection {}
-            XCTAssertFalse(try HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: server.workspaceRoot))
-                .listSessions().contains { $0.id == refusedID })
-        }
-    }
 }

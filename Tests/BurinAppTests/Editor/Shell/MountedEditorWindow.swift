@@ -8,7 +8,7 @@ import XCTest
 /// to run, and none can while an `async` test pumps the run loop.
 @MainActor
 final class MountedEditorWindow {
-    let services = EditorServices()
+    let services: EditorServices
     let fileSystem: FileSystemModel
     let hosting: NSHostingView<EditorView>
     let directory: URL
@@ -19,9 +19,9 @@ final class MountedEditorWindow {
     /// `beside` opens a second window on that window's project.
     init(
         files: [String: String] = [:], beside other: MountedEditorWindow? = nil, opensProject: Bool = true,
-        fileSystem: FileSystemModel = FileSystemModel(), prepare: (URL) throws -> Void = { _ in }
+        services: EditorServices = EditorServices(), fileSystem: FileSystemModel = FileSystemModel(), prepare: (URL) throws -> Void = { _ in }
     ) throws {
-        let services = services
+        self.services = services
         self.fileSystem = fileSystem
         ownsDirectory = other == nil
         directory = other?.directory ?? FileManager.default.temporaryDirectory
@@ -72,10 +72,23 @@ final class MountedEditorWindow {
 
     func path(_ name: String) -> String { directory.appendingPathComponent(name).path }
 
-    func open(_ name: String) {
-        NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": path(name)])
+    /// Opens a file of this window's project, or of the other one's.
+    func open(_ name: String, of other: MountedEditorWindow? = nil) {
+        let file = (other ?? self).path(name)
+        bringToFront()
+        NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": file])
         settle(1)
-        XCTAssertEqual(services.conversation.activeFilePath, path(name), "the switch never happened")
+        XCTAssertEqual(services.conversation.activeFilePath, file, "the switch never happened")
+    }
+
+    /// Offscreen windows never get the keyboard, so say it did.
+    func bringToFront() {
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+    }
+
+    /// As the red button does: macOS can keep the window and its views.
+    func closeKeepingViews() {
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: window)
     }
 
     func settle(_ seconds: TimeInterval) {
@@ -97,11 +110,14 @@ final class MountedEditorWindow {
     }
 
     /// The editor's text view.
-    var textView: NativeEditorTextView? {
-        func search(_ view: NSView) -> NativeEditorTextView? {
-            view as? NativeEditorTextView ?? view.subviews.lazy.compactMap(search).first
+    var textView: NativeEditorTextView? { textViews.first }
+
+    /// One for each half of a split editor, from left to right.
+    var textViews: [NativeEditorTextView] {
+        func search(_ view: NSView) -> [NativeEditorTextView] {
+            (view as? NativeEditorTextView).map { [$0] } ?? view.subviews.flatMap(search)
         }
-        return search(hosting)
+        return search(hosting).sorted { $0.convert(NSPoint.zero, to: nil).x < $1.convert(NSPoint.zero, to: nil).x }
     }
 }
 

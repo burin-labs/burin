@@ -200,15 +200,6 @@ final class CanvasViewModel: ObservableObject, Identifiable {
         selectedIds.removeAll()
     }
 
-    func moveSelected(dx: CGFloat, dy: CGFloat) {
-        guard !selectedIds.isEmpty else { return }
-        undo.beginGroup()
-        for sid in selectedIds {
-            move(elementId: sid, dx: dx, dy: dy)
-        }
-        undo.endGroup()
-    }
-
     func move(elementId: String, dx: CGFloat, dy: CGFloat) {
         guard let el = document.elements[elementId] else { return }
         _ = document.clock.tick()

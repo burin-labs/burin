@@ -76,7 +76,7 @@ fn clear_preview(app: &App) -> String {
     let question = burin_tui_util::localized_format!(
         "This removes {scope} in this project, along with {}. It cannot be undone. {} {} Run /retention clear confirm to proceed.",
         history_retention::cleared_with_sessions(),
-        history_retention::clear_reaches_open_conversations(),
+        history_retention::clear_reaches_open_conversations(&app.project_root),
         history_retention::clear_keeps_checkpoints(),
         scope = scope
     );

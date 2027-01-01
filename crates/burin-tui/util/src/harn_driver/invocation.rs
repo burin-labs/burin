@@ -36,7 +36,6 @@ pub fn pipeline_for(subcommand: &str) -> Option<&'static str> {
         "notification-summary" => "oneshot/notification-summary.harn",
         "title-gen" => "oneshot/title-gen.harn",
         "pr-monitor" => "pr/monitor.harn",
-        "repo-hud" => "infra/repo-hud-preview.harn",
         "session-goal" => "session/goal.harn",
         "teardown" => "workspace/teardown.harn",
         "path-metadata-get" => "path-metadata/get.harn",
@@ -172,14 +171,7 @@ pub(super) fn output_format_for(args: &[String]) -> &'static str {
 fn has_explicit_action_token(subcommand: &str, args: &[String]) -> bool {
     let with_token = matches!(
         subcommand,
-        "env"
-            | "learn"
-            | "librarian"
-            | "memory"
-            | "merge-captain"
-            | "persona"
-            | "repo-hud"
-            | "skills"
+        "env" | "learn" | "librarian" | "memory" | "merge-captain" | "persona" | "skills"
     );
     with_token
         && args
