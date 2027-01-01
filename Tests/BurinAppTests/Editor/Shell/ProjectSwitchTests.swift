@@ -26,6 +26,7 @@ final class ProjectSwitchTests: XCTestCase {
     private var window: MountedEditorWindow!
     private var folder: URL!
     private var savedDetector: RunConfigurationManager.ConfigurationDetector?
+    private var otherWindow: MountedEditorWindow?
 
     /// Two projects with saved tabs, and a window with neither open.
     private func openWindow(fileSystem: FileSystemModel = FileSystemModel()) throws {
@@ -55,6 +56,8 @@ final class ProjectSwitchTests: XCTestCase {
             WorkspaceStateManager.shared.clear(for: Workspace(primaryPath: path(project)))
         }
         if let savedDetector { RunConfigurationManager.shared.detectConfigurations = savedDetector }
+        otherWindow?.close()
+        otherWindow = nil
         window?.close()
         window = nil
         try? FileManager.default.removeItem(at: folder)
@@ -120,6 +123,60 @@ final class ProjectSwitchTests: XCTestCase {
         letASaveFinish()
         XCTAssertEqual(window.services.selection.path, path("second", "b.txt"))
         XCTAssertEqual(savedTabs(inFileOf: "second"), savedTabs("second"))
+    }
+
+    func testRunNeverStartsACommandOfTheProjectLeft() throws {
+        try openWindow()
+        gate.letGo(path("first"))
+        window.fileSystem.openFolder(at: path("first"))
+        TestWait.until("the first project's tabs") { isOpen("first", "b.txt") }
+        try addCommand(to: "first")
+        run()
+        XCTAssertEqual(started(in: window), [command("first")])
+
+        XCTAssertTrue(window.fileSystem.openFolder(at: path("second")))
+        run()
+        XCTAssertEqual(started(in: window), [command("first")], "right after the project changed")
+        TestWait.until("the second project opening") { gate.holds(path("second")) }
+        run()
+        XCTAssertEqual(started(in: window), [command("first")], "while the second project opens")
+    }
+
+    func testRunNeverStartsACommandOfAnotherWindowsProject() throws {
+        try openWindow()
+        gate.letGo(path("first"))
+        gate.letGo(path("second"))
+        window.fileSystem.openFolder(at: path("first"))
+        TestWait.until("the first project's tabs") { isOpen("first", "b.txt") }
+        try addCommand(to: "first")
+
+        let other = try MountedEditorWindow(opensProject: false)
+        otherWindow = other
+        other.settle(0.5)
+        other.fileSystem.openFolder(at: path("second"))
+        TestWait.until("the second project's tabs") { other.services.documents[path("second", "b.txt")] != nil }
+        try addCommand(to: "second")
+
+        run()
+        XCTAssertEqual(started(in: other), [command("second")])
+        XCTAssertFalse(started(in: window).contains(command("second")))
+    }
+
+    /// Harmless, and it leaves a trace in the test's own folder.
+    private func command(_ project: String) -> String { "touch '\(folder.path)/\(project)-ran'" }
+
+    private func addCommand(to project: String) throws {
+        let configuration = RunConfiguration(name: project, command: command(project))
+        let key = "burin_selectedRunConfig", saved = UserDefaults.standard.string(forKey: key)
+        addTeardownBlock { UserDefaults.standard.set(saved, forKey: key) }
+        RunConfigurationManager.shared.addConfiguration(configuration)
+        RunConfigurationManager.shared.selectConfiguration(id: configuration.id)
+    }
+
+    private func run() { NotificationCenter.default.post(name: .runSelectedConfiguration, object: nil) }
+
+    private func started(in window: MountedEditorWindow) -> [String] {
+        window.services.terminalTabManager.sessions.compactMap(\.initialCommand)
     }
 
     /// Its review would be out of sight of the project it is about.
