@@ -59,6 +59,12 @@ extension EditorView {
                 conversation.worktreeInfo = nil
             }
         }
+        // For when the user leaves agent mode.
+        if restoredRoot != root {
+            if openTabPaths.isEmpty { _ = restoreWorkspaceState() }
+            restoredRoot = root
+            saveWorkspaceState()
+        }
         finishProjectBinding(workspace)
         drainPendingSystemIntegrationAction()
     }

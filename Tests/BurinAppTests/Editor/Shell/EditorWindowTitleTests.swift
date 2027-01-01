@@ -85,9 +85,51 @@ final class EditorWindowTitleTests: XCTestCase {
         XCTAssertFalse(first.shown.contains(true))
     }
 
-    private func openWindow() -> TitleWindow {
+    /// A project takes a while to open, and its last tabs come back at the end.
+    func testAFileOpenedMeanwhileStaysInFrontOfTheRestoredTabs() throws {
+        let name = project.lastPathComponent
+        saveTabs()
+        try "three.txt".write(to: project.appendingPathComponent("three.txt"), atomically: true, encoding: .utf8)
+        let services = EditorServices()
+        let window = openWindow(services)
+        XCTAssertTrue(wait { window.title == name })
+        XCTAssertEqual(openFiles(), [], "the tabs were back before the file was opened")
+        open("three.txt")
+        // The app says when it is done, which takes as long as its helper
+        // processes need on this machine. The limit only ends a hang.
+        XCTAssertTrue(wait(600) { services.conversation.openingWorkspace == nil }, "the project never finished opening")
+        XCTAssertEqual(openFiles(), ["one.txt", "three.txt", "two.txt"])
+        expectTitle("\(name) \u{2014} three.txt", in: window, "after the tabs are back")
+    }
+
+    func testLeavingAgentModeBringsBackTheLastTabs() throws {
+        let name = project.lastPathComponent
+        saveTabs()
+        saveAgentMode(true)
+        let services = EditorServices()
+        let window = openWindow(services)
+        XCTAssertTrue(wait { services.conversation.openingWorkspace != nil })
+        XCTAssertTrue(wait(600) { services.conversation.openingWorkspace == nil }, "the project never finished opening")
+        setAgentMode(false)
+        expectTitle("\(name) \u{2014} two.txt", in: window, "leaving agent mode")
+        XCTAssertEqual(openFiles(), ["one.txt", "two.txt"])
+    }
+
+    /// The tabs that were open when the project was last closed, two.txt in front.
+    private func saveTabs() {
+        var saved = WorkspaceState.empty
+        saved.openTabPaths = ["one.txt", "two.txt"].map { project.appendingPathComponent($0).path }
+        saved.selectedFilePath = saved.openTabPaths[1]
+        WorkspaceStateManager.shared.saveImmediately(state: saved, for: Workspace(primaryPath: project.path))
+    }
+
+    private func openFiles() -> [String] {
+        UnsavedChangesManager.shared.openDocuments.keys.map { ($0 as NSString).lastPathComponent }.sorted()
+    }
+
+    private func openWindow(_ services: EditorServices = EditorServices()) -> TitleWindow {
         let hosting = NSHostingView(rootView: EditorView(
-            initialProjectPath: project.path, launchOptions: FirstRunLaunchOptions(arguments: []), services: EditorServices()
+            initialProjectPath: project.path, launchOptions: FirstRunLaunchOptions(arguments: []), services: services
         ))
         hosting.sceneBridgingOptions = .all
         let frame = CGRect(x: 0, y: 0, width: 1280, height: 800)
@@ -100,14 +142,14 @@ final class EditorWindowTitleTests: XCTestCase {
         return window
     }
 
-    /// Opens a file in every window. A window that is still restoring its last
-    /// tabs selects one of those afterwards, so this asks again until it stays.
+    /// Opens a file in every window, each in its turn at the front. It asks
+    /// once, also of a window still restoring its last tabs: what the user
+    /// opens stays.
     private func open(_ name: String) {
         let file = project.appendingPathComponent(name).path
-        for _ in 0..<10 where !windows.allSatisfy({ $0.title.hasSuffix(name) }) {
+        for window in windows {
+            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
             NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": file])
-            _ = wait(1) { windows.allSatisfy { $0.title.hasSuffix(name) } }
-            _ = wait(0.3) { false }
         }
     }
 

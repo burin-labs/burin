@@ -29,7 +29,7 @@ extension EditorView {
         }
 
         if let oldWorkspace {
-            workspaceManager.save(state: currentWorkspaceState(), for: oldWorkspace)
+            if restoredRoot == oldRoot { workspaceManager.save(state: currentWorkspaceState(), for: oldWorkspace) }
             ChatHistoryService.shared.flushPendingSave()
         }
 
@@ -37,6 +37,7 @@ extension EditorView {
             resetEditorStateForWorkspaceSwitch()
         }
 
+        restoredRoot = nil
         isOpeningProject = newRoot != nil
         defer { isOpeningProject = false }
 
@@ -52,6 +53,8 @@ extension EditorView {
             conversation.pendingSystemIntegrationAction?.action.opensSpecificFile(inProject: root) == true
         } ?? false
         let restoredWorkspace = shouldOpenTargetFileOnly ? false : restoreWorkspaceState()
+        restoredRoot = newRoot
+        saveWorkspaceState() // with the tabs opened meanwhile
         applyAutomationBootstrapIfNeeded()
         if !shouldOpenTargetFileOnly && (!restoredWorkspace || (
             selectedFilePath == nil &&
