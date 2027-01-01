@@ -48,7 +48,7 @@ impl App {
 
     /// Say once that the saved copy of this chat is gone. An older Burin or a
     /// person can still delete it; Harn then saves only what comes after.
-    pub(super) fn warn_if_shown_chat_was_deleted(&mut self) {
+    pub(in crate::core) fn warn_if_shown_chat_was_deleted(&mut self) {
         let Some(chat) = self.shown_chat.as_mut().filter(|chat| chat.was_saved) else {
             return;
         };
@@ -74,40 +74,52 @@ mod tests {
     use burin_tui_engine::ChannelTransport;
     use burin_tui_util::open_chats::Deletion;
     use burin_tui_util::session_catalog::{canonical_session_store_path, open_canonical_store};
-    use harn_session_store::{CreateSession, SessionStore};
+    use harn_session_store::SessionStore;
 
-    /// Ends the running turn, and sends the next message.
-    fn next_message(app: &mut App) -> bool {
-        crate::core::events::finish_turn(app, crate::core::events::TurnOutcome::Completed);
+    fn send(app: &mut App) {
         let (transport, _requests) = ChannelTransport::for_test();
         app.submit_text(&transport, "hello").expect("send");
+    }
+
+    fn reply_ends(app: &mut App) {
+        crate::core::events::finish_turn(app, crate::core::events::TurnOutcome::Completed);
+    }
+
+    fn says_deleted(app: &App) -> bool {
         app.notice_text()
             .is_some_and(|notice| notice.contains("was deleted outside this window"))
     }
 
     #[test]
-    fn only_a_chat_that_was_saved_can_have_been_deleted() {
+    fn a_chat_deleted_under_its_window_is_noticed_once() {
         let mut app = App::new();
-        app.session_id = Some("new".to_string());
-        app.active_session_changed();
-        assert!(!next_message(&mut app), "nothing is saved yet");
-        assert!(!next_message(&mut app), "saving never worked");
-
-        let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let database = canonical_session_store_path(&app.project_root);
         std::fs::create_dir_all(database.parent().expect("folder")).expect("folder");
         let store = open_canonical_store(database).expect("store");
-        let id = runtime
-            .block_on(store.create(CreateSession::default()))
-            .expect("chat")
-            .id;
-        app.session_id = Some(id.clone());
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let delete = |app: &App| {
+            let id = app.session_id.as_deref().expect("chat");
+            runtime.block_on(store.hard_delete(id)).expect("delete");
+        };
+        app.session_id = Some("new".to_string());
         app.active_session_changed();
-        assert!(!next_message(&mut app));
-        assert!(!next_message(&mut app));
-        runtime.block_on(store.hard_delete(&id)).expect("delete");
-        assert!(next_message(&mut app));
-        assert!(!next_message(&mut app), "said once");
+        send(&mut app);
+        assert!(!says_deleted(&app), "nothing is saved yet");
+        reply_ends(&mut app);
+        assert!(!says_deleted(&app), "the first reply saves it");
+
+        delete(&app);
+        send(&mut app);
+        assert!(says_deleted(&app), "deleted between two messages");
+        reply_ends(&mut app);
+        send(&mut app);
+        assert!(!says_deleted(&app), "said once");
+
+        delete(&app);
+        reply_ends(&mut app);
+        assert!(says_deleted(&app), "deleted during a reply");
+        send(&mut app);
+        assert!(!says_deleted(&app), "said once");
     }
 
     #[test]

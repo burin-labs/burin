@@ -89,7 +89,7 @@ mod tests {
             "pasted text",
             "refused edits",
             "Checkpoints stay",
-            "open in another window",
+            "open in another terminal window",
         ] {
             assert!(err.to_string().contains(named), "{named}: {err}");
         }

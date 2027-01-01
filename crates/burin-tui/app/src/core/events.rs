@@ -1168,7 +1168,6 @@ fn finish_turn_inner(app: &mut App, record_follow_up_metrics: bool, outcome: Tur
     // and never on a user cancel (the user is already present). The config +
     // notifier own the enabled/focus/min-turn gating.
     if had_active_prompt {
-        app.note_shown_chat_is_saved();
         app.clear_turn_steering();
         match &outcome {
             TurnOutcome::Completed => app.fire_notification(
@@ -1235,7 +1234,10 @@ fn finish_turn_inner(app: &mut App, record_follow_up_metrics: bool, outcome: Tur
     // portal, feedback anchoring, and replay can see this session at all. Silent
     // persistence loss is the bug (#4480); a write failure is surfaced LOUDLY.
     if had_active_prompt {
+        // This write makes a new record where the chat's own was deleted.
+        app.warn_if_shown_chat_was_deleted();
         persist_interactive_conversation_turn(app);
+        app.note_shown_chat_is_saved();
         super::session_naming::name_session_once(app);
     }
 }
