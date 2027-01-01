@@ -117,7 +117,7 @@ extension EditorView {
         for file in files {
             openFile(at: file.originalPath)
             guard let doc = openDocuments[file.originalPath] else { continue }
-            if doc.content != file.cachedContent {
+            if !doc.content.isSameText(as: file.cachedContent) {
                 doc.change(to: file.cachedContent, basedOn: doc.content)
             }
         }

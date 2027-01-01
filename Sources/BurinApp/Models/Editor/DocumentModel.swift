@@ -217,6 +217,7 @@ class DocumentModel: ObservableObject {
         didSet {
             hasMergeConflictMarkers = GitConflictResolver.hasConflictMarkers(content)
             differsFromDisk = !content.isSameText(as: savedContent)
+            history.record(from: oldValue, to: content, by: editorBeingRead)
             textSource = editorBeingRead
             contentChangedAt = Date()
             didChange.send()
@@ -232,8 +233,13 @@ class DocumentModel: ObservableObject {
     /// wait to be redrawn: a covered window may not be for a long time.
     let didChange = PassthroughSubject<Void, Never>()
 
+    /// Every change to `content`, as steps to take back.
+    var undoManager: UndoManager { history.undoManager }
+    private let history = DocumentHistory()
+
     /// `base` is the text the writer started from. If the document has moved on
-    /// since, both changes are kept.
+    /// since, both changes are kept. An editor names itself, so that what is
+    /// typed in it makes one undo step.
     func change(to text: String, basedOn base: String, by editor: AnyObject? = nil) {
         editorBeingRead = editor
         content = base.isSameText(as: content) ? text : TextMerge.merge(base: base, mine: text, theirs: content)
@@ -301,6 +307,12 @@ class DocumentModel: ObservableObject {
         }
         hasMergeConflictMarkers = GitConflictResolver.hasConflictMarkers(content)
         differsFromDisk = !content.isSameText(as: savedContent)
+        // Opening the file is not something to undo.
+        undoManager.removeAllActions()
+        history.restore = { [weak self] edit in
+            guard let self else { return }
+            content = edit(content)
+        }
         if !diskReadFailed { startWatching() }
     }
 
@@ -356,16 +368,12 @@ class DocumentModel: ObservableObject {
 
     /// Never writes over a change to the file that nobody here has seen.
     private func write() -> Bool {
-        guard !diskReadFailed else {
-            lastError = "The file could not be read. Reopen it before saving; your editor changes are kept."
-            return false
-        }
         willSave.send()
         // A draft's place was chosen, and any overwrite agreed to, in the save panel.
         if !isUntitledDraft, FileManager.default.fileExists(atPath: filePath) {
             takeDiskChange()
             guard !diskReadFailed else {
-                lastError = "The file changed on disk and could not be read. It was not saved; your editor changes are kept."
+                lastError = "The file on disk could not be read, so it was not saved over. Your editor changes are kept."
                 return false
             }
         }
@@ -387,6 +395,7 @@ class DocumentModel: ObservableObject {
             savedContent = content
             isUntitledDraft = false
             isDeletedOnDisk = false
+            diskReadFailed = false
             // Saving puts a new file in the old one's place.
             startWatching()
             return true
@@ -558,8 +567,12 @@ class DocumentModel: ObservableObject {
             return
         }
 
-        // If disk content matches what we have saved, nothing to do
-        guard !newData.isSameText(as: savedContent), newData != conflict?.diskContent else { return }
+        if newData.isSameText(as: savedContent) {
+            // What the conflict was about is gone from the file again.
+            if conflict != nil { conflict = nil }
+            return
+        }
+        if let conflict, newData.isSameText(as: conflict.diskContent) { return }
 
         if content.isSameText(as: newData) {
             savedContent = newData

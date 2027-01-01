@@ -47,6 +47,99 @@ final class DocumentLossTests: XCTestCase {
         XCTAssertEqual(document.content, "agent\none\ntwo typed\nthree\n")
     }
 
+    /// Two panes share their window's undo manager; two windows each have one.
+    /// The document has one history either way: every step goes to the text
+    /// before it, in whichever pane or window the person asks.
+    func testUndoAlwaysGoesToAnOlderText() {
+        for sharesWindow in [true, false] {
+            for typesInTurn in [false, true] {
+                write("one\ntwo\nthree\n")
+                document.undoManager.removeAllActions()
+                let window = UndoHost(frame: .zero)
+                let editors = [Editor(document, in: window), Editor(document, in: sharesWindow ? window : UndoHost(frame: .zero))]
+                editors[0].view.setSelectedRange(NSRange(location: 3, length: 0))
+                editors[1].view.setSelectedRange(NSRange(location: 13, length: 0))
+                var texts = [document.content]
+                for (index, letter) in "abcdef".enumerated() {
+                    editors[typesInTurn ? index % 2 : 0].view.insertText(String(letter), replacementRange: .none)
+                    settle()
+                    texts.append(document.content)
+                }
+                let what = "sharesWindow \(sharesWindow), typesInTurn \(typesInTurn)"
+                XCTAssertEqual(texts.last, typesInTurn ? "oneace\ntwo\nthreebdf\n" : "oneabcdef\ntwo\nthree\n", what)
+
+                var place = texts.count - 1
+                for step in 0..<20 where editors[step % 2].undo.canUndo {
+                    editors[step % 2].undo.undo()
+                    settle()
+                    let older = texts.firstIndex(of: document.content) ?? .max
+                    XCTAssertLessThan(older, place, "\(what): \(document.content.debugDescription)")
+                    place = older
+                    XCTAssertEqual(editors.map(\.view.string), [document.content, document.content], what)
+                }
+                XCTAssertEqual(document.content, texts.first, what)
+                for step in 0..<20 where editors[step % 2].undo.canRedo {
+                    editors[step % 2].undo.redo()
+                    settle()
+                }
+                XCTAssertEqual(document.content, texts.last, "\(what): redo")
+                XCTAssertEqual(editors.map(\.view.string), [document.content, document.content], what)
+            }
+        }
+    }
+
+    /// Command-Z through a real window. The caret goes to what was undone, and
+    /// another window on the same file keeps its caret.
+    func testCommandZReachesTheDocumentsHistory() {
+        let editors = [Editor(document), Editor(document)]
+        let windows = editors.map { editor in
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = editor.view
+            window.makeFirstResponder(editor.view)
+            return window
+        }
+        defer { windows.forEach { $0.close() } }
+        for letter in "abc" { editors[0].type(String(letter), at: editors[0].view.string.utf16.count) }
+        settle()
+        editors[0].view.setSelectedRange(NSRange(location: 4, length: 0))
+        editors[1].view.setSelectedRange(NSRange(location: 2, length: 0))
+        let undo = #selector(NativeEditorTextView.undo(_:)), redo = #selector(NativeEditorTextView.redo(_:))
+        XCTAssertEqual([undo, redo].map(NSStringFromSelector), ["undo:", "redo:"], "what the Edit menu sends")
+        XCTAssertTrue(editors[1].view.validateMenuItem(NSMenuItem(title: "", action: undo, keyEquivalent: "")))
+        XCTAssertFalse(editors[1].view.validateMenuItem(NSMenuItem(title: "", action: redo, keyEquivalent: "")))
+
+        XCTAssertTrue(windows[1].firstResponder?.tryToPerform(undo, with: nil) == true)
+        XCTAssertEqual(document.content, "one\ntwo\nthree\n", "the letters are one step")
+        XCTAssertEqual(editors[1].view.selectedRange().location, 14)
+        XCTAssertEqual(editors[0].view.selectedRange().location, 4)
+        XCTAssertFalse(document.undoManager.canUndo)
+        XCTAssertTrue(windows[1].firstResponder?.tryToPerform(redo, with: nil) == true)
+        XCTAssertEqual(document.content, "one\ntwo\nthree\nabc")
+        XCTAssertEqual(editors.map(\.view.string), [document.content, document.content])
+    }
+
+    func testARunOfLettersIsOneStepEvenAmongEqualOnes() {
+        write("aaa)))")
+        document.undoManager.removeAllActions()
+        let editor = Editor(document)
+        editor.view.setSelectedRange(NSRange(location: 1, length: 0))
+        for letter in "aaba" { editor.view.insertText(String(letter), replacementRange: .none) }
+        XCTAssertEqual(document.content, "aaabaaa)))")
+        for _ in 0..<3 { editor.view.deleteBackward(nil) }
+        XCTAssertEqual(document.content, "aaaa)))")
+        for _ in 0..<2 { editor.view.deleteForward(nil) }
+        XCTAssertEqual(document.content, "aa)))")
+        editor.undo.undo()
+        XCTAssertEqual(document.content, "aaabaaa)))", "deleting is a step")
+        editor.undo.undo()
+        XCTAssertEqual(document.content, "aaa)))", "and typing another")
+        XCTAssertFalse(editor.undo.canUndo)
+        editor.undo.redo()
+        editor.undo.redo()
+        XCTAssertEqual(document.content, "aa)))")
+    }
+
     /// The input method owns what it is composing until it is committed.
     func testComposedTextIsLeftAloneAndThenMerged() {
         for ending in ["commit", "give up", "cancel"] {
@@ -76,7 +169,8 @@ final class DocumentLossTests: XCTestCase {
             guard ending == "commit" else { continue }
             editor.undo.undo()
             settle()
-            XCTAssertEqual(document.content, "one\ntwo日本\nthree\n", "the merge is a step of its own")
+            XCTAssertEqual(document.content, "agent\none\ntwo\nthree\n", "what was composed is the last step")
+            XCTAssertEqual(editor.view.string, document.content)
         }
     }
 
@@ -206,11 +300,69 @@ final class DocumentLossTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), document.content)
     }
 
+    func testAConflictEndsWhenTheFileIsPutBack() throws {
+        let saved = document.content
+        write("mine\ntwo\nthree\n")
+        try "theirs\ntwo\nthree\n".write(to: url, atomically: true, encoding: .utf8)
+        document.readDiskChange()
+        XCTAssertNotNil(document.conflict)
+        try saved.write(to: url, atomically: true, encoding: .utf8)
+        document.readDiskChange()
+        XCTAssertNil(document.conflict)
+        XCTAssertTrue(document.saveNow())
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "mine\ntwo\nthree\n")
+    }
+
+    func testSavingReadsAgainAfterAFailedRead() throws {
+        func allow(_ permissions: Int) throws {
+            try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
+        }
+        document.stopWatching()
+        write(document.content + "typed\n")
+        try allow(0)
+        document.readDiskChange()
+        XCTAssertFalse(document.saveNow())
+        try allow(0o644)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "one\ntwo\nthree\n")
+        XCTAssertTrue(document.saveNow())
+        let saved = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertEqual(saved, "one\ntwo\nthree\ntyped\n")
+
+        // One that could not be read when it was opened is never emptied.
+        try allow(0)
+        document = DocumentModel(filePath: url.path)
+        XCTAssertFalse(document.saveNow())
+        try allow(0o644)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), saved)
+        _ = document.saveNow()
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), saved)
+        XCTAssertEqual(document.content, saved)
+    }
+
+    /// Two ways to store an accent are two texts to a file.
+    func testAnAccentStoredDifferentlyIsAChange() throws {
+        write("caf\u{E9}\n")
+        XCTAssertTrue(document.saveNow())
+        write("cafe\u{301}\n")
+        XCTAssertTrue(document.hasUnsavedChanges)
+        try "x\n".write(to: url, atomically: true, encoding: .utf8)
+        document.readDiskChange()
+        document.resolveConflict(.keepLocal)
+        XCTAssertTrue(document.hasUnsavedChanges)
+        XCTAssertTrue(document.saveNow())
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).utf8.elementsEqual("cafe\u{301}\n".utf8))
+        write("caf\u{E9}\n")
+        try "caf\u{E9}\n".write(to: url, atomically: true, encoding: .utf8)
+        document.readDiskChange()
+        XCTAssertFalse(document.hasUnsavedChanges)
+    }
+
     // MARK: - All at once
 
     /// Two editors, an agent, a formatter and other programs writing the file, in
-    /// any order, often without having seen each other's last change. Every
-    /// insertion carries a character used once, so a loss cannot hide.
+    /// any order, often without having seen each other's last change, with undo
+    /// and redo in between. Every insertion carries a character used once, so a
+    /// loss cannot hide: only what was undone may be missing.
     func testNothingInsertedIsLostWhateverTheOrder() async throws {
         for seed in 0..<UInt64(300) {
             var random = Seeded(state: seed)
@@ -220,13 +372,19 @@ final class DocumentLossTests: XCTestCase {
             document.stopWatching()
             document = DocumentModel(filePath: url.path)
             document.stopWatching() // Its events would make the order differ between runs.
-            let editors = [Editor(document), Editor(document)]
+            let window = UndoHost(frame: .zero)
+            let editors = [Editor(document, in: window), Editor(document, in: seed % 2 == 0 ? window : UndoHost(frame: .zero))]
             var agentSaw = document.content
             var log: [String] = []
+            let opened = document.content
+            /// Every text the document has had, each with its place in time.
+            var texts = [opened]
+            let watching = document.didChange.sink { [document] in texts.append(document!.content) }
+            defer { watching.cancel() }
 
             for _ in 0..<25 {
                 let editor = editors.randomElement(using: &random)!
-                let step = Int.random(in: 0..<10, using: &random)
+                let step = Int.random(in: 0..<13, using: &random)
                 log.append("\(step)")
                 switch step {
                 case 0...2:
@@ -262,8 +420,16 @@ final class DocumentLossTests: XCTestCase {
                         if isInPlace { try formatted.write(to: url!, atomically: true, encoding: .utf8) }
                         return formatted
                     }
+                case 9, 10:
+                    let isUndo = step == 9 || Bool.random(using: &random)
+                    guard isUndo ? editor.undo.canUndo : editor.undo.canRedo else { break }
+                    let before = document.content
+                    if isUndo { editor.undo.undo() } else { editor.undo.redo() }
+                    XCTAssertTrue(texts.dropLast().contains { $0.isSameText(as: document.content) }, "a text it never had, seed \(seed) \(log)")
+                    marks.move(from: before, to: document.content)
                 default: settle()
                 }
+                marks.restore(in: document.content)
                 if let conflict = document.conflict {
                     // Both versions are there to choose from.
                     marks.check(in: document.content + conflict.diskContent + editors.map(\.view.string).joined(), "seed \(seed) \(log)")
@@ -284,6 +450,17 @@ final class DocumentLossTests: XCTestCase {
             for editor in editors {
                 XCTAssertTrue(editor.view.string.utf16.elementsEqual(document.content.utf16), "seed \(seed) \(log)")
             }
+            // From the newest text all the way back, and forward again.
+            while document.undoManager.canRedo { document.undoManager.redo() }
+            settle()
+            let last = document.content
+            while document.undoManager.canUndo { document.undoManager.undo() }
+            settle()
+            XCTAssertTrue(document.content.isSameText(as: opened), "undo, seed \(seed) \(log)")
+            while document.undoManager.canRedo { document.undoManager.redo() }
+            settle()
+            XCTAssertTrue(document.content.isSameText(as: last), "redo, seed \(seed) \(log)")
+            XCTAssertTrue(editors.allSatisfy { $0.view.string.isSameText(as: last) }, "seed \(seed) \(log)")
             guard testRun?.failureCount == 0 else { return }
         }
     }
@@ -306,10 +483,11 @@ final class DocumentLossTests: XCTestCase {
         let view = NativeEditorTextView(usingTextLayoutManager: false)
         let coordinator: NativeCodeEditorView.Coordinator
         var composed = ""
-        private let host = UndoHost(frame: .zero)
-        var undo: UndoManager { host.manager }
+        private let host: UndoHost
+        var undo: UndoManager { coordinator.document!.undoManager }
 
-        init(_ document: DocumentModel) {
+        init(_ document: DocumentModel, in host: UndoHost = UndoHost(frame: .zero)) {
+            self.host = host
             coordinator = NativeCodeEditorView.Coordinator(text: .constant(""), gutterData: GutterData())
             view.isRichText = false
             view.allowsUndo = true
@@ -336,6 +514,7 @@ final class DocumentLossTests: XCTestCase {
     /// Makes edits that never delete a mark, so every mark must survive.
     private final class Marks {
         private var used: Set<Unicode.Scalar> = []
+        private var undone: Set<Unicode.Scalar> = []
         private var count: UInt32 = 0
 
         func next() -> String {
@@ -371,6 +550,20 @@ final class DocumentLossTests: XCTestCase {
         func check(in text: String, _ message: String, line: UInt = #line) {
             let lost = used.subtracting(text.unicodeScalars)
             XCTAssertTrue(lost.isEmpty, "\(lost) lost, \(message)", line: line)
+        }
+
+        /// Undo may take out what one text had and the other has not.
+        func move(from old: String, to new: String) {
+            let gone = used.intersection(old.unicodeScalars).subtracting(new.unicodeScalars)
+            undone.formUnion(gone)
+            used.subtract(gone)
+        }
+
+        /// What came back counts again.
+        func restore(in text: String) {
+            let back = undone.intersection(text.unicodeScalars)
+            used.formUnion(back)
+            undone.subtract(back)
         }
 
         func forget(_ mark: String) { used.subtract(mark.unicodeScalars) }

@@ -116,10 +116,14 @@ extension NativeCodeEditorView {
         weak var document: DocumentModel? {
             didSet {
                 guard document !== oldValue else { return }
+                // The document records every change itself.
+                textView?.allowsUndo = document == nil
                 documentChanges = document?.didChange.sink { [weak self] in self?.documentDidChange() }
             }
         }
         private var documentChanges: AnyCancellable?
+        /// While undo or redo, chosen in this editor, changes the document.
+        var isGoingThroughHistory = false
         /// While the text view takes a change made outside it.
         var isTakingOutsideChange = false
         var language: String = ""
