@@ -1,0 +1,23 @@
+/** One event listener per open session, however many messages and stages ask for it. */
+/**
+ * Listeners live with the session Harn holds in memory. The runtime store outlives it, so a plain
+ * "installed" flag there would leave a reopened chat without its listener. The flag names the
+ * session it belongs to instead: Harn sets `created_at` anew each time it opens one.
+ *
+ * Returns true when it added the listener, false when this session already has it.
+ */
+pub fn listen_once(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  key: string,
+  handler: fn(dict) -> any,
+) -> bool {
+  harness.agent.open(session_id)
+  const opened_at = harness.agent.snapshot(session_id)?.created_at
+  if harness.runtime.store_get(key) == opened_at {
+    return false
+  }
+  harness.agent.subscribe(session_id, handler)
+  harness.runtime.store_set(key, opened_at)
+  return true
+}

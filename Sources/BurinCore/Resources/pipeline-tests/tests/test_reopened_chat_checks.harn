@@ -1,0 +1,46 @@
+import { with_temp_dir } from "std/testing"
+
+fn repo_root(fs: HarnessFs) -> string {
+  let current = fs.cwd()
+  while !fs.exists(path_join(current, "scripts", "harnw")) {
+    const parent = dirname(current) ?? current
+    if parent == current {
+      throw "repository root not found"
+    }
+    current = parent
+  }
+  return current
+}
+
+fn run_program(harness: Harness, state: string) -> dict {
+  const root = repo_root(harness.fs)
+  const fixture = path_join(
+    root,
+    "Sources/BurinCore/Resources/pipeline-tests/tests/reopened_chat_fixture.harn",
+  )
+  const result = harness.process.run(
+    {
+      program: path_join(root, "scripts", "harnw"),
+      args: ["run", fixture],
+      cwd: state,
+      env: {HARN_STATE_DIR: state},
+    },
+  )
+  assert(result.success, "the program must finish: ${result.stderr ?? ""}")
+  const line = to_string(result.stdout ?? "").split("\n").find({ l -> l.starts_with("RESULT ") })
+  return json_parse((line ?? "RESULT {}").substring(7))
+}
+
+/**
+ * A second program that opens the same chat is what a person gets after quitting Burin. Each message
+ * has one tool call, which the check sees start and end: two events, never four, in both programs.
+ */
+pipeline test_tool_result_check_works_after_a_chat_is_reopened(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { state ->
+      assert_eq(run_program(harness, state), {seen: [2, 2], waiting: 0})
+      assert_eq(run_program(harness, state), {seen: [2, 2], waiting: 0})
+    },
+  )
+}

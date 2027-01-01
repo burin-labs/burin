@@ -958,11 +958,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/grounding/mod.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/grounding/outline-liveness.harn"
     },
     {
@@ -979,11 +974,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/grounding/prompts/lang-authoring/write-deterministic-tests-against-that-seam.harn.prompt"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/grounding/prompts/mod/grounding-check-your-prose-references-item.harn.prompt"
     },
     {
       "kind": "resource",
@@ -2569,6 +2559,11 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/runtime/served-system-preview.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/session-listener.harn"
     },
     {
       "kind": "resource",

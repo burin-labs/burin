@@ -15,6 +15,7 @@ import { ToolHandlerProcessTerminal } from "../../types/tool-handler-result"
 // results feed the completion gate. Ceilings alone
 // end a run that is not finishing.
 import { dict_without_key } from "../dict-utils"
+import { listen_once } from "../session-listener"
 import {
   emit_edit_rejection_decision_receipt,
   emit_edit_rejection_metric_contract_receipt,
@@ -23,14 +24,12 @@ import {
 } from "./stall-ladder-receipts"
 import {
   loop_key,
-  read_bool,
   read_dict,
   read_int,
   read_list,
   record_feedback,
   record_stall_ladder_arming,
   stall_ladder_arming_state_key,
-  write_bool,
   write_dict,
   write_int,
   write_list,
@@ -432,15 +431,23 @@ pub fn tool_outcome_event_router(harness: Harness, session_id: string, event: di
   return nil
 }
 
-/** Install the session-scoped sink once per workflow session. */
+/** Install the sink once per open session, also when a chat is opened again. */
 pub fn install_tool_outcome_sink(harness: Harness, session_id: string) -> nil {
-  if read_bool(harness.runtime, session_id, "sink_installed") {
+  const added = listen_once(
+    pick(harness, ["agent", "runtime"]),
+    session_id,
+    loop_key(session_id, "sink_installed"),
+    { event -> tool_outcome_event_router(harness, session_id, event) },
+  )
+  if !added {
     return nil
   }
-  write_bool(harness.runtime, session_id, "sink_installed", true)
+  // Calls and commands of an earlier opening can no longer report back. Left
+  // here, they would make every later check look as if something still ran.
+  for key in ["pending", "pending_order", "pending_evicted", "background_commands"] {
+    harness.runtime.store_delete(loop_key(session_id, key))
+  }
   emit_edit_rejection_metric_contract_receipt(harness.agent, session_id)
-  const handler = { event -> tool_outcome_event_router(harness, session_id, event) }
-  harness.agent.subscribe(session_id, handler)
   return nil
 }
 
