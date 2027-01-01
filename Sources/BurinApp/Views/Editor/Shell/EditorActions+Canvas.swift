@@ -74,7 +74,7 @@ extension EditorView {
                 chatHistory: chatHistory,
                 title: title
             )
-            conversationId = chatHistory.activeConversationId ?? chatHistory.createConversation(title: title)
+            conversationId = conversation.savedChatID ?? chatHistory.createConversation(title: title)
             canvas.setCommentThreadId(comment.id, threadId: conversationId.uuidString)
         }
 

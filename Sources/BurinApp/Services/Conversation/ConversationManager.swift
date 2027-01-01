@@ -145,7 +145,7 @@ class ConversationManager: ObservableObject {
     var draftConversationID = UUID()
     /// The saved chat this pane shows: restored here, or created for it. None
     /// while it is blank and in a side chat, whatever chat is selected.
-    var savedChatID: UUID?
+    @Published var savedChatID: UUID?
     var conversationLogID: String?
     /// Canonical journal ownership survives an explicit working-directory reanchor.
     var companionStoreRoot: String?

@@ -86,6 +86,9 @@ extension TwoProjectsTests {
         await settle()
         XCTAssertEqual(first.history.activeConversationId, other)
         XCTAssertEqual(first.questions, ["The first chat"])
+        let titles = try [own, other].map { try XCTUnwrap(first.history.conversation(id: $0)?.title) }
+        XCTAssertEqual(try tabsDrawnActive(of: titles, in: first), [titles[0]])
+        XCTAssertEqual(try tabsDrawnActive(of: titles, in: second), [titles[1]])
 
         first.panel.switchToChat(own)
         XCTAssertTrue(first.manager.isProcessing, "a click on the tab shown stops no reply")
@@ -95,6 +98,29 @@ extension TwoProjectsTests {
         second.panel.switchToChat(other)
         first.panel.switchToChat(other)
         XCTAssertEqual(first.manager.savedChatID, other, "the tab the other window selected still opens")
+        await settle()
+        XCTAssertEqual(try tabsDrawnActive(of: titles, in: first), [titles[1]])
+    }
+
+    /// The tabs with a fill behind their title, in a picture of the pane.
+    private func tabsDrawnActive(of titles: [String], in pane: Pane) throws -> [String] {
+        AccessibilityProbe.enable()
+        let view = try XCTUnwrap(pane.window.contentView)
+        let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: image)
+        let scale = CGFloat(image.pixelsWide) / view.bounds.width
+        func color(_ x: CGFloat, _ y: CGFloat) throws -> NSColor {
+            try XCTUnwrap(image.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.deviceRGB))
+        }
+        return try titles.filter { title in
+            let frames = AccessibilityProbe.elements(title, in: view).map { element in
+                let frame = view.convert(pane.window.convertFromScreen(element.accessibilityFrame()), from: nil)
+                return view.isFlipped ? frame : frame.offsetBy(dx: 0, dy: view.bounds.height - frame.maxY - frame.minY)
+            }
+            let tab = try XCTUnwrap(frames.first { $0.width > 0 && $0.maxY < 50 }, "no tab for \(title)")
+            // Left of the title, inside the tab and then above it.
+            return try color(tab.minX - 4, tab.midY) != color(tab.minX - 4, 1)
+        }
     }
 
     /// The first turn of a side chat looks for its goal where it was saved.

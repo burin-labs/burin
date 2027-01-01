@@ -249,13 +249,12 @@ struct ReportProblemObserverModifier: ViewModifier {
         // window's primary owns; the key window, where it was typed, takes it.
         guard ownsSource || isKey else { return }
         let reporting = source ?? conversation
-        let history = reporting.chatHistory
         let transcript = ConversationExporter.exportMarkdown(entries: reporting.entries, includeDebug: false)
         let hasTurns = reporting.entries.contains { !$0.isInternalStep }
         // Capture now: once the sheet is up it would cover the window.
         context = ReportProblemContext(
             message: notification.userInfo?["message"] as? String ?? "",
-            sessionId: history.activeCanonicalSessionID() ?? history.activeConversationId?.uuidString,
+            sessionId: reporting.representedSessionID ?? reporting.savedChatID?.uuidString,
             transcript: hasTurns ? CredentialSecretValueRedactor.redactValues(in: transcript) : nil,
             screenshotPNG: WindowSnapshot.png(of: window, maxBytes: WindowSnapshot.maxBytes)
         )
