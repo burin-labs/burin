@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import Foundation
 import SwiftUI
@@ -34,14 +35,15 @@ final class EditorWindowShortLayoutTests: XCTestCase {
                     }
             )
             hosting.frame = CGRect(origin: .zero, size: size)
-            for _ in 0..<20 {
-                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-                hosting.layoutSubtreeIfNeeded()
-            }
-
             // The tab bar and the AI Assistant panel header, at least.
-            let headers = chrome.frames.filter { $0.role == .paneHeader }
-            XCTAssertGreaterThanOrEqual(headers.count, 2, "headers laid out at \(size)")
+            TestWait.until("two pane headers at \(size)", lastSeen: "\(chrome.frames)") {
+                hosting.layoutSubtreeIfNeeded()
+                return chrome.frames.filter { $0.role == .paneHeader }.count >= 2
+            }
+            TestWait.steady("the headers and bars at \(size)", turns: 30) {
+                hosting.layoutSubtreeIfNeeded()
+                return chrome.frames
+            }
             XCTAssertEqual(chrome.frames.filter { $0.role == .statusBar }.count, statusBars, "status bars at \(size)")
             for item in chrome.frames {
                 XCTAssertGreaterThan(item.frame.height, 0, "\(item.role) collapsed at \(size)")

@@ -51,7 +51,7 @@ if [ -z "$BINARY" ]; then
   BINARY="$REPO_ROOT/crates/burin-tui/target/debug/burin"
 fi
 if [ ! -x "$BINARY" ]; then
-  echo "no burin binary at $BINARY; build it with: make build ARGS='-p burin-tui-app --bin burin'" >&2
+  echo "no burin binary at $BINARY; build it with: make build" >&2
   exit 1
 fi
 BINARY="$(python3 - "$BINARY" <<'BINARY_PATH'

@@ -353,10 +353,27 @@ public struct PermissionPolicyStore: Sendable {
         do {
             var policy = harnApprovalPolicy(mode: mode).asDict ?? [:]
             policy["rules"] = .list((policy["rules"]?.asList ?? []) + sessionRules.map { harnWireRule($0.harnValue) })
-            let policyData = try JSONSerialization.data(withJSONObject: harnValueToJSON(.dict(policy)))
-            guard let policyJSON = String(data: policyData, encoding: .utf8) else {
-                throw PermissionPolicyError.invalidPolicy(path: "approval policy", problem: "Invalid JSON encoding")
-            }
+            return evaluation(for: request, policyJSON: try Self.json(of: policy))
+        } catch {
+            return Self.unavailable(error)
+        }
+    }
+
+    static func json(of policy: [String: HarnValue]) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: harnValueToJSON(.dict(policy)))
+        guard let json = String(data: data, encoding: .utf8) else {
+            throw PermissionPolicyError.invalidPolicy(path: "approval policy", problem: "Invalid JSON encoding")
+        }
+        return json
+    }
+
+    private static func unavailable(_ error: Error) -> Evaluation {
+        Evaluation(action: .deny, ruleID: nil, reason: "Permission evaluation unavailable: \(error)", receipt: [:], source: nil)
+    }
+
+    /// One merged policy can judge many requests without being read again.
+    func evaluation(for request: PermissionApprovalRequest, policyJSON: String) -> Evaluation {
+        do {
             let json = try BurinHostCoreBindings.evaluateApprovalPolicy(
                 policyJson: policyJSON,
                 requestJson: hostRequestJSON(request)
@@ -375,7 +392,7 @@ public struct PermissionPolicyStore: Sendable {
             let ruleID = authored ? rule?["id"]?.stringValue : nil
             return Evaluation(action: action, ruleID: ruleID, reason: reason, receipt: receipt, source: rule?["source"]?.stringValue)
         } catch {
-            return Evaluation(action: .deny, ruleID: nil, reason: "Permission evaluation unavailable: \(error)", receipt: [:], source: nil)
+            return Self.unavailable(error)
         }
     }
 

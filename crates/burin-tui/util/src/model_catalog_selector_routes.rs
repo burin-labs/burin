@@ -32,13 +32,6 @@ use super::*;
 /// Schema tag carried in the artifact so a reader can refuse an unknown shape.
 pub const SELECTOR_ROUTES_SCHEMA: &str = "burin.selector_routes.v1";
 
-/// Repo-relative path of the generated projection.
-///
-/// It sits beside the bundled resources rather than inside `provider-catalog/`
-/// because that directory is claimed whole by the catalog generator, and an
-/// artifact may belong to exactly one generator group.
-pub const SELECTOR_ROUTES_REL: &str = "Sources/BurinCore/Resources/selector-routes.generated.json";
-
 /// One declared selector and the route it names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

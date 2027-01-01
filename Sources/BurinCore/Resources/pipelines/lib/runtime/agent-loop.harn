@@ -898,7 +898,7 @@ fn dry_run_turn_preview_from_bootstrap(
   guard provider_surface != nil else {
     throw "Provider tool surface was not resolved for this preview"
   }
-  const goal_context = session_goal_context(harness.fs, input?.session_goal, true)
+  const goal_context = session_goal_context(harness.fs, input?.session_goal, true, message)
   const text = render_agent_loop_dry_run(
     {
       mode: normalized_mode,

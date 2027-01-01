@@ -34,8 +34,8 @@ fn search_annotations() -> dict {
     kind: "search",
     side_effect_level: "read_only",
     arg_schema: {
-      path_params: [],
-      arg_aliases: {pattern: "query", word: "query"},
+      path_params: ["path"],
+      arg_aliases: {pattern: "query", word: "query", folder: "path"},
       required: ["query"],
     },
     capabilities: {workspace: ["list", "read_text"]},
@@ -140,7 +140,15 @@ fn run_codemod_annotations() -> dict {
     kind: "edit",
     side_effect_level: "workspace_write",
     arg_schema: {
-      path_params: ["path", "paths", "path_scope", "scope", "rule_path", "rule_pack"],
+      path_params: [
+        "path",
+        "paths",
+        "path_scope",
+        "scope",
+        "rule_path",
+        "rule_pack",
+        "affected_paths",
+      ],
       arg_aliases: {rule: "rule_toml", lang: "language"},
       // `safety` is conditionally required: an inline `pattern` + `fix` is a
       // rule the model authored this turn, and an undeclared rule resolves to
@@ -167,7 +175,7 @@ fn rename_symbol_annotations() -> dict {
     kind: "edit",
     side_effect_level: "workspace_write",
     arg_schema: {
-      path_params: ["path"],
+      path_params: ["path", "affected_paths"],
       arg_aliases: {
         name: "symbol",
         old_name: "symbol",
@@ -195,7 +203,7 @@ fn move_symbol_annotations() -> dict {
     kind: "edit",
     side_effect_level: "workspace_write",
     arg_schema: {
-      path_params: ["path", "to_path"],
+      path_params: ["path", "to_path", "affected_paths"],
       arg_aliases: {
         name: "symbol",
         file: "path",
@@ -214,7 +222,7 @@ fn extract_function_annotations() -> dict {
     kind: "edit",
     side_effect_level: "workspace_write",
     arg_schema: {
-      path_params: ["path"],
+      path_params: ["path", "affected_paths"],
       arg_aliases: {file: "path", name: "new_name", function_name: "new_name"},
       // The line range arrives as `start_line`/`end_line` or as `region`; the
       // handler refuses a call that carries neither.
@@ -229,7 +237,7 @@ fn change_signature_annotations() -> dict {
     kind: "edit",
     side_effect_level: "workspace_write",
     arg_schema: {
-      path_params: ["path"],
+      path_params: ["path", "affected_paths"],
       arg_aliases: {name: "symbol", file: "path"},
       required: ["symbol", "path", "params"],
     },
@@ -241,16 +249,16 @@ fn change_signature_annotations() -> dict {
  * Annotation entry for `find_references` — read-only reference discovery over the
  * typed code graph. `symbol` is the name to locate; the host primitive returns
  * grounded `path:line` call sites (CALLS edges) plus the cross-file referencing
- * file set (REFS edges) and the symbol's definition sites. Pure read — no path
- * params to scope (the query spans the whole indexed workspace by design).
+ * file set (REFS edges) and the symbol's definition sites. The optional `path`
+ * names the file holding the symbol; the query spans the whole indexed workspace.
  */
 fn find_references_annotations() -> dict {
   return {
     kind: "search",
     side_effect_level: "read_only",
     arg_schema: {
-      path_params: [],
-      arg_aliases: {name: "symbol", identifier: "symbol"},
+      path_params: ["path"],
+      arg_aliases: {name: "symbol", identifier: "symbol", file: "path"},
       required: ["symbol"],
     },
     capabilities: {workspace: ["list", "read_text"], host: ["tool_call"]},

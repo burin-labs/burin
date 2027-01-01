@@ -765,7 +765,7 @@ extension IDEAgentDelegate {
             self.manager?.completeCanonicalAcceptance(messageID: node.value.entry.id, accepted: true)
             if let context = self.historyContext {
                 do {
-                    try ChatHistoryService.shared.bindCanonicalSession(anchor.sessionId, to: context)
+                    try context.history.bindCanonicalSession(anchor.sessionId, to: context)
                 } catch {
                     self.logger.error("Could not adopt the acknowledged canonical session: \(error.localizedDescription)")
                     return
@@ -820,7 +820,8 @@ extension IDEAgentDelegate {
         if let guidance = event.guidanceResolution {
             if guidanceNoticeTracker.claim() {
                 let noun = guidance.loaded == 1 ? "file" : "files"
-                let summary = "Workspace guidance: \(guidance.loaded) \(noun) loaded, \(guidance.omitted) omitted."
+                let counts = "Workspace guidance: \(guidance.loaded) \(noun) loaded, \(guidance.omitted) omitted."
+                let summary = ([counts] + guidance.files.compactMap(\.protectionNotice)).joined(separator: "\n")
                 let files = guidance.files.map { file in
                     let status = !file.delivered ? "omitted" : file.truncated ? "partly loaded" : "loaded"
                     return "- \(file.path) (\(file.scope), \(status))"

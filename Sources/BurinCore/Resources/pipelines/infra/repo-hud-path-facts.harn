@@ -10,7 +10,8 @@ import {
   repo_hud_path_fact_prompt_version,
   repo_hud_path_fact_schema_version,
 } from "../lib/context/repo-hud/path-facts"
-import { host_list_entries, host_read_text_best_effort } from "../lib/host/workspace"
+import { text_to_show } from "../lib/host/file-access"
+import { host_list_entries } from "../lib/host/workspace"
 import { REPO_HUD_PATH_FACTS_CALL_ROLE } from "../lib/runtime/call-roles"
 import { cached_structured_call } from "../lib/runtime/llm-caller"
 import { grounded_facts_model } from "../lib/runtime/model-selection"
@@ -211,7 +212,7 @@ fn sample_text(harness: Harness, candidate: dict, max_sample_bytes: int) -> stri
     const listing = "Directory entries:\n" + join(entries, "\n")
     return listing[0:min(len(listing), max_sample_bytes)]
   }
-  const body = host_read_text_best_effort(harness, candidate?.path ?? "")
+  const body = text_to_show(harness, candidate?.path ?? "")
   return body[0:min(len(body), max_sample_bytes)]
 }
 

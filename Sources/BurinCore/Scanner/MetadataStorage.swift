@@ -32,9 +32,15 @@ public protocol MetadataStorageBackend {
 public final class MetadataStorage: @unchecked Sendable {
     public static let shared = MetadataStorage()
 
+    private struct Loaded {
+        let store: DirectoryMetadataStore
+        let rules: Data?
+        let loadedAt = Date()
+    }
+
     private struct State {
         var backend: MetadataStorageBackend = ShardedMetadataStorage()
-        var cache: [String: (store: DirectoryMetadataStore, loadedAt: Date)] = [:]
+        var cache: [String: Loaded] = [:]
     }
 
     private let state = MutexBox(initialState: State())
@@ -53,7 +59,9 @@ public final class MetadataStorage: @unchecked Sendable {
         let projectRoot = WorkspaceTrustStore.normalizedProjectRoot(projectRoot)
         try state.withLock { state in
             try state.backend.save(store, to: projectRoot)
-            state.cache[projectRoot] = (store, Date())
+            state.cache[projectRoot] = Loaded(
+                store: store, rules: ShardedMetadataStorage.savedTextRules(projectRoot: projectRoot)
+            )
         }
     }
 
@@ -65,15 +73,16 @@ public final class MetadataStorage: @unchecked Sendable {
     public func load(from projectRoot: String) -> DirectoryMetadataStore? {
         let projectRoot = WorkspaceTrustStore.normalizedProjectRoot(projectRoot)
         return state.withLock { state in
+            let rules = ShardedMetadataStorage.savedTextRules(projectRoot: projectRoot)
             if let cached = state.cache[projectRoot],
-               Date().timeIntervalSince(cached.loadedAt) < cacheTTL {
+               cached.rules == rules, Date().timeIntervalSince(cached.loadedAt) < cacheTTL {
                 if ShardedMetadataStorage.metadataStorageExists(projectRoot: projectRoot) {
                     return cached.store
                 }
                 state.cache.removeValue(forKey: projectRoot)
             }
             guard let store = state.backend.load(from: projectRoot) else { return nil }
-            state.cache[projectRoot] = (store, Date())
+            state.cache[projectRoot] = Loaded(store: store, rules: rules)
             return store
         }
     }

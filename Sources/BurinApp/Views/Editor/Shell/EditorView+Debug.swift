@@ -49,6 +49,7 @@ struct DebugObserversModifier: ViewModifier {
     @Binding var debugBar: DebugBarVisibility
     let isDebugging: Bool
     @Binding var showSessionPane: Bool
+    let paneSizes: WorkbenchPaneSizes
     @Binding var showTerminal: Bool
     @Binding var bottomPanelTab: EditorView.BottomPanelTab
     @Binding var layoutPreference: LayoutPreference
@@ -63,7 +64,7 @@ struct DebugObserversModifier: ViewModifier {
             }
             .onChange(of: isDebugging) { debugBar.sessionChanged() }
             .onReceive(NotificationCenter.default.publisher(for: .toggleSessionPane)) { _ in
-                showSessionPane.toggle()
+                paneSizes.toggle(.sessions, &showSessionPane)
                 layoutPreference.showSessionPane = showSessionPane
                 layoutPreference.save()
             }

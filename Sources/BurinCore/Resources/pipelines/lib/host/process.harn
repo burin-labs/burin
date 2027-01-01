@@ -13,6 +13,7 @@ import {
   host_process_environment_policy,
   without_git_read_only_limits,
 } from "./process-policy"
+import { host_process_missing_program_from_error } from "./process-probe"
 import { host_project_root } from "./workspace"
 
 /** Policy and availability statuses emitted before a command can complete. */
@@ -628,17 +629,6 @@ pub fn normalize_process_result(value: unknown, params: dict = {}) -> ProcessExe
     return process_failure(params, "command runner returned a crossed process status/result")
   }
   return unwrap(checked)
-}
-
-/** Read missing-program evidence from a structured process error. */
-pub fn host_process_missing_program_from_error(error: unknown) -> string? {
-  if error?.error != "io_error" || error?.operation != "process_spawn"
-    || error?.kind != "not_found"
-    || type_of(error?.missing_program) != "string"
-    || error.missing_program == "" {
-    return nil
-  }
-  return error.missing_program
 }
 
 fn host_process_run_command(tools: HarnessTools, request: dict) -> unknown {

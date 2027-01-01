@@ -6,6 +6,7 @@ import { computer_tool_envelope } from "../../pipelines/lib/host/computer"
 import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
 import { define_connected_service_tools } from "../../pipelines/lib/integrations/assistant-tools"
 import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { planned_change_arguments } from "../../pipelines/lib/tools/checked-change"
 import { tool_contracts } from "../../pipelines/lib/tools/surface"
 import { tool_handler_object_envelope } from "../../pipelines/lib/types/tool-handler-result"
 import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
@@ -226,7 +227,7 @@ pipeline test_registered_rules_preserve_scan_preview_and_applied_bytes(harness: 
         safety: "behavior-preserving",
         path: root,
       }
-      const preview = codemod.handler(args)
+      const preview = codemod.handler(planned_change_arguments(harness, "run_codemod", args))
       assert_eq(preview.data.dispatch_status, "completed")
       assert_eq(preview.data.mutation_status, "not_applied")
       assert_eq(harness.fs.read_text(path), "console.log(1)\n")
@@ -237,7 +238,11 @@ pipeline test_registered_rules_preserve_scan_preview_and_applied_bytes(harness: 
         ),
       )
       const applied = codemod.handler(
-        args + {dry_run: false, preview_id: preview_payload.preview_id},
+        planned_change_arguments(
+          harness,
+          "run_codemod",
+          args + {dry_run: false, preview_id: preview_payload.preview_id},
+        ),
       )
       assert_eq(applied.data.dispatch_status, "completed")
       assert_eq(applied.data.mutation_status, "applied")

@@ -351,13 +351,6 @@ fn save_policy_document(path: &Path, doc: &PolicyDocument) -> Result<()> {
     Ok(())
 }
 
-pub fn load_layered_policies(
-    project_root: &str,
-    explicit_trust: Option<TrustLevel>,
-) -> Result<(PolicyDocument, PolicyDocument)> {
-    load_layered_policies_from_paths(project_root, explicit_trust, &PolicyFilePaths::from_host())
-}
-
 pub fn load_layered_policies_from_paths(
     project_root: &str,
     explicit_trust: Option<TrustLevel>,
