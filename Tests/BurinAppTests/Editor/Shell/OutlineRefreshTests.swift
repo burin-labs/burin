@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import BurinCore
 import XCTest
 @testable import BurinApp
@@ -34,10 +35,32 @@ final class OutlineRefreshTests: XCTestCase {
         window.settle(2)
         XCTAssertFalse(isListed("alpha"))
 
+        // Nothing announces that a server has finished indexing, and the person
+        // may not touch the file.
         try FileManager.default.removeItem(at: indexingMarker(in: window.directory))
-        // Nothing announces that a server has finished indexing, so the next caret move asks.
-        NotificationCenter.default.post(name: .editorCursorMoved, object: nil, userInfo: ["line": 2, "column": 1])
-        XCTAssertTrue(window.wait(5) { self.isListed("alpha") }, "the outline stays empty")
+        TestWait.until("the outline") { self.isListed("alpha") }
+    }
+
+    /// A project takes a while to open on a busy Mac. What it had open last time
+    /// must not replace a file chosen meanwhile.
+    func testAFileChosenWhileItsProjectOpensStaysOnScreen() throws {
+        try openWindow()
+        try "func gamma() {}\n".write(to: window.directory.appendingPathComponent("other.go"), atomically: true, encoding: .utf8)
+        let workspace = Workspace(primary: WorkspaceRoot(path: window.directory.path))
+        TestWait.until("the first window's file saved") {
+            WorkspaceStateManager.shared.load(for: workspace)?.selectedFilePath == self.window.path("main.go")
+        }
+
+        let second = try MountedEditorWindow(beside: window)
+        secondWindow = second
+        let (selection, documents) = (second.services.selection, second.services.documents)
+        selection.path = second.path("other.go")
+        TestWait.until("the last time's file, in a tab") { documents[second.path("main.go")] != nil }
+
+        XCTAssertEqual(selection.path, second.path("other.go"))
+        TestWait.until("its symbols") { self.isListed("gamma", in: second) }
+        XCTAssertFalse(isListed("beta", in: second))
+        XCTAssertEqual(window.services.selection.path, window.path("main.go"), "the first window switched too")
     }
 
     /// The breadcrumbs still name the symbol around the caret.
