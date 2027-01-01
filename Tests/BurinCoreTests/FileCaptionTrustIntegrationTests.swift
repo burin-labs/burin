@@ -8,7 +8,10 @@ final class FileCaptionTrustIntegrationTests: XCTestCase {
         try SubprocessIntegrationTestSupport.requireOptIn()
         _ = try SubprocessIntegrationTestSupport.requireBundledBinary(named: "harn")
         // This test writes settings and trust. Nothing below may run on a person's own home.
-        guard case .testProcessSandbox = BurinPlatformPaths.burinHomeDecision() else {
+        let ownHome = BurinPlatformPaths.testProcessSandboxDirectory(
+            temporaryDirectory: NSTemporaryDirectory(), processIdentifier: ProcessInfo.processInfo.processIdentifier
+        )
+        guard BurinPlatformPaths.burinDirectory == ownHome else {
             return XCTFail("needs the home that each test process makes for itself")
         }
         let project = FileManager.default.temporaryDirectory
