@@ -70,6 +70,7 @@ public final class HarnHostlibScanner {
             let bridge = try JSONDecoder().decode(HarnHostlibScanResult.self, from: data)
             var result = bridge.toScanResult()
             TestFilterDetector.apply(to: &result, projectRoot: projectRoot)
+            result.leaveOutKeptBackText()
             emit(.complete, files: result.files.count, symbols: result.symbols.count)
             if ScanResultCache.mayPersist(result.scanCoverage, projectRoot: projectRoot) {
                 persist(result)

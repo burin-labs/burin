@@ -240,6 +240,21 @@ pub(super) fn failed_turn_edit_recovery_notice(
     }
 }
 
+/// The line for an instruction file that a path rule kept out of the prompt.
+pub(super) fn guidance_protection_notice(path: &str, skipped: &str) -> Option<String> {
+    match skipped {
+        "outside_project" => Some(burin_tui_util::localized_format!(
+            "{path} leads to a file outside the project and wasn't read.",
+            path = path
+        )),
+        "path_rule" => Some(burin_tui_util::localized_format!(
+            "{path} wasn't read, because a path rule protects it or a file it imports.",
+            path = path
+        )),
+        _ => None,
+    }
+}
+
 /// The session-open line for the guidance files the prompt assembly resolved.
 /// Omissions are named because a file dropped for budget otherwise reads the
 /// same as one that was never found.

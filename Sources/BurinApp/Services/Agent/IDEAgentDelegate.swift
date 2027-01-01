@@ -820,7 +820,8 @@ extension IDEAgentDelegate {
         if let guidance = event.guidanceResolution {
             if guidanceNoticeTracker.claim() {
                 let noun = guidance.loaded == 1 ? "file" : "files"
-                let summary = "Workspace guidance: \(guidance.loaded) \(noun) loaded, \(guidance.omitted) omitted."
+                let counts = "Workspace guidance: \(guidance.loaded) \(noun) loaded, \(guidance.omitted) omitted."
+                let summary = ([counts] + guidance.files.compactMap(\.protectionNotice)).joined(separator: "\n")
                 let files = guidance.files.map { file in
                     let status = !file.delivered ? "omitted" : file.truncated ? "partly loaded" : "loaded"
                     return "- \(file.path) (\(file.scope), \(status))"

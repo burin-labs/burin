@@ -1,8 +1,10 @@
 //! Projection from Burin-owned policy persistence into Harn's evaluator.
 
 use burin_tui_permissions::permission_policy::{
-    Action, Evaluation, PolicyDocument, PolicyRequest, Rule,
+    Action, ApprovalMode, Evaluation, PolicyDocument, PolicyRequest, Rule, TrustLevel,
+    WorkspaceBoundary,
 };
+use burin_tui_util::protected_paths::ProtectedPaths;
 use harn_serve::{
     PolicyAction as HarnAction, PolicyRule as HarnRule, ToolApprovalPolicy, ToolApprovalRequest,
 };
@@ -36,6 +38,45 @@ pub fn evaluate_permission_policy(policy: &PolicyDocument, request: &PolicyReque
         reason: decision.reason,
         receipt: decision.receipt,
     }
+}
+
+/// The files whose text Burin may not put into a prompt by itself, as if each
+/// were opened with `look`. The host's side of `lib/host/file-access.harn`: a
+/// rule that asks about one file holds it back, a setting that asks about every
+/// read doesn't.
+#[must_use]
+pub fn protected_paths(project_root: &str, explicit_trust: Option<TrustLevel>) -> ProtectedPaths {
+    let policy = burin_tui_permissions::build_effective_policy_without_path_approval_memory(
+        project_root,
+        ApprovalMode::Auto,
+        explicit_trust,
+    );
+    let root = std::path::PathBuf::from(project_root);
+    let action = move |path: Option<&str>| {
+        let request = PolicyRequest {
+            tool_name: "look".to_string(),
+            args: path
+                .map(|path| ("file".to_string(), Value::from(path)))
+                .into_iter()
+                .collect(),
+            policy_decision: Some(Map::from_iter([(
+                "context".to_string(),
+                serde_json::json!({"side_effect": "read_only"}),
+            )])),
+            approval_request: None,
+            workspace_boundary: Some(WorkspaceBoundary {
+                root: root.clone(),
+                declared_paths: path.map(str::to_string).into_iter().collect(),
+            }),
+        };
+        evaluate_permission_policy(&policy, &request).action
+    };
+    let asks_for_every_read = action(None) == Action::Ask;
+    ProtectedPaths::new(move |path| match action(Some(path)) {
+        Action::Allow => false,
+        Action::Ask => !asks_for_every_read,
+        Action::Deny => true,
+    })
 }
 
 fn project_request(request: &PolicyRequest) -> ToolApprovalRequest {
@@ -987,6 +1028,31 @@ mod tests {
                 .cloned(),
             ..Default::default()
         }
+    }
+
+    /// A rule about one file holds it back, whichever name leads to it. A folder
+    /// that isn't trusted keeps its other files readable.
+    #[cfg(unix)]
+    #[test]
+    fn protected_paths_follow_the_rules_and_links_of_a_project() {
+        let project = tempfile::tempdir().expect("project");
+        let root = project.path();
+        for name in ["plan.txt", "open.txt", ".env"] {
+            std::fs::write(root.join(name), "text\n").unwrap();
+        }
+        std::os::unix::fs::symlink("plan.txt", root.join("link.txt")).unwrap();
+        std::fs::create_dir(root.join(".burin")).unwrap();
+        std::fs::write(
+            root.join(".burin/permission-policy.json"),
+            r#"{"rules":[{"id":"plan","action":"ask","match":{"path":"**/plan*"}}]}"#,
+        )
+        .unwrap();
+        let held_back = |trust| {
+            let protected = super::protected_paths(root.to_str().unwrap(), Some(trust));
+            ["plan.txt", "link.txt", ".env", "open.txt"].map(|path| protected.protects(path))
+        };
+        assert_eq!(held_back(TrustLevel::Trusted), [true, true, true, false]);
+        assert_eq!(held_back(TrustLevel::Untrusted), [false, false, true, false]);
     }
 
     // ---- the workspace boundary outside a run (bc#7555) ---------------------

@@ -25,8 +25,9 @@ import { estimate_text_tokens } from "std/llm/budget"
 import { disclosure_look_recovery } from "../context/disclosure"
 import { SKIPPED_WORKSPACE_ENTRY_NAMES, workspace_skip_entry } from "../context/workspace-ignore"
 import { path_normalize } from "../tools/path-utils"
+import { select_files_to_show, stored_path } from "./file-access"
 import { host_pipeline_input } from "./runtime"
-import { host_project_root } from "./workspace"
+import { host_project_root, host_read_text } from "./workspace"
 
 // Burin's editor-pack tier. `.burin/rules.md` is the Burin-only product fact;
 // the rest are the portable spellings the resolver already defaults to, listed
@@ -64,6 +65,8 @@ pub struct AgentInstructionBlock {
    * file large enough to fill the budget would otherwise silently evict them.
    */
   user_scope: bool
+  /** Why its text stays out of the prompt, or nil. See `AgentInstructionSource.skipped`. */
+  skipped: string?
 }
 
 /** Directory names the resolver must not walk, from Burin's one ignore owner. */
@@ -89,6 +92,32 @@ const AGENT_INSTRUCTIONS_MAX_DIRS_SCANNED: int = 4000
  */
 pub fn gather_agent_instruction_blocks(harness: Harness) -> list<AgentInstructionBlock> {
   return gather_agent_instruction_result(harness).blocks
+}
+
+/**
+ * The project's instruction files whose text stays out of the prompt: each one
+ * a path rule protects, and each one that may have pulled in such a file with an
+ * `@` import. The resolver lists what it imported, but not from where.
+ */
+fn protected_instruction_files(
+  harness: Harness,
+  sources: list<string>,
+  dependencies: list<GuidanceDependency>,
+) -> list<string> {
+  const read = dependencies.filter({ entry -> entry.state == "read" }).map({ entry -> entry.path })
+    .to_list()
+  const imported = read.filter({ path -> !sources.contains(path) }).to_list()
+  const withheld = select_files_to_show(harness, sources + imported).withheld
+  if !imported.any({ path -> withheld.contains(path) }) {
+    return withheld
+  }
+  return sources.filter(
+    { path ->
+      withheld.contains(path)
+        || to_string(host_read_text(harness, path) ?? "").contains("@")
+    },
+  )
+    .to_list()
 }
 
 /**
@@ -140,6 +169,11 @@ fn gather_agent_instruction_result(
       include_ancestors: false,
     },
   )
+  // The person's own files outside the project are theirs to show.
+  const project_sources = resolved.sources.filter({ entry -> to_string(entry.scope) != "user" })
+    .map({ entry -> to_string(entry.path) })
+    .to_list()
+  const withheld = protected_instruction_files(harness, project_sources, resolved.dependencies)
   let blocks: list<AgentInstructionBlock> = []
   for entry in resolved.sources {
     if !burin_guidance_admits(root, to_string(entry.path), to_string(entry.scope)) {
@@ -149,7 +183,7 @@ fn gather_agent_instruction_result(
       + [
         AgentInstructionBlock {
           path: agent_instructions_display_path(root, entry.path),
-          content: entry.body,
+          content: withheld.contains(to_string(entry.path)) ? "" : entry.body,
           depth: if entry.depth < 0 {
             0
           } else {
@@ -157,6 +191,13 @@ fn gather_agent_instruction_result(
           },
           scope: to_string(entry.scope),
           user_scope: to_string(entry.scope) == "user",
+          skipped: if !withheld.contains(to_string(entry.path)) {
+            nil
+          } else if stored_path(harness, to_string(entry.path)) == nil {
+            "outside_project"
+          } else {
+            "path_rule"
+          },
         },
       ]
   }
@@ -325,7 +366,9 @@ pub struct AgentInstructionSource {
    * Why a found file was withheld by policy rather than by the budget, or ""
    * when it was not: `"review_workspace_only"` (personal guidance a review never
    * reads), `"other_agent_rules_off"` (another agent's personal file, not opted
-   * in), or `"duplicate_body"` (text identical to a file already loaded).
+   * in), `"duplicate_body"` (text identical to a file already loaded),
+   * `"path_rule"` (a path rule protects it or a file it imports), or
+   * `"outside_project"` (a project file that leads out of the project).
    */
   skipped: string
 }
@@ -649,9 +692,9 @@ pub fn guidance_user_scope_skip_for_input(input: dict) -> string {
   return ""
 }
 
-/** Whether `user_scope_skip` withholds this block from the prompt. */
-fn withholds_user_scope_block(block: AgentInstructionBlock, user_scope_skip: string) -> bool {
-  return block.user_scope && user_scope_skip != ""
+/** Why this block stays out of the prompt, or "". */
+fn skip_reason(block: AgentInstructionBlock, user_scope_skip: string) -> string {
+  return block.skipped ?? (block.user_scope ? user_scope_skip : "")
 }
 
 /**
@@ -674,9 +717,7 @@ pub fn admitted_agent_instruction_result(
 ) -> {blocks: list<AgentInstructionBlock>, dependencies: list<GuidanceDependency>} {
   const user_scope_skip = guidance_user_scope_skip(harness.env)
   const gathered = gather_agent_instruction_result(harness)
-  const blocks = gathered.blocks.filter(
-    { block -> !withholds_user_scope_block(block, user_scope_skip) },
-  )
+  const blocks = gathered.blocks.filter({ block -> skip_reason(block, user_scope_skip) == "" })
     .to_list()
   return {blocks: blocks, dependencies: gathered.dependencies}
 }
@@ -746,7 +787,8 @@ pub fn scoped_agent_instructions_result(
   let admitted: list<AgentInstructionBlock> = []
   let withheld: list<AgentInstructionSource> = []
   for block in blocks {
-    if withholds_user_scope_block(block, user_scope_skip) {
+    const reason = skip_reason(block, user_scope_skip)
+    if reason != "" {
       withheld = withheld
         + [
           AgentInstructionSource {
@@ -754,8 +796,8 @@ pub fn scoped_agent_instructions_result(
             chars: len(block.content),
             delivered: false,
             truncated: false,
-            scope: "user",
-            skipped: user_scope_skip,
+            scope: source_scope(block),
+            skipped: reason,
           },
         ]
       continue

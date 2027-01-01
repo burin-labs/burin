@@ -9,7 +9,7 @@ import { is_absolute } from "std/path"
 import { dict_without_key } from "../runtime/dict-utils"
 import { tool_annotations_registry } from "../tools/annotations"
 import { host_pipeline_input } from "./runtime"
-import { host_project_root } from "./workspace"
+import { host_project_root, host_read_text } from "./workspace"
 
 /** The files one result must leave out, and the sentence that says so. */
 pub type FileSelection = {withheld: list<string>, note: string}
@@ -43,16 +43,22 @@ fn tool_rules(harness: Harness, tool_name: string) -> ToolRules {
 }
 
 fn rule_action(runtime: HarnessRuntime, rules: ToolRules, arguments: dict) -> string {
-  const decision = runtime.evaluate_approval_policy(
-    rules.policy,
-    {
-      tool_name: rules.tool_name,
-      arguments: arguments,
-      tool_annotations: rules.annotations,
-      workspace_boundary: {root: rules.root},
-    },
-  )
-  return to_string(decision.action)
+  // Rules that can't be judged permit nothing.
+  return try {
+    to_string(
+      runtime.evaluate_approval_policy(
+        rules.policy,
+        {
+          tool_name: rules.tool_name,
+          arguments: arguments,
+          tool_annotations: rules.annotations,
+          workspace_boundary: {root: rules.root},
+        },
+      ).action,
+    )
+  } catch {
+    "deny"
+  }
 }
 
 /** What the rules say about this exact call: "allow", "ask" or "deny". */
@@ -134,6 +140,83 @@ pub fn select_files_to_show(harness: Harness, paths: list<string>) -> FileSelect
     names = names + [written_path(harness, path) ?? path]
   }
   return {withheld: withheld, note: withheld_files_note(names)}
+}
+
+/** Whether text of this one file may reach a model that did not ask for it. */
+pub fn may_show_file(harness: Harness, path: string) -> bool {
+  return len(select_files_to_show(harness, [path]).withheld) == 0
+}
+
+/**
+ * A file's text for a prompt that Burin fills by itself, or "" for a protected file.
+ *
+ * Everything that puts a file it chose into a prompt reads it here.
+ */
+pub fn text_to_show(harness: Harness, path: string) -> string {
+  if path == "" || !may_show_file(harness, path) {
+    return ""
+  }
+  return try {
+    to_string(host_read_text(harness, path) ?? "")
+  } catch {
+    ""
+  }
+}
+
+/** A diff for a prompt, without the lines of protected files. Their names stay. */
+pub fn diff_to_show(harness: Harness, diff: string) -> string {
+  let sections: list<list<string>> = []
+  let current: list<string> = []
+  for line in diff.split("\n") {
+    if line.starts_with("diff --git ") && len(current) > 0 {
+      sections = sections + [current]
+      current = []
+    }
+    current = current + [line]
+  }
+  sections = sections + [current]
+  let names: list<string> = []
+  for lines in sections {
+    names = names + diff_section_paths(lines)
+  }
+  const withheld = select_files_to_show(harness, names).withheld
+  let shown: list<string> = []
+  for lines in sections {
+    const paths = diff_section_paths(lines)
+    const header = lines[0] ?? ""
+    if header.starts_with("diff --git ") && len(paths) == 0 {
+      shown = shown + [header, "(Not shown, because the file's name can't be checked.)"]
+    } else if paths.any({ path -> withheld.contains(path) }) {
+      shown = shown + [header, "(Not shown, because a path rule protects this file.)"]
+    } else {
+      shown = shown + lines
+    }
+  }
+  return join(shown, "\n")
+}
+
+/** Both names of one file in a diff. Its `---` and `+++` lines end a name clearly. */
+fn diff_section_paths(lines: list<string>) -> list<string> {
+  let paths: list<string> = []
+  for line in lines {
+    if line.starts_with("@@") {
+      break
+    }
+    for mark in ["--- a/", "+++ b/", "rename from ", "rename to ", "copy from ", "copy to "] {
+      if line.starts_with(mark) {
+        const field = line.slice(len(mark)).split("\t")[0] ?? ""
+        paths = paths + [field]
+      }
+    }
+  }
+  if len(paths) > 0 {
+    return paths
+  }
+  // A binary or empty file has only its header, which names it twice.
+  const names = (lines[0] ?? "").replace("diff --git a/", "")
+  const size = (len(names) - len(" b/")) / 2
+  const name = size > 0 ? names.slice(0, size) : ""
+  return name != "" && names == "${name} b/${name}" ? [name] : []
 }
 
 /** Name the held-back files, never their contents. Empty when there are none. */

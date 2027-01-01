@@ -105,6 +105,14 @@ No mode lifts the two default guards. A path Harn classifies as sensitive
 (`.env` and its neighbours) and a path outside the workspace with no external
 root allowing it are both denied before any rule is consulted.
 
+### What a path rule covers
+
+Path rules cover Burin's file tools, under every argument name a tool accepts
+for a path. They also cover the text Burin puts into a prompt by itself, such as
+file descriptions and the project overview: a protected file appears there by
+name only. Programs started by a shell command aren't covered. They can read and
+write any file the sandbox lets them reach.
+
 `permissions explain --path <path>` runs that boundary guard the way a live
 call does: the path is classified against the project root by Harn, and a path
 outside the workspace reports `deny` with the same `default_external_path`
@@ -314,7 +322,7 @@ Ask before editing source:
 }
 ```
 
-Deny `.env` and secret files:
+Keep file tools away from `.env` and secret files:
 
 ```json
 {
@@ -324,6 +332,9 @@ Deny `.env` and secret files:
   "reason": "Environment files may contain secrets."
 }
 ```
+
+This stops Burin's file tools, not a program that a shell command starts. See
+[What a path rule covers](#what-a-path-rule-covers).
 
 Deny network tools:
 

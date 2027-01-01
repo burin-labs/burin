@@ -100,7 +100,7 @@ fn session_guidance_notice_and_context_detail_share_the_prompt_receipt() {
             "guidance_files": [
                 {"path": "/home/test/.claude/CLAUDE.md", "scope": "user", "chars": 12, "delivered": true, "truncated": true},
                 {"path": "AGENTS.md", "scope": "workspace", "chars": 19, "delivered": true, "truncated": false},
-                {"path": "packages/a/AGENTS.md", "scope": "scoped", "chars": 90, "delivered": false, "truncated": false}
+                {"path": "packages/a/AGENTS.md", "scope": "scoped", "chars": 90, "delivered": false, "truncated": false, "skipped": "outside_project"}
             ]
         }}),
     );
@@ -120,6 +120,14 @@ fn session_guidance_notice_and_context_detail_share_the_prompt_receipt() {
         })
         .count();
     assert_eq!(notices, 1, "first-turn notice must not repeat every turn");
+    let outside = app.timeline.items().iter().filter(|item| {
+        matches!(
+            &item.kind,
+            burin_tui_state::TimelineKind::Notice(notice)
+                if notice.text == "packages/a/AGENTS.md leads to a file outside the project and wasn't read."
+        )
+    });
+    assert_eq!(outside.count(), 1, "the person is told which file was left out");
     let early_report = run_command(&mut app, &transport, "/context")
         .expect("ok")
         .expect("guidance before model accounting");

@@ -15,6 +15,17 @@ public struct HarnGuidanceResolution: Sendable, Equatable {
         public let scope: String
         public let delivered: Bool
         public let truncated: Bool
+        /// Why policy, not the budget, kept the file out; empty otherwise.
+        public let skipped: String
+
+        /// What the person should know when a path rule kept the file out.
+        public var protectionNotice: String? {
+            switch skipped {
+            case "outside_project": "\(path) leads to a file outside the project and wasn't read."
+            case "path_rule": "\(path) wasn't read, because a path rule protects it or a file it imports."
+            default: nil
+            }
+        }
     }
 
     public let found: Int
@@ -39,7 +50,8 @@ public struct HarnGuidanceResolution: Sendable, Equatable {
                 path: path,
                 scope: row["scope"]?.stringValue ?? "workspace",
                 delivered: delivered,
-                truncated: truncated
+                truncated: truncated,
+                skipped: row["skipped"]?.stringValue ?? ""
             )
         }
         guard files.count == rawFiles.count, found == files.count else { return nil }

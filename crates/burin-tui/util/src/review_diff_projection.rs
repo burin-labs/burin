@@ -1,5 +1,6 @@
-//! The diff a review reads, which differs from the diff git wrote in one way.
+//! The diff a review reads, which differs from the diff git wrote in two ways.
 
+use crate::protected_paths::ProtectedPaths;
 use crate::review_artifact_path::verification;
 use crate::review_repo_context::changed_files_from_diff;
 
@@ -9,24 +10,31 @@ use crate::review_repo_context::changed_files_from_diff;
 /// and the delivery contract still covers every byte the review is given. Only
 /// the hunks of a section whose every path is verified go, replaced by their
 /// line counts and what proves them. A large Harn repin spent most of its review
-/// allowance reading a generated changelog bundle and a vendored catalog.
+/// allowance reading a generated changelog bundle and a vendored catalog. A file
+/// that a path rule protects keeps only its name and counts, too.
 #[must_use]
-pub fn project_review_diff(diff: &str) -> String {
+pub fn project_review_diff(diff: &str, protected: &ProtectedPaths) -> String {
     let mut out = String::with_capacity(diff.len());
     let mut section = String::new();
     for line in diff.split_inclusive('\n') {
         if line.starts_with("diff --git ") && !section.is_empty() {
-            out.push_str(&project_section(&section));
+            out.push_str(&project_section(&section, protected));
             section.clear();
         }
         section.push_str(line);
     }
-    out.push_str(&project_section(&section));
+    out.push_str(&project_section(&section, protected));
     out
 }
 
-fn project_section(section: &str) -> String {
+fn project_section(section: &str, protected: &ProtectedPaths) -> String {
     let files = changed_files_from_diff(section);
+    if files.iter().any(|file| protected.protects(&file.path)) {
+        return without_content(section, "a path rule protects this file");
+    }
+    if files.is_empty() && section.starts_with("diff --git ") {
+        return without_content(section, "the file's name can't be checked");
+    }
     let reasons: Vec<Option<String>> = files.iter().map(|file| verification(&file.path)).collect();
     let Some(Some(why)) = reasons.first().cloned() else {
         return section.to_string();
@@ -34,10 +42,18 @@ fn project_section(section: &str) -> String {
     if reasons.iter().any(Option::is_none) {
         return section.to_string();
     }
+    without_content(
+        section,
+        &format!("mechanically verified, {why}. A finding about it belongs on its producer"),
+    )
+}
+
+/// The section's header lines, then one line with its counts and the reason.
+fn without_content(section: &str, reason: &str) -> String {
     let mut kept = String::new();
     let (mut added, mut removed, mut in_hunk) = (0usize, 0usize, false);
     for line in section.split_inclusive('\n') {
-        if line.starts_with("@@") {
+        if line.starts_with("@@") || line.starts_with("GIT binary patch") {
             in_hunk = true;
         } else if !in_hunk {
             kept.push_str(line);
@@ -55,7 +71,7 @@ fn project_section(section: &str) -> String {
         kept.push('\n');
     }
     kept.push_str(&format!(
-        "\\ Content not carried (+{added} -{removed} lines): mechanically verified, {why}. A finding about it belongs on its producer.\n"
+        "\\ Content not carried (+{added} -{removed} lines): {reason}.\n"
     ));
     kept
 }
@@ -70,7 +86,10 @@ mod tests {
         let bundle = "diff --git a/.github/ci-latency.json b/.github/ci-latency.json\nindex 1111111..2222222 100644\n--- a/.github/ci-latency.json\n+++ b/.github/ci-latency.json\n@@ -1,3 +1,4 @@\n {}\n-## v0.10.172\n+## v0.10.177\n+--- a heading that looks like a diff marker\n@@ -40 +41 @@\n-old\n+new\n";
         let source = "diff --git a/scripts/repin-harn.ts b/scripts/repin-harn.ts\n--- a/scripts/repin-harn.ts\n+++ b/scripts/repin-harn.ts\n@@ -1 +1 @@\n-old\n+new\n";
         let data = "diff --git a/data/ledger.ndjson b/data/ledger.ndjson\n--- a/data/ledger.ndjson\n+++ b/data/ledger.ndjson\n@@ -1 +1 @@\n-{}\n+{\"a\":1}\n";
-        let projected = project_review_diff(&format!("{bundle}{source}{data}"));
+        let projected = project_review_diff(
+            &format!("{bundle}{source}{data}"),
+            &ProtectedPaths::default(),
+        );
 
         assert!(!projected.contains("v0.10.177"), "{projected}");
         assert!(
@@ -96,6 +115,51 @@ mod tests {
     #[test]
     fn a_section_that_also_names_source_is_carried_whole() {
         let rename = "diff --git a/.github/ci-latency.json b/crates/burin-tui/Cargo.lock.bak\nsimilarity index 90%\nrename from .github/ci-latency.json\nrename to crates/burin-tui/Cargo.lock.bak\n@@ -1 +1 @@\n-a\n+b\n";
-        assert_eq!(project_review_diff(rename), rename);
+        assert_eq!(
+            project_review_diff(rename, &ProtectedPaths::default()),
+            rename
+        );
+    }
+
+    #[test]
+    fn a_protected_file_keeps_its_name_and_loses_its_lines() {
+        let section = |path: &str, text: &str| {
+            format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+{text}\n")
+        };
+        let diff = format!(
+            "{}{}",
+            section("plan.txt", "kept"),
+            section("open.txt", "shown")
+        );
+        let protected = ProtectedPaths::new(|path| path == "plan.txt");
+        let projected = project_review_diff(&diff, &protected);
+
+        assert!(!projected.contains("kept"), "{projected}");
+        assert!(projected.contains("+++ b/plan.txt\n\\ Content not carried (+1 -1 lines)"));
+        assert!(projected.ends_with(&section("open.txt", "shown")));
+    }
+
+    #[test]
+    fn names_with_spaces_and_umlauts_follow_the_rules() {
+        // Git escapes an umlaut and ends a name that holds a space with a tab.
+        let quoted = |name: &str, text: &str| {
+            format!("diff --git \"a/{name}\" \"b/{name}\"\n--- \"a/{name}\"\n+++ \"b/{name}\"\n@@ -1 +1 @@\n-old\n+{text}\n")
+        };
+        let spaced = |name: &str, text: &str| {
+            format!("diff --git a/{name} b/{name}\n--- a/{name}\t\n+++ b/{name}\t\n@@ -1 +1 @@\n-old\n+{text}\n")
+        };
+        let diff = [
+            quoted("pl\\303\\244n.txt", "kept-1"),
+            spaced("my plan.txt", "kept-2"),
+            quoted("offen \\303\\274.txt", "shown-1"),
+            spaced("offen y.txt", "shown-2"),
+            "diff --git unreadable\n@@ -1 +1 @@\n-old\n+kept-3\n".to_string(),
+        ]
+        .concat();
+        let protected = ProtectedPaths::new(|path| ["plän.txt", "my plan.txt"].contains(&path));
+        let projected = project_review_diff(&diff, &protected);
+
+        assert!(!projected.contains("kept-"), "{projected}");
+        assert!(projected.contains("shown-1") && projected.contains("shown-2"));
     }
 }

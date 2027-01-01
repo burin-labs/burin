@@ -224,7 +224,13 @@ class GitService: ObservableObject {
     /// Get unified diff of current branch against a base branch (three-dot merge-base diff)
     func branchDiff(against baseBranch: String) async -> String {
         guard let root = projectRoot else { return "" }
-        return await runGit(["diff", "\(baseBranch)...HEAD"], at: root)
+        return await reviewDiff("\(baseBranch)...HEAD", at: root)
+    }
+
+    /// A diff for a review. Names stay as written, because a path rule can't be
+    /// matched against a name that Git has escaped.
+    func reviewDiff(_ range: String, at root: String) async -> String {
+        await runGit(["-c", "core.quotePath=false", "diff", range], at: root)
     }
 
     func getAheadBehind(at path: String) async -> (Int, Int) {

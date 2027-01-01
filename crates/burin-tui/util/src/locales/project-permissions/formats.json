@@ -4,5 +4,7 @@
   "• Write files in {}",
   "• Connect to {} (Mac agent commands)",
   "This approval applies to this exact .burin/sandbox.json file, including when another folder uses the same file. Changes to the file need another review. On Linux, local networking is isolated from services already running on this computer.{}",
-  "Let project commands change files in {}"
+  "Let project commands change files in {}",
+  "{path} leads to a file outside the project and wasn't read.",
+  "{path} wasn't read, because a path rule protects it or a file it imports."
 ]

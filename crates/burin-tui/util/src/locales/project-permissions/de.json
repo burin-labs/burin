@@ -31,5 +31,7 @@
   "Permissions saved. Reconnecting to apply them.": "Berechtigungen gespeichert. Die Verbindung wird neu aufgebaut, um sie anzuwenden.",
   "Project permissions": "Projektberechtigungen",
   "Project permissions were not saved. Reopen this folder to review its access.": "Projektberechtigungen wurden nicht gespeichert. Öffne diesen Ordner erneut, um den Zugriff zu prüfen.",
-  "The project permissions file changed. Review it again before allowing it.": "Die Berechtigungsdatei des Projekts hat sich geändert. Prüfe sie erneut, bevor du den Zugriff erlaubst."
+  "The project permissions file changed. Review it again before allowing it.": "Die Berechtigungsdatei des Projekts hat sich geändert. Prüfe sie erneut, bevor du den Zugriff erlaubst.",
+  "{path} leads to a file outside the project and wasn't read.": "{path} führt zu einer Datei außerhalb des Projekts und wurde nicht gelesen.",
+  "{path} wasn't read, because a path rule protects it or a file it imports.": "{path} wurde nicht gelesen, weil eine Pfadregel die Datei oder eine von ihr importierte Datei schützt."
 }

@@ -150,6 +150,7 @@ pub mod plan_review;
 pub mod privacy_profile;
 pub mod private_state;
 pub mod product_info;
+pub mod protected_paths;
 pub mod provider_env;
 pub mod repo_command;
 pub mod review_artifact_path;

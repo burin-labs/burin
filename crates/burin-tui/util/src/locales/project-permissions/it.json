@@ -31,5 +31,7 @@
   "Permissions saved. Reconnecting to apply them.": "Autorizzazioni salvate. Riconnessione per applicarle.",
   "Project permissions": "Autorizzazioni del progetto",
   "Project permissions were not saved. Reopen this folder to review its access.": "Le autorizzazioni del progetto non sono state salvate. Riapri questa cartella per esaminarne l’accesso.",
-  "The project permissions file changed. Review it again before allowing it.": "Il file delle autorizzazioni del progetto è cambiato. Esaminalo di nuovo prima di consentire l’accesso."
+  "The project permissions file changed. Review it again before allowing it.": "Il file delle autorizzazioni del progetto è cambiato. Esaminalo di nuovo prima di consentire l’accesso.",
+  "{path} leads to a file outside the project and wasn't read.": "{path} porta a un file esterno al progetto e non è stato letto.",
+  "{path} wasn't read, because a path rule protects it or a file it imports.": "{path} non è stato letto perché una regola di percorso protegge il file o un file che importa."
 }

@@ -430,6 +430,9 @@ pub fn run_agent(
             )
         })
         .transpose()?;
+    // Everything this run gathers by itself leaves the files out that the
+    // person's path rules protect.
+    let protected = burin_tui_engine::protected_paths(&project_root, explicit_trust);
     let pr_context = if let Some(source) = args.from_diff.as_deref() {
         // A local diff and a fetched pull request produce the same context
         // shape, so everything downstream — task, receipt, outcome — is
@@ -439,6 +442,7 @@ pub fn run_agent(
             source: source.to_string(),
             base_task: Some(raw_task.clone()).filter(|task| !task.trim().is_empty()),
             max_diff_bytes: args.pr_context_max_diff_bytes,
+            protected: protected.clone(),
         })?)
     } else if let Some(reference) = args.from_pr.as_deref() {
         Some(build_agent_task(
@@ -448,6 +452,7 @@ pub fn run_agent(
                 base_task: Some(raw_task.clone()).filter(|task| !task.trim().is_empty()),
                 trigger_comment: args.trigger_comment.clone(),
                 max_diff_bytes: args.pr_context_max_diff_bytes,
+                protected: protected.clone(),
             },
         )?)
     } else {
@@ -457,7 +462,7 @@ pub fn run_agent(
     // rather than a fact about the model's progress through it. Doing it inside
     // the loop would re-shell `gh` on every relocation for an answer that
     // cannot have changed.
-    let review_context = review_context::gather_for(args, pr_context.as_ref(), &project_root);
+    let review_context = review_context::gather_for(args, pr_context.as_ref(), &project_root, &protected);
     write_review_context_census(args, review_context.as_ref());
     let task = pr_context
         .as_ref()
