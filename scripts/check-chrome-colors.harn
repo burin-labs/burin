@@ -48,6 +48,15 @@ const LITERAL_VOCABULARY: RatchetVocabulary = {
   cap_flag_name: "cap",
 }
 
+// Files whose sizes all follow the zoom. A plain padding, gap or width there
+// would stay small while the text around it grows.
+const ZOOMED_FILES = [
+  "Sources/BurinApp/Views/Editor/Chrome/BreadcrumbsView.swift",
+  "Sources/BurinApp/Views/Editor/Chrome/ProblemPanelView.swift",
+  "Sources/BurinApp/Views/Editor/Search/FindReplaceView.swift",
+  "Sources/BurinApp/Views/Search/CommandPalette/CommandPaletteView.swift",
+]
+
 const SKIP_SEGMENTS = ["/.build/", "/DerivedData/"]
 
 // Whole files whose color literals are authored content, not chrome. Content
@@ -130,6 +139,10 @@ const MOTION_CURVE_PATTERN =
   "\\.(easeInOut|easeOut|easeIn|linear|spring|interactiveSpring|interpolatingSpring|snappy|smooth|bouncy|timingCurve)\\s*\\("
 
 const MOTION_DEFAULT_PATTERN = "withAnimation\\s*(\\{|\\(\\s*\\.)|\\.animation\\(\\s*\\."
+
+// Zero and one-point lines stay as they are at every zoom.
+const PLAIN_SIZE_PATTERN =
+  "\\b(spacing|width|height|(min|max|ideal)(Width|Height)): ([2-9]|[1-9][0-9])|\\.padding\\(([^()]*, )?([2-9]|[1-9][0-9])"
 
 const HUE_PATTERN = "\\.(blue|purple|indigo)([^A-Za-z0-9_:]|$)"
 
@@ -342,6 +355,14 @@ pub fn design_literal_finding(line: string) -> string {
   return ""
 }
 
+/** Classify one comment-stripped line of a file whose sizes all follow the zoom. */
+pub fn plain_size_finding(path: string, line: string) -> string {
+  if ZOOMED_FILES.contains(path) && regex_match(PLAIN_SIZE_PATTERN, line) != nil {
+    return "plain size"
+  }
+  return ""
+}
+
 pub fn content_rule_for(path: string) -> dict {
   for rule in CONTENT_ALLOWLIST {
     if rule.path == path {
@@ -371,8 +392,10 @@ fn scan_file(fs: HarnessFs, rules: HarnessRules, root: string, rel: string) -> F
     } else {
       design_literal_finding(code)
     }
-    if literal != "" {
-      literals.push({path: rel, line: index + 1, kind: literal, source: trim(text)})
+    for kind in [literal, plain_size_finding(rel, code)] {
+      if kind != "" {
+        literals.push({path: rel, line: index + 1, kind: kind, source: trim(text)})
+      }
     }
   }
   return {colors: colors, literals: literals + design_token_findings(rules, source, rel)}

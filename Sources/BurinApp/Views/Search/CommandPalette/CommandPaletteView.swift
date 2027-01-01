@@ -66,7 +66,7 @@ struct CommandPaletteView: View {
 
             VStack(spacing: 0) {
                 // Search field
-                HStack(spacing: 8) {
+                HStack(spacing: BurinSpacing.sm) {
                     Image(systemName: mode == .files ? "magnifyingglass" : "chevron.right")
                         .foregroundColor(mode == .files ? .secondary : BurinColors.accent)
                         .font(.burin(BurinFontSize.headline))
@@ -89,15 +89,15 @@ struct CommandPaletteView: View {
                         onMoveDown: { moveSelection(by: 1) },
                         onCancel: { dismiss() }
                     )
-                    .frame(height: 24)
+                    .frame(height: BurinZoom.shared.size(24))
 
                     // Mode toggle pill
                     Button(action: { toggleMode() }, label: {
                         Text(mode == .files ? L10n.CommandPalette.files : L10n.CommandPalette.actions)
                             .font(.burin(BurinFontSize.label, weight: .medium))
                             .foregroundColor(mode == .files ? .secondary : BurinColors.accent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
+                            .padding(.horizontal, BurinSpacing.sm)
+                            .padding(.vertical, BurinSpacing.xs)
                             .background(
                                 Capsule()
                                     .fill(mode == .files ? BurinColors.surfaceSubtle : BurinColors.accentMuted)
@@ -109,8 +109,8 @@ struct CommandPaletteView: View {
                     .accessibilityLabel(mode == .files ? L10n.CommandPaletteExt.switchToActions : L10n.CommandPaletteExt.switchToFiles)
                     .accessibilityHint(mode == .files ? L10n.CommandPaletteExt.currentModeFiles : L10n.CommandPaletteExt.currentModeActions)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.horizontal, BurinSpacing.md)
+                .padding(.vertical, BurinZoom.shared.size(10))
 
                 // Results
                 switch mode {
@@ -130,9 +130,10 @@ struct CommandPaletteView: View {
                 RoundedRectangle(cornerRadius: BurinCornerRadius.xl)
                     .stroke(BurinColors.border, lineWidth: BurinControlTokens.borderWidth)
             )
-            .frame(width: 560)
+            .frame(maxWidth: BurinZoom.shared.size(560))
             .frame(maxHeight: .infinity, alignment: .top)
-            .padding(.top, 80)
+            .padding(.top, BurinZoom.shared.size(80))
+            .padding([.horizontal, .bottom], BurinSpacing.lg)
             .onAppear {
                 state.open(rootPath: fileSystem.rootPath, files: fileSystem.commandPaletteFiles)
             }
@@ -166,7 +167,7 @@ struct CommandPaletteView: View {
                         }
                     }
                 }
-                .frame(maxHeight: CGFloat(min(results.count, maxResults)) * 32)
+                .frame(maxHeight: CGFloat(min(results.count, maxResults)) * BurinZoom.shared.size(32))
                 .onChange(of: state.selectedIndex) { _, newIndex in
                     let currentResults = state.fileResults
                     if newIndex < currentResults.count {
@@ -181,7 +182,7 @@ struct CommandPaletteView: View {
             Text(L10n.CommandPalette.noMatchingFiles)
                 .foregroundColor(.secondary)
                 .font(.burin(BurinFontSize.subheadline))
-                .padding(.vertical, 12)
+                .padding(.vertical, BurinSpacing.md)
                 .frame(maxWidth: .infinity)
         }
     }
@@ -209,7 +210,7 @@ struct CommandPaletteView: View {
                         }
                     }
                 }
-                .frame(maxHeight: CGFloat(min(results.count, maxResults)) * 32)
+                .frame(maxHeight: CGFloat(min(results.count, maxResults)) * BurinZoom.shared.size(32))
                 .onChange(of: state.selectedIndex) { _, newIndex in
                     let actions = filteredActionResults
                     if newIndex < actions.count {
@@ -224,7 +225,7 @@ struct CommandPaletteView: View {
             Text(L10n.CommandPalette.noMatchingCommands)
                 .foregroundColor(.secondary)
                 .font(.burin(BurinFontSize.subheadline))
-                .padding(.vertical, 12)
+                .padding(.vertical, BurinSpacing.md)
                 .frame(maxWidth: .infinity)
         }
     }
@@ -237,11 +238,11 @@ struct CommandPaletteView: View {
         let directory = (match.relativePath as NSString).deletingLastPathComponent
         let filenameStart = match.relativePath.count - filename.count
         let isRecent = state.recentFilePaths.contains(match.path)
-        HStack(spacing: 8) {
+        HStack(spacing: BurinSpacing.sm) {
             Image(systemName: iconForFile(match.relativePath))
                 .foregroundColor(iconColor(for: match.relativePath))
                 .font(.burin(BurinFontSize.subheadline))
-                .frame(width: 18)
+                .frame(width: BurinZoom.shared.size(18))
 
             highlightedText(
                 filename,
@@ -270,8 +271,8 @@ struct CommandPaletteView: View {
                 Text(L10n.CommandPalette.recentBadge)
                     .font(.burin(BurinFontSize.label, weight: .medium))
                     .foregroundColor(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, BurinSpacing.xsm)
+                    .padding(.vertical, BurinSpacing.xxs)
                     .background(
                         Capsule()
                             .fill(BurinColors.surfaceSubtle)
@@ -279,8 +280,8 @@ struct CommandPaletteView: View {
                     .accessibilityLabel(L10n.CommandPaletteExt.recentFileBadge)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
+        .padding(.horizontal, BurinSpacing.md)
+        .padding(.vertical, BurinSpacing.xsm)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(isSelected ? BurinColors.accentOverlay : Color.clear)
         .contentShape(Rectangle())
@@ -317,11 +318,11 @@ struct CommandPaletteView: View {
 
     @ViewBuilder
     private func actionResultRow(action: PaletteAction, isSelected: Bool) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: BurinSpacing.sm) {
             Image(systemName: action.icon)
                 .foregroundColor(BurinColors.accent)
                 .font(.burin(BurinFontSize.subheadline))
-                .frame(width: 18)
+                .frame(width: BurinZoom.shared.size(18))
 
             Text(action.title)
                 .font(.burin(BurinFontSize.subheadline))
@@ -334,14 +335,14 @@ struct CommandPaletteView: View {
                 Text(shortcut)
                     .font(.burin(BurinFontSize.label, weight: .medium))
                     .foregroundColor(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, BurinSpacing.xsm)
+                    .padding(.vertical, BurinSpacing.xxs)
                     .background(BurinColors.sectionBackground)
                     .continuousCornerRadius(BurinCornerRadius.xs)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
+        .padding(.horizontal, BurinSpacing.md)
+        .padding(.vertical, BurinSpacing.xsm)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(isSelected ? BurinColors.accentOverlay : Color.clear)
         .contentShape(Rectangle())
