@@ -376,8 +376,6 @@
 "Agent tokens" = "Токены агента";
 "Agent transcript" = "Транскрипт агента";
 "Agent-first mode" = "Режим с приоритетом агента";
-"Agents off" = "Агенты выключены";
-"Agents ready" = "Агенты готовы";
 "Agents will populate this timeline as they make autonomy decisions." = "Агенты будут заполнять эту временную шкалу по мере принятия решений об автономии.";
 "All" = "Все";
 "All (%lld)" = "Все (%1$lld)";
@@ -821,7 +819,6 @@
 "Connect or run an MCP server, then refresh the catalog." = "Подключите или запустите MCP-сервер, затем обновите каталог.";
 "Connect to this Burin server?" = "Подключиться к этому серверу Burin?";
 "Connected" = "Подключено";
-"Connected agents: %lld" = "Подключённые агенты: %1$lld";
 "Connected as %@" = "Подключено как %1$@";
 "Connected locally" = "Подключено локально";
 "Connecting..." = "Подключение...";

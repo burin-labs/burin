@@ -377,8 +377,6 @@
 "Agent tokens" = "代理 tokens";
 "Agent transcript" = "代理转录";
 "Agent-first mode" = "智能体优先模式";
-"Agents off" = "代理已关闭";
-"Agents ready" = "代理已就绪";
 "Agents will populate this timeline as they make autonomy decisions." = "代理将在做出自主决策时填充此时间线。";
 "All" = "全部";
 "All (%lld)" = "全部（%1$lld）";
@@ -822,7 +820,6 @@
 "Connect or run an MCP server, then refresh the catalog." = "连接或运行 MCP 服务器，然后刷新目录。";
 "Connect to this Burin server?" = "连接到此 Burin 服务器？";
 "Connected" = "已连接";
-"Connected agents: %lld" = "已连接的代理：%1$lld";
 "Connected as %@" = "已作为 %1$@ 连接";
 "Connected locally" = "已本地连接";
 "Connecting..." = "正在连接...";

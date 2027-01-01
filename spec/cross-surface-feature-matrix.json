@@ -2092,7 +2092,7 @@
       ],
       "ide": {
         "status": "supported",
-        "seam": "BurinApp embeds ACPBridge and generated Harn protocol bindings; docs/editor-extension.md documents ACP bootstrap for external editor clients."
+        "seam": "BurinApp embeds the generated Harn protocol bindings (Sources/BurinCore/ACP/HarnProtocol.generated.swift); docs/editor-extension.md documents ACP bootstrap for external editor clients."
       },
       "tui": {
         "status": "supported",
