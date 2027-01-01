@@ -95,6 +95,7 @@ extension EditorView {
         isHomeTabActive = false
         dashboardHomeViewModel.configure(projectRoot: nil)
         conversation.worktreeInfo = nil
+        selectedPR = nil
         isEnriching = false
         dismissEnrichmentPrompt()
         enrichmentEstimate = nil

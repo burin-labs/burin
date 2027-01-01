@@ -86,6 +86,8 @@ struct GitHubPR: Identifiable, Codable {
     let user: GitHubUser
     let headRef: String
     let baseRef: String
+    /// `owner/name`. Its requests go here, whatever project is open by then.
+    let repository: String
     let headSha: String
     let createdAt: Date
     let updatedAt: Date
@@ -110,6 +112,11 @@ struct GitHubPR: Identifiable, Codable {
     enum RefKeys: String, CodingKey {
         case ref
         case sha
+        case repo
+    }
+
+    enum RepoKeys: String, CodingKey {
+        case fullName = "full_name"
     }
 
     init(from decoder: Decoder) throws {
@@ -137,6 +144,8 @@ struct GitHubPR: Identifiable, Codable {
         headSha = try headContainer.decode(String.self, forKey: .sha)
         let baseContainer = try hbContainer.nestedContainer(keyedBy: RefKeys.self, forKey: .base)
         baseRef = try baseContainer.decode(String.self, forKey: .ref)
+        repository = try baseContainer.nestedContainer(keyedBy: RepoKeys.self, forKey: .repo)
+            .decode(String.self, forKey: .fullName)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -164,6 +173,8 @@ struct GitHubPR: Identifiable, Codable {
         try headContainer.encode(headSha, forKey: .sha)
         var baseContainer = hbContainer.nestedContainer(keyedBy: RefKeys.self, forKey: .base)
         try baseContainer.encode(baseRef, forKey: .ref)
+        var repoContainer = baseContainer.nestedContainer(keyedBy: RepoKeys.self, forKey: .repo)
+        try repoContainer.encode(repository, forKey: .fullName)
     }
 
     var isDraft: Bool {

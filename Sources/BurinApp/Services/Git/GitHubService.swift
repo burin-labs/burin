@@ -21,8 +21,11 @@ class GitHubService: ObservableObject {
     @Published private(set) var projectRoot: String?
 
     private var token: String = ""
-    private var owner: String = ""
-    private var repo: String = ""
+    /// `owner/name` of the open project.
+    @Published private(set) var repositoryFullName: String?
+    /// The list asked for last. An answer to any other comes too late.
+    private var listing: UUID?
+    private let session: URLSession
 
     private let baseURL = "https://api.github.com"
 
@@ -31,6 +34,10 @@ class GitHubService: ObservableObject {
         d.dateDecodingStrategy = .iso8601
         return d
     }()
+
+    init(session: URLSession = .shared) {
+        self.session = session
+    }
 
     // MARK: - Configuration
 
@@ -41,8 +48,9 @@ class GitHubService: ObservableObject {
 
     func detectRepo(projectRoot: String) async {
         if self.projectRoot != projectRoot {
-            (owner, repo) = ("", "")
+            repositoryFullName = nil
             pullRequests = []
+            (listing, isLoading, error) = (nil, false, nil)
         }
         self.projectRoot = projectRoot
         let output = await runGit(["remote", "get-url", "origin"], at: projectRoot)
@@ -61,8 +69,7 @@ class GitHubService: ObservableObject {
         if let url = URL(string: trimmed) {
             let components = url.pathComponents.filter { $0 != "/" }
             if components.count >= 2 {
-                owner = components[0]
-                repo = components[1].replacingOccurrences(of: ".git", with: "")
+                repositoryFullName = "\(components[0])/\(components[1].replacingOccurrences(of: ".git", with: ""))"
             }
             return
         }
@@ -81,28 +88,20 @@ class GitHubService: ObservableObject {
         let cleaned = path.replacingOccurrences(of: ".git", with: "")
         let parts = cleaned.components(separatedBy: "/")
         if parts.count >= 2 {
-            owner = parts[0]
-            repo = parts[1]
+            repositoryFullName = "\(parts[0])/\(parts[1])"
         }
-    }
-
-    var hasRepo: Bool {
-        !owner.isEmpty && !repo.isEmpty
-    }
-
-    var repositoryFullName: String? {
-        guard hasRepo else { return nil }
-        return "\(owner)/\(repo)"
     }
 
     // MARK: - Pull requests
 
     func fetchPRs(state: PRState = .open, author: String? = nil, label: String? = nil) async {
-        guard hasRepo else {
+        guard let repository = repositoryFullName else {
             error = "No GitHub repository detected"
             return
         }
 
+        let mine = UUID()
+        listing = mine
         isLoading = true
         error = nil
 
@@ -117,7 +116,7 @@ class GitHubService: ObservableObject {
             queryItems.append(URLQueryItem(name: "labels", value: label))
         }
 
-        let path = "/repos/\(owner)/\(repo)/pulls"
+        let path = "/repos/\(repository)/pulls"
         do {
             let data = try await request(path: path, queryItems: queryItems)
             var prs = try decoder.decode([GitHubPR].self, from: data)
@@ -127,51 +126,54 @@ class GitHubService: ObservableObject {
                 prs = prs.filter { $0.user.login.lowercased() == author.lowercased() }
             }
 
+            guard listing == mine else { return }
             pullRequests = prs
         } catch {
-            self.error = error.localizedDescription
+            guard listing == mine else { return }
+            if !Task.isCancelled { self.error = error.localizedDescription }
         }
 
         isLoading = false
     }
 
-    func fetchPRDetail(number: Int) async -> GitHubPR? {
-        await fetch(path: "/repos/\(owner)/\(repo)/pulls/\(number)")
+    func fetchPRDetail(of pr: GitHubPR) async -> GitHubPR? {
+        await fetch(path: "/repos/\(pr.repository)/pulls/\(pr.number)")
     }
 
-    func fetchPRFiles(number: Int) async -> [GitHubPRFile] {
+    func fetchPRFiles(of pr: GitHubPR) async -> [GitHubPRFile] {
         let queryItems = [URLQueryItem(name: "per_page", value: "100")]
-        return await fetch(path: "/repos/\(owner)/\(repo)/pulls/\(number)/files", queryItems: queryItems) ?? []
+        return await fetch(path: "/repos/\(pr.repository)/pulls/\(pr.number)/files", queryItems: queryItems) ?? []
     }
 
-    func fetchPRReviews(number: Int) async -> [GitHubReview] {
-        await fetch(path: "/repos/\(owner)/\(repo)/pulls/\(number)/reviews") ?? []
+    func fetchPRReviews(of pr: GitHubPR) async -> [GitHubReview] {
+        await fetch(path: "/repos/\(pr.repository)/pulls/\(pr.number)/reviews") ?? []
     }
 
-    func fetchPRComments(number: Int) async -> [GitHubReviewComment] {
+    func fetchPRComments(of pr: GitHubPR) async -> [GitHubReviewComment] {
         let queryItems = [URLQueryItem(name: "per_page", value: "100")]
-        return await fetch(path: "/repos/\(owner)/\(repo)/pulls/\(number)/comments", queryItems: queryItems) ?? []
+        return await fetch(path: "/repos/\(pr.repository)/pulls/\(pr.number)/comments", queryItems: queryItems) ?? []
     }
 
-    func fetchPRChecks(number: Int, sha: String) async -> [GitHubCheckRun] {
-        let response: GitHubCheckRunsResponse? = await fetch(path: "/repos/\(owner)/\(repo)/commits/\(sha)/check-runs")
+    func fetchPRChecks(of pr: GitHubPR) async -> [GitHubCheckRun] {
+        let response: GitHubCheckRunsResponse? = await fetch(path: "/repos/\(pr.repository)/commits/\(pr.headSha)/check-runs")
         return response?.checkRuns ?? []
     }
 
     private func fetch<T: Decodable>(path: String, queryItems: [URLQueryItem] = []) async -> T? {
+        let asked = projectRoot
         do {
             let data = try await request(path: path, queryItems: queryItems)
             return try decoder.decode(T.self, from: data)
         } catch {
-            self.error = error.localizedDescription
+            report(error, from: asked)
             return nil
         }
     }
 
     // MARK: - Review actions
 
-    func submitReview(prNumber: Int, body: String, event: ReviewEvent, comments: [DraftReviewComment]) async -> Bool {
-        let path = "/repos/\(owner)/\(repo)/pulls/\(prNumber)/reviews"
+    func submitReview(_ pr: GitHubPR, body: String, event: ReviewEvent, comments: [DraftReviewComment]) async -> Bool {
+        let path = "/repos/\(pr.repository)/pulls/\(pr.number)/reviews"
 
         var payload: [String: Any] = [
             "body": body,
@@ -189,26 +191,33 @@ class GitHubService: ObservableObject {
             }
         }
 
+        let asked = projectRoot
         do {
             _ = try await request(path: path, method: "POST", body: payload)
             return true
         } catch {
-            self.error = error.localizedDescription
+            report(error, from: asked)
             return false
         }
     }
 
-    func replyToComment(prNumber: Int, commentId: Int, body: String) async -> Bool {
-        let path = "/repos/\(owner)/\(repo)/pulls/\(prNumber)/comments/\(commentId)/replies"
+    func replyToComment(_ pr: GitHubPR, commentId: Int, body: String) async -> Bool {
+        let path = "/repos/\(pr.repository)/pulls/\(pr.number)/comments/\(commentId)/replies"
         let payload: [String: Any] = ["body": body]
 
+        let asked = projectRoot
         do {
             _ = try await request(path: path, method: "POST", body: payload)
             return true
         } catch {
-            self.error = error.localizedDescription
+            report(error, from: asked)
             return false
         }
+    }
+
+    /// A project that was left since shows its errors to nobody.
+    private func report(_ error: Error, from project: String?) {
+        if project == projectRoot, !Task.isCancelled { self.error = error.localizedDescription }
     }
 
     // MARK: - Networking
@@ -239,7 +248,7 @@ class GitHubService: ObservableObject {
             urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
 
-        let (data, response) = try await URLSession.shared.data(for: urlRequest)
+        let (data, response) = try await session.data(for: urlRequest)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw GitHubError.invalidResponse

@@ -109,6 +109,7 @@ extension EditorView {
         } else {
             GitHubPRListView(
                 gitHubService: gitHubService,
+                projectRoot: fileSystem.rootPath,
                 selectedPR: $selectedPR
             )
         }

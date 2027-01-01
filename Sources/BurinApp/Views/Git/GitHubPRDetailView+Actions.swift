@@ -67,14 +67,14 @@ extension GitHubPRDetailView {
                     onSubmitReply: {
                         Task {
                             let success = await gitHubService.replyToComment(
-                                prNumber: pr.number,
+                                pr,
                                 commentId: comment.id,
                                 body: replyBody
                             )
                             if success {
                                 replyingToCommentId = nil
                                 replyBody = ""
-                                self.comments = await gitHubService.fetchPRComments(number: pr.number)
+                                self.comments = await gitHubService.fetchPRComments(of: pr)
                             }
                         }
                     },
@@ -146,7 +146,7 @@ extension GitHubPRDetailView {
             .buttonStyle(.plain)
             .plainButtonHover()
             .help("Monitor this PR for failed checks or merge conflicts")
-            .disabled(isMonitoringPR || gitHubService.projectRoot == nil || gitHubService.repositoryFullName == nil)
+            .disabled(isMonitoringPR || gitHubService.projectRoot == nil)
 
             // Hand the PR off to the agent for an advisory code review.
             Button(action: {
@@ -265,10 +265,10 @@ extension GitHubPRDetailView {
     func loadDetail() {
         isLoadingDetail = true
         Task {
-            async let detailResult = gitHubService.fetchPRDetail(number: pr.number)
-            async let filesResult = gitHubService.fetchPRFiles(number: pr.number)
-            async let reviewsResult = gitHubService.fetchPRReviews(number: pr.number)
-            async let commentsResult = gitHubService.fetchPRComments(number: pr.number)
+            async let detailResult = gitHubService.fetchPRDetail(of: pr)
+            async let filesResult = gitHubService.fetchPRFiles(of: pr)
+            async let reviewsResult = gitHubService.fetchPRReviews(of: pr)
+            async let commentsResult = gitHubService.fetchPRComments(of: pr)
 
             detailedPR = await detailResult
             files = await filesResult
@@ -276,7 +276,7 @@ extension GitHubPRDetailView {
             comments = await commentsResult
 
             // Fetch checks using the PR head commit SHA
-            checks = await gitHubService.fetchPRChecks(number: pr.number, sha: pr.headSha)
+            checks = await gitHubService.fetchPRChecks(of: pr)
 
             isLoadingDetail = false
         }
@@ -285,7 +285,7 @@ extension GitHubPRDetailView {
     func submitReview(event: ReviewEvent) {
         Task {
             let success = await gitHubService.submitReview(
-                prNumber: pr.number,
+                pr,
                 body: reviewBody,
                 event: event,
                 comments: draftComments
@@ -293,7 +293,7 @@ extension GitHubPRDetailView {
             if success {
                 reviewBody = ""
                 draftComments.removeAll()
-                reviews = await gitHubService.fetchPRReviews(number: pr.number)
+                reviews = await gitHubService.fetchPRReviews(of: pr)
             }
         }
     }
@@ -310,7 +310,7 @@ extension GitHubPRDetailView {
         Task {
             let result = await PRMonitorPipelineInvocation.run(
                 projectRoot: projectRoot,
-                repository: gitHubService.repositoryFullName ?? "",
+                repository: pr.repository,
                 prNumber: pr.number
             )
             switch result {

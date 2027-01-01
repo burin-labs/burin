@@ -11,6 +11,7 @@ import SwiftUI
 
 struct GitHubPRListView: View {
     @ObservedObject var gitHubService: GitHubService
+    let projectRoot: String?
     @Binding var selectedPR: GitHubPR?
 
     @State private var filterState: PRState = .open
@@ -30,6 +31,13 @@ struct GitHubPRListView: View {
             } else {
                 prList
             }
+        }
+        .task(id: projectRoot) {
+            guard let projectRoot,
+                  gitHubService.projectRoot != projectRoot || gitHubService.pullRequests.isEmpty else { return }
+            await gitHubService.detectRepo(projectRoot: projectRoot)
+            guard !Task.isCancelled else { return }
+            await gitHubService.fetchPRs()
         }
     }
 
