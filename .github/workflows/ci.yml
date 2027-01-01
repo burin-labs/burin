@@ -84,18 +84,28 @@ jobs:
           } 2>&1 | tee "$RUNNER_TEMP/rust-tests.log"
       - &rust-test-evidence
         name: Check that the tests started and finished
-        # An empty or cut-off run must not read as green.
+        # An empty or cut-off run must not read as green. Each program announces its
+        # number of tests and must end with a total for as many. A test may start its
+        # own program again for one test; that total has "filtered out" tests and does
+        # not count.
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: |
           awk '
-            /^running [0-9]+ tests?$/ { groups++; started += $2 }
-            /^test result: / { results++; passed += $4; failed += $6; ignored += $8 }
+            function end_program() {
+              if (program != "" && (open || !groups)) { cut++; print "::error::Never finished:" program }
+              open = groups = 0
+            }
+            /^ +(Running|Doc-tests) / { end_program(); programs++; program = $0 }
+            /^running [0-9]+ tests?$/ && !open { open = 1; groups++; announced = $2; started += $2 }
+            /^test result: (ok|FAILED)\. .* 0 filtered out;/ && open && $4 + $6 + $8 == announced {
+              open = 0; passed += $4; failed += $6; ignored += $8
+            }
             /^test .* \.\.\. (ignored|FAILED)/ { print }
             END {
-              finished = passed + failed + ignored
-              printf "%d tests in %d programs started, %d in %d finished: %d passed, %d failed, %d ignored\n", \
-                started, groups, finished, results, passed, failed, ignored
-              exit !(passed > 0 && started == finished && groups == results)
+              end_program()
+              printf "%d tests in %d programs started, %d programs never finished: %d passed, %d failed, %d ignored\n", \
+                started, programs, cut, passed, failed, ignored
+              exit !(passed > 0 && !cut)
             }' "$RUNNER_TEMP/rust-tests.log"
       - &rust-test-skips
         name: Fail on unexpected test skips
