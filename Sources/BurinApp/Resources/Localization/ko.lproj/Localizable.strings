@@ -774,12 +774,14 @@
 "Commit" = "커밋";
 "Commit & Push" = "커밋 및 푸시";
 "Commit Changes" = "변경 사항 커밋";
+"Commit failed" = "커밋 실패";
 "Commit message" = "커밋 메시지";
 "Commit message..." = "커밋 메시지...";
 "Commit..." = "커밋...";
 "Commits" = "커밋";
 "Commits: %lld" = "커밋: %1$lld";
 "Committed to " = "다음에 커밋됨 ";
+"Committed, but the push failed" = "커밋했지만 푸시에 실패했습니다";
 "Compact transcript before switching" = "전환 전 압축된 대화 기록";
 "Compare" = "비교";
 "Compare conflict" = "충돌 비교";
@@ -1880,6 +1882,7 @@
 "No crystallization bundles" = "결정화 번들이 없습니다";
 "No custom themes imported yet." = "아직 가져온 사용자 지정 테마가 없습니다.";
 "No debug session" = "디버그 세션이 없습니다";
+"No definition found" = "정의를 찾을 수 없음";
 "No delegated tasks" = "위임된 작업이 없습니다";
 "No diagnostics" = "진단이 없습니다";
 "No directory context drift" = "디렉터리 컨텍스트 드리프트가 없습니다";
@@ -1903,6 +1906,7 @@
 "No harn.toml found in this workspace." = "이 작업 공간에서 harn.toml을 찾을 수 없습니다.";
 "No hypothesis selected" = "선택된 가설이 없습니다";
 "No importable settings found for this editor." = "이 편집기에서 가져올 수 있는 설정을 찾지 못했습니다.";
+"No information" = "정보 없음";
 "No inline diff summary" = "인라인 diff 요약 없음";
 "No inline preview available — this repair will be requested from the server." = "사용 가능한 인라인 미리보기가 없습니다 — 이 수리는 서버에 요청됩니다.";
 "No install recipe for %@ on this OS." = "이 운영체제에는 %1$@에 대한 설치 레시피가 없습니다.";
@@ -1947,6 +1951,7 @@
 "No recorded model calls in this run." = "이 실행에는 기록된 모델 호출이 없습니다.";
 "No recorded retry attempts." = "기록된 재시도 시도가 없습니다.";
 "No recorded runs" = "기록된 실행이 없음";
+"No references found" = "참조를 찾을 수 없음";
 "No registered local triggers." = "등록된 로컬 트리거가 없습니다.";
 "No remembered rules at this layer yet." = "이 계층에는 아직 기억된 규칙이 없습니다.";
 "No repair workers dispatched for this repo this sweep." = "이 저장소의 이번 스윕에 배포된 복구 작업자가 없습니다.";
@@ -2354,12 +2359,14 @@
 "Publisher: %@" = "게시자: %1$@";
 "Publisher: %@ (first-party)" = "게시자: %1$@ (자사)";
 "Pull" = "가져오기";
+"Pull failed" = "가져오기 실패";
 "Pull request created." = "풀 리퀘스트가 생성되었습니다.";
 "Pull requests" = "풀 리퀘스트";
 "Pull requests panel" = "풀 리퀘스트 패널";
 "Purge all" = "모두 삭제";
 "Purge all selected DLQ entries?" = "선택한 모든 DLQ 항목을 삭제하시겠습니까?";
 "Push" = "푸시";
+"Push failed" = "푸시 실패";
 "Pushed" = "푸시됨";
 "Queries" = "쿼리";
 "Question" = "질문";
@@ -3016,6 +3023,7 @@
 "Stage All" = "모두 스테이지";
 "Stage Changes" = "변경 사항 스테이지";
 "Stage every unstaged file" = "스테이징되지 않은 모든 파일을 스테이지";
+"Stage failed" = "스테이징 실패";
 "Stage file" = "파일 스테이징";
 "Staged edits to the prompt files. The recorded run is unchanged until you keep them." = "프롬프트 파일에 대한 수정 사항을 스테이징했습니다. 유지하기 전까지 기록된 실행은 변경되지 않습니다.";
 "Staged files: %lld" = "스테이징된 파일: %1$lld";
@@ -3342,6 +3350,7 @@
 "Unsafe checkpoint path: %@" = "안전하지 않은 체크포인트 경로: %1$@";
 "Unstage" = "스테이징 해제";
 "Unstage All" = "모두 스테이징 해제";
+"Unstage failed" = "스테이징 해제 실패";
 "Unstage file" = "파일 스테이징 해제";
 "Unsupported handoff envelope kind: %@." = "지원되지 않는 handoff envelope 종류: %1$@.";
 "Until %@" = "%1$@까지";

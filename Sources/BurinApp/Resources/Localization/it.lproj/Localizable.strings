@@ -774,12 +774,14 @@
 "Commit" = "Commit";
 "Commit & Push" = "Commit e Push";
 "Commit Changes" = "Commit delle modifiche";
+"Commit failed" = "Commit non riuscito";
 "Commit message" = "Messaggio di commit";
 "Commit message..." = "Messaggio di commit...";
 "Commit..." = "Commit...";
 "Commits" = "Commit";
 "Commits: %lld" = "Commit: %1$lld";
 "Committed to " = "Committato a ";
+"Committed, but the push failed" = "Commit eseguito, ma il push non è riuscito";
 "Compact transcript before switching" = "Trascrizione compatta prima del cambio";
 "Compare" = "Confronta";
 "Compare conflict" = "Conflitto di confronto";
@@ -1880,6 +1882,7 @@
 "No crystallization bundles" = "Nessun bundle di cristallizzazione";
 "No custom themes imported yet." = "Nessun tema personalizzato importato ancora.";
 "No debug session" = "Nessuna sessione di debug";
+"No definition found" = "Nessuna definizione trovata";
 "No delegated tasks" = "Nessun compito delegato";
 "No diagnostics" = "Nessuna diagnostica";
 "No directory context drift" = "Nessuna deriva del contesto della directory";
@@ -1903,6 +1906,7 @@
 "No harn.toml found in this workspace." = "Nessun harn.toml trovato in quest’area di lavoro.";
 "No hypothesis selected" = "Nessuna ipotesi selezionata";
 "No importable settings found for this editor." = "Nessuna impostazione importabile trovata per questo editor.";
+"No information" = "Nessuna informazione";
 "No inline diff summary" = "Nessun riepilogo diff in linea";
 "No inline preview available — this repair will be requested from the server." = "Nessuna anteprima in linea disponibile — questa correzione verrà richiesta al server.";
 "No install recipe for %@ on this OS." = "Nessuna ricetta di installazione per %1$@ su questo sistema operativo.";
@@ -1947,6 +1951,7 @@
 "No recorded model calls in this run." = "Nessuna chiamata del modello registrata in questa esecuzione.";
 "No recorded retry attempts." = "Nessun tentativo di ripetizione registrato.";
 "No recorded runs" = "Nessuna esecuzione registrata";
+"No references found" = "Nessun riferimento trovato";
 "No registered local triggers." = "Nessun trigger locale registrato.";
 "No remembered rules at this layer yet." = "Nessuna regola memorizzata ancora a questo livello.";
 "No repair workers dispatched for this repo this sweep." = "Nessun worker di riparazione inviato per questo repository in questo sweep.";
@@ -2354,12 +2359,14 @@
 "Publisher: %@" = "Editore: %1$@";
 "Publisher: %@ (first-party)" = "Editore: %1$@ (prima parte)";
 "Pull" = "Pull";
+"Pull failed" = "Pull non riuscito";
 "Pull request created." = "Pull request creata.";
 "Pull requests" = "Pull request";
 "Pull requests panel" = "Pannello delle pull request";
 "Purge all" = "Elimina tutto";
 "Purge all selected DLQ entries?" = "Eliminare tutte le voci DLQ selezionate?";
 "Push" = "Push";
+"Push failed" = "Push non riuscito";
 "Pushed" = "Inviato";
 "Queries" = "Query";
 "Question" = "Domanda";
@@ -3016,6 +3023,7 @@
 "Stage All" = "Metti tutto in stage";
 "Stage Changes" = "Metti le modifiche in stage";
 "Stage every unstaged file" = "Metti in stage ogni file non in stage";
+"Stage failed" = "Aggiunta allo stage non riuscita";
 "Stage file" = "Metti in stage il file";
 "Staged edits to the prompt files. The recorded run is unchanged until you keep them." = "Modifiche messe in stage ai file del prompt. L'esecuzione registrata rimane invariata finché non le mantieni.";
 "Staged files: %lld" = "File in staging: %1$lld";
@@ -3342,6 +3350,7 @@
 "Unsafe checkpoint path: %@" = "Percorso del checkpoint non sicuro: %1$@";
 "Unstage" = "Rimuovi dallo stage";
 "Unstage All" = "Rimuovi tutto dallo stage";
+"Unstage failed" = "Rimozione dallo stage non riuscita";
 "Unstage file" = "Rimuovi dal stage il file";
 "Unsupported handoff envelope kind: %@." = "Tipo di envelope di handoff non supportato: %1$@.";
 "Until %@" = "Fino a %1$@";
