@@ -1,4 +1,5 @@
 import AcceptanceSupport
+import BurinCore
 import SwiftUI
 import XCTest
 @testable import BurinApp
@@ -22,12 +23,15 @@ final class CommandFailureTests: XCTestCase {
         folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("Failure-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // Git runs only in a trusted folder.
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: folder.path)
         AccessibilityProbe.enable()
     }
 
     override func tearDown() async throws {
         window?.contentView = nil
         window = nil
+        WorkspaceTrustStore.shared.forget(projectRoot: folder.path)
         try? FileManager.default.removeItem(at: folder)
     }
 
