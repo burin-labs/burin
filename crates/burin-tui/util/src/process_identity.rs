@@ -57,10 +57,17 @@ fn is_in_temporary_folder(path: &Path) -> bool {
     let Ok(file) = path.canonicalize() else {
         return false;
     };
-    // Tests that need short paths write in `/tmp`.
-    let short = cfg!(unix).then(|| PathBuf::from("/tmp"));
-    short
-        .into_iter()
+    // Tests that need short paths write in `/tmp`. macOS keeps each account's
+    // temporary folder in `/var/folders`, which a program with its own `TMPDIR`
+    // does not see as one.
+    let fixed: &[&str] = match std::env::consts::OS {
+        "macos" => &["/tmp", "/var/folders"],
+        "windows" => &[],
+        _ => &["/tmp"],
+    };
+    fixed
+        .iter()
+        .map(PathBuf::from)
         .chain([std::env::temp_dir()])
         .filter_map(|folder| folder.canonicalize().ok())
         .any(|folder| file.starts_with(folder))
