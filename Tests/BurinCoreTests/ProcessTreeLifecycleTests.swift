@@ -20,6 +20,7 @@ final class ProcessTreeLifecycleTests: XCTestCase {
         let projectRoot = NSTemporaryDirectory() + "burin-proctree-\(UUID().uuidString)"
         try? FileManager.default.createDirectory(atPath: projectRoot, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(atPath: projectRoot) }
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: projectRoot)
         let env = MinimalAgentEnvironment(projectRoot: projectRoot)
         let del = MinimalAgentDelegate()
         let ctx = AgentContext(projectRoot: projectRoot, task: "test")

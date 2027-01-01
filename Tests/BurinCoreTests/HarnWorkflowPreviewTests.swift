@@ -43,6 +43,7 @@ final class HarnWorkflowPreviewTests: XCTestCase {
         let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("burin-workflow-preview-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: tempRoot.path)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         let bundleURL = tempRoot.appendingPathComponent("github-pr-monitor.bundle.json")
@@ -89,6 +90,7 @@ final class HarnWorkflowPreviewTests: XCTestCase {
         let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("burin-workflow-preview-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: tempRoot.path)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         let bundleURL = tempRoot.appendingPathComponent("github-pr-monitor.bundle.json")

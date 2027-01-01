@@ -46,6 +46,11 @@ extension HarnHostServer {
         if let error = environment.toolExecutor?.validatePathInProject(cwd) {
             return .object(["error": .string(error), "is_error": .bool(true)])
         }
+        do {
+            try requireTrustedTerminalFolder(cwd)
+        } catch {
+            return .object(["error": .string(error.localizedDescription), "is_error": .bool(true)])
+        }
 
         let proc = Process()
         if args.isEmpty {
@@ -80,6 +85,16 @@ extension HarnHostServer {
             return .object(["terminalId": .string(termId), "pid": .int(Int(proc.processIdentifier))])
         } catch {
             return .object(["error": .string(error.localizedDescription)])
+        }
+    }
+
+    /// The session's folder must be trusted, and so must any other folder of the
+    /// session that holds `directory`.
+    private func requireTrustedTerminalFolder(_ directory: String) throws {
+        let others = (environment.toolExecutor?.additionalRoots ?? [])
+            .filter { CoreToolExecutor.pathIsContained(directory, inRoot: $0) }
+        for folder in [environment.projectRoot] + others {
+            try WorkspaceTrustStore.shared.requireProjectPrograms(in: folder)
         }
     }
 

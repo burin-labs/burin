@@ -131,6 +131,11 @@ public final class WorkspaceTrustStore: @unchecked Sendable {
         return Self.linkedWorktreeParent(for: directory).map(isTrusted(projectRoot:)) == true
     }
 
+    /// Refuses to run a program for a folder that is not trusted.
+    public func requireProjectPrograms(in directory: String) throws {
+        guard allowsProjectPrograms(in: directory) else { throw FolderNotTrusted() }
+    }
+
     /// Whether the folder a trust hold names is trusted and is still the one
     /// the session works in. An answer for another folder, or for a folder the
     /// session has since left, is "not trusted", so that hold is asked again.
@@ -262,4 +267,8 @@ public final class WorkspaceTrustStore: @unchecked Sendable {
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.string(from: Date())
     }
+}
+
+public struct FolderNotTrusted: LocalizedError, Equatable {
+    public var errorDescription: String? { "Trust this folder to run its code." }
 }

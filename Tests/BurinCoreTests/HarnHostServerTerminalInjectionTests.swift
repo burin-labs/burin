@@ -14,7 +14,8 @@ import XCTest
 @testable import BurinCore
 
 final class HarnHostServerTerminalInjectionTests: XCTestCase {
-    private func makeServer(projectRoot: String) -> HarnHostServer {
+    private func makeServer(projectRoot: String, trusted: Bool = true) -> HarnHostServer {
+        WorkspaceTrustStore.shared.setTrustLevel(trusted ? .trusted : .untrusted, forProjectRoot: projectRoot)
         let env = MinimalAgentEnvironment(projectRoot: projectRoot)
         let del = MinimalAgentDelegate()
         let ctx = AgentContext(projectRoot: projectRoot, task: "test")
@@ -71,6 +72,48 @@ final class HarnHostServerTerminalInjectionTests: XCTestCase {
             FileManager.default.fileExists(atPath: sentinel),
             "metacharacter in args was shell-interpreted and created \(sentinel)"
         )
+    }
+
+    func testTerminalWaitsUntilTheFolderIsTrusted() async throws {
+        let projectRoot = NSTemporaryDirectory() + "burin-termtrust-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: projectRoot, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: projectRoot) }
+        let marker = projectRoot + "/ran"
+        let server = makeServer(projectRoot: projectRoot)
+        let params: ACPValue = .object([
+            "command": .string("touch"), "args": .array([.string(marker)]), "cwd": .string(projectRoot)
+        ])
+
+        WorkspaceTrustStore.shared.setTrustLevel(.untrusted, forProjectRoot: projectRoot)
+        let refused = server.handleTerminalCreate(params: params)
+        XCTAssertNil(refused.objectValue?["terminalId"])
+        XCTAssertEqual(refused.objectValue?["error"]?.stringValue, FolderNotTrusted().errorDescription)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
+
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: projectRoot)
+        let started = server.handleTerminalCreate(params: params)
+        let terminalID = try XCTUnwrap(started.objectValue?["terminalId"]?.stringValue)
+        _ = await server.handleTerminalWaitForExit(
+            params: .object(["terminalId": .string(terminalID), "timeout": .int(10)])
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker))
+    }
+
+    /// The assistant names the folder a workflow runs for, so the session's own
+    /// folder must be trusted as well.
+    func testWorkflowsAskAboutTheSessionsFolderToo() async throws {
+        let scratch = try ScratchSpace()
+        let sessionRoot = scratch.root.path + "-session"
+        addTeardownBlock { scratch.cleanup() }
+        WorkspaceTrustStore.shared.setTrustLevel(.untrusted, forProjectRoot: sessionRoot)
+        let handlers = makeServer(projectRoot: sessionRoot, trusted: false).workflowHostHandlers()
+        for method in ["inspect_bundle", "inspect_proposal", "run_bundle", "shadow", "patch"] {
+            let handler = try XCTUnwrap(handlers[method], method)
+            let answer = await handler(.object(["project_root": .string(scratch.root.path)]))
+            XCTAssertEqual(
+                answer.objectValue?["error"]?.stringValue, FolderNotTrusted().errorDescription, method
+            )
+        }
     }
 
     /// argv mode runs the named command directly with its argument vector.

@@ -198,10 +198,11 @@ public enum HarnpackImportFlow {
         projectRoot: String,
         trustStore: HarnpackTrustStore,
         previewProvider: PreviewProvider = { bundle, root in
-            try HarnWorkflowPreviewRunner().previewBundle(at: bundle, projectRoot: root)
+            // The person picked this pack; the question is about the pack, not the folder.
+            try HarnWorkflowPreviewRunner(requireTrust: { _ in }).previewBundle(at: bundle, projectRoot: root)
         },
         runProvider: RunProvider = { bundle, root, receiptOut in
-            try HarnWorkflowRunReceiptRunner().runBundle(
+            try HarnWorkflowRunReceiptRunner(requireTrust: { _ in }).runBundle(
                 at: bundle,
                 projectRoot: root,
                 options: HarnWorkflowRunReceiptOptions(
