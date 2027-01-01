@@ -15,13 +15,13 @@ final class IDEEditingIntegrationTests: XCTestCase {
         try original.write(to: file, atomically: true, encoding: .utf8)
         let document = DocumentModel(filePath: file.path)
         defer { document.stopWatching() }
-        document.content = "unsaved local edits"
+        document.change(to: "unsaved local edits", basedOn: document.content)
         try disk.write(to: file, atomically: true, encoding: .utf8)
         document.conflict = FileConflict(filePath: file.path, localContent: document.content,
                                          diskContent: disk, timestamp: Date())
         document.resolveConflict(.keepLocal)
         XCTAssertEqual(document.content, "unsaved local edits")
-        document.content = original
+        document.change(to: original, basedOn: document.content)
         XCTAssertTrue(document.hasUnsavedChanges)
         let recovery = UnsavedChangesManager.shared
         let previousRoot = recovery.projectRoot
@@ -125,7 +125,7 @@ final class IDEEditingIntegrationTests: XCTestCase {
         let document = DocumentModel(filePath: file.path)
         defer { document.stopWatching() }
         document.stopWatching()
-        document.content = "local edits"
+        document.change(to: "local edits", basedOn: document.content)
         let unreadable = Data([0xFF])
         try unreadable.write(to: file)
         await document.loadFile()
@@ -136,7 +136,7 @@ final class IDEEditingIntegrationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), unreadable)
         try "recovered".write(to: file, atomically: true, encoding: .utf8)
         await document.loadFile()
-        document.content = "saved after recovery"
+        document.change(to: "saved after recovery", basedOn: document.content)
         await document.save()
         XCTAssertFalse(document.hasUnsavedChanges)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), document.content)

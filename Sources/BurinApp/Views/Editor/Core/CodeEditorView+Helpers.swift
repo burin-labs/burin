@@ -32,7 +32,8 @@ extension CodeEditorView {
             : nil
 
         NativeCodeEditorView(
-            text: $document.content,
+            text: .constant(document.content),
+            document: document,
             font: themeManager.editorNSFont,
             textColor: swuiColorToNSColor(colors.editorForeground),
             backgroundColor: swuiColorToNSColor(colors.editorBackground),
@@ -566,7 +567,7 @@ extension CodeEditorView {
                     }
                 }
 
-                document.content = mutableLines.joined(separator: "\n")
+                document.change(to: mutableLines.joined(separator: "\n"), basedOn: content)
             } else {
                 // Edit other files on disk
                 if let data = FileManager.default.contents(atPath: editPath),
