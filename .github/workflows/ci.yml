@@ -199,6 +199,15 @@ jobs:
       - name: Check the documentation links and the menu and shortcut catalog
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: ./scripts/harnw run scripts/check-documentation-contracts.harn
+      - name: Check that the pipelines load in any order
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: |
+          ./scripts/harnw test scripts/tests/test_check_pipeline_import_circles.harn
+          ./scripts/harnw run scripts/check-pipeline-import-circles.harn
+      - name: Check the types of the pipelines and their tests
+        # `harn lint` is not run here: it exits 0 even for an undefined name.
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: ./scripts/harnw check Sources/BurinCore/Resources/pipelines Sources/BurinCore/Resources/pipeline-tests
       - name: Run the pipeline regression tests
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         env:
