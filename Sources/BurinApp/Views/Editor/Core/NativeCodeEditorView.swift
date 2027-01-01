@@ -137,7 +137,6 @@ struct NativeCodeEditorView: NSViewRepresentable {
         textView.textContainer?.lineFragmentPadding = 0
         textView.layoutManager?.allowsNonContiguousLayout = true
         textView.layoutManager?.delegate = context.coordinator
-        textView.lateRelease = textView.textStorage.map(LateRelease.init)
         textView.string = text
         // Setting the text leaves the caret after its last character.
         let length = (text as NSString).length
@@ -335,7 +334,6 @@ struct NativeCodeEditorView: NSViewRepresentable {
 
 final class NativeEditorTextView: NSTextView {
     weak var editorCoordinator: NativeCodeEditorView.Coordinator?
-    fileprivate var lateRelease: LateRelease?
     /// 1-based line number to paint a full-row highlight on (debugger
     /// execution position). `nil` means no highlight.
     var executionHighlightLine: Int?
@@ -832,7 +830,13 @@ final class NativeEditorDocumentView: NSView {
     }
 
     private var isMainThreadShared: Bool {
-        EditorInput.isRecent || ProcessInfo.processInfo.systemUptime - lastOtherWork < 0.3
+        hasRecentInput || ProcessInfo.processInfo.systemUptime - lastOtherWork < 0.3
+    }
+
+    /// Whether someone typed, scrolled or moved the mouse here a moment ago.
+    private var hasRecentInput: Bool {
+        guard let event = NSApp.currentEvent else { return false }
+        return ProcessInfo.processInfo.systemUptime - event.timestamp < 0.3
     }
 
     private func layOutSlice() {
