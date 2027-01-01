@@ -23,10 +23,6 @@ struct CanvasFramePacingStats: Sendable, Equatable {
     let p95Seconds: Double
     let slowFrameCount: Int
 
-    var meanSeconds: Double {
-        sampleCount > 0 ? totalSeconds / Double(sampleCount) : 0
-    }
-
     static let empty = CanvasFramePacingStats(
         sampleCount: 0,
         totalSeconds: 0,

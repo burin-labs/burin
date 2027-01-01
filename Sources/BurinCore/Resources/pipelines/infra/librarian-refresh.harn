@@ -78,11 +78,8 @@ pipeline librarian_refresh(harness: Harness, task: any) {
     batch?.source_dirs ?? [],
   )
   const librarian_queued: bool = (remaining_pending.count ?? 0) > 0
-  const skill_count: int = if has_work {
-    host_generate_skills()
-  } else {
-    0
-  }
+  // Every edit puts its folder's summary out of date, also where no notes are missing.
+  const skill_count: int = host_generate_skills()
   const template_count: int = if has_work {
     host_generate_templates()
   } else {

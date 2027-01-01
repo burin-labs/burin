@@ -11,7 +11,7 @@ final class InlineDiffReviewTests: XCTestCase {
             filePath: "/tmp/test.swift",
             oldContent: "aaa\nbbb\nccc",
             newContent: "aaa\nBBB\nccc",
-            toolName: "edit_file"
+            toolName: "edit_file", writer: .person()
         )
         edit.initializeHunkStatuses()
 
@@ -29,7 +29,7 @@ final class InlineDiffReviewTests: XCTestCase {
             filePath: "/tmp/test.swift",
             oldContent: "line1\nline2\nline3",
             newContent: "line1\nnewA\nnewB\nline3",
-            toolName: "edit_file"
+            toolName: "edit_file", writer: .person()
         )
 
         // Should have 1 deletion (line2) and 2 additions (newA, newB)
@@ -48,7 +48,7 @@ final class InlineDiffReviewTests: XCTestCase {
             filePath: "/tmp/test_hunks.swift",
             oldContent: "a\nb\nc",
             newContent: "a\nB\nc",
-            toolName: "edit_file"
+            toolName: "edit_file", writer: .person()
         )
 
         XCTAssertEqual(manager.pendingEdits.count, 1)
@@ -77,7 +77,7 @@ final class InlineDiffReviewTests: XCTestCase {
             filePath: scratchDir.appendingPathComponent("test_accept_all_hunks.swift").path,
             oldContent: "a\nb\nc",
             newContent: "a\nB\nc",
-            toolName: "edit_file"
+            toolName: "edit_file", writer: .person()
         )
 
         manager.acceptAll()
@@ -109,7 +109,7 @@ final class InlineDiffReviewTests: XCTestCase {
             filePath: scratchDir.appendingPathComponent("test_reject_all_hunks.swift").path,
             oldContent: "a\nb\nc",
             newContent: "a\nB\nc",
-            toolName: "edit_file"
+            toolName: "edit_file", writer: .person()
         )
 
         manager.rejectAll()
@@ -132,7 +132,7 @@ final class InlineDiffReviewTests: XCTestCase {
             filePath: "/tmp/test.swift",
             oldContent: "a\nb\nc",
             newContent: "a\nB\nc",
-            toolName: "edit_file"
+            toolName: "edit_file", writer: .person()
         )
         edit.initializeHunkStatuses()
 

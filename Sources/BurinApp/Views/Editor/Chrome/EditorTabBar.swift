@@ -374,10 +374,7 @@ private struct TabItemView<MenuContent: View>: View {
             closeHelp: L10n.withShortcut(L10n.TabBar.closeTab, for: .closeTab),
             onClose: onClose
         )
-        .onPress(perform: onSelect)
-        .simultaneousGesture(
-            TapGesture(count: 2).onEnded { onDoubleClick() }
-        )
+        .onPress(perform: onSelect, onDoubleClick: onDoubleClick)
         .onMiddleClick { onMiddleClick() }
         .contextMenu { contextMenu() }
         .onDrag {
@@ -523,6 +520,7 @@ extension EditorView {
 
         Button(L10n.Common.close) { closeTab(path: path) }
             .keyboardShortcut("w", modifiers: .command)
+            .disabled(pinnedTabPaths.contains(path))
 
         Button(L10n.TabBar.closeOthers) { closeOtherTabs(keeping: path) }
 

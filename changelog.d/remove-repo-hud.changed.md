@@ -1,0 +1,1 @@
+- `burin headless repo-hud` is gone. It only previewed project facts, and no chat or headless run used them.

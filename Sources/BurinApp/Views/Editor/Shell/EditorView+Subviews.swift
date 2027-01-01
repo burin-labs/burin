@@ -67,6 +67,7 @@ struct EditorView: View {
     // Directory metadata enrichment
     @State var enrichmentEstimate: DirectoryMetadataEnricher.CostEstimate?
     @State var enrichmentReadinessStatus: ProjectContextReadinessStatus = .hidden
+    @State var enrichmentCheckTask: Task<Void, Never>?
     @State var isEnriching = false
     @State var enrichmentPhase: String = "Analyzing conventions..."
 
@@ -79,6 +80,7 @@ struct EditorView: View {
     @State var showLLMPanel: Bool = EditorView.initialLayout.showLLMPanel
     @State var showMarkdownPreview = false
     @State var ambientAdvisorQuietRefreshTask: Task<Void, Never>?
+    @State var ambientAdvisorRefreshTask: Task<Void, Never>?
     @State var showNotifications = false
     @State var showGitCommit = false
     @State var showDiffView = false

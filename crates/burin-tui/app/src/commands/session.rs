@@ -175,8 +175,8 @@ impl AppCommandContext<'_> {
     /// existing modal via [`BackgroundUpdate::ApprovalRequested`].
     /// `/image <path>` — attach an image file from disk to the next prompt
     /// (#3219). The attach helper resolves the path, sniffs the media type,
-    /// base64-encodes the bytes, gates on vision capability, and sets its own
-    /// status notice — so we return `Ok(None)` and let that notice stand.
+    /// base64-encodes the bytes and sets its own status notice — so we return
+    /// `Ok(None)` and let that notice stand. `/image remove` drops them again.
     pub(super) fn image_action(&mut self, args: &[String]) -> CommandResult {
         if args.is_empty() {
             return Err(burin_tui_util::localization::translate(
@@ -185,9 +185,15 @@ impl AppCommandContext<'_> {
             .to_string());
         }
         let path = args.join(" ");
+        if path == "remove" {
+            self.app.composer.clear_images();
+            return Ok(Some(
+                burin_tui_util::localization::translate("Removed the attached images.").to_string(),
+            ));
+        }
         self.app
             .refresh_selected_model_image_support(self.transport);
-        crate::core::attach_image_file(self.app, &path);
+        crate::core::attach_image_file(self.app, self.transport, &path);
         Ok(None)
     }
 

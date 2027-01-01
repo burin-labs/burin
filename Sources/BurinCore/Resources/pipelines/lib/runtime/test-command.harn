@@ -505,28 +505,6 @@ pub fn scoped_command_score(
 }
 
 /**
- * Whether `command` actually exercises `target_path`.
- *
- * A resolved command that names neither the file nor its directory is the
- * project's broad runner, chosen because nothing narrower was determinable. The
- * caller must be able to say that, because a broad suite passing is not
- * evidence about the change, and a broad suite failing for its own reasons —
- * a cold cache, an unrelated red test — reads as the change being wrong. Both
- * happened in #7831.
- */
-pub fn command_is_scoped_to_target(command: string, target_path: string) -> bool {
-  guard command && target_path else {
-    return false
-  }
-  const file_name = basename(target_path)
-  if file_name && command.contains(file_name) {
-    return true
-  }
-  const dir = dirname(target_path) ?? ""
-  return dir != "" && dir != "." && command.contains(dir)
-}
-
-/**
  * Resolve the best test command for a target path, using derived commands and profile fallbacks.
  */
 pub fn resolve_test_command(

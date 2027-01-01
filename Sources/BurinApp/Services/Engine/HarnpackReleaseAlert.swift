@@ -20,7 +20,7 @@ enum HarnpackReleaseAlert {
     static func show(release: HarnWorkflowRunReceipt, savedTo: String?) {
         let alert = NSAlert()
         alert.alertStyle = release.status == "completed" ? .informational : .warning
-        alert.messageText = String(localized: "Release \(release.runId)")
+        alert.messageText = String(localized: "Pack imported")
         alert.informativeText = renderBody(release: release, savedTo: savedTo)
         alert.addButton(withTitle: String(localized: "OK"))
         if savedTo != nil {
@@ -34,7 +34,9 @@ enum HarnpackReleaseAlert {
 
     static func renderBody(release: HarnWorkflowRunReceipt, savedTo: String?) -> String {
         var lines: [String] = []
-        lines.append("Status:   \(release.status)")
+        // Harn writes "completed" for every step without running any.
+        lines.append(String(localized: "The steps in this pack were not run."))
+        lines.append("")
         lines.append("Bundle:   \(release.bundleId) v\(release.bundleVersion)")
         lines.append("Workflow: \(release.workflowId) v\(release.workflowVersion)")
         lines.append("Digest:   \(release.graphDigest)")
@@ -43,9 +45,9 @@ enum HarnpackReleaseAlert {
         }
         if !release.executedNodes.isEmpty {
             lines.append("")
-            lines.append("Nodes:")
+            lines.append(String(localized: "Steps in this pack:"))
             for node in release.executedNodes {
-                lines.append("  - \(node.nodeId) (\(node.kind)): \(node.status)")
+                lines.append("  - \(node.nodeId) (\(node.kind))")
             }
         }
         if let savedTo {

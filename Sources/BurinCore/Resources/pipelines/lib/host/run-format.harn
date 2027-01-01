@@ -12,8 +12,9 @@ import "../types/run-dispatch"
 import { output_reader, read_output_head } from "./command-artifact"
 import { format_command_result, format_test_result, inline_process_output } from "./output"
 import { ProcessExecutionResult } from "./process"
+import { check_was_set_by_person } from "./run-trust"
 import { explain_sandbox_refusal } from "./sandbox-explanation"
-import { parse_test_output } from "./test-output"
+import { credited_test_result } from "./test-output"
 import {
   TestResultArtifactSnapshot,
   output_with_test_result_artifacts,
@@ -144,7 +145,13 @@ pub fn agent_run_format_result(
       artifact_snapshot,
     )
     verification_body = raw_output ?? ""
-    parse_test_output(harness, raw_output ?? "", exit_code, command)
+    credited_test_result(
+      harness,
+      command,
+      verification_body,
+      exit_code,
+      check_was_set_by_person(harness, command),
+    )
   } else {
     nil
   }
@@ -185,6 +192,7 @@ pub fn agent_run_format_result(
     ),
     result.sandbox_denial,
     egress,
+    result.sandbox_network,
   )
   if verify_intent {
     return dispatch

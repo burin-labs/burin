@@ -23,7 +23,6 @@ import {
   agent_memories_list,
   agent_memories_prompt_block,
   agent_memories_set_status,
-  human_hypotheses_list,
 } from "../../pipelines/lib/context/learned-context"
 import {
   prompt_librarian_library,
@@ -71,10 +70,6 @@ pipeline test_unopenable_store_degrades_memory_reads_instead_of_throwing(harness
       assert(
         agent_memories_prompt_block(harness, root, 100) == "",
         "an unusable store must contribute no prompt block",
-      )
-      assert(
-        len(human_hypotheses_list(harness, root)?.records ?? []) == 0,
-        "an unusable store must project no hypotheses",
       )
       assert(
         len(prompt_librarian_library(harness, root)) == 0,

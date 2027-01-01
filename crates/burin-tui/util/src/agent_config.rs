@@ -594,6 +594,22 @@ mod tests {
 mod spend_ceiling_owner_tests {
     use super::*;
 
+    /// The file the Mac app's settings row writes; its `AgentSettingsTests`
+    /// holds the app to the same bytes.
+    #[test]
+    fn a_limit_saved_in_the_mac_app_applies_here() {
+        let file: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../Tests/Fixtures/config-spending-limit-from-mac.json"
+        )))
+        .expect("fixture parses");
+        let config: AgentConfig =
+            serde_json::from_value(file["agent"].clone()).expect("agent block parses");
+        let resolved = config.resolved_spending_limits();
+        assert_eq!(resolved.max_cost_usd, Some(2.5));
+        assert_eq!(resolved.max_tokens, Some(500));
+    }
+
     /// `spec/config-schema.json` owns the product default, and this holds the
     /// Rust literal to it.
     ///

@@ -2571,23 +2571,6 @@
       "subcommands": {},
       "publicVisible": true
     },
-    "repo-hud": {
-      "flags": {
-        "--level": 1,
-        "--entry-limit": 1,
-        "--line-budget": 1,
-        "--project": 1,
-        "-p": 1,
-        "--print-json": 0,
-        "--trust-workspace": 0,
-        "--workspace-as-data": 0,
-        "--ignore-workspace-config": 0,
-        "--help": 0,
-        "-h": 0
-      },
-      "subcommands": {},
-      "publicVisible": true
-    },
     "repl": {
       "flags": {
         "--project": 1,

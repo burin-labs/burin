@@ -10,11 +10,7 @@ import {
   host_metadata_inspect,
   host_metadata_namespace_contract,
 } from "../../pipelines/lib/host/metadata"
-import {
-  ScanProjectFacts,
-  project_topology_from_value,
-  scan_result_from_value,
-} from "../../pipelines/lib/types/host-adapter"
+import { ScanProjectFacts, scan_result_from_value } from "../../pipelines/lib/types/host-adapter"
 
 pipeline test_derived_command_projections_are_keyed_maps(harness: Harness) {
   assert(type_of(derived_test_commands(harness)) == "dict", "test commands remain keyed by runner")
@@ -206,19 +202,5 @@ pipeline test_scan_and_topology_normalizers_reject_or_project_raw_payloads() {
   assert(
     !scan_result_from_value({project: {totalFiles: 1}, files: [{relativePath: 7}]}),
     "a malformed top-level file row must fail the complete scan artifact",
-  )
-  const topology = project_topology_from_value(
-    {
-      workspace_roots: [".", 7],
-      active_roots: ["packages/app"],
-      projects: [
-        {path: "packages/app", marker_language: "typescript", projectMarker: "package.json"},
-      ],
-    },
-  )
-  assert(topology.workspace_roots == ["."], "topology must discard non-string roots")
-  assert(
-    topology.projects[0]?.marker_language == "typescript",
-    "topology marker language normalizes once",
   )
 }

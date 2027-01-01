@@ -912,7 +912,25 @@ final class NativeEditorDocumentView: NSView {
         isPlacingText = true
         scroll()
         isPlacingText = wasPlacingText
-        if hasTextWithoutLayout { heldLine = topVisibleLine() }
+        if hasTextWithoutLayout {
+            closeGapBelowText()
+            heldLine = topVisibleLine()
+        }
+    }
+
+    /// Laying out the screen can show that the text ends higher than TextKit
+    /// guessed when it scrolled there.
+    private func closeGapBelowText() {
+        guard let clipView = scrollView?.contentView else { return }
+        placeText {
+            for _ in 0..<Self.maxCorrections {
+                layOutVisibleText()
+                let textEnd = ceil(textBottom() + textView.textContainerInset.height + 8)
+                let lowest = max(0, textEnd - clipView.bounds.height)
+                guard clipView.bounds.origin.y > lowest else { return }
+                clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: lowest))
+            }
+        }
     }
 
     /// Puts the held line back after something else moved the view. Returns
@@ -1198,18 +1216,31 @@ final class NativeEditorDocumentView: NSView {
     }
 
     private func measuredTextContentHeight() -> CGFloat {
-        guard let layoutManager = textView.layoutManager,
-              let textContainer = textView.textContainer
-        else {
-            return 400
-        }
+        guard let layoutManager = textView.layoutManager else { return 400 }
 
-        let nsText = textView.string as NSString
-        guard nsText.length > 0 else {
+        guard textLength > 0 else {
             let lineHeight = textView.font?.ascender.magnitude ?? 14
             return ceil(lineHeight + (textView.textContainerInset.height * 2) + 8)
         }
 
+        var contentBottom = textBottom()
+        if hasTextWithoutLayout, let coordinator = textView.editorCoordinator {
+            // TextKit's guess can be a third of the real height, which would
+            // stop scrolling there. No line outside a fold is shorter than this.
+            let rows = coordinator.foldedLineRanges.row(ofLine: coordinator.currentLineStarts.count)
+            contentBottom = max(contentBottom, CGFloat(rows) * defaultLineHeight(in: layoutManager))
+        }
+        return ceil(contentBottom + textView.textContainerInset.height + 8)
+    }
+
+    /// Where the last line ends. Without layout above it, that is a guess.
+    private func textBottom() -> CGFloat {
+        guard let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer,
+              textLength > 0
+        else { return 0 }
+
+        let nsText = textView.string as NSString
         let tailRange = nsText.lineRange(for: NSRange(location: max(0, nsText.length - 1), length: 0))
         layoutManager.ensureLayout(forCharacterRange: tailRange)
 
@@ -1228,12 +1259,6 @@ final class NativeEditorDocumentView: NSView {
             )
             contentBottom = max(contentBottom, extraLineBottom)
         }
-        if hasTextWithoutLayout, let coordinator = textView.editorCoordinator {
-            // TextKit's guess can be a third of the real height, which would
-            // stop scrolling there. No line outside a fold is shorter than this.
-            let rows = coordinator.foldedLineRanges.row(ofLine: coordinator.currentLineStarts.count)
-            contentBottom = max(contentBottom, CGFloat(rows) * lineHeight)
-        }
-        return ceil(contentBottom + textView.textContainerInset.height + 8)
+        return contentBottom
     }
 }

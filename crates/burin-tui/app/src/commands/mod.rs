@@ -61,6 +61,7 @@ mod account;
 pub(crate) mod checkpoint;
 mod connector_credentials;
 mod context_report;
+pub(crate) mod doctor;
 mod external_actions;
 mod lane;
 mod protected_profile;
@@ -418,47 +419,6 @@ impl<'a> AppCommandContext<'a> {
             )
             .to_string()),
         }
-    }
-
-    fn doctor_report(&self) -> String {
-        let mut lines = vec![
-            burin_tui_util::localization::translate("Burin doctor").to_string(),
-            burin_tui_util::localized_format!("Project: {}", self.app.project_root),
-            burin_tui_util::localized_format!(
-                "Session: {}",
-                self.app
-                    .session_id
-                    .as_deref()
-                    .unwrap_or(burin_tui_util::localization::translate("not started"))
-            ),
-            burin_tui_util::localized_format!(
-                "Custom commands: {} loaded",
-                self.app.custom_commands.len()
-            ),
-        ];
-
-        if self.app.startup_diagnostics.is_empty() {
-            lines.push(
-                burin_tui_util::localization::translate("Startup diagnostics: none").to_string(),
-            );
-        } else {
-            lines.push(burin_tui_util::localized_format!(
-                "Startup diagnostics: {}",
-                self.app.startup_diagnostics.len()
-            ));
-            lines.extend(
-                self.app
-                    .startup_diagnostics
-                    .iter()
-                    .map(|message| format!("- {message}")),
-            );
-        }
-
-        lines.push(burin_tui_engine::loopback_status_line());
-        lines.extend(self.app.cancelled_prompt_receipts.diagnostic_lines());
-        lines.push(String::new());
-        lines.push(burin_tui_util::localization::translate("Related commands: /settings, /debug, /stats, /env profile doctor, /env sync doctor, /worktree-prune").to_string());
-        lines.join("\n")
     }
 
     fn guard_action(&mut self, args: &[String]) -> CommandResult {
