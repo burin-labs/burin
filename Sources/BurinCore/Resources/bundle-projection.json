@@ -1233,6 +1233,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/host/file-access.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/host/look-inspection-format.harn"
     },
     {
@@ -1868,6 +1873,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/runtime/change-consent.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/runtime/compaction-policy.harn"
     },
     {
@@ -2188,6 +2198,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/runtime/helper-agent.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/runtime/independent-reviewer.harn"
     },
     {
@@ -2309,6 +2324,11 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/runtime/prompts/baseline-suite-known-red/focused-changed-area.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/change-consent/question.harn.prompt"
     },
     {
       "kind": "resource",
@@ -3283,6 +3303,16 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/tools/checked-change.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/child-call.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/tools/command-output-tool.harn"
     },
     {
@@ -3503,12 +3533,22 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/tools/no-change-guard.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/tools/package-guard.harn"
     },
     {
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/tools/parse-diagnostics.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/path-arguments.harn"
     },
     {
       "kind": "resource",
@@ -3724,6 +3764,21 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/tools/prompts/missing-dep-diagnostic/the-manifest-already-declares-these-dependencies.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/no-change-guard/not-agreed.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/no-change-guard/refused.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/no-change-guard/worker-limit.harn.prompt"
     },
     {
       "kind": "resource",
