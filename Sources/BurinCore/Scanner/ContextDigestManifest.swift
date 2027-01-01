@@ -104,7 +104,6 @@ public struct ContextDigestManifest: Codable, Equatable, Sendable {
 
     public let version: Int
     public let generatedAt: Date
-    public let metadataGeneratedAt: Date?
     public let enrichmentContractVersion: Int
     public let files: [String]
     public let artifacts: [Artifact]
@@ -112,14 +111,12 @@ public struct ContextDigestManifest: Codable, Equatable, Sendable {
     public init(
         version: Int = ContextDigestManifest.currentVersion,
         generatedAt: Date = Date(),
-        metadataGeneratedAt: Date?,
         enrichmentContractVersion: Int,
         files: [String],
         artifacts: [Artifact] = []
     ) {
         self.version = version
         self.generatedAt = generatedAt
-        self.metadataGeneratedAt = metadataGeneratedAt
         self.enrichmentContractVersion = enrichmentContractVersion
         self.files = files.sorted()
         self.artifacts = artifacts.sorted { left, right in
@@ -134,7 +131,6 @@ public struct ContextDigestManifest: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         version = try container.decode(Int.self, forKey: .version)
         generatedAt = try container.decode(Date.self, forKey: .generatedAt)
-        metadataGeneratedAt = try container.decodeIfPresent(Date.self, forKey: .metadataGeneratedAt)
         enrichmentContractVersion = try container.decode(Int.self, forKey: .enrichmentContractVersion)
         files = try container.decodeIfPresent([String].self, forKey: .files)?.sorted() ?? []
         artifacts = (try container.decodeIfPresent([Artifact].self, forKey: .artifacts) ?? [])
@@ -173,27 +169,15 @@ public struct ContextDigestManifest: Codable, Equatable, Sendable {
         try data.write(to: URL(fileURLWithPath: path), options: [.atomic])
     }
 
-    public func isCurrent(
-        for metadataStore: DirectoryMetadataStore,
-        digestNames: [String]
-    ) -> Bool {
-        Set(currentArtifactFiles(for: metadataStore, digestNames: digestNames)) == Set(digestNames)
-    }
-
     public func currentArtifactFiles(
         for metadataStore: DirectoryMetadataStore,
-        digestNames: [String]
+        digestNames: [String],
+        projectRoot: String
     ) -> [String] {
         guard version == Self.currentVersion else {
             return []
         }
         guard enrichmentContractVersion >= metadataStore.enrichmentContractVersion else {
-            return []
-        }
-        guard let metadataGeneratedAt else {
-            return []
-        }
-        guard metadataGeneratedAt >= metadataStore.generatedAt.addingTimeInterval(-1) else {
             return []
         }
         guard Set(files) == Set(digestNames) else {
@@ -212,19 +196,20 @@ public struct ContextDigestManifest: Codable, Equatable, Sendable {
         }
         return artifacts
             .filter { digestSet.contains($0.file) }
-            .filter { artifactIsCurrent($0, metadataStore: metadataStore) }
+            .filter { artifactIsCurrent($0, metadataStore: metadataStore, projectRoot: projectRoot) }
             .map(\.file)
             .sorted()
     }
 
     private func artifactIsCurrent(
         _ artifact: Artifact,
-        metadataStore: DirectoryMetadataStore
+        metadataStore: DirectoryMetadataStore,
+        projectRoot: String
     ) -> Bool {
         guard artifact.contractVersion >= metadataStore.enrichmentContractVersion else {
             return false
         }
-        guard artifact.freshness == "fresh" || artifact.freshness == "ready" else {
+        guard artifact.isFresh(projectRoot: projectRoot) else {
             return false
         }
 
@@ -267,7 +252,6 @@ public struct ContextDigestManifest: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case version
         case generatedAt
-        case metadataGeneratedAt
         case enrichmentContractVersion
         case files
         case artifacts

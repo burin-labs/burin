@@ -13,7 +13,8 @@ struct ContextDigestFileSyncer {
 
     func sync(
         _ digests: [ContextDigest],
-        metadataStore: DirectoryMetadataStore?
+        metadataStore: DirectoryMetadataStore?,
+        generatedAt: Date = Date()
     ) {
         guard ProjectHousekeeping.link(on: ".burin/context-digests", in: projectRoot) == nil else { return }
         let expectedNames = digests.map { "\($0.id).md" }.sorted()
@@ -29,7 +30,6 @@ struct ContextDigestFileSyncer {
             saveContextDigest(digest)
         }
 
-        let generatedAt = Date()
         let artifacts = digests.map {
             contextDigestArtifact(
                 for: $0,
@@ -40,7 +40,6 @@ struct ContextDigestFileSyncer {
         }
         let manifest = ContextDigestManifest(
             generatedAt: generatedAt,
-            metadataGeneratedAt: metadataStore?.generatedAt,
             enrichmentContractVersion: metadataStore?.enrichmentContractVersion ?? 0,
             files: expectedNames,
             artifacts: artifacts
@@ -59,7 +58,10 @@ struct ContextDigestFileSyncer {
         generatedAt: Date,
         metadataStore: DirectoryMetadataStore?
     ) -> ContextDigestManifest.Artifact {
-        let directories = sourceMetadataDirectories(for: digest.directory, metadataStore: metadataStore)
+        let directories = sourceMetadataDirectories(
+            for: digest.sourceDirectories ?? [digest.directory ?? ""],
+            metadataStore: metadataStore
+        )
         let provenanceHashes = directories.map { directory in
             let metadata = metadataEntry(for: directory, in: metadataStore)
             return ContextDigestManifest.ProvenanceHash(
@@ -98,39 +100,14 @@ struct ContextDigestFileSyncer {
     }
 
     private func sourceMetadataDirectories(
-        for directory: String?,
+        for directories: [String],
         metadataStore: DirectoryMetadataStore?
     ) -> [String] {
         guard let metadataStore, !metadataStore.entries.isEmpty else {
             return ["."]
         }
-        let matched = metadataStore.lineageDirectories(for: directory ?? "")
-            .map(normalizedManifestDirectory)
-        if !matched.isEmpty {
-            return matched
-        }
-
-        let descendants = descendantMetadataDirectories(of: directory ?? "", in: metadataStore)
-        if !descendants.isEmpty {
-            return descendants
-        }
-        return [normalizedManifestDirectory(directory ?? "")]
-    }
-
-    private func descendantMetadataDirectories(
-        of directory: String,
-        in metadataStore: DirectoryMetadataStore
-    ) -> [String] {
-        let normalized = normalizedManifestDirectory(directory)
-        return metadataStore.entries.keys.compactMap { key in
-            let candidate = normalizedManifestDirectory(key)
-            guard candidate != "." else { return nil }
-            if normalized == "." || candidate == normalized || candidate.hasPrefix("\(normalized)/") {
-                return candidate
-            }
-            return nil
-        }
-        .sorted()
+        let matched = Set(directories.flatMap(metadataStore.lineageDirectories(for:)).map(normalizedManifestDirectory))
+        return matched.isEmpty ? directories.map(normalizedManifestDirectory) : matched.sorted()
     }
 
     private func normalizedManifestDirectory(_ directory: String) -> String {

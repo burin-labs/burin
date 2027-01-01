@@ -203,7 +203,6 @@ final class ProjectContextReadinessTests: XCTestCase {
         XCTAssertFalse(readiness.ready)
         XCTAssertEqual(readiness.executionReadiness, "ready_with_gaps")
         XCTAssertTrue(readiness.gaps.contains { $0.contains("Retry 1 enrichment gap") })
-        XCTAssertTrue(readiness.renderCompactText().contains("/context retry"))
     }
 
     func testCaptureReportsStaleGeneratedDigestsFromManifest() throws {
@@ -223,7 +222,6 @@ final class ProjectContextReadinessTests: XCTestCase {
         let digestName = "typescript.md"
         try writeContextDigest(name: digestName, body: "# TypeScript conventions\n")
         try ContextDigestManifest(
-            metadataGeneratedAt: Date(timeIntervalSince1970: 1_000),
             enrichmentContractVersion: DirectoryMetadataStore.currentEnrichmentContractVersion,
             files: [digestName]
         ).save(projectRoot: projectRoot)
@@ -264,7 +262,6 @@ final class ProjectContextReadinessTests: XCTestCase {
         let digestName = "typescript.md"
         try writeContextDigest(name: digestName, body: "# TypeScript conventions\n")
         try ContextDigestManifest(
-            metadataGeneratedAt: store.generatedAt,
             enrichmentContractVersion: store.enrichmentContractVersion,
             files: [digestName],
             artifacts: [
@@ -318,7 +315,6 @@ final class ProjectContextReadinessTests: XCTestCase {
         store.entries["src"] = src
 
         let manifest = ContextDigestManifest(
-            metadataGeneratedAt: store.generatedAt,
             enrichmentContractVersion: store.enrichmentContractVersion,
             files: ["typescript.md"],
             artifacts: [
@@ -395,11 +391,10 @@ final class ProjectContextReadinessTests: XCTestCase {
         name: String,
         metadataStore: DirectoryMetadataStore
     ) throws {
-        let generatedAt = Date(timeIntervalSince1970: 2_000)
+        let generatedAt = Date()
         let sourceMetadataDirectories = metadataStore.entries["src"] == nil ? ["."] : ["src"]
         try ContextDigestManifest(
             generatedAt: generatedAt,
-            metadataGeneratedAt: metadataStore.generatedAt,
             enrichmentContractVersion: metadataStore.enrichmentContractVersion,
             files: [name],
             artifacts: [

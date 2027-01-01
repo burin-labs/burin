@@ -37,13 +37,17 @@ public struct ContextDigestInventory: Codable, Equatable, Sendable {
                 && artifactFiles.count == names.count
                 && Set(artifactFiles).count == artifactFiles.count
                 && Set(artifactFiles) == Set(names)
-                && manifest.artifacts.allSatisfy({ $0.freshness == "fresh" || $0.freshness == "ready" }) {
+                && manifest.artifacts.allSatisfy({ $0.isFresh(projectRoot: projectRoot) }) {
                 return ContextDigestInventory(names: names, freshNames: names, staleNames: [])
             }
             return ContextDigestInventory(names: names, freshNames: [], staleNames: names)
         }
 
-        let freshNames = manifest.currentArtifactFiles(for: metadataStore, digestNames: names)
+        let freshNames = manifest.currentArtifactFiles(
+            for: metadataStore,
+            digestNames: names,
+            projectRoot: projectRoot
+        )
         let freshSet = Set(freshNames)
         let staleNames = names.filter { !freshSet.contains($0) }
         return ContextDigestInventory(names: names, freshNames: freshNames, staleNames: staleNames)

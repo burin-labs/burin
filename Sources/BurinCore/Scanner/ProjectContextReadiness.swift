@@ -153,8 +153,6 @@ public struct ProjectContextReadinessComponent: Codable, Equatable, Identifiable
 public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
     public let pendingCount: Int
     public let runningLane: String?
-    public let failedCount: Int
-    public let permanentlyFailedCount: Int
     public let lastRunAt: Date?
     public let documentationDriftCount: Int
     public let documentationDriftStaleCount: Int
@@ -163,8 +161,6 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
     public init(
         pendingCount: Int,
         runningLane: String?,
-        failedCount: Int,
-        permanentlyFailedCount: Int,
         lastRunAt: Date?,
         documentationDriftCount: Int = 0,
         documentationDriftStaleCount: Int = 0,
@@ -172,8 +168,6 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
     ) {
         self.pendingCount = pendingCount
         self.runningLane = runningLane
-        self.failedCount = failedCount
-        self.permanentlyFailedCount = permanentlyFailedCount
         self.lastRunAt = lastRunAt
         self.documentationDriftCount = documentationDriftCount
         self.documentationDriftStaleCount = documentationDriftStaleCount
@@ -183,8 +177,6 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
     public static let empty = ProjectContextReadinessMaintenance(
         pendingCount: 0,
         runningLane: nil,
-        failedCount: 0,
-        permanentlyFailedCount: 0,
         lastRunAt: nil
     )
 
@@ -192,12 +184,9 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
         guard let state = MaintenanceQueueStore.load(projectRoot: projectRoot) else {
             return .empty
         }
-        let permanent = state.failed.filter { $0.attempts >= MaintenanceQueueStore.maxAttempts }.count
         return ProjectContextReadinessMaintenance(
             pendingCount: state.pending.count,
             runningLane: state.runningLane,
-            failedCount: state.failed.count,
-            permanentlyFailedCount: permanent,
             lastRunAt: state.lastRunAt
         )
     }
@@ -208,8 +197,6 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
         ProjectContextReadinessMaintenance(
             pendingCount: pendingCount,
             runningLane: runningLane,
-            failedCount: failedCount,
-            permanentlyFailedCount: permanentlyFailedCount,
             lastRunAt: lastRunAt,
             documentationDriftCount: inventory.driftCount,
             documentationDriftStaleCount: inventory.staleCount,
@@ -220,7 +207,7 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
     /// Single-line summary suitable for `/context` output and the TUI status
     /// bar. Empty string when there's nothing to surface.
     public var statusLine: String {
-        if pendingCount == 0 && failedCount == 0 && runningLane == nil && documentationDriftCount == 0 {
+        if pendingCount == 0 && runningLane == nil && documentationDriftCount == 0 {
             return ""
         }
         var parts: [String] = []
@@ -229,16 +216,6 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
             parts.append("Running: \(runningLane)")
         } else {
             parts.append("Running: 0")
-        }
-        if failedCount > 0 {
-            let retryable = max(0, failedCount - permanentlyFailedCount)
-            if permanentlyFailedCount > 0 {
-                parts.append(
-                    "Failed: \(failedCount) (\(retryable) retryable, \(permanentlyFailedCount) permanent — /context retry)"
-                )
-            } else {
-                parts.append("Failed: \(failedCount) (retry with /context retry)")
-            }
         }
         if documentationDriftCount > 0 {
             parts.append(
@@ -554,8 +531,6 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
             ),
             "ready": .bool(ready),
             "maintenance_pending_count": .int(maintenance.pendingCount),
-            "maintenance_failed_count": .int(maintenance.failedCount),
-            "maintenance_permanently_failed_count": .int(maintenance.permanentlyFailedCount),
             "maintenance_running_lane": .string(maintenance.runningLane ?? ""),
             "maintenance_documentation_drift_count": .int(maintenance.documentationDriftCount)
         ])
@@ -599,7 +574,7 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
         }
 
         lines.append("")
-        lines.append("Affordances: /context analyze, /context retry")
+        lines.append("Affordances: /context analyze")
         return lines.joined(separator: "\n")
     }
 }

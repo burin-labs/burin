@@ -413,118 +413,110 @@ final class IncrementalContextMaintenanceCoordinatorTests: XCTestCase {
         XCTAssertTrue(snapshot.pending.contains { $0.lane == .churnGroundedEnrichment })
     }
 
-    func testFailedRunMovesEntriesToFailedListAndRetryReenqueues() async throws {
+    func testAFailedUpkeepRunsAgainAndBringsTheSummaryBack() async throws {
         let root = try makeProjectWithSourceTree()
         defer { try? FileManager.default.removeItem(atPath: root) }
+        // The stored summary is older than src/main.py.
+        await writeSummary(projectRoot: root, scannedAt: Date().addingTimeInterval(-3_600))
+        XCTAssertTrue(ContextDigestReminderBuilder.freshDigests(projectRoot: root).isEmpty)
 
-        let scanResultBox = ScanResultBox(makeScanResultFixture(projectRoot: root, files: [("src/main.py", "py")]))
-        let virtualClock = VirtualMaintenanceClock()
-        let failsBox = FailFlagBox(initial: true)
+        let upkeep = UpkeepRecorder(failures: 1)
+        let clock = VirtualMaintenanceClock()
+        let coordinator = makeUpkeepCoordinator(root: root, clock: clock, upkeep: upkeep) {
+            await writeSummary(projectRoot: root, scannedAt: nil)
+        }
 
-        let coordinator = IncrementalContextMaintenanceCoordinator(
+        try await runUpkeep(coordinator, clock: clock, upkeep: upkeep, edited: "src/main.py")
+        XCTAssertEqual(librarianAttempts(coordinator), ["src/main.py": 1])
+        XCTAssertTrue(ContextDigestReminderBuilder.freshDigests(projectRoot: root).isEmpty)
+
+        try await runUpkeep(coordinator, clock: clock, upkeep: upkeep, edited: "src/other.py")
+        let runs = await upkeep.runs
+        XCTAssertEqual(runs, [["src/main.py"], ["src/main.py", "src/other.py"]])
+        XCTAssertEqual(librarianAttempts(coordinator), [:])
+        XCTAssertEqual(
+            ContextDigestReminderBuilder.freshDigests(projectRoot: root).map(\.artifact.id),
+            ["source-src"]
+        )
+    }
+
+    func testTheThirdFailedUpkeepIsTheLastAlsoWhenTheFileIsEditedInBetween() async throws {
+        let root = try makeProjectWithSourceTree()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let upkeep = UpkeepRecorder(failures: 3)
+        let clock = VirtualMaintenanceClock()
+        let coordinator = makeUpkeepCoordinator(root: root, clock: clock, upkeep: upkeep) {}
+
+        for expected in [["src/main.py": 1], ["src/main.py": 2], [:]] {
+            try await runUpkeep(coordinator, clock: clock, upkeep: upkeep, edited: "src/main.py")
+            XCTAssertEqual(librarianAttempts(coordinator), expected)
+        }
+
+        try await runUpkeep(coordinator, clock: clock, upkeep: upkeep, edited: "src/other.py")
+        let last = await upkeep.runs.last
+        XCTAssertEqual(last, ["src/other.py"])
+    }
+
+    func testAFailedRunKeepsItsCountWhenThePathWasEditedMeanwhile() throws {
+        let root = try makeScratchProject()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let store = MaintenanceQueueStore(projectRoot: root)
+        store.enqueue(paths: ["src/main.py"], lane: .librarian)
+        let drained = store.beginRun(lane: .librarian)
+        store.enqueue(paths: ["src/main.py"], lane: .librarian)
+
+        XCTAssertEqual(store.recordFailures(drained, reason: "boom"), ["src/main.py"])
+
+        XCTAssertEqual(store.snapshot().pending.map(\.attempts), [1])
+        XCTAssertEqual(MaintenanceQueueStore.load(projectRoot: root)?.pending.map(\.attempts), [1])
+    }
+
+    private func makeUpkeepCoordinator(
+        root: String,
+        clock: VirtualMaintenanceClock,
+        upkeep: UpkeepRecorder,
+        onSuccess: @escaping @Sendable () async -> Void
+    ) -> IncrementalContextMaintenanceCoordinator {
+        let scan = makeScanResultFixture(projectRoot: root, files: [("src/main.py", "py")])
+        return IncrementalContextMaintenanceCoordinator(
             projectRoot: root,
-            scanResultProvider: { scanResultBox.get() },
-            scanResultUpdater: { scanResultBox.set($0) },
-            pipelineExecutor: { _, _, _, _ in
-                // Returning nil signals failure. The coordinator must move
-                // the drained entries to the failed list.
-                if failsBox.get() { return nil }
+            scanResultProvider: { scan },
+            pipelineExecutor: { pipeline, input, _, _ in
+                guard pipeline == "infra/librarian-refresh" else { return "ok" }
+                guard case .dict(let fields) = input, case .list(let changed)? = fields["changed_paths"] else { return nil }
+                let paths = changed.map(\.description)
+                guard await upkeep.record(paths) else { return nil }
+                await onSuccess()
                 return "ok"
             },
-            scanRefresher: { scanResultBox.get() },
-            clock: virtualClock.clock
+            scanRefresher: { scan },
+            clock: clock.clock
         )
-        coordinator.debounceInterval = 0.05
+    }
 
-        coordinator.enqueue(paths: ["src/main.py"], origin: "test")
-        virtualClock.advance(coordinator.debounceQueue, by: 0.1)
-
-        // Poll for the failed entry to land (the pipeline returns asynchronously).
-        let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline {
-            if coordinator.queueSnapshot().failed.contains(where: { $0.lane == .refresh }) {
-                break
-            }
-            try await Task.sleep(nanoseconds: 5_000_000)
+    /// Edit one file and let the upkeep it causes run to its end.
+    private func runUpkeep(
+        _ coordinator: IncrementalContextMaintenanceCoordinator,
+        clock: VirtualMaintenanceClock,
+        upkeep: UpkeepRecorder,
+        edited path: String
+    ) async throws {
+        let before = await upkeep.runs.count
+        coordinator.enqueue(paths: [path], origin: "test")
+        let deadline = Date().addingTimeInterval(10)
+        while await upkeep.runs.count == before || coordinator.queueStore.isRunning {
+            guard Date() < deadline else { throw VirtualClockError.timeout("upkeep did not run") }
+            clock.advance(coordinator.debounceQueue, by: 10)
+            try await Task.sleep(nanoseconds: 2_000_000)
         }
-        let snapshotAfterFail = coordinator.queueSnapshot()
-        XCTAssertTrue(snapshotAfterFail.failed.contains { $0.lane == .refresh && $0.path == "src/main.py" })
-        XCTAssertEqual(snapshotAfterFail.failed.first { $0.lane == .refresh }?.attempts, 1)
-
-        // /context retry re-enqueues failed entries with attempts < 3.
-        failsBox.set(false)
-        let result = coordinator.retryFailedMaintenance()
-        XCTAssertGreaterThanOrEqual(result.movedToPending.count, 1)
+        // The run reports back on the queue right after it is marked as ended.
+        try await Task.sleep(nanoseconds: 50_000_000)
+        coordinator.debounceQueue.sync {}
     }
 
-    func testRetrySkipsDisabledChurnGroundedFailures() throws {
-        let root = try makeProjectWithSourceTree()
-        defer { try? FileManager.default.removeItem(atPath: root) }
-
-        let store = MaintenanceQueueStore(projectRoot: root)
-        let failed = MaintenanceQueueEntry(
-            path: "src/main.py",
-            lane: .churnGroundedEnrichment,
-            enqueuedAt: Date()
-        )
-        store.recordFailures([failed], reason: "boom")
-        let coordinator = IncrementalContextMaintenanceCoordinator(
-            projectRoot: root,
-            queueStore: store
-        )
-
-        let result = coordinator.retryFailedMaintenance()
-        let snapshot = coordinator.queueSnapshot()
-
-        XCTAssertTrue(result.movedToPending.isEmpty)
-        XCTAssertTrue(snapshot.pending.isEmpty)
-        XCTAssertTrue(snapshot.failed.contains { $0.lane == .churnGroundedEnrichment })
-    }
-
-    func testRetryAfterMaxAttemptsKeepsEntryPermanentlyFailed() {
-        let root = NSTemporaryDirectory() + "maintenance-perm-fail-\(UUID().uuidString)"
-        try? FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(atPath: root) }
-
-        let store = MaintenanceQueueStore(projectRoot: root)
-        let entry = MaintenanceQueueEntry(
-            path: "src/main.py",
-            lane: .refresh,
-            enqueuedAt: Date(),
-            attempts: MaintenanceQueueStore.maxAttempts
-        )
-        store.recordFailures([entry], reason: "boom")
-        // First attempts counter is now max + 1. retryFailed() should keep
-        // it in the permanently-failed bucket and not move it back.
-        let result = store.retryFailed()
-        XCTAssertTrue(result.movedToPending.isEmpty)
-        XCTAssertEqual(result.permanentlyFailed.count, 1)
-        XCTAssertEqual(store.failedCount, 1)
-    }
-
-    func testGCDropsFailedEntriesOlderThanRetention() {
-        let root = NSTemporaryDirectory() + "maintenance-gc-\(UUID().uuidString)"
-        try? FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(atPath: root) }
-
-        let now = Date()
-        let store = MaintenanceQueueStore(projectRoot: root, now: now)
-        let oldEntry = MaintenanceQueueEntry(
-            path: "src/old.py",
-            lane: .refresh,
-            enqueuedAt: now.addingTimeInterval(-7200),
-            attempts: 1,
-            lastFailure: "old",
-            lastFailedAt: now.addingTimeInterval(-7200)
-        )
-        // Insert directly via recordFailures so persistence happens.
-        store.recordFailures([oldEntry], reason: "old", now: now.addingTimeInterval(-7200))
-        XCTAssertEqual(store.failedCount, 1)
-
-        // Reloading with a "now" past the retention window drops the entry.
-        let reloaded = MaintenanceQueueStore.load(projectRoot: root, now: now)
-        XCTAssertNotNil(reloaded)
-        XCTAssertTrue(reloaded?.failed.isEmpty ?? false)
+    private func librarianAttempts(_ coordinator: IncrementalContextMaintenanceCoordinator) -> [String: Int] {
+        let entries = coordinator.queueSnapshot().pending.filter { $0.lane == .librarian }
+        return Dictionary(uniqueKeysWithValues: entries.map { ($0.path, $0.attempts) })
     }
 
     private func makeScratchProject() throws -> String {
@@ -636,16 +628,35 @@ private final class ScanResultBox: @unchecked Sendable {
     }
 }
 
-/// Mutable bool flag used by `testFailedRunMovesEntriesToFailedListAndRetryReenqueues`
-/// to flip the injected pipeline executor between failing and succeeding mid-test.
-private final class FailFlagBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: Bool
+/// Records the paths of each librarian run and fails the first `failures` of them.
+private actor UpkeepRecorder {
+    private(set) var runs: [[String]] = []
+    private let failures: Int
 
-    init(initial: Bool) { self.value = initial }
+    init(failures: Int) { self.failures = failures }
 
-    func get() -> Bool { lock.lock(); defer { lock.unlock() }; return value }
-    func set(_ newValue: Bool) { lock.lock(); value = newValue; lock.unlock() }
+    func record(_ paths: [String]) -> Bool {
+        runs.append(paths)
+        return runs.count > failures
+    }
+}
+
+private func writeSummary(projectRoot: String, scannedAt: Date?) async {
+    var scan = ScanResult.empty(projectRoot: projectRoot)
+    if let scannedAt { scan.project.lastScannedAt = scannedAt }
+    _ = await ContextDigestGenerator(projectRoot: projectRoot, synthesizer: OneSummary())
+        .generateContextDigests(metadataStore: nil, behaviorNotes: [:], scanResult: scan)
+}
+
+private struct OneSummary: ContextDigestSynthesizing {
+    func synthesize(projectRoot: String, input: HarnValue, scanResult: ScanResult?) async -> ContextDigestSynthesisResult {
+        .digests([
+            ContextDigest(
+                id: "source-src", name: "Working in src", language: "py",
+                taskType: "feature", directory: "src", body: "# Working in src/\n"
+            )
+        ])
+    }
 }
 
 enum VirtualClockError: Error {

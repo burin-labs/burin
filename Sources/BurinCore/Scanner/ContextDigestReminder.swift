@@ -121,7 +121,7 @@ public enum ContextDigestReminderBuilder {
             return []
         }
         return manifest.artifacts.compactMap { artifact -> FreshDigest? in
-            guard artifact.freshness == "fresh" || artifact.freshness == "ready" else {
+            guard artifact.isFresh(projectRoot: projectRoot) else {
                 return nil
             }
             let path = (projectRoot as NSString)

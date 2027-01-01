@@ -103,8 +103,8 @@ public final class IncrementalContextMaintenanceCoordinator: @unchecked Sendable
     private let churnGroundedEnrichmentEnabled: Bool
     private let clock: MaintenanceClock
     /// Persistent projection of in-memory lane queues. Survives process
-    /// restarts so the user sees pending work after a crash, and so failed
-    /// pipeline runs can be retried explicitly via `/context retry`.
+    /// restarts so the user sees pending work after a crash, and a failed
+    /// run is taken along by the next one.
     public let queueStore: MaintenanceQueueStore
 
     /// Quiet-period required before a refresh fires when events keep arriving.
@@ -301,62 +301,6 @@ public final class IncrementalContextMaintenanceCoordinator: @unchecked Sendable
         )
     }
 
-    /// Move every retry-eligible failed entry back onto the pending queue and
-    /// trigger an immediate flush. Returns the result of the underlying queue
-    /// retry so callers can report `moved=N permanently_failed=M`. Used by
-    /// `/context retry` and headless context maintenance flows.
-    @discardableResult
-    public func retryFailedMaintenance() -> MaintenanceQueueStore.RetryResult {
-        let now = clock.now()
-        var retryableLanes: Set<MaintenanceQueueEntry.Lane> = [.refresh, .librarian]
-        if churnGroundedEnrichmentEnabled {
-            retryableLanes.insert(.churnGroundedEnrichment)
-        }
-        let result = queueStore.retryFailed(now: now, lanes: retryableLanes)
-        let movedRefresh = Set(result.movedToPending.filter { $0.lane == .refresh }.map(\.path))
-        let movedLibrarian = Set(result.movedToPending.filter { $0.lane == .librarian }.map(\.path))
-        let movedChurnGrounded = churnGroundedEnrichmentEnabled
-            ? Set(result.movedToPending.filter { $0.lane == .churnGroundedEnrichment }.map(\.path))
-            : Set<String>()
-        debounceQueue.async { [weak self] in
-            guard let self else { return }
-            if !movedRefresh.isEmpty {
-                if self.pendingRefreshPaths.isEmpty {
-                    self.oldestPendingRefreshAt = now
-                }
-                self.pendingRefreshPaths.formUnion(movedRefresh)
-            }
-            if !movedLibrarian.isEmpty {
-                if self.pendingLibrarianPaths.isEmpty {
-                    self.oldestPendingLibrarianAt = now
-                }
-                self.pendingLibrarianPaths.formUnion(movedLibrarian)
-            }
-            if !movedChurnGrounded.isEmpty {
-                if self.pendingChurnGroundedEnrichmentPaths.isEmpty {
-                    self.oldestPendingChurnGroundedEnrichmentAt = now
-                }
-                self.pendingChurnGroundedEnrichmentPaths.formUnion(movedChurnGrounded)
-            }
-            self.log(
-                "retry moved refresh=\(movedRefresh.count) "
-                    + "librarian=\(movedLibrarian.count) "
-                    + "churn_grounded=\(movedChurnGrounded.count) "
-                    + "permanent=\(result.permanentlyFailed.count)"
-            )
-            if !self.pendingRefreshPaths.isEmpty {
-                self.flushPendingRefresh()
-            }
-            if !self.pendingLibrarianPaths.isEmpty {
-                self.scheduleLibrarianIfEligible(reason: "retry")
-            }
-            if !self.pendingChurnGroundedEnrichmentPaths.isEmpty {
-                self.scheduleChurnGroundedEnrichmentIfEligible(reason: "retry")
-            }
-        }
-        return result
-    }
-
     /// Snapshot of the persisted queue. Read-only convenience for surface
     /// renderers; callers must not mutate the returned struct.
     public func queueSnapshot() -> MaintenanceQueueState {
@@ -464,13 +408,13 @@ extension IncrementalContextMaintenanceCoordinator {
         Task(priority: .utility) { [weak self] in
             guard let self else { return }
             let summary = await self.performRefresh(changedPaths: changedPaths)
-            if summary == nil {
-                self.queueStore.recordFailures(
+            let stillDue = summary == nil
+                ? self.queueStore.recordFailures(
                     drainedEntries,
                     reason: "refresh pipeline returned no result",
                     now: self.clock.now()
                 )
-            }
+                : []
             self.queueStore.endRun(lane: .refresh, now: self.clock.now())
             self.debounceQueue.async {
                 self.isRefreshRunning = false
@@ -480,6 +424,11 @@ extension IncrementalContextMaintenanceCoordinator {
                 }
                 self.scheduleLibrarianIfEligible(reason: "refresh_complete")
                 self.scheduleChurnGroundedEnrichmentIfEligible(reason: "refresh_complete")
+                if !stillDue.isEmpty {
+                    // Added last: a retry waits for the next upkeep instead of running at once.
+                    self.oldestPendingRefreshAt = self.oldestPendingRefreshAt ?? self.clock.now()
+                    self.pendingRefreshPaths.formUnion(stillDue)
+                }
             }
         }
     }
@@ -507,13 +456,13 @@ extension IncrementalContextMaintenanceCoordinator {
         Task(priority: .utility) { [weak self] in
             guard let self else { return }
             let summary = await self.performLibrarian(changedPaths: changedPaths)
-            if summary == nil {
-                self.queueStore.recordFailures(
+            let stillDue = summary == nil
+                ? self.queueStore.recordFailures(
                     drainedEntries,
                     reason: "librarian pipeline returned no result",
                     now: self.clock.now()
                 )
-            }
+                : []
             self.queueStore.endRun(lane: .librarian, now: self.clock.now())
             self.debounceQueue.async {
                 self.isLibrarianRunning = false
@@ -522,6 +471,11 @@ extension IncrementalContextMaintenanceCoordinator {
                     self.scheduleLibrarianIfEligible(reason: "librarian_complete")
                 } else {
                     self.scheduleChurnGroundedEnrichmentIfEligible(reason: "librarian_complete")
+                }
+                if !stillDue.isEmpty {
+                    // Added last: a retry waits for the next upkeep instead of running at once.
+                    self.oldestPendingLibrarianAt = self.oldestPendingLibrarianAt ?? self.clock.now()
+                    self.pendingLibrarianPaths.formUnion(stillDue)
                 }
             }
         }
@@ -551,13 +505,13 @@ extension IncrementalContextMaintenanceCoordinator {
         Task(priority: .utility) { [weak self] in
             guard let self else { return }
             let summary = await self.performChurnGroundedEnrichment(changedPaths: changedPaths)
-            if summary == nil {
-                self.queueStore.recordFailures(
+            let stillDue = summary == nil
+                ? self.queueStore.recordFailures(
                     drainedEntries,
                     reason: "churn-grounded enrichment pipeline returned no result",
                     now: self.clock.now()
                 )
-            }
+                : []
             self.queueStore.endRun(lane: .churnGroundedEnrichment, now: self.clock.now())
             self.debounceQueue.async {
                 self.isChurnGroundedEnrichmentRunning = false
@@ -565,6 +519,11 @@ extension IncrementalContextMaintenanceCoordinator {
                     || !self.pendingChurnGroundedEnrichmentPaths.isEmpty {
                     self.needsAnotherChurnGroundedEnrichmentPass = false
                     self.scheduleChurnGroundedEnrichmentIfEligible(reason: "churn_grounded_complete")
+                }
+                if !stillDue.isEmpty {
+                    // Added last: a retry waits for the next upkeep instead of running at once.
+                    self.oldestPendingChurnGroundedEnrichmentAt = self.oldestPendingChurnGroundedEnrichmentAt ?? self.clock.now()
+                    self.pendingChurnGroundedEnrichmentPaths.formUnion(stillDue)
                 }
             }
         }
@@ -611,7 +570,7 @@ extension IncrementalContextMaintenanceCoordinator {
         }
 
         // Propagate pipeline failure (nil) up to the caller verbatim so the
-        // queue store can move drained entries into the failed list. The
+        // queue store can put drained entries back in pending. The
         // previous "?? no summary" mask hid pipeline failure entirely.
         let summary = await executeLane(
             .refresh,
@@ -803,7 +762,7 @@ extension IncrementalContextMaintenanceCoordinator {
         return dir.isEmpty ? "." : dir
     }
 
-    private static func isManifestPath(_ relativePath: String) -> Bool {
+    static func isManifestPath(_ relativePath: String) -> Bool {
         let name = (relativePath as NSString).lastPathComponent
         return [
             "package.json", "pyproject.toml", "Cargo.toml", "go.mod",

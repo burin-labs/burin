@@ -217,11 +217,10 @@ final class ContextReadinessCrossSurfaceTests: XCTestCase {
         name: String,
         metadataStore: DirectoryMetadataStore
     ) throws {
-        let generatedAt = Date(timeIntervalSince1970: 2_000)
+        let generatedAt = Date()
         let sourceMetadataDirectories = metadataStore.entries["src"] == nil ? ["."] : ["src"]
         try ContextDigestManifest(
             generatedAt: generatedAt,
-            metadataGeneratedAt: metadataStore.generatedAt,
             enrichmentContractVersion: metadataStore.enrichmentContractVersion,
             files: [name],
             artifacts: [
