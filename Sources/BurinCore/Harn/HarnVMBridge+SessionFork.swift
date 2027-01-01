@@ -60,7 +60,7 @@ extension HarnVMBridge {
             "sessionId": .string(sessionId),
             "cwd": .string(cwd),
             "environmentPolicy": environmentPolicy.acpValue,
-            "workspaceCheckpoint": .bool(Self.mayTrackCheckpoints(in: cwd))
+            "workspaceCheckpoint": .bool(mayTrackCheckpoints(in: cwd))
         ]
         if let receipt = serialQueue.sync(execute: {
             closedSessionContinuation.flatMap { $0.sessionId == sessionId ? $0.receipt : nil }

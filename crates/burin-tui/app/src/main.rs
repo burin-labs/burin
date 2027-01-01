@@ -840,10 +840,13 @@ fn bind_session_control(app: &mut App) {
     if let Err(error) = binding.adopt(&session_id) {
         // The socket would be bound but unfindable, which is worse than
         // absent: nothing would ever connect and the handle would keep the
-        // path occupied. Drop it and say so.
-        app.set_ui_notice(Some(format!(
-            "This session is not reachable from another process: {error}"
-        )));
+        // path occupied. Drop it and say so, unless the startup notice
+        // already names a linked folder.
+        if burin_tui_util::burin_dir::linked_folder(&project_root, "agents").is_none() {
+            app.set_ui_notice(Some(format!(
+                "This session is not reachable from another process: {error}"
+            )));
+        }
         return;
     }
     app.session_control = Some(binding);
@@ -1046,6 +1049,11 @@ async fn run_ui_with_input(
     if let Some(reason) = runtime_stderr_degraded {
         config_notices.push(burin_tui_app::runtime_stderr::degraded_notice(&reason));
     }
+    // Without this the person would miss records, and checkpoints above all,
+    // that nothing told them are not being kept.
+    config_notices.extend(burin_tui_util::burin_dir::linked_records_notice(
+        &app.project_root,
+    ));
     if let Some(bad) = unrecognized_mid_turn_delivery {
         config_notices.push(format!(
             "tui.session.midTurnDelivery is {bad:?}, which is not one of steer, \

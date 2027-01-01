@@ -1,5 +1,7 @@
 "Trust this folder to use Git here." = "ここで Git を使うには、このフォルダを信頼してください。";
 "Trust this folder to run its code." = "コードを実行するには、このフォルダを信頼してください。";
+"Burin stopped this reply because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの返信を停止しました。";
+"A server it started in the background may still be running." = "バックグラウンドで起動したサーバーがまだ動作している可能性があります。";
 "Code intelligence is off until you trust it." = "信頼するまでコード支援はオフです。";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "エージェントからの質問、承認、および完了、失敗、未実施のワークフローセッションがここに表示されます。";
 "Back to Workflows" = "ワークフローに戻る";
@@ -2496,7 +2498,7 @@
 "Remove from conversation" = "会話から削除";
 "Remove from recent projects" = "最近のプロジェクトから削除";
 "Remove only" = "削除のみ";
-"Remove saved sessions and tool output older than this window when a project opens." = "プロジェクトを開くと、このウィンドウより古い保存済みセッションとツール出力を削除します。";
+"When a project opens, remove chats not used for this long and tool output written before then." = "プロジェクトを開くときに、この期間使用されていないチャットと、それより前に書き込まれたツール出力を削除します。";
 "Remove selected configuration" = "選択した設定を削除";
 "Remove signer" = "署名者を削除";
 "Remove the attached MCP resource from this message" = "このメッセージから添付された MCP リソースを削除";
@@ -2788,7 +2790,7 @@
 "Saved keys could not be checked in Keychain. Check that Burin can access Keychain, then retry." = "保存されたキーをキーチェーンで確認できませんでした。Burin がキーチェーンにアクセスできることを確認してから、もう一度お試しください。";
 "Saved memory." = "メモリを保存しました。";
 "Saved rewind content is damaged." = "保存された巻き戻しコンテンツは破損しています。";
-"Saved sessions, tool results, diffs, and prompt history stay on this Mac. The retention sweep runs before this project’s history is opened." = "保存されたセッション、ツール結果、差分、プロンプト履歴はこの Mac に残ります。保持期間のクリーンアップは、このプロジェクトの履歴を開く前に実行されます。";
+"Saved chats, tool results, diffs, and prompt history stay on this Mac. A chat is removed once it has not been used for the chosen time. Tool results, diffs, and logs go by when they were written." = "保存されたチャット、ツールの結果、差分、プロンプト履歴はこのMacに残ります。選択した期間使用されていないチャットは削除されます。ツールの結果、差分、ログは書き込まれた日時で判断されます。";
 "Saved to" = "保存先";
 "Saved workspace checkpoint is damaged." = "保存されたワークスペースのチェックポイントは破損しています。";
 "Saved your change in this window. The current run could not receive it and has been stopped. Send another message to retry." = "このウィンドウでの変更を保存しました。現在の実行は受け取れなかったため停止されました。もう一度送信して再試行してください。";
