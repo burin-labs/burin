@@ -1,5 +1,6 @@
 import BurinCompanionKit
 import BurinCore
+import BurinHostCoreBindings
 import Foundation
 
 /// The projects open in this IDE that a companion device can follow, and
@@ -148,6 +149,8 @@ final class CompanionWorkspaces {
     static func atlasSnapshot(projectRoot: String) async -> AtlasSnapshot {
         let url = URL(fileURLWithPath: projectRoot).appendingPathComponent(".burin/architecture/atlas.json")
         return await Task.detached {
+            // Throws away an overview that was saved under older path rules.
+            _ = prepareDefaultHarnStateDirectory(projectRoot: projectRoot)
             guard let data = try? Data(contentsOf: url) else {
                 return AtlasSnapshot(projectID: projectRoot, state: .unavailable, detail: "This project has no atlas yet.")
             }

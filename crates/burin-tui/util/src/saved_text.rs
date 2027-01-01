@@ -1,5 +1,5 @@
 //! Text that Burin copied out of a project's files and keeps for later prompts:
-//! descriptions of files and folders, and the scan.
+//! descriptions of files and folders, the scan, and the overview.
 //!
 //! What may be copied depends on the path rules. Text that was saved in an older
 //! format, or under other rules, is thrown away and built again when needed.
@@ -13,7 +13,7 @@ use crate::sha256::sha256_hex;
 use crate::workspace_trust::allows_project_programs;
 
 /// Raise this when a change decides differently what may be saved.
-const FORMAT: &str = "2";
+const FORMAT: &str = "3";
 
 /// Beside the saved text, so a deleted state folder starts afresh.
 const STAMP: &str = "saved-text-rules";
@@ -38,6 +38,7 @@ pub(crate) fn discard_outdated(project_root: &Path, state_dir: &Path) {
 fn discard(project_root: &Path, state_dir: &Path) -> io::Result<()> {
     // A link could make this reach into another folder.
     let index = project_root.join(".burin/index");
+    let overview = project_root.join(".burin/architecture");
     let digests = project_root.join(".burin/context-digests");
     let burin = project_root.join(".burin");
     if [state_dir, &burin].iter().any(|folder| folder.is_symlink()) {
@@ -50,9 +51,14 @@ fn discard(project_root: &Path, state_dir: &Path) -> io::Result<()> {
         }
     }
     remove(&state_dir.join("directory-metadata.json"))?;
-    for name in ["scan-result.json", "repo-map.txt"] {
-        if !index.is_symlink() {
-            remove(&index.join(name))?;
+    for (folder, name) in [
+        (&index, "scan-result.json"),
+        (&index, "repo-map.txt"),
+        (&overview, "atlas.json"),
+        (&overview, "atlas.stamp.json"),
+    ] {
+        if !folder.is_symlink() {
+            remove(&folder.join(name))?;
         }
     }
     for entry in entries(&digests)? {
@@ -123,6 +129,8 @@ mod tests {
             state.join("metadata/facts/entries.json"),
             state.join("metadata/burin_3Apath_blurb/entries.json"),
             root.join(".burin/index/scan-result.json"),
+            root.join(".burin/architecture/atlas.json"),
+            root.join(".burin/architecture/atlas.stamp.json"),
             root.join(".burin/context-digests/src.md"),
         ];
         let kept = [
