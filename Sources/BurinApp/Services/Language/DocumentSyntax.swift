@@ -28,7 +28,7 @@ final class DocumentSyntax {
     fileprivate private(set) var lastUse: TimeInterval = 0
     private var length = 0
     private var isBehind = false
-    private let longestWait: TimeInterval
+    var longestWait: TimeInterval
     private let viewers = NSHashTable<AnyObject>.weakObjects()
     private let worker = Worker()
 

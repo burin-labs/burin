@@ -1,3 +1,4 @@
+import BurinCore
 import SwiftUI
 import XCTest
 @testable import BurinApp
@@ -96,4 +97,19 @@ final class MountedEditorWindow {
 extension DocumentModel {
     /// Unsaved edits outlive a closed window, and would reach the next test.
     func discardEdits() { change(to: savedContent, basedOn: content) }
+}
+
+/// Records which thread frees an object.
+final class FreeingThread {
+    let wasMain = MutexBox<Bool?>(initialState: nil)
+
+    private final class Tag {
+        let wasMain: MutexBox<Bool?>
+        init(_ wasMain: MutexBox<Bool?>) { self.wasMain = wasMain }
+        deinit { wasMain.withLock { $0 = Thread.isMainThread } }
+    }
+
+    func watch(_ object: AnyObject) {
+        objc_setAssociatedObject(object, "FreeingThread", Tag(wasMain), .OBJC_ASSOCIATION_RETAIN)
+    }
 }

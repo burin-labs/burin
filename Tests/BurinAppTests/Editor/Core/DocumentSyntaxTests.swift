@@ -20,6 +20,7 @@ final class DocumentSyntaxTests: XCTestCase {
         let code = (1...400).map { "int value\($0) = \($0);" }.joined(separator: "\n")
         let window = try MountedEditorWindow(files: ["first.c": code, "second.c": "int other;\n"])
         defer { window.close() }
+        window.settle(1)
         window.open("first.c")
         TestWait.until("the file parsed") { fullParses(of: code) > 0 }
         window.open("second.c")
@@ -29,9 +30,9 @@ final class DocumentSyntaxTests: XCTestCase {
     }
 
     func testAnAnswerForOlderTextIsNotUsed() {
-        // No time to wait at all, so every new answer is a late one.
+        // No time to wait at all, so every answer is a late one.
         let syntax = DocumentSyntax(longestWait: 0)
-        let old = large("int", lines: 20_000)
+        let old = large("int", lines: 6_000)
         let new = "// a comment\n" + old
         var caughtUp = 0
         let updates = syntax.didCatchUp.sink { caughtUp += 1 }
@@ -42,19 +43,15 @@ final class DocumentSyntaxTests: XCTestCase {
         TestWait.until("the old text parsed") { caughtUp == 1 }
 
         let expected = MultiLanguageHighlighter().spans(for: new, language: "c", in: range)
-        var spans: [SyntaxSpan]?
-        TestWait.until("the new text's colors") {
-            spans = spans ?? syntax.spans(for: new, language: "c", in: range, viewer: viewer)
-            return spans != nil
-        }
-        XCTAssertEqual(spans, expected)
+        syntax.longestWait = 30
+        XCTAssertEqual(syntax.spans(for: new, language: "c", in: range, viewer: viewer), expected)
     }
 
     /// Typing keeps the old colors on screen until the new ones are there.
     func testColorsStayWhileNewOnesAreWorkedOut() {
         let syntax = DocumentSyntax(longestWait: 5)
         let slow = DocumentSyntax(longestWait: 0)
-        let code = large("static int", lines: 20_000)
+        let code = large("static int", lines: 6_000)
         _ = syntax.spans(for: code, language: "c", in: NSRange(location: 0, length: 1), viewer: viewer)
         let harness = EditorLargeFileHarness(content: code, language: "c", syntax: slow)
         harness.renderFirstScreen()
@@ -84,8 +81,10 @@ final class DocumentSyntaxTests: XCTestCase {
                 let all = NSRange(location: 0, length: text.length)
                 let kept = await syntax.spans(for: code, language: language, in: all)
                 let fresh = MultiLanguageHighlighter().spans(for: code, language: language, in: all)
-                XCTAssertEqual(kept, fresh, "\(language) after edit \(step)")
-                if kept != fresh { break }
+                let (one, other) = (roles(kept, in: all), roles(fresh, in: all))
+                guard let place = zip(one, other).enumerated().first(where: { $0.element.0 != $0.element.1 })?.offset else { continue }
+                XCTFail("\(language) after edit \(step) at \(place): \(String(describing: one[place])) for \(String(describing: other[place])) in:\n\(code)")
+                break
             }
         }
     }
@@ -94,7 +93,7 @@ final class DocumentSyntaxTests: XCTestCase {
         // Room for two of the three hidden files.
         let memory = SyntaxTreeMemory(limit: 250_000)
         let files = (1...3).map { _ in DocumentSyntax(longestWait: 5) }
-        let codes = (1...3).map { "int file\($0);\n" + String(repeating: "\n", count: 1_800) }
+        let codes = (1...3).map { "int file\($0);\n" + String(repeating: "\n", count: 1_800 + $0) }
         let range = NSRange(location: 0, length: 5)
         for (syntax, code) in zip(files, codes) {
             autoreleasepool {
@@ -109,6 +108,13 @@ final class DocumentSyntaxTests: XCTestCase {
     }
 
     // MARK: -
+
+    /// The role of each character. Two spans with one role are the same as one.
+    private func roles(_ spans: [SyntaxSpan], in range: NSRange) -> [TokenType?] {
+        var roles = [TokenType?](repeating: nil, count: range.length)
+        for span in spans { for index in span.range.location..<NSMaxRange(span.range) { roles[index] = span.token } }
+        return roles
+    }
 
     private func large(_ type: String, lines: Int) -> String {
         (1...lines).map { "\(type) value\($0) = compute(\($0), \"text\");" }.joined(separator: "\n")

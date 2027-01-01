@@ -59,21 +59,32 @@ extension TokenType {
 }
 
 final class TreeSitterHighlightSession {
-    private let layer: LanguageLayer
+    private var layer: LanguageLayer
+    private let makeLayer: () -> LanguageLayer?
     private var source = ""
     private var text: NSString = ""
     private var content = LanguageLayer.Content(string: "")
     private var hasParsed = false
     private let languageName: String
+    private let embedded: EmbeddedLanguages
+
+    /// Notes that some other language was found inside this one.
+    private final class EmbeddedLanguages { var areUsed = false }
 
     init?(language: TreeSitterLanguage) {
-        guard let configuration = SyntaxGrammar.configuration(for: language),
-              let layer = try? LanguageLayer(
-                languageConfig: configuration,
-                configuration: .init(languageProvider: SyntaxGrammar.injectedConfiguration(named:))
-              )
-        else { return nil }
+        guard let configuration = SyntaxGrammar.configuration(for: language) else { return nil }
+        let embedded = EmbeddedLanguages()
+        let makeLayer = {
+            try? LanguageLayer(languageConfig: configuration, configuration: .init(languageProvider: { name in
+                let found = SyntaxGrammar.injectedConfiguration(named: name)
+                if found != nil { embedded.areUsed = true }
+                return found
+            }))
+        }
+        guard let layer = makeLayer() else { return nil }
         self.layer = layer
+        self.embedded = embedded
+        self.makeLayer = makeLayer
         self.languageName = language.rawValue
     }
 
@@ -114,29 +125,34 @@ final class TreeSitterHighlightSession {
 
     private func update(_ newSource: String) {
         if hasParsed, newSource.isSameText(as: source) { return }
-        let newText = newSource as NSString
-        let edit: InputEdit
-        if hasParsed {
-            edit = Self.edit(from: text, to: newText)
-        } else {
-            edit = InputEdit(
-                startByte: 0, oldEndByte: 0, newEndByte: UInt32(newText.length * 2),
-                startPoint: .zero, oldEndPoint: .zero, newEndPoint: Self.point(atUTF16Offset: newText.length, in: newText)
-            )
-        }
         let oldText = text
+        let newText = newSource as NSString
+        // The library never lets go of a stretch of another language, so text
+        // taken out of a Markdown code fence would keep the code's colors.
+        // Files with such stretches are small enough to start over.
+        if embedded.areUsed, let fresh = makeLayer() {
+            layer = fresh
+            embedded.areUsed = false
+            hasParsed = false
+        }
         let isFull = !hasParsed
         source = newSource
         text = newText
         hasParsed = true
         content = LanguageLayer.Content(string: newSource)
+        let edit = Self.edit(from: isFull ? "" : oldText, to: newText)
         // Injections resolve per queried window in `spans`; resolving them for
         // the whole edit reparses every injected range of a language at once
         // (all of a Markdown file's inline text, for one keystroke).
         let changed = recordParseTime(language: languageName, byteCount: newText.length * 2, isFull: isFull) {
             layer.didChangeContent(content, using: edit, resolveSublayers: false)
         }
-        invalidate(edit: edit, oldText: oldText, newText: newText, changed: changed)
+        if isFull {
+            resolved = IndexSet()
+            resolvedSpans = []
+        } else {
+            invalidate(edit: edit, oldText: oldText, newText: newText, changed: changed)
+        }
     }
 
     /// Drops cached spans the edit could have changed: the edited lines and

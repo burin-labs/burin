@@ -81,18 +81,6 @@ struct NativeCodeEditorView: NSViewRepresentable {
         )
     }
 
-    /// Freeing the text and layout of a large file takes several milliseconds,
-    /// which would hold up drawing the next one. So they are let go a little
-    /// later, when the view is gone, and not on the main thread. A text storage
-    /// keeps its layout manager.
-    static func dismantleNSView(_: NSScrollView, coordinator: Coordinator) {
-        guard let storage = coordinator.textView?.textStorage else { return }
-        storage.delegate = nil
-        storage.layoutManagers.forEach { $0.delegate = nil }
-        nonisolated(unsafe) let text = storage
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) { withExtendedLifetime(text) {} }
-    }
-
     // swiftlint:disable:next function_body_length
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
@@ -143,6 +131,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         textView.textContainer?.lineFragmentPadding = 0
         textView.layoutManager?.allowsNonContiguousLayout = true
         textView.layoutManager?.delegate = context.coordinator
+        textView.lateRelease = textView.textStorage.map(LateRelease.init)
         textView.string = text
         // Setting the text leaves the caret after its last character.
         textView.setSelectedRange(NSRange(location: 0, length: 0))
@@ -321,8 +310,23 @@ struct NativeCodeEditorView: NSViewRepresentable {
     // Coordinator is defined in NativeCodeEditorView+TextCoordinator.swift
 }
 
+/// Frees a text storage, and the layout manager it keeps, a moment after the
+/// view that held it and not on the main thread. For a large file that takes
+/// several milliseconds, which would hold up drawing the next one.
+final class LateRelease {
+    private nonisolated(unsafe) let storage: NSTextStorage
+
+    init(_ storage: NSTextStorage) { self.storage = storage }
+
+    deinit {
+        nonisolated(unsafe) let storage = storage
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2) { withExtendedLifetime(storage) {} }
+    }
+}
+
 final class NativeEditorTextView: NSTextView {
     weak var editorCoordinator: NativeCodeEditorView.Coordinator?
+    fileprivate var lateRelease: LateRelease?
     /// 1-based line number to paint a full-row highlight on (debugger
     /// execution position). `nil` means no highlight.
     var executionHighlightLine: Int?

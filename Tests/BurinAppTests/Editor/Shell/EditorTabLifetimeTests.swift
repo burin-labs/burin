@@ -1,6 +1,5 @@
 import AcceptanceSupport
 import SwiftUI
-import BurinCore
 import XCTest
 @testable import BurinApp
 
@@ -55,7 +54,7 @@ final class EditorTabLifetimeTests: XCTestCase {
             freeing.watch(try XCTUnwrap(view.textStorage))
             closedCoordinator = view.editorCoordinator
             closedSyntax = view.editorCoordinator?.syntax
-            let document = try XCTUnwrap(UnsavedChangesManager.shared.openDocuments.first { $0.key.hasSuffix("first.swift") }?.value)
+            let document = try XCTUnwrap(OpenDocuments.document(at: path("first.swift")))
             closedDocument = document
             XCTAssertTrue(document.saveNow())
         }
@@ -65,6 +64,7 @@ final class EditorTabLifetimeTests: XCTestCase {
             """) { closedView == nil && closedStorage == nil && closedCoordinator == nil }
         XCTAssertNil(closedView, "the view outlives switching away")
         XCTAssertNil(closedStorage, "the text and its layout outlive switching away")
+        until("the text freed") { freeing.wasMain.withLock { $0 } != nil }
         XCTAssertEqual(freeing.wasMain.withLock { $0 }, false, "freeing the text held up the main thread")
         XCTAssertNil(closedCoordinator, "the coordinator outlives switching away")
         XCTAssertNotNil(closedSyntax, "switching away dropped the syntax tree")
@@ -73,7 +73,7 @@ final class EditorTabLifetimeTests: XCTestCase {
         until("the file again") { editor(showing: "first.swift") != nil }
         NotificationCenter.default.post(name: .closeTab, object: nil)
         until("the document freed") { closedDocument == nil }
-        XCTAssertFalse(UnsavedChangesManager.shared.openDocuments.keys.contains { $0.hasSuffix("first.swift") }, "the tab never closed")
+        XCTAssertNil(OpenDocuments.document(at: path("first.swift")), "the tab never closed")
         XCTAssertNil(closedDocument, "the document outlives its tab")
         XCTAssertNil(closedSyntax, "the syntax tree outlives its tab")
     }
@@ -82,7 +82,7 @@ final class EditorTabLifetimeTests: XCTestCase {
     /// them, or it writes to disk behind unsaved edits.
     func testARenameFindsUnsavedEditsInAnotherWindow() throws {
         try open("first.swift")
-        let document = try XCTUnwrap(UnsavedChangesManager.shared.openDocuments.first { $0.key.hasSuffix("first.swift") }?.value)
+        let document = try XCTUnwrap(OpenDocuments.document(at: path("first.swift")))
         document.change(to: "let unsaved = 1\n", basedOn: document.content)
         let otherServices = EditorServices()
         let other = NSHostingView(rootView: EditorView(
@@ -139,20 +139,5 @@ final class EditorTabLifetimeTests: XCTestCase {
                 return count(window)
             }
         }
-    }
-}
-
-/// Records which thread frees an object.
-private final class FreeingThread {
-    let wasMain = MutexBox<Bool?>(initialState: nil)
-
-    private final class Tag {
-        let wasMain: MutexBox<Bool?>
-        init(_ wasMain: MutexBox<Bool?>) { self.wasMain = wasMain }
-        deinit { wasMain.withLock { $0 = Thread.isMainThread } }
-    }
-
-    func watch(_ object: NSObject) {
-        objc_setAssociatedObject(object, "FreeingThread", Tag(wasMain), .OBJC_ASSOCIATION_RETAIN)
     }
 }
