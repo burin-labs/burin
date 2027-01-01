@@ -97,7 +97,7 @@ pub fn run_headless_with_env_and_control(
         .iter()
         .map(|(key, value)| ((*key).to_string(), value.clone()))
         .collect();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut cmd = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     cmd.arg("headless")
         .arg("--project")
         .arg(project)

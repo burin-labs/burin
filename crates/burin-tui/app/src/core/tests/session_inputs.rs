@@ -709,9 +709,17 @@ fn a_variable_command_cannot_grant_a_saved_secret() {
 fn saved_grant_case(wrong_kind: bool) {
     use burin_tui_host::session_inputs::{InputKind, InputRetention};
     use burin_tui_util::test_env::EnvGuard;
-    let environment = EnvGuard::new(&["BURIN_SKIP_KEYCHAIN", "BURIN_CREDENTIAL_FILE_KEY"]);
+    let environment = EnvGuard::new(&[
+        "BURIN_SKIP_KEYCHAIN",
+        "BURIN_CREDENTIAL_FILE_KEY",
+        "BURIN_CREDENTIAL_STORE_PATH",
+    ]);
     environment.set("BURIN_CREDENTIAL_FILE_KEY", "fixture-encryption-passphrase");
     let directory = crate::core::tests::canonical_tempdir().unwrap();
+    environment.set(
+        "BURIN_CREDENTIAL_STORE_PATH",
+        directory.path().join("credentials.json"),
+    );
     let (transport, mut frames) = ChannelTransport::for_test();
     let mut app = private_app(directory.path());
     app.session_inputs = std::sync::Arc::new(SessionInputManager::new(
