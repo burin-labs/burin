@@ -701,13 +701,14 @@ extension EditorView {
         }
     }
 
-    func openInitialProjectLandingIfNeeded() async {
+    /// Meanwhile the person may open something, or another project, which has
+    /// nothing open either and must not get this one's file.
+    func openInitialProjectLandingIfNeeded(_ opening: UUID?, of root: String?) async {
         guard hasNothingOpen else { return }
 
-        if let preferred = await fileSystem.preferredLandingFilePath() {
-            // The scan yielded the main actor, so re-check that the user has
-            // not opened something in the meantime.
-            guard hasNothingOpen else { return }
+        let preferred = await fileSystem.preferredLandingFilePath()
+        guard isStill(opening, root), hasNothingOpen else { return }
+        if let preferred {
             openFile(at: preferred)
             selectedFilePath = preferred
             projectLandingSuggestions = []
@@ -715,7 +716,7 @@ extension EditorView {
         }
 
         let suggestions = await fileSystem.landingSuggestions(limit: 3)
-        guard hasNothingOpen else { return }
+        guard isStill(opening, root), hasNothingOpen else { return }
         projectLandingSuggestions = suggestions
     }
 

@@ -28,7 +28,7 @@ final class ProjectSwitchTests: XCTestCase {
     private var savedDetector: RunConfigurationManager.ConfigurationDetector?
 
     /// Two projects with saved tabs, and a window with neither open.
-    private func openWindow() throws {
+    private func openWindow(fileSystem: FileSystemModel = FileSystemModel()) throws {
         AccessibilityProbe.enable()
         folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("ProjectSwitch-\(UUID().uuidString)").resolvingSymlinksInPath()
@@ -44,7 +44,7 @@ final class ProjectSwitchTests: XCTestCase {
         }
         savedDetector = RunConfigurationManager.shared.detectConfigurations
         RunConfigurationManager.shared.detectConfigurations = { [gate] in gate.pass($0); return [] }
-        window = try MountedEditorWindow(opensProject: false)
+        window = try MountedEditorWindow(opensProject: false, fileSystem: fileSystem)
         window.settle(0.5)
     }
 
@@ -96,6 +96,30 @@ final class ProjectSwitchTests: XCTestCase {
         window.fileSystem.openFolder(at: path("first"))
         TestWait.until("the first project's tabs again") { isOpen("first", "b.txt") }
         XCTAssertTrue(isOpen("first", "c.txt"))
+    }
+
+    /// The project left has no saved tabs, so Burin looks for a file to show first.
+    func testAFileFoundForTheProjectLeftStaysOutOfTheNext() throws {
+        let search = Gate()
+        try openWindow(fileSystem: FileSystemModel(preferredLandingScanner: { root in
+            search.pass(root)
+            return root + "/a.txt"
+        }))
+        WorkspaceStateManager.shared.clear(for: Workspace(primaryPath: path("first")))
+        gate.letGo(path("first"))
+        window.fileSystem.openFolder(at: path("first"))
+        TestWait.until("the search for a first file") { search.holds(path("first")) }
+
+        open("second")
+        search.letGo(path("first"))
+        window.settle(0.5)
+        XCTAssertNil(window.services.selection.path)
+
+        gate.letGo(path("second"))
+        TestWait.until("the second project's tabs") { isOpen("second", "b.txt") }
+        letASaveFinish()
+        XCTAssertEqual(window.services.selection.path, path("second", "b.txt"))
+        XCTAssertEqual(savedTabs(inFileOf: "second"), savedTabs("second"))
     }
 
     private func path(_ project: String, _ name: String = "") -> String {

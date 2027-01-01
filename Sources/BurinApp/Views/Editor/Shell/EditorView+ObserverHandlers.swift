@@ -47,12 +47,12 @@ extension EditorView {
         } ?? false
         if let newRoot { bringBackProjectTabs(of: newRoot) }
         applyAutomationBootstrapIfNeeded()
-        if !isFileComing { await openInitialProjectLandingIfNeeded() }
+        if !isFileComing { await openInitialProjectLandingIfNeeded(opening, of: newRoot) }
         guard isStill(opening, newRoot) else { return }
 
         if let newRoot {
             let left = await CrashCopies.shared.left(in: newRoot)
-            guard fileSystem.workspace?.primary.path == newRoot else { return }
+            guard isStill(opening, newRoot) else { return }
             recoverableFiles = left
             showRecoveryPrompt = !left.isEmpty
         }
@@ -76,6 +76,7 @@ extension EditorView {
         guard let workspace = fileSystem.workspace else { return }
         conversation.stopIfTrustWasTakenAway()
         await configureConversation()
+        guard fileSystem.workspace?.primary.path == workspace.primary.path else { return }
         await configureServices(for: workspace)
     }
 
@@ -93,6 +94,7 @@ extension EditorView {
         isHomeTabOpen = false
         isHomeTabActive = false
         dashboardHomeViewModel.configure(projectRoot: nil)
+        conversation.worktreeInfo = nil
         isEnriching = false
         dismissEnrichmentPrompt()
         enrichmentEstimate = nil
