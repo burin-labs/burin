@@ -578,6 +578,7 @@ extension HarnHostServer {
                 "dry_run": .bool(true)
             ])
         }
+        if let refusal = HostRequest.refusal { return .object(["error": .string(refusal)]) }
         let core = EnvironmentScannerCore(host: host)
         guard let result = await core.install(toolId: id) else {
             return .object([

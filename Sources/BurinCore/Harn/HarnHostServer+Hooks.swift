@@ -42,13 +42,14 @@ extension HarnHostServer {
             payload[key] = value
         }
 
-        let request = HookExecutionRequest(
+        var request = HookExecutionRequest(
             event: event,
             toolName: toolName,
             candidatePaths: candidatePaths.isEmpty ? extractHookCandidatePaths(from: payload) : candidatePaths,
             payload: payload,
             restrictions: mergedRestrictions
         )
+        request.isWanted = HostRequest.isWanted
         let response = await environment.executeHook(request)
         accumulateHookTelemetry(event: event, telemetry: response.telemetry)
         return response
