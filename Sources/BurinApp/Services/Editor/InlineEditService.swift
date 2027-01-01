@@ -168,10 +168,42 @@ final class InlineEditService: ObservableObject {
         let after = hasCode ? String(code.reversed().prefix(while: \.isWhitespace).reversed()) : String(space.dropFirst(before.count))
         let blankLines = before.lastIndex(of: "\n").map { before[...$0] } ?? ""
         let indentation = before.dropFirst(blankLines.count)
-        // An answer that is indented further was meant to be.
-        let isIndented = answer[lineStart..<start].hasPrefix(indentation)
-        let fitted = blankLines + (isIndented ? "" : indentation) + answer[(isIndented ? lineStart : start)...end] + after
-        return fitted.replacingOccurrences(of: "\n", with: lineBreak)
+        let edited: String
+        if let moved = movedBack(answer[lineStart...end], to: commonIndentation(of: code[...]) ?? indentation, firstLine: indentation) {
+            edited = moved
+        } else if answer[lineStart..<start].hasPrefix(indentation) {
+            // An answer that is indented further was meant to be.
+            edited = String(answer[lineStart...end])
+        } else {
+            edited = String(indentation + answer[start...end])
+        }
+        return (blankLines + edited + after).replacingOccurrences(of: "\n", with: lineBreak)
+    }
+
+    /// The answer with all its lines indented like the chosen ones, if the model
+    /// moved them all to the left. Nil if at most the first line lost anything.
+    private static func movedBack(_ answer: Substring, to indentation: Substring, firstLine: Substring) -> String? {
+        func isLess(_ line: Substring, than other: Substring) -> Bool {
+            let own = line.prefix(while: \.isWhitespace)
+            return own.count < other.count && other.hasPrefix(own)
+        }
+        let lines = answer.split(separator: "\n", omittingEmptySubsequences: false)
+        let later = lines.dropFirst().filter { !$0.allSatisfy(\.isWhitespace) }
+        guard let first = lines.first, let second = later.first, isLess(first, than: firstLine) else { return nil }
+        // The body of a block is indented further than the line that opens it,
+        // which it would not be if only that line moved.
+        let isBodyLevel = first.last.map { ":{([".contains($0) } == true
+            && second.prefix(while: \.isWhitespace).count <= firstLine.count
+        guard isBodyLevel || later.contains(where: { isLess($0, than: indentation) }) else { return nil }
+        let own = commonIndentation(of: answer)?.count ?? 0
+        return lines.map { $0.allSatisfy(\.isWhitespace) ? $0 : indentation + $0.dropFirst(own) }.joined(separator: "\n")
+    }
+
+    /// What every line that is not blank starts with. Nil if all are blank.
+    private static func commonIndentation(of text: Substring) -> Substring? {
+        text.split(separator: "\n").filter { !$0.allSatisfy(\.isWhitespace) }
+            .map { $0.prefix(while: \.isWhitespace) }
+            .reduce(nil) { common, next in common.map { $0.prefix(zip($0, next).prefix { $0 == $1 }.count) } ?? next }
     }
 
     /// Fences in `code` itself, as in a Markdown file, belong to it.

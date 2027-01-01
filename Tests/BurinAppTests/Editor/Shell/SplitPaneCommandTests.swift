@@ -167,6 +167,13 @@ final class SplitPaneCommandTests: XCTestCase {
     func testAnAnswerFitsTheLinesItReplaces() async throws {
         let cases: [(what: String, code: String, answer: String, edited: String)] = [
             ("trimmed by the model", "    a()\n    b()\n", "x()\n    y()", "    x()\n    y()\n"),
+            ("moved left", "    a()\n    b()\n", "x()\ny()", "    x()\n    y()\n"),
+            ("a block moved left", "    a()\n", "if x {\n    y()\n\n}", "    if x {\n        y()\n\n    }\n"),
+            ("a block without an end moved left", "    a()\n", "if x:\n    y()", "    if x:\n        y()\n"),
+            ("only the first line of a block moved", "    a()\n", "if x:\n        y()", "    if x:\n        y()\n"),
+            ("tabs moved left", "\ta()\n\tb()\n", "if x {\n\ty()\n}", "\tif x {\n\t\ty()\n\t}\n"),
+            ("moved part of the way", "    a()\n    b()\n", "  x()\n  y()", "    x()\n    y()\n"),
+            ("text at the left edge", "    a(\"\"\"\ntext\n    \"\"\")\n", "x(\"\"\"\ntext\n    \"\"\")", "    x(\"\"\"\ntext\n    \"\"\")\n"),
             ("fenced", "    a()\n    b()\n", "```swift\n    x()\n    y()\n```", "    x()\n    y()\n"),
             ("fenced, and the fence closed late", "\ta()\n", "```\n\n\tx()\n\n```\n", "\tx()\n"),
             ("indented further", "  a()\n", "    x()\n", "    x()\n"),
@@ -199,22 +206,23 @@ final class SplitPaneCommandTests: XCTestCase {
             do { try await Task.sleep(for: .seconds(600)) } catch { stopped += 1 }
             return "late"
         }
-        var edits: InlineEditService? = InlineEditService(documents: documents, split: split, write: writer)
+        let edits = InlineEditService(documents: documents, split: split, write: writer)
         let panes = split.root.allPanes
         let request = InlineEditService.Request(instruction: "", code: "original", range: NSRange(location: 0, length: 8))
-        edits?.request(request, in: panes[0], of: left)
-        edits?.request(request, in: panes[1], of: right)
-        edits?.request(request, in: panes[1], of: left)
+        edits.request(request, in: panes[0], of: left)
+        edits.request(request, in: panes[1], of: right)
+        edits.request(request, in: panes[1], of: left)
         documents.rename(left.filePath, to: left.filePath + ".moved")
         await TestWait.until("the change of the rename", { documents["\(left.filePath).moved"] != nil })
 
         split.closePane(panes[0])
         await TestWait.until("the closed pane's request stopped") { stopped == 1 }
-        XCTAssertEqual(edits?.state(in: panes[1], of: left), .writing, "renaming a file keeps its request")
+        XCTAssertEqual(edits.state(in: panes[1], of: left), .writing, "renaming a file keeps its request")
         documents.close(right.filePath)
         await TestWait.until("the closed file's request stopped") { stopped == 2 }
-        XCTAssertEqual(edits?.state(in: panes[1], of: left), .writing)
-        edits = nil
+        XCTAssertEqual(edits.state(in: panes[1], of: left), .writing)
+        // App-wide handlers can keep a closed window's objects.
+        documents.isInWindow = false
         await TestWait.until("the closed window's request stopped") { stopped == 3 }
     }
 
