@@ -272,9 +272,6 @@ pub struct AgentTurn {
     pub ttft_ms: Option<u64>,
     /// Harn's settled speed measurement of each model call this turn.
     pub inference_speeds: Vec<burin_tui_protocol::ACPInferenceSpeedUpdateMetaHarn>,
-    /// Latest `burin.escalation_receipt.v1` for `--print-json` and the meter;
-    /// `None` when no cheap-to-frontier escalation occurred.
-    pub escalation_receipt: Option<Value>,
     /// Harn-owned terminal authority accounting for this run.
     pub authority_receipt: Option<Value>,
     /// Durable NDJSON stream containing startup, readiness, and terminal receipts.

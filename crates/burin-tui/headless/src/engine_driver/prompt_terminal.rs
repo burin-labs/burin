@@ -236,7 +236,6 @@ pub(super) fn finish_agent_turn(
         workspace_index_preparation: None,
         compiler_wrapper_applications: None,
         inference_speeds: drained.acc.inference_speeds,
-        escalation_receipt: drained.acc.escalation_receipt,
         authority_receipt: None,
         authority_receipt_path: None,
         sandbox_policy: None,

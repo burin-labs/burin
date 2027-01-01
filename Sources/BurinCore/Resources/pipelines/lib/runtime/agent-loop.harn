@@ -130,7 +130,6 @@ import { resolve_turn_authority } from "./turn-authority"
 import { activate_loop_runtime } from "./turn-runtime-activation"
 import {
   burin_agent_post_turn_callback,
-  burin_terminal_post_turn_callback,
   emitted_plan_from_run,
   finalized_first_order_plan,
   first_order_plan_artifact,
@@ -742,11 +741,6 @@ fn build_loop_options(
         post_turn_callback: { info ->
           burin_agent_post_turn_callback(harness, info + {active_tool_names: names})
         },
-        // Harn consults the terminal callback on stuck/max-iteration loop exits
-        // (a one-shot continue seam). Without it wired here, the terminal
-        // escalation converters only exist on the workflow-stage surface and a
-        // stuck agent-mode run can never hand off at its terminal.
-        terminal_callback: { info -> burin_terminal_post_turn_callback(harness, info) },
       }
     if delegated_lane_kind == "" {
       model_policy = model_policy

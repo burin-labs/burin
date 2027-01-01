@@ -361,6 +361,18 @@ fn budget_certainty() {
         assert_ne!(messages[0], messages[1]);
         assert_ne!(messages[1], messages[2]);
     }
+    let stepped = agent_turn_outcome(&AgentTurn {
+        budget_exhausted: Some(BudgetExhaustedStatus {
+            kind: Some("max_iterations".to_string()),
+            ..Default::default()
+        }),
+        completion_receipt: Some(json!({"failed_check": "npm test"})),
+        ..Default::default()
+    })
+    .error
+    .unwrap();
+    assert_localized_prefix(&stepped, "Stopped at the step limit.");
+    assert!(stepped.contains(&localized(" `{command}` still fails.").replace("{command}", "npm test")));
     let outcome = agent_turn_outcome(&AgentTurn {
         budget_exhausted: Some(BudgetExhaustedStatus {
             kind: Some("raw_budget_kind".to_string()),

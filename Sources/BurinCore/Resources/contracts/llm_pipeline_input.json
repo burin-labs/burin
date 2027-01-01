@@ -96,22 +96,6 @@
     "executor_provider": {
       "type": "string"
     },
-    "smart_model": {
-      "type": "string"
-    },
-    "smart_provider": {
-      "type": "string"
-    },
-    "smart_tool_format": {
-      "type": "string"
-    },
-    "smart_reasoning_policy": {
-      "type": "string",
-      "enum": ["auto", "off", "minimal", "low", "medium", "high", "xhigh", "max"]
-    },
-    "smart_thinking": {
-      "type": "boolean"
-    },
     "timeout_seconds": {
       "type": "number"
     },

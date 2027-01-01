@@ -380,15 +380,6 @@ Options:
       --no-web
           Disable web tools
 
-      --smart-model <SMART_MODEL>
-          Smart-escalation target model id/alias. When the cheap->frontier verification-escalation ladder is active for the run (`--flag agent.stop_policy=escalate_single` or `BURIN_SMART_ESCALATION`), the loop switches to this model after repeated failed verifications. Absent, the Harn pipeline derives the target from the provider catalog (the next-stronger keyed model; lib/runtime/smart-escalation.harn). Also settable via `BURIN_SMART_MODEL`
-
-      --smart-provider <SMART_PROVIDER>
-          Provider for `--smart-model` (when the model id is ambiguous across providers). Also settable via `BURIN_SMART_PROVIDER`
-
-      --smart-tool-format <SMART_TOOL_FORMAT>
-          Harn tool-call format for the smart-escalation target. Absent, it is taken from the catalog. Also settable via `BURIN_SMART_TOOL_FORMAT`
-
       --thinking
           Enable extended thinking
 

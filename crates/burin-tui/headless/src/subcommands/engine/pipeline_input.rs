@@ -1,16 +1,9 @@
 //! What this headless run injects into the Harn pipeline's input.
 //!
 //! The module's whole surface is [`agent_pipeline_input_overlay`]; everything
-//! else here is the policy behind it. That policy is worth one owner because it
-//! reconciles three separate operator vocabularies — CLI flags, the
-//! `BURIN_SMART_*` env names, and the eval-surface `BURIN_EVAL_SMART_*` aliases —
-//! into the single typed map the agent turn is started with. It also projects
-//! the already-resolved Rust watchdog budget into Harn's cooperative deadline.
-//!
-//! The deliberate non-goal: this module does NOT decide whether escalation is
-//! armed, rank, or choose a target. It passes an operator's explicit pin through
-//! verbatim and otherwise injects nothing, leaving those decisions to Harn's
-//! `lib/runtime/smart-escalation.harn`.
+//! else here is the policy behind it: one typed map from the CLI flags and their
+//! env names. It also projects the already-resolved Rust watchdog budget into
+//! Harn's cooperative deadline.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -23,7 +16,6 @@ use burin_tui_util::{
 };
 
 use crate::cli::AgentArgs;
-use crate::model_resolve::ResolvedModel;
 use crate::session_goal_input::SessionGoalInput;
 
 #[derive(Serialize)]
@@ -257,61 +249,9 @@ fn agent_deadline_receipt(timeouts: AgentTurnTimeouts) -> AgentDeadlineReceipt {
     }
 }
 
-/// Explicit caller-pinned smart-escalation override (CLI flags / env). Only a
-/// present model pins the target; provider/tool_format refine it.
-#[derive(Debug, Clone, Default)]
-struct SmartEscalationOverride {
-    model: Option<String>,
-    provider: Option<String>,
-    tool_format: Option<String>,
-}
-
-/// Build the explicit smart-escalation override from CLI flags, falling back to
-/// the `BURIN_SMART_*` env vars and then the eval-surface `BURIN_EVAL_SMART_*`
-/// names.
-///
-/// Accepting BOTH env spellings is deliberate: `run-gauntlet.sh` and the pipeline
-/// escalation overlay (`lib/run-eval/overlays.harn`) use `BURIN_EVAL_SMART_MODEL`
-/// / `_PROVIDER`, while this headless producer historically read only
-/// `BURIN_SMART_MODEL`. With the two diverged, a gauntlet run that pinned
-/// `BURIN_EVAL_SMART_MODEL` silently fell through to catalog auto-resolution and
-/// escalated to the WRONG target. Reading both keeps operator intent honored on
-/// the surface that actually sets it.
-fn smart_override_from(args: &AgentArgs) -> SmartEscalationOverride {
-    fn pick(cli: &Option<String>, env_keys: &[&str]) -> Option<String> {
-        cli.as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(str::to_string)
-            .or_else(|| {
-                env_keys.iter().find_map(|key| {
-                    std::env::var(key)
-                        .ok()
-                        .map(|v| v.trim().to_string())
-                        .filter(|v| !v.is_empty())
-                })
-            })
-    }
-    SmartEscalationOverride {
-        model: pick(
-            &args.smart_model,
-            &["BURIN_SMART_MODEL", "BURIN_EVAL_SMART_MODEL"],
-        ),
-        provider: pick(
-            &args.smart_provider,
-            &["BURIN_SMART_PROVIDER", "BURIN_EVAL_SMART_PROVIDER"],
-        ),
-        tool_format: pick(
-            &args.smart_tool_format,
-            &["BURIN_SMART_TOOL_FORMAT", "BURIN_EVAL_SMART_TOOL_FORMAT"],
-        ),
-    }
-}
-
 /// Assemble the pipeline-input overlay merged onto the agent run's input.
 ///
-/// Smart-escalation fields remain explicit-override passthroughs: Harn owns
-/// whether they arm. The deadline is different: Rust already resolved the one
+/// Rust already resolved the one
 /// wall-clock contract used by its watchdog, and this seam serializes that same
 /// typed value so the inner loop can stop cooperatively first.
 /// Project `--mode` and `--receipt` into the typed input review mode reads.
@@ -422,8 +362,6 @@ fn insert_mode_input(
 mod transport_tests;
 
 pub(super) fn agent_pipeline_input_overlay(
-    project_root: &str,
-    resolved: &ResolvedModel,
     args: &AgentArgs,
     timeouts: AgentTurnTimeouts,
     pr_context: Option<&GitHubPrContext>,
@@ -485,42 +423,6 @@ pub(super) fn agent_pipeline_input_overlay(
     if !required_checks.is_empty() {
         overlay.insert("required_checks".to_string(), Value::Array(required_checks));
     }
-    let over = smart_override_from(args);
-    if let Some(model) = over.model {
-        eprintln!(
-            "[burin headless] smart-escalation explicit target: primary {}:{} -> {}:{} (tool_format={}); Harn owns arming",
-            resolved.provider,
-            resolved.model_id,
-            over.provider.as_deref().unwrap_or("<harn-resolved>"),
-            model,
-            over.tool_format.as_deref().unwrap_or("<catalog-default>"),
-        );
-        // C13: preflight an explicitly pinned target provider's key up front.
-        // This validates caller input without predicting whether Harn will arm
-        // the ladder.
-        if let Some(provider) = &over.provider {
-            if let Some(catalog) =
-                burin_tui_util::model_catalog::ProviderCatalog::load_for_project(project_root)
-            {
-                if let Err(err) = crate::model_resolve::preflight_provider_key_with_catalog(
-                    project_root,
-                    &catalog,
-                    provider,
-                ) {
-                    eprintln!(
-                        "[burin headless] smart-escalation target {provider}:{model} has no usable API key ({err}); if Harn arms the ladder, dispatch would fail. Set the provider key or pin a keyed --smart-provider/--smart-model.",
-                    );
-                }
-            }
-        }
-        overlay.insert("smart_model".to_string(), Value::String(model));
-        if let Some(provider) = over.provider {
-            overlay.insert("smart_provider".to_string(), Value::String(provider));
-        }
-        if let Some(fmt) = over.tool_format {
-            overlay.insert("smart_tool_format".to_string(), Value::String(fmt));
-        }
-    }
     overlay
 }
 
@@ -572,8 +474,6 @@ mod tests {
         let reasoning_effort =
             super::super::reasoning_effort::ReasoningEffortRequest::resolve(args, &resolved);
         reasoning_effort.insert_into_pipeline_input(agent_pipeline_input_overlay(
-            "/tmp/no-such-project",
-            &resolved,
             args,
             agent_turn_timeouts(args).expect("test arguments use valid timeouts"),
             None,
@@ -611,8 +511,6 @@ mod tests {
             "author_trajectory": {"available": true, "reason": "", "entries": []},
         });
         let overlay = agent_pipeline_input_overlay(
-            "/tmp/no-such-project",
-            &resolved_cheap_primary(),
             &args,
             agent_turn_timeouts(&args).expect("test arguments use valid timeouts"),
             None,
@@ -642,8 +540,6 @@ mod tests {
             whole_diff: Some("@@ -1,2 +1,3 @@\n+let total = 0;\n".to_string()),
         };
         let overlay = agent_pipeline_input_overlay(
-            "/tmp/no-such-project",
-            &resolved_cheap_primary(),
             &args,
             agent_turn_timeouts(&args).expect("test arguments use valid timeouts"),
             Some(&context),
@@ -683,8 +579,6 @@ mod tests {
         let local_context = build_local_diff_context(&diff_path);
 
         let overlay = agent_pipeline_input_overlay(
-            "/tmp/no-such-project",
-            &resolved_cheap_primary(),
             &args,
             agent_turn_timeouts(&args).expect("test arguments use valid timeouts"),
             Some(&local_context),
@@ -954,24 +848,12 @@ exit 0
 
     #[test]
     fn no_web_is_a_supported_agent_flag() {
-        let _guard = EnvGuard::new(&[
-            "BURIN_SMART_ESCALATION",
-            "BURIN_SMART_MODEL",
-            "BURIN_SMART_PROVIDER",
-            "BURIN_SMART_TOOL_FORMAT",
-            "BURIN_EVAL_SMART_MODEL",
-            "BURIN_EVAL_SMART_PROVIDER",
-            "BURIN_EVAL_SMART_TOOL_FORMAT",
-            "BURIN_FLAGS_LOCAL_FILE",
-            "BURIN_FLAGS_FILE",
-        ]);
+        let _guard = EnvGuard::new(&["BURIN_FLAGS_LOCAL_FILE", "BURIN_FLAGS_FILE"]);
         let mut args = agent_args();
         args.no_web = true;
         validate_agent_args(&args).expect("no-web should be accepted");
         let overlay = overlay_for(&args);
         assert_eq!(overlay["web_tools_enabled"], serde_json::json!(false));
-        // No explicit target override: no smart_* keys leak into the overlay.
-        assert!(!overlay.contains_key("smart_model"));
     }
 
     #[test]
@@ -1203,115 +1085,6 @@ exit 0
                 "cleanup_reserve_ms": 5_000,
                 "deadline_ms": 1_795_000,
             })
-        );
-    }
-
-    #[test]
-    fn smart_escalation_overlay_passes_override_without_host_side_arming() {
-        let _guard = EnvGuard::new(&[
-            "BURIN_SMART_ESCALATION",
-            "BURIN_SMART_MODEL",
-            "BURIN_SMART_PROVIDER",
-            "BURIN_SMART_TOOL_FORMAT",
-            "BURIN_EVAL_SMART_MODEL",
-            "BURIN_EVAL_SMART_PROVIDER",
-            "BURIN_EVAL_SMART_TOOL_FORMAT",
-            "BURIN_PROVIDER_CATALOG",
-            "BURIN_PROVIDER_CATALOG_PATH",
-            "BURIN_PIPELINE_DIR",
-            "HARN_PIPELINE",
-            "BURIN_FLAGS_LOCAL_FILE",
-            "BURIN_FLAGS_FILE",
-        ]);
-        // Pin a target without setting any arming input. The host passes
-        // configuration through; Harn alone decides whether to use it.
-        std::env::set_var("BURIN_SMART_MODEL", "or-sonnet46");
-        std::env::set_var("BURIN_SMART_TOOL_FORMAT", "native");
-
-        let args = agent_args();
-        let overlay = overlay_for(&args);
-
-        // Explicit fields pass through VERBATIM — including alias selectors,
-        // whose catalog resolution (provider backfill etc.) is now Harn-owned
-        // (lib/runtime/smart-escalation.harn).
-        assert_eq!(
-            overlay.get("smart_model"),
-            Some(&serde_json::json!("or-sonnet46")),
-            "overlay must carry the explicit smart-escalation model verbatim"
-        );
-        assert!(
-            !overlay.contains_key("smart_provider"),
-            "no explicit provider was pinned; Harn resolves it from the catalog"
-        );
-        assert_eq!(
-            overlay.get("smart_tool_format"),
-            Some(&serde_json::json!("native")),
-            "an explicitly pinned tool_format passes through"
-        );
-    }
-
-    #[test]
-    fn smart_escalation_overlay_injects_nothing_without_explicit_override() {
-        // The ladder is ACTIVE but no target is pinned: the overlay must stay
-        // empty so the Harn pipeline derives the target itself. Injecting a
-        // host-ranked pick here would fork the routing policy again.
-        let _guard = EnvGuard::new(&[
-            "BURIN_SMART_ESCALATION",
-            "BURIN_SMART_MODEL",
-            "BURIN_SMART_PROVIDER",
-            "BURIN_SMART_TOOL_FORMAT",
-            "BURIN_EVAL_SMART_MODEL",
-            "BURIN_EVAL_SMART_PROVIDER",
-            "BURIN_EVAL_SMART_TOOL_FORMAT",
-            "BURIN_FLAGS_LOCAL_FILE",
-            "BURIN_FLAGS_FILE",
-        ]);
-        std::env::set_var("BURIN_SMART_ESCALATION", "1");
-
-        let args = agent_args();
-        let overlay = overlay_for(&args);
-
-        assert!(
-            !overlay.contains_key("smart_model")
-                && !overlay.contains_key("smart_provider")
-                && !overlay.contains_key("smart_tool_format"),
-            "no explicit override -> inject nothing; Harn derives in-pipeline"
-        );
-    }
-
-    #[test]
-    fn smart_escalation_overlay_honors_eval_surface_env_alias() {
-        // run-gauntlet.sh + the pipeline escalation overlay export
-        // BURIN_EVAL_SMART_MODEL / _PROVIDER (NOT BURIN_SMART_MODEL). The headless
-        // producer must honor that spelling, else a gauntlet escalation run
-        // silently auto-resolves to the wrong target.
-        let _guard = EnvGuard::new(&[
-            "BURIN_SMART_ESCALATION",
-            "BURIN_SMART_MODEL",
-            "BURIN_SMART_PROVIDER",
-            "BURIN_SMART_TOOL_FORMAT",
-            "BURIN_EVAL_SMART_MODEL",
-            "BURIN_EVAL_SMART_PROVIDER",
-            "BURIN_EVAL_SMART_TOOL_FORMAT",
-            "BURIN_FLAGS_LOCAL_FILE",
-            "BURIN_FLAGS_FILE",
-        ]);
-        // ONLY the eval-surface alias is set — the Rust-native var stays unset.
-        std::env::set_var("BURIN_EVAL_SMART_MODEL", "claude-sonnet-4-7");
-        std::env::set_var("BURIN_EVAL_SMART_PROVIDER", "anthropic");
-
-        let args = agent_args();
-        let overlay = overlay_for(&args);
-
-        assert_eq!(
-            overlay.get("smart_model"),
-            Some(&serde_json::json!("claude-sonnet-4-7")),
-            "BURIN_EVAL_SMART_MODEL must pin the escalation target on the headless surface"
-        );
-        assert_eq!(
-            overlay.get("smart_provider"),
-            Some(&serde_json::json!("anthropic")),
-            "an explicitly pinned provider passes through"
         );
     }
 }

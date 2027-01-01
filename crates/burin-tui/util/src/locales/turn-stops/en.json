@@ -123,5 +123,8 @@
   "Time limit reached": "Time limit reached",
   "{provider} rejected your API key. Replace it using {keyLocation}, or {modelAction}, then resend the message.": "{provider} rejected your API key. Replace it using {keyLocation}, or {modelAction}, then resend the message.",
   "{provider} rejected your API key. Replace it or change models.": "{provider} rejected your API key. Replace it or change models.",
-  "The model provider": "The model provider"
+  "The model provider": "The model provider",
+  "Stopped at the step limit.": "Stopped at the step limit.",
+  "The run ended, but its checks did not pass.": "The run ended, but its checks did not pass.",
+  " `{command}` still fails.": " `{command}` still fails."
 }

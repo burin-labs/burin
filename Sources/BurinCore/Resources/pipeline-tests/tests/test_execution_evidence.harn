@@ -1,11 +1,11 @@
-import { llm_text, llm_tool_call, with_scenario, with_temp_dir } from "std/testing"
+import { llm_tool_call, with_scenario, with_temp_dir } from "std/testing"
 import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
 import { feature_flags_reset_freeze } from "../../pipelines/lib/host/feature-flags"
 import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
 import {
   burin_completion_verification_status_for_messages,
 } from "../../pipelines/lib/runtime/completion-judge-shards/arbitration"
-import { completion_receipt_for_session } from "../../pipelines/lib/runtime/completion-receipt"
+import { build_completion_receipt } from "../../pipelines/lib/runtime/completion-receipt"
 import { record_turn_evidence } from "../../pipelines/lib/runtime/evidence/callback"
 import {
   completion_gate_parse_structural_diagnostic_profile,
@@ -21,14 +21,9 @@ import {
   read_pending_batch,
 } from "../../pipelines/lib/runtime/evidence/model"
 import { observations } from "../../pipelines/lib/runtime/evidence/read-results"
-import { build_evidence } from "../../pipelines/lib/runtime/evidence/reducer"
+import { build_evidence, new_evidence } from "../../pipelines/lib/runtime/evidence/reducer"
 import { source_version_from_messages } from "../../pipelines/lib/runtime/evidence/source-version"
 import { host_verification_result_for_session } from "../../pipelines/lib/types/host-verification"
-import {
-  clear_stop_policy_variant,
-  pin_stop_policy_variant,
-  reverify_conversions_key,
-} from "./test_workflow_runtime_post_turn_callbacks"
 import { unified_loop_host_mocks, unified_loop_project_mocks } from "./unified_loop_test_helpers"
 
 fn rules() -> VerificationRules {
@@ -36,7 +31,6 @@ fn rules() -> VerificationRules {
     declared_command: "python3 check.py",
     project_command: "",
     host_run_verification: true,
-    max_change_credit: 0,
   }
 }
 
@@ -123,6 +117,38 @@ pipeline test_late_background_pass_cannot_verify_a_later_edit(harness: Harness) 
   )
   assert(fresh.evidence.declared_verifier_passed, "a new check must still be accepted")
   assert(fresh.evidence.verification_after_last_write)
+}
+
+/** A person is told about a failing check only while its red result still stands. */
+pipeline test_only_a_finished_red_check_is_named_as_failing(harness: Harness) {
+  const edit = write_result("edit-1")
+  const red = check_result("check-1", "failed")
+  const cases = [
+    {name: "red", then: [], failed: rules().declared_command},
+    {name: "green later", then: [check_result("check-2", "succeeded")], failed: ""},
+    {name: "running again", then: [check_result("check-2", "running", "handle-2")], failed: ""},
+    {name: "cut off by time", then: [check_result("check-2", "timed_out")], failed: ""},
+    {name: "stopped", then: [check_result("check-2", "killed")], failed: ""},
+    {name: "source changed since", then: [write_result("edit-2")], failed: ""},
+  ]
+  for item in cases {
+    const state = build_evidence(
+      harness,
+      observations(harness, [edit, red] + item.then, rules(), "callback"),
+      rules(),
+    )
+    assert_eq(state.evidence.failed_check, item.failed, item.name)
+  }
+}
+
+/** The receipt reaches every surface, so it carries the command as the chat shows it. */
+pipeline test_a_named_check_hides_the_secret_in_its_command(harness: Harness) {
+  const secret = "sk-ant-api03-" + "a1B2c3D4".repeat(8)
+  let state = new_evidence().evidence
+  state.failed_check = "ANTHROPIC_API_KEY=${secret} npm test"
+  const receipt = build_completion_receipt("s", false, "failed_verification", "", nil, state)
+  assert(!receipt.failed_check.contains(secret), receipt.failed_check)
+  assert(receipt.failed_check.contains("npm test"), receipt.failed_check)
 }
 
 pipeline test_an_unrelated_failure_cannot_redden_a_passed_declared_check(harness: Harness) {
@@ -334,103 +360,4 @@ pipeline test_real_loop_stops_clearly_when_saved_results_cannot_be_read(harness:
   )
   feature_flags_reset_freeze()
   reset_bootstrap_cache("")
-}
-
-/** Red check evidence never causes the real loop to manufacture another edit. */
-pipeline test_real_loop_accepts_a_stop_and_preserves_its_red_check(harness: Harness) {
-  run_checked_repair(harness, "reverify_on_forced_stop")
-}
-
-pipeline test_real_loop_does_not_convert_a_stop_to_verification_repair(harness: Harness) {
-  run_checked_repair(harness, "verify_repair")
-}
-
-fn run_checked_repair(harness: Harness, stop_variant: string) -> nil {
-  reset_bootstrap_cache("")
-  feature_flags_reset_freeze()
-  pin_stop_policy_variant(harness.runtime, stop_variant)
-  with_temp_dir(
-    harness.fs,
-    { root ->
-      harness.fs.mkdir(path_join(root, ".git"))
-      harness.fs.write_text(path_join(root, "app.py"), "answer = 0\n")
-      harness.fs.write_text(
-        path_join(root, "check.py"),
-        "from app import answer\nassert answer == 2, 'wrong answer'\nprint('1 passed')\n",
-      )
-      const sid = "real-loop-evidence-" + harness.random.uuid_v7()
-      const task = "Set answer to 2 in app.py. Verify with python3 check.py."
-      with_scenario(
-        harness,
-        {
-          capabilities: unified_loop_project_mocks(
-            root,
-            {selected_tool_format: "native", verify_command: "python3 check.py"},
-          ),
-          llm: [
-            llm_tool_call("look", {file: "app.py"}, "look-1"),
-            llm_tool_call(
-              "edit",
-              {
-                path: "app.py",
-                action: "exact_patch",
-                old_string: "answer = 0",
-                new_string: "answer = 1",
-              },
-              "edit-1",
-            ),
-            llm_tool_call("verify", {}, "check-1"),
-            llm_text("<user_response>Finished.</user_response><done>##DONE##</done>"),
-            llm_tool_call(
-              "edit",
-              {
-                path: "app.py",
-                action: "exact_patch",
-                old_string: "answer = 1",
-                new_string: "answer = 2",
-              },
-              "edit-2",
-            ),
-            llm_tool_call("verify", {}, "check-2"),
-            llm_text("<user_response>Fixed and checked.</user_response><done>##DONE##</done>"),
-            llm_text("{\"verdict\":\"done\",\"detail\":\"The repair passed its check.\"}"),
-          ],
-        },
-        { _ ->
-          const result = run_turn(harness, {session_id: sid}, task, "agent")
-          const calls = harness.llm.mock_calls()
-          const receipt = completion_receipt_for_session(harness.runtime, sid)
-          assert_eq(harness.fs.read_text(path_join(root, "app.py")), "answer = 1\n")
-          assert(len(calls) < 7, "the stop must leave the scripted repair unconsumed")
-          assert(receipt != nil, "the completion policy must read the shared evidence")
-          assert(!receipt.product_session.declared_verifier_passed, json_stringify(receipt))
-          assert(!receipt.gate_passed && !receipt.product_session.passed, json_stringify(receipt))
-          assert_eq(receipt.stop_decision.accepted, true)
-          const checks = observations(
-            harness,
-            harness.agent.session_messages(sid),
-            rules(),
-            "transcript",
-          )
-            .filter({ fact -> fact.command != nil })
-            .map({ fact -> fact.command?.result })
-            .to_list()
-          assert_eq(checks, ["failed"], "the real failed command must reach the evidence owner")
-          assert(receipt.product_session.any_verification_ran)
-          assert_eq(result.text, "Finished.")
-          if stop_variant == "verify_repair" {
-            assert_eq(
-              harness.runtime.store_get(reverify_conversions_key(sid)) ?? 0,
-              1,
-              "the earlier red-check repair may fire once, but the final stop adds no repair",
-            )
-          }
-        },
-      )
-    },
-  )
-  feature_flags_reset_freeze()
-  reset_bootstrap_cache("")
-  clear_stop_policy_variant(harness.runtime)
-  return nil
 }

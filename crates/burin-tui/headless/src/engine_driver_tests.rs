@@ -1353,59 +1353,6 @@ fn envelope_surfaces_skill_states() {
     );
 }
 
-/// The `--print-json` envelope carries the escalation receipt verbatim when
-/// the ladder fired this turn, so the portal/meter can ingest the cost-saved
-/// telemetry. The full receipt blob (cost + turns_before_escalation) round-
-/// trips unchanged.
-#[test]
-fn envelope_surfaces_escalation_receipt_when_present() {
-    let receipt = json!({
-        "schema": "burin.escalation_receipt.v1",
-        "trigger_reason": "forced_stop_over_unverified_write",
-        "turns_before_escalation": 5,
-        "to_model": { "provider": "anthropic", "model": "claude-opus-4-8", "tier": "frontier" },
-        "cost": {
-            "actual_cost_usd": 0.04,
-            "estimated_cost_if_all_frontier_usd": 0.71,
-            "dollars_saved_usd": 0.67,
-            "source": "catalog_or_fixture_counterfactual",
-        },
-    });
-    let turn = AgentTurn {
-        completed: true,
-        assistant_text: "done".to_string(),
-        escalation_receipt: Some(receipt.clone()),
-        ..Default::default()
-    };
-    let value = agent_turn_to_value(&turn, "task");
-    assert_eq!(value["escalation_receipt"], receipt);
-    assert_eq!(
-        value["escalation_receipt"]["cost"]["dollars_saved_usd"],
-        json!(0.67)
-    );
-    assert_eq!(
-        value["escalation_receipt"]["turns_before_escalation"],
-        json!(5)
-    );
-}
-
-/// The common, moat-proving case: the run stayed on the cheap tier, so the
-/// envelope reports `escalation_receipt: null` (never a missing key).
-#[test]
-fn envelope_escalation_receipt_is_null_when_no_escalation() {
-    let turn = AgentTurn {
-        completed: true,
-        assistant_text: "done".to_string(),
-        ..Default::default()
-    };
-    let value = agent_turn_to_value(&turn, "task");
-    assert_eq!(value["escalation_receipt"], Value::Null);
-    assert!(value
-        .as_object()
-        .unwrap()
-        .contains_key("escalation_receipt"));
-}
-
 /// When no visible content ever lands, TTFT is null but the rest of the
 /// rollup is still present (zero/absent values, never a missing key).
 #[test]

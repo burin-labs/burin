@@ -523,9 +523,8 @@ gemma4 = { id = "google/gemma-4-26B-a4b-it", provider = "huggingface" }
 # OpenRouter — Anthropic Claude (native function calling, 1M context)
 # or-sonnet5: Claude Sonnet 5 via OpenRouter (GA 2026-06-30). 1M context,
 # adaptive thinking, $2/$10 introductory pricing through 2026-08-31
-# (standard $3/$15 from 2026-09-01). Preferred escalation smart-model
-# candidate for evals: fastest Anthropic tier on OpenRouter with full
-# native tool calling.
+# (standard $3/$15 from 2026-09-01). Fastest Anthropic tier on OpenRouter
+# with full native tool calling.
 "or-sonnet5"  = { id = "anthropic/claude-sonnet-5",   provider = "openrouter", tool_format = "native" }
 "or-opus47" = { id = "anthropic/claude-opus-4.7", provider = "openrouter", tool_format = "native" }
 "or-opus46" = { id = "anthropic/claude-opus-4.6", provider = "openrouter", tool_format = "native" }
@@ -1030,7 +1029,7 @@ top_p = 1.0
 # `estimate_cost_usd` bills cache-read tokens at `input_per_mtok` whenever
 # `cache_read_per_mtok` is absent — so omitting the cache tiers booked every
 # cached read on these routes at 10x its real price. `or-sonnet46` is the eval
-# judge/escalation alias and runs cache-heavy, so that overstatement landed
+# judge alias and runs cache-heavy, so that overstatement landed
 # squarely on the spend telemetry used to compare routes (bc#3542).
 #
 # The read/write tiers below are Anthropic's uniform 0.1x/1.25x-of-input ladder,
@@ -1176,7 +1175,7 @@ gpt-4o-mini = { deprecated = true, superseded_by = "gpt-5.4-mini", deprecation_n
 # anthropic/claude-sonnet-5: OpenRouter confirmed slug (openrouter.ai/anthropic/claude-sonnet-5,
 # 2026-06-30). OR reports $2/$10 per MTok, 1M context. Introductory Anthropic
 # pricing through 2026-08-31; standard $3/$15 from 2026-09-01. Adaptive
-# thinking. Primary eval escalation smart-model candidate (or-sonnet5 alias).
+# thinking. The or-sonnet5 alias.
 "anthropic/claude-sonnet-5" = { capabilities = ["tools", "vision", "streaming", "adaptive_thinking"], name = "Claude Sonnet 5 (OR)" }
 "qwen/qwen3-coder" = { context_window = 131072, name = "Qwen3 Coder", pricing = { output_per_mtok = 1.0 } }
 "deepseek/deepseek-v4-flash" = { name = "DeepSeek V4 Flash" }
@@ -1250,20 +1249,8 @@ gemma-4-31b-it = { capabilities = ["streaming", "thinking"], equivalence_group =
 # explicit wire_model (the bare model name the provider's API expects) — mirroring
 # the groq gpt-oss-120b row. Without it harn sent the prefixed catalog id → HTTP 404.
 #
-# `tier = "mid"` on these three is a capability judgement, not billing. Harn
-# rates every gpt-oss-120b route `frontier`; Burin runs these as its CHEAP lane,
-# and the verification-escalation ladder reads tier to decide whether the
-# primary is already strong enough that escalating is pointless
-# (`smart-escalation.harn::primary_already_capable`, frontier+ → skip). Letting
-# them inherit `frontier` silently disarms the cheap→frontier ladder: the
-# primary is judged already capable, no target resolves, and the run just
-# continues on the cheap model
-# (`test_escalation_target_keyedness::test_keyed_provider_resolves_target_and_escalation_fires`).
-# Harn's baseline is not self-consistent here — the same weights are `frontier`
-# on baseten/cerebras/groq/nvidia/openrouter too, so escalating away from THOSE
-# routes is already suppressed. That predates this pin and belongs with the
-# catalog-driven-classifier work tracked in bc#5220; do not widen the pin here
-# without eval evidence.
+# `tier = "mid"` on these is a capability judgement, not billing. Harn rates every
+# gpt-oss-120b route `frontier`; Burin runs these as its cheap models.
 "deepinfra/openai/gpt-oss-120b" = { capabilities = ["tools", "streaming", "thinking", "extended_thinking", "structured_output"], pricing = { input_per_mtok = 0.039, output_per_mtok = 0.19 }, tier = "mid" }
 "sambanova/gpt-oss-120b" = { capabilities = ["tools", "streaming", "thinking", "extended_thinking", "structured_output"], tier = "mid" }
 
@@ -1278,11 +1265,9 @@ gemma-4-31b-it = { capabilities = ["streaming", "thinking"], equivalence_group =
 #
 # A pin has to be on the row. `[[tier_rules]]` are consulted only by
 # `model_tier(id)` for ids with no catalog row of their own; anything reading a
-# catalog *entry* — the exporter, and the escalation ladder's tier checks — sees
-# the row's own `tier` or the "mid" default. So the `contains = "qwen3.6"` rule
-# below never reaches these rows. Verified twice: regenerating with the pins
-# removed drops all three to "mid", and adding a `contains = "gpt-oss-120b"`
-# rule did not change the escalation ladder's behaviour at all.
+# catalog *entry*, like the exporter, sees the row's own `tier` or the "mid" default. So the `contains = "qwen3.6"` rule
+# below never reaches these rows: regenerating with the pins removed drops all
+# three to "mid".
 #
 # The other reason is gone. Fifteen rows here used to pin `tier = "mid"` so they
 # would not inherit Harn's (accurate) frontier classification, because a paid

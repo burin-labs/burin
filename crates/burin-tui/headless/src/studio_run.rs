@@ -106,9 +106,6 @@ fn run_flags(args: &AgentArgs) -> RunFlags {
             .effort
             .and_then(|effort| effort.to_possible_value())
             .map(|value| value.get_name().to_string()),
-        smart_model: args.smart_model.clone(),
-        smart_provider: args.smart_provider.clone(),
-        smart_tool_format: args.smart_tool_format.clone(),
     }
 }
 
@@ -145,21 +142,6 @@ fn inherit_baseline(args: &mut AgentArgs, baseline: &StudioRunFile) -> Result<()
         &mut args.command_policy,
         &recorded.command_policy,
         "--command-policy",
-    )?;
-    inherit(
-        &mut args.smart_model,
-        &recorded.smart_model,
-        "--smart-model",
-    )?;
-    inherit(
-        &mut args.smart_provider,
-        &recorded.smart_provider,
-        "--smart-provider",
-    )?;
-    inherit(
-        &mut args.smart_tool_format,
-        &recorded.smart_tool_format,
-        "--smart-tool-format",
     )?;
     for (set, recorded, flag) in [
         (&mut args.read_roots, &recorded.read_roots, "--read-root"),

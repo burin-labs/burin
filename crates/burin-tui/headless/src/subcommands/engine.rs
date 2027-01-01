@@ -616,8 +616,6 @@ pub fn run_agent(
                 project_tools_enabled: workspace.project_tools_enabled,
                 pipeline_input_overlay: merge_pipeline_input_overlays(
                     reasoning_effort.insert_into_pipeline_input(agent_pipeline_input_overlay(
-                        &project_root,
-                        &resolved,
                         args,
                         timeouts,
                         pr_context.as_ref(),
