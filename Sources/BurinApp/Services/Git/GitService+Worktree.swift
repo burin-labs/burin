@@ -156,6 +156,8 @@ extension GitService {
 
         let gitDir = String(trimmed.dropFirst("gitdir: ".count))
         let worktreesDir = (gitDir as NSString).deletingLastPathComponent
+        // A submodule's `.git` is a file too, and points into `.git/modules`.
+        guard (worktreesDir as NSString).lastPathComponent == "worktrees" else { return .none }
         let mainGitDir = (worktreesDir as NSString).deletingLastPathComponent
         let mainRepoPath = (mainGitDir as NSString).deletingLastPathComponent
 

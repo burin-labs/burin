@@ -10,7 +10,8 @@ import os
 private let contentViewObserversLogger = Logger(subsystem: "com.burin.code", category: "ContentViewObservers")
 
 extension EditorView {
-    /// Configure everything a newly opened project needs.
+    /// Configure everything a newly opened project needs, in the editor and in
+    /// agent mode.
     ///
     /// The scans this drives — the session-history query, run-configuration
     /// detection, the landing-file walk — all run off the main actor now, so
@@ -47,7 +48,7 @@ extension EditorView {
         } ?? false
         if let newRoot { bringBackProjectTabs(of: newRoot) }
         applyAutomationBootstrapIfNeeded()
-        if !isFileComing { await openInitialProjectLandingIfNeeded(opening, of: newRoot) }
+        if !isFileComing, !isAgentMode { await openInitialProjectLandingIfNeeded(opening, of: newRoot) }
         guard isStill(opening, newRoot) else { return }
 
         if let newRoot {
@@ -139,6 +140,7 @@ extension EditorView {
             gitHubService.configure(token: secrets.githubToken)
             Task { await gitHubService.detectRepo(projectRoot: root) }
         }
+        Task { await detectWorktree(of: root) }
         canvasStore = getOrCreateCanvasStore(projectRoot: root)
         ACPBridge.shared.configure(projectRoot: root)
         extensionRegistry.scan(projectRoot: root, workspaceTrust: trustLevel)
