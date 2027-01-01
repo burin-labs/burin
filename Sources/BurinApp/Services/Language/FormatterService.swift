@@ -296,8 +296,8 @@ final class FormatterService: ObservableObject {
     /// - Throws: `FormatterError` if the formatter fails.
     func format(filePath: String, languageId: String) async throws -> String? {
         // A formatter loads the project's plugins and configuration.
-        if let root = WorkspaceSelection.shared.projectRoot,
-           !WorkspaceTrustStore.shared.allowsProjectPrograms(in: root) { return nil }
+        let root = WorkspaceSelection.shared.projectRoot
+        if let root, !WorkspaceTrustStore.shared.allowsProjectPrograms(in: root) { return nil }
         let configs = availableFormatters()
 
         guard let config = configs[languageId] else {
@@ -318,7 +318,8 @@ final class FormatterService: ObservableObject {
             command: resolvedCommand,
             arguments: config.arguments,
             filePath: filePath,
-            captureStdout: isStdoutFormatter
+            captureStdout: isStdoutFormatter,
+            fromProject: root
         )
     }
 
@@ -336,21 +337,23 @@ final class FormatterService: ObservableObject {
         command: String,
         arguments: [String],
         filePath: String,
-        captureStdout: Bool
+        captureStdout: Bool,
+        fromProject folder: String?
     ) async throws -> String {
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 Self.executeFormatter(
                     command: command, arguments: arguments, filePath: filePath,
-                    captureStdout: captureStdout, continuation: continuation
+                    captureStdout: captureStdout, fromProject: folder, continuation: continuation
                 )
             }
         }
     }
 
+    // swiftlint:disable:next function_parameter_count
     private nonisolated static func executeFormatter(
         command: String, arguments: [String], filePath: String,
-        captureStdout: Bool, continuation: CheckedContinuation<String, any Error>
+        captureStdout: Bool, fromProject folder: String?, continuation: CheckedContinuation<String, any Error>
     ) {
         let result: SubprocessDrainResult
         do {
@@ -359,7 +362,10 @@ final class FormatterService: ObservableObject {
                 arguments: arguments + [filePath],
                 currentDirectory: nil,
                 environment: nil,
-                timeout: nil
+                timeout: nil,
+                fromProject: folder,
+                // It may be halfway through writing the person's file.
+                timeToFinish: 5
             )
         } catch {
             continuation.resume(throwing: FormatterError.formatFailed("Failed to run \(command): \(error.localizedDescription)"))

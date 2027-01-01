@@ -274,7 +274,7 @@ extension EditorView {
         .onWindowCommand(.newFile) { _ in
             createNewUntitledFile()
         }
-        .onWindowCommand(.saveFile) { _ in
+        .onWindowCommand(.saveFile, when: selectedFilePath != nil) { _ in
             acceptPendingEditsAndSave()
             // Invalidate pragma cache for saved file so breadcrumbs pick up changes
             if let path = selectedFilePath {
@@ -319,7 +319,7 @@ extension EditorView {
 
     var bodyWithAuxiliaryCommandObservers: some View {
         bodyWithEnrichmentPrompt
-        .onWindowCommand(.openProjectSearch) { _ in
+        .onWindowCommand(.openProjectSearch, when: fileSystem.rootPath != nil) { _ in
             showProjectSearch = true
         }
         .modifier(HumanHypothesisCaptureObserverModifier(
@@ -354,14 +354,15 @@ extension EditorView {
         .onWindowCommand(.newTerminalTab) { _ in
             openTerminalTab()
         }
-        .onWindowCommand(.analyzeProjectConventions) { _ in
+        .onWindowCommand(.analyzeProjectConventions, when: fileSystem.rootPath != nil) { _ in
             reviewConventionAnalysis()
         }
-        .onWindowCommand(.revealProjectInFinder) { _ in
+        .onWindowCommand(.revealProjectInFinder, when: fileSystem.rootPath != nil) { _ in
             revealProjectRootInFinder()
         }
         .modifier(RunConfigurationObserverModifier(
             isEditorPresented: $showRunConfigurationEditor,
+            hasProject: fileSystem.rootPath != nil,
             runSelectedConfiguration: launchPreferredRunConfiguration
         ))
         .onWindowCommand(.toggleSidebar) { _ in
@@ -387,7 +388,7 @@ extension EditorView {
         .onWindowCommand(.symbolSearch) { _ in
             showSymbolSearch.toggle()
         }
-        .onWindowCommand(.projectDiff) { _ in
+        .onWindowCommand(.projectDiff, when: fileSystem.rootPath != nil) { _ in
             showProjectDiff.toggle()
         }
         .onWindowCommand(.manageWorktrees) { _ in

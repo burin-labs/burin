@@ -248,12 +248,14 @@ enum WorktreeLifecycleRunner {
         }
 
         try? handles.pipe.fileHandleForWriting.close()
+        let running = RunningProjectPrograms.shared.add(from: projectRoot, child: handles.process.processIdentifier).id
         let timedOut = waitForProcess(
             handles.process,
             completed: handles.completed,
             timeoutSeconds: command.timeoutSeconds
         )
         handles.readerFinished.wait()
+        let lostTrust = !RunningProjectPrograms.shared.remove(running)
 
         let text = handles.output.string.trimmingCharacters(in: .whitespacesAndNewlines)
         let timeoutPrefix = timedOut ? "Timed out after \(command.timeoutSeconds)s.\n" : ""
@@ -262,7 +264,7 @@ enum WorktreeLifecycleRunner {
             command: command,
             outcome: WorktreeLifecycleCommandOutcome(
                 exitCode: timedOut ? -1 : handles.process.terminationStatus,
-                output: redacted(timeoutPrefix + text),
+                output: lostTrust ? ProjectPrograms.needsTrustMessage : redacted(timeoutPrefix + text),
                 timedOut: timedOut
             ),
             startedAt: startedAt,

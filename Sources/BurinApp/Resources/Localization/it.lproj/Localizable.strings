@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "Autorizza questa cartella per usare Git qui.";
 "Trust this folder to run its code." = "Autorizza questa cartella per eseguirne il codice.";
+"Burin stopped debugging because the folder is no longer trusted." = "Burin ha interrotto il debug perché la cartella non è più attendibile.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin ha interrotto questa risposta perché la cartella non è più attendibile.";
+"The model returned no code for %@. Nothing was changed." = "Il modello non ha restituito codice per %@. Non è stato modificato nulla.";
+"Burin could not edit %@. Nothing was changed." = "Burin non è riuscito a modificare %@. Non è stato modificato nulla.";
+"Burin stopped this edit because the folder is no longer trusted." = "Burin ha interrotto questa modifica perché la cartella non è più attendibile.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Il codice in %@ è cambiato mentre Burin lavorava. Non è stato sostituito nulla.";
 "Open %@ to accept this edit. Nothing was replaced." = "Apri %@ per accettare questa modifica. Non è stato sostituito nulla.";
 "A server it started in the background may still be running." = "Un server avviato in background potrebbe essere ancora in esecuzione.";
@@ -863,7 +867,6 @@
 "Copy message only" = "Copia solo il messaggio";
 "Copy receipt id" = "Copia ID della ricevuta";
 "Copy request ID %@" = "Copia ID richiesta %1$@";
-"Copy request JSON for this call" = "Copia JSON della richiesta per questa chiamata";
 "Copy row" = "Copia riga";
 "Copy run as JSON Lines" = "Copia esecuzione come JSON Lines";
 "Copy session ID" = "Copia ID della sessione";
@@ -2299,7 +2302,6 @@
 "Previous match" = "Corrispondenza precedente";
 "Previous response variant" = "Variante di risposta precedente";
 "Previous tab" = "Scheda precedente";
-"Print or Save as PDF…" = "Stampa o Salva come PDF…";
 "Priority" = "Priorità";
 "Privacy" = "Privacy";
 "Privacy is allowed; this does not confirm that the model is reachable." = "La privacy è consentita; questo non conferma che il modello sia raggiungibile.";
@@ -3999,3 +4001,9 @@
 "Stop Reply" = "Interrompi risposta";
 "%@ is open with unsaved changes" = "%1$@ è aperto con modifiche non salvate";
 "Choose another name or folder, or cancel and save that file first." = "Scegli un altro nome o un’altra cartella, oppure annulla e salva prima quel file.";
+"Burin could not tell whether the goal was met." = "Burin non è riuscito a capire se l'obiettivo è stato raggiunto.";
+"Goal met." = "Obiettivo raggiunto.";
+"Goal not met." = "Obiettivo non raggiunto.";
+"Goal not met: %lld of %lld requirements." = "Obiettivo non raggiunto: %1$lld requisiti su %2$lld.";
+"Goal partly met." = "Obiettivo raggiunto in parte.";
+"Goal partly met: %lld of %lld requirements." = "Obiettivo raggiunto in parte: %1$lld requisiti su %2$lld.";

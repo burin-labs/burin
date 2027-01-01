@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "Trust this folder to use Git here.";
 "Trust this folder to run its code." = "Trust this folder to run its code.";
+"Burin stopped debugging because the folder is no longer trusted." = "Burin stopped debugging because the folder is no longer trusted.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin stopped this reply because the folder is no longer trusted.";
+"The model returned no code for %@. Nothing was changed." = "The model returned no code for %@. Nothing was changed.";
+"Burin could not edit %@. Nothing was changed." = "Burin could not edit %@. Nothing was changed.";
+"Burin stopped this edit because the folder is no longer trusted." = "Burin stopped this edit because the folder is no longer trusted.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "The code in %@ changed while Burin was working. Nothing was replaced.";
 "Open %@ to accept this edit. Nothing was replaced." = "Open %@ to accept this edit. Nothing was replaced.";
 "A server it started in the background may still be running." = "A server it started in the background may still be running.";
@@ -863,7 +867,6 @@
 "Copy message only" = "Copy message only";
 "Copy receipt id" = "Copy receipt id";
 "Copy request ID %@" = "Copy request ID %1$@";
-"Copy request JSON for this call" = "Copy request JSON for this call";
 "Copy row" = "Copy row";
 "Copy run as JSON Lines" = "Copy run as JSON Lines";
 "Copy session ID" = "Copy session ID";
@@ -2299,7 +2302,6 @@
 "Previous match" = "Previous match";
 "Previous response variant" = "Previous response variant";
 "Previous tab" = "Previous tab";
-"Print or Save as PDF…" = "Print or Save as PDF…";
 "Priority" = "Priority";
 "Privacy" = "Privacy";
 "Privacy is allowed; this does not confirm that the model is reachable." = "Privacy is allowed; this does not confirm that the model is reachable.";
@@ -3979,7 +3981,7 @@
 "Toggle Comment" = "Toggle Comment";
 "Could not refresh your chats" = "Could not refresh your chats";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Some chats may be missing or out of date. The chat you have open is not affected.";
-"%@ is read-only" = "%@ is read-only";
+"%@ is read-only" = "%1$@ is read-only";
 "Overwrite it anyway? It stays read-only afterwards." = "Overwrite it anyway? It stays read-only afterwards.";
 "Overwrite" = "Overwrite";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "This chat’s messages could not be loaded. They are still saved on this Mac.";
@@ -3999,3 +4001,9 @@
 "Stop Reply" = "Stop Reply";
 "%@ is open with unsaved changes" = "%1$@ is open with unsaved changes";
 "Choose another name or folder, or cancel and save that file first." = "Choose another name or folder, or cancel and save that file first.";
+"Burin could not tell whether the goal was met." = "Burin could not tell whether the goal was met.";
+"Goal met." = "Goal met.";
+"Goal not met." = "Goal not met.";
+"Goal not met: %lld of %lld requirements." = "Goal not met: %1$lld of %2$lld requirements.";
+"Goal partly met." = "Goal partly met.";
+"Goal partly met: %lld of %lld requirements." = "Goal partly met: %1$lld of %2$lld requirements.";

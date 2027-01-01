@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "Чтобы использовать здесь Git, отметьте папку как доверенную.";
 "Trust this folder to run its code." = "Чтобы запускать код папки, отметьте её как доверенную.";
+"Burin stopped debugging because the folder is no longer trusted." = "Burin остановил отладку, потому что папка больше не является доверенной.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin остановил этот ответ, потому что папка больше не доверенная.";
+"The model returned no code for %@. Nothing was changed." = "Модель не вернула код для %@. Ничего не изменено.";
+"Burin could not edit %@. Nothing was changed." = "Burin не удалось изменить %@. Ничего не изменено.";
+"Burin stopped this edit because the folder is no longer trusted." = "Burin остановил это изменение, потому что папка больше не доверенная.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Код в %@ изменился, пока Burin работал. Ничего не заменено.";
 "Open %@ to accept this edit. Nothing was replaced." = "Откройте %@, чтобы принять это изменение. Ничего не заменено.";
 "A server it started in the background may still be running." = "Сервер, запущенный в фоновом режиме, возможно, ещё работает.";
@@ -862,7 +866,6 @@
 "Copy message only" = "Копировать только сообщение";
 "Copy receipt id" = "Копировать ID квитанции";
 "Copy request ID %@" = "Копировать ID запроса %1$@";
-"Copy request JSON for this call" = "Копировать JSON запроса для этого вызова";
 "Copy row" = "Копировать строку";
 "Copy run as JSON Lines" = "Копировать запуск как JSON Lines";
 "Copy session ID" = "Копировать ID сессии";
@@ -2299,7 +2302,6 @@
 "Previous match" = "Предыдущее совпадение";
 "Previous response variant" = "Предыдущий вариант ответа";
 "Previous tab" = "Предыдущая вкладка";
-"Print or Save as PDF…" = "Напечатать или сохранить как PDF…";
 "Priority" = "Приоритет";
 "Privacy" = "Конфиденциальность";
 "Privacy is allowed; this does not confirm that the model is reachable." = "Конфиденциальность разрешена; это не подтверждает, что модель доступна.";
@@ -3998,3 +4000,9 @@
 "Stop Reply" = "Остановить ответ";
 "%@ is open with unsaved changes" = "Файл %1$@ открыт и содержит несохранённые изменения";
 "Choose another name or folder, or cancel and save that file first." = "Выберите другое имя или папку либо отмените и сначала сохраните этот файл.";
+"Burin could not tell whether the goal was met." = "Burin не смог определить, достигнута ли цель.";
+"Goal met." = "Цель достигнута.";
+"Goal not met." = "Цель не достигнута.";
+"Goal not met: %lld of %lld requirements." = "Цель не достигнута: выполнено требований %1$lld из %2$lld.";
+"Goal partly met." = "Цель достигнута частично.";
+"Goal partly met: %lld of %lld requirements." = "Цель достигнута частично: выполнено требований %1$lld из %2$lld.";

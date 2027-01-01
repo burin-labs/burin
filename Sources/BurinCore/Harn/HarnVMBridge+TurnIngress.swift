@@ -11,7 +11,7 @@ extension HarnVMBridge {
         _ request: ACPRequest, turnID: UUID?, handler: (ACPRequest) async throws -> ACPValue
     ) async throws -> ACPValue {
         let admission = turnAdmission
-        let isWanted: @Sendable () -> Bool = { admission.accepts(turnID) }
+        let isWanted: @Sendable () -> Bool = { admission.isWanted(turnID) }
         return try await HostRequest.$isWanted.withValue(isWanted) { try await handler(request) }
     }
 

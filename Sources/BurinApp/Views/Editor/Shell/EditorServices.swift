@@ -50,6 +50,15 @@ final class EditorServices: ObservableObject {
         }
     }
 
+    /// The commands this window can carry out now, with how many views take each.
+    private(set) var commandViews: [Notification.Name: Int] = [:]
+
+    func countView(taking name: Notification.Name, by change: Int) {
+        let count = commandViews[name, default: 0] + change
+        commandViews[name] = count > 0 ? count : nil
+        ProjectWindows.shared.updateCommands()
+    }
+
     let documents = OpenDocuments()
     let selection = SelectedFile()
     let caret = EditorCaret()
@@ -79,6 +88,7 @@ final class EditorServices: ObservableObject {
         if let window { ProjectWindows.shared.remove(window) }
         // Nobody can follow or stop a reply whose window is gone.
         if conversation.isProcessing { conversation.cancelCurrentOperation() }
+        terminalTabManager.endAll()
         // Quitting must not ask again about edits just given up, but has to
         // about those nobody was asked about.
         if didAnswerForEdits {
