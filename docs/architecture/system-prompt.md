@@ -44,12 +44,9 @@ The TUI always runs `mode/auto` (default `pipelineName`, `AgentPipelineConfig.sw
 splits by framework. Reachable from the **unified loop**:
 `grounding.harn.prompt`, `agent-web-tools.harn.prompt`,
 `user-language-directive.harn.prompt`. Reachable **only through the IDE-ask
-builder world** (via `{{ include }}` inside `agent-base-system.harn.prompt` /
-`fix-system.harn.prompt` / `tool-examples.harn.prompt`):
+builder world** (via `{{ include }}` inside `agent-base-system.harn.prompt`):
 `agent-base-system`, `agent-behavior`, `task-ledger`, `safety-and-privacy`,
-`ambient-context`, `response-protocol`, `tool-call-syntax`, `verification`,
-`dependency-discipline`, `edit-action-catalog`, `edit-examples-*`,
-`plan-json-schema`, `tool-examples`, `planner`.
+`ambient-context`, `response-protocol`, `verification`.
 
 **Reachability is by include-graph AND by-filename host invocation.** Hosts call
 pipelines by filename (Swift `LightweightPipelineRunner` in-process; the TUI via

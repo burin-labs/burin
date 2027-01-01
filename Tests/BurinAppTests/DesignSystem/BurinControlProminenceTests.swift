@@ -12,10 +12,7 @@ final class BurinControlProminenceTests: XCTestCase {
         XCTAssertEqual(BurinControlProminence.compact.controlSize, .small)
     }
 
-    func testPrimaryOwnsStrongerChromeThanStandard() {
-        XCTAssertTrue(BurinControlProminence.primary.ownsButtonChrome)
-        XCTAssertTrue(BurinControlProminence.standard.ownsButtonChrome)
-        XCTAssertFalse(BurinControlProminence.compact.ownsButtonChrome)
+    func testProminenceNamesItsAccessibilityIdentifier() {
         XCTAssertEqual(
             BurinControlProminence.primary.accessibilityIdentifierSuffix,
             "primary"

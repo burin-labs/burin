@@ -209,9 +209,8 @@ pub fn project_mcp_config_path(project_root: &str) -> PathBuf {
 /// workspace or a folder that is not trusted. Each server listed there is a
 /// command Harn starts when a turn begins.
 pub(crate) fn readable_project_mcp_config_path(project_root: &str) -> Option<PathBuf> {
-    (crate::workspace_authority::project_config_readable()
-        && crate::workspace_trust::allows_project_programs(project_root.as_ref()))
-    .then(|| project_mcp_config_path(project_root))
+    crate::workspace_authority::project_config_readable(project_root.as_ref())
+        .then(|| project_mcp_config_path(project_root))
 }
 
 pub fn load_catalog_request(project_root: &str) -> Result<Value, String> {
