@@ -20,11 +20,8 @@ final class EditorWindowTitleTests: XCTestCase {
 
     private var project: URL!
     private var windows: [TitleWindow] = []
-    private var savedArguments: [String: Any] = [:]
 
     override func setUp() async throws {
-        savedArguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        saveAgentMode(false)
         project = FileManager.default.temporaryDirectory
             .appendingPathComponent("Title-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
@@ -40,7 +37,7 @@ final class EditorWindowTitleTests: XCTestCase {
         windows = []
         unsetenv("BURIN_UI_AUTOMATION")
         unsetenv("BURIN_UI_TEST_PROJECT_PATH")
-        UserDefaults.standard.setVolatileDomain(savedArguments, forName: UserDefaults.argumentDomain)
+        saveAgentMode(false)
         // The project scan may still be writing here, which makes this fail.
         try? FileManager.default.removeItem(at: project)
     }
@@ -56,7 +53,7 @@ final class EditorWindowTitleTests: XCTestCase {
         }
 
         let document = try XCTUnwrap(UnsavedChangesManager.shared.openDocuments.first { $0.key.hasSuffix("one.txt") }?.value)
-        document.content += "edited"
+        document.change(to: document.content + "edited", basedOn: document.content)
         XCTAssertTrue(wait { first.isDocumentEdited })
         expectTitle("\(name) \u{2014} one.txt", in: first, "an unsaved edit")
 
@@ -85,9 +82,11 @@ final class EditorWindowTitleTests: XCTestCase {
         XCTAssertFalse(first.shown.contains(true))
     }
 
+    /// Waits for the project too, since its last tabs come back at the end.
     private func openWindow() -> TitleWindow {
+        let services = EditorServices()
         let hosting = NSHostingView(rootView: EditorView(
-            initialProjectPath: project.path, launchOptions: FirstRunLaunchOptions(arguments: []), services: EditorServices()
+            initialProjectPath: project.path, launchOptions: FirstRunLaunchOptions(arguments: []), services: services
         ))
         hosting.sceneBridgingOptions = .all
         let frame = CGRect(x: 0, y: 0, width: 1280, height: 800)
@@ -97,18 +96,16 @@ final class EditorWindowTitleTests: XCTestCase {
         hosting.frame = frame
         window.shown = []
         windows.append(window)
+        XCTAssertTrue(wait(600) {
+            services.conversation.projectRoot == project.path && services.conversation.openingWorkspace == nil
+        }, "the project never finished opening")
         return window
     }
 
-    /// Opens a file in every window. A window that is still restoring its last
-    /// tabs selects one of those afterwards, so this asks again until it stays.
+    /// Opens a file in every window.
     private func open(_ name: String) {
         let file = project.appendingPathComponent(name).path
-        for _ in 0..<10 where !windows.allSatisfy({ $0.title.hasSuffix(name) }) {
-            NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": file])
-            _ = wait(1) { windows.allSatisfy { $0.title.hasSuffix(name) } }
-            _ = wait(0.3) { false }
-        }
+        NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": file])
     }
 
     private func setAgentMode(_ isOn: Bool) {
@@ -116,12 +113,8 @@ final class EditorWindowTitleTests: XCTestCase {
         NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
     }
 
-    /// Saved settings are shared by every test process running now. The argument
-    /// domain is this process's own and is read ahead of them.
     private func saveAgentMode(_ isOn: Bool) {
-        var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        arguments[SettingsRegistry.agentModeEnabled.key] = isOn
-        UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.set(isOn, forKey: SettingsRegistry.agentModeEnabled.key)
     }
 
     private func expectTitle(_ title: String, in window: TitleWindow, _ step: String, line: UInt = #line) {
