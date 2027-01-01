@@ -484,6 +484,8 @@ fn both_launch_modes_resolve_and_revoke_only_the_permitted_file() {
         std::fs::set_permissions(project.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let path = project.path().join("harn-secrets.json");
         let _store = EnvRestore::set("BURIN_HARN_SECRET_STORE_PATH", path.to_str().unwrap());
+        let saved = project.path().join("credentials.json");
+        let _saved = EnvRestore::set("BURIN_CREDENTIAL_STORE_PATH", saved.to_str().unwrap());
         let id = secret_id_for("OPENAI_API_KEY");
         let file = FileSecretProvider::new(&path).unwrap();
         runtime

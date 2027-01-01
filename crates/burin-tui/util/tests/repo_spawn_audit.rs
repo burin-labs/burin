@@ -33,6 +33,11 @@ const ALLOWED_RAW_SPAWNS: &[(&str, usize, &str)] = &[
     // Burin's own process controls.
     ("app/src/process_supervisor.rs", 4, "kill and taskkill"),
     (
+        "util/src/test_env.rs",
+        1,
+        "test support: the burin a test starts, with saved credentials closed",
+    ),
+    (
         "util/src/harn_driver/workspace_service.rs",
         1,
         "kill of a Burin-owned child",

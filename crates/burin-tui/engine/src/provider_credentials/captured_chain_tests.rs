@@ -163,11 +163,16 @@ fn received_parent_store_dominates_permitted_file_and_raw_capture() {
         "BURIN_SKIP_KEYCHAIN",
         "BURIN_TEST_KEYCHAIN",
         "BURIN_HARN_SECRET_STORE_PATH",
+        "BURIN_CREDENTIAL_STORE_PATH",
     ]);
     let directory = tempfile::tempdir().unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let path = directory.path().join("harn-secrets.json");
     guard.set("BURIN_HARN_SECRET_STORE_PATH", path.to_str().unwrap());
+    guard.set(
+        "BURIN_CREDENTIAL_STORE_PATH",
+        directory.path().join("credentials.json"),
+    );
     let id = secret_id_for("OPENAI_API_KEY");
     let file = FileSecretProvider::new(&path).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()

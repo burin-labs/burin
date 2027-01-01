@@ -2080,5 +2080,8 @@
   "Saved your report to {path}. Attach it to a GitHub issue.": "报告已保存到 {path}。请将它附加到 GitHub issue。",
   "These notes stay on this machine. To report a problem, use /report.": "这些笔记保留在本机上。要报告问题，请使用 /report。",
   "This session only plays a recorded sample. To ask your own question, add a provider key with /keys and allow online AI in /setup privacy, then quit and reopen Burin.": "此会话仅播放录制的示例。要提出你自己的问题，请用 /keys 添加提供商密钥，并在 /setup privacy 中允许在线 AI，然后退出并重新打开 Burin。",
-  "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "未安装任何更新。如果是下载安装的，请从 https://github.com/burin-labs/burin-releases/releases 获取最新版本，解压适用于你平台的压缩包，然后替换整个已安装的软件包。如果 burin 是通过包管理器安装的，请使用同一个包管理器更新。"
+  "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "未安装任何更新。如果是下载安装的，请从 https://github.com/burin-labs/burin-releases/releases 获取最新版本，解压适用于你平台的压缩包，然后替换整个已安装的软件包。如果 burin 是通过包管理器安装的，请使用同一个包管理器更新。",
+  "{summary}. Not removed: {}": "{summary}。未移除：{0}",
+  "{} is a link; replace it with a real folder": "{0} 是链接；请将其替换为真实文件夹",
+  "{} has files Burin did not write": "{0} 包含并非由 Burin 写入的文件"
 }

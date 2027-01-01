@@ -214,7 +214,6 @@ fn the_embedded_host_floor_refuses_a_model_before_provider_transport() {
             "HARN_HOST_PROVIDERS_CONFIG",
             host_config.to_string_lossy().into_owned(),
         ),
-        ("BURIN_SKIP_KEYCHAIN", "0".to_string()),
         ("BURIN_PIPELINE", probe_pipeline()),
         ("CEREBRAS_BASE_URL", base_url),
         ("CEREBRAS_API_KEY", CREDENTIAL.to_string()),
