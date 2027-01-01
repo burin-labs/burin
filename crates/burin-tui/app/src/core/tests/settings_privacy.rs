@@ -198,6 +198,9 @@ fn privacy_edit_withdraws_queued_and_parked_work_before_late_checkpoint_result()
         typed_prompt: "parked before consent changed".into(),
         echoed_message_id: "parked-message".into(),
         ticket: 41,
+        save: crate::core::PromptSave::Stored(Some(0)),
+        session_id: Some("privacy-session".into()),
+        retry_of: None,
     });
     app.open_overlay(Overlay::Settings);
     apply_action(&mut app, &transport, Action::SettingsAdjust(1)).unwrap();
