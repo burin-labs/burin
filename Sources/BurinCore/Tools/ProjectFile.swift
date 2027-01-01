@@ -27,6 +27,8 @@ public enum ProjectFile {
         case notAFile(String)
         case changed(String)
         case keptCopy(String, copy: String)
+        case trashedOther(String, other: String)
+        case partlyRemoved(String, rest: String, reason: String)
         case system(String, code: Int32)
 
         public var errorDescription: String? {
@@ -41,6 +43,10 @@ public enum ProjectFile {
             case .notAFile(let path): "\(path) is not a file. Nothing was written."
             case .changed(let path): "\(path) was replaced while it was being saved. Nothing was written. Try again."
             case .keptCopy(let path, let copy): "\(path) could not be written. Its earlier text is in \(copy)."
+            case .trashedOther(let path, let other):
+                "\(path) was not deleted. \(other) went to the Trash in its place and could not be put back."
+            case .partlyRemoved(let path, let rest, let reason):
+                "Only part of \(path) was deleted (\(reason)). What is left is in \(rest)."
             case .system(let path, let code): "\(path): \(String(cString: strerror(code)))"
             }
         }
@@ -67,6 +73,7 @@ public enum ProjectFile {
     /// Afterwards the file is whole: the new text, or after an error the old.
     @discardableResult
     public static func write(_ data: Data, to path: String, by writer: Writer) throws -> Outcome {
+        try checkName(path)
         let replacingReadOnly: Bool
         switch writer {
         case .assistant(let roots): return try ToolPath(path, roots: roots).write(data)
@@ -80,6 +87,11 @@ public enum ProjectFile {
             data, name: (target as NSString).lastPathComponent, path: path,
             replacingReadOnly: replacingReadOnly, keepingOtherNames: true
         )
+    }
+
+    /// The system stops reading at a NUL, and would act on another file.
+    static func checkName(_ path: String) throws {
+        guard !path.utf8.contains(0) else { throw Failure.system(path, code: EINVAL) }
     }
 
     /// Where a path leads once every link in it is followed, as the system does

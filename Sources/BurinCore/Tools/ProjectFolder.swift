@@ -9,6 +9,27 @@
 import CBurinConfigFile
 import Foundation
 
+extension ProjectFolder {
+    /// Which folder it is, whatever its path.
+    struct Identity: Hashable {
+        let volume: Int
+        let file: Int
+
+        init(volume: Int, file: Int) {
+            self.volume = volume
+            self.file = file
+        }
+
+        /// Where the path leads now.
+        init?(path: String) {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: ProjectFile.realPath(path) ?? path),
+                  let volume = attributes[.systemNumber] as? Int,
+                  let file = attributes[.systemFileNumber] as? Int else { return nil }
+            self.init(volume: volume, file: file)
+        }
+    }
+}
+
 #if !os(Windows)
 final class ProjectFolder {
     enum Kind { case file, folder, link, other }
@@ -25,7 +46,7 @@ final class ProjectFolder {
             }
         }
 
-        fileprivate func isSame(as other: Entry) -> Bool {
+        func isSame(as other: Entry) -> Bool {
             status.st_ino == other.status.st_ino && status.st_dev == other.status.st_dev
         }
     }
@@ -46,6 +67,14 @@ final class ProjectFolder {
 
     private init(descriptor: Int32) { self.descriptor = descriptor }
     deinit { close(descriptor) }
+
+    var identity: Identity {
+        get throws {
+            var found = stat()
+            guard fstat(descriptor, &found) == 0 else { throw Failure.system("folder", code: errno) }
+            return Identity(volume: Int(found.st_dev), file: Int(found.st_ino))
+        }
+    }
 
     /// The folder in it with this name. A link is an error, wherever it leads.
     func open(_ name: String, creating: Bool = false) throws -> ProjectFolder {
@@ -94,22 +123,25 @@ final class ProjectFolder {
         // Out of the way first, so that nobody reaches it while it is emptied.
         let aside = Self.temporaryName()
         guard renameat(descriptor, name, descriptor, aside) == 0 else { throw Failure.system(name, code: errno) }
+        var hasRemoved = false
         do {
-            try removeTree(aside)
+            try removeTree(aside, hasRemoved: &hasRemoved)
         } catch {
-            _ = burin_rename_without_replacing(descriptor, aside, descriptor, name)
-            throw error
+            let isBack = burin_rename_without_replacing(descriptor, aside, descriptor, name) == 0
+            guard hasRemoved || !isBack else { throw error }
+            throw Failure.partlyRemoved(name, rest: isBack ? name : aside, reason: error.localizedDescription)
         }
     }
 
-    private func removeTree(_ name: String) throws {
+    private func removeTree(_ name: String, hasRemoved: inout Bool) throws {
         let folder = try open(name)
         for entryName in try folder.names() {
             if try folder.entry(entryName)?.kind == .folder {
-                try folder.removeTree(entryName)
+                try folder.removeTree(entryName, hasRemoved: &hasRemoved)
             } else if unlinkat(folder.descriptor, entryName, 0) != 0 {
                 throw Failure.system(entryName, code: errno)
             }
+            hasRemoved = true
         }
         guard unlinkat(descriptor, name, AT_REMOVEDIR) == 0 else { throw Failure.system(name, code: errno) }
     }
@@ -269,6 +301,12 @@ final class ProjectFolder {
 
     private let path: String
     init(path: String) { self.path = path }
+    var identity: Identity {
+        get throws {
+            guard let found = Identity(path: path) else { throw ProjectFile.Failure.system(path, code: ENOENT) }
+            return found
+        }
+    }
     private func full(_ name: String) -> String { (path as NSString).appendingPathComponent(name) }
 
     func open(_ name: String, creating: Bool = false) throws -> ProjectFolder {

@@ -472,6 +472,68 @@ final class ProjectFileTests: XCTestCase {
     }
     #endif
 
+    #if canImport(AppKit)
+    func testTheTrashTellsANewFileFromTheWrongOne() throws {
+        let (root, outside, bin) = (root, outside, base + "/bin")
+        // Another program makes the file again at once. The delete still worked.
+        try ToolPath("real.txt", roots: [root]).moveToTrash { url in
+            try FileManager.default.moveItem(atPath: url.path, toPath: bin)
+            try Data("made again".utf8).write(to: url)
+            return URL(fileURLWithPath: bin)
+        }
+        XCTAssertEqual([read(bin), read(root + "/real.txt")], ["old", "made again"])
+
+        // The wrong one went, and cannot be put back: that has to be said.
+        try fm.createDirectory(atPath: root + "/folder", withIntermediateDirectories: true)
+        try put("inside", root + "/folder/secret.txt")
+        let path = try ToolPath("folder/secret.txt", roots: [root])
+        let losing: (URL) throws -> URL? = { url in
+            try FileManager.default.moveItem(atPath: root + "/folder", toPath: root + "/moved")
+            try FileManager.default.createSymbolicLink(atPath: root + "/folder", withDestinationPath: outside)
+            try FileManager.default.removeItem(at: url)
+            return URL(fileURLWithPath: bin + "-gone")
+        }
+        XCTAssertThrowsError(try path.moveToTrash(with: losing)) { XCTAssertTrue($0.localizedDescription.contains("went to the Trash"), $0.localizedDescription) }
+    }
+    #endif
+
+    /// The system stops reading a name there.
+    func testANulInAPathReachesNoOtherFile() throws {
+        for path in ["real.txt\0.md", root + "/real.txt\0.md"] {
+            XCTAssertThrowsError(try ToolPath(path, roots: [root]))
+        }
+        XCTAssertThrowsError(try ProjectFile.write("new", to: root + "/real.txt\0.md", by: .person()))
+        XCTAssertEqual(read(root + "/real.txt"), "old")
+    }
+
+    func testTheProjectFolderSwappedBeforeItIsOpenedIsNotWritten() throws {
+        let (root, outside) = (root, outside)
+        let swap: @Sendable (ProjectFile.Step) throws -> Void = { step in
+            guard step == .willOpenFolder else { return }
+            try FileManager.default.moveItem(atPath: root, toPath: root + "-moved")
+            try FileManager.default.createSymbolicLink(atPath: root, withDestinationPath: outside)
+        }
+        try ProjectFile.$onStep.withValue(swap) {
+            XCTAssertThrowsError(try ToolPath("secret.txt", roots: [root]).write(Data("new".utf8)))
+        }
+        XCTAssertEqual(read(outside + "/secret.txt"), "secret")
+    }
+
+    func testAHalfDeletedFolderIsReportedAsSuch() throws {
+        let locked = root + "/folder/b"
+        try fm.createDirectory(atPath: locked, withIntermediateDirectories: true)
+        try put("x", root + "/folder/a")
+        try put("x", locked + "/x")
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked) }
+        XCTAssertThrowsError(try ToolPath("folder", roots: [root]).remove()) { error in
+            // The names come in no fixed order, so "a" can still be there.
+            let isPart = error.localizedDescription.contains("Only part")
+            XCTAssertEqual(isPart, read(root + "/folder/a") == nil, error.localizedDescription)
+        }
+        XCTAssertEqual(read(locked + "/x"), "x")
+    }
+
     /// Links inside a deleted folder go with it, and what they lead to stays.
     func testDeletingAFolderForGoodDoesNotFollowLinksInIt() async throws {
         try fm.createDirectory(atPath: root + "/folder/a/b", withIntermediateDirectories: true)

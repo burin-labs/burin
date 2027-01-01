@@ -27,6 +27,7 @@ public final class ToolPath {
 
     /// - Parameter action: what is attempted, for a message: "write", "move a.txt to".
     public init(_ path: String, roots: [String], action: String = "write") throws {
+        try ProjectFile.checkName(path)
         // An empty one would be the whole disk.
         let roots = roots.filter { !$0.isEmpty }
         let raw = path.hasPrefix("/") ? path : (roots.first ?? "") + "/" + path
@@ -42,6 +43,8 @@ public final class ToolPath {
 
         try ProjectFile.onStep?(.willOpenFolder)
         folder = try ProjectFolder(path: place.root)
+        // The path was followed again to open it.
+        guard try folder.identity == place.identity else { throw ProjectFile.Failure.changed(shown) }
         let parents = Array(place.below.dropLast())
         for (index, parent) in parents.enumerated() {
             do {
@@ -121,15 +124,20 @@ public final class ToolPath {
 
     #if canImport(AppKit)
     /// The Trash takes a path, not a held folder. It gets the one the folder has
-    /// at that moment. If someone moved the folder in between, the name is still
+    /// at that moment. If someone moved the folder in between, the item is still
     /// in it afterwards: then what went to the Trash was not meant, and goes back.
     func moveToTrash(with trash: (URL) throws -> URL?) throws {
-        guard try entry() != nil else { throw ProjectFile.Failure.system(shown, code: ENOENT) }
+        guard let item = try entry() else { throw ProjectFile.Failure.system(shown, code: ENOENT) }
         try ProjectFile.onStep?(.willRemove)
         let path = try folder.currentPath() + "/" + name
         let trashed = try trash(URL(fileURLWithPath: path))
-        guard try entry() != nil else { return }
-        if let trashed { try? FileManager.default.moveItem(atPath: trashed.path, toPath: path) }
+        // Another program may have made a new file there since.
+        guard let left = try entry(), left.isSame(as: item) else { return }
+        do {
+            if let trashed { try FileManager.default.moveItem(atPath: trashed.path, toPath: path) }
+        } catch {
+            throw ProjectFile.Failure.trashedOther(shown, other: path)
+        }
         throw ProjectFile.Failure.changed(shown)
     }
     #endif
@@ -162,21 +170,21 @@ public final class ToolPath {
         return names
     }
 
+    private struct Place {
+        let root: String
+        let identity: ProjectFolder.Identity
+        let below: [String]
+    }
+
     /// Splits a path into the project folder it starts in, and the names below.
     /// The project itself may be opened through a link.
-    private static func place(of names: [String], roots: [String]) -> (root: String, below: [String])? {
-        func identity(_ path: String) -> [AnyHashable]? {
-            guard let attributes = try? FileManager.default.attributesOfItem(atPath: ProjectFile.realPath(path) ?? path),
-                  let volume = attributes[.systemNumber] as? Int,
-                  let file = attributes[.systemFileNumber] as? Int else { return nil }
-            return [volume, file]
-        }
-        let identities = Set(roots.compactMap(identity))
+    private static func place(of names: [String], roots: [String]) -> Place? {
+        let identities = Set(roots.compactMap(ProjectFolder.Identity.init(path:)))
         // The outermost one, so that a link further down is seen as a link.
         for count in 0...names.count {
             let prefix = "/" + names.prefix(count).joined(separator: "/")
-            if let found = identity(prefix), identities.contains(found) {
-                return (prefix, Array(names.dropFirst(count)))
+            if let found = ProjectFolder.Identity(path: prefix), identities.contains(found) {
+                return Place(root: prefix, identity: found, below: Array(names.dropFirst(count)))
             }
         }
         return nil
