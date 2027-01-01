@@ -39,6 +39,9 @@ struct EditorView: View {
     @State var pendingAddRootRequest: WorkspaceRootMountRequest?
     @State var pendingReanchorRequest: WorkspaceReanchorRequest?
     @State var tabBarOverflows = false
+    /// Whether the run menu gives its "No configuration" text up for the tabs.
+    @State var isRunMenuCompact = false
+    @State var runMenuTextWidth: CGFloat = 0
     @State var projectLandingSuggestions: [String] = []
     /// True while a project open is still running its off-actor scans, so the
     /// landing screen can say so instead of the window looking hung (bc#6610).

@@ -1276,7 +1276,7 @@
 "Files: %lld" = "文件：%1$lld";
 "Files: %lld, +%lld / -%lld" = "文件：%1$lld，+%2$lld / -%3$lld";
 "Fill %lld/%lld" = "填写 %1$lld/%2$lld";
-"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day." = "补全仓库描述中的空缺。默认关闭；每个项目每天的模型调用上限为 $0.25。";
+"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model." = "补全仓库描述中的空缺。默认关闭；每个项目每天的模型调用上限为 $0.25。打开受信任的项目时，文件名、路径和简短摘录会发送给所选模型。";
 "Filter" = "过滤";
 "Filter files..." = "过滤文件...";
 "Filter locals" = "过滤本地项";
@@ -1299,7 +1299,6 @@
 "Findings" = "发现";
 "Fingerprint" = "指纹";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "精确请求的指纹。重放的调用必须与之匹配。点击可复制。";
-"Finish or stop the current run before forgetting its history." = "在忘记其历史记录之前，请先完成或停止当前运行。";
 "Finish setup without opening the demo project" = "完成设置而不打开演示项目";
 "Finished" = "已完成";
 "Finishing dictation" = "正在结束听写";
@@ -1815,6 +1814,7 @@
 "New Terminal Tab" = "新终端标签页";
 "New approval requests will appear here." = "新的审批请求将显示在此处。";
 "New chat" = "新聊天";
+"Outline" = "大纲";
 "Switch conversation" = "切换对话";
 "New file" = "新建文件";
 "New name" = "新名称";
@@ -2015,7 +2015,6 @@
 "OAuth secret reference" = "OAuth 密钥引用";
 "OK" = "好";
 "OTLP endpoint:" = "OTLP 终结点：";
-"OUTLINE" = "大纲";
 "OUTPUT" = "输出";
 "Objective" = "目标";
 "Occurrences" = "出现次数";
@@ -3222,11 +3221,12 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "此模型选择和已保存的 API 密钥会与 Burin 终端以及这台 Mac 上的无头运行共享。";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "此模型当前处于活动状态，但 Burin 无法将其保存以供将来会话使用：%1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "此模型在这台 Mac 上运行。不会向提供方发送任何内容，也没有按令牌计费。";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "这将从此 Mac 上永久移除此项目保存的会话、工具结果、差异和提示词历史。";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "这将从此 Mac 上永久移除此项目保存的会话、工具结果、差异和提示词历史。此项目中仍在进行的回复将被停止。";
 "This persona produces no typed handoffs." = "此角色不会生成键入式交接内容。";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "此姿态拒绝所选模型：目录记录显示它会使用 API 流量进行训练，而且没有提供停止该行为的控制项。请选择其他模型发送请求。";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "此项目推荐扩展（%1$lld）：%2$@。打开“扩展”→“市场”以查看。";
 "This project requires the following tools:" = "此项目需要以下工具：";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "此项目的历史记录仍在使用中，因此未删除任何内容。请稍候再试。";
 "This recording is empty." = "此录制为空。";
 "This name is in use, so it opens under a new one." = "此名称已被使用，因此会以新名称打开。";
 "This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back." = "此文件已打开，并有其他未保存的更改。恢复会替换这些更改，使用“撤销”可以找回。";
@@ -3942,7 +3942,7 @@
 "Live rule diagnostics" = "实时规则诊断";
 "Run workspace rule packs as inline diagnostics and quick fixes." = "将工作区规则包作为行内诊断和快速修复运行。";
 "Fill gaps with a model" = "用模型补全缺失内容";
-"Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac." = "在你开启之前保持关闭。云端模型会收到简短的文件摘录；本地模型留在这台 Mac 上。";
+"Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac." = "在你开启之前保持关闭。打开受信任的项目时，文件名、路径和简短摘录会发送给所选模型。本地模型留在这台 Mac 上。";
 "Keep for this project" = "为此项目保留";
 "Don’t keep" = "不保留";
 "Not kept yet" = "尚未保留";
@@ -3987,6 +3987,8 @@
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "无法加载此聊天的消息。消息仍保存在这台 Mac 上。";
 "“%@” could not be deleted. It is still saved on this Mac." = "无法删除“%@”。它仍保存在这台 Mac 上。";
 "“%@” could not be renamed." = "无法重命名“%@”。";
+"The goal could not be saved." = "无法保存目标。";
+"The rating could not be saved." = "无法保存评价。";
 "Loading messages…" = "正在加载消息…";
 "Breakpoints aren't available in %@ files because this file type is not executable." = "%@ 文件不可执行，因此无法使用断点。";
 "This tab is pinned. Unpin it to close it." = "此标签页已固定。取消固定后才能关闭。";

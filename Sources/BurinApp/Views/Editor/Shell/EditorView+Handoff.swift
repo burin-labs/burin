@@ -27,8 +27,9 @@ extension EditorView {
     func seedPendingHandoffIfNeeded(for workspace: Workspace) {
         guard let envelope = HandoffLaunchStore.shared.consume(for: workspace) else { return }
         let targetName = URL(fileURLWithPath: envelope.targetPrimaryPath, isDirectory: true).lastPathComponent
-        conversation.chatHistory.createConversation(title: "Handoff: \(targetName)")
+        let chat = conversation.chatHistory.createConversation(title: "Handoff: \(targetName)")
         conversation.seedHandoff(envelope)
+        conversation.savedConversationID = chat
         openEditorLocation(from: envelope, in: workspace)
         showLLMPanel = true
     }

@@ -1276,7 +1276,7 @@
 "Files: %lld" = "파일: %1$lld";
 "Files: %lld, +%lld / -%lld" = "파일: %1$lld개, +%2$lld / -%3$lld";
 "Fill %lld/%lld" = "%1$lld/%2$lld 채우기";
-"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day." = "저장소 설명의 빈칸을 채웁니다. 기본적으로 꺼져 있으며, 모델 호출은 프로젝트당 하루 $0.25로 제한됩니다.";
+"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model." = "저장소 설명의 빈칸을 채웁니다. 기본적으로 꺼져 있으며, 모델 호출은 프로젝트당 하루 $0.25로 제한됩니다. 신뢰하는 프로젝트를 열면 파일 이름, 경로, 짧은 발췌가 선택한 모델로 전송됩니다.";
 "Filter" = "필터";
 "Filter files..." = "파일 필터링...";
 "Filter locals" = "로컬 필터링";
@@ -1299,7 +1299,6 @@
 "Findings" = "발견 사항";
 "Fingerprint" = "지문";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "정확한 요청의 지문입니다. 재생된 호출은 이 값과 일치해야 합니다. 클릭하여 복사하세요.";
-"Finish or stop the current run before forgetting its history." = "기록을 잊기 전에 현재 실행을 완료하거나 중지하세요.";
 "Finish setup without opening the demo project" = "데모 프로젝트를 열지 않고 설정 완료";
 "Finished" = "완료됨";
 "Finishing dictation" = "받아쓰기 종료 중";
@@ -1815,6 +1814,7 @@
 "New Terminal Tab" = "새 터미널 탭";
 "New approval requests will appear here." = "새 승인 요청이 여기에 표시됩니다.";
 "New chat" = "새 채팅";
+"Outline" = "개요";
 "Switch conversation" = "대화 전환";
 "New file" = "새 파일";
 "New name" = "새 이름";
@@ -2015,7 +2015,6 @@
 "OAuth secret reference" = "OAuth 비밀 참조";
 "OK" = "확인";
 "OTLP endpoint:" = "OTLP 엔드포인트:";
-"OUTLINE" = "개요";
 "OUTPUT" = "출력";
 "Objective" = "목표";
 "Occurrences" = "발생 횟수";
@@ -3222,11 +3221,12 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "이 모델 선택과 저장된 API 키는 이 Mac의 Burin 터미널 및 헤드리스 실행과 공유됩니다.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "이 모델은 활성 상태이지만, Burin이 이후 세션을 위해 저장할 수 없었습니다: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "이 모델은 이 Mac에서 실행됩니다. 공급자에게는 아무것도 전송되지 않으며 토큰당 비용도 없습니다.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "이 Mac에서 이 프로젝트의 저장된 세션, 도구 결과, 차이점, 프롬프트 기록을 영구적으로 제거합니다.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "이 Mac에서 이 프로젝트의 저장된 세션, 도구 결과, 차이점, 프롬프트 기록을 영구적으로 제거합니다. 이 프로젝트에서 아직 진행 중인 답변은 중지됩니다.";
 "This persona produces no typed handoffs." = "이 페르소나는 입력된 인계 내용을 생성하지 않습니다.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "이 설정은 선택한 모델을 거부합니다. 카탈로그에는 해당 모델이 API 트래픽으로 학습한다는 기록이 있으며, 이를 중지할 수 있는 제어 기능이 없습니다. 요청을 보내려면 다른 모델을 선택하세요.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "이 프로젝트는 확장(%1$lld)을 권장합니다: %2$@. 검토하려면 Extensions → Marketplace를 여세요.";
 "This project requires the following tools:" = "이 프로젝트에는 다음 도구가 필요합니다:";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "이 프로젝트의 기록이 아직 사용 중이어서 아무것도 삭제되지 않았습니다. 잠시 후 다시 시도하세요.";
 "This recording is empty." = "이 녹음은 비어 있습니다.";
 "This name is in use, so it opens under a new one." = "이 이름은 이미 사용 중이므로 새 이름으로 엽니다.";
 "This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back." = "이 파일은 저장되지 않은 다른 변경 사항이 있는 상태로 열려 있습니다. 복원하면 그 내용이 바뀌며, 실행 취소로 되돌릴 수 있습니다.";
@@ -3942,7 +3942,7 @@
 "Live rule diagnostics" = "실시간 규칙 진단";
 "Run workspace rule packs as inline diagnostics and quick fixes." = "작업 공간 규칙 팩을 인라인 진단과 빠른 수정으로 실행합니다.";
 "Fill gaps with a model" = "빈 부분을 모델로 채우기";
-"Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac." = "켜기 전까지는 꺼져 있습니다. 클라우드 모델은 짧은 파일 발췌를 받고, 로컬 모델은 이 Mac에서만 실행됩니다.";
+"Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac." = "켜기 전까지는 꺼져 있습니다. 신뢰하는 프로젝트를 열면 파일 이름, 경로, 짧은 발췌가 선택한 모델로 전송됩니다. 로컬 모델은 이 Mac에서만 실행됩니다.";
 "Keep for this project" = "이 프로젝트에 유지";
 "Don’t keep" = "유지 안 함";
 "Not kept yet" = "아직 유지 안 함";
@@ -3987,6 +3987,8 @@
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "이 채팅의 메시지를 불러올 수 없습니다. 메시지는 이 Mac에 그대로 저장되어 있습니다.";
 "“%@” could not be deleted. It is still saved on this Mac." = "‘%@’을(를) 삭제할 수 없습니다. 이 Mac에 그대로 저장되어 있습니다.";
 "“%@” could not be renamed." = "‘%@’의 이름을 변경할 수 없습니다.";
+"The goal could not be saved." = "목표를 저장할 수 없습니다.";
+"The rating could not be saved." = "평가를 저장할 수 없습니다.";
 "Loading messages…" = "메시지를 불러오는 중…";
 "Breakpoints aren't available in %@ files because this file type is not executable." = "%@ 파일은 실행할 수 없는 형식이므로 중단점을 사용할 수 없습니다.";
 "This tab is pinned. Unpin it to close it." = "이 탭은 고정되어 있습니다. 닫으려면 고정을 해제하세요.";

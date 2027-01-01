@@ -151,8 +151,10 @@ impl ModelPickerAvailability {
 /// One catalog-derived model-picker row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelPickerEntry {
-    /// Stable selector handle. For catalog aliases this is the alias name.
+    /// Stable handle. For a concrete model this is its first alias name.
     pub selector: String,
+    /// Every alias name of a concrete model; empty for a preset.
+    pub aliases: Vec<String>,
     /// Primary row text.
     pub label: String,
     /// Secondary row text with provider/model/catalog facts.

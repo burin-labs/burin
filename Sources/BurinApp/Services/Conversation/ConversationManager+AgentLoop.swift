@@ -42,7 +42,7 @@ extension ConversationManager {
         let userContent = userEntry?.userTurnContent
         var promptMessageId = userEntry?.id.uuidString
         var sessionStart = localAgentSessionStart()
-        let historyContext = usesChatHistorySessionGoal && chatHistory.isFor(ownerRoot) ? chatHistory.activeBindingContext() : nil
+        let historyContext = chatHistory.isFor(ownerRoot) ? chatHistory.bindingContext(for: savedChatID) : nil
         let modelRegistry = ModelRegistry.shared
         // The reply writes to the store, which a clean-up keeps for itself.
         await ProjectServices.existing(at: ownerRoot)?.chatHistory.cleanUp?.makeWay()

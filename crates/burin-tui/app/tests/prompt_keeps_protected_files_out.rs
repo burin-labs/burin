@@ -8,6 +8,9 @@ mod reasoning_provider;
 
 use std::path::{Path, PathBuf};
 
+// Without it, a run inside this test program can start no Git.
+burin_tui_engine::process_guardian_test_fixture!();
+
 const KEPT: &str = "made-up-value-nobody-uses";
 
 fn write_project(project: &Path, rules: bool, env_file: impl Fn(&Path)) {
@@ -116,9 +119,12 @@ fn save_caption(project: &Path) {
     std::fs::write(folder.join("entries.json"), shard.to_string()).unwrap();
 }
 
-/// Asks for a caption of `main.rs` and returns the new requests. Each quotes
-/// the folder's saved caption.
-fn caption_requests(project: &Path, provider: &reasoning_provider::Provider) -> String {
+/// Asks for captions of `paths` and returns what the provider received.
+fn caption_requests(
+    project: &Path,
+    provider: &reasoning_provider::Provider,
+    paths: serde_json::Value,
+) -> String {
     let before = provider.requests().len();
     let outcome = burin_tui_headless::engine_driver::run_pipeline_once(
         project.to_str().unwrap(),
@@ -128,7 +134,8 @@ fn caption_requests(project: &Path, provider: &reasoning_provider::Provider) -> 
             .into_owned(),
         "",
         serde_json::json!({
-            "paths": [{"path": "main.rs", "kind": "file"}],
+            "paths": paths,
+            "repository_above": false,
             "settings": {
                 "enabled": true,
                 "model": "groq:openai/gpt-oss-120b",
@@ -136,12 +143,73 @@ fn caption_requests(project: &Path, provider: &reasoning_provider::Provider) -> 
             },
             "budget_status": "reserved",
         }),
+        // The mode in which the Mac app starts every pipeline.
+        Some("code"),
         std::time::Duration::from_secs(30),
         std::time::Duration::from_secs(60),
     );
     let sent = serde_json::to_string(&provider.requests()[before..]).unwrap();
-    assert!(sent.contains("main.rs"), "{outcome:?}");
+    assert!(provider.requests().len() > before, "{outcome:?}");
     sent
+}
+
+/// Asks for captions of a picture, its folder and every file in it. The
+/// picture's request names its neighbours, the folder's request its entries.
+fn assert_captions_leave_files_out(
+    project: &Path,
+    provider: &reasoning_provider::Provider,
+    repository: bool,
+) {
+    let folder = if repository { "tracked" } else { "plain" };
+    let files = [
+        ".env",
+        ".hidden-notes",
+        "deploy.key",
+        "entwürfe.md",
+        "ignored-notes.md",
+        "logo.png",
+        "open.md",
+        "plan.txt",
+    ];
+    std::fs::create_dir(project.join(folder)).unwrap();
+    for name in files {
+        std::fs::write(project.join(folder).join(name), format!("{KEPT} {name}\n")).unwrap();
+    }
+    std::fs::write(project.join(folder).join("open.md"), "short\n").unwrap();
+    if repository {
+        std::fs::write(
+            project.join(".gitignore"),
+            "ignored-notes.md\nentwürfe.md\n",
+        )
+        .unwrap();
+        for arguments in [
+            vec!["init", "-q"],
+            vec!["add", "-f", "tracked/.env", "tracked/deploy.key"],
+        ] {
+            let status = std::process::Command::new("git")
+                .args(&arguments)
+                .current_dir(project)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {arguments:?}");
+        }
+    }
+    let mut paths = vec![serde_json::json!({"path": folder, "kind": "dir"})];
+    for name in files {
+        paths.push(serde_json::json!({"path": format!("{folder}/{name}"), "kind": "file"}));
+    }
+    let sent = caption_requests(project, provider, paths.into());
+    for name in ["logo.png", "open.md"] {
+        assert!(sent.contains(name), "{folder}: control, {name} is sent");
+    }
+    for name in [".env", "deploy.key", "plan.txt"] {
+        assert!(!sent.contains(name), "{folder}: {name}");
+    }
+    // Only a repository can say what it ignores, and that a hidden file is not.
+    assert_eq!(sent.contains(".hidden-notes"), repository, "{folder}");
+    for name in ["ignored-notes.md", "entwürfe.md"] {
+        assert_eq!(sent.contains(name), !repository, "{folder}: {name}");
+    }
 }
 
 #[test]
@@ -179,7 +247,8 @@ fn text_saved_under_other_rules_never_reaches_a_request() {
 
     let sends_it = || {
         save_caption(&project);
-        caption_requests(&project, &provider).contains(KEPT)
+        let main = serde_json::json!([{"path": "main.rs", "kind": "file"}]);
+        caption_requests(&project, &provider, main).contains(KEPT)
     };
     assert!(!sends_it(), "saved before the format had a version");
     assert!(sends_it(), "control: text saved under these rules is used");
@@ -190,6 +259,8 @@ fn text_saved_under_other_rules_never_reaches_a_request() {
     )
     .unwrap();
     assert!(!sends_it(), "saved before the rules changed");
+    assert_captions_leave_files_out(&project, &provider, false);
+    assert_captions_leave_files_out(&project, &provider, true);
 }
 
 /// Files of the run that hold the text, other than the two that started with it.

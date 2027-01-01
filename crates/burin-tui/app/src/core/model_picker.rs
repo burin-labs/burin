@@ -314,19 +314,19 @@ fn landing_items(
         }
         let id = format!("{MODEL_PREFIX}{}", entry.selector);
         let detail = entry.detail.clone();
-        items.push(
-            PickerItem::with_badge_detail(
-                id.clone(),
-                entry.label.clone(),
-                entry.badge.clone(),
-                detail,
-            )
-            .with_keywords(entry.keywords.clone()),
-        );
+        let mut item = PickerItem::with_badge_detail(
+            id.clone(),
+            entry.label.clone(),
+            entry.badge.clone(),
+            detail,
+        )
+        .with_keywords(entry.keywords.clone());
+        item.aliases = entry.aliases;
+        items.push(item);
         choices.insert(
             id,
             ModelPickerChoice::Selector {
-                selector: entry.selector,
+                selector: entry.served_route,
                 label: entry.label,
             },
         );
@@ -467,6 +467,34 @@ mod tests {
                     .iter()
                     .any(|label| label.contains("GPT-OSS") || label.contains("120")),
                 "query {query:?} should find Groq OSS row, got {labels:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_model_has_one_row_however_many_names_it_has() {
+        let readiness = PickerHostReadiness {
+            configured_providers: ["fixture".into()].into_iter().collect(),
+        };
+        let mut catalog = catalog();
+        let mut second = catalog.aliases[0].clone();
+        second.name = "quick-one".into();
+        catalog.aliases.push(second);
+        let mut state = ModelPickerState::with_readiness(catalog, readiness, None);
+        let rows = |state: &ModelPickerState| {
+            let items = state.landing().filtered_items();
+            items.iter().filter(|item| item.label == "Small").count()
+        };
+        assert_eq!(rows(&state), 1);
+        for name in ["fixture-small", "quick-one"] {
+            state.landing_mut().set_query(name);
+            assert_eq!(rows(&state), 1, "{name}");
+            assert_eq!(
+                state.confirm(),
+                Some(ModelPickerChoice::Selector {
+                    selector: "fixture:small".into(),
+                    label: "Small".into(),
+                })
             );
         }
     }

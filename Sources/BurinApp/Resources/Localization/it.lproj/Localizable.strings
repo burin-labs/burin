@@ -1276,7 +1276,7 @@
 "Files: %lld" = "File: %1$lld";
 "Files: %lld, +%lld / -%lld" = "File: %1$lld, +%2$lld / -%3$lld";
 "Fill %lld/%lld" = "Compila %1$lld/%2$lld";
-"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day." = "Completa le lacune nelle descrizioni del repository. Disattivato per impostazione predefinita; le chiamate al modello sono limitate a $0.25 per progetto al giorno.";
+"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model." = "Completa le lacune nelle descrizioni del repository. Disattivato per impostazione predefinita; le chiamate al modello sono limitate a $0.25 per progetto al giorno. Quando apri un progetto attendibile, nomi dei file, percorsi e brevi estratti vengono inviati al modello scelto.";
 "Filter" = "Filtra";
 "Filter files..." = "Filtra file...";
 "Filter locals" = "Filtra locali";
@@ -1299,7 +1299,6 @@
 "Findings" = "Risultati";
 "Fingerprint" = "Impronta";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Impronta della richiesta esatta. Una chiamata ripetuta deve corrisponderle. Fai clic per copiare.";
-"Finish or stop the current run before forgetting its history." = "Termina o arresta l'esecuzione corrente prima di dimenticarne la cronologia.";
 "Finish setup without opening the demo project" = "Completa la configurazione senza aprire il progetto demo";
 "Finished" = "Terminato";
 "Finishing dictation" = "Completamento della dettatura";
@@ -1815,6 +1814,7 @@
 "New Terminal Tab" = "Nuova scheda del terminale";
 "New approval requests will appear here." = "Le nuove richieste di approvazione appariranno qui.";
 "New chat" = "Nuova chat";
+"Outline" = "Struttura";
 "Switch conversation" = "Cambia conversazione";
 "New file" = "Nuovo file";
 "New name" = "Nuovo nome";
@@ -2015,7 +2015,6 @@
 "OAuth secret reference" = "Riferimento al segreto OAuth";
 "OK" = "OK";
 "OTLP endpoint:" = "Endpoint OTLP:";
-"OUTLINE" = "STRUTTURA";
 "OUTPUT" = "OUTPUT";
 "Objective" = "Obiettivo";
 "Occurrences" = "Occorrenze";
@@ -3222,11 +3221,12 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "Questa scelta del modello e le chiavi API salvate sono condivise con il terminale Burin e con le esecuzioni headless su questo Mac.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "Questo modello è attivo, ma Burin non è riuscito a salvarlo per le sessioni future: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "Questo modello gira su questo Mac. Non viene inviato nulla a un provider e non c’è alcun costo per token.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "Questo rimuove in modo permanente da questo Mac le sessioni salvate, i risultati degli strumenti, i diff e la cronologia dei prompt di questo progetto.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "Questo rimuove in modo permanente da questo Mac le sessioni salvate, i risultati degli strumenti, i diff e la cronologia dei prompt di questo progetto. Le risposte ancora in corso in questo progetto verranno interrotte.";
 "This persona produces no typed handoffs." = "Questa persona non produce passaggi di consegne digitati.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Questa postura rifiuta il modello selezionato: il catalogo indica che si addestra sul traffico API e non offre alcun controllo per impedirlo. Scegli un altro modello per inviare richieste.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Questo progetto consiglia estensioni (%1$lld): %2$@. Apri Estensioni → Marketplace per esaminarle.";
 "This project requires the following tools:" = "Questo progetto richiede i seguenti strumenti:";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "La cronologia di questo progetto è ancora in uso, quindi non è stato eliminato nulla. Attendi un momento e riprova.";
 "This recording is empty." = "Questa registrazione è vuota.";
 "This name is in use, so it opens under a new one." = "Questo nome è già in uso, quindi il file si apre con un nome nuovo.";
 "This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back." = "Questo file è aperto con altre modifiche non salvate. Il ripristino le sostituisce, e con Annulla puoi recuperarle.";
@@ -3942,7 +3942,7 @@
 "Live rule diagnostics" = "Diagnostica delle regole in tempo reale";
 "Run workspace rule packs as inline diagnostics and quick fixes." = "Esegue i pacchetti di regole dello spazio di lavoro come diagnostica in linea e correzioni rapide.";
 "Fill gaps with a model" = "Colma le lacune con un modello";
-"Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac." = "Disattivato finché non lo attivi. I modelli cloud ricevono brevi estratti dei file; i modelli locali restano su questo Mac.";
+"Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac." = "Disattivato finché non lo attivi. Quando apri un progetto attendibile, nomi dei file, percorsi e brevi estratti vengono inviati al modello scelto. I modelli locali restano su questo Mac.";
 "Keep for this project" = "Mantieni per questo progetto";
 "Don’t keep" = "Non mantenere";
 "Not kept yet" = "Non ancora mantenuta";
@@ -3987,6 +3987,8 @@
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "Impossibile caricare i messaggi di questa chat. Sono ancora salvati su questo Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "Impossibile eliminare “%@”. È ancora salvato su questo Mac.";
 "“%@” could not be renamed." = "Impossibile rinominare “%@”.";
+"The goal could not be saved." = "Impossibile salvare l’obiettivo.";
+"The rating could not be saved." = "Impossibile salvare la valutazione.";
 "Loading messages…" = "Caricamento dei messaggi…";
 "Breakpoints aren't available in %@ files because this file type is not executable." = "I punti di interruzione non sono disponibili nei file %@ perché questo tipo di file non è eseguibile.";
 "This tab is pinned. Unpin it to close it." = "Questa scheda è bloccata. Sganciala per chiuderla.";

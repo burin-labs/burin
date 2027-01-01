@@ -780,7 +780,7 @@ extension EditorView {
     func launchPreferredRunConfiguration() {
         guard canLaunchProjectCommand() else { return }
         let manager = RunConfigurationManager.shared
-        guard let config = manager.configurationToRun(activeFilePath: selectedFilePath) else {
+        guard let config = manager.configurationToRun(in: fileSystem.rootPath, activeFilePath: selectedFilePath) else {
             // Where one is made.
             if fileSystem.rootPath == nil { NSSound.beep() } else { showRunConfigurationEditor = true }
             return

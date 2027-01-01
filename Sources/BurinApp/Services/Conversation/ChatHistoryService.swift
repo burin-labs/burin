@@ -365,13 +365,30 @@ final class ChatHistoryService: ObservableObject {
     let canonicalTimelineHydrations = PassthroughSubject<BindingContext, Never>()
     var canonicalTimelineHydrationIDs: [UUID: UUID] = [:]
     /// A deletion on its way, for every pane and window of the project.
-    struct Deletion {
-        let chatID: UUID
+    @MainActor
+    final class Deletion {
+        /// Nil for every chat of the project.
+        let chatID: UUID?
         let sessionID: String?
         let stage: DeletionStage
+        /// Turns that panes stopped for it. They may write until they have ended.
+        var stoppedTurns: [Task<Void, Never>] = []
+        /// Goal commands that Harn has not finished yet.
+        var goalWrites: [Task<Void, Never>] = []
+
+        init(chatID: UUID?, sessionID: String?, stage: DeletionStage) {
+            self.chatID = chatID
+            self.sessionID = sessionID
+            self.stage = stage
+        }
+
+        func covers(_ chat: UUID) -> Bool { chatID == nil || chatID == chat }
     }
     enum DeletionStage: Equatable { case started, finished(wasOpen: Bool) }
     let deletions = PassthroughSubject<Deletion, Never>()
+    /// Deletions the store has not answered yet. Anything written to one of their
+    /// chats would bring it back.
+    @Published private(set) var waitingDeletions: [Deletion] = []
     enum UnreadState { case reading, failed }
 
     /// Chats with stored messages that are not in `conversations` yet. They
@@ -526,11 +543,15 @@ final class ChatHistoryService: ObservableObject {
     /// store has removed it. `deletions` tells everyone who shows it.
     func deleteConversation(id: UUID) {
         let chat = conversation(id: id), sessionID = chat?.canonicalSessionID
-        deletions.send(.init(chatID: id, sessionID: sessionID, stage: .started))
+        let started = Deletion(chatID: id, sessionID: sessionID, stage: .started)
+        deletions.send(started)
         guard let chat, let sessionID else { return removeRow(id: id) }
+        waitingDeletions.append(started)
         let retry: @MainActor () -> Void = { [weak self] in self?.deleteConversation(id: id) }
         Task {
+            defer { waitingDeletions.removeAll { $0 === started } }
             do {
+                for write in started.goalWrites { await write.value }
                 try await write { try await $0.deleteCanonicalSession(sessionID: sessionID) }
             } catch {
                 chatHistoryLogger.error(
@@ -571,14 +592,19 @@ final class ChatHistoryService: ObservableObject {
         guard isFor(expectedProjectRoot) else {
             throw NativeHistoryRetentionError.operationSuperseded
         }
-        let receipt = try await NativeHistoryRetention.clear(projectRoot: projectRoot)
+        let started = Deletion(chatID: nil, sessionID: nil, stage: .started)
+        deletions.send(started)
+        waitingDeletions.append(started)
+        defer { waitingDeletions.removeAll { $0 === started } }
+        await cleanUp?.makeWay()
+        let receipt = try await NativeHistoryRetention.clear(
+            projectRoot: projectRoot,
+            afterTurns: started.stoppedTurns + started.goalWrites
+        )
         SpotlightIndexingService.shared.removeAllConversations(projectRoot: projectRoot)
         // A reload keeps chats the store does not list, and these were deleted.
-        let deleted = conversations
         conversations = []
-        for chat in deleted {
-            deletions.send(.init(chatID: chat.id, sessionID: chat.canonicalSessionID, stage: .finished(wasOpen: false)))
-        }
+        deletions.send(.init(chatID: nil, sessionID: nil, stage: .finished(wasOpen: false)))
         activeConversationId = nil
         await loadConversations()
         resumableConversationId = nil

@@ -134,6 +134,7 @@ final class ChatHistoryReloadTests: XCTestCase {
     func testRewindInASideChatNeverTargetsTheMainChat() async throws {
         try await open()
         let main = history.createConversation(title: "Main")
+        await settle()
         let row = try XCTUnwrap(history.conversations.firstIndex { $0.id == main })
         history.conversations[row].history = SavedConversationHistory(
             source: .harnProjection, harnSessionId: "main-session", workspaceRoot: project.path
