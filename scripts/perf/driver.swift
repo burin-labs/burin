@@ -502,7 +502,10 @@ final class Session {
         // The list is ordered front to back; menu bar and Dock layers are 20 up.
         for window in all where window.layer >= 0 && window.layer < 20 && area(window.frame) > 100 {
             if window.owner == pid { break }
-            if window.frame.intersects(main.frame) { throw Failure("another app's window covers the app") }
+            if window.frame.intersects(main.frame) {
+                let name = NSRunningApplication(processIdentifier: window.owner)?.localizedName ?? "process \(window.owner)"
+                throw Failure("another app's window covers the app: \(name), \(window.frame)")
+            }
         }
         if let pointer, let actual = CGEvent(source: nil)?.location,
            abs(actual.x - pointer.x) > 3 || abs(actual.y - pointer.y) > 3 {
@@ -1155,6 +1158,7 @@ final class Session {
     func raise(_ command: [String: Any]) throws -> [String: Any] {
         guard let all = read(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement],
               let index = command["index"] as? Int, all.indices.contains(index) else { throw Failure("there is no such window") }
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
         AXUIElementPerformAction(all[index], kAXRaiseAction as CFString)
         AXUIElementSetAttributeValue(all[index], kAXMainAttribute as CFString, kCFBooleanTrue)
         usleep(700_000)
