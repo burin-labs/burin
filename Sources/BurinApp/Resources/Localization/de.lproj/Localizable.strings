@@ -664,7 +664,6 @@
 "Choose a model" = "Wählen Sie ein Modell";
 "Choose a model size and how much time it spends reasoning." = "Wähle eine Modellgröße und wie viel Zeit es mit Denken verbringt.";
 "Choose a model to continue." = "Wählen Sie ein Modell, um fortzufahren.";
-"Choose a name before creating this file on disk." = "Wählen Sie einen Namen, bevor Sie diese Datei auf dem Datenträger erstellen.";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "Wählen Sie eine Voreinstellung, die steuert, welche Editorfunktionen standardmäßig sichtbar sind. Sie können einzelne Funktionen unten überschreiben.";
 "Choose a project folder to start browsing files" = "Wählen Sie einen Projektordner, um mit dem Durchsuchen von Dateien zu beginnen";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "Wählen Sie eine Aufgabe aus, um ihre Zeitleiste, Ergebniszusammenfassung und erzeugten Artefakte zu prüfen.";
@@ -1118,7 +1117,6 @@
 "Edit jumps" = "Edit-Sprünge";
 "Edit keybindings.json" = "keybindings.json bearbeiten";
 "Edit source code. Multi-cursor selections are announced as they change." = "Quellcode bearbeiten. Mehrfachcursor-Auswahlen werden angekündigt, wenn sie sich ändern.";
-"Edit the file name before the first save" = "Den Dateinamen vor dem ersten Speichern bearbeiten";
 "Edit with Assistant..." = "Mit Assistant bearbeiten...";
 "Edit with the assistant" = "Mit dem Assistant bearbeiten";
 "Edited" = "Bearbeitet";
@@ -2735,8 +2733,6 @@
 "Sandboxed" = "In Sandbox ausgeführt";
 "Save" = "Speichern";
 "Save All" = "Alle speichern";
-"Save File" = "Datei speichern";
-"Save New File" = "Neue Datei speichern";
 "Save all" = "Alle speichern";
 "Save changes" = "Änderungen speichern";
 "Save edit" = "Bearbeitung speichern";

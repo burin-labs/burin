@@ -495,7 +495,7 @@ extension EditorView {
 
         Button(L10n.Common.save) {
             if openDocuments[path] != nil {
-                Task { await saveDocument(at: path) }
+                saveDocument(at: path)
             }
         }
         .keyboardShortcut("s", modifiers: .command)

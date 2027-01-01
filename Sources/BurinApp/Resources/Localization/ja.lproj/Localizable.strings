@@ -664,7 +664,6 @@
 "Choose a model" = "モデルを選択";
 "Choose a model size and how much time it spends reasoning." = "モデルサイズと、推論に費やす時間を選択します。";
 "Choose a model to continue." = "続行するモデルを選択してください。";
-"Choose a name before creating this file on disk." = "このファイルをディスク上に作成する前に名前を選んでください。";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "既定で表示されるエディター機能を制御するプリセットを選択してください。下で個々の機能を上書きできます。";
 "Choose a project folder to start browsing files" = "ファイルの閲覧を始めるためのプロジェクトフォルダを選択してください";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "タイムライン、結果の要約、生成された成果物を確認するには、タスクを選択してください。";
@@ -1118,7 +1117,6 @@
 "Edit jumps" = "編集ジャンプ";
 "Edit keybindings.json" = "keybindings.json を編集";
 "Edit source code. Multi-cursor selections are announced as they change." = "ソースコードを編集します。マルチカーソルの選択は、変更されるたびに通知されます。";
-"Edit the file name before the first save" = "最初の保存前にファイル名を編集";
 "Edit with Assistant..." = "アシスタントで編集...";
 "Edit with the assistant" = "アシスタントで編集";
 "Edited" = "編集済み";
@@ -2735,8 +2733,6 @@
 "Sandboxed" = "サンドボックス化済み";
 "Save" = "保存";
 "Save All" = "すべて保存";
-"Save File" = "ファイルを保存";
-"Save New File" = "新規ファイルを保存";
 "Save all" = "すべて保存";
 "Save changes" = "変更を保存";
 "Save edit" = "編集を保存";

@@ -663,7 +663,6 @@
 "Choose a model" = "Выберите модель";
 "Choose a model size and how much time it spends reasoning." = "Выберите размер модели и сколько времени она тратит на рассуждение.";
 "Choose a model to continue." = "Выберите модель, чтобы продолжить.";
-"Choose a name before creating this file on disk." = "Выберите имя, прежде чем создавать этот файл на диске.";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "Выберите пресет, который задаёт, какие функции редактора видны по умолчанию. Ниже можно переопределить отдельные функции.";
 "Choose a project folder to start browsing files" = "Выберите папку проекта, чтобы начать просмотр файлов";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "Выберите задачу, чтобы посмотреть её временную шкалу, сводку результата и созданные артефакты.";
@@ -1117,7 +1116,6 @@
 "Edit jumps" = "Редактировать переходы";
 "Edit keybindings.json" = "Редактировать keybindings.json";
 "Edit source code. Multi-cursor selections are announced as they change." = "Редактирование исходного кода. Выделения с несколькими курсорами озвучиваются по мере изменения.";
-"Edit the file name before the first save" = "Редактировать имя файла до первого сохранения";
 "Edit with Assistant..." = "Редактировать с помощью Assistant...";
 "Edit with the assistant" = "Редактировать с помощью помощника";
 "Edited" = "Изменено";
@@ -2735,8 +2733,6 @@
 "Sandboxed" = "В песочнице";
 "Save" = "Сохранить";
 "Save All" = "Сохранить всё";
-"Save File" = "Сохранить файл";
-"Save New File" = "Сохранить новый файл";
 "Save all" = "Сохранить всё";
 "Save changes" = "Сохранить изменения";
 "Save edit" = "Сохранить правку";

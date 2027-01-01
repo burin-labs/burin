@@ -664,7 +664,6 @@
 "Choose a model" = "모델 선택";
 "Choose a model size and how much time it spends reasoning." = "모델 크기와 추론에 사용하는 시간을 선택합니다.";
 "Choose a model to continue." = "계속하려면 모델을 선택하세요.";
-"Choose a name before creating this file on disk." = "디스크에 이 파일을 만들기 전에 이름을 선택하세요.";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "기본적으로 표시될 편집기 기능을 제어하는 프리셋을 선택하세요. 아래에서 개별 기능을 재정의할 수 있습니다.";
 "Choose a project folder to start browsing files" = "파일 탐색을 시작할 프로젝트 폴더를 선택하세요";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "타임라인, 결과 요약, 생성된 아티팩트를 확인할 작업을 선택하세요.";
@@ -1118,7 +1117,6 @@
 "Edit jumps" = "점프 편집";
 "Edit keybindings.json" = "keybindings.json 편집";
 "Edit source code. Multi-cursor selections are announced as they change." = "소스 코드를 편집합니다. 멀티 커서 선택은 변경될 때마다 알림으로 표시됩니다.";
-"Edit the file name before the first save" = "첫 저장 전에 파일 이름을 편집하세요";
 "Edit with Assistant..." = "Assistant로 편집...";
 "Edit with the assistant" = "Assistant와 함께 편집";
 "Edited" = "편집됨";
@@ -2735,8 +2733,6 @@
 "Sandboxed" = "샌드박스됨";
 "Save" = "저장";
 "Save All" = "모두 저장";
-"Save File" = "파일 저장";
-"Save New File" = "새 파일 저장";
 "Save all" = "모두 저장";
 "Save changes" = "변경 사항 저장";
 "Save edit" = "편집 저장";

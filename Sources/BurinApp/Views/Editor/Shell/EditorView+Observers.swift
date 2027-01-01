@@ -185,20 +185,6 @@ extension EditorView {
 
     private var bodyWithSavePresentation: some View {
         bodyWithSetupPresentation
-        .sheet(isPresented: $showFirstSavePrompt) {
-            FirstSavePromptView(
-                fileName: $firstSaveFileName,
-                onCancel: {
-                    cancelTabClosures()
-                    showFirstSavePrompt = false
-                    firstSaveDraftPath = nil
-                    firstSaveShouldCloseAfter = false
-                },
-                onSubmit: {
-                    Task { await completeFirstSavePrompt() }
-                }
-            )
-        }
         .sheet(isPresented: $showGitCommit) {
             GitCommitView(gitService: gitService)
         }
