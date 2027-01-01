@@ -36,6 +36,8 @@ async fn answer(multiple: bool, inputs: Vec<AppInput>) -> String {
     )
     .expect("frame");
     assert!(app.approval.is_some() && app.composer.is_empty());
+    app.composer
+        .attach_image("image/png", "QUJD", 3, "clipboard");
 
     let (keys, key_rx) = unbounded_channel();
     for input in inputs {
@@ -65,6 +67,7 @@ async fn answer(multiple: bool, inputs: Vec<AppInput>) -> String {
     .expect("run core");
 
     assert_eq!(app.composer.text(), "half a message", "the draft is back");
+    assert_eq!(app.composer.images().len(), 1, "with the pasted image");
     let reply = replies.try_recv().expect("one answer");
     assert_eq!(reply["id"], json!(31));
     assert!(replies.try_recv().is_err(), "only one answer");

@@ -84,6 +84,22 @@ impl App {
         self.fire_notification(NotificationEvent::NeedsInput, 0);
     }
 
+    /// Bring back the message that was being written, with any image pasted
+    /// while the question was open: an answer is text and cannot carry it.
+    pub(super) fn restore_draft_behind_question(&mut self) {
+        let Some(draft) = self.draft_behind_question.take() else {
+            return;
+        };
+        for image in std::mem::replace(&mut self.composer, draft).images() {
+            self.composer.attach_image(
+                &image.mime_type,
+                &image.data_base64,
+                image.byte_len,
+                &image.source,
+            );
+        }
+    }
+
     /// Show on the card what Enter would send now.
     pub(super) fn show_question_answer(&mut self) {
         let typed = self.composer.text();

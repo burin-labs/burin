@@ -172,9 +172,7 @@ impl App {
     pub(in crate::core) fn take_pending_approval(&mut self) -> Option<PendingApproval> {
         let pending = self.approval.take()?;
         self.approval_answered_at = Some(tokio::time::Instant::now());
-        if let Some(draft) = self.draft_behind_question.take() {
-            self.composer = draft;
-        }
+        self.restore_draft_behind_question();
         self.timeline.end_tool_approval_waits();
         Some(pending)
     }
