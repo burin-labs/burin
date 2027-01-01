@@ -174,6 +174,25 @@ final class DocumentSyntaxTests: XCTestCase {
         )
     }
 
+    /// A full parse whose own colors counted as doubtful would start the next
+    /// one, for as long as the file is open.
+    func testOneFullParseFollowsAPauseAndThenNoMore() {
+        let range = NSRange(location: 0, length: 40)
+        for (language, start) in [
+            ("md", "```swift\nlet first = 1\n```\n" + String(repeating: "Some *text*.\n", count: 20)),
+            ("php", "<p>Row</p>\n<?php $value = call(1); ?>\n" + String(repeating: "<b>text</b>\n", count: 20)),
+            ("html", "<p>Row</p>\n<script>\nlet value = 1;\n</script>\n" + String(repeating: "<b>text</b>\n", count: 20))
+        ] {
+            let syntax = DocumentSyntax(longestWait: 30, pause: 0.01)
+            XCTAssertNotNil(syntax.spans(for: start, language: language, in: range, viewer: viewer))
+            let code = start + "x"
+            XCTAssertNotNil(syntax.spans(for: code, language: language, in: range, viewer: viewer))
+            TestWait.until("the full parse, \(language)") { fullParses(of: code) > 0 }
+            // Each turn is as long as the pause, so another parse would show.
+            XCTAssertEqual(TestWait.steady("the number of full parses", turns: 30) { fullParses(of: code) }, 1, language)
+        }
+    }
+
     /// Typing that resumes during the full parse after a pause gets its colors
     /// at once.
     func testAKeyDoesNotWaitForTheFullParseAfterAPause() async {
