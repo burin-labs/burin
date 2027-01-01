@@ -8,15 +8,11 @@ import {
 // Harn-owned enrichment target detection, entry point discovery, and metadata
 // lifecycle state machine. Replaces Swift-side policy in ProjectContext,
 // ProjectEnrichment, and ProjectLifecycle.
-import { as_int, parse_json_or_nil } from "../types/coerce"
+import { parse_json_or_nil } from "../types/coerce"
 import { ScanResult, scan_result_from_value } from "../types/host-adapter"
 import { select_files_to_show, text_to_show } from "./file-access"
-import {
-  host_context_digest_manifest,
-  host_context_digests_are_usable,
-  host_metadata_get,
-} from "./metadata"
-import { host_file_exists, host_list_entries, host_read_text } from "./workspace"
+import { host_metadata_get } from "./metadata"
+import { host_list_entries, host_read_text } from "./workspace"
 
 // ── Enrichment targets ──────────────────────────────────────────────
 /** One bounded file excerpt used to ground enrichment. */
@@ -486,45 +482,6 @@ pub fn metadata_ready_state(store: dict) -> string {
   // Check for classification/readyState in the root entry
   const classification = store?.classification ?? {}
   return classification?.readyState ?? ""
-}
-
-/**
- * Ensure context-digest files exist, regenerating when missing.
- * The legacy per-directory digests live under `.burin/context-digests/`;
- * the `project.generate_skills` RPC op keeps its historical name but
- * writes into the new path via `ContextDigestGenerator`.
- */
-pub fn ensure_skills_exist(harness: Harness) -> int {
-  if !host_context_digests_are_usable() {
-    return as_int(harness.project.generate_skills({}))
-  }
-  // Project-root-anchored existence check: raw `harness.fs.exists` resolves the
-  // relative `.burin/...` path against the VM cwd, which is NOT the project root
-  // on the headless eval surface, so the digest manifest would read "missing"
-  // and trigger a needless regeneration against the wrong tree.
-  if !host_file_exists(harness, ".burin/context-digests/manifest.json") {
-    return as_int(harness.project.generate_skills({}))
-  }
-  const manifest = host_context_digest_manifest(harness)
-  if len(manifest?.artifacts ?? []) == 0 {
-    return as_int(harness.project.generate_skills({}))
-  }
-  const entries = host_list_entries(harness, ".burin/context-digests")
-  let skill_count: int = 0
-  for entry in entries {
-    const name = entry.name
-    if name.ends_with(".md") {
-      skill_count = skill_count + 1
-    }
-  }
-  if skill_count == 0 {
-    harness.project.generate_skills({})
-  }
-  const artifact_count = len(manifest?.artifacts ?? [])
-  if skill_count != artifact_count {
-    return as_int(harness.project.generate_skills({}))
-  }
-  return skill_count
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────

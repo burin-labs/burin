@@ -1,5 +1,4 @@
 import { with_capability_fixtures } from "std/testing"
-import "../../pipelines/lib/context/prompt-format"
 import {
   apply_selected_helper_model,
   apply_selected_model,

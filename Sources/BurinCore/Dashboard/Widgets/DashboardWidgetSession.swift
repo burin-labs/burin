@@ -51,10 +51,6 @@ public actor DashboardWidgetSession {
         }
     }
 
-    public func clearBlockedEvents() {
-        blockedEvents.removeAll()
-    }
-
     public enum DecodeOutcome: Equatable, Sendable {
         case ok(DashboardWidgetBridgeRequest)
         case blocked(DashboardWidgetBridgeBlocked)

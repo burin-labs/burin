@@ -176,10 +176,6 @@ public struct AgentHandoffArtifact: Codable, Sendable, Equatable {
         return Self.iso8601Date(from: value)
     }
 
-    public var firstSourceReceipt: AgentHandoffReceiptLink? {
-        receiptLinks.first
-    }
-
     public var transcriptSummary: String {
         let targetName = targetLabel.isEmpty ? "unknown" : targetLabel
         let taskText = AgentHandoffRedactor.redacted(task)

@@ -120,8 +120,6 @@ public final class PatternLearningSnapshotReader {
         self.fileManager = fileManager
     }
 
-    public var memoryEventsPath: String { memoryEventsURL.path }
-
     public var acceptedSkillRootPath: String {
         URL(fileURLWithPath: projectRoot, isDirectory: true)
             .appendingPathComponent(".claude", isDirectory: true)

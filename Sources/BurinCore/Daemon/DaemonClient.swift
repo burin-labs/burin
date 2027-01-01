@@ -224,10 +224,6 @@ public class DaemonClient {
         return response.error == nil
     }
 
-    public func notifyFileChanged(path: String) -> DaemonResponse? {
-        send(method: DaemonMethod.fileChanged, params: ["path": .string(path)])
-    }
-
     public func workspaceCall(
         capability: String,
         op: String,

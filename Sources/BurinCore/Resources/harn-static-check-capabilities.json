@@ -221,7 +221,6 @@
     "shadow"
   ],
   "workspace": [
-    "append_jsonl",
     "compare_swap_text",
     "create_directory",
     "delete",

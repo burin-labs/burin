@@ -23,18 +23,6 @@ final class ConnectorRecoveryTests: XCTestCase {
         }
     }
 
-    func testInlineBlockerMessageUsesGenericRecoveryCopy() throws {
-        let report = try loadFixture()
-        let message = try XCTUnwrap(ConnectorRecoveryRenderer.inlineBlockerMessage(from: report))
-
-        let blockers = ConnectorRecoveryRenderer.rows(from: report).filter { !$0.isUsable }
-        XCTAssertGreaterThanOrEqual(blockers.count, 3)
-        for row in blockers.prefix(3) {
-            XCTAssertTrue(message.contains(row.id))
-            XCTAssertTrue(message.contains(row.actionLabel))
-        }
-    }
-
     func testFriendlyManifestNameResolvesWithoutAHostAliasTable() throws {
         let json = """
         {
@@ -60,50 +48,6 @@ final class ConnectorRecoveryTests: XCTestCase {
         XCTAssertEqual(ConnectorRecoveryRenderer.connectorID(matching: "Google", in: report), "google_workspace")
         XCTAssertEqual(ConnectorRecoveryRenderer.connectorID(matching: "google_workspace", in: report), "google_workspace")
         XCTAssertNil(ConnectorRecoveryRenderer.connectorID(matching: "Other", in: report))
-    }
-
-    func testSetupPlanRendererUsesHarnContract() throws {
-        let json = """
-        {
-          "schema_version": 1,
-          "connector": "github",
-          "service": {
-            "name": "GitHub",
-            "description": "Repositories, issues, and pull requests."
-          },
-          "installed": true,
-          "manifest": "harn.toml",
-          "auth_type": "oauth",
-          "flow": "browser",
-          "required_scopes": ["repo", "workflow"],
-          "required_secrets": [],
-          "setup_command": ["harn", "connect", "setup", "--connector", "github"],
-          "validation_command": ["harn", "connect", "status", "--json"],
-          "health_checks": [],
-          "recovery": {
-            "missing_auth": "Open OAuth and approve the requested scopes."
-          },
-          "steps": [
-            {
-              "id": "oauth",
-              "title": "Open OAuth",
-              "command": ["harn", "connect", "setup", "--connector", "github"],
-              "body": "Approve repo and workflow scopes."
-            }
-          ]
-        }
-        """
-        let plan = try JSONDecoder().decode(HarnConnectorSetupPlan.self, from: Data(json.utf8))
-        let lines = ConnectorSetupPlanRenderer.lines(from: plan)
-
-        XCTAssertTrue(lines.contains("GitHub: installed"))
-        XCTAssertTrue(lines.contains("Repositories, issues, and pull requests."))
-        XCTAssertTrue(lines.contains("auth: oauth"))
-        XCTAssertTrue(lines.contains("required scopes: repo, workflow"))
-        XCTAssertTrue(lines.contains("Open OAuth"))
-        XCTAssertTrue(lines.contains("  command: harn connect setup --connector github"))
-        XCTAssertTrue(lines.contains("  Approve repo and workflow scopes."))
-        XCTAssertTrue(lines.contains("validate: harn connect status --json"))
     }
 
     func testRecoveryDoesNotExposeInternalSecretNames() {
@@ -236,24 +180,6 @@ final class ConnectorRecoveryTests: XCTestCase {
         XCTAssertFalse(row.actionLabel.isEmpty)
     }
 
-    func testSetupPlanDoesNotExposeInternalSecretNames() throws {
-        let json = """
-        {
-          "schema_version": 1,
-          "connector": "duffel",
-          "installed": true,
-          "auth_type": "api_key",
-          "required_secrets": ["duffel/test-access-token"]
-        }
-        """
-        let plan = try JSONDecoder().decode(HarnConnectorSetupPlan.self, from: Data(json.utf8))
-
-        let lines = ConnectorSetupPlanRenderer.lines(from: plan)
-
-        XCTAssertTrue(lines.contains("credentials: required"))
-        XCTAssertFalse(lines.joined(separator: " ").contains("test-access-token"))
-    }
-
     func testBrowserSetupUsesOnlyHarnDerivedSecretFreeLaunchCommand() throws {
         let json = """
         {
@@ -286,9 +212,6 @@ final class ConnectorRecoveryTests: XCTestCase {
             plan.nativeSetupMethod,
             .browser(arguments: ["connect", "google_workspace", "--json"])
         )
-        let rendered = ConnectorSetupPlanRenderer.lines(from: plan).joined(separator: "\n")
-        XCTAssertTrue(rendered.contains("oauth client id can be read from: GOOGLE_OAUTH_CLIENT_ID"))
-        XCTAssertFalse(rendered.contains("PLACEHOLDER"))
 
         let altered = json.replacingOccurrences(
             of: "[\"harn\", \"connect\", \"google_workspace\", \"--json\"]",
