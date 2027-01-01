@@ -374,9 +374,9 @@ class ModelRegistry: ObservableObject {
     /// runtime could not be read, which says nothing about what it serves.
     /// Explicit choices remain pinned.
     func reconcileLocalModelInventory(provider: LLMProviderType, installed: [String]?) {
-        localModelInventory = installed.map {
-            ProviderRegistry.LocalModelInventory([provider.harnName: $0])
-        } ?? .unknown
+        let inventory = installed.map { ProviderRegistry.LocalModelInventory([provider.harnName: $0]) } ?? .unknown
+        guard inventory != localModelInventory else { return }
+        localModelInventory = inventory
         installedLocalModel = nil
         selectedLocalModelStatus = nil
         selectionRevision &+= 1
@@ -418,14 +418,22 @@ class ModelRegistry: ObservableObject {
         } while isLoadingCatalog && !Task.isCancelled
     }
 
+    /// A pass mostly finds what it found before, and every value it publishes
+    /// redraws the assistant.
+    private func set<Value: Equatable>(_ path: ReferenceWritableKeyPath<ModelRegistry, Value>, to value: Value) {
+        if self[keyPath: path] != value { self[keyPath: path] = value }
+    }
+
     private func reconcileSelectionPass() async {
         let revision = selectionRevision
-        isLoadingCatalog = true
+        set(\.isLoadingCatalog, to: true)
         do {
             try await catalogLoader()
             guard selectionRevision == revision, !Task.isCancelled else { return }
-            builtInModels = Self.loadModelsFromConfig(registry: providerRegistry)
             let identity = providerRegistry.defaultSelectionIdentity
+            if lastResolvedCatalog == nil || lastResolvedCatalog != identity {
+                builtInModels = Self.loadModelsFromConfig(registry: providerRegistry)
+            }
             let defaults = try await readProviderDefaults(from: providerRegistry)
             guard isCurrent(revision: revision, catalog: identity) else { return }
             providerDefaults = defaults
@@ -438,7 +446,7 @@ class ModelRegistry: ObservableObject {
                 )
             } else { observed = nil }
             guard isCurrent(revision: revision, catalog: identity) else { return }
-            installedLocalModel = observed == true ? local.flatMap(projectDefaultModel) : nil
+            set(\.installedLocalModel, to: observed == true ? local.flatMap(projectDefaultModel) : nil)
             if selectionPreference == .automatic {
                 try await reconcileAutomaticSelection(revision: revision, catalog: identity, local: local)
             }
@@ -448,25 +456,25 @@ class ModelRegistry: ObservableObject {
             )
             let recommended = try await providerRegistry.recommendedLocalModel()
             guard isCurrent(revision: revision, catalog: identity) else { return }
-            selectedLocalModelStatus = selectedInstalled.map { installed in
+            set(\.selectedLocalModelStatus, to: selectedInstalled.map { installed in
                 SelectedLocalModelStatus(
                     model: selected,
                     membership: localMembership(of: selected, installed: installed, local: local, recommended: recommended)
                 )
-            }
+            })
             if !Task.isCancelled {
-                isLoadingCatalog = false
-                catalogSelectionError = nil
+                set(\.isLoadingCatalog, to: false)
+                set(\.catalogSelectionError, to: nil)
                 lastResolvedCatalog = identity
             }
         } catch ProviderRegistry.DefaultSelectionError.catalogChanged {
             return
         } catch {
             guard selectionRevision == revision, !Task.isCancelled else { return }
-            isLoadingCatalog = false
-            installedLocalModel = nil
-            selectedLocalModelStatus = nil
-            catalogSelectionError = error.localizedDescription
+            set(\.isLoadingCatalog, to: false)
+            set(\.installedLocalModel, to: nil)
+            set(\.selectedLocalModelStatus, to: nil)
+            set(\.catalogSelectionError, to: error.localizedDescription)
         }
     }
 

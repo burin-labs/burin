@@ -246,6 +246,29 @@ extension ModelRegistryTests {
         XCTAssertEqual(registry.selectionPreference, .user)
     }
 
+    /// The assistant asks the local server often, and redraws for each change.
+    func testTheSameReportFromALocalServerChangesNothing() async throws {
+        let registry = ModelRegistry(
+            defaults: defaults, providerRegistry: ProviderRegistry.bundledCatalogRegistry(), modelSelectionPath: modelSelectionPath
+        )
+        await registry.waitForSelection()
+        var changes = 0
+        let watch = registry.objectWillChange.sink { changes += 1 }
+        defer { watch.cancel() }
+
+        registry.reconcileLocalModelInventory(provider: .ollama, installed: nil)
+        await registry.waitForSelection()
+        XCTAssertEqual(changes, 0, "no server answered before either")
+
+        registry.reconcileLocalModelInventory(provider: .ollama, installed: ["devstral-small-2:24b"])
+        await registry.waitForSelection()
+        XCTAssertEqual(registry.selectedModelId, "devstral-small-2:24b")
+        changes = 0
+        registry.reconcileLocalModelInventory(provider: .ollama, installed: ["devstral-small-2:24b"])
+        await registry.waitForSelection()
+        XCTAssertEqual(changes, 0)
+    }
+
     func testUnusableSavedChoiceIsKeptAndAnInstalledModelIsOffered() async throws {
         let catalog = ProviderRegistry.bundledCatalogRegistry()
         let registry = ModelRegistry(
