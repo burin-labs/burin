@@ -19,10 +19,14 @@ final class TwoWindowEditingTests: XCTestCase {
         try autoreleasepool {
             let window = try MountedEditorWindow(files: ["first.txt": "one\n"])
             XCTAssertTrue(window.wait { window.fileSystem.rootPath != nil }, "the project never opened")
-            window.open("first.txt")
+            let file = window.path("first.txt")
+            // A window answers this once it has started, so it closes with everything in place.
+            window.services.take(.openFile(path: file, projectPath: window.directory.path))
+            XCTAssertTrue(window.wait { window.services.conversation.activeFilePath == file }, "the file never opened")
             services = window.services
             // The hook that lets a test drive the app holds the last window.
             EditorAutomationRuntime.resetForTests()
+            window.closeKeepingViews()
             window.close()
         }
         let end = Date().addingTimeInterval(15)
