@@ -7,7 +7,6 @@ import {
   with_scenario,
   with_temp_dir,
 } from "std/testing"
-import "../../pipelines/lib/context/prompt-format"
 import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
 import { install_llm_mock_fixture_text } from "../../pipelines/lib/runtime/llm-mock-fixtures"
 import {
@@ -350,7 +349,7 @@ pipeline test_agent_readonly_callback_stops_on_user_response(harness: Harness, t
         },
       )
       assert(type_of(result) == "dict", "read-only user_response branch should return a dict")
-      assert(result?.stop ?? false, "read-only user_response branch should stop the loop")
+      assert(result?.stop, "read-only user_response branch should stop the loop")
     },
   )
 }
