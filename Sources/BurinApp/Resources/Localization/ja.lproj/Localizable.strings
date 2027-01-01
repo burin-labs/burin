@@ -3002,6 +3002,7 @@
 "In US dollars. When a session reaches this amount, the agent stops. Raise the limit, then send a message to continue. A reply that is already running keeps the old limit." = "米ドル単位です。セッションがこの金額に達すると、エージェントは停止します。続けるには、上限を引き上げてからメッセージを送信してください。実行中の返信には以前の上限が適用されます。";
 "Limit spending per session" = "セッションごとの使用額を制限";
 "No limit" = "上限なし";
+"Not saved. Enter an amount like %@, without a thousands separator." = "保存されませんでした。桁区切りを使わずに、%@ のように金額を入力してください。";
 "Change spending limit" = "使用上限を変更";
 "Split Down" = "下に分割";
 "Split Editor Down" = "エディタを下に分割";

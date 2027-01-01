@@ -3002,6 +3002,7 @@
 "In US dollars. When a session reaches this amount, the agent stops. Raise the limit, then send a message to continue. A reply that is already running keeps the old limit." = "In dollari statunitensi. Quando una sessione raggiunge questo importo, l'agente si ferma. Aumenta il limite, poi invia un messaggio per continuare. Una risposta già in corso mantiene il limite precedente.";
 "Limit spending per session" = "Limita la spesa per sessione";
 "No limit" = "Nessun limite";
+"Not saved. Enter an amount like %@, without a thousands separator." = "Non salvato. Inserisci un importo come %@, senza separatore delle migliaia.";
 "Change spending limit" = "Modifica limite di spesa";
 "Split Down" = "Dividi in basso";
 "Split Editor Down" = "Dividi l'editor in basso";

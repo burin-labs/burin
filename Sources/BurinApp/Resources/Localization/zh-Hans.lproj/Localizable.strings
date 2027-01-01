@@ -3002,6 +3002,7 @@
 "In US dollars. When a session reaches this amount, the agent stops. Raise the limit, then send a message to continue. A reply that is already running keeps the old limit." = "以美元计。会话达到此金额时，智能体会停止。要继续，请提高上限，然后发送消息。正在进行的回复仍使用原来的上限。";
 "Limit spending per session" = "限制每个会话的消费";
 "No limit" = "无上限";
+"Not saved. Enter an amount like %@, without a thousands separator." = "未保存。请输入类似 %@ 的金额，不要使用千位分隔符。";
 "Change spending limit" = "更改消费上限";
 "Split Down" = "向下拆分";
 "Split Editor Down" = "向下拆分编辑器";

@@ -3002,6 +3002,7 @@
 "In US dollars. When a session reaches this amount, the agent stops. Raise the limit, then send a message to continue. A reply that is already running keeps the old limit." = "미국 달러 기준입니다. 세션이 이 금액에 도달하면 에이전트가 중지됩니다. 계속하려면 한도를 높인 다음 메시지를 보내세요. 이미 진행 중인 답변에는 이전 한도가 적용됩니다.";
 "Limit spending per session" = "세션당 지출 제한";
 "No limit" = "한도 없음";
+"Not saved. Enter an amount like %@, without a thousands separator." = "저장되지 않았습니다. 천 단위 구분 기호 없이 %@처럼 금액을 입력하세요.";
 "Change spending limit" = "지출 한도 변경";
 "Split Down" = "아래로 분할";
 "Split Editor Down" = "편집기 아래로 분할";

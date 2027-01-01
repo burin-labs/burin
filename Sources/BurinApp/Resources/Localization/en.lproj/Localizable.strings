@@ -3002,6 +3002,7 @@
 "In US dollars. When a session reaches this amount, the agent stops. Raise the limit, then send a message to continue. A reply that is already running keeps the old limit." = "In US dollars. When a session reaches this amount, the agent stops. Raise the limit, then send a message to continue. A reply that is already running keeps the old limit.";
 "Limit spending per session" = "Limit spending per session";
 "No limit" = "No limit";
+"Not saved. Enter an amount like %@, without a thousands separator." = "Not saved. Enter an amount like %@, without a thousands separator.";
 "Change spending limit" = "Change spending limit";
 "Split Down" = "Split Down";
 "Split Editor Down" = "Split Editor Down";
