@@ -78,14 +78,9 @@ const ALLOWED_RAW_SPAWNS: &[(&str, usize, &str)] = &[
 /// A `harn` binary is started only through `HarnBinary::command`, which builds a
 /// project-supplied one the same way; no file may construct one raw.
 const REPO_CODE_SPAWNERS: &[&str] = &[
-    "util/src/git_checkpoint.rs",
-    "util/src/worktree_prune.rs",
+    "util/src/project_git.rs",
     "util/src/review_repo_context.rs",
     "util/src/github_context.rs",
-    "host/src/env_diagnosis.rs",
-    "host/src/presence_lease.rs",
-    "permissions/src/local.rs",
-    "permissions/src/permission_policy/trust.rs",
     "util/src/worktree_lifecycle.rs",
     "util/src/local_llama_server.rs",
     "util/src/harn_driver/binary.rs",
@@ -162,7 +157,51 @@ fn every_burin_spawn_of_project_code_withholds_provider_credentials() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A folder that is not trusted yet is read-only, and `project_git` is the one
+/// place that knows how to run Git there.
+#[test]
+fn every_git_call_goes_through_project_git() {
+    let tui_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("util sits in the TUI workspace");
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(tui_root).expect("read TUI workspace") {
+        let krate = entry.expect("dir entry").path();
+        let name = krate.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if krate.join("src").is_dir() && !UNAUDITED_CRATES.contains(&name) {
+            scan_with(&krate.join("src"), tui_root, &git_constructors, &mut found);
+        }
+    }
+    // Tool vocabulary, which starts nothing.
+    found.retain(|path, _| !path.ends_with("_generated.rs"));
+    assert_eq!(
+        found,
+        BTreeMap::from([
+            ("util/src/project_git.rs".to_string(), 3),
+            // Its one launcher applies `limit_project_git`.
+            ("util/src/review_repo_context.rs".to_string(), 6),
+        ]),
+        "build a Git call with burin_tui_util::project_git"
+    );
+}
+
+/// Counts the program name itself, so a helper that is handed it is found too.
+fn git_constructors(source: &str) -> usize {
+    production_lines(source)
+        .map(|line| line.matches("\"git\"").count())
+        .sum()
+}
+
 fn scan(dir: &Path, root: &Path, out: &mut BTreeMap<String, usize>) {
+    scan_with(dir, root, &raw_spawns, out);
+}
+
+fn scan_with(
+    dir: &Path,
+    root: &Path,
+    count_in: &dyn Fn(&str) -> usize,
+    out: &mut BTreeMap<String, usize>,
+) {
     let mut entries: Vec<_> = fs::read_dir(dir)
         .unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
         .map(|entry| entry.expect("dir entry").path())
@@ -172,7 +211,7 @@ fn scan(dir: &Path, root: &Path, out: &mut BTreeMap<String, usize>) {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if path.is_dir() {
             if name != "tests" {
-                scan(&path, root, out);
+                scan_with(&path, root, count_in, out);
             }
             continue;
         }
@@ -184,7 +223,7 @@ fn scan(dir: &Path, root: &Path, out: &mut BTreeMap<String, usize>) {
             continue;
         }
         let source = fs::read_to_string(&path).expect("read source");
-        let count = raw_spawns(&source);
+        let count = count_in(&source);
         if count > 0 {
             let relative = path
                 .strip_prefix(root)
@@ -196,27 +235,29 @@ fn scan(dir: &Path, root: &Path, out: &mut BTreeMap<String, usize>) {
     }
 }
 
-/// Raw constructors in production code: lines before the first inline test
-/// module, skipping comments.
 fn raw_spawns(source: &str) -> usize {
+    production_lines(source)
+        .map(|line| line.matches("Command::new(").count())
+        .sum()
+}
+
+/// The lines before the first inline test module, without comments.
+fn production_lines(source: &str) -> impl Iterator<Item = &str> {
     let lines: Vec<&str> = source.lines().collect();
-    let mut count = 0;
-    for (index, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("#[cfg(")
-            && trimmed.contains("test")
-            && lines
-                .get(index + 1)
-                .is_some_and(|next| is_mod_declaration(next.trim()))
-        {
-            break;
-        }
-        if trimmed.starts_with("//") {
-            continue;
-        }
-        count += line.matches("Command::new(").count();
-    }
-    count
+    let end = (0..lines.len())
+        .find(|index| {
+            let line = lines[*index].trim();
+            line.starts_with("#[cfg(")
+                && line.contains("test")
+                && lines
+                    .get(index + 1)
+                    .is_some_and(|next| is_mod_declaration(next.trim()))
+        })
+        .unwrap_or(lines.len());
+    lines
+        .into_iter()
+        .take(end)
+        .filter(|line| !line.trim().starts_with("//"))
 }
 
 fn is_mod_declaration(line: &str) -> bool {

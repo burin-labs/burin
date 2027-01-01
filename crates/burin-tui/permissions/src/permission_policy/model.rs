@@ -5,7 +5,6 @@ use serde_json::{json, Map, Value};
 
 use burin_tui_util::permissions_config::WildcardRuleLevel;
 
-use crate::sha256::sha256_hex;
 
 // ---- public types ----------------------------------------------------------
 
@@ -591,12 +590,6 @@ pub struct ApprovalMemoryEntry {
     pub rule: Rule,
     pub layer: Layer,
     pub path: PathBuf,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrustLevel {
-    Trusted,
-    Untrusted,
 }
 
 #[cfg(test)]

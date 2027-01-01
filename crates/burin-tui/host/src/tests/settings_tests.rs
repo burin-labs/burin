@@ -200,3 +200,39 @@ fn settings_set_refuses_numbers_outside_the_registry_bounds() {
         json!({ "key": "signals.dispatchIntervalSeconds", "previous": 60, "value": 86400 })
     );
 }
+
+/// A running turn asks this before it lifts the limits it started with.
+#[test]
+fn a_turn_learns_that_its_own_folder_was_trusted() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = EnvGuard::new(&["BURIN_WORKSPACE_TRUST_PATH", "BURIN_TESTING"]);
+    env.set("BURIN_TESTING", "1");
+    env.set("BURIN_WORKSPACE_TRUST_PATH", dir.path().join("trust.json"));
+    let project = dir.path().join("project");
+    let other = dir.path().join("other");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let host = BurinHostResponder::new(project.clone());
+    let trusted = |root: &Path| {
+        let call = json!({ "name": "session.workspace_trusted", "args": { "root": root } });
+        match host.respond("host/call", &call) {
+            HostResponse::Ok(value) => value,
+            other => panic!("the host must answer, got {other:?}"),
+        }
+    };
+    assert_eq!(trusted(&project), json!(false));
+    for folder in [&project, &other] {
+        burin_tui_util::workspace_trust::record_workspace_trust(
+            &folder.to_string_lossy(),
+            burin_tui_util::workspace_trust::TrustDecision::Trust,
+            "2026-12-31T00:00:00Z",
+        )
+        .unwrap();
+    }
+    assert_eq!(trusted(&project), json!(true));
+    assert_eq!(
+        trusted(&other),
+        json!(false),
+        "not the folder of this session"
+    );
+}

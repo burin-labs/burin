@@ -177,6 +177,8 @@ pub mod skill_state;
 pub mod support_report;
 #[rustfmt::skip]
 pub mod support_report_contract_generated;
+pub mod project_git;
+pub mod sha256;
 pub mod test_only_override;
 pub mod test_skip;
 pub mod text;
@@ -189,6 +191,7 @@ pub mod workflow_supervisor;
 pub mod workspace_anchor;
 pub mod workspace_authority;
 pub mod workspace_mode;
+pub mod workspace_trust;
 pub mod worktree_lifecycle;
 pub mod worktree_prune;
 pub mod worktree_sync_manifest;

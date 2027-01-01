@@ -150,6 +150,7 @@ fn fixture_repo() -> tempfile::TempDir {
     git_in(dir, &["remote", "add", "origin", &origin.to_string_lossy()]);
     git_in(dir, &["fetch", "--quiet", "origin"]);
     git_in(dir, &["remote", "set-head", "origin", "main"]);
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.to_string_lossy());
     repo
 }
 
