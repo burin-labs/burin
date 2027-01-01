@@ -67,7 +67,7 @@ final class EditorTabLifetimeTests: XCTestCase {
         until("the text freed") { freeing.wasMain.withLock { $0 } != nil }
         XCTAssertEqual(freeing.wasMain.withLock { $0 }, true, "TextKit's objects must be freed on the main thread")
         XCTAssertNil(closedCoordinator, "the coordinator outlives switching away")
-        XCTAssertNotNil(closedSyntax, "switching away dropped the syntax tree")
+        XCTAssertNotNil(closedSyntax, "switching away dropped the last colors")
 
         NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": path("first.swift")])
         until("the file again") { editor(showing: "first.swift") != nil }

@@ -56,28 +56,24 @@ final class DocumentSyntaxTests: XCTestCase {
         XCTAssertEqual(tree.wasMain.withLock { $0 }, false, "freeing a tree held up the main thread")
     }
 
-    func testClosingAWindowFreesTheTreesOnlyItShowed() throws {
-        let window = try MountedEditorWindow(files: ["only.c": large("int", lines: 300), "both.c": large("long", lines: 300)])
+    func testATreeLastsUntilTheLastWindowWithItsFileCloses() throws {
+        let window = try MountedEditorWindow(files: ["both.c": large("long", lines: 300)])
         defer { window.close() }
         window.settle(1)
-        window.open("only.c")
-        // A request to open a file reaches every window there is by then.
         let other = try MountedEditorWindow(beside: window)
         defer { other.close() }
         other.settle(1)
+        // A request to open a file reaches every window.
         window.open("both.c")
-        let trees = try ["only.c", "both.c"].map { name in
-            try XCTUnwrap(window.services.documents.all[window.path(name)]).syntax
-        }
-        let both = try other.services.documents.open(window.path("both.c"))
-        XCTAssertTrue(both.syntax === trees[1])
-        for (name, tree) in zip(["only.c", "both.c"], trees) { TestWait.until("the tree of \(name)") { hasTree(tree) } }
-        // A second window on a project may open the tabs of the first.
-        other.services.documents.close(window.path("only.c"))
+        TestWait.until("the file in the other window") { other.textView != nil }
+        let syntax = try XCTUnwrap(window.services.documents.all[window.path("both.c")]).syntax
+        XCTAssertTrue(try other.services.documents.open(window.path("both.c")).syntax === syntax)
+        TestWait.until("the tree") { hasTree(syntax) }
         window.closeKeepingFiles()
-        TestWait.until("the closed window's tree freed") { !hasTree(trees[0]) }
         waitForHiddenTime(1)
-        XCTAssertTrue(hasTree(trees[1]), "the other window lost its tree")
+        XCTAssertTrue(hasTree(syntax), "the other window lost its tree")
+        other.closeKeepingFiles()
+        TestWait.until("the closed windows' tree freed") { !hasTree(syntax) }
     }
 
     func testAnAnswerForOlderTextIsNotUsed() {
