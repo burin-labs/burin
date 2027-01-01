@@ -387,6 +387,8 @@ final class UnsavedWorkTests: XCTestCase {
         let reply = Task<Void, Never> { while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) } }
         conversation.agentTask = reply
         conversation.runtimeState.isProcessing = true
+        // Set only once the message field was shown, which a reply doesn't need.
+        conversation.sessionInputs.onWindowClose = nil
 
         window.window.performClose(nil)
         settle(0.5)
