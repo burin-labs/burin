@@ -11,6 +11,9 @@ final class CommandFailureTests: XCTestCase {
     /// Keeps a sheet instead of showing it.
     private final class SheetWindow: NSWindow {
         var shownSheet: NSWindow?
+        /// SwiftUI opens a sheet only in a window that says it is visible.
+        var saysItIsVisible = false
+        override var isVisible: Bool { saysItIsVisible || super.isVisible }
         override func beginSheet(_ sheetWindow: NSWindow, completionHandler: ((NSApplication.ModalResponse) -> Void)?) {
             shownSheet = sheetWindow
         }
@@ -134,13 +137,14 @@ final class CommandFailureTests: XCTestCase {
         }
         let fileSystem = FileSystemModel()
         open(EditorView(
-            initialProjectPath: folder.path, launchOptions: FirstRunLaunchOptions(arguments: []),
+            initialProjectPath: folder.path, launchOptions: FirstRunLaunchOptions(arguments: [], welcomesNewUsers: false),
             services: EditorServices(), fileSystem: fileSystem
         ))
         TestWait.until("the project open") { fileSystem.rootPath != nil }
         TestWait.steady("the window's texts", turns: 30) { texts() }
         manager.configurations = []
         window.shownSheet = nil
+        window.saysItIsVisible = true
 
         NotificationCenter.default.post(name: .runSelectedConfiguration, object: nil)
 
