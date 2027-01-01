@@ -2083,5 +2083,7 @@
   "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.",
   "{summary}. Not removed: {}": "{summary}. Not removed: {0}",
   "{} is a link; replace it with a real folder": "{0} is a link; replace it with a real folder",
-  "{} has files Burin did not write": "{0} has files Burin did not write"
+  "{} has files Burin did not write": "{0} has files Burin did not write",
+  "Burin stopped this reply because the folder is no longer trusted.": "Burin stopped this reply because the folder is no longer trusted.",
+  "A server it started in the background may still be running.": "A server it started in the background may still be running."
 }

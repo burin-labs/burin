@@ -174,6 +174,7 @@ pub mod skill_activation;
 mod skill_activation_dogfood;
 pub mod skill_catalog;
 pub mod skill_state;
+pub mod started_programs;
 #[cfg(feature = "support-report")]
 pub mod support_report;
 #[rustfmt::skip]

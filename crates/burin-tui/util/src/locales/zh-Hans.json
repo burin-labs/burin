@@ -2083,5 +2083,7 @@
   "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "未安装任何更新。如果是下载安装的，请从 https://github.com/burin-labs/burin-releases/releases 获取最新版本，解压适用于你平台的压缩包，然后替换整个已安装的软件包。如果 burin 是通过包管理器安装的，请使用同一个包管理器更新。",
   "{summary}. Not removed: {}": "{summary}。未移除：{0}",
   "{} is a link; replace it with a real folder": "{0} 是链接；请将其替换为真实文件夹",
-  "{} has files Burin did not write": "{0} 包含并非由 Burin 写入的文件"
+  "{} has files Burin did not write": "{0} 包含并非由 Burin 写入的文件",
+  "Burin stopped this reply because the folder is no longer trusted.": "由于该文件夹不再受信任，Burin 已停止此回复。",
+  "A server it started in the background may still be running.": "在后台启动的服务器可能仍在运行。"
 }

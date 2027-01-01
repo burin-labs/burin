@@ -1220,6 +1220,46 @@ fn a_changed_trust_answer_starts_the_engine_again() {
     assert!(!restarts(false, false), "read-only stays read-only");
 }
 
+/// Another window can take trust away while a reply runs here. The reply ends
+/// through the same stop as `/trust revoke`, and the person is told once.
+#[test]
+fn a_reply_stops_when_another_window_takes_trust_away() {
+    let dir = crate::core::tests::canonical_tempdir().unwrap();
+    let ledger = dir.path().join("workspace-trust.json");
+    let env = EnvGuard::new(&["BURIN_TESTING", "BURIN_WORKSPACE_TRUST_PATH"]);
+    env.set("BURIN_TESTING", "1");
+    env.set("BURIN_WORKSPACE_TRUST_PATH", &ledger);
+    let root = dir.path().to_string_lossy().into_owned();
+    use burin_tui_util::workspace_trust::{record_workspace_trust_at, TrustDecision};
+    let now = "2027-01-01T00:00:00Z";
+    record_workspace_trust_at(&ledger, &root, TrustDecision::Trust, now).unwrap();
+    let (transport, mut requests) = ChannelTransport::for_test();
+    let mut app = App::new_with_project_root(root.clone());
+    app.session_id = Some("session".to_string());
+    app.active_prompt_id = Some(1);
+    app.runtime.set_status(AgentStatus::Running);
+
+    assert!(!app.check_workspace_trust(&transport));
+    assert!(
+        requests.try_recv().is_err(),
+        "a trusted folder stops nothing"
+    );
+    record_workspace_trust_at(&ledger, &root, TrustDecision::Forget, now).unwrap();
+    assert!(app.check_workspace_trust(&transport));
+
+    let sent = requests.try_recv().expect("the reply is cancelled");
+    assert!(format!("{sent:?}").contains("session/cancel"), "{sent:?}");
+    assert!(!app.turn_in_flight());
+    assert!(app.restart_harn_requested);
+    app.tell_reply_stopped_for_lost_trust();
+    app.tell_reply_stopped_for_lost_trust();
+    assert!(!app.check_workspace_trust(&transport));
+    let why = "Burin stopped this reply because the folder is no longer trusted.";
+    assert_eq!(app.notice_text(), Some(why));
+    let told = timeline_notices(&app);
+    assert_eq!(told.iter().filter(|row| *row == why).count(), 1, "{told:?}");
+}
+
 /// An explicit read-only answer is recorded, as the IDE records it, so the
 /// shared first-run card does not ask again next session. Esc records nothing.
 #[test]
