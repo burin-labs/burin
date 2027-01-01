@@ -143,6 +143,7 @@ pub mod mutation_receipt;
 pub mod notification_config;
 #[cfg(feature = "notifications")]
 pub mod notification_delivery;
+pub mod open_chats;
 pub mod path_segment;
 pub mod paths;
 pub mod permissions_config;

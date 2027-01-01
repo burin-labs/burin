@@ -1168,6 +1168,7 @@ fn finish_turn_inner(app: &mut App, record_follow_up_metrics: bool, outcome: Tur
     // and never on a user cancel (the user is already present). The config +
     // notifier own the enabled/focus/min-turn gating.
     if had_active_prompt {
+        app.note_shown_chat_is_saved();
         app.clear_turn_steering();
         match &outcome {
             TurnOutcome::Completed => app.fire_notification(

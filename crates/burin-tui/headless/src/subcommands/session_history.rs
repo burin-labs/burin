@@ -46,7 +46,7 @@ pub(super) fn run_clear(project_root: &str, args: &SessionsArgs) -> Result<Value
         return Err(usage_err(&burin_tui_util::localized_format!(
             "sessions clear removes every saved session in this project, along with {}. It cannot be undone. {} {} Re-run with --yes to confirm.",
             history_retention::cleared_with_sessions(),
-            history_retention::clear_reaches_open_conversations(),
+            history_retention::clear_reaches_open_conversations(project_root),
             history_retention::clear_keeps_checkpoints()
         )));
     }
