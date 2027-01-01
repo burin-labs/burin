@@ -153,6 +153,8 @@ impl SampleTerminal {
 
     fn restart_in_session(&mut self, session: &str) {
         self.child.0.kill().unwrap();
+        // Close the PTY before waiting, for the reason given on the fields.
+        self.master = File::open("/dev/null").unwrap();
         self.child.0.wait().unwrap();
         let (master, child) = spawn_terminal(
             self.dirs[0].path(),
