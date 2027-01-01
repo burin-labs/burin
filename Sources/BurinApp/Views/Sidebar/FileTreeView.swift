@@ -451,7 +451,7 @@ private struct SelectedFileOutline: View {
     let outline: DocumentOutline
 
     var body: some View {
-        if !outline.rows.isEmpty {
+        if outline.hasSymbols {
             Divider()
             DocumentOutlineView(outline: outline)
         }

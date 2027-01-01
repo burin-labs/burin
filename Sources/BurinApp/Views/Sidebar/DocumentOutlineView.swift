@@ -50,6 +50,8 @@ struct DocumentOutlineView: View {
                     }
                     .background { OutlineCaretScroller(outline: outline, proxy: proxy) }
                 }
+                .onAppear { outline.listAppeared() }
+                .onDisappear { outline.listDisappeared() }
             }
         }
     }

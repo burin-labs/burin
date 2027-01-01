@@ -171,6 +171,8 @@ final class OutlineHighlight {
 final class DocumentOutline {
     typealias Load = @MainActor (String) async -> [LSPDocumentSymbol]
 
+    private(set) var hasSymbols = false
+    /// Empty while no list shows them.
     private(set) var rows: [OutlineRow] = []
     /// The deepest listed row around the caret.
     private(set) var currentRow: Int?
@@ -187,6 +189,8 @@ final class DocumentOutline {
     @ObservationIgnored private var collapsed: Set<Int> = []
     @ObservationIgnored private var active: Set<Int> = []
     @ObservationIgnored private var highlights: [Int: OutlineHighlight] = [:]
+    /// Lists on screen. A new one can appear before the one it replaces goes.
+    @ObservationIgnored private var lists = 0
 
     /// Counts edits, so an answer about older text is recognised.
     @ObservationIgnored private var version = 0
@@ -200,7 +204,6 @@ final class DocumentOutline {
         let symbols: OutlineContent
         let identifiers: OutlineIdentifiers
         let collapsed: Set<Int>
-        let rows: [OutlineRow]
     }
     @ObservationIgnored private var kept: [Kept] = []
     private static let keptFiles = 10
@@ -231,7 +234,7 @@ final class DocumentOutline {
     func show(_ newPath: String?) {
         guard newPath != path else { return }
         if let path, !symbols.isEmpty {
-            kept.append(Kept(path: path, symbols: symbols, identifiers: identifiers, collapsed: collapsed, rows: rows))
+            kept.append(Kept(path: path, symbols: symbols, identifiers: identifiers, collapsed: collapsed))
             if kept.count > Self.keptFiles { kept.removeFirst() }
         }
         path = newPath
@@ -242,13 +245,11 @@ final class DocumentOutline {
         if let index = kept.firstIndex(where: { $0.path == newPath }) {
             let file = kept.remove(at: index)
             (symbols, identifiers, collapsed) = (file.symbols, file.identifiers, file.collapsed)
-            rows = file.rows
         } else {
             filesShown += 1
             (symbols, identifiers, collapsed) = (OutlineContent(), OutlineIdentifiers(startingAt: filesShown << 32), [])
-            if !rows.isEmpty { rows = [] }
         }
-        followCaret()
+        listSymbols()
         request?.cancel()
         if newPath != nil { ask(after: openingDelay) }
     }
@@ -281,10 +282,19 @@ final class DocumentOutline {
 
     // MARK: - What the outline does
 
+    func listAppeared() {
+        lists += 1
+        if lists == 1 { listSymbols() }
+    }
+
+    func listDisappeared() {
+        lists -= 1
+        if lists == 0 { listSymbols() }
+    }
+
     func toggle(_ id: Int) {
         collapsed.formSymmetricDifference([id])
-        rows = symbols.rows(collapsed: collapsed)
-        followCaret()
+        listSymbols()
     }
 
     func jump(to id: Int) {
@@ -314,29 +324,36 @@ final class DocumentOutline {
             }
             let answer = await load(path)
             guard !Task.isCancelled, asked == version else { return }
-            let (known, collapsed, shown) = (identifiers, collapsed, rows)
+            let (known, collapsed, shown, isListed) = (identifiers, collapsed, rows, lists > 0)
             // A large file has thousands of symbols.
             let built = await Task.detached(priority: .userInitiated) {
                 var identifiers = known
                 let symbols = OutlineContent(answer, identifiers: &identifiers)
-                let rows = symbols.rows(collapsed: collapsed)
+                let rows = isListed ? symbols.rows(collapsed: collapsed) : []
                 return (symbols: symbols, identifiers: identifiers, rows: rows, isSame: rows == shown)
             }.value
             guard !Task.isCancelled, asked == version else { return }
             symbols = built.symbols
             identifiers = built.identifiers
             answeredAt = .now
-            if collapsed != self.collapsed {
-                rows = symbols.rows(collapsed: self.collapsed)
-            } else if !built.isSame {
-                rows = built.rows
+            if collapsed != self.collapsed || isListed != (lists > 0) {
+                listSymbols()
+            } else {
+                listSymbols(built.isSame ? rows : built.rows)
             }
-            followCaret()
         }
     }
 
+    /// Shows the current symbols, whose rows may have been built already.
+    private func listSymbols(_ built: [OutlineRow]? = nil) {
+        if hasSymbols == symbols.isEmpty { hasSymbols.toggle() }
+        let new = built ?? (lists > 0 ? symbols.rows(collapsed: collapsed) : [])
+        if new != rows { rows = new }
+        followCaret()
+    }
+
     private func followCaret() {
-        let around = symbols.listed(around: line - 1, collapsed: collapsed)
+        let around = lists > 0 ? symbols.listed(around: line - 1, collapsed: collapsed) : (all: [], deepest: nil)
         for id in active.subtracting(around.all) { highlights[id]?.isActive = false }
         for id in around.all.subtracting(active) { highlights[id]?.isActive = true }
         active = around.all

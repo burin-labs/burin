@@ -26,6 +26,7 @@ final class DocumentOutlineViewTests: XCTestCase {
             asked += 1
             return answer
         }
+        outline.listAppeared()
         outline.show("/outline.ts")
         wait { !outline.rows.isEmpty || symbols.isEmpty && asked > 0 }
         return outline
@@ -125,6 +126,7 @@ final class DocumentOutlineViewTests: XCTestCase {
     func testAnAnswerAboutOlderTextIsDropped() {
         var reply: CheckedContinuation<[LSPDocumentSymbol], Never>?
         let outline = DocumentOutline(openingDelay: .zero) { _ in await withCheckedContinuation { reply = $0 } }
+        outline.listAppeared()
         outline.show("/outline.ts")
         wait { reply != nil }
         outline.textChanged(in: "/outline.ts", editedLine: 0, lineDelta: 1)
@@ -225,6 +227,71 @@ final class DocumentOutlineViewTests: XCTestCase {
         XCTAssertEqual(entered, 2, "the row the caret left and the one it entered")
     }
     #endif
+
+    // MARK: - The person's place
+
+    func testAnUpdateKeepsTheScrollPositionAndTheHighlight() throws {
+        func functions(from line: Int) -> [LSPDocumentSymbol] {
+            (0..<300).map { symbol("function\($0)", (line + $0 * 4)...(line + $0 * 4 + 2)) }
+        }
+        let outline = outline(functions(from: 0))
+        let window = mount(outline)
+        defer { window.contentView = nil }
+        outline.moveCaret(toLine: 2)
+        settle(window)
+        let list = try XCTUnwrap(scrollView(in: window.contentView))
+        list.contentView.scroll(to: NSPoint(x: 0, y: 3000))
+        list.reflectScrolledClipView(list.contentView)
+        settle(window)
+        let top = try XCTUnwrap(rowsOnScreen(list, window).first)
+        XCTAssertNotEqual(top, "Jump to symbol function0", "the list never scrolled")
+
+        // Two functions were typed above everything, so the caret's own moved down.
+        outline.textChanged(in: "/outline.ts", editedLine: 0, lineDelta: 8)
+        outline.moveCaret(toLine: 10)
+        answer = [symbol("new1", 0...2), symbol("new2", 4...6)] + functions(from: 8)
+        outline.textSettled(in: "/outline.ts")
+        wait { outline.rows.first?.name == "new1" }
+        settle(window)
+
+        XCTAssertEqual(rowsOnScreen(list, window).first, top, "the list moved")
+        XCTAssertGreaterThan(list.contentView.bounds.minY, 3020, "the rows added above were never laid out")
+        let highlighted = outline.rows.filter { outline.highlight(for: $0.id).isActive }.map(\.name)
+        XCTAssertEqual(highlighted, ["function0"])
+        XCTAssertEqual(outline.currentRow, try id("function0", in: outline))
+    }
+
+    private func scrollView(in view: NSView?) -> NSScrollView? {
+        view as? NSScrollView ?? view?.subviews.lazy.compactMap { self.scrollView(in: $0) }.first
+    }
+
+    private func rowsOnScreen(_ list: NSScrollView, _ window: NSWindow) -> [String] {
+        let frame = window.convertToScreen(list.convert(list.bounds, to: nil)).insetBy(dx: 0, dy: 2)
+        guard let content = window.contentView else { return [] }
+        return AccessibilityProbe.texts(in: content, inside: frame).filter { $0.hasPrefix("Jump to symbol") }
+    }
+
+    func testAListThatComesBackShowsTheLatestSymbolsAndTheCaret() throws {
+        let outline = outline([symbol("Class", 0...5, [symbol("a", 1...2)]), symbol("tail", 7...8)])
+        outline.toggle(try id("Class", in: outline))
+        outline.listDisappeared()
+        XCTAssertEqual(outline.rows, [])
+        XCTAssertNil(outline.currentRow)
+        XCTAssertTrue(outline.hasSymbols, "the sidebar must keep the outline's header")
+
+        outline.textChanged(in: "/outline.ts", editedLine: nil, lineDelta: nil)
+        answer = [symbol("new", 0...1), symbol("Class", 2...7, [symbol("a", 3...4)]), symbol("tail", 9...10)]
+        let requests = asked
+        outline.textSettled(in: "/outline.ts")
+        outline.moveCaret(toLine: 10)
+        wait { asked > requests }
+        XCTAssertEqual(outline.scope?.name, "tail")
+        XCTAssertEqual(outline.rows, [], "an answer built rows nobody sees")
+
+        outline.listAppeared()
+        XCTAssertEqual(outline.rows.map(\.name), ["new", "Class", "tail"], "what was collapsed stays collapsed")
+        XCTAssertEqual(outline.currentRow, try id("tail", in: outline))
+    }
 
     // MARK: - VoiceOver
 
