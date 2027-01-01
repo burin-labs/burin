@@ -3973,7 +3973,7 @@
 "“%@” could not be renamed." = "„%@“ konnte nicht umbenannt werden.";
 "Loading messages…" = "Nachrichten werden geladen …";
 "Breakpoints aren't available in %@ files because this file type is not executable." = "In %@-Dateien gibt es keine Haltepunkte, weil dieser Dateityp nicht ausführbar ist.";
-"This tab is pinned. Unpin it to close it." = "Dieser Tab ist angeheftet. Löse ihn, um ihn zu schließen.";
+"This tab is pinned. Unpin it to close it." = "Dieser Tab ist angeheftet. Lösen Sie ihn, um ihn zu schließen.";
 "This project uses prepared answers, not a model." = "Dieses Projekt verwendet vorbereitete Antworten, kein Modell.";
 "Use a real model" = "Echtes Modell verwenden";
 "No file with prepared answers is set." = "Es ist keine Datei mit vorbereiteten Antworten festgelegt.";
