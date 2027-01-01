@@ -62,9 +62,8 @@ fn check_result(call_id: string, status: string, handle: string = "") -> dict {
   }
 }
 
-pipeline test_pending_evidence_round_trip_rejects_bad_records(harness: Harness) {
-  let failed = check_result("check-1", "failed")
-  failed.result.data.test_outcome = {
+fn failed_test_outcome() -> dict {
+  return {
     total: 1,
     passed: 0,
     failed: 1,
@@ -76,6 +75,11 @@ pipeline test_pending_evidence_round_trip_rejects_bad_records(harness: Harness) 
     execution: "executed",
     scope: "test",
   }
+}
+
+pipeline test_pending_evidence_round_trip_rejects_bad_records(harness: Harness) {
+  let failed = check_result("check-1", "failed")
+  failed.result.data.test_outcome = failed_test_outcome()
   const facts = observations(harness, [write_result("edit-1"), failed], rules(), "callback")
   const batch = PendingObservationBatch {observations: facts}
   assert(facts[1]?.command?.test_outcome != nil, "the test counts must reach the saved record")
@@ -123,8 +127,13 @@ pipeline test_late_background_pass_cannot_verify_a_later_edit(harness: Harness) 
 pipeline test_only_a_finished_red_check_is_named_as_failing(harness: Harness) {
   const edit = write_result("edit-1")
   const red = check_result("check-1", "failed")
+  // The test itself failed; its output only quotes a missing program.
+  let quoting = check_result("check-2", "failed")
+  quoting.result.text = "Command failed (exit 1)\nE   assert output == 'command not found'"
+  quoting.result.data.test_outcome = failed_test_outcome()
   const cases = [
     {name: "red", then: [], failed: rules().declared_command},
+    {name: "red, quotes a missing program", then: [quoting], failed: rules().declared_command},
     {name: "green later", then: [check_result("check-2", "succeeded")], failed: ""},
     {name: "running again", then: [check_result("check-2", "running", "handle-2")], failed: ""},
     {name: "cut off by time", then: [check_result("check-2", "timed_out")], failed: ""},

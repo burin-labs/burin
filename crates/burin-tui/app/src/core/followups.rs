@@ -578,7 +578,6 @@ fn verified_command_label(command: &str) -> String {
     truncate_chars(command, 48)
 }
 
-/// The verifier the completion gate held this turn to, when one was declared.
 fn verify_failed_headline(command: &str) -> String {
     burin_tui_util::localized_format!(
         "✗ Verify failed: `{command}` — fix before relying on this turn.",
@@ -590,6 +589,7 @@ fn receipt_failed_check(receipt: &Value) -> Option<String> {
     receipt_command(receipt, "/failed_check")
 }
 
+/// The verifier the completion gate held this turn to, when one was declared.
 fn receipt_verify_command(receipt: &Value) -> Option<String> {
     receipt_command(receipt, "/product_session/declared_verify_command")
 }

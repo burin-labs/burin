@@ -1265,9 +1265,9 @@ gemma-4-31b-it = { capabilities = ["streaming", "thinking"], equivalence_group =
 #
 # A pin has to be on the row. `[[tier_rules]]` are consulted only by
 # `model_tier(id)` for ids with no catalog row of their own; anything reading a
-# catalog *entry*, like the exporter, sees the row's own `tier` or the "mid" default. So the `contains = "qwen3.6"` rule
-# below never reaches these rows: regenerating with the pins removed drops all
-# three to "mid".
+# catalog *entry*, like the exporter, sees the row's own `tier` or the "mid"
+# default. So the `contains = "qwen3.6"` rule below never reaches these rows:
+# regenerating with the pins removed drops all three to "mid".
 #
 # The other reason is gone. Fifteen rows here used to pin `tier = "mid"` so they
 # would not inherit Harn's (accurate) frontier classification, because a paid

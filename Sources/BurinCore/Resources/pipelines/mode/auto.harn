@@ -188,11 +188,12 @@ pub fn run_auto_mode(harness: Harness, extend_tools: ToolRegistryExtension? = ni
   // silently dropped an armed flag — it can never be mis-scored as a model FAIL.
   const _ = host_set_resolved_flags(harness.runtime, resolved_overlay_flag_map(harness))
   // RUN FEATURE AUDIT TRAIL (default-OFF flag `agent.feature_audit_trail`). When
-  // ARMED, report the per-run flag-evaluation records plus
-  // the caller's expected-active manifest, so a post-run audit can catch a feature
-  // that was expected active but resolved OFF, or resolved ON but never FIRED when
-  // its trigger conditions were met. With the flag OFF `build_run_feature_audit_source` returns nil and this
-  // is a no-op, so the run is byte-identical.
+  // ARMED, report the per-run flag-evaluation records plus the caller's
+  // expected-active manifest, so a post-run audit can catch a feature that was
+  // expected active but resolved OFF, or resolved ON but never FIRED when its
+  // trigger conditions were met. With the flag OFF
+  // `build_run_feature_audit_source` returns nil and this is a no-op, so the run
+  // is byte-identical.
   const _ = host_set_feature_audit(harness.runtime, build_run_feature_audit_source(harness))
   const input: dict = host_pipeline_input(harness.env) ?? {}
   const task: string = plan_handoff_task(input, host_task(harness.env))
