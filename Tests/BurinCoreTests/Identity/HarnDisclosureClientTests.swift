@@ -144,8 +144,8 @@ final class HarnDisclosureClientTests: XCTestCase {
         )
     }
 
-    func testProjectTomlOverridesTrailerTemplate() async throws {
-        // A repo can re-word the trailer block via harn.toml
+    func testProjectTomlOverridesTrailerTemplateOnceTrusted() async throws {
+        // A trusted repo can re-word the trailer block via harn.toml
         // (data-not-code) without any recompile. Git-config identities
         // still supply the rendered name/email.
         try """
@@ -158,15 +158,19 @@ final class HarnDisclosureClientTests: XCTestCase {
             encoding: .utf8
         )
         let chain = AuthorChain(human: human, agents: [agent])
-        let disclosure = try XCTUnwrapAsync(
-            await HarnDisclosureClient.render(
-                chain: chain, mode: .human, message: "Subject", projectRoot: root
+        for trust in [WorkspaceTrustLevel.untrusted, .trusted] {
+            WorkspaceTrustStore.shared.setTrustLevel(trust, forProjectRoot: root)
+            let disclosure = try XCTUnwrapAsync(
+                await HarnDisclosureClient.render(
+                    chain: chain, mode: .human, message: "Subject", projectRoot: root
+                )
             )
-        )
-        XCTAssertTrue(
-            disclosure.message.contains("Assisted-by: burin-disclosure"),
-            "harn.toml template overlay should win; got: \(disclosure.message)"
-        )
+            XCTAssertTrue(disclosure.message.contains("Co-Authored-By: Burin Agent"), disclosure.message)
+            XCTAssertEqual(
+                disclosure.message.contains("Assisted-by: burin-disclosure"), trust == .trusted,
+                "\(trust): \(disclosure.message)"
+            )
+        }
     }
 }
 
