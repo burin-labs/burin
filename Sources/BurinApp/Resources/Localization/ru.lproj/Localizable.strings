@@ -47,12 +47,7 @@
 "%@ (%@) — %@" = "%1$@ (%2$@) — %3$@";
 "%@ (%@), %@" = "%1$@ (%2$@), %3$@";
 "%@ (%@), %@, %@ token context" = "%1$@ (%2$@), %3$@, контекст %4$@ токенов";
-"%@ (installed)" = "%1$@ (установлено)";
-"%@ (installed, failed verification)" = "%1$@ (установлено, проверка не пройдена)";
-"%@ (installed, verified)" = "%1$@ (установлено, проверено)";
 "%@ (need %@)" = "%1$@ (нужно %2$@)";
-"%@ (not installed)" = "%1$@ (не установлено)";
-"%@ (not installed, gated)" = "%1$@ (не установлено, ограничено)";
 "%@ (⌘⇧T)" = "%1$@ (⌘⇧T)";
 "%@ - %lld matches" = "%1$@ - %2$lld совпадений";
 "%@ -> %@" = "%1$@ → %2$@";
@@ -255,7 +250,6 @@
 "A set time" = "Заданное время";
 "A turn fails" = "Ход завершается с ошибкой";
 "A turn finishes" = "Ход завершается";
-"A verified neural model is installed but not selected as the active preference. Local ML uses the built-in heuristic classifier with Spotlight framing until you choose an installed verified model as Active." = "Проверенная нейросетевая модель установлена, но не выбрана как активное предпочтение. Локальная ML использует встроенный эвристический классификатор с обрамлением Spotlight, пока вы не выберете установленную проверенную модель как Active.";
 "A2A hop" = "переход A2A";
 "AGENTS.md" = "AGENTS.md";
 "AI" = "ИИ";
@@ -272,7 +266,6 @@
 "About" = "О программе";
 "About Burin Code" = "О Burin Code";
 "Accept" = "Принять";
-"Accept %@ and Install" = "Принять %1$@ и установить";
 "Accept & save to .burin/context-packs" = "Принять и сохранить в .burin/context-packs";
 "Accept & save to repo" = "Принять и сохранить в репозиторий";
 "Accept A" = "Принять A";
@@ -310,7 +303,6 @@
 "Active" = "Активно";
 "Active (%lld)" = "Активно (%1$lld)";
 "Active / cap" = "Активно / лимит";
-"Active model" = "Активная модель";
 "Active session" = "Активная сессия";
 "Activity" = "Активность";
 "Activity only" = "Только активность";
@@ -1185,7 +1177,7 @@
 "Event" = "Событие";
 "Event %@" = "Событие %1$@";
 "Events" = "События";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection - the built-in heuristic by default, or a neural model you download with `harn guard install`. A flagged score also gates injection->write attacks." = "Всё из Spotlight, плюс встроенный классификатор, который оценивает недоверенный контент на предмет инъекций — по умолчанию используется встроенная эвристика или нейросетевая модель, которую можно скачать с помощью `harn guard install`. Помеченная оценка также блокирует атаки injection->write.";
+"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Всё из Spotlight, плюс классификатор на устройстве, который оценивает недоверенный контент на предмет инъекций встроенной эвристикой. Помеченная оценка также блокирует атаки injection->write.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Всё из Spotlight, плюс пометка недоверенного контента по каждой строке для максимально строгого фрейминга.";
 "Evidence" = "Доказательства";
 "Evidence gap, %@" = "Разрыв в доказательствах, %1$@";
@@ -1546,7 +1538,6 @@
 "Install extension “%@”?" = "Установить расширение «%1$@»?";
 "Install failed: %@" = "Ошибка установки: %1$@";
 "Install for repo" = "Установить для репозитория";
-"Install guard model?" = "Установить модель защиты?";
 "Install third-party extension?" = "Установить стороннее расширение?";
 "Installed" = "Установлено";
 "Installed %@ successfully." = "%1$@ успешно установлено.";
@@ -1697,7 +1688,7 @@
 "Manage Worktrees" = "Управление рабочими деревьями";
 "Manage Worktrees..." = "Управление рабочими деревьями...";
 "Manage personas..." = "Управление персонами...";
-"Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Необязательные модели на устройстве, которые проверяют веб-страницы и результаты инструментов MCP на инструкции, адресованные агенту. Используются, когда для защиты от внедрения промптов выбран Локальный ML.";
+"Chats don't use these models yet, so none can be installed here." = "Чаты пока не используют эти модели, поэтому установить их здесь нельзя.";
 "Manifest" = "Манифест";
 "Manifest default (%@)" = "Манифест по умолчанию (%1$@)";
 "Manifest file" = "Файл манифеста";
@@ -1810,12 +1801,6 @@
 "Needs review" = "Требует проверки";
 "Needs setup" = "Требует настройки";
 "Needs setup." = "Требует настройки.";
-"Neural guard model is active for Local ML scoring; Spotlight framing still applies." = "Модель нейрозащиты активна для локального ML-оценивания; рамка Spotlight по-прежнему применяется.";
-"Model checking is ready" = "Проверка моделью готова";
-"Neural runtime companion is not bundled. Local ML uses the built-in heuristic classifier with Spotlight framing until a verified model and neural companion are available." = "Компаньон нейрорантайма не входит в комплект. Локальный ML использует встроенный эвристический классификатор с рамкой Spotlight, пока не будут доступны проверенная модель и компаньон нейрорантайма.";
-"Model checking is turned off" = "Проверка моделью выключена";
-"Neural runtime is disabled. Local ML uses the built-in heuristic classifier with Spotlight framing until the neural runtime flag is enabled and a verified model is installed." = "Нейрорантайм отключён. Локальный ML использует встроенный эвристический классификатор с рамкой Spotlight, пока не будет включён флаг нейрорантайма и не установлена проверенная модель.";
-"Model checking isn't included in this build" = "Проверка моделью не входит в эту сборку";
 "Never" = "Никогда";
 "Never refreshed" = "Никогда не обновлялось";
 "New" = "Новое";
@@ -1989,7 +1974,6 @@
 "No usable installed model was found. Install a model or choose another provider." = "Не найдена установленная модель, пригодная к использованию. Установите модель или выберите другого поставщика.";
 "No variables" = "Переменных нет";
 "No variables in this conversation" = "В этом разговоре нет переменных";
-"No verified installed neural model is available. Local ML uses the built-in heuristic classifier with Spotlight framing until you install and verify a model." = "Не найдена установленная нейросетевая модель с проверкой. Локальная ML использует встроенный эвристический классификатор с обрамлением Spotlight, пока вы не установите и не проверите модель.";
 "No widget runtimes" = "Нет сред выполнения виджетов";
 "No worker queues have pending local jobs." = "В очередях воркеров нет ожидающих локальных задач.";
 "No workflow notifications" = "Уведомлений рабочего процесса нет";
@@ -2295,7 +2279,6 @@
 "Port" = "Порт";
 "Pre-flight" = "Предварительная проверка";
 "Predicate" = "Предикат";
-"Preferred model after installation" = "Предпочитаемая модель после установки";
 "Preparing dictation" = "Подготовка диктовки";
 "Preparing the on-device model… titles use the cloud until it's ready." = "Подготавливается локальная модель… заголовки используют облако, пока она не будет готова.";
 "Prerequisites" = "Предварительные требования";

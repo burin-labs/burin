@@ -284,7 +284,7 @@
       "description": "Manage prompt-injection guard mode and local guard models",
       "ide": {
         "status": "supported",
-        "seam": "Settings → Agent → Prompt-injection defense + Prompt-injection protection models; ConversationManager projects security_policy.guard_model for local-ml runs.",
+        "seam": "Settings → Agent → Prompt-injection defense + Prompt-injection protection models; chats on the Mac don't use a guard model yet.",
         "seam_unverifiable": true
       },
       "tui": {

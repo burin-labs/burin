@@ -312,7 +312,7 @@ jobs:
           path: *swift-package-paths
           key: ${{ steps.packages.outputs.cache-primary-key }}
       - name: Build the package
-        run: make -o host-core swift-build ARGS=--build-tests
+        run: make -o host-core -o tui-binary swift-build ARGS=--build-tests
       - name: Run the Swift tests
         id: swift-tests
         # A CI runner has no login keychain to unlock; window-driving UI tests

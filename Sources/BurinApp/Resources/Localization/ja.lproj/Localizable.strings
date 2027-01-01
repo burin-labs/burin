@@ -41,12 +41,7 @@
 "%@ (%@) — %@" = "%1$@ (%2$@) — %3$@";
 "%@ (%@), %@" = "%1$@ (%2$@)、%3$@";
 "%@ (%@), %@, %@ token context" = "%1$@ (%2$@)、%3$@、%4$@ トークンコンテキスト";
-"%@ (installed)" = "%1$@（インストール済み）";
-"%@ (installed, failed verification)" = "%1$@（インストール済み、検証失敗）";
-"%@ (installed, verified)" = "%1$@（インストール済み、検証済み）";
 "%@ (need %@)" = "%1$@（%2$@が必要）";
-"%@ (not installed)" = "%1$@（未インストール）";
-"%@ (not installed, gated)" = "%1$@（未インストール、制限あり）";
 "%@ (⌘⇧T)" = "%1$@ (⌘⇧T)";
 "%@ - %lld matches" = "%1$@ - %2$lld 件の一致";
 "%@ -> %@" = "%1$@ -> %2$@";
@@ -256,7 +251,6 @@
 "A set time" = "時刻を指定";
 "A turn fails" = "ターンが失敗する";
 "A turn finishes" = "ターンが完了する";
-"A verified neural model is installed but not selected as the active preference. Local ML uses the built-in heuristic classifier with Spotlight framing until you choose an installed verified model as Active." = "検証済みのニューラルモデルはインストールされていますが、アクティブな設定としては選択されていません。Local ML は、インストール済みの検証済みモデルを Active に選ぶまで、Spotlight のフレーミングを使う内蔵ヒューリスティック分類器を使用します。";
 "A2A hop" = "A2A ホップ";
 "AGENTS.md" = "AGENTS.md";
 "AI" = "AI";
@@ -273,7 +267,6 @@
 "About" = "概要";
 "About Burin Code" = "Burin Code について";
 "Accept" = "受け入れる";
-"Accept %@ and Install" = "%1$@ を受け入れてインストール";
 "Accept & save to .burin/context-packs" = ".burin/context-packs に受け入れて保存";
 "Accept & save to repo" = "リポジトリに受け入れて保存";
 "Accept A" = "A を受け入れる";
@@ -311,7 +304,6 @@
 "Active" = "有効";
 "Active (%lld)" = "アクティブ (%1$lld)";
 "Active / cap" = "有効 / 上限";
-"Active model" = "有効なモデル";
 "Active session" = "有効なセッション";
 "Activity" = "アクティビティ";
 "Activity only" = "アクティビティのみ";
@@ -1186,7 +1178,7 @@
 "Event" = "イベント";
 "Event %@" = "イベント %1$@";
 "Events" = "イベント";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection - the built-in heuristic by default, or a neural model you download with `harn guard install`. A flagged score also gates injection->write attacks." = "Spotlight のすべてに加えて、未信頼のコンテンツを行ごとにマーキングし、最も強力なフレーミングを行うオンデバイス分類器を備えています。既定では内蔵のヒューリスティックを使用し、`harn guard install` でダウンロードしたニューラルモデルも使用できます。フラグ付きスコアは injection->write 攻撃も制限します。";
+"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Spotlight のすべてに加えて、未信頼のコンテンツを内蔵のヒューリスティックでインジェクションについて評価するオンデバイス分類器を備えています。フラグ付きスコアは injection->write 攻撃も制限します。";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Spotlight のすべてに加えて、最も強力なフレーミングのために未信頼のコンテンツを行ごとにマーキングします。";
 "Evidence" = "証拠";
 "Evidence gap, %@" = "証拠のギャップ、%1$@";
@@ -1547,7 +1539,6 @@
 "Install extension “%@”?" = "拡張機能 “%1$@” をインストールしますか？";
 "Install failed: %@" = "インストールに失敗しました: %1$@";
 "Install for repo" = "リポジトリにインストール";
-"Install guard model?" = "ガードモデルをインストールしますか？";
 "Install third-party extension?" = "サードパーティ製拡張機能をインストールしますか？";
 "Installed" = "インストール済み";
 "Installed %@ successfully." = "%1$@ を正常にインストールしました。";
@@ -1697,7 +1688,7 @@
 "Manage Worktrees" = "ワークツリーを管理";
 "Manage Worktrees..." = "ワークツリーを管理...";
 "Manage personas..." = "ペルソナを管理...";
-"Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Web ページや MCP ツールの結果に、エージェントに向けた指示が含まれていないかを確認するオプションのオンデバイスモデルです。プロンプトインジェクション防御がローカルMLのときに使用されます。";
+"Chats don't use these models yet, so none can be installed here." = "チャットはまだこれらのモデルを使用しないため、ここではインストールできません。";
 "Manifest" = "マニフェスト";
 "Manifest default (%@)" = "マニフェストのデフォルト (%1$@)";
 "Manifest file" = "マニフェストファイル";
@@ -1810,12 +1801,6 @@
 "Needs review" = "要確認";
 "Needs setup" = "セットアップが必要";
 "Needs setup." = "設定が必要です。";
-"Neural guard model is active for Local ML scoring; Spotlight framing still applies." = "ニューラルガードモデルが Local ML のスコアリングでアクティブです。Spotlight のフレーミングは引き続き適用されます。";
-"Model checking is ready" = "モデルによるチェックを利用できます";
-"Neural runtime companion is not bundled. Local ML uses the built-in heuristic classifier with Spotlight framing until a verified model and neural companion are available." = "ニューラルランタイムのコンパニオンは同梱されていません。検証済みモデルとニューラルコンパニオンが利用可能になるまで、Local ML は Spotlight のフレーミングを使う内蔵ヒューリスティック分類器を使用します。";
-"Model checking is turned off" = "モデルによるチェックはオフです";
-"Neural runtime is disabled. Local ML uses the built-in heuristic classifier with Spotlight framing until the neural runtime flag is enabled and a verified model is installed." = "ニューラルランタイムは無効です。ニューラルランタイムフラグが有効になり、検証済みモデルがインストールされるまで、Local ML は Spotlight のフレーミングを使う内蔵ヒューリスティック分類器を使用します。";
-"Model checking isn't included in this build" = "このビルドにはモデルによるチェックが含まれていません";
 "Never" = "なし";
 "Never refreshed" = "未更新";
 "New" = "新規";
@@ -1989,7 +1974,6 @@
 "No usable installed model was found. Install a model or choose another provider." = "使用可能なインストール済みモデルが見つかりませんでした。モデルをインストールするか、別のプロバイダを選択してください。";
 "No variables" = "変数はありません";
 "No variables in this conversation" = "この会話に変数はありません";
-"No verified installed neural model is available. Local ML uses the built-in heuristic classifier with Spotlight framing until you install and verify a model." = "インストール済みで検証済みのニューラルモデルがありません。モデルをインストールして検証するまで、Local ML は Spotlight のフレーミングを使う内蔵ヒューリスティック分類器を使用します。";
 "No widget runtimes" = "ウィジェットのランタイムはありません";
 "No worker queues have pending local jobs." = "ワーカーキューに保留中のローカルジョブはありません。";
 "No workflow notifications" = "ワークフロー通知はありません";
@@ -2295,7 +2279,6 @@
 "Port" = "ポート";
 "Pre-flight" = "事前確認";
 "Predicate" = "述語";
-"Preferred model after installation" = "インストール後の推奨モデル";
 "Preparing dictation" = "音声入力を準備中";
 "Preparing the on-device model… titles use the cloud until it's ready." = "オンデバイスモデルを準備しています… 準備が整うまでタイトルはクラウドを使用します。";
 "Prerequisites" = "前提条件";

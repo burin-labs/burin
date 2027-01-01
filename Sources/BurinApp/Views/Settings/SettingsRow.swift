@@ -165,7 +165,7 @@ private extension SettingsRow {
                 category: .agent,
                 section: SettingsL10n.Agent.approvalsAndSafety,
                 title: String(localized: "Prompt-injection protection models"),
-                help: String(localized: "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML."),
+                help: String(localized: "Chats don't use these models yet, so none can be installed here."),
                 synonyms: ["guard"]
             )
         case .diffReviewStyle:
