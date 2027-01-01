@@ -559,6 +559,27 @@ fn cleanup_disposable_artifacts(worktree_path: &Path) -> Vec<(PathBuf, String)> 
     let mut failures = Vec::new();
     for relative_path in disposable_paths_for_worktree(worktree_path) {
         let target = worktree_path.join(&relative_path);
+        // A link as the last name is removed itself, below. One on the way
+        // would have the removal happen wherever it leads.
+        let link = target
+            .ancestors()
+            .skip(1)
+            .take_while(|parent| *parent != worktree_path)
+            .filter(|parent| {
+                std::fs::symlink_metadata(parent)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
+            })
+            .last();
+        if let Some(link) = link {
+            failures.push((
+                target.clone(),
+                localized_format!(
+                    "{} is a link; replace it with a real folder",
+                    link.display()
+                ),
+            ));
+            continue;
+        }
         let metadata = match std::fs::symlink_metadata(&target) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -1134,6 +1155,36 @@ mod tests {
         .expect("profile");
 
         assert!(profile_disposable_paths(temp.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_disposable_artifacts_removes_nothing_behind_a_link() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().expect("temp");
+        let (worktree, other) = (temp.path().join("worktree"), temp.path().join("other"));
+        std::fs::create_dir_all(worktree.join(".burin")).expect("worktree");
+        std::fs::create_dir_all(other.join("Pods/kept")).expect("other");
+        std::fs::write(
+            worktree.join(".burin/environment-profile.json"),
+            r#"{"artifactPolicies": [{"path": "ios/Pods", "strategy": "isolatePerWorktree"}]}"#,
+        )
+        .expect("profile");
+        symlink(&other, worktree.join("ios")).expect("linked parent");
+        symlink(&other, worktree.join("node_modules")).expect("linked leaf");
+        let inside = std::fs::canonicalize(temp.path()).expect("temp folder");
+        for link in ["ios/Pods", "node_modules"] {
+            let target = std::fs::canonicalize(worktree.join(link)).expect("target");
+            assert!(target.starts_with(&inside));
+        }
+
+        let failures = cleanup_disposable_artifacts(&worktree);
+
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        let named = format!("{} is a link", worktree.join("ios").display());
+        assert!(failures[0].1.starts_with(&named), "{failures:?}");
+        assert!(other.join("Pods/kept").exists());
+        assert!(std::fs::symlink_metadata(worktree.join("node_modules")).is_err());
     }
 
     #[test]
