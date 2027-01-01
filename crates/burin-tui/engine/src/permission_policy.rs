@@ -1052,7 +1052,10 @@ mod tests {
             ["plan.txt", "link.txt", ".env", "open.txt"].map(|path| protected.protects(path))
         };
         assert_eq!(held_back(TrustLevel::Trusted), [true, true, true, false]);
-        assert_eq!(held_back(TrustLevel::Untrusted), [false, false, true, false]);
+        assert_eq!(
+            held_back(TrustLevel::Untrusted),
+            [false, false, true, false]
+        );
     }
 
     // ---- the workspace boundary outside a run (bc#7555) ---------------------

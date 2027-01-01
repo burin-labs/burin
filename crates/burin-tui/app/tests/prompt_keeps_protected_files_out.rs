@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 const KEPT: &str = "made-up-value-nobody-uses";
 
 fn write_project(project: &Path, rules: bool, env_file: impl Fn(&Path)) {
-    std::fs::write(project.join(".gitignore"), ".env\n.burin/\n.harn/\n").unwrap();
+    std::fs::write(project.join(".gitignore"), ".burin/\n.harn/\n").unwrap();
     std::fs::write(project.join("main.rs"), "fn main() {}\n").unwrap();
     if rules {
         std::fs::write(project.join("plan.txt"), format!("{KEPT}\n")).unwrap();
@@ -22,7 +22,6 @@ fn write_project(project: &Path, rules: bool, env_file: impl Fn(&Path)) {
         )
         .unwrap();
     }
-    env_file(&project.join(".env"));
     for arguments in [
         vec!["init", "-q"],
         vec!["add", "-A"],
@@ -45,14 +44,22 @@ fn write_project(project: &Path, rules: bool, env_file: impl Fn(&Path)) {
             .unwrap();
         assert!(status.success(), "git {arguments:?}");
     }
+    // Git lists it, because nobody thought of ignoring it.
+    env_file(&project.join(".env"));
 }
 
-/// Every request of one real run whose task names a file beside `.env`.
-fn requests(project: &Path, model: &str) -> Vec<serde_json::Value> {
+/// Every request of one real run. With `neighbours`, the overview also lists
+/// what lies beside the file that the check names, ignored or not.
+fn requests(project: &Path, model: &str, neighbours: bool) -> Vec<serde_json::Value> {
     let _environment =
         reasoning_provider::isolate_provider_environment(&common::bundled_pipelines_dir());
     let provider = reasoning_provider::Provider::start(false);
     let host_config = provider.host_config(project).to_string_lossy().into_owned();
+    let flags = project.join(".burin-user/test-flags.json");
+    std::fs::create_dir_all(flags.parent().unwrap()).unwrap();
+    let switch = if neighbours { "on" } else { "off" };
+    let text = serde_json::json!({"agent.goal_scoped_context": switch}).to_string();
+    std::fs::write(&flags, text).unwrap();
     let (stdout, code) = common::run_headless_with_env(
         project,
         &[
@@ -60,6 +67,8 @@ fn requests(project: &Path, model: &str) -> Vec<serde_json::Value> {
             "agent",
             "--model",
             model,
+            "--verify-command",
+            "test -s main.rs",
             "--approve",
             "auto",
             "--trust-workspace",
@@ -82,10 +91,100 @@ fn requests(project: &Path, model: &str) -> Vec<serde_json::Value> {
             ("GROQ_API_KEY", "synthetic-loopback-fixture".into()),
             ("GEMINI_API_KEY", "synthetic-loopback-fixture".into()),
             ("BURIN_CACHE_DISABLE", "1".into()),
+            (
+                "BURIN_FLAGS_LOCAL_FILE",
+                flags.to_string_lossy().into_owned(),
+            ),
         ],
     );
     assert_eq!(code, 0, "{stdout}");
     provider.requests()
+}
+
+/// Saves a caption of the project folder, as an earlier run would have.
+fn save_caption(project: &Path) {
+    let folder = project.join(".harn/metadata/burin_3Apath_blurb");
+    std::fs::create_dir_all(&folder).unwrap();
+    let shard = serde_json::json!({
+        "version": 1,
+        "namespace": "burin:path_blurb",
+        "backend": "filesystem",
+        "generatedAt": 0.0,
+        "entries": {".": {"path": ".", "kind": "dir", "blurb": KEPT, "provenance": "model"}},
+        "files": {},
+    });
+    std::fs::write(folder.join("entries.json"), shard.to_string()).unwrap();
+}
+
+/// The requests for a caption of `main.rs`. They quote the folder's caption.
+fn caption_requests(project: &Path) -> String {
+    let _providers =
+        reasoning_provider::isolate_provider_environment(&common::bundled_pipelines_dir());
+    let environment = burin_tui_util::test_env::EnvGuard::new(&[
+        "BURIN_HOME",
+        "BURIN_SKIP_KEYCHAIN",
+        "GROQ_API_KEY",
+        "GROQ_BASE_URL",
+        "HARN_PROJECT_ROOT",
+        "HARN_PROVIDERS_CONFIG",
+        "HARN_HOST_PROVIDERS_CONFIG",
+        "HARN_STATE_DIR",
+    ]);
+    let provider = reasoning_provider::Provider::start(false);
+    let config = provider.host_config(project);
+    // Holds the person's consent to online models. Without it, nothing is sent.
+    let home = common::provision_hermetic_burin_home(project);
+    environment.set("BURIN_HOME", &home);
+    environment.set("BURIN_SKIP_KEYCHAIN", "1");
+    environment.set("GROQ_API_KEY", "synthetic-loopback-fixture");
+    environment.set("GROQ_BASE_URL", format!("{}/groq/v1", provider.root()));
+    environment.set("HARN_PROJECT_ROOT", project);
+    environment.set("HARN_PROVIDERS_CONFIG", &config);
+    environment.set("HARN_HOST_PROVIDERS_CONFIG", &config);
+    burin_tui_engine::declare_sandbox_profile_for_host(&home);
+    let outcome = burin_tui_headless::engine_driver::run_pipeline_once(
+        project.to_str().unwrap(),
+        common::bundled_pipelines_dir()
+            .join("infra/model-path-blurbs.harn")
+            .to_string_lossy()
+            .into_owned(),
+        "",
+        serde_json::json!({
+            "paths": [{"path": "main.rs", "kind": "file"}],
+            "settings": {
+                "enabled": true,
+                "model": "groq:openai/gpt-oss-120b",
+                "daily_spend_cap_usd": 1.0,
+            },
+            "budget_status": "reserved",
+        }),
+        std::time::Duration::from_secs(30),
+        std::time::Duration::from_secs(60),
+    );
+    let sent = serde_json::to_string(&provider.requests()).unwrap();
+    assert!(sent.contains("main.rs"), "{outcome:?}");
+    sent
+}
+
+#[test]
+fn text_saved_under_other_rules_never_reaches_a_request() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path().canonicalize().unwrap();
+    std::fs::write(project.join("main.rs"), "fn main() {}\n").unwrap();
+    burin_tui_util::workspace_trust::declare_trusted_for_run(project.to_str().unwrap());
+    let sends_it = || {
+        save_caption(&project);
+        caption_requests(&project).contains(KEPT)
+    };
+    assert!(!sends_it(), "saved before the format had a version");
+    assert!(sends_it(), "control: text saved under these rules is used");
+    std::fs::create_dir_all(project.join(".burin")).unwrap();
+    std::fs::write(
+        project.join(".burin/permission-policy.json"),
+        r#"{"rules":[{"id":"plan","action":"deny","match":{"path":"**/plan*"}}]}"#,
+    )
+    .unwrap();
+    assert!(!sends_it(), "saved before the rules changed");
 }
 
 /// Files of the run that hold the text, other than the two that started with it.
@@ -110,16 +209,32 @@ fn kept_copies(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
-fn assert_kept_out(rules: bool, env_file: impl Fn(&Path), model: &str) {
+/// Whether Git ignores the key file, and whether the overview lists neighbours.
+#[derive(Clone, Copy, PartialEq)]
+enum KeyFile {
+    Listed,
+    Ignored,
+    IgnoredButBeside,
+}
+
+fn assert_kept_out(rules: bool, key_file: KeyFile, env_file: impl Fn(&Path), model: &str) {
     let folder = tempfile::tempdir().unwrap();
     let project = folder.path();
     write_project(project, rules, env_file);
-    let requests = requests(project, model);
-    let sent = serde_json::to_string(&requests).unwrap();
-    // The overview did reach the model, with both names in it.
-    for name in ["main.rs", ".env ("] {
-        assert!(sent.contains(name), "{name} is missing from the requests");
+    if key_file != KeyFile::Listed {
+        let list = project.join(".gitignore");
+        let names = std::fs::read_to_string(&list).unwrap();
+        std::fs::write(list, format!("{names}.env\n")).unwrap();
     }
+    let requests = requests(project, model, key_file == KeyFile::IgnoredButBeside);
+    let sent = serde_json::to_string(&requests).unwrap();
+    // The overview did reach the model.
+    assert!(sent.contains("main.rs ("), "no overview in the requests");
+    assert_eq!(
+        sent.contains(".env ("),
+        key_file != KeyFile::Ignored,
+        "the name of the key file"
+    );
     assert_eq!(sent.contains("plan.txt"), rules);
     let copies = kept_copies(project);
     assert!(
@@ -131,12 +246,12 @@ fn assert_kept_out(rules: bool, env_file: impl Fn(&Path), model: &str) {
 
 #[test]
 fn a_protected_file_is_only_a_name_in_every_request() {
+    let write_key = |path: &Path| std::fs::write(path, format!("API_KEY={KEPT}\n")).unwrap();
     for model in ["groq/openai/gpt-oss-120b", "gemini/gemini-3.6-flash"] {
-        assert_kept_out(
-            true,
-            |path| std::fs::write(path, format!("API_KEY={KEPT}\n")).unwrap(),
-            model,
-        );
+        assert_kept_out(true, KeyFile::Listed, write_key, model);
+    }
+    for key_file in [KeyFile::Ignored, KeyFile::IgnoredButBeside] {
+        assert_kept_out(false, key_file, write_key, "groq/openai/gpt-oss-120b");
     }
 }
 
@@ -150,6 +265,7 @@ fn a_link_to_a_key_file_outside_the_project_is_only_a_name_too() {
     for rules in [true, false] {
         assert_kept_out(
             rules,
+            KeyFile::Listed,
             |path| std::os::unix::fs::symlink(&target, path).unwrap(),
             "groq/openai/gpt-oss-120b",
         );

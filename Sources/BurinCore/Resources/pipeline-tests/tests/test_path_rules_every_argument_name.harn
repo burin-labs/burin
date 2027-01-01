@@ -564,6 +564,31 @@ pipeline test_without_delivered_rules_the_built_in_list_applies(harness: Harness
   )
 }
 
+pipeline test_rules_that_cannot_be_judged_hold_back_and_say_so(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      seed(harness, root)
+      with_repository(
+        harness.testing,
+        root,
+        {approval_policy: {no_such_field: 1}},
+        { ->
+          const selection = select_files_to_show(harness, ["other.txt"])
+          assert(
+            selection.unchecked && selection.withheld == ["other.txt"],
+            json_stringify(selection),
+          )
+          assert(selection.note.contains("couldn't be checked"), selection.note)
+          const diff = diff_to_show(harness, to_string(sh(harness, root, "git diff HEAD")))
+          assert(!diff.contains("open-NEW") && diff.contains("couldn't be checked"), diff)
+          assert(!diff.contains("a path rule protects"), diff)
+        },
+      )
+    },
+  )
+}
+
 pipeline test_a_diff_keeps_only_the_name_of_a_protected_file(harness: Harness) {
   in_project(
     harness,

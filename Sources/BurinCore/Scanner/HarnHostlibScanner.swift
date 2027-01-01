@@ -7,6 +7,7 @@
 //  deterministic project scan itself runs inside Harn.
 //
 
+import BurinHostCoreBindings
 import Foundation
 
 public final class HarnHostlibScanner {
@@ -110,6 +111,8 @@ public final class HarnHostlibScanner {
     }
 
     private func persist(_ result: ScanResult) {
+        // First, because it discards a scan that was saved under other path rules.
+        _ = prepareDefaultHarnStateDirectory(projectRoot: projectRoot)
         let indexDir = (try? BurinGitignoreManager.ensureProjectBurinSubdirectory(
             projectRoot: projectRoot,
             relativePath: "index"

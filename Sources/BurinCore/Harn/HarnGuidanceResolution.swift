@@ -23,6 +23,7 @@ public struct HarnGuidanceResolution: Sendable, Equatable {
             switch skipped {
             case "outside_project": "\(path) leads to a file outside the project and wasn't read."
             case "path_rule": "\(path) wasn't read, because a path rule protects it or a file it imports."
+            case "rules_unchecked": "\(path) wasn't read, because the path rules couldn't be checked."
             default: nil
             }
         }

@@ -251,6 +251,10 @@ pub(super) fn guidance_protection_notice(path: &str, skipped: &str) -> Option<St
             "{path} wasn't read, because a path rule protects it or a file it imports.",
             path = path
         )),
+        "rules_unchecked" => Some(burin_tui_util::localized_format!(
+            "{path} wasn't read, because the path rules couldn't be checked.",
+            path = path
+        )),
         _ => None,
     }
 }

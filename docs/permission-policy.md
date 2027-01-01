@@ -110,8 +110,11 @@ root allowing it are both denied before any rule is consulted.
 Path rules cover Burin's file tools, under every argument name a tool accepts
 for a path. They also cover the text Burin puts into a prompt by itself, such as
 file descriptions and the project overview: a protected file appears there by
-name only. Programs started by a shell command aren't covered. They can read and
-write any file the sandbox lets them reach.
+name only. When the rules change, Burin throws its saved descriptions and scan
+of the project away and builds them again.
+
+Programs started by a shell command aren't covered. They can read and write any
+file the sandbox lets them reach.
 
 `permissions explain --path <path>` runs that boundary guard the way a live
 call does: the path is classified against the project root by Harn, and a path

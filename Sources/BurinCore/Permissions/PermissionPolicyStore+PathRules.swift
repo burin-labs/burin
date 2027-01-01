@@ -25,7 +25,10 @@ extension PermissionPolicyStore {
         let policy = harnApprovalPolicy(mode: .auto).asDict ?? [:]
         let hasPathRule = (policy["rules"]?.asList ?? []).contains { $0.asDict?["match"]?.asDict?["path"] != nil }
         guard hasPathRule else { return [] }
-        guard let policyJSON = try? Self.json(of: policy) else { return paths }
+        guard let policyJSON = try? Self.json(of: policy) else {
+            writeToStandardError("[PathRules] the path rules couldn't be checked, \(paths.count) files held back\n")
+            return paths
+        }
         func action(_ arguments: [String: ACPValue]) -> PermissionPolicyAction {
             let request = PermissionApprovalRequest(
                 toolName: "look", rawArguments: arguments,

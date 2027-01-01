@@ -36,8 +36,8 @@ use super::followups::{generate_follow_up_suggestions, turn_convergence_notice};
 use super::lifecycle::stopped_tool_call_preview;
 use super::turn_notices::{
     cancelled_turn_edit_recovery_notice, escalation_receipt_notice,
-    failed_turn_edit_recovery_notice, guidance_protection_notice, guidance_resolution_notice, loop_stuck_notice, review_notice,
-    stance_transition_notice, string_path,
+    failed_turn_edit_recovery_notice, guidance_protection_notice, guidance_resolution_notice,
+    loop_stuck_notice, review_notice, stance_transition_notice, string_path,
 };
 use super::{
     App, ApprovalReplyKind, ConversationPersistenceFailureStage, ConversationPersistenceState,

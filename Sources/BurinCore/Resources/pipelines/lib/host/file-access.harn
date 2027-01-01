@@ -11,8 +11,12 @@ import { tool_annotations_registry } from "../tools/annotations"
 import { host_pipeline_input } from "./runtime"
 import { host_project_root, host_read_text } from "./workspace"
 
-/** The files one result must leave out, and the sentence that says so. */
-pub type FileSelection = {withheld: list<string>, note: string}
+/**
+ * The files one result must leave out, and the sentence that says so.
+ *
+ * `unchecked` means that the rules couldn't be judged, so every file is left out.
+ */
+pub type FileSelection = {withheld: list<string>, note: string, unchecked: bool}
 
 /**
  * The run's path rules. A run without delivered rules keeps Harn's own
@@ -29,6 +33,8 @@ fn rule_annotations(tool_name: string) -> dict {
   return type_of(entry) == "dict" ? dict_without_key(entry, "title") : {}
 }
 
+pub const UNCHECKED: string = "unchecked"
+
 /** What one run's rules need to judge calls of one tool. */
 type ToolRules = {tool_name: string, policy: dict, annotations: dict, root: string}
 
@@ -43,7 +49,6 @@ fn tool_rules(harness: Harness, tool_name: string) -> ToolRules {
 }
 
 fn rule_action(runtime: HarnessRuntime, rules: ToolRules, arguments: dict) -> string {
-  // Rules that can't be judged permit nothing.
   return try {
     to_string(
       runtime.evaluate_approval_policy(
@@ -57,11 +62,15 @@ fn rule_action(runtime: HarnessRuntime, rules: ToolRules, arguments: dict) -> st
       ).action,
     )
   } catch {
-    "deny"
+    UNCHECKED
   }
 }
 
-/** What the rules say about this exact call: "allow", "ask" or "deny". */
+/**
+ * What the rules say about this exact call: "allow", "ask" or "deny".
+ *
+ * `UNCHECKED` means that they couldn't be judged. It permits nothing.
+ */
 pub fn path_rule_action(harness: Harness, tool_name: string, arguments: dict) -> string {
   return rule_action(harness.runtime, tool_rules(harness, tool_name), arguments)
 }
@@ -123,6 +132,7 @@ pub fn stored_path(harness: Harness, path: string) -> string? {
 pub fn select_files_to_show(harness: Harness, paths: list<string>) -> FileSelection {
   const rules = tool_rules(harness, "look")
   const asks_for_every_read = rule_action(harness.runtime, rules, {}) == "ask"
+  let unchecked = false
   let seen: dict<string, bool> = {}
   let withheld: list<string> = []
   let names: list<string> = []
@@ -136,10 +146,15 @@ pub fn select_files_to_show(harness: Harness, paths: list<string>) -> FileSelect
     if action == "allow" || (action == "ask" && asks_for_every_read) {
       continue
     }
+    unchecked = unchecked || action == UNCHECKED
     withheld = withheld + [path]
     names = names + [written_path(harness, path) ?? path]
   }
-  return {withheld: withheld, note: withheld_files_note(names)}
+  if unchecked {
+    // Some callers have no place for a note, so the run's log always says it.
+    harness.obs.log_warn("PATH_RULES: couldn't be checked, files held back: ${len(withheld)}")
+  }
+  return {withheld: withheld, note: withheld_files_note(names, unchecked), unchecked: unchecked}
 }
 
 /** Whether text of this one file may reach a model that did not ask for it. */
@@ -179,15 +194,17 @@ pub fn diff_to_show(harness: Harness, diff: string) -> string {
   for lines in sections {
     names = names + diff_section_paths(lines)
   }
-  const withheld = select_files_to_show(harness, names).withheld
+  const selection = select_files_to_show(harness, names)
   let shown: list<string> = []
   for lines in sections {
     const paths = diff_section_paths(lines)
     const header = lines[0] ?? ""
     if header.starts_with("diff --git ") && len(paths) == 0 {
       shown = shown + [header, "(Not shown, because the file's name can't be checked.)"]
-    } else if paths.any({ path -> withheld.contains(path) }) {
-      shown = shown + [header, "(Not shown, because a path rule protects this file.)"]
+    } else if paths.any({ path -> selection.withheld.contains(path) }) {
+      const why =
+        selection.unchecked ? "the path rules couldn't be checked" : "a path rule protects this file"
+      shown = shown + [header, "(Not shown, because ${why}.)"]
     } else {
       shown = shown + lines
     }
@@ -220,11 +237,12 @@ fn diff_section_paths(lines: list<string>) -> list<string> {
 }
 
 /** Name the held-back files, never their contents. Empty when there are none. */
-fn withheld_files_note(names: list<string>) -> string {
+fn withheld_files_note(names: list<string>, unchecked: bool) -> string {
   if len(names) == 0 {
     return ""
   }
   const named = join(names[0:min(10, len(names))], ", ")
   const more = len(names) > 10 ? " and ${to_string(len(names) - 10)} more" : ""
-  return "Not shown, because a path rule protects them: ${named}${more}."
+  const why = unchecked ? "the path rules couldn't be checked" : "a path rule protects them"
+  return "Not shown, because ${why}: ${named}${more}."
 }

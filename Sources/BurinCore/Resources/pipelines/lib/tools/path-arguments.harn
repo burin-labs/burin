@@ -6,7 +6,7 @@
  * into the declared one before the call is checked. Handlers then open exactly
  * the value the rules saw.
  */
-import { path_rule_action, stored_path, written_path } from "../host/file-access"
+import { UNCHECKED, path_rule_action, stored_path, written_path } from "../host/file-access"
 import { dict_without_key } from "../runtime/dict-utils"
 import { tool_annotations_registry } from "./annotations"
 
@@ -102,6 +102,9 @@ fn link_refusal(harness: Harness, tool_name: string, args: dict) -> string {
       continue
     }
     const action = path_rule_action(harness, tool_name, {[names[0]]: path})
+    if action == UNCHECKED {
+      return "`${path}` is a link, and the path rules couldn't be checked for the file behind it."
+    }
     if action == "deny" {
       return stored == nil ? "`${path}` leads out of the project, and the folder rules refuse that." : "`${path}` leads to `${stored}`, and a path rule refuses that file."
     }

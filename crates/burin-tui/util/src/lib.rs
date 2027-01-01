@@ -159,6 +159,7 @@ pub mod review_diff_render;
 pub mod review_repo_context;
 pub mod runtime_package;
 pub mod sandbox_roots;
+mod saved_text;
 pub mod secret_redaction;
 pub mod session_bundle_redaction;
 pub mod session_catalog;

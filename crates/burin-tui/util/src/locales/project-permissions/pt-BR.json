@@ -33,5 +33,6 @@
   "Project permissions were not saved. Reopen this folder to review its access.": "As permissões do projeto não foram salvas. Reabra esta pasta para revisar o acesso.",
   "The project permissions file changed. Review it again before allowing it.": "O arquivo de permissões do projeto mudou. Revise-o novamente antes de permitir o acesso.",
   "{path} leads to a file outside the project and wasn't read.": "{path} leva a um arquivo fora do projeto e não foi lido.",
-  "{path} wasn't read, because a path rule protects it or a file it imports.": "{path} não foi lido, porque uma regra de caminho protege o arquivo ou um arquivo que ele importa."
+  "{path} wasn't read, because a path rule protects it or a file it imports.": "{path} não foi lido, porque uma regra de caminho protege o arquivo ou um arquivo que ele importa.",
+  "{path} wasn't read, because the path rules couldn't be checked.": "{path} não foi lido, porque não foi possível verificar as regras de caminho."
 }

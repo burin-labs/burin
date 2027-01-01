@@ -103,21 +103,23 @@ fn protected_instruction_files(
   harness: Harness,
   sources: list<string>,
   dependencies: list<GuidanceDependency>,
-) -> list<string> {
+) -> {paths: list<string>, unchecked: bool} {
   const read = dependencies.filter({ entry -> entry.state == "read" }).map({ entry -> entry.path })
     .to_list()
   const imported = read.filter({ path -> !sources.contains(path) }).to_list()
-  const withheld = select_files_to_show(harness, sources + imported).withheld
+  const selection = select_files_to_show(harness, sources + imported)
+  const withheld = selection.withheld
   if !imported.any({ path -> withheld.contains(path) }) {
-    return withheld
+    return {paths: withheld, unchecked: selection.unchecked}
   }
-  return sources.filter(
+  const paths = sources.filter(
     { path ->
       withheld.contains(path)
         || to_string(host_read_text(harness, path) ?? "").contains("@")
     },
   )
     .to_list()
+  return {paths: paths, unchecked: selection.unchecked}
 }
 
 /**
@@ -183,7 +185,7 @@ fn gather_agent_instruction_result(
       + [
         AgentInstructionBlock {
           path: agent_instructions_display_path(root, entry.path),
-          content: withheld.contains(to_string(entry.path)) ? "" : entry.body,
+          content: withheld.paths.contains(to_string(entry.path)) ? "" : entry.body,
           depth: if entry.depth < 0 {
             0
           } else {
@@ -191,10 +193,12 @@ fn gather_agent_instruction_result(
           },
           scope: to_string(entry.scope),
           user_scope: to_string(entry.scope) == "user",
-          skipped: if !withheld.contains(to_string(entry.path)) {
+          skipped: if !withheld.paths.contains(to_string(entry.path)) {
             nil
           } else if stored_path(harness, to_string(entry.path)) == nil {
             "outside_project"
+          } else if withheld.unchecked {
+            "rules_unchecked"
           } else {
             "path_rule"
           },
@@ -367,7 +371,8 @@ pub struct AgentInstructionSource {
    * when it was not: `"review_workspace_only"` (personal guidance a review never
    * reads), `"other_agent_rules_off"` (another agent's personal file, not opted
    * in), `"duplicate_body"` (text identical to a file already loaded),
-   * `"path_rule"` (a path rule protects it or a file it imports), or
+   * `"path_rule"` (a path rule protects it or a file it imports),
+   * `"rules_unchecked"` (the path rules couldn't be judged), or
    * `"outside_project"` (a project file that leads out of the project).
    */
   skipped: string

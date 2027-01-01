@@ -127,7 +127,11 @@ fn session_guidance_notice_and_context_detail_share_the_prompt_receipt() {
                 if notice.text == "packages/a/AGENTS.md leads to a file outside the project and wasn't read."
         )
     });
-    assert_eq!(outside.count(), 1, "the person is told which file was left out");
+    assert_eq!(
+        outside.count(),
+        1,
+        "the person is told which file was left out"
+    );
     let early_report = run_command(&mut app, &transport, "/context")
         .expect("ok")
         .expect("guidance before model accounting");

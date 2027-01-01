@@ -462,7 +462,8 @@ pub fn run_agent(
     // rather than a fact about the model's progress through it. Doing it inside
     // the loop would re-shell `gh` on every relocation for an answer that
     // cannot have changed.
-    let review_context = review_context::gather_for(args, pr_context.as_ref(), &project_root, &protected);
+    let review_context =
+        review_context::gather_for(args, pr_context.as_ref(), &project_root, &protected);
     write_review_context_census(args, review_context.as_ref());
     let task = pr_context
         .as_ref()

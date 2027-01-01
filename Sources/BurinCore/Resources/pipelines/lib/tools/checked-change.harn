@@ -6,7 +6,7 @@
  * the whole change, and one refused file means that nothing is written.
  */
 import { ToolRegistry } from "std/tools"
-import { path_rule_action, stored_path, written_path } from "../host/file-access"
+import { UNCHECKED, path_rule_action, stored_path, written_path } from "../host/file-access"
 import { host_resolve_workspace_path } from "../host/workspace"
 import { dict_without_key } from "../runtime/dict-utils"
 import { tool_handler_envelope, tool_handler_rejected } from "../types/tool-handler-result"
@@ -101,7 +101,7 @@ fn change_plan(harness: Harness, tool_name: string, args: dict) -> ChangePlan {
  */
 pub fn planned_change_arguments(harness: Harness, tool_name: string, args: dict) -> dict {
   const own = dict_without_key(dict_without_key(args, "affected_paths"), "change_digest")
-  if path_rule_action(harness, tool_name, own) == "deny" {
+  if ["deny", UNCHECKED].contains(path_rule_action(harness, tool_name, own)) {
     return own
   }
   const plan = change_plan(harness, tool_name, own)

@@ -1,3 +1,4 @@
+import BurinCore
 import XCTest
 @testable import BurinApp
 
@@ -31,6 +32,8 @@ final class PairReviewServiceTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertNotNil(WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root.path))
+        defer { WorkspaceTrustStore.shared.forget(projectRoot: root.path) }
         let git = GitService()
         _ = await git.runGit(["init", "-q"], at: root.path)
         let identity = ["-c", "user.name=t", "-c", "user.email=t@t.test", "-c", "commit.gpgsign=false"]
