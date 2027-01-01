@@ -234,6 +234,41 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         XCTAssertLessThanOrEqual(harness.lastLineGapToVisibleBottom, 48)
     }
 
+    /// Folding lays the whole file out at once, which moves the text on screen
+    /// when lines above it are hidden or their heights were only estimated.
+    func testFoldingKeepsTheTextOnScreenInPlace() {
+        let filler = String(repeating: "wrapped words ", count: 20)
+        let content = (1...50_000).map { $0 % 40 == 0 ? "// \($0) \(filler)" : "let value\($0) = \($0)" }.joined(separator: "\n")
+        for (name, isLaidOut, fold, top) in [
+            ("below the screen, during layout", false, (40_000, 41_000), nil),
+            ("above the screen, during layout", false, (100, 2_000), nil),
+            ("above the screen, after layout", true, (100, 2_000), nil),
+            // What was on screen is hidden, so the fold's first line takes its place.
+            ("around the screen", true, (24_001, 26_000), "let value24001 = 24001\n")
+        ] {
+            let harness = EditorLargeFileHarness(content: content)
+            harness.renderFirstScreen()
+            if isLaidOut { harness.finishLayout() }
+            harness.setScrollOffsetY(harness.maxScrollOffsetY / 2)
+            XCTAssertEqual(harness.unlaidCharacter == nil, isLaidOut, name)
+            let topLine = top ?? harness.firstVisibleText
+
+            harness.fold([fold])
+            XCTAssertEqual(harness.firstVisibleText, topLine, "right after folding \(name)")
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            XCTAssertEqual(harness.firstVisibleText, topLine, "later, folding \(name)")
+
+            // The next edit must not bring back the place held while folding.
+            harness.setScrollOffsetY(harness.maxScrollOffsetY / 4)
+            harness.finishLayout()
+            let newTopLine = harness.firstVisibleText
+            XCTAssertNotEqual(newTopLine, topLine)
+            harness.insert("// ", at: 0)
+            harness.finishLayout()
+            XCTAssertEqual(harness.firstVisibleText, newTopLine, "an edit after folding \(name)")
+        }
+    }
+
     private func assertScreenIsFull(of harness: EditorLargeFileHarness, bottomLine: Int, _ message: String) {
         XCTAssertEqual(harness.visibleLines.upperBound, bottomLine, accuracy: 60, message)
         XCTAssertGreaterThan(harness.visibleLines.count, 50, message)

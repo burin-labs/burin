@@ -761,8 +761,8 @@ final class NativeEditorDocumentView: NSView {
         heldLine?.position = nil
     }
 
-    /// Runs a change that leaves the document without layout, such as new text
-    /// or a new font, and puts the same line back at the top of the view. The
+    /// Runs a change that moves the lines on screen, such as new text, a new
+    /// font or a fold, and puts the same line back at the top of the view. The
     /// change returns the text it replaced, which can move that line.
     func keepingPlace(_ change: () -> TextReplacement?) {
         guard let coordinator = textView.editorCoordinator else { return _ = change() }
@@ -772,6 +772,7 @@ final class NativeEditorDocumentView: NSView {
         placeText {
             let replaced = change()
             guard let top, var line, var column, textLength > 0 else { return heldLine = nil }
+            var offset = top.offset
             let starts = coordinator.currentLineStarts
             // Text above grew or shrank. Inside the replaced text no line is
             // the same one, so there the line number has to do.
@@ -779,12 +780,16 @@ final class NativeEditorDocumentView: NSView {
                 let moved = NSRange(location: top.character, length: 0).moved(by: replaced).location
                 line = max(0, coordinator.lineIndex.lineCount(startingBefore: moved + 1) - 1)
                 column = moved - starts[line]
+            } else if replaced == nil, let start = coordinator.foldedLineRanges.start(ofFoldHiding: line) {
+                (line, column, offset) = (start, 0, 0)
             }
             let start = starts[min(line, starts.count - 1)]
             let end = line + 1 < starts.count ? starts[line + 1] : textLength
             let character = min(start + column, max(start, end - 1), textLength - 1)
-            heldLine = HeldLine(character: character, offset: top.offset, position: nil)
+            heldLine = HeldLine(character: character, offset: offset, position: nil)
             putHeldLineAtTop()
+            // Nothing is left to move it, and a later edit must not bring it back.
+            if !hasTextWithoutLayout { heldLine = nil }
         }
     }
 
