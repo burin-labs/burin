@@ -50,7 +50,8 @@ final class EnvironmentScannerTests: XCTestCase {
         // xcode-select. Every other tool should resolve on at least one host.
         let ignored: Set<String> = ["macports"]
         for def in EnvironmentCatalog.tools where !ignored.contains(def.id) {
-            XCTAssertTrue(def.installCommands.hasAnyCommand,
+            let hosts: [HostOS] = [.macOS, .linuxApt, .linuxPacman, .linuxOther, .windows]
+            XCTAssertTrue(hosts.contains { def.installCommands.command(for: $0) != nil },
                           "\(def.id) has no install command for any platform")
         }
     }
@@ -81,7 +82,6 @@ final class EnvironmentScannerTests: XCTestCase {
         let bare = PlatformInstallCommands()
         XCTAssertNil(bare.command(for: .macOS))
         XCTAssertNil(bare.command(for: .linuxApt))
-        XCTAssertFalse(bare.hasAnyCommand)
     }
 
     func testRuffPicksPipxOnLinuxAndBrewOnMac() {

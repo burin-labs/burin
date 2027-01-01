@@ -8,14 +8,11 @@
 //! re-derive the answer.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) const SKIP_KEYCHAIN_ENV: &str = "BURIN_SKIP_KEYCHAIN";
 /// Swift's `SystemCredentialAccessPolicy.testOptInEnvironmentKey`: the one way
 /// a test process asks for the real operating-system credential store back.
 pub(crate) const TEST_KEYCHAIN_OPT_IN_ENV: &str = "BURIN_TEST_KEYCHAIN";
-/// cargo-nextest exports this into every test process it runs.
-const NEXTEST_ENV: &str = "NEXTEST";
 pub(crate) const CREDENTIAL_STORE_PATH_ENV: &str = "BURIN_CREDENTIAL_STORE_PATH";
 
 /// `BURIN_CREDENTIAL_STORE_PATH` exists so a hermetic run can keep provider
@@ -75,7 +72,7 @@ pub(crate) fn system_credential_access() -> SystemCredentialAccess {
     system_credential_access_for(
         std::env::var(SKIP_KEYCHAIN_ENV).ok().as_deref(),
         std::env::var(TEST_KEYCHAIN_OPT_IN_ENV).ok().as_deref(),
-        in_test_process(),
+        burin_tui_util::process_identity::in_test_process(),
     )
 }
 
@@ -109,36 +106,6 @@ fn environment_flag_enabled(value: Option<&str>) -> bool {
             "1" | "true" | "yes" | "on"
         )
     })
-}
-
-/// Set by the terminal app's `main` and by the Mac app, and by nothing else.
-static IS_BURIN: AtomicBool = AtomicBool::new(false);
-
-/// Record that this process is Burin itself, so it may open saved credentials.
-///
-/// The first line of the `burin` binary's `main`; the Mac app answers through
-/// the shared library's `HostSessionInputs`. A test binary links the same
-/// crates but never runs that `main`, so it stays without access however Cargo
-/// names or places it, and an installed Burin always has it wherever it lives.
-pub fn declare_burin_process() {
-    IS_BURIN.store(true, Ordering::Release);
-}
-
-/// Whether this process must stay away from saved credentials.
-///
-/// Anything that has not declared itself counts as a test. cargo-nextest's
-/// variable also reaches a Burin that a test starts, so a debug build heeds it;
-/// a release build never does, because a user's shell may carry it.
-fn in_test_process() -> bool {
-    test_process_for(
-        IS_BURIN.load(Ordering::Acquire),
-        cfg!(debug_assertions),
-        std::env::var_os(NEXTEST_ENV).is_some(),
-    )
-}
-
-fn test_process_for(declared: bool, debug_build: bool, nextest: bool) -> bool {
-    !declared || (debug_build && nextest)
 }
 
 #[cfg(test)]
@@ -193,19 +160,5 @@ mod tests {
             system_credential_access_for(Some("0"), None, false),
             Allowed
         );
-    }
-
-    #[test]
-    fn only_a_declared_burin_process_may_open_saved_credentials() {
-        // A test binary, in either profile and under either runner.
-        assert!(test_process_for(false, true, false));
-        assert!(test_process_for(false, false, false));
-        assert!(test_process_for(false, true, true));
-        // A debug Burin that a nextest test started.
-        assert!(test_process_for(true, true, true));
-        // `cargo run`, and an installed Burin even where the variable is set.
-        assert!(!test_process_for(true, true, false));
-        assert!(!test_process_for(true, false, false));
-        assert!(!test_process_for(true, false, true));
     }
 }

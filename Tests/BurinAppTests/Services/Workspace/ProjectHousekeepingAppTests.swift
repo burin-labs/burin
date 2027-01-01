@@ -2,7 +2,7 @@ import XCTest
 @testable import BurinApp
 @testable import BurinCore
 
-/// The app's own tidying: copies of unsaved text, and worktrees.
+/// The app's own tidying of worktrees.
 @MainActor
 final class ProjectHousekeepingAppTests: XCTestCase {
     private var temporary: URL!
@@ -13,14 +13,11 @@ final class ProjectHousekeepingAppTests: XCTestCase {
         temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appendingPathComponent("burin-housekeeping-\(UUID().uuidString)")
         try write("theirs", to: other.appendingPathComponent("notes.txt"))
-        try write("theirs", to: other.appendingPathComponent("unsaved/notes.txt"))
         try write("theirs", to: other.appendingPathComponent("sub/notes.txt"))
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
     }
 
     override func tearDown() async throws {
-        UnsavedChangesManager.shared.openDocuments.removeAll()
-        UnsavedChangesManager.shared.projectRoot = nil
         try? FileManager.default.removeItem(at: temporary)
     }
 
@@ -40,43 +37,9 @@ final class ProjectHousekeepingAppTests: XCTestCase {
     private func assertOtherIsUntouched(line: UInt = #line) throws {
         XCTAssertEqual(
             try FileManager.default.subpathsOfDirectory(atPath: other.path).sorted(),
-            ["notes.txt", "sub", "sub/notes.txt", "unsaved", "unsaved/notes.txt"], line: line
+            ["notes.txt", "sub", "sub/notes.txt"], line: line
         )
         XCTAssertEqual(try String(contentsOf: other.appendingPathComponent("sub/notes.txt"), encoding: .utf8), "theirs", line: line)
-    }
-
-    private func editAFile() -> UnsavedChangesManager {
-        let manager = UnsavedChangesManager.shared
-        manager.openDocuments.removeAll()
-        manager.projectRoot = project.path
-        let document = DocumentModel(filePath: project.appendingPathComponent("main.swift").path)
-        document.change(to: "unsaved", basedOn: document.content)
-        manager.openDocuments[document.filePath] = document
-        return manager
-    }
-
-    func testCopiesOfUnsavedTextLeaveALinkedFolderAlone() throws {
-        for linked in [".burin", ".burin/unsaved"] {
-            try link(linked, to: other)
-            let manager = editAFile()
-            manager.cacheUnsavedContent()
-            try assertOtherIsUntouched()
-            manager.clearCache()
-            try assertOtherIsUntouched()
-            try FileManager.default.removeItem(at: project)
-        }
-    }
-
-    func testCopiesOfUnsavedTextReplaceOnlyEachOther() throws {
-        let unsaved = project.appendingPathComponent(".burin/unsaved")
-        try write("theirs", to: unsaved.appendingPathComponent("notes.txt"))
-        try write("old", to: unsaved.appendingPathComponent("old.burin-unsaved"))
-        let manager = editAFile()
-        manager.cacheUnsavedContent()
-        XCTAssertEqual(manager.cachedFilePaths(), [project.appendingPathComponent("main.swift").path])
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: unsaved.path).count, 2)
-        manager.clearCache()
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: unsaved.path), ["notes.txt"])
     }
 
     /// `project` is the new worktree here, as Git checked it out.

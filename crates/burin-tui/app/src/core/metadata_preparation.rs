@@ -35,7 +35,7 @@ fn host_call_name(params: &Value) -> &str {
 /// Whether the interactive loop answers this host request itself rather than
 /// through the responder.
 ///
-/// Both are consent questions the loop turns into an approval modal, so they
+/// These are questions the loop puts on a card, so they
 /// are decided on the loop by construction and never reach a worker. Every
 /// other host request is host *work*, and host work does not belong on the
 /// input/render thread.
@@ -44,7 +44,11 @@ fn loop_owned_request(interactive: bool, method: &str, params: &Value) -> bool {
         return false;
     }
     method == burin_tui_protocol::method::SESSION_REQUEST_PERMISSION
-        || (method == "host/call" && host_call_name(params) == "permission.request")
+        || (method == "host/call"
+            && matches!(
+                host_call_name(params),
+                "permission.request" | "interaction.ask"
+            ))
 }
 
 /// Dispatch one host request without holding the input/render loop.

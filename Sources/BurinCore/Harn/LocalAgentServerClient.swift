@@ -385,14 +385,18 @@ public struct LocalAgentServerClient: Sendable {
         )
     }
 
-    /// Soft-delete through Harn so retention and search visibility stay owned
-    /// by the canonical store.
-    public func softDeleteCanonicalSession(sessionID: String) async throws {
-        _ = try await sendRaw(
-            method: "DELETE",
-            path: "/v1/session-store/sessions/\(Self.pathComponent(sessionID))",
-            body: nil
-        )
+    /// Remove a session and its messages from the canonical store at once,
+    /// whatever the retention setting. One that is already gone counts as removed.
+    public func deleteCanonicalSession(sessionID: String) async throws {
+        do {
+            _ = try await sendRaw(
+                method: "DELETE",
+                path: "/v1/session-store/sessions/\(Self.pathComponent(sessionID))/hard_delete",
+                body: nil
+            )
+        } catch LocalAgentServerError.requestFailed(statusCode: 404, _) {
+            return
+        }
     }
 
     /// Read Harn's semantic timeline projection. Product clients consume these
@@ -455,30 +459,6 @@ public struct LocalAgentServerClient: Sendable {
         let path = "/v1/session-store/sessions/\(Self.pathComponent(sessionID))/boundaries"
         let data = try await sendRaw(method: "GET", path: path, body: nil)
         return try decoder.decode(HarnCanonicalHistoryBoundaries.self, from: data)
-    }
-
-    /// Fork canonical chronology at an acknowledged event boundary with the
-    /// supplied durable child identity. Native derives its row identity from it.
-    public func forkCanonicalSession(
-        request: HarnSessionForkRequest,
-        childSessionID: String
-    ) async throws {
-        let parentPath = "/v1/session-store/sessions/\(Self.pathComponent(request.sourceSessionId))"
-        let history = try await fetchCanonicalHistoryBoundaries(sessionID: request.sourceSessionId)
-        let boundary = try HarnVMBridge.forkBoundary(for: request, history: history)
-        let body = try encoder.encode(ACPValue.object([
-            "canonical_boundary": try decoder.decode(ACPValue.self, from: encoder.encode(boundary)),
-            "child_session_id": .string(childSessionID)
-        ]))
-        _ = try await sendRaw(
-            method: "POST",
-            path: parentPath + "/fork",
-            body: body
-        )
-        if let branchName = request.branchName?.trimmedNonEmpty {
-            // The new branch has a derived name, independent of its parent's pin.
-            try await updateCanonicalSession(sessionID: childSessionID, title: branchName, titlePinned: false)
-        }
     }
 
     public func listPendingPermissionRequests(limit: Int = 100) async throws -> [LocalAgentPermissionRequest] {
@@ -576,15 +556,6 @@ public struct LocalAgentServerClient: Sendable {
         )
     }
 
-    public func taskStreamConfiguration(taskID: String) -> HarnAgentsTaskStreamConfiguration {
-        HarnAgentsTaskStreamConfiguration.taskStream(
-            baseURL: baseURL,
-            taskID: taskID,
-            bearerToken: apiKey,
-            protocolVersion: protocolVersion
-        )
-    }
-
     public func sessionEventStreamConfiguration(
         sessionID: String,
         afterEventID: String? = nil
@@ -631,25 +602,6 @@ extension LocalAgentServerClient {
     /// before subscribing to its event stream.
     public func attach(sessionID: String) async throws -> LocalAgentSession {
         try await fetchSession(sessionID: sessionID)
-    }
-
-    /// Submit a prompt to an existing session. `startTask` is the
-    /// spec-friendly name; under the hood it routes through the same
-    /// `submitSessionTask` envelope so we have one canonical task-creation
-    /// path.
-    @discardableResult
-    public func startTask(
-        sessionID: String,
-        prompt: String,
-        projectRoot: String? = nil,
-        metadata: [String: ACPValue] = [:]
-    ) async throws -> LocalAgentTask {
-        try await submitSessionTask(
-            sessionID: sessionID,
-            prompt: prompt,
-            projectRoot: projectRoot,
-            metadata: metadata
-        )
     }
 
     /// Cooperatively detach from the server. The REST client itself is

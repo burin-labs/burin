@@ -1,0 +1,8 @@
+{
+  "Burin could not tell whether the goal was met.": "O Burin não conseguiu saber se o objetivo foi cumprido.",
+  "Goal met.": "Objetivo cumprido.",
+  "Goal not met.": "Objetivo não cumprido.",
+  "Goal not met: {met} of {required} requirements.": "Objetivo não cumprido: {met} de {required} requisitos.",
+  "Goal partly met.": "Objetivo parcialmente cumprido.",
+  "Goal partly met: {met} of {required} requirements.": "Objetivo parcialmente cumprido: {met} de {required} requisitos."
+}

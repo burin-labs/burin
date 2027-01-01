@@ -107,6 +107,30 @@ final class MenuCommandTests: XCTestCase {
         XCTAssertFalse(window.didClose)
     }
 
+    /// The app's checkbox would bring a second checkmark, in place of the
+    /// entry's own icon.
+    func testAChosenToggleKeepsItsIconBesideTheSystemMark() throws {
+        guard #available(macOS 14.4, *) else { throw XCTSkip("NSHostingMenu needs macOS 14.4") }
+        let burinMenu = menu(toggleStyle: .burinCheckbox), systemMenu = menu(toggleStyle: .automatic)
+        let burin = burinMenu.items, system = systemMenu.items
+        XCTAssertEqual(burin.map(\.state), [.on, .off])
+        XCTAssertFalse(system.contains { $0.image == nil }, "macOS gives no icons here: \(system.map(\.image))")
+        XCTAssertEqual(
+            burin.map { $0.image?.tiffRepresentation }, system.map { $0.image?.tiffRepresentation },
+            "\(burin.map(\.image)) instead of \(system.map(\.image))"
+        )
+    }
+
+    @available(macOS 14.4, *)
+    private func menu(toggleStyle: some ToggleStyle) -> NSMenu {
+        let menu = NSHostingMenu(rootView: ForEach([true, false], id: \.self) { isOn in
+            Toggle(isOn: .constant(isOn)) { Label("Follow", systemImage: "scope") }
+        }.toggleStyle(toggleStyle))
+        menu.delegate?.menuNeedsUpdate?(menu)
+        menu.update()
+        return menu
+    }
+
     // MARK: - Reading menus
 
     private func items(_ content: some View) throws -> [Item] {

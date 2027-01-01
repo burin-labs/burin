@@ -24,7 +24,7 @@ struct EnvironmentSettingsPane: View {
     var body: some View {
         Section {
             if let lastScan = scanner.lastScanDate {
-                Text(SettingsL10n.Environment.lastScanned(relativeTime(lastScan)))
+                Text(SettingsL10n.Environment.lastScanned(lastScan.timeAgo()))
                     .font(.burin(BurinFontSize.label))
                     .foregroundColor(BurinColors.textMuted)
             }
@@ -152,13 +152,4 @@ struct EnvironmentSettingsPane: View {
         case .versionMismatch: return BurinColors.warning
         }
     }
-
-    private func relativeTime(_ date: Date) -> String {
-        let seconds = Int(Date().timeIntervalSince(date))
-        if seconds < 60 { return "just now" }
-        if seconds < 3600 { return "\(seconds / 60) min ago" }
-        if seconds < 86400 { return "\(seconds / 3600) hr ago" }
-        return "\(seconds / 86400) days ago"
-    }
-
 }

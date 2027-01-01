@@ -14,18 +14,24 @@ struct CodeEditorView: View {
     @ObservedObject var document: DocumentModel
     @ObservedObject var themeManager: ThemeManager
     let filePath: String
+    /// Set for the pane that files open in.
+    var selection: SelectedFile?
 
     /// Callback to navigate to a file (e.g., from Go to Definition)
     var onNavigate: ((String, Int?) -> Void)?
 
     /// Callback to request an AI fix for a diagnostic (filePath, line, message)
     var onFixWithAI: ((String, Int, String) -> Void)?
+    var isFocusedPane = true
+    /// The user clicked into the text, which the pane around it can't see.
+    var onFocus: (() -> Void)?
 
     @ObservedObject var lspManager = LSPManager.shared
     @ObservedObject var diagnosticsManager = DiagnosticsManager.shared
     @ObservedObject var gitGutter = GitGutterService.shared
+    /// The window this editor is in; an open file can change in one behind.
+    @Environment(\.projectWindowServices) var projectWindow
     @State var lineCount = 1
-    @State var hoverPopover: String?
     @State var showRenameSheet = false
     @State var renameNewName = ""
     @State var pendingRenameAction: EditorAction?
@@ -294,8 +300,8 @@ struct CodeEditorView: View {
                 lineCount = lineIndex.starts(for: document.content).count
 
                 // Open document in LSP
-                Task {
-                    await lspManager.openDocument(path: filePath, content: document.content)
+                Task { [lspManager, filePath, content = document.content] in
+                    await lspManager.openDocument(path: filePath, content: content)
                 }
 
                 // Compute initial git gutter
@@ -305,7 +311,7 @@ struct CodeEditorView: View {
             }
             .onDisappear {
                 deferredAnalysisTask?.cancel()
-                Task {
+                Task { [lspManager, filePath] in
                     await lspManager.closeDocument(path: filePath)
                 }
                 gitGutter.clearGutter(forFile: filePath)

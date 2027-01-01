@@ -227,7 +227,7 @@ struct ReportProblemObserverModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(HostWindowReader(box: hostWindow))
-            .onReceive(NotificationCenter.default.publisher(for: .reportProblem)) { notification in
+            .onWindowCommand(.reportProblem) { notification in
                 present(notification)
             }
             .sheet(item: $context) { context in
@@ -249,7 +249,7 @@ struct ReportProblemObserverModifier: ViewModifier {
         // window's primary owns; the key window, where it was typed, takes it.
         guard ownsSource || isKey else { return }
         let reporting = source ?? conversation
-        let history = ChatHistoryService.shared
+        let history = reporting.chatHistory
         let transcript = ConversationExporter.exportMarkdown(entries: reporting.entries, includeDebug: false)
         let hasTurns = reporting.entries.contains { !$0.isInternalStep }
         // Capture now: once the sheet is up it would cover the window.

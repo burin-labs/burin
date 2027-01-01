@@ -13,6 +13,9 @@ extension ConversationManager {
 
     // MARK: - Undo / Redo
 
+    /// Where the assistant may write, and so where its edits are taken back.
+    var editableRoots: [String] { toolExecutor?.writableRoots ?? [projectRoot] }
+
     func undoLastEdits() {
         guard !lastEditBatch.isEmpty else {
             tree.append(entry: ChatEntry(kind: .userMessage, text: "/undo", origin: .ideUser), parentId: nil)
@@ -28,7 +31,7 @@ extension ConversationManager {
         for change in lastEditBatch {
             let resolvedPath = change.path.hasPrefix("/") ? change.path : (projectRoot as NSString).appendingPathComponent(change.path)
             do {
-                try change.oldContent.write(toFile: resolvedPath, atomically: true, encoding: .utf8)
+                try ProjectFile.write(change.oldContent, to: resolvedPath, by: .assistant(roots: editableRoots))
                 reverted.append(URL(fileURLWithPath: change.path).lastPathComponent)
             } catch {
                 failed.append("\(URL(fileURLWithPath: change.path).lastPathComponent): \(error.localizedDescription)")
@@ -71,7 +74,7 @@ extension ConversationManager {
         for change in undoneEditBatch {
             let resolvedPath = change.path.hasPrefix("/") ? change.path : (projectRoot as NSString).appendingPathComponent(change.path)
             do {
-                try change.newContent.write(toFile: resolvedPath, atomically: true, encoding: .utf8)
+                try ProjectFile.write(change.newContent, to: resolvedPath, by: .assistant(roots: editableRoots))
                 reapplied.append(URL(fileURLWithPath: change.path).lastPathComponent)
             } catch {
                 failed.append("\(URL(fileURLWithPath: change.path).lastPathComponent): \(error.localizedDescription)")
@@ -231,51 +234,47 @@ extension ConversationManager {
 
     // MARK: - Feedback
 
-    func recordFeedback(rating: FeedbackRating, comment: String) {
-        let history = ChatHistoryService.shared
-        let conversationId = history.activeCanonicalSessionID()
-            ?? history.activeConversationId?.uuidString
-            ?? UUID().uuidString
+    func recordFeedback(rating: FeedbackRating, comment: String, service: FeedbackService = .shared) {
+        let history = chatHistory
+        // The session behind this transcript. A chat with none yet is rated
+        // without being attached to any chat.
+        let sessionID = representedSessionID
+            ?? savedChatID.flatMap { history.conversation(id: $0)?.canonicalSessionID }
         let modelID = ModelRegistry.shared.selectedModelId
         let messageCount = messageHistory.count
         let tokenEstimate = estimatedTokensUsed
         let redactedComment = CredentialSecretValueRedactor.redactValues(in: comment)
 
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        answer(from: { () -> Bool in
             do {
-                let canonicalEventID = try await history.appendCanonicalFeedback(
-                    rating: rating.rawValue,
-                    comment: redactedComment,
-                    modelID: modelID,
-                    messageCount: messageCount,
-                    tokenEstimate: tokenEstimate
-                )
-                FeedbackService.shared.record(FeedbackService.FeedbackInput(
+                var canonicalEventID: Int?
+                if let sessionID {
+                    canonicalEventID = try await history.appendCanonicalFeedback(
+                        sessionID: sessionID,
+                        rating: rating.rawValue,
+                        comment: redactedComment,
+                        modelID: modelID,
+                        size: (messageCount, tokenEstimate)
+                    )
+                }
+                service.record(FeedbackService.FeedbackInput(
                     rating: rating,
                     comment: redactedComment,
-                    conversationId: conversationId,
+                    conversationId: sessionID ?? "",
                     modelId: modelID,
                     messageCount: messageCount,
                     tokenEstimate: tokenEstimate,
                     canonicalEventId: canonicalEventID
                 ))
-
-                let emoji = rating == .good ? "Thumbs up" : "Thumbs down"
-                let commentText = redactedComment.isEmpty ? "" : " — \(redactedComment)"
-                self.tree.append(
-                    entry: ChatEntry(kind: .assistantText, text: "\(emoji) recorded\(commentText)"),
-                    parentId: nil
-                )
+                return true
             } catch {
-                self.tree.append(
-                    entry: ChatEntry(
-                        kind: .assistantText,
-                        text: "Feedback was not recorded because the canonical session service is unavailable."
-                    ),
-                    parentId: nil
-                )
+                return false
             }
-        }
+        }, show: { [weak self] isRecorded in
+            let emoji = rating == .good ? "Thumbs up" : "Thumbs down"
+            let commentText = redactedComment.isEmpty ? "" : " — \(redactedComment)"
+            let text = isRecorded ? "\(emoji) recorded\(commentText)" : L10n.Sessions.ratingNotSaved
+            self?.tree.append(entry: ChatEntry(kind: .assistantText, text: text), parentId: nil)
+        }, failure: { $0 ? nil : L10n.Sessions.ratingNotSaved })
     }
 }

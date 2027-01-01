@@ -45,6 +45,8 @@ extension ConversationManager {
         sendMessage(combined.trimmingCharacters(in: .whitespacesAndNewlines), displayText: "MCP prompt, \(promptName)")
     }
 
+    /// Empties the pane. It writes nothing to the chat it leaves, whose goal stays
+    /// with it, and a run for a deleted one would bring it back.
     func clearConversation() {
         runtimeState.inferenceSpeed = nil
         pendingPlanApproval = false
@@ -71,9 +73,8 @@ extension ConversationManager {
         pendingPlannerQuestion = nil
         plannerQuestionContinuation?.resume(returning: nil)
         plannerQuestionContinuation = nil
-        clearSessionGoalForCurrentConversation()
+        leaveChat()
         representedSessionID = nil
-        draftConversationID = UUID()
         savedConversationID = nil
         conversationLogID = nil
         companionStoreRoot = nil

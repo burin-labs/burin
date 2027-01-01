@@ -1,6 +1,5 @@
 import {
   edit_apply_old_new_patch,
-  edit_explain_whitespace_difference,
   edit_nearest_anchor_blocks,
   edit_patch_growth_risk,
   edit_strip_line_number_prefixes,
@@ -10,7 +9,6 @@ import {
   host_content_hash_label,
   host_file_exists,
   host_read_text,
-  host_workspace_append_jsonl,
   host_workspace_invalidate_caches,
 } from "../host/workspace"
 import { clear_rejected_candidate, repair_against_candidate } from "./edit-candidate-repair"
@@ -139,25 +137,6 @@ pub fn promote_repaired_candidate(
   return result
 }
 
-fn log_patch_diff_learning(path: string, needle: string, matched: string, kind: string) -> nil {
-  try {
-    host_workspace_append_jsonl(
-      "~/.burin/learnings/patch-diffs.jsonl",
-      {
-        path: path,
-        matchKind: kind,
-        explanation: edit_explain_whitespace_difference(needle, matched),
-        needleLines: len(needle.split("\n")),
-        matchedLines: len(matched.split("\n")),
-        needleHead: needle[0:200],
-        matchedHead: matched[0:200],
-      },
-    )
-  } catch {
-    nil
-  }
-}
-
 /** Harn constructs candidate bytes; Burin owns validation, approval, undo and commit. */
 pub fn edit_patch_workflow(
   harness: Harness,
@@ -215,10 +194,6 @@ pub fn edit_patch_workflow(
       ""
     } else {
       patch.match_kind
-    }
-    if kind == "structural" || kind == "context" {
-      const matched = join(content.split("\n")[patch.start_line:patch.end_line_exclusive], "\n")
-      log_patch_diff_learning(path, old_string, matched, kind)
     }
     return commit_edit_candidate(
       harness,

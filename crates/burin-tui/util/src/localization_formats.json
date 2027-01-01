@@ -303,7 +303,7 @@
   "Hit the ${cap:.2} session cost cap, ${spent_usd:.2} spent",
   "Hit the {cap}-token session cap, ${spent_usd:.2} spent",
   "Ignored {} invalid metadata file(s).",
-  "Imported harnpack {} v{}, workflow {} v{}, status {}, run {}, {}/{} nodes executed. Receipt saved to {}.{}",
+  "Imported harnpack {} v{}, workflow {} v{}. Its steps were not run. Receipt saved to {}.{}",
   "Invalid code-block number {raw:?}; use /copy code or /copy code <n>.",
   "Invalid session id '{session_id}'. Use a single canonical session id.",
   "Invalid spend cap '{cost_text}'. Use e.g. /limit $1.50.",
@@ -476,7 +476,7 @@
   "Theme set to {normalized}.",
   "Thinking level for {friendly_name}: {label}.",
   "This conversation could not be saved: {error}. Save location: {} (session {session_id}).",
-  "This removes {scope}, plus the spooled tool results, diffs, and prompt history under this project's .burin folder. It cannot be undone. Run /retention clear confirm to proceed.",
+  "This removes {scope} in this project, along with {}. It cannot be undone. {} {} Run /retention clear confirm to proceed.",
   "This turn could not update the saved conversation. Your last saved copy is session {session_id} at {}.",
   "Tool call {} ({})",
   "Tool calls with stored output: {}. Use /expand latest or /expand <id|index|name>.",
@@ -788,7 +788,6 @@
   "↓ {below} more line below",
   "↓ {below} more lines below",
   "⏱ pace: {label}",
-  "⚙ runtime, {}",
   "⚠ Files changed: {count}; not verified. Run a check or /review to inspect.",
   "✓ Verified — `{command}` passed.",
   "✗ Verify failed: `{command}` — fix before relying on this turn.",
@@ -797,5 +796,10 @@
   "Saved your report to {path}. Attach it to a GitHub issue.",
   "{summary}. Not removed: {}",
   "{} is a link; replace it with a real folder",
-  "{} has files Burin did not write"
+  "{} conversation(s) open in a terminal window. To remove them, close them and clear the history again",
+  "{} conversation(s) open in the Mac app. To remove them, close them and clear the history again",
+  "{} has files Burin did not write",
+  "sessions clear removes every saved session in this project, along with {}. It cannot be undone. {} {} Re-run with --yes to confirm.",
+  "{} has files the open conversation may still need",
+  "{} has files that match no saved conversation"
 ]

@@ -197,8 +197,7 @@ thinking_block_style = "inline"
 # wanted, and restating a Harn fact stops tracking it.
 #
 # Two full (non-`extends`) blocks matching `gemma4:12b*` and `gemma4*` used to
-# live here. They arrived in the 308-line bulk import of #2401 ("Refresh
-# ProviderRegistry from live Harn catalog"), which copied Harn's rows
+# live here. They arrived in a bulk import that copied Harn's rows
 # field-for-field instead of declaring what Burin meant to change. Because a
 # block without `extends = true` restates every capability field and lookup is
 # first-match-wins with no field-wise merge, the copy froze Harn's June answer
@@ -209,7 +208,7 @@ thinking_block_style = "inline"
 # `effort_supported = false`, `preserve_thinking = false`, and therefore
 # `thinking_block_style = "none"`. The frozen copy asserted the opposite pair,
 # `thinking_modes = ["enabled"]` with `thinking_block_style = "inline"`, and no
-# measurement backing either appears anywhere in this tree (bc#6409). Only the
+# measurement backing either appears anywhere in this tree. Only the
 # second of those two fields is inside the override gate's guarded set
 # (`tool_support` and `format_preferences`), so the gate reported the thinking
 # style and the reasoning-mode half stayed invisible.

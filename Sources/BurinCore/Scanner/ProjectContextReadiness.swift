@@ -153,8 +153,6 @@ public struct ProjectContextReadinessComponent: Codable, Equatable, Identifiable
 public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
     public let pendingCount: Int
     public let runningLane: String?
-    public let failedCount: Int
-    public let permanentlyFailedCount: Int
     public let lastRunAt: Date?
     public let documentationDriftCount: Int
     public let documentationDriftStaleCount: Int
@@ -163,8 +161,6 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
     public init(
         pendingCount: Int,
         runningLane: String?,
-        failedCount: Int,
-        permanentlyFailedCount: Int,
         lastRunAt: Date?,
         documentationDriftCount: Int = 0,
         documentationDriftStaleCount: Int = 0,
@@ -172,8 +168,6 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
     ) {
         self.pendingCount = pendingCount
         self.runningLane = runningLane
-        self.failedCount = failedCount
-        self.permanentlyFailedCount = permanentlyFailedCount
         self.lastRunAt = lastRunAt
         self.documentationDriftCount = documentationDriftCount
         self.documentationDriftStaleCount = documentationDriftStaleCount
@@ -183,8 +177,6 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
     public static let empty = ProjectContextReadinessMaintenance(
         pendingCount: 0,
         runningLane: nil,
-        failedCount: 0,
-        permanentlyFailedCount: 0,
         lastRunAt: nil
     )
 
@@ -192,12 +184,9 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
         guard let state = MaintenanceQueueStore.load(projectRoot: projectRoot) else {
             return .empty
         }
-        let permanent = state.failed.filter { $0.attempts >= MaintenanceQueueStore.maxAttempts }.count
         return ProjectContextReadinessMaintenance(
             pendingCount: state.pending.count,
             runningLane: state.runningLane,
-            failedCount: state.failed.count,
-            permanentlyFailedCount: permanent,
             lastRunAt: state.lastRunAt
         )
     }
@@ -208,44 +197,11 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
         ProjectContextReadinessMaintenance(
             pendingCount: pendingCount,
             runningLane: runningLane,
-            failedCount: failedCount,
-            permanentlyFailedCount: permanentlyFailedCount,
             lastRunAt: lastRunAt,
             documentationDriftCount: inventory.driftCount,
             documentationDriftStaleCount: inventory.staleCount,
             documentationDriftUnverifiedCount: inventory.unverifiedCount
         )
-    }
-
-    /// Single-line summary suitable for `/context` output and the TUI status
-    /// bar. Empty string when there's nothing to surface.
-    public var statusLine: String {
-        if pendingCount == 0 && failedCount == 0 && runningLane == nil && documentationDriftCount == 0 {
-            return ""
-        }
-        var parts: [String] = []
-        parts.append("Pending: \(pendingCount)")
-        if let runningLane {
-            parts.append("Running: \(runningLane)")
-        } else {
-            parts.append("Running: 0")
-        }
-        if failedCount > 0 {
-            let retryable = max(0, failedCount - permanentlyFailedCount)
-            if permanentlyFailedCount > 0 {
-                parts.append(
-                    "Failed: \(failedCount) (\(retryable) retryable, \(permanentlyFailedCount) permanent — /context retry)"
-                )
-            } else {
-                parts.append("Failed: \(failedCount) (retry with /context retry)")
-            }
-        }
-        if documentationDriftCount > 0 {
-            parts.append(
-                "Directory context drift: \(documentationDriftCount) (\(documentationDriftStaleCount) stale, \(documentationDriftUnverifiedCount) unverified)"
-            )
-        }
-        return parts.metadataJoined()
     }
 }
 
@@ -409,6 +365,7 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
         let normalizedRoot: String
         let scanResult: ScanResult?
         let metadataStore: DirectoryMetadataStore
+        let contextDigests: ContextDigestInventory
         let intake: ProjectIntakeStatus
     }
 
@@ -420,15 +377,18 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
         let normalizedRoot = (projectRoot as NSString).standardizingPath
         let effectiveScanResult = scanResult ?? ScanResultCache.loadLastKnown(projectRoot: normalizedRoot)
         let store = metadataStore ?? DirectoryMetadataStore.load(from: normalizedRoot) ?? DirectoryMetadataStore()
+        let contextDigests = ContextDigestInventory.capture(projectRoot: normalizedRoot, metadataStore: store)
         let intake = ProjectIntakeStatus.capture(
             projectRoot: normalizedRoot,
             scanResult: effectiveScanResult,
-            metadataStore: store
+            metadataStore: store,
+            contextDigests: contextDigests
         )
         return CaptureInputs(
             normalizedRoot: normalizedRoot,
             scanResult: effectiveScanResult,
             metadataStore: store,
+            contextDigests: contextDigests,
             intake: intake
         )
     }
@@ -468,7 +428,7 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
         components.append(
             contextDigestComponent(
                 projectRoot: inputs.normalizedRoot,
-                metadataStore: inputs.metadataStore,
+                inventory: inputs.contextDigests,
                 intake: inputs.intake,
                 drift: contextDigestDrift
             )
@@ -554,53 +514,9 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
             ),
             "ready": .bool(ready),
             "maintenance_pending_count": .int(maintenance.pendingCount),
-            "maintenance_failed_count": .int(maintenance.failedCount),
-            "maintenance_permanently_failed_count": .int(maintenance.permanentlyFailedCount),
             "maintenance_running_lane": .string(maintenance.runningLane ?? ""),
             "maintenance_documentation_drift_count": .int(maintenance.documentationDriftCount)
         ])
-    }
-
-    public func renderCompactText(maxArtifacts: Int = 12) -> String {
-        var lines: [String] = [
-            "Context readiness: \(ready ? "ready" : executionReadiness)",
-            "Project: \(projectRoot)",
-            "Summary: \(oneLineSummary)"
-        ]
-
-        let maintenanceLine = maintenance.statusLine
-        if !maintenanceLine.isEmpty {
-            lines.append("Maintenance: \(maintenanceLine)")
-        }
-
-        lines.append("")
-
-        for component in components {
-            let stale = component.stale ? " stale" : ""
-            lines.append("- \(component.title): \(component.state)\(stale) - \(component.summary)")
-        }
-
-        if !gaps.isEmpty {
-            lines.append("")
-            lines.append("Gaps:")
-            lines.append(contentsOf: gaps.map { "- \($0)" })
-        }
-
-        let shownArtifacts = traceArtifacts.prefix(max(0, maxArtifacts))
-        if !shownArtifacts.isEmpty {
-            lines.append("")
-            lines.append("Loaded context artifacts:")
-            for artifact in shownArtifacts {
-                let path = artifact.relativePath.map { " \($0)" } ?? ""
-                lines.append(
-                    "- \(artifact.id) [\(artifact.freshness)] \(artifact.source)\(path)"
-                )
-            }
-        }
-
-        lines.append("")
-        lines.append("Affordances: /context analyze, /context retry")
-        return lines.joined(separator: "\n")
     }
 }
 

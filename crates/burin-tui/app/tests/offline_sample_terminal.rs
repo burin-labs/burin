@@ -153,8 +153,11 @@ impl SampleTerminal {
 
     fn restart_in_session(&mut self, session: &str) {
         self.child.0.kill().unwrap();
+        // Close the PTY before waiting, for the reason given on the fields.
+        self.master = File::open("/dev/null").unwrap();
         self.child.0.wait().unwrap();
         let (master, child) = spawn_terminal(
+            Terminal::Controlling,
             self.dirs[0].path(),
             self.dirs[1].path(),
             self.dirs[2].path(),
@@ -172,7 +175,14 @@ impl SampleTerminal {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Terminal {
+    Controlling,
+    NotControlling,
+}
+
 fn spawn_terminal(
+    kind: Terminal,
     home: &Path,
     project: &Path,
     install: &Path,
@@ -200,6 +210,7 @@ fn spawn_terminal(
         .env("HOME", home)
         .env("BURIN_HOME", home.join(".burin"))
         .env("BURIN_SKIP_KEYCHAIN", "1")
+        .env("BURIN_TEST_KEYS_ONLY", "1")
         .env("DO_NOT_TRACK", "1")
         .env("BURIN_PROVIDER_CATALOG", catalog)
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -216,12 +227,15 @@ fn spawn_terminal(
         .stderr(Stdio::from(slave.try_clone().unwrap()));
     command.args(arguments).envs(environment.iter().copied());
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             #[cfg(target_vendor = "apple")]
             let set_controlling_terminal = libc::TIOCSCTTY.into();
             #[cfg(not(target_vendor = "apple"))]
             let set_controlling_terminal = libc::TIOCSCTTY;
-            if libc::setsid() < 0 || libc::ioctl(0, set_controlling_terminal, 0) < 0 {
+            if libc::setsid() < 0
+                || (kind == Terminal::Controlling
+                    && libc::ioctl(0, set_controlling_terminal, 0) < 0)
+            {
                 return Err(std::io::Error::last_os_error());
             }
             // Start the product with hangup ignored, as `nohup` and some
@@ -239,11 +253,16 @@ fn spawn_terminal(
 }
 
 fn start_sample() -> SampleTerminal {
+    start_sample_in(Terminal::Controlling)
+}
+
+fn start_sample_in(kind: Terminal) -> SampleTerminal {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let install = tempfile::tempdir().unwrap();
     std::fs::create_dir(home.path().join(".burin")).unwrap();
-    let (master, child) = spawn_terminal(home.path(), project.path(), install.path(), &[], &[]);
+    let (master, child) =
+        spawn_terminal(kind, home.path(), project.path(), install.path(), &[], &[]);
     let mut terminal = SampleTerminal {
         child,
         master,
@@ -284,6 +303,8 @@ fn run_sample(git: bool) -> SampleTerminal {
             submitted = true;
         }
         if submitted && !approved && visible.contains("[Ctrl+Y] Allow") {
+            // A new card ignores keys for half a second.
+            std::thread::sleep(Duration::from_millis(700));
             terminal.send(b"\x19");
             approved = true;
         }
@@ -319,7 +340,16 @@ fn run_sample(git: bool) -> SampleTerminal {
 
 #[test]
 fn closing_the_terminal_owner_ends_the_product() {
-    let mut terminal = start_sample();
+    closing_the_terminal_ends_the_product(start_sample());
+}
+
+/// The system signals only the programs a terminal controls.
+#[test]
+fn closing_a_terminal_that_sends_no_signal_ends_the_product() {
+    closing_the_terminal_ends_the_product(start_sample_in(Terminal::NotControlling));
+}
+
+fn closing_the_terminal_ends_the_product(mut terminal: SampleTerminal) {
     let owner = terminal.child.0.id();
     // Startup draws the first frame before spawning the warm. Keep pumping
     // its terminal until a child exists, so shutdown cannot pass vacuously.
@@ -659,6 +689,7 @@ fn open_folder(project: &Path, trusted: bool) -> SampleTerminal {
         .unwrap();
     }
     let (master, child) = spawn_terminal(
+        Terminal::Controlling,
         dirs[0].path(),
         project,
         dirs[2].path(),

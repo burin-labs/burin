@@ -28,7 +28,7 @@ extension ConversationManager {
 
     func handleDrainDecisionControlIntent(_ intent: DrainDecisionControlIntent) {
         let bridge = activeVMBridge
-        Task { [weak self, intent] in
+        answer(from: { () -> Bool in
             let messageId: String?
             do {
                 switch intent.kind {
@@ -53,10 +53,10 @@ extension ConversationManager {
             } catch {
                 messageId = nil
             }
-            await MainActor.run { [weak self] in
-                self?.appendDrainDecisionControlNotice(intent: intent, delivered: messageId != nil)
-            }
-        }
+            return messageId != nil
+        }, show: { [weak self] delivered in
+            self?.appendDrainDecisionControlNotice(intent: intent, delivered: delivered)
+        })
     }
 
     private func appendDrainDecisionControlNotice(

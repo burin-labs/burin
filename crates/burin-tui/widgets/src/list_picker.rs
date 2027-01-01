@@ -29,7 +29,7 @@
 //!   caret; others get a two-space gutter — mirroring the `› `/`▶ ` caret +
 //!   `selectedBackground` highlight the TS rows use.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 
 use burin_tui_util::text::truncate_to_width;
@@ -44,9 +44,11 @@ use ratatui::Frame;
 use crate::fuzzy::{fuzzy_text_score, pattern};
 use crate::style::dim_style_with;
 
-/// Default number of item rows shown at once. Mirrors the TS
-/// `DEFAULT_VISIBLE_WINDOW` (10).
-pub const DEFAULT_VISIBLE_WINDOW: usize = 10;
+/// Rows a page key moves before the first draw has measured the box.
+const DEFAULT_VISIBLE_WINDOW: usize = 10;
+
+/// Rows the list keeps in a small box, before the filter and footer lines.
+const MIN_VISIBLE_ROWS: u16 = 3;
 
 /// Rows the selection is held from the top of the window while scrolling down,
 /// so a down-arrow always reveals look-ahead. Mirrors the TS `WINDOW_TOP_PAD`
@@ -70,6 +72,9 @@ pub struct PickerItem {
     /// matching so command-palette search can hit provenance and nicknames
     /// without compressing them into the visible label.
     pub keywords: Option<String>,
+    /// Other names of this row. A filter also matches them, and the row shows
+    /// the matched one when its label does not explain the match.
+    pub aliases: Vec<String>,
     /// A non-selectable group header / separator row. Rendered as a bold
     /// subheading, skipped by navigation and confirm, and dropped from the
     /// filtered view while a query is active so matches stay flat + clean.
@@ -85,6 +90,7 @@ impl PickerItem {
             badge: None,
             detail: None,
             keywords: None,
+            aliases: Vec::new(),
             is_header: false,
         }
     }
@@ -101,6 +107,7 @@ impl PickerItem {
             badge: None,
             detail: Some(detail.into()),
             keywords: None,
+            aliases: Vec::new(),
             is_header: false,
         }
     }
@@ -118,6 +125,7 @@ impl PickerItem {
             badge: Some(badge.into()),
             detail: Some(detail.into()),
             keywords: None,
+            aliases: Vec::new(),
             is_header: false,
         }
     }
@@ -142,6 +150,7 @@ impl PickerItem {
             badge: None,
             detail: None,
             keywords: None,
+            aliases: Vec::new(),
             is_header: true,
         }
     }
@@ -154,8 +163,8 @@ pub struct ListPicker {
     query: String,
     /// Selection index *into the filtered view*, clamped to `[0, len)`.
     selected: usize,
-    /// Number of rows the window shows at once.
-    visible_window: usize,
+    /// Number of rows the last drawn box had room for.
+    visible_window: Cell<usize>,
     matcher: RefCell<Matcher>,
 }
 
@@ -166,26 +175,12 @@ impl ListPicker {
             items,
             query: String::new(),
             selected: 0,
-            visible_window: DEFAULT_VISIBLE_WINDOW,
+            visible_window: Cell::new(DEFAULT_VISIBLE_WINDOW),
             matcher: RefCell::new(prefix_matcher()),
         };
         // A leading group header must never be the initial selection.
         picker.selected = picker.first_selectable();
         picker
-    }
-
-    /// Override the visible window height (number of item rows). Clamped to at
-    /// least 1.
-    pub fn with_visible_window(mut self, window: usize) -> Self {
-        self.visible_window = window.max(1);
-        self
-    }
-
-    /// Replace the backing item set, resetting the selection to the top.
-    /// Preserves the current query.
-    pub fn set_items(&mut self, items: Vec<PickerItem>) {
-        self.items = items;
-        self.selected = self.first_selectable();
     }
 
     /// Set the filter query and reset the selection to the top match (TS
@@ -206,12 +201,6 @@ impl ListPicker {
         if self.query.pop().is_some() {
             self.selected = self.first_selectable();
         }
-    }
-
-    /// Clear the query entirely (Ctrl+U in the TS sessions picker).
-    pub fn clear_query(&mut self) {
-        self.query.clear();
-        self.selected = self.first_selectable();
     }
 
     /// The current filter query.
@@ -242,13 +231,16 @@ impl ListPicker {
     /// Page the selection up by one window height, then snap onto the nearest
     /// selectable row (preferring upward).
     pub fn page_up(&mut self) {
-        self.set_selected(self.selected.saturating_sub(self.visible_window), false);
+        self.set_selected(
+            self.selected.saturating_sub(self.visible_window.get()),
+            false,
+        );
     }
 
     /// Page the selection down by one window height, then snap onto the nearest
     /// selectable row (preferring downward).
     pub fn page_down(&mut self) {
-        self.set_selected(self.selected + self.visible_window, true);
+        self.set_selected(self.selected + self.visible_window.get(), true);
     }
 
     /// Clamp a candidate against the filtered length, then snap it onto the
@@ -385,14 +377,14 @@ impl ListPicker {
     /// Window start so the selection sits `WINDOW_TOP_PAD` rows from the top
     /// when there is room. Port of the TS `computeWindowStart`.
     fn window_start(&self, selected: usize, total: usize) -> usize {
-        if total <= self.visible_window {
+        if total <= self.visible_window.get() {
             return 0;
         }
         if selected < WINDOW_TOP_PAD {
             return 0;
         }
         let desired = selected - WINDOW_TOP_PAD;
-        let max_start = total - self.visible_window;
+        let max_start = total - self.visible_window.get();
         desired.min(max_start)
     }
 
@@ -421,10 +413,12 @@ impl ListPicker {
         // Layout inside the border: query line, list body, footer line.
         let chunks = Layout::vertical([
             Constraint::Length(1),
-            Constraint::Min(0),
+            Constraint::Min(MIN_VISIBLE_ROWS),
             Constraint::Length(1),
         ])
         .split(inner);
+        self.visible_window
+            .set(usize::from(chunks[1].height).max(1));
 
         // Query line.
         let query_line = if self.query.is_empty() {
@@ -471,14 +465,18 @@ impl ListPicker {
         }
 
         let window_start = self.window_start(selected, total);
-        let window_end = (window_start + self.visible_window).min(total);
+        let window_end = (window_start + self.visible_window.get()).min(total);
+        let pattern = pattern(&self.query);
+        let mut matcher = self.matcher.borrow_mut();
         let rows: Vec<Line> = filtered[window_start..window_end]
             .iter()
             .enumerate()
             .map(|(offset, &item_index)| {
                 let view_index = window_start + offset;
+                let item = &self.items[item_index];
                 item_line(
-                    &self.items[item_index],
+                    item,
+                    matched_alias(item, &pattern, &mut matcher),
                     view_index == selected,
                     chunks[1].width,
                     muted,
@@ -557,14 +555,36 @@ fn item_score(item: &PickerItem, pattern: &Pattern, matcher: &mut Matcher) -> Op
     ]
     .into_iter()
     .flatten()
+    .chain(item.aliases.iter().map(String::as_str))
     .filter_map(|candidate| fuzzy_text_score(candidate, pattern, matcher))
     .max()
+}
+
+/// The other name that made this row match, when the label does not match and
+/// no other text of the row matches better.
+fn matched_alias<'a>(
+    item: &'a PickerItem,
+    pattern: &Pattern,
+    matcher: &mut Matcher,
+) -> Option<&'a str> {
+    if fuzzy_text_score(&item.label, pattern, matcher).is_some() {
+        return None;
+    }
+    let best = item_score(item, pattern, matcher);
+    let mut names = item.aliases.iter().map(String::as_str);
+    names.find(|alias| fuzzy_text_score(alias, pattern, matcher) == best)
 }
 
 /// Build the styled [`Line`] for one row: `> ` caret + label (+ dim detail).
 /// The selected row reverses fg/bg and bolds, mirroring the TS
 /// `selectedBackground` highlight.
-fn item_line(item: &PickerItem, is_selected: bool, width: u16, muted: Color) -> Line<'static> {
+fn item_line(
+    item: &PickerItem,
+    matched_alias: Option<&str>,
+    is_selected: bool,
+    width: u16,
+    muted: Color,
+) -> Line<'static> {
     // A group header is a bold, caret-less subheading — never highlighted,
     // never selectable. Its models render indented beneath it.
     if item.is_header {
@@ -576,7 +596,17 @@ fn item_line(item: &PickerItem, is_selected: bool, width: u16, muted: Color) -> 
     }
     let caret = if is_selected { "> " } else { "  " };
     let available = usize::from(width).saturating_sub(caret.chars().count());
-    let label = Span::raw(truncate_to_width(&item.label, available));
+    let mut label = item.label.clone();
+    if let Some(alias) = matched_alias {
+        // Both names only if the badge and the first fact, a model's provider, fit too.
+        let both = format!("{label} ({alias})");
+        let badge = item.badge.as_deref().unwrap_or_default();
+        let detail = item.detail.as_deref().unwrap_or_default();
+        let fact = detail.split(", ").next().unwrap_or_default();
+        let fits = Span::raw(format!("{both} [{badge}]  {fact}…")).width() <= available;
+        label = if fits { both } else { alias.to_string() };
+    }
+    let label = Span::raw(truncate_to_width(&label, available));
     let mut used = label.width();
     let mut spans = vec![Span::raw(caret), label];
     if let Some(badge) = item.badge.as_deref().filter(|badge| !badge.is_empty()) {
@@ -705,7 +735,7 @@ mod tests {
         let items: Vec<PickerItem> = (0..30)
             .map(|n| PickerItem::new(n.to_string(), format!("item-{n}")))
             .collect();
-        let mut picker = ListPicker::new(items).with_visible_window(10);
+        let mut picker = ListPicker::new(items);
         picker.page_down();
         assert_eq!(picker.selected_index(), 10);
         picker.page_down();
@@ -737,8 +767,7 @@ mod tests {
             (0..30)
                 .map(|n| PickerItem::new(n.to_string(), format!("item-{n}")))
                 .collect(),
-        )
-        .with_visible_window(10);
+        );
         // Total fits? No (30 > 10). Selection 0/1 pins to start.
         assert_eq!(picker.window_start(0, 30), 0);
         assert_eq!(picker.window_start(1, 30), 0);
@@ -749,13 +778,52 @@ mod tests {
     }
 
     #[test]
+    fn rows_fill_the_box_and_the_last_one_stays_visible() {
+        let items = (0..30).map(|n| PickerItem::new(n.to_string(), format!("item-{n}")));
+        let mut picker = ListPicker::new(items.collect());
+        for (height, rows) in [(24, 20), (13, 9), (7, 3)] {
+            picker.set_query("");
+            for _ in 0..30 {
+                picker.move_down();
+            }
+            let mut terminal = terminal(40, height);
+            terminal
+                .draw(|f| picker.render(f, f.area(), "Model", TEST_MUTED))
+                .unwrap();
+            let screen = terminal.backend().to_string();
+            assert_eq!(screen.matches("item-").count(), rows, "{screen}");
+            assert!(screen.contains("> item-29"), "{screen}");
+        }
+    }
+
+    #[test]
+    fn a_row_found_by_another_name_shows_that_name() {
+        let mut item = PickerItem::with_detail("v4", "DeepSeek V4 Pro", "Together");
+        item.aliases = vec!["tog-deepseek".into(), "v4-pro".into()];
+        let mut picker = ListPicker::new(vec![item, PickerItem::new("other", "Other")]);
+        for (query, row) in [
+            ("", "> DeepSeek V4 Pro  Together"),
+            ("v4", "> DeepSeek V4 Pro  Together"),
+            ("tog-deep", "> DeepSeek V4 Pro (tog-deepseek)  Together"),
+        ] {
+            picker.set_query(query);
+            let mut terminal = terminal(60, 8);
+            terminal
+                .draw(|f| picker.render(f, f.area(), "Model", TEST_MUTED))
+                .unwrap();
+            let screen = terminal.backend().to_string();
+            assert!(screen.contains(row), "{query}: {screen}");
+        }
+    }
+
+    #[test]
     fn item_line_ellipsizes_long_rows_to_the_available_width() {
         let item = PickerItem::with_detail(
             "workflow",
             "/workflow",
             "Runtime, Inspect, run, or patch a workflow, usage: /workflow supervisor",
         );
-        let line = item_line(&item, true, 32, TEST_MUTED);
+        let line = item_line(&item, None, true, 32, TEST_MUTED);
         let text = line
             .spans
             .iter()
@@ -766,10 +834,30 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_row_shows_the_matched_name_instead_of_both() {
+        let item = PickerItem::with_badge_detail(
+            "v4",
+            "DeepSeek V4 Pro",
+            "unavailable",
+            "Together AI, needs a key",
+        );
+        for (width, row) in [
+            (52, "  together-deepseek [unavailable]  Together AI, nee…"),
+            (
+                65,
+                "  DeepSeek V4 Pro (together-deepseek) [unavailable]  Together AI…",
+            ),
+        ] {
+            let line = item_line(&item, Some("together-deepseek"), false, width, TEST_MUTED);
+            assert_eq!(line.to_string(), row);
+        }
+    }
+
+    #[test]
     fn item_line_renders_badge_before_detail() {
         let item =
             PickerItem::with_badge_detail("workflow", "/workflow", "Runtime", "Inspect workflows");
-        let line = item_line(&item, true, 48, TEST_MUTED);
+        let line = item_line(&item, None, true, 48, TEST_MUTED);
         let text = line
             .spans
             .iter()
@@ -849,7 +937,7 @@ mod tests {
             PickerItem::with_detail("gemini", "gemini-flash", "google, 1m ctx"),
             PickerItem::new("kimi", "kimi-k2"),
         ];
-        let mut picker = ListPicker::new(items).with_visible_window(6);
+        let mut picker = ListPicker::new(items);
         picker.set_query("c");
         picker.move_down(); // highlight second match
         let mut terminal = terminal(46, 8);
@@ -881,7 +969,7 @@ mod tests {
                 "Show internal runtime state for debugging.",
             ),
         ];
-        let mut picker = ListPicker::new(items).with_visible_window(3);
+        let mut picker = ListPicker::new(items);
         picker.move_down();
         let mut terminal = terminal(72, 7);
         terminal

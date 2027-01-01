@@ -55,7 +55,7 @@ extension EditorView {
         }
         dashboardHomeViewModel.configure(projectRoot: root)
 
-        let chatHistory = ChatHistoryService.shared
+        let chatHistory = conversation.chatHistory
         let existingThreadId = comment.threadId.flatMap { UUID(uuidString: $0) }
         let hasExistingThread = existingThreadId.flatMap { chatHistory.conversation(id: $0) } != nil
         let conversationId: UUID
@@ -120,7 +120,7 @@ extension EditorView {
         return store
     }
 
-    func restoreCanvasState(from state: WorkspaceState) {
+    func restoreCanvasState(from state: WorkspaceState, canSelect: Bool) {
         guard let root = fileSystem.rootPath,
               let ids = state.openCanvasIds, !ids.isEmpty else { return }
         let store = getOrCreateCanvasStore(projectRoot: root)
@@ -129,7 +129,7 @@ extension EditorView {
                 openCanvases.append(CanvasViewModel(document: doc, store: store))
             }
         }
-        if let aid = state.activeCanvasId, openCanvases.contains(where: { $0.canvasId == aid }) {
+        if canSelect, let aid = state.activeCanvasId, openCanvases.contains(where: { $0.canvasId == aid }) {
             activeCanvasId = aid
             selectedFilePath = nil
             isHomeTabActive = false

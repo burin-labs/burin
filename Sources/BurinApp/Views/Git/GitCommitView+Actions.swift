@@ -76,34 +76,37 @@ extension GitCommitView {
     }
 
     func stageFile(_ path: String) {
+        failure = nil
         Task {
             do {
                 try await gitService.stage(files: [path])
                 fileChanges = await gitService.getChangedFiles()
             } catch {
-                NotificationManager.shared.addNotification(.error("Stage failed", detail: error.localizedDescription))
+                show(String(localized: "Stage failed"), error)
             }
         }
     }
 
     func unstageFile(_ path: String) {
+        failure = nil
         Task {
             do {
                 try await gitService.unstage(files: [path])
                 fileChanges = await gitService.getChangedFiles()
             } catch {
-                NotificationManager.shared.addNotification(.error("Unstage failed", detail: error.localizedDescription))
+                show(String(localized: "Unstage failed"), error)
             }
         }
     }
 
     func stageAll() {
+        failure = nil
         Task {
             do {
                 try await gitService.stageAll()
                 fileChanges = await gitService.getChangedFiles()
             } catch {
-                NotificationManager.shared.addNotification(.error("Stage all failed", detail: error.localizedDescription))
+                show(String(localized: "Stage failed"), error)
             }
         }
     }
@@ -111,55 +114,49 @@ extension GitCommitView {
     func unstageAll() {
         let stagedFiles = fileChanges.filter { $0.isStaged }.map { $0.path }
         guard !stagedFiles.isEmpty else { return }
+        failure = nil
         Task {
             do {
                 try await gitService.unstage(files: stagedFiles)
                 fileChanges = await gitService.getChangedFiles()
             } catch {
-                NotificationManager.shared.addNotification(.error("Unstage all failed", detail: error.localizedDescription))
+                show(String(localized: "Unstage failed"), error)
             }
         }
     }
 
-    func performCommit() {
+    func commit(thenPush: Bool) {
         let message = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return }
 
+        failure = nil
+        isPushing = thenPush
         Task {
+            defer { isPushing = false }
             do {
                 let plan = await gitService.planDisclosedCommit(message: message, mode: authorMode)
                 try await gitService.commit(message: plan.message, author: plan.authorOverride)
-                if let root = gitService.projectRoot {
-                    gitService.refresh(projectRoot: root)
-                }
-                NotificationManager.shared.addNotification(.success("Committed successfully"))
-                dismiss()
             } catch {
-                NotificationManager.shared.addNotification(.error("Commit failed", detail: error.localizedDescription))
+                return show(String(localized: "Commit failed"), error)
             }
+            defer { if let root = gitService.projectRoot { gitService.refresh(projectRoot: root) } }
+            if thenPush {
+                do {
+                    try await gitService.push()
+                    NotificationManager.shared.addNotification(.success("Committed and pushed successfully"))
+                } catch {
+                    commitMessage = ""
+                    loadData()
+                    return show(String(localized: "Committed, but the push failed"), error)
+                }
+            }
+            dismiss()
         }
     }
 
-    func performCommitAndPush() {
-        let message = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty else { return }
-
-        isPushing = true
-        Task {
-            do {
-                let plan = await gitService.planDisclosedCommit(message: message, mode: authorMode)
-                try await gitService.commit(message: plan.message, author: plan.authorOverride)
-                try await gitService.push()
-                if let root = gitService.projectRoot {
-                    gitService.refresh(projectRoot: root)
-                }
-                NotificationManager.shared.addNotification(.success("Committed and pushed successfully"))
-                isPushing = false
-                dismiss()
-            } catch {
-                isPushing = false
-                NotificationManager.shared.addNotification(.error("Commit & Push failed", detail: error.localizedDescription))
-            }
-        }
+    private func show(_ title: String, _ error: Error) {
+        let reason = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        failure = "\(title)\n\(reason)"
+        BurinAccessibilityAnnouncementCenter.announce("\(title). \(reason)")
     }
 }

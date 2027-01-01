@@ -1,5 +1,6 @@
 import { unified_diff } from "std/diff"
 import { rules_apply, rules_report, rules_search } from "std/rules"
+import { select_files_to_show } from "../host/file-access"
 import { withheld_precise_edit_refusal } from "../host/precise-edit-tools"
 import {
   host_fs_cache_invalidate_all,
@@ -668,12 +669,15 @@ pub fn scan_workspace_handler(harness: Harness, params: dict) -> dict {
     languages,
     max_files_param(params ?? {}),
   )
-  const files = scoped?.files ?? []
+  // A match quotes its file, so a protected file is not scanned at all.
+  const selection = select_files_to_show(harness, scoped?.files ?? [])
+  const files = (scoped?.files ?? []).filter({ path -> !selection.withheld.contains(path) })
+    .to_list()
   if len(files) == 0 {
     return {
       ok: true,
       status: "ok",
-      message: "No matching files in scope.",
+      message: selection.note == "" ? "No matching files in scope." : selection.note,
       summary: {matches: 0, files: 0, rules: len(rules), truncated: scoped?.truncated ?? false},
       matches: [],
       data_tables: [],
@@ -752,7 +756,7 @@ pub fn scan_workspace_handler(harness: Harness, params: dict) -> dict {
     } else {
       "partial"
     },
-    message: message,
+    message: selection.note == "" ? message : "${message}. ${selection.note}",
     summary: {
       matches: len(all_matches),
       files: len(files),

@@ -314,6 +314,8 @@ class HoverTooltipNSView: NSView {
 
 class HoverTooltipWindow: NSPanel {
     static var current: HoverTooltipWindow?
+    /// Asked for with a key, so letting go of Command must not close it.
+    private(set) var isAtCaret = false
 
     init(content: HoverTooltipContent, at point: NSPoint, in parentWindow: NSWindow) {
         super.init(
@@ -374,11 +376,53 @@ class HoverTooltipWindow: NSPanel {
     }
 
     static func show(markdown: String, at point: NSPoint, in parentWindow: NSWindow, language: String? = nil) {
+        show(HoverMarkdownParser.parse(markdown, language: language), at: point, in: parentWindow)
+    }
+
+    private static func show(_ content: HoverTooltipContent, at point: NSPoint, in parentWindow: NSWindow) {
         dismiss()
-        let content = HoverMarkdownParser.parse(markdown, language: language)
         guard !content.sections.isEmpty else { return }
         current = HoverTooltipWindow(content: content, at: point, in: parentWindow)
         current?.orderFront(nil)
+    }
+
+    /// What a command found out, at the caret of the editor in use.
+    static func showAtCaret(_ content: HoverTooltipContent, of textView: NSTextView? = nil) {
+        guard let textView = textView ?? NSApp.keyWindow.flatMap(editor(in:)),
+              let window = textView.window else { return }
+        let caret = textView.firstRect(forCharacterRange: textView.selectedRange(), actualRange: nil)
+        // The caret may be scrolled out of sight.
+        let text = window.convertToScreen(textView.convert(textView.visibleRect, to: nil))
+        show(content, at: NSPoint(
+            x: min(max(caret.minX, text.minX), text.maxX), y: min(max(caret.maxY, text.minY), text.maxY)
+        ), in: window)
+        current?.isAtCaret = true
+    }
+
+    /// The editor with the keyboard, or else one on screen: after a command from
+    /// the palette or the menus, none may have it.
+    static func editor(in window: NSWindow) -> NSTextView? {
+        func search(_ view: NSView) -> NativeEditorTextView? {
+            view as? NativeEditorTextView ?? view.subviews.lazy.compactMap(search).first
+        }
+        return window.firstResponder as? NativeEditorTextView ?? window.contentView.flatMap(search)
+    }
+
+    /// One line that closes by itself, or earlier at the next key. A beep when
+    /// there is no editor to show it in.
+    static func showAnswer(_ answer: String, of textView: NSTextView? = nil) {
+        dismiss()
+        showAtCaret(HoverTooltipContent(symbolName: "", sections: [.documentation(answer)]), of: textView)
+        BurinAccessibilityAnnouncementCenter.announce(answer)
+        guard let shown = current else { return NSSound.beep() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            if shown === current { dismiss() }
+        }
+    }
+
+    /// Leaves a box alone that another window is showing.
+    static func dismiss(in parentWindow: NSWindow) {
+        if current?.parent === parentWindow { dismiss() }
     }
 
     static func dismiss() {

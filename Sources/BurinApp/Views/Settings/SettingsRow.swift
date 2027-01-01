@@ -49,6 +49,7 @@ enum SettingsRow: String, CaseIterable {
     case inlineSuggestionHistory = "agent.inline-suggestion-history"
     case defaultShell = "agent.default-shell"
     case maxAgentSteps = "agent.max-agent-steps"
+    case spendingLimit = "agent.spending-limit"
     case aiProjectCreation = "agent.ai-project-creation"
     case autoUpdateSkills = "agent.auto-update-skills"
     case proactiveEnvironmentSuggestions = "agent.proactive-environment-suggestions"
@@ -103,7 +104,6 @@ enum SettingsRow: String, CaseIterable {
     // Advanced
     case debugMode = "advanced.debug-mode"
     case dispatcherMode = "advanced.dispatcher-mode"
-    case agentTestbench = "advanced.agent-testbench"
     case showPersonas = "advanced.show-personas"
     case runtimeEnvironment = "advanced.runtime-environment"
     case showCostInChat = "advanced.show-cost-in-chat"
@@ -166,7 +166,7 @@ private extension SettingsRow {
                 category: .agent,
                 section: SettingsL10n.Agent.approvalsAndSafety,
                 title: String(localized: "Prompt-injection protection models"),
-                help: String(localized: "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML."),
+                help: String(localized: "Chats don't use these models yet, so none can be installed here."),
                 synonyms: ["guard"]
             )
         case .diffReviewStyle:
@@ -211,6 +211,9 @@ private extension SettingsRow {
         case .maxAgentSteps:
             return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.workingWithTheAgent, title: SettingsL10n.Agent.maxAgentSteps,
                                    help: SettingsL10n.Agent.maxAgentStepsHelp)
+        case .spendingLimit:
+            return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.workingWithTheAgent, title: SettingsL10n.Agent.spendingLimit,
+                                   help: SettingsL10n.Agent.spendingLimitHelp)
         case .aiProjectCreation:
             return SettingsRowCopy(category: .agent, section: projectAndCost, title: SettingsL10n.Agent.aiProjectCreation,
                                    help: SettingsL10n.Agent.aiProjectCreationHelp)
@@ -254,7 +257,7 @@ private extension SettingsRow {
                 category: .editor,
                 section: SettingsRegistry.fileTreeCaptions.section,
                 title: String(localized: "Fill gaps with a model"),
-                help: String(localized: "Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac.")
+                help: String(localized: "Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac.")
             )
         case .liveRuleDiagnostics:
             return SettingsRowCopy(
@@ -409,9 +412,6 @@ private extension SettingsRow {
         case .dispatcherMode:
             return SettingsRowCopy(category: .advanced, section: SettingsL10n.Costs.developer,
                                    title: SettingsL10n.Costs.dispatcherMode, help: SettingsL10n.Costs.dispatcherModeHelp)
-        case .agentTestbench:
-            return SettingsRowCopy(category: .advanced, section: SettingsL10n.Costs.developer,
-                                   title: SettingsL10n.Costs.agentTestbench, help: SettingsL10n.Costs.agentTestbenchHelp)
         case .showPersonas:
             return SettingsRowCopy(category: .advanced, section: SettingsL10n.Costs.developer,
                                    title: SettingsL10n.Costs.showPersonas, help: SettingsL10n.Costs.showPersonasHelp)

@@ -105,13 +105,15 @@ final class MetadataSharedSaveTests: XCTestCase {
         XCTAssertEqual(fields("zzz"), ["value": .string("after")])
     }
 
-    func testAMissingFileIsWrittenWhole() throws {
+    func testAMissingFileGetsOnlyWhatChangedSinceTheLastSave() throws {
         let app = program()
         app.set(directory: "src", namespace: "facts", data: ["first": .string("1")])
+        app.set(directory: "src", namespace: "other", data: ["old": .string("text")])
         try app.save()
-        try FileManager.default.removeItem(at: URL(fileURLWithPath: root).appendingPathComponent(".harn"))
+        try FileManager.default.removeItem(at: URL(fileURLWithPath: root).appendingPathComponent(".harn/metadata"))
         app.set(directory: "src", namespace: "facts", data: ["second": .string("2")])
         try app.save()
-        XCTAssertEqual(fields("facts"), ["first": .string("1"), "second": .string("2")])
+        XCTAssertEqual(fields("facts"), ["second": .string("2")])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file("other").path))
     }
 }

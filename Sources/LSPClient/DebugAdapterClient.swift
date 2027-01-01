@@ -301,7 +301,7 @@ public actor DebugAdapterClient {
         let handle = stdoutPipe.fileHandleForReading
         readTask = Task { [weak self] in
             while !Task.isCancelled {
-                let data = handle.availableData
+                let data = handle.nextOutput()
                 if data.isEmpty {
                     try? await Task.sleep(nanoseconds: 10_000_000)
                     continue
@@ -369,10 +369,7 @@ public actor DebugAdapterClient {
     /// the loop; teardown terminates the process to force that EOF.
     private func drainTask(handle: FileHandle) -> Task<Void, Never> {
         Task.detached {
-            while !Task.isCancelled {
-                let data = handle.availableData
-                if data.isEmpty { break }
-            }
+            handle.discardOutput()
         }
     }
 
@@ -614,41 +611,6 @@ public actor DebugAdapterClient {
             kind: body["kind"] as? String ?? "text",
             boundValue: body["boundValue"] as? String
         )
-    }
-
-    public struct PromptConsumer: Sendable {
-        public let promptId: String
-        public let templateLine: Int
-        public let templateCol: Int
-        public let outputStart: Int
-        public let outputEnd: Int
-        public let kind: String
-    }
-
-    public func promptConsumers(
-        templateUri: String,
-        templateLineStart: Int = 1,
-        templateLineEnd: Int = Int.max
-    ) async throws -> [PromptConsumer] {
-        let response = try await sendRequest(command: "burin/promptConsumers", arguments: [
-            "templateUri": templateUri,
-            "templateLineStart": templateLineStart,
-            "templateLineEnd": templateLineEnd
-        ])
-        guard let body = response["body"] as? [String: Any],
-              let rows = body["consumers"] as? [[String: Any]] else {
-            return []
-        }
-        return rows.map { row in
-            PromptConsumer(
-                promptId: row["promptId"] as? String ?? "",
-                templateLine: row["templateLine"] as? Int ?? 0,
-                templateCol: row["templateCol"] as? Int ?? 0,
-                outputStart: row["outputStart"] as? Int ?? 0,
-                outputEnd: row["outputEnd"] as? Int ?? 0,
-                kind: row["kind"] as? String ?? "text"
-            )
-        }
     }
 
     private func parseEvaluateBody(response: [String: Any]) throws -> DAPEvaluateResult {

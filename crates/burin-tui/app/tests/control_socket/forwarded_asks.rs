@@ -60,7 +60,7 @@ fn spawn_ask_run(
     ask_timeout: Option<&str>,
     supervised: bool,
 ) -> Spawned {
-    spawn_ask_run_with_verifier(project, socket, ask_timeout, supervised, None)
+    spawn_ask_run_with_verifier(project, socket, ask_timeout, supervised, None, None)
 }
 
 fn spawn_ask_run_with_verifier(
@@ -69,6 +69,7 @@ fn spawn_ask_run_with_verifier(
     ask_timeout: Option<&str>,
     supervised: bool,
     verify_command: Option<&str>,
+    trust_ledger: Option<&Path>,
 ) -> Spawned {
     let mock_path = if verify_command.is_some() {
         std::fs::create_dir_all(project.join(".burin")).expect("workspace policy directory");
@@ -91,6 +92,28 @@ fn spawn_ask_run_with_verifier(
     } else {
         write_ask_mock(project)
     };
+    spawn_mocked_run(
+        project,
+        &mock_path,
+        socket,
+        ask_timeout,
+        supervised,
+        verify_command,
+        trust_ledger,
+    )
+}
+
+/// Spawn the real binary on a scripted model. The run keeps its event log in
+/// the project's `events` folder.
+pub(super) fn spawn_mocked_run(
+    project: &Path,
+    mock_path: &Path,
+    socket: Option<&Path>,
+    ask_timeout: Option<&str>,
+    supervised: bool,
+    verify_command: Option<&str>,
+    trust_ledger: Option<&Path>,
+) -> Spawned {
     let catalog = write_provider_catalog_with_tool_support(
         project,
         "provider-catalog.json",
@@ -111,7 +134,6 @@ fn spawn_ask_run_with_verifier(
             "fixture-fast",
             "--approve",
             "auto",
-            "--trust-workspace",
             "--no-web",
             "--timeout",
             AGENT_TEST_TIMEOUT_SECONDS,
@@ -119,20 +141,23 @@ fn spawn_ask_run_with_verifier(
             AGENT_TEST_INACTIVITY_TIMEOUT_SECONDS,
         ])
         .arg("--llm-mock")
-        .arg(&mock_path)
+        .arg(mock_path)
         .arg("--task")
         .arg(ASK_TASK)
         .env("BURIN_PIPELINE_DIR", bundled_pipelines_dir())
         .env("BURIN_SKIP_KEYCHAIN", "1")
         .env("BURIN_PROVIDER_CATALOG", &catalog)
+        .env("HARN_EVENT_LOG_BACKEND", "file")
+        .env("HARN_EVENT_LOG_DIR", project.join("events"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // With a ledger of its own the run depends on what that file says.
+    match trust_ledger {
+        Some(ledger) => command.env("BURIN_WORKSPACE_TRUST_PATH", ledger),
+        None => command.arg("--trust-workspace"),
+    };
     if let Some(verifier) = verify_command {
-        command
-            .arg("--verify-command")
-            .arg(verifier)
-            .env("HARN_EVENT_LOG_BACKEND", "file")
-            .env("HARN_EVENT_LOG_DIR", project.join("events"));
+        command.arg("--verify-command").arg(verifier);
     }
     if let Some(socket) = socket {
         command.arg("--control-socket").arg(socket);
@@ -162,7 +187,7 @@ fn a_refused_prepared_verifier_is_named_in_the_persisted_events() {
         let socket_home = socket_home();
         let socket = socket_path(&socket_home);
         let mut spawned =
-            spawn_ask_run_with_verifier(project, Some(&socket), None, false, Some(VERIFIER));
+            spawn_ask_run_with_verifier(project, Some(&socket), None, false, Some(VERIFIER), None);
         let ask = wait_for_pending_ask(&socket, &mut spawned.child);
         assert_eq!(ask["tool"], "verify", "{ask}");
         assert_eq!(
@@ -218,7 +243,7 @@ fn a_refused_prepared_verifier_is_named_in_the_persisted_events() {
 }
 
 /// Every tool call update of a run, in the order its event log kept them.
-fn persisted_tool_updates(dir: &Path) -> Vec<Value> {
+pub(super) fn persisted_tool_updates(dir: &Path) -> Vec<Value> {
     let logs = std::fs::read_dir(dir).expect("the run's event log");
     let mut updates = Vec::new();
     for path in logs.map(|entry| entry.expect("event log entry").path()) {
@@ -237,7 +262,7 @@ fn persisted_tool_updates(dir: &Path) -> Vec<Value> {
 }
 
 /// Block until the run lists a waiting ask, and return it.
-fn wait_for_pending_ask(socket: &Path, child: &mut Child) -> Value {
+pub(super) fn wait_for_pending_ask(socket: &Path, child: &mut Child) -> Value {
     let deadline = Instant::now() + READY_TIMEOUT;
     let mut last = Value::Null;
     while Instant::now() < deadline {
@@ -272,7 +297,7 @@ fn wait_for_pending_ask(socket: &Path, child: &mut Child) -> Value {
 }
 
 /// Send a JSON-RPC response frame, the controller's answer to an ask.
-fn answer(socket: &Path, frame: Value) -> Value {
+pub(super) fn answer(socket: &Path, frame: Value) -> Value {
     let mut stream = UnixStream::connect(socket).expect("connect control socket");
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
@@ -432,6 +457,82 @@ fn a_run_whose_controller_dies_stops_itself_within_the_bound() {
         "{}",
         run.stdout
     );
+}
+
+#[test]
+fn a_run_stops_when_its_folder_is_no_longer_trusted() {
+    use burin_tui_util::workspace_trust::{record_workspace_trust_at, TrustDecision};
+    let project = socket_project_dir();
+    let project = project.path();
+    let socket_home = socket_home();
+    let socket = socket_path(&socket_home);
+    let ledger = socket_home.path().join("workspace-trust.json");
+    let answer = |decision| {
+        record_workspace_trust_at(
+            &ledger,
+            &project.to_string_lossy(),
+            decision,
+            "2027-01-01T00:00:00Z",
+        )
+        .expect("record the answer")
+    };
+    answer(TrustDecision::Trust);
+    let mut spawned = spawn_ask_run_with_verifier(
+        project,
+        Some(&socket),
+        None,
+        false,
+        None,
+        Some(ledger.as_path()),
+    );
+    wait_for_pending_ask(&socket, &mut spawned.child);
+
+    answer(TrustDecision::Distrust);
+    let pid = spawned.child.id();
+    let (sender, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(finish(spawned)));
+    let Ok(run) = finished.recv_timeout(SUPERVISOR_GONE_BOUND) else {
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        panic!("the run went on for {SUPERVISOR_GONE_BOUND:?} without the folder's trust");
+    };
+
+    assert!(
+        !project.join(ASK_EFFECT_FILE).exists(),
+        "the waiting command must not run: {}",
+        run.stdout
+    );
+    assert!(!run.status.success(), "{}", run.stdout);
+    assert_eq!(
+        run.value["incomplete_reason"],
+        json!("interrupted_trust_taken_away"),
+        "{}",
+        run.stdout
+    );
+}
+
+/// `--trust-workspace` is an answer for one run. It was never in the ledger, so
+/// what the ledger says cannot take it away.
+#[test]
+fn a_run_trusted_for_itself_does_not_follow_the_ledger() {
+    let project = socket_project_dir();
+    let project = project.path();
+    let socket_home = socket_home();
+    let socket = socket_path(&socket_home);
+    let mut spawned = spawn_ask_run(project, Some(&socket), None, false);
+    let ask = wait_for_pending_ask(&socket, &mut spawned.child);
+
+    std::thread::sleep(burin_tui_util::workspace_trust::TRUST_POLL * 3);
+    answer(
+        &socket,
+        json!({
+            "jsonrpc": "2.0", "id": ask["requestId"],
+            "result": {"outcome": "allow", "reason": "fixture controller decision"},
+        }),
+    );
+
+    let run = finish(spawned);
+    assert!(run.status.success(), "{}", run.stdout);
+    assert!(project.join(ASK_EFFECT_FILE).exists(), "{}", run.stdout);
 }
 
 #[test]

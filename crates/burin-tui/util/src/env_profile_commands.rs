@@ -114,15 +114,6 @@ pub fn derived_env_profile(project_root: &Path) -> Result<Value, String> {
     Ok(profile)
 }
 
-/// Load the saved profile when present, else derive it through the shared
-/// Harn implementation (the old load-or-build fallback).
-pub fn load_or_derive_env_profile(project_root: &Path) -> Result<Value, String> {
-    match load_saved_profile(project_root)? {
-        Some(profile) => Ok(profile),
-        None => derived_env_profile(project_root),
-    }
-}
-
 /// Load `.burin/environment-profile.json` when it exists.
 pub fn load_saved_profile(project_root: &Path) -> Result<Option<Value>, String> {
     let path = saved_profile_path(project_root);
@@ -148,7 +139,7 @@ pub fn write_saved_profile(project_root: &Path, profile: &Value) -> Result<PathB
     let mut bytes = serde_json::to_vec_pretty(profile)
         .map_err(|error| format!("failed to serialize environment profile: {error}"))?;
     bytes.push(b'\n');
-    std::fs::write(&path, bytes)
+    burin_tui_durable_file::write_project_file(&path, &bytes)
         .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
     Ok(path)
 }

@@ -3,7 +3,7 @@
 //  BurinAppTests
 //
 //  Shared mock harn CLI for sidebar-store tests. Models the canned outputs
-//  the store reads (version/inspect/dlq/queue/trust) plus per-event replay
+//  the store reads (inspect/dlq/queue/trust) plus per-event replay
 //  and discard responses so tests can exercise bulk DLQ flows.
 //
 
@@ -19,7 +19,6 @@ actor SidebarHarnCLIMock {
     typealias ReplayBehavior = @Sendable (_ eventID: String) -> ReplayCanned
     typealias DiscardBehavior = @Sendable (_ entryID: String) -> ReplayCanned
 
-    private let versionOutput: String
     private let inspectOutput: String
     private let dlqOutput: String
     private let queueOutput: String
@@ -29,7 +28,6 @@ actor SidebarHarnCLIMock {
     private let discardBehavior: DiscardBehavior?
 
     init(
-        versionOutput: String,
         inspectOutput: String,
         dlqOutput: String,
         queueOutput: String = """
@@ -43,7 +41,6 @@ actor SidebarHarnCLIMock {
         replayBehavior: ReplayBehavior? = nil,
         discardBehavior: DiscardBehavior? = nil
     ) {
-        self.versionOutput = versionOutput
         self.inspectOutput = inspectOutput
         self.dlqOutput = dlqOutput
         self.queueOutput = queueOutput
@@ -59,10 +56,6 @@ actor SidebarHarnCLIMock {
         projectRoot: String,
         environment: [String: String]
     ) -> HarnSidebarCommandResult {
-        if arguments == ["version"] {
-            return HarnSidebarCommandResult(output: versionOutput, exitCode: 0)
-        }
-
         if arguments.first == "run" {
             return HarnSidebarCommandResult(output: trustOutput, exitCode: 0)
         }

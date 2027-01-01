@@ -246,16 +246,6 @@ public final class MetadataManager: Sendable {
         state.withLock { $0.staleTier2.contains(directory) || $0.store.resolve(directory: directory).enrichedAt == nil }
     }
 
-    /// Mark a directory as enriched (call after LLM enrichment completes).
-    public func markEnriched(directory: String) {
-        state.withLock { st in
-            st.staleTier2.remove(directory)
-            var meta = st.store.entries[directory] ?? DirectoryMetadata()
-            meta.enrichedAt = Date()
-            st.store.entries[directory] = meta
-        }
-    }
-
     // MARK: - Harn builtin interface
 
     /// Set metadata from a Harn pipeline. The primary write path for enrichment.

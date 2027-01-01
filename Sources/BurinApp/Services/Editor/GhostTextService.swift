@@ -499,7 +499,7 @@ Context:
     ) async -> CompletionRace {
         await withTaskGroup(of: CompletionRace.self) { group in
             group.addTask {
-                .result(await provider.complete(prefix: prompt.prefix, suffix: prompt.suffix, language: language))
+                .result(await provider.complete(prefix: prompt.prefix, suffix: prompt.suffix, language: language, path: prompt.filePath))
             }
             group.addTask {
                 try? await Task.sleep(nanoseconds: UInt64(budgetMs) * 1_000_000)

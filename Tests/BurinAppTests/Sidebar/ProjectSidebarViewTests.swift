@@ -297,7 +297,7 @@ final class ProjectSidebarViewTests: XCTestCase {
 
         let view = ProjectSidebarView(
             fileSystem: fileSystem,
-            selectedFilePath: .constant(nil),
+            selection: SelectedFile(),
             highlightedDirectoryPath: .constant(nil),
             orchestratorStore: HarnOrchestratorSidebarStore(),
             proposalStore: WorkflowProposalSidebarStore(),
@@ -353,7 +353,6 @@ final class ProjectSidebarViewTests: XCTestCase {
     private func makeCLIBackedStore() async throws -> HarnOrchestratorSidebarStore {
         let projectRoot = try makeProjectRoot()
         let cli = SidebarMockHarnCLI(
-            versionOutput: "harn 0.7.23",
             inspectOutput: Self.cliInspectOutput,
             dlqOutput: Self.cliDlqOutput
         )

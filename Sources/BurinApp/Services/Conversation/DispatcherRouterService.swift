@@ -215,10 +215,7 @@ enum DispatcherConversationController {
     ) {
         saveCurrent(conversation: conversation, chatHistory: chatHistory)
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        chatHistory.createConversation(
-            title: trimmedTitle.isEmpty ? SessionTitleNaming.placeholder : trimmedTitle
-        )
-        conversation.clearConversation()
+        conversation.startNewChat(title: trimmedTitle.isEmpty ? SessionTitleNaming.placeholder : trimmedTitle)
     }
 
     static func restore(
@@ -226,7 +223,8 @@ enum DispatcherConversationController {
         chatHistory: ChatHistoryService,
         id: UUID
     ) {
-        guard id != chatHistory.activeConversationId else { return }
+        guard id != chatHistory.activeConversationId || id != conversation.savedChatID,
+              chatHistory.conversation(id: id) != nil else { return }
         saveCurrent(conversation: conversation, chatHistory: chatHistory)
         chatHistory.activeConversationId = id
         conversation.clearConversation()

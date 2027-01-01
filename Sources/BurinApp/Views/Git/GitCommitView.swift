@@ -18,6 +18,8 @@ struct GitCommitView: View {
     @State var diffText = ""
     @State var isLoading = false
     @State var isPushing = false
+    /// What went wrong last, until the next try.
+    @State var failure: String?
     @State var branchName = ""
     @State var authorMode: AuthorMode = .human
     /// Chain principals (current actor first) shown in the author-mode
@@ -215,39 +217,39 @@ struct GitCommitView: View {
             .accessibilityLabel(change.isStaged ? "Unstage file" : "Stage file")
             .accessibilityHint("Toggle whether this file is included in the next commit")
 
-            // Status badge
-            Text(change.status.shortBadge)
-                .font(.burin(BurinFontSize.caption, weight: .bold))
-                .foregroundColor(change.status.iconColor)
-                .frame(width: 26)
-                .accessibilityLabel(change.status.label)
+            HStack(spacing: 6) {
+                // Status badge
+                Text(change.status.shortBadge)
+                    .font(.burin(BurinFontSize.caption, weight: .bold))
+                    .foregroundColor(change.status.iconColor)
+                    .frame(width: 26)
+                    .accessibilityLabel(change.status.label)
 
-            // File name
-            Text(URL(fileURLWithPath: change.path).lastPathComponent)
-                .font(.burin(BurinFontSize.body))
-                .lineLimit(1)
-                .truncationMode(.middle)
-
-            Spacer()
-
-            // Directory path hint
-            let dir = (change.path as NSString).deletingLastPathComponent
-            if !dir.isEmpty && dir != "." {
-                Text(dir)
-                    .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.secondary)
+                // File name
+                Text(URL(fileURLWithPath: change.path).lastPathComponent)
+                    .font(.burin(BurinFontSize.body))
                     .lineLimit(1)
-                    .truncationMode(.head)
+                    .truncationMode(.middle)
+
+                Spacer()
+
+                // Directory path hint
+                let dir = (change.path as NSString).deletingLastPathComponent
+                if !dir.isEmpty && dir != "." {
+                    Text(dir)
+                        .font(.burin(BurinFontSize.caption))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
             }
+            .padding(.trailing, 10)
+            .padding(.vertical, 4)
+            .rowButton { select(change) }
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
+        .padding(.leading, 10)
         .background(isSelected ? BurinColors.accent.opacity(0.18) : Color.clear)
-        .contentShape(Rectangle())
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .onTapGesture {
-            select(change)
-        }
     }
 
     // MARK: - Diff Preview
@@ -326,6 +328,17 @@ struct GitCommitView: View {
 
             authorModeSelector
 
+            if let failure {
+                Text(failure)
+                    .font(.burin(BurinFontSize.label))
+                    .foregroundColor(BurinColors.danger)
+                    .lineLimit(6)
+                    .help(failure)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+            }
+
             // Action buttons
             HStack(spacing: 10) {
                 let stagedCount = fileChanges.filter { $0.isStaged }.count
@@ -344,7 +357,7 @@ struct GitCommitView: View {
                 .buttonStyle(.burinStandard)
                 .keyboardShortcut(.cancelAction)
 
-                Button(action: performCommit) {
+                Button(action: { commit(thenPush: false) }) {
                     HStack(spacing: 4) {
                         Image(systemName: "checkmark.circle")
                         Text("Commit")
@@ -354,7 +367,7 @@ struct GitCommitView: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || stagedCount == 0)
 
-                Button(action: performCommitAndPush) {
+                Button(action: { commit(thenPush: true) }) {
                     HStack(spacing: 4) {
                         if isPushing {
                             ProgressView()

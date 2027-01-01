@@ -44,122 +44,129 @@ extension EditorView {
             handleCursorMoved(notification)
         }
         .onReceive(NotificationCenter.default.publisher(for: .editorContentDidChange)) { notification in
-            if let path = notification.userInfo?["filePath"] as? String {
-                caret.symbols.documentChanged(path)
-            }
+            guard let edit = notification.userInfo, let path = edit["filePath"] as? String else { return }
+            services.selection.outline.textChanged(
+                in: path, editedLine: edit["line"] as? Int, lineDelta: edit["lineDelta"] as? Int
+            )
         }
+        .onReceive(NotificationCenter.default.publisher(for: .editorTextSettled)) { notification in
+            guard let path = notification.userInfo?["filePath"] as? String else { return }
+            services.selection.outline.textSettled(in: path)
+        }
+        .onReceive(services.selection.outline.scopeChanged) { showCaretScope() }
         .onReceive(NotificationCenter.default.publisher(for: .modelChanged)) { _ in
             Task { await configureConversation() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .applyCodeCreateNewFile)) { notification in
+        .onWindowCommand(.applyCodeCreateNewFile) { notification in
             guard let code = notification.userInfo?["code"] as? String else { return }
             let language = notification.userInfo?["language"] as? String ?? ""
             createNewFileWithContent(code, language: language)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .restartCurrentLSP)) { _ in
+        .onWindowCommand(.restartCurrentLSP) { _ in
             handleRestartCurrentLSP()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .restartAllLSP)) { _ in
+        .onWindowCommand(.restartAllLSP) { _ in
             lspManager.restartAll()
             NotificationManager.shared.addNotification(
                 .success("Restarting all language servers")
             )
         }
-        .onReceive(NotificationCenter.default.publisher(for: .showLSPStatus)) { _ in
+        .onWindowCommand(.showLSPStatus) { _ in
             handleShowLSPStatus()
         }
     }
 
     private var bodyWithNavigationNotifications: some View {
         bodyWithKeyboardShortcuts
-        .onReceive(NotificationCenter.default.publisher(for: .gitCommit)) { _ in
+        .onWindowCommand(.gitCommit) { _ in
             showGitCommit = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: .toggleDiffView)) { _ in
+        .onWindowCommand(.toggleDiffView) { _ in
             if selectedFilePath != nil {
                 showDiffView.toggle()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .navigateBack)) { _ in
+        .onWindowCommand(.navigateBack) { _ in
             navigateBack()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .navigateForward)) { _ in
+        .onWindowCommand(.navigateForward) { _ in
             navigateForward()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .nextTab)) { _ in
+        .onWindowCommand(.nextTab) { _ in
             switchToAdjacentTab(offset: 1)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .previousTab)) { _ in
+        .onWindowCommand(.previousTab) { _ in
             switchToAdjacentTab(offset: -1)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .gitPush)) { _ in
+        .onWindowCommand(.gitPush) { _ in
             handleGitPush()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .gitPull)) { _ in
+        .onWindowCommand(.gitPull) { _ in
             handleGitPull()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openHomeDashboard)) { _ in
+        .onWindowCommand(.openHomeDashboard) { _ in
             openHomeDashboard()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openWorkflowNotification)) { _ in
+        .onWindowCommand(.openWorkflowNotification) { _ in
             openSidebar(.inbox)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openTrustRecords)) { _ in
+        .onWindowCommand(.openTrustRecords) { _ in
             openSidebar(.trust)
         }
     }
 
     func handleCursorMoved(_ notification: Notification) {
-        if let line = notification.userInfo?["line"] as? Int,
-           let col = notification.userInfo?["column"] as? Int {
-            caret.move(toLine: line, column: col, in: selectedFilePath)
+        guard let line = notification.userInfo?["line"] as? Int,
+              let column = notification.userInfo?["column"] as? Int else { return }
+        // Another window may show the same file, with a caret of its own.
+        if let source = notification.object as? NSWindow, source !== services.window { return }
+        let file = (notification.userInfo?["filePath"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? selectedFilePath
+        // An editor also tells where its caret is when it comes on screen. That
+        // keeps the line saved for the file, and is not news from the other half
+        // of a split.
+        let hasMoved = notification.userInfo?["hasMoved"] as? Bool ?? true
+        guard hasMoved || file == selectedFilePath else { return }
+        let isOnNewLine = caret.line != line
+        caret.move(toLine: line, column: column, in: hasMoved ? file : nil)
+        if services.window?.isBehindAnotherProject != true {
             EditorStateProvider.shared.cursorLine = line
-            EditorStateProvider.shared.cursorColumn = col
-
-            // Update breadcrumb scope from LSP document symbols + pragma markers
-            if let path = selectedFilePath {
-                Task {
-                    let symbols = await caret.symbols.symbols(for: path) { path in
-                        await lspManager.documentSymbols(path: path)
-                    }
-                    let lspScope = findContainingScope(symbols: symbols, line: line - 1)
-
-                    // Look up cached pragmas (or parse on first access)
-                    let pragmas: [(line: Int, name: String)]
-                    if let cached = caret.marksByPath[path] {
-                        pragmas = cached
-                    } else {
-                        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
-                        let content: String
-                        do {
-                            content = try String(contentsOfFile: path, encoding: .utf8)
-                        } catch CocoaError.fileReadNoSuchFile {
-                            content = ""
-                        } catch {
-                            contentViewHandlerLogger.error("Failed to read file for pragma extraction \(path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-                            content = ""
-                        }
-                        let parsed = PragmaExtractor.extractAll(from: content, language: ext)
-                            .filter { $0.kind == .mark }
-                            .map { (line: $0.line, name: $0.name) }
-                        caret.marksByPath[path] = parsed
-                        pragmas = parsed
-                    }
-
-                    let markScope = findContainingPragma(pragmas: pragmas, cursorLine: line)
-
-                    let combined: String?
-                    if let mark = markScope, let lsp = lspScope {
-                        combined = "\(mark) > \(lsp)"
-                    } else {
-                        combined = lspScope ?? markScope
-                    }
-                    // The caret or the file may have moved while this waited.
-                    guard selectedFilePath == path, caret.line == line else { return }
-                    caret.show(scope: combined)
-                }
-            }
         }
+        // The other half of a split can show another file.
+        guard file == selectedFilePath else { return }
+        services.selection.outline.moveCaret(toLine: line)
+        if isOnNewLine { showCaretScope() }
+    }
+
+    /// Names the symbol and the MARK section around the caret in the breadcrumbs.
+    func showCaretScope() {
+        guard let path = selectedFilePath else { return caret.show(scope: nil) }
+        guard let marks = caret.marksByPath[path] else {
+            Task {
+                caret.marksByPath[path] = await Self.readMarks(in: path)
+                if selectedFilePath == path { showCaretScope() }
+            }
+            return
+        }
+        let mark = findContainingPragma(pragmas: marks, cursorLine: caret.line)
+        let symbol = services.selection.outline.scope.map(scopeLabel)
+        let names = [mark, symbol].compactMap { $0 }
+        caret.show(scope: names.isEmpty ? nil : names.joined(separator: " > "))
+    }
+
+    @concurrent
+    private nonisolated static func readMarks(in path: String) async -> [(line: Int, name: String)] {
+        let content: String
+        do {
+            content = try String(contentsOfFile: path, encoding: .utf8)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        } catch {
+            contentViewHandlerLogger.error("Failed to read file for pragma extraction \(path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
+            return []
+        }
+        return PragmaExtractor.extractAll(from: content, language: URL(fileURLWithPath: path).pathExtension.lowercased())
+            .filter { $0.kind == .mark }
+            .map { (line: $0.line, name: $0.name) }
     }
 
     func handleRestartCurrentLSP() {
@@ -199,7 +206,7 @@ extension EditorView {
                         detail: "It will apply on future turns in this conversation."
                     )
                 )
-                NotificationCenter.default.post(name: .focusAIChatInput, object: nil)
+                NotificationCenter.default.post(name: .focusAIChatInput, object: services)
             } catch {
                 NotificationManager.shared.addNotification(
                     .error(
@@ -225,17 +232,17 @@ extension EditorView {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .reviewBranch)) { _ in
+        .onWindowCommand(.reviewBranch) { _ in
             codeReviewService.startReview(gitService: gitService)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .pairReview)) { _ in
+        .onWindowCommand(.pairReview) { _ in
             pairReviewService.startReview(gitService: gitService)
         }
     }
 
     private var withAICommandHandlers: some View {
         withReviewHandlers
-        .onReceive(NotificationCenter.default.publisher(for: .loadSkillFromPalette)) { _ in
+        .onWindowCommand(.loadSkillFromPalette) { _ in
             guard fileSystem.rootPath != nil else {
                 NotificationManager.shared.addNotification(
                     .error("Open a project before loading a skill")
@@ -244,22 +251,22 @@ extension EditorView {
             }
             showLoadSkillPicker = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: .addHook)) { _ in
+        .onWindowCommand(.addHook) { _ in
             handleAddHookSelection()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAIChat)) { _ in
+        .onWindowCommand(.focusAIChat) { _ in
             showLLMPanel = true
-            NotificationCenter.default.post(name: .focusAIChatInput, object: nil)
+            NotificationCenter.default.post(name: .focusAIChatInput, object: services)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .sendSelectionToAI)) { _ in
+        .onWindowCommand(.sendSelectionToAI) { _ in
             NotificationCenter.default.post(name: .getEditorSelection, object: nil)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .runLastBuildCommand)) { _ in
+        .onWindowCommand(.runLastBuildCommand) { _ in
             if fileSystem.rootPath != nil, canLaunchProjectCommand() {
                 conversation.sendMessage("Run the build command for this project and report any errors.")
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .editorSelectionResult)) { notification in
+        .onWindowCommand(.editorSelectionResult) { notification in
             if let selection = notification.userInfo?["selection"] as? String,
                let filePath = notification.userInfo?["filePath"] as? String {
                 showLLMPanel = true
@@ -273,7 +280,7 @@ extension EditorView {
 
     private var withDebugCommandHandlers: some View {
         withDebugSheets(withAICommandHandlers)
-        .onReceive(NotificationCenter.default.publisher(for: .debugNavigateToLine)) { notification in
+        .onWindowCommand(.debugNavigateToLine) { notification in
             if let filePath = notification.userInfo?["filePath"] as? String,
                let line = notification.userInfo?["line"] as? Int {
                 selectedFilePath = filePath
@@ -284,11 +291,11 @@ extension EditorView {
                 )
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .startDebugging)) { _ in
+        .onWindowCommand(.startDebugging) { _ in
             showDebugLaunch = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: .toggleDebugSidebar)) { _ in
-            showDebugSidebar.toggle()
+        .onWindowCommand(.toggleDebugSidebar) { _ in
+            paneSizes.toggle(.debugSidebar, &showDebugSidebar)
         }
         .onChange(of: debugManager.isDebugging) {
             if debugManager.isDebugging {
@@ -328,23 +335,26 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .toggleAgentMode)) { _ in
             syncAgentModeFromDefaults()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openWorkflowNotification)) { _ in
+        .onWindowCommand(.openWorkflowNotification) { _ in
             openWorkflowInboxFromAgentMode()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openTrustRecords)) { _ in
+        .onWindowCommand(.openTrustRecords) { _ in
             disableAgentMode()
             openSidebar(.trust)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openFileInEditor), perform: handleAgentModeOpenFile)
+        .onWindowCommand(.openFileInEditor, perform: handleAgentModeOpenFile)
     }
 
     private var agentModePresentationContent: some View {
         agentModeNavigationContent
         .preferredColorScheme(themeManager.activeScheme.swiftUIColorScheme)
-        .onReceive(NotificationCenter.default.publisher(for: .openFolder)) { _ in
+        .onWindowCommand(.openFolder) { _ in
             fileSystem.openFolderDialog()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .newProject)) { _ in
+        .onWindowCommand(.openRecentProject) { notification in
+            if let path = notification.userInfo?["path"] as? String { fileSystem.openFolder(at: path) }
+        }
+        .onWindowCommand(.newProject) { _ in
             showNewProjectWizard = true
         }
     }
@@ -355,11 +365,11 @@ extension EditorView {
             observeProjectBinding(workspace)
             submitAutomationPromptOnProjectOpen(workspace)
         }
-        .onChange(of: fileSystem.workspace) { _, newWorkspace in
-            Task { await handleWorkspaceChange(newWorkspace) }
+        .onChange(of: fileSystem.workspace) { oldWorkspace, newWorkspace in
+            Task { await handleWorkspaceChange(from: oldWorkspace, to: newWorkspace) }
         }
         .onChange(of: fileSystem.workspaceTrustLevel) { _, _ in
-            Task { await handleWorkspaceChange(fileSystem.workspace) }
+            Task { await handleWorkspaceChange(from: fileSystem.workspace, to: fileSystem.workspace) }
         }
         .onChange(in: secrets, of: \.anthropicAPIKey) { _ in Task { await configureConversation() } }
         .onChange(in: modelRegistry, of: \.selectedModelId) { _ in Task { await configureConversation() } }
@@ -383,7 +393,8 @@ extension EditorView {
     private func handleAgentModeOpenFile(_ notification: Notification) {
         guard let path = notification.userInfo?["filePath"] as? String else { return }
         disableAgentMode()
-        selectedFilePath = path
+        openFile(at: path)
+        show(path, askedBy: notification)
     }
 
     /// Agent-first mode is a branch of the editor hierarchy, so toggling it in
@@ -523,7 +534,8 @@ extension EditorView {
         carryConversation: Bool,
         compactTranscript: Bool
     ) -> WorkspaceReanchorChange {
-        let fileSystemChange = fileSystem.reanchorWorkspace(to: path)
+        let fileSystemChange = fileSystem.reanchorWorkspace(to: path, keepsReply: carryConversation)
+        guard fileSystemChange != .cancelled else { return .cancelled }
         let conversationChange = conversation.reanchorWorkspace(
             path: path,
             carryConversation: carryConversation,
@@ -558,6 +570,8 @@ extension EditorView {
         switch change {
         case .reanchored:
             NotificationManager.shared.addNotification(.success("Re-anchored workspace", detail: name))
+        case .cancelled:
+            break
         case .alreadyPrimary:
             NotificationManager.shared.addNotification(.info("That folder is already the primary root", detail: name))
         case .missingWorkspace:

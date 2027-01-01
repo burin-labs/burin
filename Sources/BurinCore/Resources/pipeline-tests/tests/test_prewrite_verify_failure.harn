@@ -22,12 +22,6 @@ import { seed_session_goal } from "./goal_session_fixture"
 import { with_empty_project } from "./workflow_runtime_test_helpers"
 
 // Resolved from this file's directory, not the working directory.
-// Kept in a subdirectory rather than beside the other fixtures. The repo-HUD
-// test renders that shared directory under a 240-character budget and asserts a
-// specific entry survives, so any new fixture whose name sorts ahead of that
-// entry silently pushes it out and reds a test that has nothing to do with the
-// change. This path sorts after it, and the nesting keeps the next fixture out
-// of the arithmetic entirely.
 const FIXTURE = "fixtures/transcripts/prewrite-verify-failure.json"
 
 fn fixture(fs: HarnessFs) -> dict {

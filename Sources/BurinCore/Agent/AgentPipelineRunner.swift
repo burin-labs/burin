@@ -211,10 +211,7 @@ public class AgentPipelineRunner {
             spendingLimits: AgentSettings.load().spendingLimits.resolved,
             tracksWorkspaceCheckpoints: true
         )
-        guard let binaryPath = HarnVMBridge.findPreferredHarnBinary(
-            config: vmConfig,
-            preferGuardNeural: config.shouldPreferGuardNeuralRuntime()
-        ) else {
+        guard let binaryPath = HarnVMBridge.findHarnBinary(config: vmConfig) else {
             let msg = "Harn VM binary not found. Install harn or run scripts/fetch-harn.sh"
             del.agentDidFail(error: msg)
             reportPipelineFailure(message: msg, sessionID: nil, phase: "preflight.binary", env: env)
@@ -273,7 +270,7 @@ public class AgentPipelineRunner {
         defer { transcriptSessionId = nil }
 
         let pythonEnvironmentNotice = await HarnPythonEnvironmentStartup.notice(
-            launcher: HarnVMBridge.findRuntimeLauncher(config: preflight.vmConfig, preferGuardNeural: config.shouldPreferGuardNeuralRuntime()),
+            launcher: HarnVMBridge.findRuntimeLauncher(),
             projectRoot: env.projectRoot,
             mode: env.agentMode.rawValue.lowercased(),
             environment: preflight.vmConfig.extraEnvironment
@@ -653,13 +650,7 @@ public class AgentPipelineRunner {
         // or when the `security.default_posture` rollout flag supplies a stronger
         // default; otherwise the Harn runtime default (spotlight) stays in effect.
         if let securityMode = config.effectiveSecurityMode() {
-            var securityPolicy: [String: HarnValue] = ["mode": .string(securityMode.harnMode)]
-            if securityMode == .localMl,
-               let guardModel = config.securityGuardModel?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !guardModel.isEmpty {
-                securityPolicy["guard_model"] = .string(guardModel)
-            }
-            payload["security_policy"] = .dict(securityPolicy)
+            payload["security_policy"] = .dict(["mode": .string(securityMode.harnMode)])
         }
         if let verifyCommand = config.verifyCommand, !verifyCommand.isEmpty {
             payload["verify_command"] = .string(verifyCommand)
@@ -779,7 +770,8 @@ public class AgentPipelineRunner {
                 return .failed(HarnPromptFailureNotice.message(
                     for: terminal,
                     lastProviderError: bridge.trace.lastProviderFailureMessage,
-                    keyRejection: bridge.trace.lastKeyRejection
+                    keyRejection: bridge.trace.lastKeyRejection,
+                    budgetStop: hostServer.latestBudgetStop
                 ))
             }
             return .failed("Harn returned no terminal outcome (exit \(receipt.exitCode)): \(stderr.prefix(500))")
@@ -896,59 +888,6 @@ public class AgentPipelineRunner {
     public static func resolvedEntryPipelineName(requested: String) -> String {
         let normalized = requested.trimmingCharacters(in: .whitespacesAndNewlines)
         return normalized.isEmpty ? defaultEntryPipelineName : normalized
-    }
-
-    // MARK: - MCP Config
-
-    /// Load MCP server configs from user config and trusted project-local `.burin/mcp.json`.
-    /// Returns a list of server dicts with {name, command, args, env} for harn's mcp_connect.
-    public static func loadMCPConfig(
-        projectRoot: String,
-        workspaceTrust: WorkspaceTrustLevel? = nil
-    ) -> HarnValue {
-        var servers: [HarnValue] = []
-        let projectPath = (projectRoot as NSString).appendingPathComponent(".burin/mcp.json")
-        let trustLevel = WorkspaceTrustStore.effectiveTrustLevel(
-            projectRoot: projectRoot,
-            explicitTrust: workspaceTrust
-        )
-        let paths = trustLevel.allowsProjectCapabilities
-            ? [BurinPlatformPaths.burinFile("mcp.json"), projectPath]
-            : [BurinPlatformPaths.burinFile("mcp.json")]
-
-        for configPath in paths {
-            guard let data = FileManager.default.contents(atPath: configPath),
-                  let document = try? MCPConfigDocument.decode(from: data) else {
-                continue
-            }
-
-            for (name, config) in document.orderedServers {
-                guard let command = config.command else { continue }
-                let args = MCPFilesystemConfig.normalizedArguments(
-                    config.args,
-                    projectRoot: projectRoot
-                )
-
-                guard config.effectiveTransport == "stdio" else { continue }
-
-                let resolvedCommand = command == "harn"
-                    ? HarnVMBridge.findHarnBinary(config: HarnVMConfig()) ?? command
-                    : command
-                var runtimeConfig: [String: HarnValue] = [
-                    "name": .string(name),
-                    "command": .string(resolvedCommand),
-                    "args": .list(args.map { .string($0) }),
-                    "env": .dict(config.env.mapValues { .string($0) }),
-                    "cwd": .string(projectRoot)
-                ]
-                if config.eagerSchemas {
-                    runtimeConfig["eager_schemas"] = .bool(true)
-                }
-                servers.append(.dict(runtimeConfig))
-            }
-        }
-
-        return .list(servers)
     }
 }
 // swiftlint:enable type_body_length

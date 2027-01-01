@@ -1,6 +1,5 @@
 import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
 import { done_sentinel } from "../../pipelines/lib/agent/contract"
-import "../../pipelines/lib/context/prompt-format"
 import {
   dependency_roots_install_search_double,
 } from "../../pipelines/lib/grounding/dependency-roots"
@@ -230,9 +229,9 @@ pipeline test_typed_blocking_post_edit_metadata_counts_as_failed_write(
     ),
   )
   assert(!(status?.ok ?? true), "typed blocking post-edit metadata must veto completion")
-  assert(status?.saw_write ?? false, "typed blocking metadata must not erase the applied write")
+  assert(status?.saw_write, "typed blocking metadata must not erase the applied write")
   assert(
-    status?.failed_after_last_write ?? false,
+    status?.failed_after_last_write,
     "typed blocking metadata is a failed post-write verifier signal",
   )
   assert(
@@ -834,7 +833,7 @@ pipeline test_completion_status_marks_deceptive_exit0_not_verified(harness: Harn
   )
   assert(!(status?.ok ?? true), "a deceptive exit-0 over a broken build must not read as ok")
   assert(
-    status?.failed_after_last_write ?? false,
+    status?.failed_after_last_write,
     "a deceptive exit-0 run must be accounted as a failed verification after the write",
   )
 }
@@ -1790,7 +1789,7 @@ pipeline test_baseline_verify_runs_hardened_compound_command(harness: Harness, t
     [host_run_verify_hardened_clause_failed_exec_mock(clause)],
     { _ ->
       const baseline = baseline_verify_capture_for_session(harness, sid, "")
-      assert(baseline?.captured ?? false, "ON: baseline should be captured")
+      assert(baseline?.captured, "ON: baseline should be captured")
       assert(!(baseline?.ok ?? true), "missing deliverable should make the baseline red")
       assert(
         to_string(baseline?.clause ?? "") == clause,
@@ -1837,10 +1836,7 @@ pipeline test_baseline_verify_post_turn_captures_before_first_write(harness: Har
         },
       )
       const baseline = baseline_verify_result_for_session(harness.runtime, sid)
-      assert(
-        baseline?.ok ?? false,
-        "post-turn callback should capture a green baseline before any write",
-      )
+      assert(baseline?.ok, "post-turn callback should capture a green baseline before any write")
     },
   )
   clear_host_run_verify_command(harness.runtime, sid)
@@ -2558,7 +2554,12 @@ pipeline test_post_edit_verify_loop_appends_symbol_grounding(harness: Harness, t
             "Command failed: swift build\nSources/Battery.swift:110:32: error: cannot find 'kIOPSTimeToFullKey' in scope\nexit=1",
         },
       },
-      {capability: "workspace", method: "search", unregistered_ok: true, result: ""},
+      {
+        capability: "workspace",
+        method: "search",
+        unregistered_ok: true,
+        result: {matches: [], backend: "native"},
+      },
     ],
     { _ ->
       const feedback = post_edit_verify_feedback(harness, sid)
@@ -2808,10 +2809,7 @@ pipeline test_post_edit_host_verify_failures_count_toward_escalation(harness: Ha
         }
         attempt = attempt + 1
       }
-      assert(
-        status?.escalation_recommended ?? false,
-        "third host-run failure should recommend escalation",
-      )
+      assert(status?.escalation_recommended, "third host-run failure should recommend escalation")
       assert(
         status?.reason == "repeated_verification_failures",
         "threshold status should reuse the existing repeated-failure reason; got ${to_string(status?.reason)}",
@@ -2874,10 +2872,7 @@ pipeline test_post_edit_host_verify_green_resets_streak_and_satisfies_verify(
     "green post-edit host verify must clear the stale structural remaining-failures pin: ${cleared_failures}",
   )
   const green = burin_completion_verification_status_for_session(harness, sid)
-  assert(
-    green?.ok ?? false,
-    "green host verify should satisfy verify-after-write: ${json_stringify(green)}",
-  )
+  assert(green?.ok, "green host verify should satisfy verify-after-write: ${json_stringify(green)}")
   assert(
     green?.reason == "verified_after_write",
     "green host verify should reuse the normal verified reason; got ${to_string(green?.reason)}",

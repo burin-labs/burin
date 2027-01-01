@@ -45,20 +45,10 @@ final class LocalModelTurnReadinessTests: XCTestCase {
             endpoint.releaseInventory()
             await fulfillment(of: [inference], timeout: 60)
             let reached = ProcessInfo.processInfo.systemUptime
-            let bridge = try XCTUnwrap(manager.activeVMBridge)
             XCTAssertEqual(manager.runtimeState.activeTestbenchExecutionPlan?.modelSource, .liveProvider)
             XCTAssertEqual(registry.selectedProvider, .ollama)
             XCTAssertEqual(registry.selectedModelId, model.id)
-            let running = try XCTUnwrap(manager.agentTask)
-            manager.cancelCurrentOperation()
-            manager.workspaceRuntime.retire()
-            let settled = MutexBox(initialState: false)
-            Task { await running.value; settled.withLock { $0 = true } }
-            let deadline = Date().addingTimeInterval(30)
-            while bridge.isRunning || bridge.isPromptRequestPending || !settled.withLock({ $0 }) {
-                guard Date() < deadline else { return XCTFail("cancelled loopback turn retained its runtime") }
-                try await Task.sleep(for: .milliseconds(20))
-            }
+            try await stopTurn(of: manager)
             let requests = endpoint.requests
             let inventory = requests.filter { $0.phase == "turn" && $0.path == "/api/tags" }
             let inferenceRequests = requests.filter { $0.kind == "inference" }
@@ -85,12 +75,122 @@ final class LocalModelTurnReadinessTests: XCTestCase {
         }
     }
 
+    /// A scripted turn used to have its chat named by the live model.
+    func testAScriptedTurnAsksTheLiveModelNothingAndALaterLiveTurnNamesTheChat() async throws {
+        let root = try makeTemporaryDirectory(prefix: "scripted-turn")
+        try isolateRuntime(root: root)
+        let modelID = "devstral-small-2:24b"
+        let ready = expectation(description: "loopback ready")
+        let endpoint = try LocalModelEndpoint(ready: ready, liveModel: modelID, answer: #"{"title": "Parser overview"}"#)
+        defer { endpoint.stop() }
+        await fulfillment(of: [ready], timeout: 5)
+        setenv("OLLAMA_HOST", try XCTUnwrap(endpoint.baseURL), 1)
+        await NotebookProbe.preserveModelSelection(in: self)
+        XCTAssertTrue(ModelRegistry.shared.selectModel(try XCTUnwrap(ModelRegistry.shared.model(id: modelID, provider: .ollama))))
+        await ModelRegistry.shared.waitForSelection()
+
+        let project = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: false)
+        let manager = try await makeManager(project: project)
+        defer { manager.cancelCurrentOperation(); manager.workspaceRuntime.retire() }
+        let chat = manager.chatHistory.createConversation(title: "New chat")
+        let script = root.appendingPathComponent("reply.jsonl")
+        try """
+        {"schemaVersion":1,"strictScopes":false}
+        {"id":"other","scope":"default","consume":"sticky","match":"*","text":"ok"}
+        {"id":"judge","scope":"completion.judge","consume":"sticky","match":"*",\
+        "text":"{\\"verdict\\":\\"done\\",\\"detail\\":\\"Checked.\\"}"}
+        {"id":"reply","scope":"agent.main","consume":"sticky","match":"*","text":"A scripted answer.\\n\\n##DONE##"}
+
+        """.write(to: script, atomically: true, encoding: .utf8)
+        let settings = TestbenchRunSettingsStore.shared
+        settings.setMockFixturePath(script.path)
+        settings.setMode(.mock)
+        XCTAssertTrue(manager.startTurn("Explain how the parser of this project works", images: [], contentBlocks: []))
+        await TestWait.until("the scripted answer") {
+            !manager.isProcessing && manager.entries.contains { $0.text.contains("A scripted answer.") }
+        }
+
+        // The end of a live turn, without the turn. Its request is the only one:
+        // one from the scripted turn would name the chat first.
+        settings.setMode(.live)
+        manager.entries.append(ChatEntry(kind: .assistantText, text: "A live answer."))
+        manager.finalizeAgentRun()
+        await TestWait.until("a name for the chat", lastSeen: "\(endpoint.requests.map(\.path))") {
+            manager.chatHistory.conversation(id: chat)?.title == "Parser overview"
+        }
+        let asked = endpoint.requests.filter { $0.kind == "inference" }
+        XCTAssertEqual(asked.count, 1)
+        XCTAssertTrue(asked.allSatisfy { $0.body.contains("A live answer.") }, "the scripted turn asked the live model")
+    }
+
+    /// The button that leaves prepared answers only changes the setting. The
+    /// next message is the first thing the model receives.
+    func testUseARealModelSendsNothingUntilTheNextMessage() async throws {
+        let root = try makeTemporaryDirectory(prefix: "prepared-answers-to-live")
+        try isolateRuntime(root: root)
+        let modelID = "devstral-small-2:24b"
+        let ready = expectation(description: "loopback ready")
+        let endpoint = try LocalModelEndpoint(ready: ready, liveModel: modelID)
+        defer { endpoint.stop() }
+        await fulfillment(of: [ready], timeout: 5)
+        setenv("OLLAMA_HOST", try XCTUnwrap(endpoint.baseURL), 1)
+        await NotebookProbe.preserveModelSelection(in: self)
+        XCTAssertTrue(ModelRegistry.shared.selectModel(try XCTUnwrap(ModelRegistry.shared.model(id: modelID, provider: .ollama))))
+        await ModelRegistry.shared.waitForSelection()
+        let project = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: false)
+        let answers = root.appendingPathComponent("answers.jsonl")
+        try "{}\n".write(to: answers, atomically: true, encoding: .utf8)
+        let manager = try await makeManager(project: project)
+        defer { manager.cancelCurrentOperation(); manager.workspaceRuntime.retire() }
+        let store = TestbenchRunSettingsStore.shared
+        store.setMode(.mock)
+        store.setMockFixturePath(answers.path)
+        let panel = LLMPanelView(conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore())
+        let button = try XCTUnwrap(panel.statusBanner?.action, "a chat on prepared answers offers a real model")
+
+        button.perform()
+        XCTAssertEqual(store.settings.mode, .live)
+        // The same check the button starts, and time for anything it might send.
+        _ = await BurinSessionReadiness.shared.refresh(projectRoot: project.path, modelSource: .liveProvider)
+        try await Task.sleep(for: .seconds(1))
+        // Asking a local server which models it has is a GET. Nothing may carry content.
+        XCTAssertEqual(endpoint.requests.filter { $0.method != "GET" }.map(\.path), [])
+        XCTAssertFalse(manager.isProcessing)
+        XCTAssertTrue(manager.entries.isEmpty)
+
+        // The same server does see the next message, so the silence above means something.
+        let tags = expectation(description: "turn inventory")
+        let inference = expectation(description: "the message reached the model")
+        endpoint.beginTurn(tags: tags, inference: inference)
+        XCTAssertTrue(manager.startTurn("Say hello without using tools.", images: [], contentBlocks: []))
+        await fulfillment(of: [tags], timeout: 30)
+        endpoint.releaseInventory()
+        await fulfillment(of: [inference], timeout: 60)
+        try await stopTurn(of: manager)
+    }
+
+    private func stopTurn(of manager: ConversationManager) async throws {
+        let bridge = try XCTUnwrap(manager.activeVMBridge)
+        let running = try XCTUnwrap(manager.agentTask)
+        manager.cancelCurrentOperation()
+        manager.workspaceRuntime.retire()
+        let settled = MutexBox(initialState: false)
+        Task { await running.value; settled.withLock { $0 = true } }
+        let deadline = Date().addingTimeInterval(30)
+        while bridge.isRunning || bridge.isPromptRequestPending || !settled.withLock({ $0 }) {
+            guard Date() < deadline else { return XCTFail("cancelled loopback turn retained its runtime") }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     private func makeManager(project: URL) async throws -> ConversationManager {
         _ = WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: project.path)
-        await ChatHistoryService.shared.configure(projectRoot: project.path)
-        _ = ChatHistoryService.shared.createConversation(title: "Local readiness")
         let manager = ConversationManager(defaults: try XCTUnwrap(TestUserDefaults.suite("LocalModelTurn-\(UUID())")))
         manager.configure(apiKey: "", projectRoot: project.path)
+        await manager.chatHistory.load()
+        manager.chatHistory.createConversation(title: "Local readiness")
         TestbenchRunSettingsStore.shared.configure(projectRoot: project.path)
         TestbenchRunSettingsStore.shared.setMode(.live)
         return manager
@@ -152,9 +252,12 @@ final class LocalModelEndpoint: @unchecked Sendable {
     private let state = MutexBox<State>(initialState: State())
     private let listener: NWListener
     private let liveModel: String?
+    private let answer: String?
 
-    init(ready: XCTestExpectation, liveModel: String? = nil) throws {
+    /// With `answer` the model says that to every question; without, nothing.
+    init(ready: XCTestExpectation, liveModel: String? = nil, answer: String? = nil) throws {
         self.liveModel = liveModel
+        self.answer = answer
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         listener = try NWListener(using: parameters)
@@ -224,6 +327,12 @@ final class LocalModelEndpoint: @unchecked Sendable {
             if liveModel != nil { reply(connection, index: index, status: 200, body: #"{"done":true}"#) }
         } else if inference {
             state.withLock { $0.inference }?.fulfill()
+            let message = answer.flatMap { try? JSONEncoder().encode(["role": "assistant", "content": $0]) }
+            if let message, let model = liveModel {
+                let text = String(bytes: message, encoding: .utf8) ?? ""
+                reply(connection, index: index, status: 200,
+                      body: "{\"model\":\"\(model)\",\"message\":\(text),\"done\":true,\"done_reason\":\"stop\"}\n")
+            }
         } else if liveModel != nil, method == "GET", path == "/api/ps" {
             reply(connection, index: index, status: 200, body: #"{"models":[]}"#)
         } else {

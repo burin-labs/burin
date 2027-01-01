@@ -9,6 +9,7 @@ import LSPClient
 import XCTest
 @testable import BurinApp
 
+@MainActor
 final class CodemodBatchPreviewTests: XCTestCase {
     func testParseRunCodemodPreviewFromStructuredOutput() throws {
         let output = try XCTUnwrap(ACPValue(jsonObject: [

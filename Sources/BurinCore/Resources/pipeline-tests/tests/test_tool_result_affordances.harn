@@ -65,7 +65,14 @@ fn assert_glob_paths_are_workspace_relative(result: string, root: string) -> lis
 pipeline test_search_no_match_names_query_and_gives_scoped_next_steps(harness: Harness) {
   with_capability_fixtures(
     harness.testing,
-    [{capability: "workspace", method: "search", unregistered_ok: true, result: ""}],
+    [
+      {
+        capability: "workspace",
+        method: "search",
+        unregistered_ok: true,
+        result: {matches: [], backend: "native"},
+      },
+    ],
     { _ ->
       const result = agent_search(
         harness,
@@ -94,21 +101,16 @@ pipeline test_search_no_match_names_query_and_gives_scoped_next_steps(harness: H
 }
 
 pipeline test_search_truncation_discloses_served_limit_and_narrowing_hint(harness: Harness) {
-  with_capability_fixtures(
-    harness.testing,
-    [
-      {
-        capability: "workspace",
-        method: "search",
-        unregistered_ok: true,
-        result: "src/a.swift:1:needle\nsrc/b.swift:1:needle\n... truncated",
-      },
-    ],
-    { _ ->
+  with_affordance_project(
+    harness,
+    { root ->
+      for name in ["a", "b", "c"] {
+        harness.fs.write_text(path_join(root, "${name}.swift"), "needle\n")
+      }
       const result = agent_search(harness, {query: "needle", max_matches: 2})
       assert(
         result.contains("... truncated"),
-        "precondition: host truncation marker should pass through",
+        "precondition: a capped search ends with the truncation marker",
       )
       assert(
         result.contains("truncated after serving up to 2 match(es)"),

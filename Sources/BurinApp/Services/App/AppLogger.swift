@@ -2,12 +2,13 @@
 //  AppLogger.swift
 //  burin
 //
-//  Structured logging for the Burin IDE. Logs agent actions, tool calls,
-//  costs, and errors to a JSON log file for observability and debugging.
+//  Structured logging for the Burin IDE.
 //
-//  Log file: ~/.burin/logs/burin.jsonl (JSON Lines format)
+//  Log file: ~/.burin/logs/burin.jsonl (JSON Lines format). A full file
+//  becomes burin.old.jsonl, which replaces the one before it.
 //
 
+import BurinCore
 import Foundation
 import os.log
 
@@ -31,11 +32,14 @@ final class AppLogger: Sendable {
 
     private let osLog = Logger(subsystem: "com.burin.code", category: "general")
     private let logFileURL: URL
+    private let maximumBytes: Int
     private let queue = DispatchQueue(label: "com.burin.logger", qos: .utility)
 
-    private init() {
-        let logDir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".burin/logs")
+    init(
+        directory logDir: URL = URL(fileURLWithPath: BurinPlatformPaths.burinFile("logs"), isDirectory: true),
+        maximumBytes: Int = 10_000_000
+    ) {
+        self.maximumBytes = maximumBytes
         do {
             try FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
         } catch {
@@ -56,34 +60,6 @@ final class AppLogger: Sendable {
 
     func error(_ event: String, error: String? = nil, data: [String: String]? = nil) {
         log(level: "error", event: event, data: data, error: error)
-    }
-
-    // MARK: - Agent-specific logging
-
-    func logToolCall(tool: String, input: String, duration: TimeInterval, isError: Bool) {
-        log(level: isError ? "warn" : "info", event: "tool_call", data: [
-            "tool": tool,
-            "input": String(input.prefix(200)),
-            "duration_ms": String(Int(duration * 1000)),
-            "is_error": String(isError)
-        ])
-    }
-
-    func logAgentTurn(steps: Int, tokens: Int, cost: Double, model: String) {
-        log(level: "info", event: "agent_turn", data: [
-            "steps": String(steps),
-            "tokens": String(tokens),
-            "cost_usd": String(format: "%.4f", cost),
-            "model": model
-        ])
-    }
-
-    func logModelRoute(from: String, to: String, reason: String) {
-        log(level: "info", event: "model_route", data: [
-            "from": from,
-            "to": to,
-            "reason": reason
-        ])
     }
 
     // MARK: - Private
@@ -122,6 +98,7 @@ final class AppLogger: Sendable {
             }
             line += "\n"
             if let lineData = line.data(using: .utf8) {
+                self.rotateIfFull()
                 if FileManager.default.fileExists(atPath: self.logFileURL.path) {
                     do {
                         let handle = try FileHandle(forWritingTo: self.logFileURL)
@@ -142,32 +119,21 @@ final class AppLogger: Sendable {
         }
     }
 
-    /// Rotate log file if it exceeds 10MB
-    func rotateIfNeeded() {
-        queue.async { [weak self] in
-            guard let self = self else { return }
-            let attrs: [FileAttributeKey: Any]
-            do {
-                attrs = try FileManager.default.attributesOfItem(atPath: self.logFileURL.path)
-            } catch {
-                self.osLog.error("Failed to inspect log file attributes for \(self.logFileURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                return
-            }
-            guard let size = attrs[.size] as? Int, size > 10_000_000 else { return }
-
-            let backupURL = self.logFileURL.deletingPathExtension().appendingPathExtension("old.jsonl")
-            do {
-                try FileManager.default.removeItem(at: backupURL)
-            } catch {
-                if (error as NSError).code != NSFileNoSuchFileError {
-                    self.osLog.error("Failed to remove existing log backup \(backupURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                }
-            }
-            do {
-                try FileManager.default.moveItem(at: self.logFileURL, to: backupURL)
-            } catch {
-                self.osLog.error("Failed to rotate log file \(self.logFileURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            }
+    /// Moves a full log aside. Runs on `queue`, before each line is added.
+    private func rotateIfFull() {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: logFileURL.path),
+              let size = attributes[.size] as? Int, size >= maximumBytes else { return }
+        let previous = logFileURL.deletingPathExtension().appendingPathExtension("old.jsonl")
+        try? FileManager.default.removeItem(at: previous)
+        do {
+            try FileManager.default.moveItem(at: logFileURL, to: previous)
+        } catch {
+            osLog.error("Failed to rotate log file \(self.logFileURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    /// Waits until every line logged so far is in the file.
+    func flush() {
+        queue.sync {}
     }
 }

@@ -26,6 +26,9 @@ pub const BURIN_STEER_ACCEPTED_CODE: &str = "BURIN-STEER-ACCEPTED";
 /// The code Burin stamps on the notice `BURIN-TURN-CANCELLED` classifies.
 pub const BURIN_TURN_CANCELLED_CODE: &str = "BURIN-TURN-CANCELLED";
 
+/// The code Burin stamps on the notice `BURIN-GOAL-OUTCOME` classifies.
+pub const BURIN_GOAL_OUTCOME_CODE: &str = "BURIN-GOAL-OUTCOME";
+
 /// Codes demoted below [`NoticeClass::Informational`]. Each row records why.
 #[rustfmt::skip]
 pub(crate) const DEMOTED_CODES: &[(&str, NoticeClass, &str)] = &[
@@ -68,6 +71,11 @@ pub(crate) const PROMOTED_CODES: &[(&str, NoticeClass, &str)] = &[
         "BURIN-TURN-CANCELLED",
         NoticeClass::Actionable,
         "the reader stopped the run. Hiding it leaves a stopped turn looking exactly like a finished one, because the work that would have followed is absent either way.",
+    ),
+    (
+        "BURIN-GOAL-OUTCOME",
+        NoticeClass::Actionable,
+        "a reply can end normally with the goal unmet. Hiding the result leaves that looking like success.",
     ),
 ];
 

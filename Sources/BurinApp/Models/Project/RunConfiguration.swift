@@ -77,6 +77,12 @@ extension RunConfiguration {
         return "\(trimmedCommand) \(trimmedArguments)"
     }
 
+    /// Equal for two configurations that run the same command in the same
+    /// folder, whatever they are called and whichever kind they are.
+    func launchIdentity(projectRoot: String?) -> [String] {
+        [resolvedWorkingDirectory(projectRoot: projectRoot), launchCommand]
+    }
+
     func resolvedWorkingDirectory(projectRoot: String?) -> String {
         let raw = workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.isEmpty {
@@ -109,7 +115,8 @@ class RunConfigurationManager: ObservableObject {
 
     private var projectPath: String?
     private let configDirectoryOverride: String?
-    private let detectConfigurations: ConfigurationDetector
+    /// A test can hold it, and with it the opening of a project.
+    var detectConfigurations: ConfigurationDetector
 
     init(
         configDirectory: String? = nil,
@@ -132,6 +139,7 @@ class RunConfigurationManager: ObservableObject {
         let standardizedPath = (path as NSString).standardizingPath
         projectPath = standardizedPath
         configurations = loadSaved(for: standardizedPath)
+        restoreSelection()
         let detectConfigurations = self.detectConfigurations
         let detected = await Task.detached(priority: .userInitiated) {
             detectConfigurations(standardizedPath)
@@ -140,19 +148,17 @@ class RunConfigurationManager: ObservableObject {
         // first one; its results are not ours to merge.
         guard projectPath == standardizedPath else { return }
         // Merge auto-detected configs that don't already exist by command scope.
-        var existingSignatures = Set(configurations.map(configurationSignature))
-        for config in detected where !existingSignatures.contains(configurationSignature(config)) {
+        var known = Set(configurations.map { $0.launchIdentity(projectRoot: standardizedPath) })
+        for config in detected where known.insert(config.launchIdentity(projectRoot: standardizedPath)).inserted {
             configurations.append(config)
-            existingSignatures.insert(configurationSignature(config))
         }
-        // Restore previously selected config, or default to first
-        if let savedId = UserDefaults.standard.string(forKey: "burin_selectedRunConfig"),
-           let uuid = UUID(uuidString: savedId),
-           configurations.contains(where: { $0.id == uuid }) {
-            selectedConfigId = uuid
-        } else if let first = configurations.first {
-            selectedConfigId = first.id
-        }
+        restoreSelection()
+    }
+
+    /// The saved choice, or else the first configuration.
+    private func restoreSelection() {
+        let savedId = UserDefaults.standard.string(forKey: "burin_selectedRunConfig")
+        selectedConfigId = (configurations.first { $0.id.uuidString == savedId } ?? configurations.first)?.id
     }
 
     func addConfiguration(_ config: RunConfiguration) {
@@ -182,7 +188,10 @@ class RunConfigurationManager: ObservableObject {
 
     // MARK: - Selection
 
-    func configurationToRun(activeFilePath: String?) -> RunConfiguration? {
+    /// None while the list belongs to another project: the one a window just
+    /// left, or the one open in another window.
+    func configurationToRun(in projectRoot: String?, activeFilePath: String?) -> RunConfiguration? {
+        guard let projectRoot, (projectRoot as NSString).standardizingPath == projectPath else { return nil }
         guard let activeFilePath else { return selectedConfig }
         let preferred = preferredCandidate(forFilePath: activeFilePath)
         guard let selectedConfig else { return preferred?.config }
@@ -260,16 +269,6 @@ class RunConfigurationManager: ObservableObject {
         // Simple hash from path for filename safety
         let hash = path.utf8.reduce(0) { ($0 &<< 5) &- $0 &+ UInt64($1) }
         return String(hash, radix: 16)
-    }
-
-    private func configurationSignature(_ config: RunConfiguration) -> String {
-        let root = projectPath ?? ""
-        let workingDirectory = config.resolvedWorkingDirectory(projectRoot: root)
-        return [
-            workingDirectory,
-            config.launchCommand,
-            config.type.rawValue
-        ].joined(separator: "\u{0}")
     }
 
     private func runPriority(_ config: RunConfiguration) -> Int {

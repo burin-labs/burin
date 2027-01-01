@@ -14,8 +14,6 @@ extension ProviderRegistry {
 
     public typealias ModelFamilyValue = HarnModelFamilyValue
 
-    public typealias ModelFamilyPreset = HarnModelFamilyPreset
-
     public struct ModelFamilySelection: Sendable, Equatable {
         public let provider: String
         public let modelID: String

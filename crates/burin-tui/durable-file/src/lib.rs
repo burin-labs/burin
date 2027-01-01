@@ -711,17 +711,49 @@ fn open_racing_replacement(open: impl Fn() -> io::Result<File>) -> io::Result<Fi
     }
 }
 
-/// Open `path` for appending, creating it owner-only.
+/// Open `path` for appending, creating it owner-only. A link there is refused:
+/// what is added belongs in this folder, not where somebody pointed the name.
 ///
 /// Here rather than beside the replace path because it shares the owner-only
 /// creation rules, and because append-mode logs live next to the documents this
 /// crate replaces.
 pub fn open_private_append(path: &Path) -> io::Result<File> {
     // Windows cannot lock an append-only handle; receipt writers lock the log.
-    let file = platform::with_private_mode(OpenOptions::new().create(true).read(true).append(true))
-        .open(path)?;
-    platform::restrict_file_to_owner(path);
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).append(true);
+    let file = platform::open_own_file(platform::with_private_mode(&mut options), path)?;
+    platform::restrict_open_file_to_owner(&file);
     Ok(file)
+}
+
+/// [`open_private_append`] for the person's own Burin folder. Only they can
+/// write there, so a link is theirs, to a synced folder for example, and is
+/// followed.
+pub fn open_private_append_in_home(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).append(true);
+    let file = platform::with_private_mode(&mut options).open(path)?;
+    platform::restrict_open_file_to_owner(&file);
+    Ok(file)
+}
+
+/// Write a project file that a command names and a team may share, so with the
+/// usual permissions. A link there is refused, as in [`open_private_append`].
+pub fn write_project_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.create(true).write(true).truncate(false);
+    let mut file = platform::open_own_file(&mut options, path)?;
+    // Emptied only now that it is known to be the file itself.
+    file.set_len(0)?;
+    file.write_all(contents)
+}
+
+/// Open the lock file `path`, creating it owner-only. A link there is refused,
+/// as in [`open_private_append`]. The caller takes the lock.
+pub fn open_private_lock(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).write(true).truncate(false);
+    platform::open_own_file(platform::with_private_mode(&mut options), path)
 }
 
 /// Create `path` owner-only, reporting `Ok(None)` when it already exists.

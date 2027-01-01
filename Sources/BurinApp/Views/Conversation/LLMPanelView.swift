@@ -63,7 +63,7 @@ struct LLMPanelView: View {
     @StateObject var secrets = SecretsManager.shared
     @StateObject var costTracker = CostTracker.shared
     @StateObject var testbenchRunSettings = TestbenchRunSettingsStore.shared
-    @StateObject var composer = ComposerState()
+    @StateObject var composer: ComposerState
     @StateObject var voiceDictation = VoiceDictationService()
     // Seed from the last known value so Ollama models don't flash as "locked" on first open
     // before the async probe completes. Nil only when we've never successfully probed.
@@ -78,18 +78,18 @@ struct LLMPanelView: View {
     @State var llamacppStartProblem: LocalRuntimeProblem?
     @FocusState var isInputFocused: Bool
 
-    @StateObject var chatHistory = ChatHistoryService.shared
+    /// Observed through `conversation`, which can move to another project.
+    var chatHistory: ChatHistoryService { conversation.chatHistory }
     @StateObject var sessionInspector = HarnSessionInspector.shared
-    @State var attachedImages: [Data] = []   // images to send (PNG data)
     @State var isProcessingAttachment = false
     @State var isTurnRewindPickerPresented = false
     @State var showDelegatedTaskExplorer = false
     @State var isConfirmingClearConversation = false
     @State var isRenamingChat = false
+    @State var chatToDelete: SavedConversation?
     @State var chatTitleDraft = ""
     @State var dismissedScopeAlertIDs: Set<String> = []
     @State var isPersonasExpanded = false
-    @AppStorage("burin_showAgentTestbench") var showAgentTestbench = false
     /// Observed so the header menu and transcript follow the Settings toggle live.
     @AppStorage(ConversationManager.debugModeDefaultsKey) var debugModeEnabled = false
     @AppStorage("burin_showPersonas") var showPersonas = false
@@ -120,8 +120,10 @@ struct LLMPanelView: View {
         isFocusedPane: (() -> Bool)? = nil,
         dispatcherMode: Bool = false,
         openDispatcherSessionDrawer: (() -> Void)? = nil,
-        onCreateTaskFromChat: ((DashboardChatTaskRequest) -> Void)? = nil
+        onCreateTaskFromChat: ((DashboardChatTaskRequest) -> Void)? = nil,
+        composer: @autoclosure @escaping () -> ComposerState = ComposerState()
     ) {
+        self._composer = StateObject(wrappedValue: composer())
         self.conversation = conversation
         self._runtime = ObservedObject(wrappedValue: conversation.runtimeState)
         self._transcriptStore = ObservedObject(wrappedValue: conversation.transcriptStore)
@@ -132,6 +134,7 @@ struct LLMPanelView: View {
         self._agentFollowState = StateObject(
             wrappedValue: AgentFollowState(
                 projectRoot: conversation.projectRoot,
+                conversation: conversation,
                 defaults: conversation.userDefaults
             )
         )
@@ -154,6 +157,11 @@ struct LLMPanelView: View {
         nonmutating set { composer.draft.text = newValue }
     }
 
+    var attachedImages: [Data] {
+        get { composer.images }
+        nonmutating set { composer.images = newValue }
+    }
+
     var mentionManager: MentionAutocompleteManager { composer.mentions }
 
     var hasAnyKey: Bool {
@@ -174,6 +182,20 @@ struct LLMPanelView: View {
         }
     }
 
+    /// Set while this pane's chat has stored messages it is not showing.
+    var unreadState: ChatHistoryService.UnreadState? {
+        conversation.savedChatID.flatMap { chatHistory.unreadChats[$0] }
+    }
+
+    private var messagesNotLoaded: BannerInfo {
+        BannerInfo(
+            icon: "exclamationmark.triangle",
+            message: String(localized: "This chat’s messages could not be loaded. They are still saved on this Mac."),
+            color: BurinColors.warning,
+            action: .init(title: String(localized: "Retry")) { chatHistory.hydrateOpenedChat() }
+        )
+    }
+
     var sessionUsageBadgeText: String? {
         let tokenCount = resolvedTokenCount
         let cost = resolvedDisplayedCost
@@ -188,6 +210,7 @@ struct LLMPanelView: View {
     }
 
     var body: some View {
+        let _: Void = BodyCounts.note(Self.self)
         Group {
             if showsSideChatWorkspace && paneWorkspace.visiblePanes.count > 1 {
                 paneWorkspaceBody
@@ -197,6 +220,19 @@ struct LLMPanelView: View {
         }
         .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
             handleImageDrop(providers: providers)
+        }
+        .confirmsDeletion(of: $chatToDelete, delete: closeChat)
+        .alert(
+            chatHistory.failedChange?.message ?? "",
+            // The window's own pane says it once, not each side chat's.
+            isPresented: Binding(
+                get: { paneID == nil && chatHistory.failedChange != nil },
+                set: { if !$0 { chatHistory.failedChange = nil } }
+            ),
+            presenting: chatHistory.failedChange
+        ) { change in
+            Button(String(localized: "Retry"), action: change.retry)
+            Button(String(localized: "Cancel"), role: .cancel) {}
         }
         .onAppear {
             deliverReadyProjectPrompt()
@@ -223,17 +259,17 @@ struct LLMPanelView: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAIChatInput)) { notification in
+        .onWindowCommand(.focusAIChatInput) { notification in
             focusInputIfNotificationTargetsThisPane(notification)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .insertPromptLibrarianFragment)) { notification in
+        .onWindowCommand(.insertPromptLibrarianFragment) { notification in
             insertPromptLibrarianFragment(notification)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAgentPane1)) { _ in focusPane(at: 0) }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAgentPane2)) { _ in focusPane(at: 1) }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAgentPane3)) { _ in focusPane(at: 2) }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAgentPane4)) { _ in focusPane(at: 3) }
-        .onReceive(NotificationCenter.default.publisher(for: .exportConversation)) { _ in
+        .onWindowCommand(.focusAgentPane1) { _ in focusPane(at: 0) }
+        .onWindowCommand(.focusAgentPane2) { _ in focusPane(at: 1) }
+        .onWindowCommand(.focusAgentPane3) { _ in focusPane(at: 2) }
+        .onWindowCommand(.focusAgentPane4) { _ in focusPane(at: 3) }
+        .onWindowCommand(.exportConversation) { _ in
             exportConversation()
         }
         .voiceDictationLifecycle(service: voiceDictation, onDraft: applyVoiceDictationDraft)
@@ -263,10 +299,6 @@ struct LLMPanelView: View {
                 .countingEvaluations(.panel)
 
             if conversation.chatMode == .agent {
-                if showsTestbenchRunModeBar {
-                    testbenchRunModeBar
-                }
-
                 personasSection
             }
 
@@ -286,6 +318,10 @@ struct LLMPanelView: View {
                 AssistantStatusBanner(banner: banner)
             }
 
+            if unreadState == .failed {
+                AssistantStatusBanner(banner: messagesNotLoaded)
+            }
+
             if let goal = conversation.activeSessionGoal {
                 SessionGoalBannerView(goal: goal)
             }
@@ -296,7 +332,7 @@ struct LLMPanelView: View {
                 isProcessing: runtime.isProcessing,
                 pipelineTrace: runtime.pipelineTrace,
                 showsActivityWhileProcessing: false,
-                showsWelcome: conversation.entries.isEmpty,
+                showsWelcome: conversation.entries.isEmpty && unreadState == nil,
                 toolCallExpansion: conversation.runtimeState.toolCallExpansion,
                 includeEntry: includePanelTranscriptEntry,
                 onTurnCompleted: {
@@ -358,6 +394,11 @@ struct LLMPanelView: View {
                         .padding(.horizontal, 8)
                 }
             )
+            .overlay(alignment: .top) {
+                if unreadState == .reading, conversation.entries.isEmpty {
+                    LoadingMessagesLine().id(conversation.savedChatID)
+                }
+            }
 
             dispatcherChoiceBar
 
@@ -382,6 +423,7 @@ struct LLMPanelView: View {
             )
             restoreActiveConversationIfNeeded()
         }
+        .onReceive(chatHistory.deletions, perform: followDeletion)
         .onChange(of: chatHistory.activeConversationId) {
             if !dispatcherMode {
                 restoreActiveConversationIfNeeded(force: true)

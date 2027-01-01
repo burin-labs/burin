@@ -534,7 +534,8 @@ extension CompanionBridge {
     }
 
     private func routeHistory(_ request: CompanionHistoryRequest, client: Client, channel: SecureChannel) {
-            guard request.target == client.followedTarget, workspaces.conversation(for: request.target) != nil,
+            guard request.target == client.followedTarget,
+                  let history = workspaces.conversation(for: request.target)?.chatHistory,
                   case .session(let sessionID) = request.target.conversation else {
                 send(.historyPage(.init(requestID: request.id, target: request.target, entries: [], hasMore: false, sourceTruncated: false, error: "Select an open saved task to read its history.")), over: channel, to: client)
                 return
@@ -544,8 +545,8 @@ extension CompanionBridge {
                     let reader = try await CompanionWorkspaces.canonicalClient(projectRoot: request.target.projectID)
                     let timeline = try await reader.fetchCanonicalSessionTimeline(sessionID: sessionID, limit: 4096)
                     guard client.followedTarget == request.target else { return }
-                    let saved = ChatHistoryService.shared.savedMessages(from: timeline.nodes)
-                    let entries = ChatHistoryService.shared.restoreEntries(from: saved).compactMap(CompanionTranscriptProjector.entry)
+                    let saved = history.savedMessages(from: timeline.nodes)
+                    let entries = history.restoreEntries(from: saved).compactMap(CompanionTranscriptProjector.entry)
                     let page = try CompanionTranscriptProjector.savedPage(request, entries: entries, sourceTruncated: timeline.coverage.truncated)
                     send(.historyPage(page), over: channel, to: client)
                 } catch {
@@ -649,11 +650,6 @@ extension CompanionBridge {
 }
 
 extension CompanionBridge {
-
-    /// Surfaces a short host message on every paired, connected device.
-    func broadcastNotice(_ text: String) {
-        broadcast(.notice(Notice(text: text)))
-    }
 
     private func broadcast(_ message: CompanionMessage) {
         for client in clients.values {

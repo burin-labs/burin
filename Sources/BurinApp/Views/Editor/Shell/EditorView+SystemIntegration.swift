@@ -23,7 +23,7 @@ extension EditorView {
         guard let workspace,
               fileSystem.workspace?.primary.path == workspace.primary.path,
               conversation.projectRoot == workspace.primary.path,
-              ChatHistoryService.shared.projectRoot == workspace.primary.path else { return }
+              conversation.chatHistory.isLoaded else { return }
         conversation.openingWorkspace = nil
     }
 
@@ -46,16 +46,30 @@ extension EditorView {
             conversation.pendingSystemIntegrationAction = PendingSystemIntegrationAction(
                 action: action, generation: conversation.executionGeneration
             )
+            sayIfStillWaiting(action)
             if case .runAgentTask = action {
                 conversation.reserveProjectPrompt()
             }
-            if !isCurrentProject(projectPath) {
-                fileSystem.openFolder(at: projectPath)
+            if !isCurrentProject(projectPath), !fileSystem.openFolder(at: projectPath) {
+                // The user stayed, so the request must not wait for that project.
+                conversation.pendingSystemIntegrationAction = nil
+                if case .runAgentTask = action { conversation.deferredProjectPromptID = nil }
             }
             return
         }
 
         performSystemIntegrationAction(action)
+    }
+
+    /// A project that does not finish opening must not leave the request unexplained.
+    private func sayIfStillWaiting(_ action: SystemIntegrationAction) {
+        Task { [weak conversation = self.conversation] in
+            try? await Task.sleep(for: SystemIntegrationActionHandler.patience)
+            guard conversation?.pendingSystemIntegrationAction?.action == action else { return }
+            NotificationManager.shared.addNotification(.info(
+                "The project is still opening", detail: "\(action.subject) opens when it is ready."
+            ))
+        }
     }
 
     func drainPendingSystemIntegrationAction() {
@@ -89,7 +103,7 @@ extension EditorView {
             }
             let normalizedPath = (path as NSString).standardizingPath
             openFile(at: normalizedPath)
-            selectedFilePath = normalizedPath
+            openToType(normalizedPath)
             isHomeTabActive = false
             fileSystem.revealFile(path: normalizedPath)
 
@@ -97,7 +111,7 @@ extension EditorView {
             performAgentTask(prompt: prompt, access: access)
 
         case .openConversation(let id, _):
-            guard ChatHistoryService.shared.conversation(id: id) != nil else {
+            guard conversation.chatHistory.conversation(id: id) != nil else {
                 NotificationManager.shared.addNotification(
                     .error("Conversation not found", detail: id.uuidString)
                 )
@@ -107,10 +121,10 @@ extension EditorView {
             layoutPreference.showLLMPanel = true
             DispatcherConversationController.restore(
                 conversation: conversation,
-                chatHistory: ChatHistoryService.shared,
+                chatHistory: conversation.chatHistory,
                 id: id
             )
-            NotificationCenter.default.post(name: .focusAIChatInput, object: nil)
+            NotificationCenter.default.post(name: .focusAIChatInput, object: services)
 
         case .openCanonicalSession(let sessionID, let projectPath):
             openCanonicalSession(sessionID, projectPath: action.requestedProjectPath ?? projectPath)
@@ -151,9 +165,6 @@ extension EditorView {
         showLLMPanel = true
         layoutPreference.showLLMPanel = true
         conversation.setAssistantAccess(access)
-        if ChatHistoryService.shared.activeConversationId == nil {
-            ChatHistoryService.shared.createConversation()
-        }
         NotificationCenter.default.post(
             name: .focusAIChatInput,
             object: conversation,
@@ -176,27 +187,25 @@ extension EditorView {
         isCurrentProject(path)
             && conversation.openingWorkspace == nil
             && conversation.projectRoot == path
-            && ChatHistoryService.shared.projectRoot == path
+            && conversation.chatHistory.isLoaded
     }
 
     private func openCanonicalSession(_ sessionID: String, projectPath: String) {
         Task { @MainActor in
-            let history = ChatHistoryService.shared
-            if history.projectRoot != projectPath {
-                await history.configure(projectRoot: projectPath)
-            }
-            guard isCurrentProject(projectPath), history.projectRoot == projectPath else { return }
+            let history = conversation.chatHistory
+            await history.load()
+            guard isCurrentProject(projectPath), let storedRoot = history.projectRoot, history.isFor(projectPath) else { return }
             if BackgroundCompletionNotificationRoute.conversationID(
                 for: sessionID,
-                projectRoot: projectPath,
+                projectRoot: storedRoot,
                 in: history.conversations
             ) == nil {
                 await history.loadConversations()
             }
-            guard isCurrentProject(projectPath), history.projectRoot == projectPath else { return }
+            guard isCurrentProject(projectPath), history === conversation.chatHistory else { return }
             guard let conversationID = BackgroundCompletionNotificationRoute.conversationID(
                 for: sessionID,
-                projectRoot: projectPath,
+                projectRoot: storedRoot,
                 in: history.conversations
             ) else {
                 NotificationManager.shared.addNotification(

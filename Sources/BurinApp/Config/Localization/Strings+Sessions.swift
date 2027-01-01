@@ -18,6 +18,14 @@ extension L10n {
         static let delete = String(localized: "Delete session")
         static let cancel = String(localized: "Cancel")
         static let deleteMessage = String(localized: "This removes the saved session and its history.")
+        static func notDeleted(_ title: String) -> String {
+            String(localized: "“\(title)” could not be deleted. It is still saved on this Mac.")
+        }
+        static func notRenamed(_ title: String) -> String {
+            String(localized: "“\(title)” could not be renamed.")
+        }
+        static let goalNotSaved = String(localized: "The goal could not be saved.")
+        static let ratingNotSaved = String(localized: "The rating could not be saved.")
         static let noMessages = String(localized: "No messages yet")
         static func deleteTitle(_ title: String) -> String {
             String(localized: "Delete \(title)?")

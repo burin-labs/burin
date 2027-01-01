@@ -69,7 +69,8 @@ extension EditorView {
         mainContent
         .onChange(of: selectedFilePath) { _, newPath in
             if let path = newPath {
-                openFile(at: path)
+                // Not `openFile`, which would keep a preview tab for good.
+                ensureDocumentLoaded(for: path)
                 splitState.selectFile(path)
             }
             conversation.activeFilePath = newPath
@@ -86,10 +87,10 @@ extension EditorView {
             saveWorkspaceState()
             publishAutomationSnapshot()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .splitEditorRight)) { _ in
+        .onWindowCommand(.splitEditorRight) { _ in
             splitState.split(direction: .horizontal)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .splitEditorDown)) { _ in
+        .onWindowCommand(.splitEditorDown) { _ in
             splitState.split(direction: .vertical)
         }
     }
@@ -140,13 +141,13 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             // Save conversation state on app quit
             if let id = conversation.savedChatID {
-                ChatHistoryService.shared.flushPendingSave()
+                conversation.chatHistory.flushPendingSave()
                 let children = SubagentCheckpointBuilder.checkpointChildren(
                     trace: conversation.runtimeState.pipelineTrace,
                     transcriptStore: conversation.transcriptStore,
-                    existing: ChatHistoryService.shared.conversation(id: id)?.children
+                    existing: conversation.chatHistory.conversation(id: id)?.children
                 )
-                ChatHistoryService.shared.saveEntriesImmediately(
+                conversation.chatHistory.saveEntriesImmediately(
                     conversation.entries,
                     for: id,
                     tokenCount: conversation.runtimeState.estimatedTokensUsed,
@@ -267,7 +268,7 @@ extension EditorView {
                     onOpenFile: { path, _ in
                         showProjectDiff = false
                         openFile(at: path)
-                        selectedFilePath = path
+                        openToType(path)
                     }
                 )
             }
@@ -295,23 +296,18 @@ extension EditorView {
         .sheet(isPresented: $showRecoveryPrompt) {
             RecoveryPromptView(
                 files: recoverableFiles,
-                onRestore: { filesToRestore in
-                    restoreRecoveredFiles(filesToRestore)
-                    UnsavedChangesManager.shared.clearCache()
-                    CrashDetectionService.shared.clearCrashFlag()
-                    recoverableFiles = []
-                },
-                onDiscard: {
-                    UnsavedChangesManager.shared.suppressCaching()
-                    discardRecoveredFiles(recoverableFiles)
-                    UnsavedChangesManager.shared.clearCache()
-                    CrashDetectionService.shared.clearCrashFlag()
-                    recoverableFiles = []
-                }
+                warning: { $0.warning(openDocuments: OpenDocuments.everywhere) },
+                onRestore: { restoreRecoveredFiles($0, of: recoverableFiles) },
+                onDiscard: { CrashCopies.shared.discard(recoverableFiles) }
             )
         }
+        // Also when another window on this project has answered.
+        .onReceive(CrashCopies.shared.answered) { answered in
+            recoverableFiles.removeAll { answered.contains($0.copy) }
+            if recoverableFiles.isEmpty { showRecoveryPrompt = false }
+        }
         .modifier(DiffReviewSheetModifier(reviewState: conversation.reviewState))
-        .onReceive(NotificationCenter.default.publisher(for: .openAgentReview)) { _ in
+        .onWindowCommand(.openAgentReview) { _ in
             conversation.reviewState.showDiffReview = true
         }
     }

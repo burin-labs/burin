@@ -71,7 +71,7 @@ impl App {
     pub(crate) fn offer_project_permissions(&mut self) -> bool {
         if !self.project_permissions.enabled
             || self.should_quit
-            || self.approval.is_some()
+            || self.card_must_wait()
             || self.ui.overlay().is_open()
             || self.restart_harn_requested
             || self.turn_in_flight()

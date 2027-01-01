@@ -35,7 +35,7 @@ pipeline test_post_turn_callback_leaves_first_edit_timing_to_the_agent(harness: 
     harness,
     {capabilities: unified_loop_host_mocks(reading_input())},
     { _ ->
-      install_workflow_stage_sinks(harness, session, "agent")
+      install_workflow_stage_sinks(harness, session)
       for iteration in range(0, 12) {
         const result = burin_post_turn_callback(
           harness,
@@ -72,7 +72,7 @@ pipeline test_read_events_do_not_inject_first_edit_demands(harness: Harness) {
     harness,
     {capabilities: unified_loop_host_mocks(reading_input())},
     { _ ->
-      install_workflow_stage_sinks(harness, session, "agent")
+      install_workflow_stage_sinks(harness, session)
       for iteration in range(0, 12) {
         const call = "read-${iteration}"
         tool_outcome_event_router(

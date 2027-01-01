@@ -72,17 +72,22 @@ impl App {
             .note_typed_words(text, starts_turn);
     }
 
-    /// After a turn that changed the folder list, reconnect once nothing is
-    /// running or waiting, so the next session mounts the new list.
+    /// After a turn that changed the folder list, or in which the folder was
+    /// trusted, reconnect once nothing is running or waiting, so the next turn
+    /// starts with it.
     fn apply_folder_edits(&mut self) -> bool {
         if self.turn_in_flight()
             || self.restart_harn_requested
             || !self.restart_harn_supported
             || self.prompt_deliveries.has_live()
             || !self.queued_prompts.is_empty()
-            || !self.host_session_controls.take_folders_changed()
         {
             return false;
+        }
+        let trusted = std::mem::take(&mut self.restart_after_turn);
+        if !self.host_session_controls.take_folders_changed() {
+            self.restart_harn_requested = trusted;
+            return trusted;
         }
         self.restart_harn_requested = true;
         self.set_ui_notice_sticky(Some(
@@ -97,7 +102,7 @@ impl App {
         }
         if !self.folder_consent.pending
             || self.should_quit
-            || self.approval.is_some()
+            || self.card_must_wait()
             || self.ui.overlay().is_open()
             || self.restart_harn_requested
             || self.turn_in_flight()

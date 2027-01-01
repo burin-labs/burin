@@ -34,6 +34,77 @@ final class NativeHistoryRetentionTests: XCTestCase {
         XCTAssertEqual(status.lastReceipt?.projectRoot, projectRoot)
     }
 
+    func testClearingWaitsForTheStoppedTurnsAndForTheProject() async throws {
+        let calls = Calls()
+        var turnEnded = false
+        let turn = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            turnEnded = true
+        }
+        let receipt = try await clear(after: [turn], calls: calls) { $0 > 2 }
+        XCTAssertTrue(turnEnded, "the turn may write until it has ended")
+        XCTAssertEqual(receipt.outcome, .cleared)
+        let count = await calls.count
+        XCTAssertEqual(count, 3, "refused twice, then free")
+    }
+
+    func testClearingSaysWhenTheProjectStaysInUse() async throws {
+        do {
+            _ = try await clear(after: [], calls: Calls()) { _ in false }
+            XCTFail("the project was never free")
+        } catch {
+            XCTAssertEqual(error as? NativeHistoryRetentionError, .historyInUse)
+            XCTAssertEqual(error.localizedDescription, SettingsL10n.Privacy.historyInUse)
+        }
+    }
+
+    func testClearingDeletesNothingWhileAStoppedTurnStillRuns() async throws {
+        let calls = Calls()
+        let turn = Task { @MainActor in
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+        }
+        defer { turn.cancel() }
+        do {
+            _ = try await clear(after: [turn], calls: calls) { _ in true }
+            XCTFail("the turn never ended")
+        } catch {
+            XCTAssertEqual(error as? NativeHistoryRetentionError, .historyInUse)
+        }
+        let count = await calls.count
+        XCTAssertEqual(count, 0)
+    }
+
+    private actor Calls {
+        private(set) var count = 0
+        func next() -> Int {
+            count += 1
+            return count
+        }
+    }
+
+    private func clear(
+        after turns: [Task<Void, Never>],
+        calls: Calls,
+        isFree: @escaping @Sendable (Int) -> Bool
+    ) async throws -> NativeHistoryRetentionReceipt {
+        try await NativeHistoryRetention.clear(
+            projectRoot: "/tmp/native-retention-clear",
+            afterTurns: turns,
+            patience: .seconds(2),
+            binaryResolver: { "/tmp/burin-cli" },
+            commandRunner: { _, _, root, _, _ in
+                let free = await isFree(calls.next())
+                let errors = free ? "" : #""history maintenance: retryable backend contention (project_lease_held)""#
+                return BoundedCLIProcessResult(
+                    output: """
+                    {"schema_version":1,"outcome":"\(free ? "cleared" : "blocked")","project_root":"\(root)","retention_days":0,"summary":"","errors":[\(errors)]}
+                    """,
+                    exitCode: 0
+                )
+            }
+        )
+    }
+
     func testNativeSweepExecutesTheHeadlessContractAndDecodesItsReceipt() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("burin-native-retention-\(UUID().uuidString)", isDirectory: true)
@@ -72,6 +143,7 @@ final class NativeHistoryRetentionTests: XCTestCase {
     func testProjectConfigurationSweepsBeforeReadingCanonicalHistory() async {
         let steps = MutexBox<[String]>(initialState: [])
         let service = ChatHistoryService(
+            projectRoot: "/tmp/retention-order",
             canonicalSessionLoader: { _ in
                 steps.withLock { $0.append("load") }
                 return []
@@ -89,7 +161,7 @@ final class NativeHistoryRetentionTests: XCTestCase {
             }
         )
 
-        await service.configure(projectRoot: "/tmp/retention-order")
+        await service.load()
 
         XCTAssertEqual(steps.withLock { $0 }, ["sweep:/tmp/retention-order", "load"])
     }
@@ -99,6 +171,7 @@ final class NativeHistoryRetentionTests: XCTestCase {
         let steps = MutexBox<[String]>(initialState: [])
         let projectRoot = "/tmp/duplicate-retention-order"
         let service = ChatHistoryService(
+            projectRoot: projectRoot,
             canonicalSessionLoader: { _ in
                 steps.withLock { $0.append("load") }
                 return []
@@ -117,9 +190,9 @@ final class NativeHistoryRetentionTests: XCTestCase {
             }
         )
 
-        let firstConfiguration = Task { await service.configure(projectRoot: projectRoot) }
+        let firstConfiguration = Task { await service.load() }
         await gate.waitUntilSuspended()
-        let duplicateConfiguration = Task { await service.configure(projectRoot: projectRoot) }
+        let duplicateConfiguration = Task { await service.load() }
         await Task.yield()
 
         XCTAssertEqual(steps.withLock { $0 }, ["sweep:\(projectRoot)"])
@@ -130,46 +203,9 @@ final class NativeHistoryRetentionTests: XCTestCase {
 
         XCTAssertEqual(steps.withLock { $0 }, ["sweep:\(projectRoot)", "load"])
 
-        await service.configure(projectRoot: projectRoot)
+        await service.load()
 
         XCTAssertEqual(steps.withLock { $0 }, ["sweep:\(projectRoot)", "load"])
-    }
-
-    func testAStaleSweepCannotProjectTheNewProjectsHistoryUnderTheOldRoot() async {
-        let gate = AsyncTestGate()
-        let steps = MutexBox<[String]>(initialState: [])
-        let service = ChatHistoryService(
-            canonicalSessionLoader: { _ in
-                steps.withLock { $0.append("load") }
-                return []
-            },
-            retentionSweeper: { projectRoot in
-                steps.withLock { $0.append("sweep:\(projectRoot)") }
-                if projectRoot == "/tmp/project-a" {
-                    await gate.suspendUntilReleased()
-                }
-                return NativeHistoryRetentionReceipt(
-                    schemaVersion: 1,
-                    outcome: .nothingToDo,
-                    projectRoot: projectRoot,
-                    retentionDays: 30,
-                    summary: "history retention: nothing to remove",
-                    errors: []
-                )
-            }
-        )
-
-        let staleConfiguration = Task { await service.configure(projectRoot: "/tmp/project-a") }
-        await gate.waitUntilSuspended()
-        await service.configure(projectRoot: "/tmp/project-b")
-        await gate.release()
-        await staleConfiguration.value
-
-        XCTAssertEqual(service.projectRoot, "/tmp/project-b")
-        XCTAssertEqual(
-            steps.withLock { $0 },
-            ["sweep:/tmp/project-a", "sweep:/tmp/project-b", "load"]
-        )
     }
 }
 

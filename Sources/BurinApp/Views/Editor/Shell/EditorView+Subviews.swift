@@ -22,9 +22,7 @@ struct EditorView: View {
     @StateObject var codeReviewService = CodeReviewService()
     @StateObject var pairReviewService = PairReviewService()
 
-    @State var selectedFilePath: String?
     @State var highlightedDirectoryPath: String?
-    @State var openDocuments: [String: DocumentModel] = [:]
     @State var openTabPaths: [String] = []
     @State var pinnedTabPaths: Set<String> = []
     @State var previewTabPath: String?
@@ -41,10 +39,18 @@ struct EditorView: View {
     @State var pendingAddRootRequest: WorkspaceRootMountRequest?
     @State var pendingReanchorRequest: WorkspaceReanchorRequest?
     @State var tabBarOverflows = false
+    /// Whether the run menu gives its "No configuration" text up for the tabs.
+    @State var isRunMenuCompact = false
+    @State var runMenuTextWidth: CGFloat = 0
     @State var projectLandingSuggestions: [String] = []
     /// True while a project open is still running its off-actor scans, so the
     /// landing screen can say so instead of the window looking hung (bc#6610).
-    @State var isOpeningProject = false
+    var isOpeningProject: Bool { opening != nil }
+    /// The project open still running. A later one takes its place, and only
+    /// its own handler ends it.
+    @State var opening: UUID?
+    /// The project whose last tabs are back.
+    @State var restoredRoot: String?
     /// The workspace `configureConversation()` last ran for. Re-entering a view
     /// branch — an agent-first toggle, say — is not a reason to run it again.
     @State var configuredConversationRoot: String?
@@ -64,18 +70,20 @@ struct EditorView: View {
     // Directory metadata enrichment
     @State var enrichmentEstimate: DirectoryMetadataEnricher.CostEstimate?
     @State var enrichmentReadinessStatus: ProjectContextReadinessStatus = .hidden
+    @State var enrichmentCheckTask: Task<Void, Never>?
     @State var isEnriching = false
     @State var enrichmentPhase: String = "Analyzing conventions..."
 
     @State var bottomPanelTab: BottomPanelTab = .terminal
 
     enum BottomPanelTab { case terminal, problems, output }
-    private static let initialLayout = LayoutPreference.load()
+    static var initialLayout = LayoutPreference.load()
     @State var showFileSidebar: Bool = EditorView.initialLayout.showFileSidebar
     @State var showTerminal: Bool = EditorView.initialLayout.showTerminal
     @State var showLLMPanel: Bool = EditorView.initialLayout.showLLMPanel
     @State var showMarkdownPreview = false
     @State var ambientAdvisorQuietRefreshTask: Task<Void, Never>?
+    @State var ambientAdvisorRefreshTask: Task<Void, Never>?
     @State var showNotifications = false
     @State var showGitCommit = false
     @State var showDiffView = false
@@ -101,8 +109,6 @@ struct EditorView: View {
     /// built artifact path (Rust/Go/C/C++/Swift).
     @State var pendingLaunchEditorConfig: DAPLanguageConfig?
     @State var showPRPanel = false
-    @State var selectedPR: GitHubPR?
-    @StateObject var gitHubService = GitHubService.shared
     @State var mergeConflictSessions: [String: MergeConflictSession] = [:]
 
     // Multibuffer state
@@ -161,10 +167,10 @@ struct EditorView: View {
         self.initialProjectPath = initialProjectPath
         self.launchOptions = launchOptions
         let shouldShowFirstRunWizard = launchOptions.demoRequested
-            || FirstRunWizardStore.standard.shouldPresentOnLaunch
+            || launchOptions.welcomesNewUsers && FirstRunWizardStore.standard.shouldPresentOnLaunch
         self._showFirstRunWizard = State(initialValue: shouldShowFirstRunWizard)
         self._showOnboarding = State(
-            initialValue: !shouldShowFirstRunWizard
+            initialValue: !shouldShowFirstRunWizard && launchOptions.welcomesNewUsers
                 && !UserDefaults.standard.bool(forKey: "burin_hasCompletedOnboarding")
         )
     }
@@ -232,6 +238,7 @@ struct EditorView: View {
                 Text("Burin can analyze \(dirDesc) to learn your project's conventions, patterns, and file templates.\n\nEstimated usage: ~\(total) tokens ($\(String(format: "%.3f", cost)))")
             }
         }
+        .environment(\.projectWindowServices, services)
     }
 
     private var editorModeContainer: some View {
@@ -244,17 +251,26 @@ struct EditorView: View {
             representedPath: selectedFilePath ?? fileSystem.rootPath,
             backgroundColor: colors.panelBackground,
             headersFillTitleBar: !isAgentMode,
-            documents: Array(openDocuments.values),
+            documents: openDocuments,
             buttonSpace: services.windowButtonSpace,
-            conversation: conversation
+            conversation: conversation,
+            didMove: { [weak services] in services?.window = $0 },
+            mayClose: { [weak services] in services?.mayCloseWindow() ?? true },
+            willClose: { [weak services] in services?.windowWillClose() }
         ))
+        .onAppear {
+            fileSystem.mayLeaveProject = { [weak services = self.services] in
+                services?.mayLeaveProject(keepsReply: $0) ?? true
+            }
+        }
+        .onReceive(openDocuments.renames) { followRename(from: $0.from, to: $0.to) }
         .onReceive(NotificationCenter.default.publisher(for: .settingsDidClose)) { _ in
             checkEnrichmentNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: .layoutPreferenceDidSave)) { _ in
             adoptPanePositions()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .showAbout)) { _ in
+        .onWindowCommand(.showAbout) { _ in
             showAbout = true
         }
     }
@@ -288,7 +304,7 @@ struct EditorView: View {
         .onReceive(NotificationCenter.default.publisher(for: .zoomReset)) { _ in
             themeManager.resetAllFontScales()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openRepoWithHandoff)) { _ in
+        .onWindowCommand(.openRepoWithHandoff) { _ in
             handleOpenHandoffCommandSelection()
         }
     }

@@ -1,5 +1,4 @@
 use burin_tui_util::path_segment::is_safe_path_segment;
-use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 
@@ -438,16 +437,12 @@ pub(super) fn append_follow_up_metric(
         "accepted_kind": accepted_kind,
         "burin_version": burin_tui_util::product_info::version(),
     });
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|error| {
-            burin_tui_util::localized_format!(
-                "Could not open follow-up metrics log: {error}",
-                error = error
-            )
-        })?;
+    let mut file = burin_tui_util::private_state::open_private_append(&path).map_err(|error| {
+        burin_tui_util::localized_format!(
+            "Could not open follow-up metrics log: {error}",
+            error = error
+        )
+    })?;
     let line = serde_json::to_string(&entry).map_err(|error| {
         burin_tui_util::localized_format!(
             "Could not encode follow-up metric: {error}",

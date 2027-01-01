@@ -184,6 +184,20 @@
     "resolveExtensions": [
       "py"
     ],
+    "nonTestCommands": [
+      "ruff",
+      "black",
+      "isort",
+      "mypy",
+      "flake8",
+      "python -m ruff",
+      "python -m black",
+      "python -m isort",
+      "python -m mypy",
+      "python -m py_compile",
+      "pip install",
+      "python -m pip install"
+    ],
     "testCommands": {
       "pytest": "python -m pytest",
       "unittest": "python -m unittest discover"
@@ -253,6 +267,12 @@
       "setup.py",
       "setup.cfg"
     ],
+    "generatedDirectoryNames": [
+      "__pycache__",
+      ".pytest_cache",
+      ".mypy_cache",
+      ".ruff_cache"
+    ],
     "testDirectoryNames": [
       "tests",
       "test"
@@ -278,14 +298,52 @@
         "kind": "deterministic_in_place",
         "check": "python -m black --check -q $FILE",
         "apply": "python -m black -q $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": "pyproject.toml",
+              "pattern": "(?m)^\\s*\\[tool\\.black\\]"
+            },
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?black(-jupyter)?['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       },
       {
         "name": "isort",
         "kind": "deterministic_in_place",
         "check": "python -m isort --check-only -q $FILE",
         "apply": "python -m isort -q $FILE",
-        "cleanWhen": "exit_zero"
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [
+            ".isort.cfg"
+          ],
+          "manifestKeys": [],
+          "fileMatches": [
+            {
+              "file": "pyproject.toml",
+              "pattern": "(?m)^\\s*\\[tool\\.isort\\]"
+            },
+            {
+              "file": "setup.cfg",
+              "pattern": "(?m)^\\[(tool:)?isort\\]"
+            },
+            {
+              "file": "tox.ini",
+              "pattern": "(?m)^\\[(tool:)?isort\\]"
+            },
+            {
+              "file": ".pre-commit-config.yaml",
+              "pattern": "(?m)^\\s*(-\\s+)?id:\\s*['\\\"]?isort['\\\"]?\\s*(#.*)?$"
+            }
+          ]
+        }
       }
     ]
   }

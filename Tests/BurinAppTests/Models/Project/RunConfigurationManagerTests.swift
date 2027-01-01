@@ -1,3 +1,5 @@
+import BurinCore
+import SwiftUI
 import XCTest
 @testable import BurinApp
 
@@ -91,13 +93,70 @@ final class RunConfigurationManagerTests: XCTestCase {
         }
         XCTAssertNotNil(tuiDev)
         XCTAssertEqual(tuiDev?.workingDirectory, tuiDir)
-        XCTAssertEqual(manager.configurationToRun(activeFilePath: activeFile)?.id, tuiDev?.id)
+        XCTAssertEqual(manager.configurationToRun(in: tempDir, activeFilePath: activeFile)?.id, tuiDev?.id)
 
         let tuiTest = try XCTUnwrap(manager.configurations.first {
             $0.name == "tui: npm: test" && $0.command == "npm test"
         })
         manager.selectConfiguration(id: tuiTest.id)
-        XCTAssertEqual(manager.configurationToRun(activeFilePath: activeFile)?.id, tuiTest.id)
+        XCTAssertEqual(manager.configurationToRun(in: tempDir, activeFilePath: activeFile)?.id, tuiTest.id)
+    }
+
+    /// The project's profile lists its build among the checks, and the package
+    /// file lists the same script.
+    func testACommandFoundTwiceIsListedOnce() async throws {
+        try #"{"scripts": {"dev": "vite", "build": "tsc"}}"#.write(
+            toFile: (tempDir as NSString).appendingPathComponent("package.json"), atomically: true, encoding: .utf8
+        )
+        try RepoEnvironmentProfile(testCommands: [
+            RepoEnvironmentCommand(id: "node-build", label: "Run Node build", command: "npm run build", reason: ""),
+            RepoEnvironmentCommand(id: "lint", label: "Lint", command: "npx eslint .", reason: "")
+        ]).save(projectRoot: tempDir)
+
+        let manager = RunConfigurationManager(configDirectory: runConfigDir)
+        await manager.loadForProject(tempDir)
+
+        XCTAssertEqual(manager.configurations.map(\.name).sorted(), ["npm: build", "npm: dev", "npx eslint ."])
+        XCTAssertEqual(manager.configurations.first { $0.name == "npm: build" }?.type, .run)
+    }
+
+    func testSavedConfigurationsAreNeverMerged() async throws {
+        try #"{"scripts": {"build": "tsc"}}"#.write(
+            toFile: (tempDir as NSString).appendingPathComponent("package.json"), atomically: true, encoding: .utf8
+        )
+        let saving = RunConfigurationManager(configDirectory: runConfigDir, detectConfigurations: { _ in [] })
+        await saving.loadForProject(tempDir)
+        saving.addConfiguration(RunConfiguration(name: "Build", command: "npm run build"))
+        saving.addConfiguration(RunConfiguration(
+            name: "Build for release", command: "npm run build", environmentVariables: ["NODE_ENV": "production"]
+        ))
+
+        let manager = RunConfigurationManager(configDirectory: runConfigDir)
+        await manager.loadForProject(tempDir)
+
+        XCTAssertEqual(manager.configurations.map(\.name), ["Build", "Build for release"])
+    }
+
+    func testTheMenuMarksTheConfigurationThatRuns() throws {
+        guard #available(macOS 14.4, *) else { throw XCTSkip("NSHostingMenu needs macOS 14.4") }
+        let manager = RunConfigurationManager(configDirectory: runConfigDir)
+        manager.configurations = ["dev", "test", "build"].map { RunConfiguration(name: $0, command: "npm run \($0)") }
+
+        let menu = NSHostingMenu(rootView: RunConfigMenuEntries(
+            configManager: manager, currentId: manager.configurations[1].id
+        ).toggleStyle(.burinCheckbox))
+        menu.delegate?.menuNeedsUpdate?(menu)
+        menu.update()
+
+        XCTAssertEqual(menu.items.map(\.title), ["dev", "test", "build"])
+        XCTAssertEqual(menu.items.map { $0.state == .on }, [false, true, false])
+        XCTAssertTrue(menu.items.allSatisfy { $0.image == nil }, "An entry's own picture can pass for the mark.")
+
+        // A menu delivers its choice through the application, which a test
+        // running alone has not made yet.
+        _ = NSApplication.shared
+        menu.performActionForItem(at: 2)
+        XCTAssertEqual(manager.selectedConfigId, manager.configurations[2].id)
     }
 
     func testCustomConfigurationsPersistAcrossManagerInstances() async {
@@ -119,6 +178,30 @@ final class RunConfigurationManagerTests: XCTestCase {
 
         let configFile = (configDirectory() as NSString).appendingPathComponent(projectHash(tempDir) + ".json")
         try? FileManager.default.removeItem(atPath: configFile)
+    }
+
+    func testTheSavedChoiceRunsBeforeTheSearchEnds() async throws {
+        let key = "burin_selectedRunConfig", saved = UserDefaults.standard.string(forKey: key)
+        defer { UserDefaults.standard.set(saved, forKey: key) }
+        let manager = RunConfigurationManager(configDirectory: runConfigDir, detectConfigurations: { _ in [] })
+        await manager.loadForProject(tempDir)
+        for name in ["one", "two"] { manager.addConfiguration(RunConfiguration(name: name, command: "true")) }
+        manager.selectConfiguration(id: manager.configurations[1].id)
+
+        let isSearching = expectation(description: "the search began")
+        let mayEnd = DispatchSemaphore(value: 0)
+        let reopened = RunConfigurationManager(configDirectory: runConfigDir, detectConfigurations: { _ in
+            isSearching.fulfill()
+            mayEnd.wait()
+            return [RunConfiguration(name: "found", command: "false", isAutoDetected: true)]
+        })
+        let opening = Task { await reopened.loadForProject(tempDir) }
+        await fulfillment(of: [isSearching], timeout: 30)
+        XCTAssertEqual(reopened.selectedConfig?.name, "two", "while it searches")
+        mayEnd.signal()
+        await opening.value
+        XCTAssertEqual(reopened.configurations.map(\.name), ["one", "two", "found"])
+        XCTAssertEqual(reopened.selectedConfig?.name, "two", "after the search")
     }
 
     func testTerminalTabManagerLaunchCreatesActiveCommandSession() {

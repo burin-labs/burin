@@ -15,7 +15,6 @@
  * either of the other two.
  */
 import {
-  REVIEW_VERIFICATIONS,
   normalize_review_finding,
   normalize_review_findings,
   review_finding_counts,
@@ -35,17 +34,6 @@ fn raw_finding(extra: dict) -> dict {
     blocking: true,
   }
     + extra
-}
-
-pipeline test_the_three_states_are_the_whole_vocabulary() {
-  assert(
-    len(REVIEW_VERIFICATIONS) == 3
-      && REVIEW_VERIFICATIONS.contains("verified")
-      && REVIEW_VERIFICATIONS.contains("unverified")
-      && REVIEW_VERIFICATIONS.contains("refused"),
-    "the vocabulary is closed at verified/unverified/refused, got "
-      + to_string(REVIEW_VERIFICATIONS),
-  )
 }
 
 /** THE FALSIFIER. A refused command is recorded as refused, with the reason. */

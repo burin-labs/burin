@@ -320,42 +320,6 @@ fn post_edit_parse_reject_decision(
   }
 }
 
-/** Normalize an event-log value once at the schema-owning boundary. */
-pub fn normalize_post_edit_parse_reject_decision(value: dict) -> PostEditParseRejectDecision? {
-  guard to_string(value?.schema ?? "") == post_edit_parse_reject_decision_schema()
-    && to_string(value?.receipt_kind ?? "")
-      == "post_edit_parse_reject_decision" else {
-    return nil
-  }
-  return PostEditParseRejectDecision {
-    schema: post_edit_parse_reject_decision_schema(),
-    receipt_kind: "post_edit_parse_reject_decision",
-    session_id: to_string(value?.session_id ?? ""),
-    path: to_string(value?.path ?? ""),
-    action: to_string(value?.action ?? ""),
-    enabled: value?.enabled == true,
-    batch_deferred: value?.batch_deferred == true,
-    existed_before: value?.existed_before == true,
-    applicable: value?.applicable == true,
-    handled: value?.handled == true,
-    language: to_string(value?.language ?? ""),
-    catalog_authoritative: value?.catalog_authoritative == true,
-    check_available: value?.check_available == true,
-    pre_available: value?.pre_available == true,
-    pre_errors: to_int(value?.pre_errors) ?? 0,
-    post_available: value?.post_available == true,
-    post_errors: to_int(value?.post_errors) ?? 0,
-    regression: value?.regression == true,
-    should_reject: value?.should_reject == true,
-    reason_code: to_string(value?.reason_code ?? ""),
-    check_unavailable_reason: to_string(value?.check_unavailable_reason ?? ""),
-    scratch_error: to_string(value?.scratch_error ?? ""),
-    rejected: value?.rejected == true,
-    rollback_completed: value?.rollback_completed == true,
-    rollback_error: to_string(value?.rollback_error ?? ""),
-  }
-}
-
 /** Emit the exact branch taken without leaking source bytes or relying on prose. */
 pub fn emit_post_edit_parse_reject_decision(
   agent: HarnessAgent,

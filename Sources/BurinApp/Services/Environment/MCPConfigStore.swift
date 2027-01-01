@@ -407,15 +407,7 @@ class MCPConfigStore: ObservableObject {
         var body = data
         body.append(0x0A)
 
-        let directory = url.deletingLastPathComponent()
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let temporaryURL = directory.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
-        try body.write(to: temporaryURL, options: .atomic)
-        if fileManager.fileExists(atPath: url.path) {
-            _ = try fileManager.replaceItemAt(url, withItemAt: temporaryURL)
-        } else {
-            try fileManager.moveItem(at: temporaryURL, to: url)
-        }
+        try ProjectFile.write(body, to: url.path, by: .person())
     }
 
     private func serverConfig(name: String, entry: MCPConfigServer, projectRoot: String?) -> MCPServerConfig? {

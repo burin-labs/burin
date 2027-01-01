@@ -74,6 +74,14 @@ final class IDEAgentDelegateTurnOutcomeTests: XCTestCase {
         XCTAssertFalse(entry.isAssistantReply, "a failure notice is not the model's reply")
     }
 
+    func testASpendingStopKeepsItsWayToTheLimitInTheChat() async throws {
+        let tree = ConversationTree()
+        IDEAgentDelegate(tree: tree).agentDidFail(HarnTurnFailure(message: "Stopped at a session limit.", remedy: .spendingLimit))
+        await drainMainQueue()
+        let entry = try XCTUnwrap(tree.activePath().last?.entry)
+        XCTAssertEqual(entry.notice?.remedy, .spendingLimit)
+    }
+
     /// A stop adds no transcript line: the reply ends where it stopped.
     func testCancelledTurnAddsNoTranscriptLine() async {
         let tree = ConversationTree()
@@ -88,7 +96,7 @@ final class IDEAgentDelegateTurnOutcomeTests: XCTestCase {
     /// A reloaded conversation must not turn an old failure line into a
     /// model reply for the dispatcher summary.
     func testFailureNoticeSurvivesSaveAndReload() throws {
-        let service = ChatHistoryService.shared
+        let service = ChatHistoryService(projectRoot: nil)
         let id = service.createConversation(title: "Turn outcome reload")
         defer { service.deleteConversation(id: id) }
         let failure = ChatEntry.turnOutcomeNotice("Error: The model provider is unavailable.", level: .error)

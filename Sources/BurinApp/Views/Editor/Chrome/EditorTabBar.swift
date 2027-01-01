@@ -79,14 +79,10 @@ extension EditorView {
                         .frame(height: geo.size.height)
                         .background(
                             GeometryReader { contentGeo in
-                                Color.clear.onAppear {
-                                    tabBarOverflows = contentGeo.size.width > geo.size.width + 1
-                                }
-                                .onChange(of: contentGeo.size.width) { _, newWidth in
-                                    tabBarOverflows = newWidth > geo.size.width + 1
-                                }
-                                .onChange(of: geo.size.width) { _, newOuterWidth in
-                                    tabBarOverflows = contentGeo.size.width > newOuterWidth + 1
+                                let widths = TabStripWidths(tabs: contentGeo.size.width, strip: geo.size.width)
+                                Color.clear.onChange(of: widths, initial: true) { _, widths in
+                                    fitTabs(widths)
+                                    if let selectedFilePath { proxy.scrollTo(selectedFilePath, anchor: .center) }
                                 }
                             }
                         )
@@ -124,7 +120,7 @@ extension EditorView {
             if tabBarOverflows {
                 Menu {
                     ForEach(allTabPaths, id: \.self) { path in
-                        Button(action: { selectedFilePath = path }, label: {
+                        Button(action: { openToType(path) }, label: {
                             HStack {
                                 Text(URL(fileURLWithPath: path).lastPathComponent)
                                 if path == selectedFilePath {
@@ -148,13 +144,12 @@ extension EditorView {
                 Observing(EditorFeatureSettings.shared) { features in
                     if fileSystem.rootPath != nil, features.isEnabled(.runConfigurations) {
                         Observing(worktreeSyncStatusStore) { store in
-                            RunConfigDropdown(
-                                configManager: RunConfigurationManager.shared,
-                                activeFilePath: selectedFilePath,
-                                syncStatus: store.status(for: fileSystem.rootPath),
-                                onRun: launchRunConfiguration,
-                                onEditConfigurations: { showRunConfigurationEditor = true }
-                            )
+                            Observing(RunConfigurationManager.shared) { configurations in
+                                runMenu(
+                                    configurations.configurationToRun(in: fileSystem.rootPath, activeFilePath: selectedFilePath),
+                                    syncStatus: store.status(for: fileSystem.rootPath)
+                                )
+                            }
                         }
                     }
                 }
@@ -166,6 +161,7 @@ extension EditorView {
                     HStack(spacing: BurinSpacing.xs) {
                         Image(systemName: "magnifyingglass")
                         Text(L10n.shortcut(for: .commandPalette))
+                            .fixedSize()
                             .foregroundColor(BurinColors.textMuted)
                     }
                 })
@@ -184,6 +180,40 @@ extension EditorView {
         .workbenchHeader()
         .background(colors.panelBackground)
         .accessibilityIdentifier("burin.tabBar")
+    }
+
+    private struct RunMenuInputs: Equatable {
+        let configuration: RunConfiguration?
+        let syncStatus: WorktreeSyncProgress?
+        let isCompact: Bool
+    }
+
+    private struct TabStripWidths: Equatable {
+        let tabs: CGFloat
+        let strip: CGFloat
+    }
+
+    private func fitTabs(_ widths: TabStripWidths) {
+        tabBarOverflows = widths.tabs > widths.strip + 1
+        // The room the tabs would have with the text in place, so that hiding
+        // the text can't bring it back.
+        let room = widths.strip - (isRunMenuCompact ? runMenuTextWidth : 0)
+        isRunMenuCompact = widths.tabs > room + 1
+    }
+
+    private func runMenu(_ configuration: RunConfiguration?, syncStatus: WorktreeSyncProgress?) -> some View {
+        RedrawBoundary(inputs: RunMenuInputs(configuration: configuration, syncStatus: syncStatus, isCompact: isRunMenuCompact)) {
+            RunConfigDropdown(
+                configManager: RunConfigurationManager.shared,
+                runnableConfig: configuration,
+                syncStatus: syncStatus,
+                isCompact: isRunMenuCompact,
+                onTextWidth: { runMenuTextWidth = $0 },
+                onRun: launchRunConfiguration,
+                onEditConfigurations: { showRunConfigurationEditor = true }
+            )
+        }
+        .equatable()
     }
 
     private var allTabPaths: [String] {
@@ -218,7 +248,7 @@ extension EditorView {
             hasUnsavedChanges: hasUnsavedChanges,
             onSelect: {
                 deactivateHomeDashboard()
-                selectedFilePath = path
+                openToType(path)
             },
             onClose: { closeTab(path: path) },
             onDoubleClick: { if previewTabPath == path { promotePreviewTab() } },
@@ -341,8 +371,6 @@ private struct TabItemView<MenuContent: View>: View {
     @Binding var openTabPaths: [String]
     let pinnedTabPaths: Set<String>
 
-    @State private var didFireMouseDownSelect = false
-
     var body: some View {
         let fileName = URL(fileURLWithPath: path).lastPathComponent
 
@@ -358,24 +386,7 @@ private struct TabItemView<MenuContent: View>: View {
             closeHelp: L10n.withShortcut(L10n.TabBar.closeTab, for: .closeTab),
             onClose: onClose
         )
-        // Fire the tab switch on mouse-down, not mouse-up, so clicks feel
-        // instant even when the user is holding down to drag. DragGesture
-        // with minimumDistance: 0 delivers onChanged at press-time; we
-        // guard with state so the callback runs once per press regardless
-        // of how many onChanged deliveries SwiftUI emits during the drag.
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    if !didFireMouseDownSelect {
-                        didFireMouseDownSelect = true
-                        onSelect()
-                    }
-                }
-                .onEnded { _ in didFireMouseDownSelect = false }
-        )
-        .simultaneousGesture(
-            TapGesture(count: 2).onEnded { onDoubleClick() }
-        )
+        .onPress(perform: onSelect, onDoubleClick: onDoubleClick)
         .onMiddleClick { onMiddleClick() }
         .contextMenu { contextMenu() }
         .onDrag {
@@ -521,6 +532,7 @@ extension EditorView {
 
         Button(L10n.Common.close) { closeTab(path: path) }
             .keyboardShortcut("w", modifiers: .command)
+            .disabled(pinnedTabPaths.contains(path))
 
         Button(L10n.TabBar.closeOthers) { closeOtherTabs(keeping: path) }
 

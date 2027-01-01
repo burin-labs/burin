@@ -16,6 +16,7 @@ private final class FakeCheckpoints {
 final class TurnRewindTests: XCTestCase {
     private var suiteName: String!
     private var projectRoot: URL!
+    private var project: ProjectServices!
 
     override func setUp() async throws {
         try await super.setUp()
@@ -23,10 +24,12 @@ final class TurnRewindTests: XCTestCase {
         projectRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("burin-turn-rewind-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: projectRoot, withIntermediateDirectories: true)
-        await ChatHistoryService.shared.configure(projectRoot: projectRoot.path)
+        project = .at(projectRoot.path)
+        await project.chatHistory.load()
     }
 
     override func tearDown() async throws {
+        project = nil
         try? FileManager.default.removeItem(at: projectRoot)
         UserDefaults.standard.removePersistentDomain(forName: suiteName)
         try await super.tearDown()
@@ -39,12 +42,14 @@ final class TurnRewindTests: XCTestCase {
     }
 
     private func makeRewindable() throws -> Rewindable {
-        let service = ChatHistoryService.shared
+        let service = project.chatHistory
         let conversationId = service.createConversation(title: "Edits")
-        try service.bindCanonicalSession("parent-session", to: XCTUnwrap(service.activeBindingContext()))
+        try service.bindCanonicalSession("parent-session", to: XCTUnwrap(service.bindingContext(for: conversationId)))
         let manager = ConversationManager(defaults: TestUserDefaults.suite(suiteName)!)
+        manager.openProject(projectRoot.path)
         manager.projectRoot = projectRoot.path
         manager.rewindSettingsPath = projectRoot.appendingPathComponent("config.json").path
+        manager.savedConversationID = conversationId
         var turn = ChatEntry(kind: .userMessage, text: "edit lib")
         turn.historyAnchor = HarnHistoryAnchor(sessionId: "parent-session", sourceEventId: "source-1")
         turn.callerMessageId = "message-1"
@@ -65,7 +70,7 @@ final class TurnRewindTests: XCTestCase {
     func testRewindCarriesTheApprovedPlanAndAnUnopenedForkChangesNoFiles() async throws {
         let rewindable = try makeRewindable()
         let manager = rewindable.manager, turn = rewindable.turn
-        defer { ChatHistoryService.shared.deleteConversation(id: rewindable.conversationId) }
+        defer { project.chatHistory.deleteConversation(id: rewindable.conversationId) }
         let harn = FakeCheckpoints()
         installPlan(harn, on: manager)
         manager.turnRewindRunner = { request, openFork in
@@ -88,7 +93,7 @@ final class TurnRewindTests: XCTestCase {
         let applied = await manager.applyPendingTurnRewind(restoreFiles: true)
         XCTAssertFalse(applied)
         XCTAssertEqual(harn.opened, [false])
-        XCTAssertEqual(ChatHistoryService.shared.activeConversationId, rewindable.conversationId)
+        XCTAssertEqual(project.chatHistory.activeConversationId, rewindable.conversationId)
         let notice = try XCTUnwrap(manager.entries.last { $0.origin == .system }?.text)
         XCTAssertEqual(notice, "Could not open the rewound conversation. Files were not changed.")
     }
@@ -97,7 +102,7 @@ final class TurnRewindTests: XCTestCase {
     func testInterruptedRestoreSaysFilesMayBePartlyRestored() async throws {
         let rewindable = try makeRewindable()
         let manager = rewindable.manager, turn = rewindable.turn
-        defer { ChatHistoryService.shared.deleteConversation(id: rewindable.conversationId) }
+        defer { project.chatHistory.deleteConversation(id: rewindable.conversationId) }
         installPlan(FakeCheckpoints(), on: manager)
         manager.turnRewindRunner = { _, _ in
             .rewound(forkSessionId: "child-session", inheritedHistory: true, restore: .unavailable(.init(
@@ -119,11 +124,11 @@ final class TurnRewindTests: XCTestCase {
     func testSwitchingChatsMidRewindCancelsItAndKeepsTheSelection() async throws {
         let rewindable = try makeRewindable()
         let manager = rewindable.manager, turn = rewindable.turn
-        defer { ChatHistoryService.shared.deleteConversation(id: rewindable.conversationId) }
+        defer { project.chatHistory.deleteConversation(id: rewindable.conversationId) }
         let harn = FakeCheckpoints()
         installPlan(harn, on: manager)
         manager.turnRewindRunner = { _, openFork in
-            harn.switched = ChatHistoryService.shared.createConversation(title: "Elsewhere")
+            harn.switched = self.project.chatHistory.createConversation(title: "Elsewhere")
             harn.opened.append(await openFork("child-session"))
             return .notOpened(forkSessionId: "child-session")
         }
@@ -132,10 +137,10 @@ final class TurnRewindTests: XCTestCase {
         let notices = manager.entries.filter { $0.origin == .system }.count
         let applied = await manager.applyPendingTurnRewind(restoreFiles: true)
         let selected = try XCTUnwrap(harn.switched)
-        defer { ChatHistoryService.shared.deleteConversation(id: selected) }
+        defer { project.chatHistory.deleteConversation(id: selected) }
         XCTAssertFalse(applied)
         XCTAssertEqual(harn.opened, [false], "a fork that is not opened is never restored")
-        XCTAssertEqual(ChatHistoryService.shared.activeConversationId, selected)
+        XCTAssertEqual(project.chatHistory.activeConversationId, selected)
         XCTAssertEqual(manager.entries.filter { $0.origin == .system }.count, notices, "nothing is written into the chosen chat")
     }
 
@@ -144,12 +149,12 @@ final class TurnRewindTests: XCTestCase {
     func testSwitchingChatsWhileTheRestoreRunsStillReportsItsFiles() async throws {
         let rewindable = try makeRewindable()
         let manager = rewindable.manager, turn = rewindable.turn
-        defer { ChatHistoryService.shared.deleteConversation(id: rewindable.conversationId) }
+        defer { project.chatHistory.deleteConversation(id: rewindable.conversationId) }
         let harn = FakeCheckpoints()
         installPlan(harn, on: manager)
         manager.turnRewindRunner = { _, _ in
             // The fork is open and its restore is in flight when the person switches.
-            harn.switched = ChatHistoryService.shared.createConversation(title: "Elsewhere")
+            harn.switched = self.project.chatHistory.createConversation(title: "Elsewhere")
             return .rewound(forkSessionId: "child-session", inheritedHistory: true, restore: .restored(.init(
                 boundaryId: "message-1", restored: [.init(path: "src/lib.rs", action: .restore)]
             )))
@@ -163,9 +168,9 @@ final class TurnRewindTests: XCTestCase {
         await manager.prepareTurnRewind(entryId: turn.id)
         let applied = await manager.applyPendingTurnRewind(restoreFiles: true)
         let selected = try XCTUnwrap(harn.switched)
-        defer { ChatHistoryService.shared.deleteConversation(id: selected) }
+        defer { project.chatHistory.deleteConversation(id: selected) }
         XCTAssertTrue(applied)
-        XCTAssertEqual(ChatHistoryService.shared.activeConversationId, selected, "the chosen chat stays selected")
+        XCTAssertEqual(project.chatHistory.activeConversationId, selected, "the chosen chat stays selected")
         XCTAssertEqual(changedFiles.withLock { $0 }, [projectRoot.appendingPathComponent("src/lib.rs").path], "editors reload the restored file")
         let notice = try XCTUnwrap(manager.entries.last { $0.origin == .system }?.text)
         XCTAssertTrue(notice.contains("finished in its own branch after you switched away"), notice)
@@ -177,7 +182,7 @@ final class TurnRewindTests: XCTestCase {
     func testOpeningAnotherFolderWhileTheRestoreRunsReportsTheOriginalFolder() async throws {
         let rewindable = try makeRewindable()
         let manager = rewindable.manager, turn = rewindable.turn
-        defer { ChatHistoryService.shared.deleteConversation(id: rewindable.conversationId) }
+        defer { project.chatHistory.deleteConversation(id: rewindable.conversationId) }
         installPlan(FakeCheckpoints(), on: manager)
         let otherFolder = projectRoot.appendingPathComponent("other-folder").path
         manager.turnRewindRunner = { _, _ in
@@ -208,7 +213,7 @@ final class TurnRewindTests: XCTestCase {
     func testDontShowAgainSkipsThePreviewUnlessAFileWouldBeKept() async throws {
         let rewindable = try makeRewindable()
         let manager = rewindable.manager, turn = rewindable.turn
-        defer { ChatHistoryService.shared.deleteConversation(id: rewindable.conversationId) }
+        defer { project.chatHistory.deleteConversation(id: rewindable.conversationId) }
         let harn = FakeCheckpoints()
         installPlan(harn, on: manager)
         manager.turnRewindRunner = { request, _ in

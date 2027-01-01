@@ -69,6 +69,16 @@ public struct ShardedMetadataStorage: MetadataStorageBackend {
             ?? (projectRoot as NSString).appendingPathComponent(".harn/\(DirectoryMetadataStore.fileName)")
     }
 
+    /// Names the path rules the saved text belongs to. Preparing the state folder
+    /// discards text that was saved under other rules (`saved_text.rs`).
+    static func savedTextRules(projectRoot: String) -> Data? {
+        guard metadataStorageExists(projectRoot: projectRoot)
+            || FileManager.default.fileExists(atPath: ScanResultCache.persistedPath(projectRoot: projectRoot))
+        else { return nil }
+        let state = prepareDefaultHarnStateDirectory(projectRoot: projectRoot)
+        return FileManager.default.contents(atPath: (state as NSString).appendingPathComponent("saved-text-rules"))
+    }
+
     static func metadataStorageExists(projectRoot: String) -> Bool {
         let fm = FileManager.default
         return fm.fileExists(atPath: metadataDir(projectRoot: projectRoot))
@@ -104,7 +114,10 @@ public struct ShardedMetadataStorage: MetadataStorageBackend {
         defer {
             for shard in shards { try? FileManager.default.removeItem(at: shard.prepared) }
         }
-        let all = namespaceEntries(for: store)
+        let singleFile = URL(fileURLWithPath: Self.singleFilePath(projectRoot: projectRoot))
+        let hasSingleFile = FileManager.default.fileExists(atPath: singleFile.path)
+        // A missing file is filled from the old single file. Without one it gets only what changed here.
+        let all = hasSingleFile ? namespaceEntries(for: store) : [:]
         let changes = changedFields(in: store)
         for namespace in Set(all.keys).union(changes.keys).sorted() {
             let url = metaDir
@@ -114,13 +127,11 @@ public struct ShardedMetadataStorage: MetadataStorageBackend {
             guard before == nil || changes[namespace] != nil else { continue }
             let existing = try before.map { try decodeShard($0, namespace: namespace) }
             var entries = existing?.entries ?? all[namespace] ?? [:]
-            if existing != nil {
-                for (directory, change) in changes[namespace] ?? [:] {
-                    var fields = entries[directory] ?? [:]
-                    for key in change.removed { fields.removeValue(forKey: key) }
-                    fields.merge(change.set) { _, new in new }
-                    entries[directory] = fields.isEmpty ? nil : fields
-                }
+            for (directory, change) in changes[namespace] ?? [:] {
+                var fields = entries[directory] ?? [:]
+                for key in change.removed { fields.removeValue(forKey: key) }
+                fields.merge(change.set) { _, new in new }
+                entries[directory] = fields.isEmpty ? nil : fields
             }
             let data = try encoder.encode(HarnNamespaceShard(
                 namespace: namespace, generatedAt: Date(), entries: entries, files: existing?.files
@@ -128,8 +139,6 @@ public struct ShardedMetadataStorage: MetadataStorageBackend {
             shards.append(try prepare(data, for: url, replacing: before))
         }
 
-        let singleFile = URL(fileURLWithPath: Self.singleFilePath(projectRoot: projectRoot))
-        let hasSingleFile = FileManager.default.fileExists(atPath: singleFile.path)
         try withLocks(on: ArraySlice((hasSingleFile ? [singleFile] : []) + shards.map(\.url))) {
             for shard in shards where FileManager.default.contents(atPath: shard.url.path) != shard.before {
                 throw FileChangedMeanwhile()

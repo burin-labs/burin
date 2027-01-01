@@ -6,6 +6,8 @@
 //  and conflict resolution when the file changes on disk while the user has unsaved edits.
 //
 
+import AppKit
+import BurinCore
 import Foundation
 import LSPClient
 import Combine
@@ -211,20 +213,28 @@ struct FileConflict: Identifiable {
 @MainActor
 class DocumentModel: ObservableObject {
     @Published var filePath: String
-    /// Changed only through `change(to:basedOn:)`, so nobody can write over
+    /// Changed only through `change(to:basedOn:by:)`, so nobody can write over
     /// text they have not seen.
     @Published private(set) var content: String = "" {
         didSet {
             hasMergeConflictMarkers = GitConflictResolver.hasConflictMarkers(content)
             differsFromDisk = !content.isSameText(as: savedContent)
             history.record(from: oldValue, to: content, by: editor)
+            textSource = editor
+            contentChangedAt = Date()
             didChange.send()
         }
     }
+    /// The editor `content` last came from; nil after a reload, a format or an
+    /// agent's edit. Two panes can show one file.
+    private(set) weak var textSource: AnyObject?
+    private(set) var contentChangedAt = Date.distantPast
 
     /// Sent as soon as `content` has changed. Editors listen to this and do not
     /// wait to be redrawn: a covered window may not be for a long time.
     let didChange = PassthroughSubject<Void, Never>()
+    /// Where the caret was when this file's editor last left the screen.
+    var lastSelection: NSRange?
 
     /// Every change to `content`, as steps to take back.
     var undoManager: UndoManager { history.undoManager }
@@ -256,7 +266,7 @@ class DocumentModel: ObservableObject {
         if let onDisk = try? Self.read(filePath), onDisk.isSameText(as: formatted) {
             savedContent = formatted
         } else if !hasTyped {
-            _ = write()
+            _ = write(mayAsk: false)
         }
     }
     private var isBeingFormatted = false
@@ -266,16 +276,22 @@ class DocumentModel: ObservableObject {
     /// Compared once per change to either side, not on every read.
     private var differsFromDisk = false
     @Published var isUntitledDraft: Bool = false
+    /// The roots of the projects it was opened in. Two windows can show one file.
+    var projects: Set<String> = []
     @Published var isSaving: Bool = false
     @Published var lastError: String?
 
     /// Active conflict when disk content diverges from local while user has unsaved changes
     @Published var conflict: FileConflict?
 
+    /// Sent before `content` is written out, so an open editor can check it
+    /// against the text on screen.
+    let willSave = PassthroughSubject<Void, Never>()
+
     /// Whether the file was deleted externally
     @Published var isDeletedOnDisk: Bool = false
 
-    @Published private var savedContent: String = "" {
+    @Published private(set) var savedContent: String = "" {
         didSet { differsFromDisk = !content.isSameText(as: savedContent) }
     }
     private var fileWatcher: DispatchSourceFileSystemObject?
@@ -326,17 +342,18 @@ class DocumentModel: ObservableObject {
         }
     }
 
-    /// Synchronous reload from disk. Used by crash recovery discard to immediately
-    /// clear dirty state before auto-save can re-cache the stale content.
-    func reloadFromDiskSync() {
-        do {
-            let data = try readFile()
-            savedContent = data
-            content = data
-            conflict = nil
-        } catch {
-            documentModelLogger.error("Failed to reload document from disk \(self.filePath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-        }
+    /// Changes the text as one step. It is saved too if it had no unsaved edits
+    /// and its file is as the document last read it.
+    func change(_ edit: (String) throws -> String) rethrows -> ProjectFileEditor.Outcome {
+        willSave.send()
+        let after = try edit(content)
+        guard !after.isSameText(as: content) else { return .unchanged }
+        let hadUnsavedChanges = hasUnsavedChanges
+        content = after
+        guard !hadUnsavedChanges, !diskReadFailed else { return .leftUnsaved }
+        readDiskChange()
+        guard conflict == nil, !isDeletedOnDisk, write(mayAsk: false) else { return .leftUnsaved }
+        return .saved
     }
 
     @discardableResult
@@ -346,7 +363,8 @@ class DocumentModel: ObservableObject {
     func saveNow() -> Bool { write() }
 
     /// Never writes over a change to the file that nobody here has seen.
-    private func write() -> Bool {
+    private func write(mayAsk: Bool = true) -> Bool {
+        willSave.send()
         // A draft's place was chosen, and any overwrite agreed to, in the save panel.
         if !isUntitledDraft, FileManager.default.fileExists(atPath: filePath) {
             takeDiskChange()
@@ -365,11 +383,12 @@ class DocumentModel: ObservableObject {
         defer { isSaving = false }
 
         do {
-            // Create parent directory if needed
-            let dir = (filePath as NSString).deletingLastPathComponent
-            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-
-            try content.write(toFile: filePath, atomically: true, encoding: .utf8)
+            do {
+                try ProjectFile.write(content, to: filePath, by: .person(replacingReadOnly: replacesReadOnly))
+            } catch ProjectFile.Failure.readOnly where mayAsk && Self.mayReplaceReadOnly(fileName) {
+                replacesReadOnly = true
+                try ProjectFile.write(content, to: filePath, by: .person(replacingReadOnly: true))
+            }
             savedContent = content
             isUntitledDraft = false
             isDeletedOnDisk = false
@@ -381,6 +400,18 @@ class DocumentModel: ObservableObject {
             self.lastError = "Failed to save file: \(error.localizedDescription)"
             return false
         }
+    }
+
+    /// Asked once for a file, not at every save of it.
+    private var replacesReadOnly = false
+    static var mayReplaceReadOnly: (_ fileName: String) -> Bool = { fileName in
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.Editor.readOnlyTitle(fileName)
+        alert.informativeText = L10n.Editor.readOnlyDetail
+        alert.addButton(withTitle: L10n.Editor.overwrite)
+        alert.addButton(withTitle: L10n.Common.cancel)
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     var fileName: String {
@@ -432,18 +463,7 @@ class DocumentModel: ObservableObject {
         guard let conflict = conflict else { return }
         savedContent = conflict.diskContent
 
-        switch resolution {
-        case .keepLocal:
-            NotificationManager.shared.addNotification(
-                .info("Kept local changes for \(fileName)")
-            )
-
-        case .reloadFromDisk:
-            content = conflict.diskContent
-            NotificationManager.shared.addNotification(
-                .info("Reloaded \(fileName) from disk")
-            )
-        }
+        if resolution == .reloadFromDisk { content = conflict.diskContent }
         self.conflict = nil
     }
 

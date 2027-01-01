@@ -10,7 +10,7 @@ extension SettingsL10n {
         static let onboardingTitle = String(localized: "Allow online AI?")
         static let onboardingHelp = String(localized: "Online AI receives your question and the files included with it. You can change this choice in Settings.")
         static let onlineTitle = String(localized: "Allow online AI")
-        static let onlineHelp = String(localized: "Use AI paid for by Burin during the beta.")
+        static let onlineHelp = String(localized: "Use the model providers you set up with your own keys. Each provider bills you directly.")
         static let deviceOnlyHelp = String(localized: "Keep AI requests on this Mac.")
         static let advancedChoices = String(localized: "More privacy choices")
         static let tabTitle = String(localized: "Privacy")
@@ -40,11 +40,10 @@ extension SettingsL10n {
         static let forgetTitle = String(localized: "Forget this project’s history")
         static let forgetHelp = String(localized: "Permanently removes saved sessions and local tool output for this project.")
         static let forgetButton = String(localized: "Forget history…")
-        static let activeRunHelp = String(localized: "Finish or stop the current run before forgetting its history.")
         static let forgetConfirmationTitle = String(localized: "Forget this project’s history?")
         static let cancel = String(localized: "Cancel")
         static let forgetConfirmationButton = String(localized: "Forget history")
-        static let forgetConfirmationHelp = String(localized: "This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac.")
+        static let forgetConfirmationHelp = String(localized: "This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped.")
 
         static let helperUnavailable = String(localized: "The local history helper is not available in this build.")
         static let operationFailed = String(localized: "The local history operation failed.")
@@ -53,6 +52,7 @@ extension SettingsL10n {
             String(localized: "The local history helper returned unsupported receipt version \(version).")
         }
         static let unexpectedProject = String(localized: "The local history helper returned a receipt for a different project.")
+        static let historyInUse = String(localized: "This project’s history is still in use, so nothing was deleted. Wait a moment and try again.")
         static let operationSuperseded = String(localized: "The open project changed before the local history operation finished.")
     }
 }

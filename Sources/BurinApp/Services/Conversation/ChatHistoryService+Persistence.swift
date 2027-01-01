@@ -9,7 +9,7 @@ import Foundation
 import os
 import BurinCore
 
-private extension SavedConversation {
+extension SavedConversation {
     /// The Harn session that holds this chat, once the runtime has one.
     var canonicalSessionID: String? {
         history.source == .harnProjection ? history.harnSessionId : nil
@@ -106,9 +106,9 @@ extension ChatHistoryService {
                 try canonicalSessionLoader(store)
             }.value
         } catch {
-            guard !Task.isCancelled, reload == historyReloads, self.projectRoot == projectRoot else { return }
+            guard !Task.isCancelled, reload == historyReloads else { return }
             // Keep this project's chats; a failed read says nothing about them.
-            replaceConversations(conversations.filter { $0.history.workspaceRoot == projectRoot })
+            replaceConversations(conversations)
             NotificationManager.shared.addNotification(.warning(
                 String(localized: "Could not refresh your chats"),
                 detail: String(localized: "Some chats may be missing or out of date. The chat you have open is not affected.")
@@ -118,22 +118,24 @@ extension ChatHistoryService {
             )
             return
         }
-        // The user may have opened another project while the query ran; those
-        // sessions belong to a workspace this service no longer represents.
-        // A newer reload may also have started, and it knows about deletions
-        // this answer predates.
-        guard !Task.isCancelled, reload == historyReloads, self.projectRoot == projectRoot else { return }
-        let current = conversations.filter { $0.history.workspaceRoot == projectRoot }
+        // A newer reload may have started, and it knows about deletions this
+        // answer predates.
+        guard !Task.isCancelled, reload == historyReloads else { return }
+        let current = conversations
         let known = current.reduce(into: [String: SavedConversation]()) { rows, row in
             guard let sessionID = row.canonicalSessionID else { return }
             if rows[sessionID] == nil || row.id == activeConversationId { rows[sessionID] = row }
         }
+        var unread = unreadChats
         let listed = sessions.map { session in
             // A chat started here keeps the id it was created with, so adopting
             // its session does not read as a switch to another chat.
             let saved = known[session.id]
             var conversation = canonicalConversation(session, projectRoot: projectRoot, id: saved?.id)
             conversation.messages = saved?.messages ?? []
+            // The store has no title yet, but this row already shows a name.
+            if let shown = saved?.title, SessionTitleNaming.isPlaceholder(conversation.title) { conversation.title = shown }
+            if saved == nil { unread[conversation.id] = .reading }
             return conversation
         }
         let listedSessions = Set(sessions.map(\.id))
@@ -141,6 +143,7 @@ extension ChatHistoryService {
             guard let sessionID = row.canonicalSessionID else { return true }
             return !listedSessions.contains(sessionID) && !sessionsBefore.contains(sessionID)
         }
+        unreadChats = unread
         replaceConversations(unlisted + listed)
         hydrateCanonicalSessionTimelines()
     }
@@ -148,8 +151,26 @@ extension ChatHistoryService {
     private func replaceConversations(_ rows: [SavedConversation]) {
         conversations = rows
         if !rows.contains(where: { $0.id == activeConversationId }) {
-            activeConversationId = rows.first?.id
+            let lastOpen = lastOpenSession()
+            activeConversationId = (rows.first { $0.canonicalSessionID != nil && $0.canonicalSessionID == lastOpen } ?? rows.first)?.id
         }
+    }
+
+    private static let lastOpenSessionsKey = "burin_lastOpenChatSessions"
+
+    /// The chat a relaunch opens: the one last on screen in this project.
+    private func lastOpenSession() -> String? {
+        projectRoot.flatMap {
+            (defaults.dictionary(forKey: Self.lastOpenSessionsKey) as? [String: String])?[ProjectServices.key($0)]
+        }
+    }
+
+    func rememberOpenChat() {
+        guard let projectRoot, let session = conversations.first(where: { $0.id == activeConversationId })?.canonicalSessionID,
+              session != lastOpenSession() else { return }
+        var sessions = defaults.dictionary(forKey: Self.lastOpenSessionsKey) as? [String: String] ?? [:]
+        sessions[ProjectServices.key(projectRoot)] = session
+        defaults.set(sessions, forKey: Self.lastOpenSessionsKey)
     }
 
     /// Reload and fork project the same canonical facts. Diagnostic run views

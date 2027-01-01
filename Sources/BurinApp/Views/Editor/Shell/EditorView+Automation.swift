@@ -129,7 +129,7 @@ extension EditorView {
                 conversationOwnerID: String(describing: ObjectIdentifier(conversation)),
                 submittedOwnerID: EditorAutomationRuntime.submittedOwnerID,
                 draftConversationID: conversation.draftConversationID.uuidString,
-                activeConversationID: ChatHistoryService.shared.activeConversationId?.uuidString,
+                activeConversationID: conversation.chatHistory.activeConversationId?.uuidString,
                 runRecordPath: conversation.currentRunRecordPath,
                 canonicalSessionID: conversation.representedSessionID
             )
@@ -217,9 +217,9 @@ extension EditorView {
         // fixture through TestbenchRunSettingsStore / BURIN_LLM_MOCK_PATH.
         conversation.configure(apiKey: "ui-smoke-mock", workspace: Workspace(primaryPath: projectPath))
         startAutomationApprovalResponder()
-        // Turn checkpoints bind to ChatHistoryService.activeConversationId.
-        if ChatHistoryService.shared.activeConversationId == nil {
-            ChatHistoryService.shared.createConversation(title: "UI smoke")
+        // Turn checkpoints bind to the selected chat.
+        if conversation.chatHistory.activeConversationId == nil {
+            conversation.chatHistory.createConversation(title: "UI smoke")
         }
 
         // Retry the composer notification until the panel has mounted and the
@@ -315,7 +315,7 @@ extension EditorView {
             }
             NotificationCenter.default.post(
                 name: .focusAIChatInput,
-                object: nil,
+                object: services,
                 userInfo: [
                     AssistiveCommandUserInfoKey.insertText: steer,
                     AssistiveCommandUserInfoKey.appendText: false,

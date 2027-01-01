@@ -97,32 +97,8 @@ class GitService: ObservableObject {
     @Published var worktrees: [WorktreeInfo] = []
     @Published var headCommitHash: String = ""
 
-    // `nonisolated(unsafe)`: written only on the main actor; also read in
-    // `deinit`, which has exclusive access to the dying instance.
-    private nonisolated(unsafe) var refreshTimer: Timer?
     private(set) var projectRoot: String?
     nonisolated static let needsTrustMessage = String(localized: "Trust this folder to use Git here.")
-
-    var hasUncommittedChanges: Bool {
-        !changedFiles.isEmpty
-    }
-
-    func startMonitoring(projectRoot: String) {
-        self.projectRoot = projectRoot
-        refresh(projectRoot: projectRoot)
-        stopMonitoring()
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, let root = self.projectRoot else { return }
-                self.refresh(projectRoot: root)
-            }
-        }
-    }
-
-    func stopMonitoring() {
-        refreshTimer?.invalidate()
-        refreshTimer = nil
-    }
 
     func refresh(projectRoot: String) {
         self.projectRoot = projectRoot
@@ -224,7 +200,19 @@ class GitService: ObservableObject {
     /// Get unified diff of current branch against a base branch (three-dot merge-base diff)
     func branchDiff(against baseBranch: String) async -> String {
         guard let root = projectRoot else { return "" }
-        return await runGit(["diff", "\(baseBranch)...HEAD"], at: root)
+        return await reviewDiff("\(baseBranch)...HEAD", at: root)
+    }
+
+    /// A diff for a review. Its format doesn't depend on the person's Git
+    /// settings, and names stay as written: a path rule is matched against them.
+    func reviewDiff(_ range: String, at root: String) async -> String {
+        await runGit(
+            [
+                "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color",
+                "--src-prefix=a/", "--dst-prefix=b/", range
+            ],
+            at: root
+        )
     }
 
     func getAheadBehind(at path: String) async -> (Int, Int) {
@@ -262,15 +250,6 @@ class GitService: ObservableObject {
             return GitProcessResult(stdout: "", stderr: WorkspaceGit.unavailableMessage, exitCode: -1)
         }
         return await Self.runGit(arguments, at: workingDirectory, openedFolder: projectRoot)
-    }
-
-    // Plain (nonisolated) deinit on purpose: an `isolated`-annotated deinit routes the final
-    // release through `swift_task_deinitOnExecutor`, which aborts the process
-    // on pre-macOS-26 Swift runtimes when the last release happens in a
-    // synchronous context (swiftlang/swift#85663). Cleanup here is thread-safe,
-    // so no actor hop is needed.
-    deinit {
-        refreshTimer?.invalidate()
     }
 }
 

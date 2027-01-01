@@ -104,6 +104,10 @@ class GutterView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// Time labels by commit. Making one costs too much for every scroll step,
+    /// so they are kept for a minute.
+    var blameAges: (madeAt: Date, labels: [String: String]) = (.distantPast, [:])
+
     func updateBlame(_ lines: [BlameLine], show: Bool) {
         showBlame = show
         blameLines = Dictionary(uniqueKeysWithValues: lines.map { ($0.lineNumber, $0) })
@@ -279,7 +283,7 @@ class GutterView: NSView {
         lastPostedVisibleFilePath = filePath
         NotificationCenter.default.post(
             name: .editorVisibleRangeChanged,
-            object: nil,
+            object: (gutterTextView?.delegate as? NativeCodeEditorView.Coordinator)?.lineIndex,
             userInfo: [
                 "firstLine": first,
                 "lastLine": last,

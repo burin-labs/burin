@@ -49,6 +49,7 @@ struct DebugObserversModifier: ViewModifier {
     @Binding var debugBar: DebugBarVisibility
     let isDebugging: Bool
     @Binding var showSessionPane: Bool
+    let paneSizes: WorkbenchPaneSizes
     @Binding var showTerminal: Bool
     @Binding var bottomPanelTab: EditorView.BottomPanelTab
     @Binding var layoutPreference: LayoutPreference
@@ -56,22 +57,22 @@ struct DebugObserversModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onReceive(NotificationCenter.default.publisher(for: .toggleDebugBar)) { _ in
+            .onWindowCommand(.toggleDebugBar) { _ in
                 debugBar.toggle(isDebugging: isDebugging)
                 layoutPreference.keepDebugBarVisible = debugBar.staysVisible
                 layoutPreference.save()
             }
             .onChange(of: isDebugging) { debugBar.sessionChanged() }
-            .onReceive(NotificationCenter.default.publisher(for: .toggleSessionPane)) { _ in
-                showSessionPane.toggle()
+            .onWindowCommand(.toggleSessionPane) { _ in
+                paneSizes.toggle(.sessions, &showSessionPane)
                 layoutPreference.showSessionPane = showSessionPane
                 layoutPreference.save()
             }
-            .onReceive(NotificationCenter.default.publisher(for: .showHarnLogs)) { _ in
+            .onWindowCommand(.showHarnLogs) { _ in
                 showTerminal = true
                 bottomPanelTab = .output
             }
-            .onReceive(NotificationCenter.default.publisher(for: .debugPlayCurrent)) { _ in
+            .onWindowCommand(.debugPlayCurrent) { _ in
                 onPlay()
             }
     }
@@ -226,7 +227,8 @@ extension EditorView {
                 programOverride: program == activePath ? nil : program,
                 programArgs: args,
                 customLaunchArgs: extra.isEmpty ? nil : extra,
-                stopOnEntry: false
+                stopOnEntry: false,
+                in: services
             )
         }
     }
@@ -291,7 +293,7 @@ extension EditorView {
         conversation.pendingChatDebugLaunch = { [self] text in
             launchHarnDebug(task: text)
         }
-        NotificationCenter.default.post(name: .focusAIChatInput, object: nil)
+        NotificationCenter.default.post(name: .focusAIChatInput, object: services)
     }
 
     // MARK: - Helpers

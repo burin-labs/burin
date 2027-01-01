@@ -106,40 +106,6 @@ final class RepoAgentCatalogTests: XCTestCase {
         XCTAssertTrue(snapshot.validationIssues.isEmpty)
     }
 
-    func testImportCompatibleAgentsCopiesIntoBurinAgents() throws {
-        let claudeAgent = root.appendingPathComponent(".claude/agents/release.md")
-        let packageRoot = root.appendingPathComponent("packages/auth")
-        let githubAgent = packageRoot.appendingPathComponent(".github/agents/auth-review.md")
-        try writeAgent(
-            at: claudeAgent,
-            name: "Release Agent",
-            description: "Prepare releases.",
-            body: "Cut release notes."
-        )
-        try writeAgent(
-            at: githubAgent,
-            name: "Auth Review Agent",
-            description: "Review auth changes.",
-            body: "Stay inside the auth package."
-        )
-
-        let result = RepoAgentCatalog().importCompatibleAgents(projectRoot: root.path)
-
-        XCTAssertEqual(result.issues, [])
-        XCTAssertEqual(result.writtenPaths.count, 2)
-        let imported = root.appendingPathComponent(".burin/agents/release.md")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: imported.path))
-        let text = try String(contentsOf: imported, encoding: .utf8)
-        XCTAssertTrue(text.contains("name: \"Release Agent\""))
-        XCTAssertTrue(text.contains("Cut release notes."))
-
-        let nestedImported = packageRoot.appendingPathComponent(".burin/agents/auth-review.md")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: nestedImported.path))
-        let nestedText = try String(contentsOf: nestedImported, encoding: .utf8)
-        XCTAssertTrue(nestedText.contains("name: \"Auth Review Agent\""))
-        XCTAssertTrue(nestedText.contains("Stay inside the auth package."))
-    }
-
     private func writeAgent(
         at url: URL,
         name: String,
