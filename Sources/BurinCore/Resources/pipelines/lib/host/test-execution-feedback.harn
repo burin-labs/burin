@@ -22,6 +22,9 @@ pub fn test_execution_authority_warning(parsed: dict?) -> string {
   if state == "zero" {
     return "[test execution failed] 0 tests executed. This command is not verification evidence even though it exited 0; remove or correct the test filter, or run the full test suite."
   }
+  if parsed?.failures?.[0]?.name == "test-summary-not-credited" {
+    return "[test execution unproven] This command is NOT verification evidence."
+  }
   if state == "unproven" {
     return "[test execution unproven] The runner exited 0 without authoritative evidence that any test executed. This command is NOT verification evidence; use the catalog-seeded structured/count-reporting command or run the full test suite."
   }

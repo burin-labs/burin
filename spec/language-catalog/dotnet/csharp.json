@@ -122,6 +122,11 @@
     "resolveExtensions": [
       "cs"
     ],
+    "nonTestCommands": [
+      "dotnet build",
+      "dotnet format",
+      "dotnet restore"
+    ],
     "testCommands": {
       "dotnet": "dotnet test"
     },
