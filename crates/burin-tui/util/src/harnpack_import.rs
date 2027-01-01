@@ -78,13 +78,15 @@ pub fn format_import_pack_notice(outcome: &ImportPackOutcome) -> String {
     } else {
         ""
     };
-    localized_format!("Imported harnpack {} v{}, workflow {} v{}. Its steps were not run. Receipt saved to {}.{}",
+    localized_format!(
+        "Imported harnpack {} v{}, workflow {} v{}. Its steps were not run. Receipt saved to {}.{}",
         outcome.bundle_id,
         outcome.bundle_version,
         outcome.workflow_id,
         outcome.workflow_version,
         outcome.receipt_path,
-        trust)
+        trust
+    )
 }
 
 /// Render a usage string shared by interactive and headless surfaces.
