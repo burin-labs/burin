@@ -101,6 +101,12 @@ fn write_message(project_root: &Path, message: &PeerMessage) -> std::io::Result<
 fn read_inbox(project_root: &Path, session: &str) -> Vec<(PathBuf, PeerMessage)> {
     let dir = inbox_dir(project_root, session);
     let mut out: Vec<(PathBuf, PeerMessage)> = Vec::new();
+    // Files behind a link are not this session's messages, and reading the
+    // inbox deletes them.
+    let inbox = Path::new("agents").join(format!("{}.inbox", sanitize(session)));
+    if burin_tui_util::burin_dir::linked_folder(project_root, inbox).is_some() {
+        return out;
+    }
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(_) => return out,
@@ -304,6 +310,25 @@ mod tests {
 
     fn tmp_root() -> burin_tui_util::test_dir::TestDir {
         burin_tui_util::test_dir::TestDir::new("burin-peer-msg-")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_inbox_that_is_a_link_is_not_emptied() {
+        let root = tmp_root();
+        let to_b = json!({ "op": "send", "from": "a", "to": "b", "kind": "log", "text": "one" });
+        dispatch(&root, &to_b).expect("send");
+        let other = root.join("other");
+        std::fs::rename(inbox_dir(&root, "b"), &other).expect("move the inbox away");
+        std::os::unix::fs::symlink(&other, inbox_dir(&root, "b")).expect("link");
+        let inside = std::fs::canonicalize(&*root).expect("temp folder");
+        let target = std::fs::canonicalize(inbox_dir(&root, "b")).expect("target");
+        assert!(target.starts_with(inside));
+
+        let polled = poll(&root, &json!({ "session_id": "b" }));
+
+        assert_eq!(polled, json!({ "messages": [] }));
+        assert_eq!(std::fs::read_dir(&other).expect("other").count(), 1);
     }
 
     #[test]
