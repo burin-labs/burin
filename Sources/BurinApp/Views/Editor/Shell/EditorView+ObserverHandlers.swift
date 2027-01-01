@@ -122,12 +122,12 @@ extension EditorView {
         let trustLevel = WorkspaceTrustStore.effectiveTrustLevel(projectRoot: root)
         gitService.refresh(projectRoot: root)
         projectState.configure(workspace: workspace)
+        MCPConfigStore.shared.reloadShownServers(of: root)
         if trustLevel.allowsProjectCapabilities {
             WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
         }
         TestRunnerService.shared.detectTestRunner(projectRoot: root)
         UnsavedChangesManager.shared.projectRoot = root
-        MCPConfigStore.shared.loadFromConfigFile(projectRoot: root, workspaceTrust: trustLevel)
         await ChatHistoryService.shared.configure(projectRoot: root)
         guard fileSystem.workspace?.primary.path == root,
               ChatHistoryService.shared.projectRoot == root else { return }
