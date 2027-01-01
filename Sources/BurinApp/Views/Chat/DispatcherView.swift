@@ -9,7 +9,7 @@ import BurinCore
 struct DispatcherView: View {
     @ObservedObject var conversation: ConversationManager
     @ObservedObject var harnSidebarStore: HarnOrchestratorSidebarStore
-    @StateObject private var chatHistory = ChatHistoryService.shared
+    private var chatHistory: ChatHistoryService { conversation.chatHistory }
     @State private var showsSessionDrawer = false
 
     let openHitlInbox: () -> Void
@@ -65,22 +65,7 @@ struct DispatcherView: View {
                             )
                             showsSessionDrawer = false
                         },
-                        onDelete: { id in
-                            let wasActive = chatHistory.activeConversationId == id
-                            chatHistory.deleteConversation(id: id)
-                            if wasActive {
-                                if let next = chatHistory.activeConversationId {
-                                    chatHistory.activeConversationId = nil
-                                    DispatcherConversationController.restore(
-                                        conversation: conversation,
-                                        chatHistory: chatHistory,
-                                        id: next
-                                    )
-                                } else {
-                                    conversation.clearConversation()
-                                }
-                            }
-                        },
+                        onDelete: { chatHistory.deleteConversation(id: $0) },
                         onClose: { showsSessionDrawer = false }
                     )
                     .frame(width: 320)

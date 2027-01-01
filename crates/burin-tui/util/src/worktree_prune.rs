@@ -36,6 +36,8 @@
 //! Anything failing a guard is reported with the reason and skipped. The
 //! default is a dry-run preview; `--apply` is required to actually remove.
 
+use crate::project_git::{project_git, project_git_change};
+use crate::workspace_trust::allows_project_programs;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -288,18 +290,14 @@ fn apply_prune(project_root: &Path, classified: &[ClassifiedWorktree]) -> PruneO
         }
     }
     // Clean up any registrations git left dangling.
-    let _ = crate::repo_command::repo_command("git")
-        .arg("-C")
-        .arg(project_root)
-        .args(["worktree", "prune"])
-        .output();
+    if let Ok(mut command) = project_git_change(project_root) {
+        let _ = command.args(["worktree", "prune"]).output();
+    }
     outcome
 }
 
 fn remove_worktree(project_root: &Path, path: &Path) -> Result<(), String> {
-    let output = crate::repo_command::repo_command("git")
-        .arg("-C")
-        .arg(project_root)
+    let output = project_git_change(project_root)?
         .arg("worktree")
         .arg("remove")
         .arg(path)
@@ -356,9 +354,7 @@ pub fn gather_worktrees(
 /// Parse `git worktree list --porcelain` and enrich each entry with status,
 /// merge, size, age, and process facts.
 fn list_worktrees(project_root: &Path, _min_age: Duration) -> Result<Vec<WorktreeEntry>, String> {
-    let output = crate::repo_command::repo_command("git")
-        .arg("-C")
-        .arg(project_root)
+    let output = project_git(project_root)
         .args(["worktree", "list", "--porcelain"])
         .output()
         .map_err(|error| format!("failed to run git worktree list: {error}"))?;
@@ -450,9 +446,7 @@ fn parse_porcelain(stdout: &str) -> Vec<PorcelainRecord> {
 /// `origin/main`, then `origin/master`, then local `main`/`master`.
 fn merged_branches(project_root: &Path) -> HashSet<String> {
     for base in ["origin/main", "origin/master", "main", "master"] {
-        let output = crate::repo_command::repo_command("git")
-            .arg("-C")
-            .arg(project_root)
+        let output = project_git(project_root)
             .args(["branch", "--format=%(refname:short)", "--merged", base])
             .output();
         if let Ok(out) = output {
@@ -477,9 +471,7 @@ fn merged_branches(project_root: &Path) -> HashSet<String> {
 /// never delete on uncertainty.
 fn branch_has_unpushed(project_root: &Path, branch: &str) -> bool {
     for base in ["origin/main", "origin/master"] {
-        let output = crate::repo_command::repo_command("git")
-            .arg("-C")
-            .arg(project_root)
+        let output = project_git(project_root)
             .args(["rev-list", "--count", &format!("{base}..{branch}")])
             .output();
         if let Ok(out) = output {
@@ -497,10 +489,12 @@ fn branch_has_unpushed(project_root: &Path, branch: &str) -> bool {
 /// and tooling noise (`target/`, `.build/`, `.harn/`, `node_modules/`, etc.) is
 /// ignored so a tree whose only "change" is a regenerated cache is disposable.
 fn worktree_dirty(path: &Path) -> bool {
+    // Without trust the status below leaves nested repositories out.
+    if path.join(".gitmodules").exists() && !allows_project_programs(path) {
+        return true;
+    }
     let disposable_paths = disposable_paths_for_worktree(path);
-    let output = crate::repo_command::repo_command("git")
-        .arg("-C")
-        .arg(path)
+    let output = project_git(path)
         .args(["status", "--porcelain", "--untracked-files=normal"])
         .output();
     let Ok(out) = output else {
@@ -565,6 +559,27 @@ fn cleanup_disposable_artifacts(worktree_path: &Path) -> Vec<(PathBuf, String)> 
     let mut failures = Vec::new();
     for relative_path in disposable_paths_for_worktree(worktree_path) {
         let target = worktree_path.join(&relative_path);
+        // A link as the last name is removed itself, below. One on the way
+        // would have the removal happen wherever it leads.
+        let link = target
+            .ancestors()
+            .skip(1)
+            .take_while(|parent| *parent != worktree_path)
+            .filter(|parent| {
+                std::fs::symlink_metadata(parent)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
+            })
+            .last();
+        if let Some(link) = link {
+            failures.push((
+                target.clone(),
+                localized_format!(
+                    "{} is a link; replace it with a real folder",
+                    link.display()
+                ),
+            ));
+            continue;
+        }
         let metadata = match std::fs::symlink_metadata(&target) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -728,9 +743,7 @@ fn dir_size(path: &Path) -> u64 {
 /// cwd's enclosing git worktree). Best-effort.
 fn current_worktree_path() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
-    let output = crate::repo_command::repo_command("git")
-        .arg("-C")
-        .arg(&cwd)
+    let output = project_git(&cwd)
         .args(["rev-parse", "--show-toplevel"])
         .output()
         .ok()?;
@@ -1142,6 +1155,36 @@ mod tests {
         .expect("profile");
 
         assert!(profile_disposable_paths(temp.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_disposable_artifacts_removes_nothing_behind_a_link() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().expect("temp");
+        let (worktree, other) = (temp.path().join("worktree"), temp.path().join("other"));
+        std::fs::create_dir_all(worktree.join(".burin")).expect("worktree");
+        std::fs::create_dir_all(other.join("Pods/kept")).expect("other");
+        std::fs::write(
+            worktree.join(".burin/environment-profile.json"),
+            r#"{"artifactPolicies": [{"path": "ios/Pods", "strategy": "isolatePerWorktree"}]}"#,
+        )
+        .expect("profile");
+        symlink(&other, worktree.join("ios")).expect("linked parent");
+        symlink(&other, worktree.join("node_modules")).expect("linked leaf");
+        let inside = std::fs::canonicalize(temp.path()).expect("temp folder");
+        for link in ["ios/Pods", "node_modules"] {
+            let target = std::fs::canonicalize(worktree.join(link)).expect("target");
+            assert!(target.starts_with(&inside));
+        }
+
+        let failures = cleanup_disposable_artifacts(&worktree);
+
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        let named = format!("{} is a link", worktree.join("ios").display());
+        assert!(failures[0].1.starts_with(&named), "{failures:?}");
+        assert!(other.join("Pods/kept").exists());
+        assert!(std::fs::symlink_metadata(worktree.join("node_modules")).is_err());
     }
 
     #[test]

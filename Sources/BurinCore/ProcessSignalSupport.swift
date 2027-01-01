@@ -13,19 +13,15 @@ import Glibc
 public enum ProcessSignalSupport {
     // Linux sockets have no SO_NOSIGPIPE; writing to a peer that has closed
     // delivers SIGPIPE to the whole process, which terminates the daemon. We
-    // install SIG_IGN once per process so writes return EPIPE instead. Darwin
+    // install SIG_IGN so writes return EPIPE instead. Darwin
     // keeps SO_NOSIGPIPE per-socket but we still ignore the signal in case a
     // caller uses a generic fd API (`write(2)` on non-socket pipes, etc.).
-    private static let sigPipeIgnored: Void = {
+    public static func ignoreSIGPIPE() {
         #if canImport(Darwin)
         Darwin.signal(SIGPIPE, SIG_IGN)
         #elseif canImport(Glibc)
         _ = Glibc.signal(SIGPIPE, SIG_IGN)
         #endif
-    }()
-
-    public static func ignoreSIGPIPE() {
-        _ = sigPipeIgnored
     }
 
     /// Place a freshly launched child into its own process group so that a

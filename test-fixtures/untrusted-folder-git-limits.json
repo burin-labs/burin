@@ -1,0 +1,58 @@
+{
+  "repository": {
+    "diff.words.textconv": "cat",
+    "filter.edits.clean": "cat",
+    "submodule.nested.url": "./nested"
+  },
+  "submodules": {
+    "submodule.second.path": "second"
+  },
+  "inherited": {
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "user.name",
+    "GIT_CONFIG_VALUE_0": "Person"
+  },
+  "limits": {
+    "BURIN_GIT_READ_ONLY": "1",
+    "GIT_ALLOW_PROTOCOL": "none",
+    "GIT_CONFIG_COUNT": "19",
+    "GIT_NO_LAZY_FETCH": "1",
+    "GIT_OPTIONAL_LOCKS": "0",
+    "GIT_CONFIG_KEY_1": "core.fsmonitor",
+    "GIT_CONFIG_VALUE_1": "false",
+    "GIT_CONFIG_KEY_2": "core.hooksPath",
+    "GIT_CONFIG_VALUE_2": "/dev/null",
+    "GIT_CONFIG_KEY_3": "core.pager",
+    "GIT_CONFIG_VALUE_3": "cat",
+    "GIT_CONFIG_KEY_4": "diff.external",
+    "GIT_CONFIG_VALUE_4": "",
+    "GIT_CONFIG_KEY_5": "log.showSignature",
+    "GIT_CONFIG_VALUE_5": "false",
+    "GIT_CONFIG_KEY_6": "gpg.program",
+    "GIT_CONFIG_VALUE_6": "false",
+    "GIT_CONFIG_KEY_7": "gpg.openpgp.program",
+    "GIT_CONFIG_VALUE_7": "false",
+    "GIT_CONFIG_KEY_8": "gpg.x509.program",
+    "GIT_CONFIG_VALUE_8": "false",
+    "GIT_CONFIG_KEY_9": "gpg.ssh.program",
+    "GIT_CONFIG_VALUE_9": "false",
+    "GIT_CONFIG_KEY_10": "diff.words.command",
+    "GIT_CONFIG_VALUE_10": "",
+    "GIT_CONFIG_KEY_11": "diff.words.textconv",
+    "GIT_CONFIG_VALUE_11": "cat",
+    "GIT_CONFIG_KEY_12": "filter.edits.clean",
+    "GIT_CONFIG_VALUE_12": "",
+    "GIT_CONFIG_KEY_13": "filter.edits.process",
+    "GIT_CONFIG_VALUE_13": "",
+    "GIT_CONFIG_KEY_14": "filter.edits.required",
+    "GIT_CONFIG_VALUE_14": "false",
+    "GIT_CONFIG_KEY_15": "filter.edits.smudge",
+    "GIT_CONFIG_VALUE_15": "",
+    "GIT_CONFIG_KEY_16": "diff.ignoreSubmodules",
+    "GIT_CONFIG_VALUE_16": "all",
+    "GIT_CONFIG_KEY_17": "submodule.nested.ignore",
+    "GIT_CONFIG_VALUE_17": "all",
+    "GIT_CONFIG_KEY_18": "submodule.second.ignore",
+    "GIT_CONFIG_VALUE_18": "all"
+  }
+}

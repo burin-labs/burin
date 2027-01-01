@@ -105,6 +105,18 @@ async fn drive_turn(
     .await;
 }
 
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+fn session_times(store: &rusqlite::Connection, session_id: &str) -> (i64, i64) {
+    store
+        .query_row(
+            "SELECT created_at_ms, updated_at_ms FROM sessions WHERE id = ?1",
+            [session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read the session's times")
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn every_session_the_picker_lists_loads_after_a_process_boundary() {
     let env = EnvGuard::new(&[
@@ -306,6 +318,40 @@ async fn every_session_the_picker_lists_loads_after_a_process_boundary() {
         Some("openai:gpt-6-luna"),
         "the product restored the vision selection"
     );
+
+    // --- a chat begun long ago counts as used once a message is sent in it --
+    let database = burin_tui_util::session_catalog::canonical_session_store_path(&app_root);
+    assert!(database.starts_with(std::fs::canonicalize(project.path()).unwrap()));
+    let store = rusqlite::Connection::open(&database).expect("open the made-up store");
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let long_ago = now_ms - 31 * DAY_MS;
+    store
+        .execute(
+            "UPDATE sessions SET created_at_ms = ?1, updated_at_ms = ?1 WHERE id = ?2",
+            rusqlite::params![long_ago, session_id],
+        )
+        .expect("age the session");
+    assert_eq!(session_times(&store, &session_id), (long_ago, long_ago));
+    drive_turn(
+        &mut app,
+        &transport,
+        "Say it once more: ready",
+        &mut frames,
+        &responder,
+    )
+    .await;
+    let (began, used) = session_times(&store, &session_id);
+    assert_eq!(began, long_ago, "the day it began does not move");
+    assert!(used >= now_ms, "sending a message is a use: {used}");
+    drop(store);
+
     std::fs::write(Path::new(&project_root).join("resume.png"), b"image").unwrap();
     app.composer.insert_str("/image resume.png");
     apply_action(&mut app, &transport, Action::Submit).unwrap();
@@ -316,4 +362,17 @@ async fn every_session_the_picker_lists_loads_after_a_process_boundary() {
     );
 
     transport.shutdown().expect("shut engine B down");
+    drop(app);
+
+    let receipt = burin_tui_util::history_retention::sweep_project(
+        &app_root,
+        &burin_tui_util::history_retention::HistoryRetentionConfig::default(),
+        std::time::SystemTime::now(),
+    );
+    assert!(receipt.errors.is_empty(), "{:?}", receipt.errors);
+    let left = load_project_sessions(&app_root, 50).expect("list project sessions");
+    assert!(
+        left.entries.iter().any(|entry| entry.id == session_id),
+        "the clean-up removed a chat that was just used"
+    );
 }

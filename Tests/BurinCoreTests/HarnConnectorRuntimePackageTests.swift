@@ -2,15 +2,23 @@ import XCTest
 @testable import BurinCore
 
 final class HarnConnectorRuntimePackageTests: XCTestCase {
-    func testUsesActiveProjectManifestWithoutStaging() throws {
+    func testUsesTheProjectsManifestOnlyWhileTheFolderIsTrusted() throws {
         let root = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try makeDirectory()
+        defer { for folder in [root, ledger] { try? FileManager.default.removeItem(at: folder) } }
+        let trust = WorkspaceTrustStore(filePath: ledger.appendingPathComponent("trust.json").path)
         try Data("[package]\nname = \"test\"\nversion = \"0.1.0\"\n".utf8)
             .write(to: root.appendingPathComponent("harn.toml"))
 
+        let untrusted = try HarnConnectorRuntimePackage.prepare(
+            projectRoot: root.path, environment: [:], trustStore: trust
+        )
+        XCTAssertNotEqual(untrusted.workingDirectory, root.standardizedFileURL)
+        untrusted.cleanup()
+
+        trust.setTrustLevel(.trusted, forProjectRoot: root.path)
         let package = try HarnConnectorRuntimePackage.prepare(
-            projectRoot: root.path,
-            environment: [:]
+            projectRoot: root.path, environment: [:], trustStore: trust
         )
         XCTAssertEqual(package.workingDirectory, root.standardizedFileURL)
         package.cleanup()

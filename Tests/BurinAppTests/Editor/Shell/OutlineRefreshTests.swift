@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import BurinCore
 import XCTest
 @testable import BurinApp
@@ -34,10 +35,44 @@ final class OutlineRefreshTests: XCTestCase {
         window.settle(2)
         XCTAssertFalse(isListed("alpha"))
 
+        // Nothing announces that a server has finished indexing, and the person
+        // may not touch the file.
         try FileManager.default.removeItem(at: indexingMarker(in: window.directory))
-        // Nothing announces that a server has finished indexing, so the next caret move asks.
-        NotificationCenter.default.post(name: .editorCursorMoved, object: nil, userInfo: ["line": 2, "column": 1])
-        XCTAssertTrue(window.wait(5) { self.isListed("alpha") }, "the outline stays empty")
+        TestWait.until("the outline") { self.isListed("alpha") }
+    }
+
+    /// A project takes a while to open on a busy Mac. What it had open last time
+    /// must not replace a file chosen meanwhile.
+    func testAFileChosenWhileItsProjectOpensStaysOnScreen() throws {
+        try openWindow()
+        try "func gamma() {}\n".write(to: window.directory.appendingPathComponent("other.go"), atomically: true, encoding: .utf8)
+        let workspace = Workspace(primary: WorkspaceRoot(path: window.directory.path))
+        TestWait.until("the first window's file saved") {
+            WorkspaceStateManager.shared.load(for: workspace)?.selectedFilePath == self.window.path("main.go")
+        }
+
+        let manager = RunConfigurationManager.shared
+        let detect = manager.detectConfigurations
+        let isChosen = DispatchSemaphore(value: 0)
+        manager.detectConfigurations = { _ in isChosen.wait(); return [] }
+        defer {
+            manager.detectConfigurations = detect
+            isChosen.signal()
+        }
+        let second = try MountedEditorWindow(beside: window)
+        secondWindow = second
+        let (selection, documents) = (second.services.selection, second.services.documents)
+        TestWait.until("the project opening") { second.services.conversation.projectRoot == second.directory.path }
+        selection.path = second.path("other.go")
+        TestWait.until("the chosen file") { documents[second.path("other.go")] != nil }
+        XCTAssertNil(documents[second.path("main.go")], "the project had finished opening")
+        isChosen.signal()
+        TestWait.until("the last time's file, in a tab") { documents[second.path("main.go")] != nil }
+
+        XCTAssertEqual(selection.path, second.path("other.go"))
+        TestWait.until("its symbols") { self.isListed("gamma", in: second) }
+        XCTAssertFalse(isListed("beta", in: second))
+        XCTAssertEqual(window.services.selection.path, window.path("main.go"), "the first window switched too")
     }
 
     /// The breadcrumbs still name the symbol around the caret.
@@ -116,12 +151,13 @@ final class OutlineRefreshTests: XCTestCase {
 
     /// The line a click on `name` sends the editor to.
     private func jumpLine(_ name: String) -> Int? {
-        var line: Int?
+        let line = MutexBox<Int?>(initialState: nil)
         let token = NotificationCenter.default.addObserver(forName: .editorScrollToLine, object: nil, queue: nil) {
-            line = $0.userInfo?["line"] as? Int
+            let sent = $0.userInfo?["line"] as? Int
+            line.withLock { $0 = sent }
         }
         defer { NotificationCenter.default.removeObserver(token) }
         _ = AccessibilityProbe.elements("Jump to symbol \(name)", in: window.hosting).first?.accessibilityPerformPress()
-        return line
+        return line.withLock { $0 }
     }
 }

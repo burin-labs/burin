@@ -78,7 +78,11 @@ fn now_secs() -> u64 {
 
 /// Absolute path to a session's inbox directory.
 fn inbox_dir(project_root: &Path, session_id: &str) -> PathBuf {
-    agents_dir(project_root).join(format!("{}.inbox", sanitize(session_id)))
+    agents_dir(project_root).join(inbox_name(session_id))
+}
+
+fn inbox_name(session_id: &str) -> String {
+    format!("{}.inbox", sanitize(session_id))
 }
 
 /// Absolute path to one message file inside a recipient's inbox. The message id
@@ -90,7 +94,10 @@ fn message_path(project_root: &Path, to: &str, message_id: &str) -> PathBuf {
 /// Write `message` into the recipient's inbox, so a recipient polling its inbox
 /// never reads a half-written message.
 fn write_message(project_root: &Path, message: &PeerMessage) -> std::io::Result<PathBuf> {
-    crate::presence_lease::ensure_agents_dir(project_root)?;
+    burin_tui_util::burin_dir::ensure_project_burin_subdir(
+        project_root,
+        Path::new("agents").join(inbox_name(&message.to)),
+    )?;
     let path = message_path(project_root, &message.to, &message.id);
     burin_tui_durable_file::replace_json(&path, message)?;
     Ok(path)
@@ -101,6 +108,12 @@ fn write_message(project_root: &Path, message: &PeerMessage) -> std::io::Result<
 fn read_inbox(project_root: &Path, session: &str) -> Vec<(PathBuf, PeerMessage)> {
     let dir = inbox_dir(project_root, session);
     let mut out: Vec<(PathBuf, PeerMessage)> = Vec::new();
+    // Files behind a link are not this session's messages, and reading the
+    // inbox deletes them.
+    let inbox = Path::new("agents").join(inbox_name(session));
+    if burin_tui_util::burin_dir::linked_folder(project_root, inbox).is_some() {
+        return out;
+    }
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(_) => return out,
@@ -304,6 +317,26 @@ mod tests {
 
     fn tmp_root() -> burin_tui_util::test_dir::TestDir {
         burin_tui_util::test_dir::TestDir::new("burin-peer-msg-")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_inbox_that_is_a_link_is_neither_written_nor_emptied() {
+        let root = tmp_root();
+        let to_b = json!({ "op": "send", "from": "a", "to": "b", "kind": "log", "text": "one" });
+        dispatch(&root, &to_b).expect("send");
+        let other = root.join("other");
+        std::fs::rename(inbox_dir(&root, "b"), &other).expect("move the inbox away");
+        std::os::unix::fs::symlink(&other, inbox_dir(&root, "b")).expect("link");
+        let inside = std::fs::canonicalize(&*root).expect("temp folder");
+        let target = std::fs::canonicalize(inbox_dir(&root, "b")).expect("target");
+        assert!(target.starts_with(inside));
+
+        let sent = dispatch(&root, &to_b);
+        let polled = poll(&root, &json!({ "session_id": "b" }));
+
+        assert_eq!(polled, json!({ "messages": [] }), "{sent:?}");
+        assert_eq!(std::fs::read_dir(&other).expect("other").count(), 1);
     }
 
     #[test]

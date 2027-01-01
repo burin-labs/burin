@@ -126,12 +126,8 @@ fn force_english_message_locale(command: &mut Command) {
 }
 
 fn dirty_git_status_lines(project_root: &Path) -> Vec<String> {
-    let mut command = burin_tui_util::repo_command::repo_command("git");
-    command
-        .arg("-C")
-        .arg(project_root)
-        .arg("status")
-        .arg("--short");
+    let mut command = burin_tui_util::project_git::project_git(project_root);
+    command.arg("status").arg("--short");
     force_english_message_locale(&mut command);
     let Ok(output) = command.output() else {
         return Vec::new();

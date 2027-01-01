@@ -1,3 +1,5 @@
+import AcceptanceSupport
+import Combine
 import SwiftUI
 import XCTest
 @testable import BurinApp
@@ -27,24 +29,40 @@ final class FileSwitchRedrawTests: XCTestCase {
     }
 
     private func openWindow() throws {
-        let rowsBefore = BodyCounts.counts["FileNodeView", default: 0]
+        forgetLocalModels()
         window = try MountedEditorWindow(files: ["one.txt": "one\n", "two.txt": "two\n"])
-        XCTAssertTrue(window.wait { BodyCounts.counts["FileNodeView", default: 0] > rowsBefore }, "the project never opened")
-        waitUntilIdle()
+        waitUntilLaunched(window)
         // Both files open, so a switch only changes which one shows.
         window.open("one.txt")
         window.open("two.txt")
         waitUntilIdle()
     }
 
+    /// A program that describes the sidebar's files can start long after launch,
+    /// and each start makes the app choose its model again. That redraws the
+    /// assistant too, so a switch counts only if the choice stayed untouched.
     func testSwitchingFilesLeavesTheOtherPanesAlone() throws {
         try openWindow()
-        let redraws = redraws {
-            for step in 0..<6 { window.open(step.isMultiple(of: 2) ? "one.txt" : "two.txt") }
+        var modelChanges = 0
+        let watch = ModelRegistry.shared.objectWillChange.sink { modelChanges += 1 }
+        defer { watch.cancel() }
+        var (counted, disturbed) = (0, 0)
+        var total: [String: Int] = [:]
+        while counted < 6 {
+            modelChanges = 0
+            let redraws = redraws { window.open((counted + disturbed).isMultiple(of: 2) ? "one.txt" : "two.txt") }
+            guard modelChanges == 0 else {
+                disturbed += 1
+                guard disturbed < 12 else { return XCTFail("switching files keeps changing the model choice") }
+                waitUntilIdle()
+                continue
+            }
+            total.merge(redraws, uniquingKeysWith: +)
+            counted += 1
         }
         for view in Self.quietPanes {
             XCTAssertGreaterThan(BodyCounts.counts[view, default: 0], 0, "\(view) was never on screen")
-            XCTAssertEqual(redraws[view], 0, "\(view) redrew while switching files")
+            XCTAssertEqual(total[view], 0, "\(view) redrew while switching files")
         }
     }
 
@@ -94,9 +112,10 @@ final class FileSwitchRedrawTests: XCTestCase {
         window.settle(2)
         let after = try picture(of: window)
 
+        forgetLocalModels()
         let fresh = try MountedEditorWindow(beside: window)
         defer { fresh.close() }
-        XCTAssertTrue(fresh.wait { fresh.services.conversation.projectRoot == fresh.directory.path })
+        waitUntilLaunched(fresh)
         fresh.services.selection.path = window.services.selection.path
         fresh.settle(3)
         let expected = try picture(of: fresh)
@@ -141,7 +160,32 @@ final class FileSwitchRedrawTests: XCTestCase {
         return BodyCounts.counts.reduce(into: [:]) { $0[$1.key] = $1.value - before[$1.key, default: 0] }
     }
 
-    /// Launch work, such as model probes, redraws the panes on its own.
+    private static let localModelKeys = ["burin_ollamaAvailable", "burin_llamacppAvailable"]
+
+    /// The assistant saves what it finds when a window opens.
+    private func forgetLocalModels() { Self.localModelKeys.forEach(UserDefaults.standard.removeObject) }
+
+    /// A window redraws its panes on its own until its project is open and the
+    /// assistant knows its models. On a busy machine that work can rest for
+    /// longer than any pause that looks like its end.
+    private func waitUntilLaunched(_ window: MountedEditorWindow) {
+        let conversation = window.services.conversation
+        TestWait.until("the project opened") {
+            conversation.projectRoot == window.directory.path && conversation.chatHistory.isLoaded && conversation.openingWorkspace == nil
+        }
+        TestWait.until("the search for local models") {
+            Self.localModelKeys.allSatisfy { UserDefaults.standard.object(forKey: $0) != nil }
+        }
+        // The last check asked for is the only one that reports.
+        var isChecked = false
+        Task {
+            await BurinSessionReadiness.shared.refresh(projectRoot: window.directory.path)
+            isChecked = true
+        }
+        TestWait.until("the assistant's checks") { isChecked }
+        waitUntilIdle()
+    }
+
     private func waitUntilIdle() {
         for _ in 0..<20 {
             let before = BodyCounts.counts

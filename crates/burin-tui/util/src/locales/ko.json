@@ -735,7 +735,7 @@
   "Loading Harn session timeline...": "Harn 세션 타임라인을 불러오는 중...",
   "Loading session {label}.": "세션 {label}을(를) 불러오는 중입니다.",
   "Local .harnpack bundle path": "로컬 .harnpack 번들 경로",
-  "Local session history for this project is kept for {} days, then removed at the next session start.": "이 프로젝트의 로컬 세션 히스토리는 {0}일 동안 보관된 후 다음 세션 시작 시 제거됩니다.",
+  "Chats in this project are kept for {} days after their last use, then removed at the next session start.": "이 프로젝트의 채팅은 마지막으로 사용한 후 {0}일 동안 보관된 다음, 이후 세션 시작 시 제거됩니다.",
   "Log a free-form feedback note for the session.": "세션에 대한 자유 형식 피드백 메모를 기록하세요.",
   "MCP catalog": "MCP 카탈로그",
   "MCP: ": "MCP: ",
@@ -1738,8 +1738,8 @@
   "git commands": "git 명령",
   "history cleanup could not start; project history was left unchanged": "히스토리 정리를 시작할 수 없습니다; 프로젝트 히스토리는 변경되지 않았습니다",
   "history retention is off (retentionDays = 0)": "히스토리 보존이 꺼져 있습니다 (retentionDays = 0)",
-  "history retention: nothing older than {} days to remove": "히스토리 보존: 삭제할 {0}일보다 오래된 항목이 없습니다",
-  "history retention: removed {} session(s), {} tool result file(s), {} diff file(s), and {} conversation log(s) older than {} days": "히스토리 보존: {4}일보다 오래된 세션 {0}개, 도구 결과 파일 {1}개, diff 파일 {2}개, 대화 로그 {3}개를 제거했습니다",
+  "history retention: nothing unused for {} days to remove": "히스토리 보존: {0}일 동안 사용하지 않아 삭제할 항목이 없습니다",
+  "history retention: removed {} session(s), {} tool result file(s), {} diff file(s), and {} conversation log(s) not used for {} days": "히스토리 보존: {4}일 동안 사용하지 않은 세션 {0}개, 도구 결과 파일 {1}개, diff 파일 {2}개, 대화 로그 {3}개를 제거했습니다",
   "idle": "유휴",
   "indexed files: {files}": "색인된 파일: {files}",
   "input:\n{input}": "입력:\n{input}",
@@ -2080,5 +2080,10 @@
   "Saved your report to {path}. Attach it to a GitHub issue.": "보고서를 {path}에 저장했습니다. GitHub 이슈에 첨부하세요.",
   "These notes stay on this machine. To report a problem, use /report.": "이 메모는 이 컴퓨터에만 저장됩니다. 문제를 신고하려면 /report를 사용하세요.",
   "This session only plays a recorded sample. To ask your own question, add a provider key with /keys and allow online AI in /setup privacy, then quit and reopen Burin.": "이 세션은 녹화된 샘플만 재생합니다. 직접 질문하려면 /keys로 제공자 키를 추가하고 /setup privacy에서 온라인 AI를 허용한 다음 Burin을 종료했다가 다시 여세요.",
-  "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "업데이트가 설치되지 않았습니다. 다운로드해 설치한 경우 https://github.com/burin-labs/burin-releases/releases에서 최신 릴리스를 받아 플랫폼에 맞는 아카이브를 압축 해제한 다음 설치된 패키지 전체를 교체하세요. 패키지 관리자로 burin을 설치했다면 같은 패키지 관리자로 업데이트하세요."
+  "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "업데이트가 설치되지 않았습니다. 다운로드해 설치한 경우 https://github.com/burin-labs/burin-releases/releases에서 최신 릴리스를 받아 플랫폼에 맞는 아카이브를 압축 해제한 다음 설치된 패키지 전체를 교체하세요. 패키지 관리자로 burin을 설치했다면 같은 패키지 관리자로 업데이트하세요.",
+  "{summary}. Not removed: {}": "{summary}. 제거하지 않음: {0}",
+  "{} is a link; replace it with a real folder": "{0}은(는) 링크입니다. 실제 폴더로 바꾸세요",
+  "{} has files Burin did not write": "{0}에 Burin이 쓰지 않은 파일이 있습니다",
+  "Burin stopped this reply because the folder is no longer trusted.": "폴더를 더 이상 신뢰하지 않으므로 Burin이 이 응답을 중지했습니다.",
+  "A server it started in the background may still be running.": "백그라운드에서 시작한 서버가 아직 실행 중일 수 있습니다."
 }

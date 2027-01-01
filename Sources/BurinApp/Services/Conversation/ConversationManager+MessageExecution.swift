@@ -16,6 +16,7 @@ extension ConversationManager {
         admittingTurn = true
         executionGeneration = UUID()
         acceptAssistantTurn(task: text)
+        _ = trustForReply()
         activeExecutionRequestIDs = Set(pendingUserMessageID.map { [$0] } ?? [])
         // This send owns what is staged now; anything staged while its hooks
         // run belongs to the next send.
@@ -108,6 +109,7 @@ extension ConversationManager {
     /// prompt hooks have decided.
     private func reportTurnAdmission(_ admitted: Bool) {
         admittingTurn = false
+        if !admitted { replyTrust = nil }
         let callback = pendingTurnAdmission
         pendingTurnAdmission = nil
         callback?(admitted)

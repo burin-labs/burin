@@ -75,8 +75,14 @@ pub fn session_input_error_message(error: InputManagerError) -> String {
 
 #[uniffi::export]
 impl HostSessionInputs {
+    /// `may_open_saved_credentials` is the embedding app's own answer. This
+    /// library cannot tell an app from a test bundle, and saved inputs stay
+    /// unavailable until the app says it is one.
     #[uniffi::constructor]
-    pub fn new() -> Arc<Self> {
+    pub fn new(may_open_saved_credentials: bool) -> Arc<Self> {
+        if may_open_saved_credentials {
+            burin_tui_host::declare_burin_process();
+        }
         Arc::new(Self {
             inner: SessionInputManager::default(),
         })

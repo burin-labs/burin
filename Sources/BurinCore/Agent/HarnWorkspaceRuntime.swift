@@ -74,7 +74,9 @@ public final class HarnWorkspaceRuntime {
             let root = (try? HarnVMBridge.agentWorkspaceRoot(projectRoot: projectRoot, environment: config.extraEnvironment))
                 ?? projectRoot
             gitLimits = await Task.detached(priority: .userInitiated) {
-                HarnPipelineLaunchEnvironment.gitLimits(at: root, over: ProcessInfo.processInfo.environment)
+                HarnPipelineLaunchEnvironment.gitLimits(
+                    at: root, over: ProcessInfo.processInfo.environment, isTrusted: config.folderIsTrusted
+                )
             }.value
         } while activeLease != nil && waits < 300
         guard activeLease == nil else {
@@ -142,6 +144,13 @@ public final class HarnWorkspaceRuntime {
             return
         }
         retireNow()
+    }
+
+    /// A runtime that had full access ends, and what it started ends at once.
+    public func retireIfTrustWasTakenAway() {
+        guard let bridge = retainedTurn?.bridge, bridge.outlivesFolderTrust else { return }
+        bridge.endPrograms()
+        retire()
     }
 
     private func retireNow() {

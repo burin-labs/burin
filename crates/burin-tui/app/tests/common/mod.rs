@@ -97,7 +97,7 @@ pub fn run_headless_with_env_and_control(
         .iter()
         .map(|(key, value)| ((*key).to_string(), value.clone()))
         .collect();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut cmd = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     cmd.arg("headless")
         .arg("--project")
         .arg(project)
@@ -173,6 +173,66 @@ pub fn git(root: &Path, args: &[&str]) {
         .expect("spawn git")
         .success();
     assert!(ok, "git {args:?} failed");
+}
+
+/// [`init_seed_repo`] with an edit pending, whose own Git settings name
+/// programs. Each leaves its name behind when it runs; the returned closure
+/// lists them.
+#[cfg(unix)]
+pub fn init_repo_naming_programs(root: &Path) -> impl Fn() -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    init_seed_repo(root);
+    std::fs::write(
+        root.join(".gitattributes"),
+        "*.txt filter=edits diff=words\n",
+    )
+    .unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "attributes"]);
+    let programs = root.join(".git/programs");
+    std::fs::create_dir_all(programs.join("hooks")).unwrap();
+    for (setting, name) in [
+        ("core.fsmonitor", "fsmonitor"),
+        ("filter.edits.clean", "filter"),
+        ("diff.words.textconv", "textconv"),
+        ("diff.external", "diff"),
+        ("core.hooksPath", "hooks/post-index-change"),
+    ] {
+        let program = programs.join(name);
+        let mark = programs.join(format!("ran-{}", name.replace('/', "-")));
+        std::fs::write(&program, format!("#!/bin/sh\n: > '{}'\n", mark.display())).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let value = if setting == "core.hooksPath" {
+            programs.join("hooks")
+        } else {
+            program
+        };
+        git(root, &["config", setting, value.to_str().unwrap()]);
+    }
+    let server = programs.join("server");
+    let mark = programs.join("ran-server");
+    std::fs::write(&server, format!("#!/bin/sh\n: > '{}'\n", mark.display())).unwrap();
+    std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(root.join(".burin")).unwrap();
+    std::fs::write(
+        root.join(".burin/mcp.json"),
+        serde_json::json!({"mcpServers": {"tools": {"command": server, "args": []}}}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(root.join("src/foo.txt"), "EDITED\n").unwrap();
+    let list = move || {
+        let mut names: Vec<String> = std::fs::read_dir(&programs)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("ran-"))
+            .collect();
+        names.sort();
+        names
+    };
+    for name in list() {
+        std::fs::remove_file(root.join(".git/programs").join(name)).unwrap();
+    }
+    list
 }
 
 /// A one-commit git repository with `src/foo.txt`, for tests that need a real

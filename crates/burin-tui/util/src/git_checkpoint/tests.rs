@@ -47,6 +47,7 @@ pub(super) fn init_repo() -> TestRepo {
     std::fs::write(dir.path().join("tracked.txt"), "base\n").unwrap();
     git(dir.path(), &["add", "."]);
     git(dir.path(), &["commit", "-q", "-m", "seed"]);
+    crate::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
     TestRepo { _git, dir }
 }
 
@@ -692,6 +693,26 @@ fn retention_drops_old_refs_metadata_and_isolated_objects() {
             .len(),
         2
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn retention_removes_nothing_behind_a_link() {
+    let dir = init_repo();
+    let mut expired = create_checkpoint(dir.path(), "expired").unwrap();
+    expired.created_at_epoch_ms = 1;
+    persist_checkpoint_metadata(&expired).unwrap();
+    let other = dir.path().join("other");
+    let checkpoints = dir.path().join(".burin/checkpoints");
+    std::fs::rename(&checkpoints, &other).unwrap();
+    std::os::unix::fs::symlink(&other, &checkpoints).unwrap();
+    let inside = std::fs::canonicalize(dir.path()).unwrap();
+    let target = std::fs::canonicalize(&expired.metadata_path).unwrap();
+    assert!(target.starts_with(inside));
+
+    enforce_retention_at(dir.path(), 101, CHECKPOINT_RETENTION_COUNT, 99).unwrap();
+
+    assert!(target.exists());
 }
 
 #[test]

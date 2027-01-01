@@ -14,7 +14,7 @@ extension MCPConnectionService {
     func beginConnectorSetup(
         connector: String,
         serviceName: String,
-        projectRoot: String?
+        projectRoot: String
     ) async -> ConnectorSetupPresentation {
         if isConnectorSetupActive(connector) {
             return connectorSetupPresentations[connector] ?? .init(
@@ -82,7 +82,7 @@ extension MCPConnectionService {
     func submitConnectorCredential(
         connector: String,
         value: String,
-        projectRoot: String?
+        projectRoot: String
     ) async -> ConnectorSetupPresentation {
         let current = connectorSetupPresentations[connector]
         let serviceName = current?.serviceName
@@ -149,7 +149,7 @@ extension MCPConnectionService {
         connector: String,
         serviceName: String,
         arguments: [String],
-        projectRoot: String?
+        projectRoot: String
     ) async {
         defer { finishActiveConnectorSetup(connector) }
         let context = harnLaunchContext(projectRoot: projectRoot)
@@ -226,7 +226,7 @@ extension MCPConnectionService {
     private func finishSuccessfulBrowserConnectorSetup(
         connector: String,
         serviceName: String,
-        projectRoot: String?
+        projectRoot: String
     ) async {
         guard enableConnectedService(connector) else {
             _ = failConnectorSetup(

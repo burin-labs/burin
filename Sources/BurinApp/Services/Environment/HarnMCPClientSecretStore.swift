@@ -10,8 +10,8 @@ import Security
 #endif
 
 protocol MCPClientSecretStoring: AnyObject {
-    func setClientSecret(_ value: String, secretID: String, projectRoot: String?) throws
-    func clientSecret(secretID: String, projectRoot: String?) throws -> String?
+    func setClientSecret(_ value: String, secretID: String, projectRoot: String) throws
+    func clientSecret(secretID: String, projectRoot: String) throws -> String?
 }
 
 final class HarnMCPClientSecretStore: MCPClientSecretStoring {
@@ -19,7 +19,7 @@ final class HarnMCPClientSecretStore: MCPClientSecretStoring {
     private static let manifestName = "harn.toml"
     private static let maxParentDirectories = 16
 
-    func setClientSecret(_ value: String, secretID: String, projectRoot: String?) throws {
+    func setClientSecret(_ value: String, secretID: String, projectRoot: String) throws {
         let reference = try Self.parseSecretID(secretID)
         #if canImport(Security)
         guard !SystemCredentialAccessPolicy.isDisabled() else {
@@ -48,7 +48,7 @@ final class HarnMCPClientSecretStore: MCPClientSecretStoring {
         #endif
     }
 
-    func clientSecret(secretID: String, projectRoot: String?) throws -> String? {
+    func clientSecret(secretID: String, projectRoot: String) throws -> String? {
         let reference = try Self.parseSecretID(secretID)
         #if canImport(Security)
         guard !SystemCredentialAccessPolicy.isDisabled() else { return nil }
@@ -122,11 +122,11 @@ final class HarnMCPClientSecretStore: MCPClientSecretStoring {
         return collapsed.isEmpty ? "server" : collapsed
     }
 
-    private func serviceName(projectRoot: String?) -> String {
+    private func serviceName(projectRoot: String) -> String {
         if let namespace = ProcessInfo.processInfo.environment[Self.secretNamespaceEnvironmentKey]?.mcpNilIfBlank {
             return namespace
         }
-        let root = URL(fileURLWithPath: projectRoot?.mcpNilIfBlank ?? NSHomeDirectory())
+        let root = URL(fileURLWithPath: projectRoot.mcpNilIfBlank ?? NSHomeDirectory())
         let manifestDirectory = Self.nearestManifestDirectory(from: root) ?? root
         let leaf = manifestDirectory.lastPathComponent.mcpNilIfBlank ?? "workspace"
         return "harn/\(leaf)"
@@ -182,7 +182,7 @@ final class HarnMCPClientSecretStore: MCPClientSecretStoring {
     #if canImport(Security)
     private func keychainQuery(
         reference: SecretReference,
-        projectRoot: String?,
+        projectRoot: String,
         value: Data? = nil,
         returnData: Bool = false
     ) -> [String: Any] {

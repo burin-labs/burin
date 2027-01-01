@@ -232,7 +232,7 @@ enum WorktreeRemovalArtifactCleaner {
                 continue
             }
             do {
-                try fileManager.removeItem(atPath: target)
+                try ProjectHousekeeping.removeTree(relativePath, in: root)
                 removed.append(relativePath)
             } catch {
                 failures[relativePath] = error.localizedDescription
