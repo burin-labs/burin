@@ -359,7 +359,9 @@ private struct TabItemView<MenuContent: View>: View {
     @Binding var openTabPaths: [String]
     let pinnedTabPaths: Set<String>
 
-    @State private var didFireMouseDownSelect = false
+    /// Goes back to false when the press ends or a drag takes it over, which
+    /// calls no `onEnded`.
+    @GestureState private var hasSelected = false
 
     var body: some View {
         let fileName = URL(fileURLWithPath: path).lastPathComponent
@@ -378,18 +380,11 @@ private struct TabItemView<MenuContent: View>: View {
         )
         // Fire the tab switch on mouse-down, not mouse-up, so clicks feel
         // instant even when the user is holding down to drag. DragGesture
-        // with minimumDistance: 0 delivers onChanged at press-time; we
-        // guard with state so the callback runs once per press regardless
-        // of how many onChanged deliveries SwiftUI emits during the drag.
+        // with minimumDistance: 0 delivers onChanged at press-time.
         .simultaneousGesture(
             DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    if !didFireMouseDownSelect {
-                        didFireMouseDownSelect = true
-                        onSelect()
-                    }
-                }
-                .onEnded { _ in didFireMouseDownSelect = false }
+                .onChanged { _ in if !hasSelected { onSelect() } }
+                .updating($hasSelected) { _, hasSelected, _ in hasSelected = true }
         )
         .simultaneousGesture(
             TapGesture(count: 2).onEnded { onDoubleClick() }
