@@ -39,6 +39,9 @@ extension ConversationManager {
             }
         }, show: { [weak self] result in
             self?.appendToolCallRestoreNotice(toolCallId: toolCallId, mode: mode, result: result)
+        }, failure: { [self] result in
+            if case .completed = result { return nil }
+            return toolCallRestoreNotice(toolCallId: toolCallId, mode: mode, result: result)
         })
     }
 
@@ -47,26 +50,26 @@ extension ConversationManager {
         mode: RestoreMode,
         result: ToolCallRestoreNoticeResult
     ) {
-        let subject = "\(mode.displayName) restore for tool call \(shortRestoreToolCallId(toolCallId))"
-        let message: String
-        switch result {
-        case .completed(let summary):
-            let details = restoreSummaryDetails(summary)
-            if details.isEmpty {
-                message = "\(subject) completed."
-            } else {
-                message = "\(subject) completed: \(details.joined(separator: "; "))."
-            }
-        case .unavailable:
-            message = "\(subject) could not be sent."
-        case .failed(let reason):
-            message = "\(subject) failed: \(reason)."
-        }
-
+        let message = toolCallRestoreNotice(toolCallId: toolCallId, mode: mode, result: result)
         var entry = ChatEntry(kind: .assistantText, text: message, stream: .activity)
         entry.origin = .system
         tree.append(entry: entry, parentId: nil)
         appendConversationLogEntry(entry)
+    }
+
+    private func toolCallRestoreNotice(
+        toolCallId: String,
+        mode: RestoreMode,
+        result: ToolCallRestoreNoticeResult
+    ) -> String {
+        let subject = "\(mode.displayName) restore for tool call \(shortRestoreToolCallId(toolCallId))"
+        switch result {
+        case .completed(let summary):
+            let details = restoreSummaryDetails(summary)
+            return details.isEmpty ? "\(subject) completed." : "\(subject) completed: \(details.joined(separator: "; "))."
+        case .unavailable: return "\(subject) could not be sent."
+        case .failed(let reason): return "\(subject) failed: \(reason)."
+        }
     }
 
     private func restoreSummaryDetails(_ summary: HarnRestoreSummary) -> [String] {

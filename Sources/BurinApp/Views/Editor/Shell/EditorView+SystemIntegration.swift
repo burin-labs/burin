@@ -151,9 +151,6 @@ extension EditorView {
         showLLMPanel = true
         layoutPreference.showLLMPanel = true
         conversation.setAssistantAccess(access)
-        if conversation.chatHistory.activeConversationId == nil {
-            conversation.chatHistory.createConversation()
-        }
         NotificationCenter.default.post(
             name: .focusAIChatInput,
             object: conversation,

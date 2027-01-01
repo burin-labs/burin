@@ -294,8 +294,12 @@ extension ConversationManager {
                 SkillCatalog.shared.refresh(projectRoot: projectRoot)
             }
             return response
-        }, show: appendSystemConversationMessage)
+        }, show: appendSystemConversationMessage, failure: { response in
+            action == "accept" && response == Self.noLearnResult ? response : nil
+        })
     }
+
+    private static let noLearnResult = "learn: Harn pipeline did not return a result."
 
     static func runLearnPipeline(
         projectRoot: String,
@@ -315,7 +319,7 @@ extension ConversationManager {
         )
         let trimmed = response?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if trimmed.isEmpty {
-            return "learn: Harn pipeline did not return a result."
+            return noLearnResult
         }
         return trimmed
     }

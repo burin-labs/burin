@@ -39,11 +39,14 @@ struct SessionGoalCommand {
     var goalID: String
     /// A write opens the session, and creates one that does not exist.
     var writes: Bool { !["show", "status", nil].contains(args.first?.lowercased()) }
+
+    /// Harn answers every command it ran, also a wrong one.
+    fileprivate func failure(_ outcome: SessionGoalPipelineOutcome) -> String? {
+        writes && !outcome.goalStateResolved && outcome.text.isEmpty ? L10n.Sessions.goalNotSaved : nil
+    }
 }
 
 extension ConversationManager {
-    var localSessionGoalID: String { draftConversationID.uuidString }
-
     /// The turn input naming the goal. Before the first turn opens a session, a goal
     /// saved under the conversation id is handed over for the pipeline to move into
     /// the turn's session.
@@ -60,12 +63,10 @@ extension ConversationManager {
             if let representedSessionID, !representedSessionID.isEmpty {
                 return representedSessionID
             }
-            // Its own chat, which is not always the selected one: another window
-            // of the project can select a different chat during a turn.
             if let savedChatID { return savedChatID.uuidString }
             // The chat-history conversation id is authoritative for goal state in
-            // this mode. With no active conversation a non-creating caller (a
-            // banner refresh / clear) gets "" rather than falling through to the
+            // this mode. In a blank pane a non-creating caller (a banner refresh
+            // or `/goal show`) gets "" rather than falling through to the
             // ACP/registry/local id space, so reads and writes never key the
             // goal store off different ids.
             guard createIfNeeded else { return "" }
@@ -83,12 +84,17 @@ extension ConversationManager {
         if let currentHarnRegistrySessionId {
             return currentHarnRegistrySessionId.uuidString
         }
-        return localSessionGoalID
+        return draftConversationID.uuidString
     }
 
     func handleGoalCommand(_ rawInput: String) {
         let args = goalArgumentTokens(from: rawInput)
         let action = args.first?.lowercased() ?? ""
+        let command = sessionGoalCommand(args)
+        if command.writes, isBeingDeleted {
+            appendSystemConversationMessage("This chat is being deleted.")
+            return
+        }
         // A running turn holds the session's run, so a goal write waits for it
         // to end. A new goal still reaches the turn now, as a steer carrying the
         // objective; a clear has no steer form and only waits.
@@ -96,17 +102,19 @@ extension ConversationManager {
             if let objective = Self.goalSetObjective(args) {
                 sendMidTurnSteering(objective, objective: objective)
             }
-            deferredSessionGoalCommands.append(sessionGoalCommand(args))
+            deferredSessionGoalCommands.append(command)
             appendSystemConversationMessage("Queued /goal to run after this turn.")
             return
         }
-        run([sessionGoalCommand(args)])
+        run([command])
     }
 
     private func sessionGoalCommand(_ args: [String]) -> SessionGoalCommand {
-        SessionGoalCommand(
-            args: args, projectRoot: projectRoot, chat: draftConversationID, goalID: sessionGoalIdentifier()
-        )
+        var command = SessionGoalCommand(args: args, projectRoot: projectRoot, chat: draftConversationID, goalID: "")
+        // A blank pane has no goal to show or clear, so neither creates a chat.
+        let clears = ["clear", "unset"].contains(args.first?.lowercased())
+        command.goalID = sessionGoalIdentifier(createIfNeeded: command.writes && !clears)
+        return command
     }
 
     /// Runs the commands in the order they were typed, each for its own chat.
@@ -124,8 +132,9 @@ extension ConversationManager {
             answer(from: { await run.value }, show: { [weak self] outcome in
                 guard let self else { return }
                 if outcome.goalStateResolved { activeSessionGoal = outcome.goal }
-                appendSystemConversationMessage(outcome.text.isEmpty ? "No active goal." : outcome.text)
-            })
+                let failure = command.failure(outcome)
+                appendSystemConversationMessage(failure ?? (outcome.text.isEmpty ? "No active goal." : outcome.text))
+            }, failure: command.failure)
         }
     }
 
@@ -147,7 +156,10 @@ extension ConversationManager {
     private func runSessionGoalPipeline(
         projectRoot: String, args: [String], sessionID: String
     ) async -> SessionGoalPipelineOutcome {
-        guard !projectRoot.isEmpty, !sessionID.isEmpty else {
+        guard !sessionID.isEmpty || projectRoot.isEmpty else {
+            return SessionGoalPipelineOutcome(text: "", goal: nil, goalStateResolved: true)
+        }
+        guard !projectRoot.isEmpty else {
             return SessionGoalPipelineOutcome(text: "No active project or session.", goal: nil, goalStateResolved: true)
         }
         return SessionGoalPipelineOutcome.parse(await sessionGoalRun(projectRoot, args, sessionID))

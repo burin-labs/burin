@@ -380,9 +380,14 @@ final class ChatHistoryService: ObservableObject {
             self.sessionID = sessionID
             self.stage = stage
         }
+
+        func covers(_ chat: UUID) -> Bool { chatID == nil || chatID == chat }
     }
     enum DeletionStage: Equatable { case started, finished(wasOpen: Bool) }
     let deletions = PassthroughSubject<Deletion, Never>()
+    /// Deletions the store has not answered yet. Anything written to one of their
+    /// chats would bring it back.
+    @Published private(set) var waitingDeletions: [Deletion] = []
     enum UnreadState { case reading, failed }
 
     /// Chats with stored messages that are not in `conversations` yet. They
@@ -518,8 +523,10 @@ final class ChatHistoryService: ObservableObject {
         let started = Deletion(chatID: id, sessionID: sessionID, stage: .started)
         deletions.send(started)
         guard let chat, let sessionID else { return removeRow(id: id) }
+        waitingDeletions.append(started)
         let retry: @MainActor () -> Void = { [weak self] in self?.deleteConversation(id: id) }
         Task {
+            defer { waitingDeletions.removeAll { $0 === started } }
             do {
                 for write in started.goalWrites { await write.value }
                 try await write { try await $0.deleteCanonicalSession(sessionID: sessionID) }
@@ -564,6 +571,8 @@ final class ChatHistoryService: ObservableObject {
         }
         let started = Deletion(chatID: nil, sessionID: nil, stage: .started)
         deletions.send(started)
+        waitingDeletions.append(started)
+        defer { waitingDeletions.removeAll { $0 === started } }
         let receipt = try await NativeHistoryRetention.clear(
             projectRoot: projectRoot,
             afterTurns: started.stoppedTurns + started.goalWrites

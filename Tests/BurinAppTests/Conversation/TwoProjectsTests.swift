@@ -9,10 +9,10 @@ import XCTest
 /// stored in that window's project, and the other window does not notice.
 @MainActor
 final class TwoProjectsTests: XCTestCase {
-    private static let reply = "Hello from the scripted model."
+    static let reply = "Hello from the scripted model."
 
     /// What a person sees of one project: its window, pane and chats.
-    private struct Pane {
+    struct Pane {
         let folder: URL
         let manager: ConversationManager
         let window: NSWindow
@@ -26,9 +26,9 @@ final class TwoProjectsTests: XCTestCase {
     }
 
     private var root: URL!
-    private var panes: [Pane] = []
-    private var holdsServer = false
-    private var holdsGoal = false
+    var panes: [Pane] = []
+    var holdsServer = false
+    var holdsGoal = false
 
     override func setUp() async throws {
         try await super.setUp()
@@ -56,7 +56,8 @@ final class TwoProjectsTests: XCTestCase {
         try SubprocessIntegrationTestSupport.requireOptIn()
         let alpha = try await open("alpha")
         let beta = try await open("beta")
-        let betaChat = beta.history.createConversation(title: "New chat")
+        beta.panel.newChat()
+        let betaChat = try XCTUnwrap(beta.history.activeConversationId)
         try await send("Beta one", in: beta)
         XCTAssertTrue(alpha.history.conversations.isEmpty, "the second window's chats are not the first's")
 
@@ -366,7 +367,7 @@ final class TwoProjectsTests: XCTestCase {
 
     // MARK: - Windows
 
-    private func open(_ name: String, isDispatcher: Bool = false) async throws -> Pane {
+    func open(_ name: String, isDispatcher: Bool = false) async throws -> Pane {
         let folder = root.appendingPathComponent(name)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         _ = WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: folder.path)
@@ -394,7 +395,7 @@ final class TwoProjectsTests: XCTestCase {
     }
 
     /// Changes wait for the server until `holdsServer` is false.
-    private func holdServer(of history: ChatHistoryService) {
+    func holdServer(of history: ChatHistoryService) {
         let server = history.sessionServer
         holdsServer = true
         history.sessionServer = { root in
@@ -415,7 +416,7 @@ final class TwoProjectsTests: XCTestCase {
 
     /// A stored chat, opened in the pane. No agent runs, so this works in CI.
     @discardableResult
-    private func chat(_ question: String, in pane: Pane) async throws -> UUID {
+    func chat(_ question: String, in pane: Pane) async throws -> UUID {
         let session = try await StoredChats.add(question, reply: Self.reply, to: pane.folder)
         await pane.history.loadConversations()
         let row = try XCTUnwrap(pane.history.conversations.first { $0.canonicalSessionID == session }?.id)
@@ -425,19 +426,23 @@ final class TwoProjectsTests: XCTestCase {
         return row
     }
 
-    /// Sends a message that a real agent answers from a script.
-    private func send(_ prompt: String, in pane: Pane) async throws {
+    func startTurn(_ prompt: String, in pane: Pane) {
         let settings = TestbenchRunSettingsStore.shared
         settings.configure(projectRoot: pane.manager.projectRoot)
         settings.setMockFixturePath(root.appendingPathComponent("reply.jsonl").path)
         settings.setMode(.mock)
         XCTAssertTrue(pane.manager.startTurn(prompt, images: [], contentBlocks: []))
+    }
+
+    /// Sends a message that a real agent answers from a script.
+    func send(_ prompt: String, in pane: Pane) async throws {
+        startTurn(prompt, in: pane)
         try await waitUntil("the turn to end") { !pane.manager.isProcessing && !pane.manager.admittingTurn }
         XCTAssertTrue(pane.manager.entries.last { $0.kind == .assistantText }?.text.contains(Self.reply) == true, prompt)
         await settle(1)
     }
 
-    private func settle(_ seconds: TimeInterval = 0.4) async {
+    func settle(_ seconds: TimeInterval = 0.4) async {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
             for pane in panes { pane.window.contentView?.layoutSubtreeIfNeeded() }
@@ -445,7 +450,7 @@ final class TwoProjectsTests: XCTestCase {
         }
     }
 
-    private func waitUntil(_ label: String, _ condition: () async throws -> Bool) async throws {
+    func waitUntil(_ label: String, _ condition: () async throws -> Bool) async throws {
         let deadline = Date().addingTimeInterval(60)
         while try await !condition() {
             guard Date() < deadline else {
@@ -477,11 +482,11 @@ final class TwoProjectsTests: XCTestCase {
         XCTAssertEqual(try sessions(holding: text, in: other), [], text, line: line)
     }
 
-    private func sessions(holding text: String, in pane: Pane) throws -> [String] {
+    func sessions(holding text: String, in pane: Pane) throws -> [String] {
         try sessions("SELECT DISTINCT session_id FROM session_events WHERE instr(payload_json, '\(text)') > 0", in: pane)
     }
 
-    private func sessions(_ sql: String, in pane: Pane) throws -> [String] {
+    func sessions(_ sql: String, in pane: Pane) throws -> [String] {
         var database: OpaquePointer?
         let path = HarnCanonicalSessionStore(projectRoot: pane.folder).databaseURL.path
         XCTAssertEqual(sqlite3_open_v2(path, &database, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
@@ -701,12 +706,12 @@ extension TwoProjectsTests {
         try await assertGone(deleted, from: pane)
     }
 
-    private func setGoal(in manager: ConversationManager, to goal: String = "Ship it") async throws {
+    func setGoal(in manager: ConversationManager, to goal: String = "Ship it") async throws {
         manager.handleGoalCommand("/goal set \(goal)")
         try await waitUntil("the goal") { manager.activeSessionGoal?.objective == goal }
     }
 
-    private func assertGone(_ deleted: [String], from pane: Pane) async throws {
+    func assertGone(_ deleted: [String], from pane: Pane) async throws {
         // Long enough for anything a pane still runs for a chat to end.
         await settle(6)
         let stored = try Set(sessions("SELECT id FROM sessions", in: pane))
@@ -714,185 +719,5 @@ extension TwoProjectsTests {
         await pane.history.loadConversations()
         let listed = Set(pane.history.conversations.compactMap(\.canonicalSessionID))
         XCTAssertEqual(listed.intersection(deleted), [], "nor show in the list")
-    }
-}
-
-// MARK: - A goal belongs to its chat
-
-extension TwoProjectsTests {
-    /// The person types a goal while a reply arrives and leaves the chat. Harn
-    /// writes the goal when the turn ends, and the pane shows another chat then.
-    func testAGoalHeldDuringAReplyGoesToTheChatItWasTypedIn() async throws {
-        for opensNewChat in [false, true] {
-            let pane = try await open("set-\(opensNewChat)")
-            let other = try await chat("The other chat", in: pane)
-            let first = try await chat("The first chat", in: pane)
-            let session = try XCTUnwrap(pane.manager.representedSessionID)
-            holdGoal("/goal set Ship it", in: pane)
-            if opensNewChat { pane.panel.newChat() } else { pane.panel.switchToChat(other) }
-            try await waitUntil("the goal to be written") { try self.sessions(holding: "Ship it", in: pane) != [] }
-            await settle(3)
-            XCTAssertEqual(try sessions(holding: "Ship it", in: pane), [session])
-            XCTAssertNil(pane.manager.activeSessionGoal)
-            XCTAssertEqual(lateLines(in: pane), [], "the answer is for the other chat")
-            XCTAssertNotEqual(pane.manager.sessionGoalTurnInput().id, session)
-            try await assertGoal(nil, in: pane)
-
-            pane.panel.switchToChat(first)
-            try await assertGoal("Ship it", in: pane)
-            XCTAssertEqual(pane.manager.sessionGoalTurnInput().id, session)
-        }
-    }
-
-    func testAGoalClearedDuringAReplyIsClearedInItsOwnChatOnly() async throws {
-        for opensNewChat in [false, true] {
-            let pane = try await open("clear-\(opensNewChat)")
-            let other = try await chat("The other chat", in: pane)
-            try await setGoal(in: pane.manager, to: "Keep this")
-            let first = try await chat("The first chat", in: pane)
-            try await setGoal(in: pane.manager)
-            holdGoal("/goal clear", in: pane)
-            if opensNewChat { pane.panel.newChat() } else { pane.panel.switchToChat(other) }
-            await settle(3)
-            if opensNewChat { pane.panel.switchToChat(other) }
-            try await assertGoal("Keep this", in: pane)
-            pane.panel.switchToChat(first)
-            try await assertGoal(nil, in: pane)
-        }
-    }
-
-    /// Both windows show one project, so they share its list and its selection.
-    func testATurnTakesItsGoalFromItsOwnWindowsChat() async throws {
-        let first = try await open("alpha")
-        let second = try await open("alpha")
-        XCTAssertTrue(first.history === second.history)
-        first.panel.newChat()
-        await settle()
-        // The turn has begun and has no session yet.
-        first.manager.ensureSavedConversation()
-        let own = try XCTUnwrap(first.manager.savedConversationID)
-        first.manager.runtimeState.activeExecutionState = .localStarting
-        first.manager.isProcessing = true
-        second.panel.newChat()
-        await settle()
-        try await setGoal(in: second.manager, to: "For the other window")
-
-        XCTAssertNotEqual(first.history.activeConversationId, own)
-        let input = first.manager.sessionGoalTurnInput()
-        XCTAssertEqual(input.id, own.uuidString)
-        let answer = await ConversationManager.runSessionGoal(
-            projectRoot: first.folder.path, args: ["show"], sessionID: input.id
-        )
-        XCTAssertFalse(answer?.contains("For the other window") ?? true, answer ?? "no answer")
-    }
-
-    func testALateGoalIsNotShownInAnotherChat() async throws {
-        for deletes in [true, false] {
-            let pane = try await open("late-\(deletes)")
-            let other = try await chat("The other chat", in: pane)
-            let first = try await chat("The first chat", in: pane)
-            try await setGoal(in: pane.manager)
-            let run = pane.manager.sessionGoalRun
-            holdsGoal = true
-            var asked = 0
-            pane.manager.sessionGoalRun = { root, args, session in
-                asked += 1
-                let answer = await run(root, args, session)
-                while self.holdsGoal { try? await Task.sleep(for: .milliseconds(20)) }
-                return answer
-            }
-            pane.manager.refreshSessionGoalBanner()
-            pane.manager.handleGoalCommand("/goal show")
-            try await waitUntil("the questions") { asked == 2 }
-            await settle(2)
-            // Only the answers asked for before count from here on.
-            pane.manager.sessionGoalRun = { _, _, _ in nil }
-            if deletes {
-                pane.history.deleteConversation(id: first)
-                try await waitUntil("the chat to go") { pane.history.conversation(id: first) == nil }
-            } else {
-                pane.panel.switchToChat(other)
-            }
-            holdsGoal = false
-            await settle(1)
-            XCTAssertNil(pane.manager.activeSessionGoal)
-            XCTAssertEqual(lateLines(in: pane), [], "the answer is for the other chat")
-        }
-    }
-
-    /// What the app added to the chat on screen. Its stored reply is from the app too.
-    private func lateLines(in pane: Pane) -> [String] {
-        pane.manager.entries.filter { $0.origin == .system && $0.text != Self.reply }.map(\.text)
-    }
-
-    /// Harn has not written the goal yet when its chat is deleted.
-    func testAGoalStillBeingWrittenDoesNotBringADeletedChatBack() async throws {
-        for leavesFirst in [false, true] {
-            let pane = try await open("write-\(leavesFirst)")
-            let other = try await chat("The other chat", in: pane)
-            let first = try await chat("The first chat", in: pane)
-            let session = try XCTUnwrap(pane.manager.representedSessionID)
-            let run = pane.manager.sessionGoalRun
-            holdsGoal = true
-            pane.manager.sessionGoalRun = { root, args, id in
-                while self.holdsGoal, args.first == "set" { try? await Task.sleep(for: .milliseconds(20)) }
-                return await run(root, args, id)
-            }
-            pane.manager.handleGoalCommand("/goal set Ship it")
-            await settle()
-            if leavesFirst { pane.panel.switchToChat(other) }
-            pane.history.deleteConversation(id: first)
-            await settle(2)
-            holdsGoal = false
-            try await waitUntil("the chat to go") { pane.history.conversation(id: first) == nil }
-            try await assertGone([session], from: pane)
-            XCTAssertEqual(try sessions(holding: "Ship it", in: pane), [])
-        }
-    }
-
-    /// The same with a real turn, which the switch stops while it holds the session.
-    func testAGoalHeldDuringARealTurnIsSavedWhenThePersonSwitches() async throws {
-        try SubprocessIntegrationTestSupport.requireOptIn()
-        let pane = try await open("alpha")
-        let other = try await chat("The other chat", in: pane)
-        let otherSession = try XCTUnwrap(pane.manager.representedSessionID)
-        try await send("The first chat", in: pane)
-        pane.panel.newChat()
-        await settle()
-        try await send("The second chat", in: pane)
-        let session = try XCTUnwrap(pane.manager.representedSessionID)
-        let second = try XCTUnwrap(pane.manager.savedChatID)
-        XCTAssertTrue(pane.manager.startTurn("Go on", images: [], contentBlocks: []))
-        try await waitUntil("the turn to reach the store") { try self.sessions(holding: "Go on", in: pane) == [session] }
-        XCTAssertTrue(pane.manager.canSteerActiveRun, "the switch must come during the turn")
-        pane.manager.handleGoalCommand("/goal set Ship it")
-        XCTAssertFalse(pane.manager.deferredSessionGoalCommands.isEmpty, "the command must wait for the turn")
-        pane.panel.switchToChat(other)
-        await settle(6)
-        XCTAssertFalse(try sessions(holding: "Ship it", in: pane).contains(otherSession))
-        try await assertGoal(nil, in: pane)
-        pane.panel.switchToChat(second)
-        try await assertGoal("Ship it", in: pane)
-    }
-
-    /// Types a goal command while a turn holds the chat's session.
-    private func holdGoal(_ command: String, in pane: Pane) {
-        pane.manager.runtimeState.activeExecutionState = .local
-        pane.manager.isProcessing = true
-        // Without a running agent the same words cannot also steer one.
-        pane.manager.handleGoalCommand(command)
-        XCTAssertFalse(pane.manager.deferredSessionGoalCommands.isEmpty, "the command must wait for the turn")
-    }
-
-    /// What Harn has stored for the chat on screen, and what the pane shows.
-    private func assertGoal(_ goal: String?, in pane: Pane, line: UInt = #line) async throws {
-        let id = pane.manager.sessionGoalIdentifier(createIfNeeded: false)
-        let answer = await ConversationManager.runSessionGoal(projectRoot: pane.folder.path, args: ["show"], sessionID: id)
-        for text in ["Ship it", "Keep this"] {
-            XCTAssertEqual(answer?.contains(text), text == goal, "\(text): \(answer ?? "no answer")", line: line)
-        }
-        pane.manager.refreshSessionGoalBanner()
-        await settle(2)
-        XCTAssertEqual(pane.manager.activeSessionGoal?.objective, goal, line: line)
     }
 }

@@ -3998,4 +3998,6 @@
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "이 채팅의 메시지를 불러올 수 없습니다. 메시지는 이 Mac에 그대로 저장되어 있습니다.";
 "“%@” could not be deleted. It is still saved on this Mac." = "‘%@’을(를) 삭제할 수 없습니다. 이 Mac에 그대로 저장되어 있습니다.";
 "“%@” could not be renamed." = "‘%@’의 이름을 변경할 수 없습니다.";
+"The goal could not be saved." = "목표를 저장할 수 없습니다.";
+"The rating could not be saved." = "평가를 저장할 수 없습니다.";
 "Loading messages…" = "메시지를 불러오는 중…";

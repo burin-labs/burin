@@ -242,8 +242,7 @@ extension ConversationManager {
         let tokenEstimate = estimatedTokensUsed
         let redactedComment = CredentialSecretValueRedactor.redactValues(in: comment)
 
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        answer(from: { () -> Bool in
             do {
                 var canonicalEventID: Int?
                 if let sessionID {
@@ -264,22 +263,15 @@ extension ConversationManager {
                     tokenEstimate: tokenEstimate,
                     canonicalEventId: canonicalEventID
                 ))
-
-                let emoji = rating == .good ? "Thumbs up" : "Thumbs down"
-                let commentText = redactedComment.isEmpty ? "" : " — \(redactedComment)"
-                self.tree.append(
-                    entry: ChatEntry(kind: .assistantText, text: "\(emoji) recorded\(commentText)"),
-                    parentId: nil
-                )
+                return true
             } catch {
-                self.tree.append(
-                    entry: ChatEntry(
-                        kind: .assistantText,
-                        text: "Feedback was not recorded because the canonical session service is unavailable."
-                    ),
-                    parentId: nil
-                )
+                return false
             }
-        }
+        }, show: { [weak self] isRecorded in
+            let emoji = rating == .good ? "Thumbs up" : "Thumbs down"
+            let commentText = redactedComment.isEmpty ? "" : " — \(redactedComment)"
+            let text = isRecorded ? "\(emoji) recorded\(commentText)" : L10n.Sessions.ratingNotSaved
+            self?.tree.append(entry: ChatEntry(kind: .assistantText, text: text), parentId: nil)
+        }, failure: { $0 ? nil : L10n.Sessions.ratingNotSaved })
     }
 }

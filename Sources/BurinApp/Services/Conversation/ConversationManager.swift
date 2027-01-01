@@ -147,8 +147,9 @@ class ConversationManager: ObservableObject {
     /// Which chat this pane shows. New each time it shows another one, also when
     /// neither has a session or a saved row yet.
     var draftConversationID = UUID()
-    /// The saved chat last restored here or created for a message. Read
-    /// `savedChatID` instead, which also covers side chats.
+    /// The saved chat this pane shows: restored here, or created for it. None
+    /// while it is blank, whatever chat is selected. Read `savedChatID` instead,
+    /// which also covers side chats.
     var savedConversationID: UUID?
     var conversationLogID: String?
     /// Canonical journal ownership survives an explicit working-directory reanchor.
