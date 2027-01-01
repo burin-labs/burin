@@ -109,6 +109,31 @@ final class ProviderRegistryRefreshTests: XCTestCase {
         XCTAssertNotNil(registry.defaultSelectionIdentity)
     }
 
+    /// Every Harn start sends the list, and each announcement makes the app
+    /// choose its model again.
+    func testOnlyAChangedCatalogIsAnnounced() throws {
+        let registry = ProviderRegistry(tomlContent: "")
+        var announced = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: ProviderRegistry.catalogDidChange, object: registry, queue: nil
+        ) { _ in announced += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        try registry.refresh(catalogJSON: runtimeCatalogJSON(gemmaCapabilityTags: ["tools"]))
+        let first = try XCTUnwrap(registry.defaultSelectionIdentity)
+        try registry.refresh(catalogJSON: runtimeCatalogJSON(gemmaCapabilityTags: ["tools"]))
+        XCTAssertEqual(announced, 1)
+        XCTAssertEqual(registry.defaultSelectionIdentity, first, "a turn would choose its model again")
+
+        try registry.refresh(catalogJSON: runtimeCatalogJSON(gemmaCapabilityTags: ["tools", "streaming"]))
+        XCTAssertEqual(announced, 2)
+        XCTAssertEqual(registry.modelEntry(id: "google/gemma-4-e4b-it")?.capabilities.contains("streaming"), true)
+
+        registry.resetToBundledCatalog()
+        try registry.refresh(catalogJSON: runtimeCatalogJSON(gemmaCapabilityTags: ["tools", "streaming"]))
+        XCTAssertEqual(announced, 3, "the bundled list had taken its place")
+    }
+
     /// Documented contract + regression guard for the vendored-vs-runtime catalog
     /// skew. `refresh()` is AUTHORITATIVE: it wholesale-replaces storage with the
     /// Harn *runtime* catalog (`HarnVMBridge.refreshProviderRegistryFromRuntime`
@@ -279,7 +304,7 @@ private func currentCatalogFixture(_ data: Data) throws -> Data {
     var fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
     fixture["schema_version"] = bundled.schemaVersion
     fixture["schema"] = bundled.schema
-    return try JSONSerialization.data(withJSONObject: fixture)
+    return try JSONSerialization.data(withJSONObject: fixture, options: .sortedKeys)
 }
 
 private let rawMinimalCatalogJSON = Data(

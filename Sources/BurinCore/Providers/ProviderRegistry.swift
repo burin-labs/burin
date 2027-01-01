@@ -298,7 +298,10 @@ public final class ProviderRegistry: @unchecked Sendable {
         self.init(storage: initial, catalogLoadError: loaded.error)
     }
 
+    /// Every Harn start sends the whole catalog, nearly always the one already
+    /// here. Only a different one replaces it and is announced.
     public func refresh(catalogJSON data: Data) throws {
+        guard withStorage({ $0.catalogJSON != data }) else { return }
         let refreshed = try Self.effectiveStorage(catalogJSON: data)
         installEffectiveStorage(refreshed)
     }
@@ -327,6 +330,7 @@ public final class ProviderRegistry: @unchecked Sendable {
         let policy = try HostCoreDefaults(catalogJSON: json)
         var refreshed = Self.storage(from: catalog)
         refreshed.defaultSelectionPolicy = policy
+        refreshed.catalogJSON = data
         refreshed.hostedCredentialSets = try HostCoreDefaults.hostedCredentialSets(catalogJSON: json)
         return refreshed
     }
@@ -827,6 +831,8 @@ extension ProviderRegistry {
         /// shared first-run rule in the host core.
         var hostedCredentialSets: [String: [String]] = [:]
         var catalogInitialization: Task<Void, Error>?
+        /// The runtime catalog this was read from. Nil for the bundled one.
+        var catalogJSON: Data?
 
         func resolved(
             provider: String,

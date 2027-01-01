@@ -61,7 +61,10 @@ extension HarnVMBridge {
             params: .object([:])
         )
         guard let object = catalog.objectValue else { throw HarnVMError.encodingFailed }
-        return try JSONEncoder().encode(ACPValue.object(object))
+        // Sorted, so that an unchanged catalog is the same bytes every time.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(ACPValue.object(object))
     }
 
     enum LaunchPurpose: Sendable, Equatable { case agent, catalog }
