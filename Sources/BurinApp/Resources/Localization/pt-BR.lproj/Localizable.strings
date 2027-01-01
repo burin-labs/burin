@@ -376,8 +376,6 @@
 "Agent tokens" = "Tokens do agente";
 "Agent transcript" = "Transcrição do agente";
 "Agent-first mode" = "Modo agente em primeiro plano";
-"Agents off" = "Agentes desativados";
-"Agents ready" = "Agentes prontos";
 "Agents will populate this timeline as they make autonomy decisions." = "Os agentes preencherão esta linha do tempo à medida que tomarem decisões de autonomia.";
 "All" = "Tudo";
 "All (%lld)" = "Todos (%1$lld)";
@@ -821,7 +819,6 @@
 "Connect or run an MCP server, then refresh the catalog." = "Conecte ou execute um servidor MCP e, em seguida, atualize o catálogo.";
 "Connect to this Burin server?" = "Conectar a este servidor Burin?";
 "Connected" = "Conectado";
-"Connected agents: %lld" = "Agentes conectados: %1$lld";
 "Connected as %@" = "Conectado como %1$@";
 "Connected locally" = "Conectado localmente";
 "Connecting..." = "Conectando...";

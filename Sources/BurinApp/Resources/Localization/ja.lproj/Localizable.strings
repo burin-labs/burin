@@ -376,8 +376,6 @@
 "Agent tokens" = "エージェントトークン";
 "Agent transcript" = "エージェントのトランスクリプト";
 "Agent-first mode" = "エージェントファーストモード";
-"Agents off" = "エージェントはオフ";
-"Agents ready" = "エージェント準備完了";
 "Agents will populate this timeline as they make autonomy decisions." = "エージェントは自律性に関する判断を行うにつれて、このタイムラインを埋めていきます。";
 "All" = "すべて";
 "All (%lld)" = "すべて (%1$lld)";
@@ -821,7 +819,6 @@
 "Connect or run an MCP server, then refresh the catalog." = "MCP サーバーに接続するか実行してから、カタログを更新してください。";
 "Connect to this Burin server?" = "この Burin サーバーに接続しますか？";
 "Connected" = "接続済み";
-"Connected agents: %lld" = "接続済みエージェント: %1$lld";
 "Connected as %@" = "%1$@ として接続済み";
 "Connected locally" = "ローカルで接続済み";
 "Connecting..." = "接続中...";
