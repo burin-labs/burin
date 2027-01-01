@@ -47,7 +47,6 @@ pub(super) fn headless_prompt_resolves_staged_provider_credential_without_intera
                 "HARN_HOST_PROVIDERS_CONFIG",
                 host_config.to_string_lossy().into_owned(),
             ),
-            ("BURIN_SKIP_KEYCHAIN", "0".to_string()),
             ("BURIN_PIPELINE", super::credential_smoke_pipeline()),
             ("CEREBRAS_BASE_URL", base_url),
             ("CEREBRAS_API_KEY", credential.to_string()),
@@ -142,7 +141,6 @@ fn a_recorded_headless_run_replays_as_a_versioned_fixture_without_the_provider()
     ];
 
     let mut record_env = shared.to_vec();
-    record_env.push(("BURIN_SKIP_KEYCHAIN", "0".to_string()));
     record_env.push(("CEREBRAS_API_KEY", credential.to_string()));
     run("--llm-mock-record", &record_env);
     let observation = observations
@@ -223,7 +221,6 @@ fn a_replayed_prefix_hands_the_next_call_to_the_authenticated_provider() {
                 catalog.to_string_lossy().into_owned(),
             ),
             ("BURIN_PIPELINE", pipeline.to_string_lossy().into_owned()),
-            ("BURIN_SKIP_KEYCHAIN", "0".to_string()),
             ("CEREBRAS_API_KEY", credential.to_string()),
             (
                 "HARN_HOST_PROVIDERS_CONFIG",

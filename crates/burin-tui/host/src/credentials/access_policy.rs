@@ -7,7 +7,8 @@
 //! the one owner of that policy: the parent asks it a question and does not
 //! re-derive the answer.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) const SKIP_KEYCHAIN_ENV: &str = "BURIN_SKIP_KEYCHAIN";
 /// Swift's `SystemCredentialAccessPolicy.testOptInEnvironmentKey`: the one way
@@ -110,42 +111,34 @@ fn environment_flag_enabled(value: Option<&str>) -> bool {
     })
 }
 
-/// Whether this process is a Rust test binary.
+/// Set by the terminal app's `main` and by the Mac app, and by nothing else.
+static IS_BURIN: AtomicBool = AtomicBool::new(false);
+
+/// Record that this process is Burin itself, so it may open saved credentials.
 ///
-/// Swift gets one exact signal for this (an XCTest process name or the XCTest
-/// environment keys). Rust has no single equivalent, so the deliberate
-/// substitute is the union of the signals that are exact *in the production
-/// direction* — each is true only inside a test binary, never for an installed
-/// build or `cargo run`:
-///
-/// * `cfg!(test)` covers this crate's own unit tests exactly. On its own it is
-///   not enough: an integration-test binary links this crate compiled
-///   *without* `cfg(test)`, and that is where most of the exposure is
-///   (hundreds of `App::new*` call sites in `app/tests/`).
-/// * `NEXTEST` covers every shape under cargo-nextest, the dev runner.
-/// * A `deps` parent directory covers `cargo test`, which is what CI runs.
-///   Cargo builds and runs every test binary — unit and integration, plain
-///   `cargo test` and nextest alike — from `<target-dir>/<profile>/deps/`,
-///   including when `CARGO_TARGET_DIR` moves that tree elsewhere. A `cargo
-///   run` build is `<target-dir>/<profile>/<name>` and an installed binary
-///   lives outside a build tree; neither has a `deps` parent.
-///
-/// A false positive here would silently cut a real user off from stored
-/// credentials, so `BURIN_TEST_KEYCHAIN=1` — Swift's own escape hatch — turns
-/// the whole term back off.
-fn in_test_process() -> bool {
-    cfg!(test)
-        || std::env::var_os(NEXTEST_ENV).is_some()
-        || executable_is_test_binary(std::env::current_exe().ok().as_deref())
+/// The first line of the `burin` binary's `main`; the Mac app answers through
+/// the shared library's `HostSessionInputs`. A test binary links the same
+/// crates but never runs that `main`, so it stays without access however Cargo
+/// names or places it, and an installed Burin always has it wherever it lives.
+pub fn declare_burin_process() {
+    IS_BURIN.store(true, Ordering::Release);
 }
 
-/// The path-shaped half of [`in_test_process`], taking the executable path so
-/// both directions are testable from a single process.
-fn executable_is_test_binary(executable: Option<&Path>) -> bool {
-    executable
-        .and_then(Path::parent)
-        .and_then(Path::file_name)
-        .is_some_and(|directory| directory == "deps")
+/// Whether this process must stay away from saved credentials.
+///
+/// Anything that has not declared itself counts as a test. cargo-nextest's
+/// variable also reaches a Burin that a test starts, so a debug build heeds it;
+/// a release build never does, because a user's shell may carry it.
+fn in_test_process() -> bool {
+    test_process_for(
+        IS_BURIN.load(Ordering::Acquire),
+        cfg!(debug_assertions),
+        std::env::var_os(NEXTEST_ENV).is_some(),
+    )
+}
+
+fn test_process_for(declared: bool, debug_build: bool, nextest: bool) -> bool {
+    !declared || (debug_build && nextest)
 }
 
 #[cfg(test)]
@@ -202,37 +195,17 @@ mod tests {
         );
     }
 
-    /// The runtime half of the test-process term, both directions. A false
-    /// positive here would cut a real user off from stored credentials, so the
-    /// production shapes are asserted as explicitly as the test ones.
     #[test]
-    fn only_a_cargo_test_binary_path_reads_as_a_test_process() {
-        // `cargo test` / nextest, in-checkout and under a lane-local
-        // `CARGO_TARGET_DIR` that is not named `target`.
-        assert!(executable_is_test_binary(Some(Path::new(
-            "/repo/target/debug/deps/burin_tui_host-1a2b3c4d"
-        ))));
-        assert!(executable_is_test_binary(Some(Path::new(
-            "/tmp/lane-cache/release/deps/local_subsystems-9f8e7d6c"
-        ))));
-        // `cargo run`, a release build, and an installed binary.
-        assert!(!executable_is_test_binary(Some(Path::new(
-            "/repo/target/debug/burin"
-        ))));
-        assert!(!executable_is_test_binary(Some(Path::new(
-            "/repo/target/release/burin"
-        ))));
-        assert!(!executable_is_test_binary(Some(Path::new(
-            "/usr/local/bin/burin"
-        ))));
-        assert!(!executable_is_test_binary(Some(Path::new(
-            "/opt/homebrew/bin/burin"
-        ))));
-        // A `deps` component that is not the parent directory is not a test
-        // binary either.
-        assert!(!executable_is_test_binary(Some(Path::new(
-            "/repo/deps/bin/burin"
-        ))));
-        assert!(!executable_is_test_binary(None));
+    fn only_a_declared_burin_process_may_open_saved_credentials() {
+        // A test binary, in either profile and under either runner.
+        assert!(test_process_for(false, true, false));
+        assert!(test_process_for(false, false, false));
+        assert!(test_process_for(false, true, true));
+        // A debug Burin that a nextest test started.
+        assert!(test_process_for(true, true, true));
+        // `cargo run`, and an installed Burin even where the variable is set.
+        assert!(!test_process_for(true, true, false));
+        assert!(!test_process_for(true, false, false));
+        assert!(!test_process_for(true, false, true));
     }
 }

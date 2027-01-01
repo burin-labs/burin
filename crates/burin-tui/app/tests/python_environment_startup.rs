@@ -83,7 +83,7 @@ fn run_case(external: bool, granted: bool, interpreter: Interpreter) -> (Value, 
     ];
     std::fs::write(&mock, rows.join("\n") + "\n").unwrap();
     let lane = common::acquire_headless_process_lane();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     command.env_clear();
     for name in ["HOME", "USER", "LOGNAME", "LANG", "RUSTUP_HOME"] {
         if let Some(value) = std::env::var_os(name) {
@@ -296,7 +296,7 @@ fn the_read_only_startup_probe_never_executes_an_untrusted_projects_commands() {
         std::fs::set_permissions(tool, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let command = || {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_burin"));
+        let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
         command
             .current_dir(project.path())
             .args(["headless", "--project"])
