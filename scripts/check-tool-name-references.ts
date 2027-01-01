@@ -31,17 +31,14 @@ import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { gateReadFile, gateReadRoots, gateReadsName, requireEvidence } from "./lib/gate-evidence.ts"
+import { requireEvidence } from "./lib/gate-evidence.ts"
 
-const GATE = "check-tool-name-references"
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ROOT_DIR = path.resolve(SCRIPT_DIR, "..")
-const CATALOG_LAUNCHER = path.resolve(ROOT_DIR, gateReadFile(GATE, "runtimeLauncher"))
-const CATALOG_PRODUCER = path.resolve(ROOT_DIR, gateReadFile(GATE, "toolCatalogProducer"))
-const [PIPELINES_REL] = gateReadRoots(GATE)
-const PIPELINES_DIR = path.resolve(ROOT_DIR, PIPELINES_REL)
-/** Every suffix this gate declared it reads under the pipelines tree. */
-const readsPipelineFile = (name: string): boolean => gateReadsName(GATE, PIPELINES_REL, name)
+const CATALOG_LAUNCHER = path.join(ROOT_DIR, "scripts/harnw")
+const CATALOG_PRODUCER = path.join(ROOT_DIR, "scripts/generate-tool-side-effects.harn")
+const PIPELINES_DIR = path.join(ROOT_DIR, "Sources/BurinCore/Resources/pipelines")
+const readsPipelineFile = (name: string): boolean => name.endsWith(".harn") || name.endsWith(".harn.prompt")
 
 interface Catalog {
   canonical_surface: string[]
