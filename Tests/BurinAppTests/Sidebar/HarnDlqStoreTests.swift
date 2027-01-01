@@ -379,6 +379,7 @@ final class HarnDlqStoreTests: XCTestCase {
     ) -> HarnOrchestratorSidebarStore {
         let store = HarnOrchestratorSidebarStore(
             binaryResolver: { _ in "/tmp/mock-harn" },
+            trustsFolder: { _ in true },
             environmentProvider: { _ in [:] },
             fileExists: { FileManager.default.fileExists(atPath: $0) },
             commandRunner: { binaryPath, arguments, projectRoot, environment in

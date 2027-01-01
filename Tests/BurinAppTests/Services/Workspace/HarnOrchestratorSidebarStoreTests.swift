@@ -1,6 +1,10 @@
 import XCTest
 @testable import BurinApp
 
+private final class TrustAnswer: @unchecked Sendable {
+    var value = false
+}
+
 private actor MockHarnCLI {
     enum Mode {
         case json
@@ -280,6 +284,43 @@ final class HarnOrchestratorSidebarStoreTests: XCTestCase {
         XCTAssertEqual(store.hitlRequests.map(\.id), ["hitl-newer", "hitl-older"])
     }
 
+    func testPanelRunsNothingUntilTheFolderIsTrusted() async throws {
+        let trusted = TrustAnswer()
+        let projectRoot = try makeProjectRoot()
+        let cli = makeJSONModeCLI()
+        let store = makeStore(
+            projectRoot: projectRoot, cli: cli, isHealthy: true, trustsFolder: { _ in trusted.value }
+        )
+        store.configure(projectRoot: projectRoot.path)
+
+        await store.refresh()
+        await store.refreshTrust()
+        await store.replay(eventID: "evt")
+        await store.catchUpStrandedEnvelopes()
+        await store.refreshSpans(for: "trace", runPath: "run.json", eventID: "evt")
+        let run = HarnDispatchRun(
+            id: "run", status: "running", kind: "dispatch_started", triggerId: "trigger",
+            eventId: "evt", traceID: nil, runPath: nil, occurredAtMs: nil, attempt: nil,
+            replayOfEventId: nil, error: nil, resultSummary: nil, rawJSON: "{}"
+        )
+        store.startTriggerTimeline(for: run)
+        let before = await cli.invocations
+        XCTAssertEqual(before, [])
+        XCTAssertEqual(store.runtimeState, .unavailable(message: ProjectPrograms.needsTrustMessage))
+
+        trusted.value = true
+        await store.refresh()
+        let after = await cli.invocations
+        XCTAssertFalse(after.isEmpty)
+        XCTAssertFalse(store.triggers.isEmpty)
+
+        trusted.value = false
+        await store.refresh()
+        let last = await cli.invocations
+        XCTAssertEqual(last, after)
+        XCTAssertTrue(store.triggers.isEmpty)
+    }
+
     func testOlderHarnFallsBackToLegacyTextAndWarnsDevTools() async throws {
         let projectRoot = try makeProjectRoot()
         let cli = MockHarnCLI(
@@ -529,10 +570,12 @@ final class HarnOrchestratorSidebarStoreTests: XCTestCase {
         projectRoot: URL,
         cli: MockHarnCLI,
         isHealthy: Bool,
+        trustsFolder: @escaping @Sendable (String) -> Bool = { _ in true },
         sqliteBinaryResolver: @escaping HarnOrchestratorSidebarStore.SQLiteBinaryResolver = { "/usr/bin/sqlite3" }
     ) -> HarnOrchestratorSidebarStore {
         HarnOrchestratorSidebarStore(
             binaryResolver: { _ in "/tmp/mock-harn" },
+            trustsFolder: trustsFolder,
             environmentProvider: { _ in [:] },
             fileExists: { FileManager.default.fileExists(atPath: $0) },
             commandRunner: { binaryPath, arguments, projectRoot, environment in

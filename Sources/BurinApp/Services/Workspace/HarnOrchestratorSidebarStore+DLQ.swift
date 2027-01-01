@@ -22,7 +22,7 @@ extension HarnOrchestratorSidebarStore {
     func discard(entry: HarnDlqEntry) async {
         guard let projectRoot else { return }
         guard let binaryPath = binaryResolver(projectRoot) else {
-            runtimeState = .unavailable(message: String(localized: "No Harn binary found."))
+            runtimeState = .unavailable(message: noHarnMessage(in: projectRoot))
             return
         }
 
@@ -108,9 +108,10 @@ extension HarnOrchestratorSidebarStore {
 
     @discardableResult
     func purgeMany(entries: [HarnDlqEntry]) async -> HarnDlqBulkOutcome {
-        guard let projectRoot,
-              let binaryPath = binaryResolver(projectRoot) else {
-            return HarnDlqBulkOutcome(succeeded: 0, failed: entries.map { ($0.id, String(localized: "No Harn binary found.")) })
+        guard let projectRoot else { return HarnDlqBulkOutcome(succeeded: 0, failed: []) }
+        guard let binaryPath = binaryResolver(projectRoot) else {
+            let message = noHarnMessage(in: projectRoot)
+            return HarnDlqBulkOutcome(succeeded: 0, failed: entries.map { ($0.id, message) })
         }
         let environment = environmentProvider(projectRoot)
         let outputMode = await ensureCLIOutputMode(
@@ -218,7 +219,7 @@ extension HarnOrchestratorSidebarStore {
     func catchUpStrandedEnvelopes(minimumAge: String = "0s", dryRun: Bool = false) async {
         guard let projectRoot else { return }
         guard let binaryPath = binaryResolver(projectRoot) else {
-            runtimeState = .unavailable(message: String(localized: "No Harn binary found."))
+            runtimeState = .unavailable(message: noHarnMessage(in: projectRoot))
             return
         }
 

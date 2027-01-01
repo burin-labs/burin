@@ -11,6 +11,28 @@ import BurinCore
 import Foundation
 
 extension HarnOrchestratorSidebarStore {
+    /// Why there is no Harn to run in this folder.
+    func noHarnMessage(in projectRoot: String) -> String {
+        trustsFolder(projectRoot)
+            ? String(localized: "No Harn binary found.") : ProjectPrograms.needsTrustMessage
+    }
+
+    func refreshTrust() async {
+        guard let projectRoot else { return }
+        guard let binaryPath = binaryResolver(projectRoot) else {
+            lastError = noHarnMessage(in: projectRoot)
+            trustRecords = []
+            selectedTrustRecordID = nil
+            return
+        }
+        let environment = environmentProvider(projectRoot)
+        await refreshTrust(
+            binaryPath: binaryPath,
+            projectRoot: projectRoot,
+            environment: environment
+        )
+    }
+
     func refreshTrust(
         binaryPath: String,
         projectRoot: String,
