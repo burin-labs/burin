@@ -1352,7 +1352,6 @@
   "This conversation could not be saved: {error}. Save location: {} (session {session_id}).": "No se pudo guardar esta conversación: {error}. Ubicación de guardado: {0} (sesión {session_id}).",
   "This offline session contains one recorded example. Start a supported local model and restart Burin for live work.": "Esta sesión sin conexión contiene un ejemplo grabado. Inicia un modelo local compatible y reinicia Burin para trabajar en vivo.",
   "This posture refuses the selected model: it trains on API traffic and offers no control to stop it.": "Esta postura rechaza el modelo seleccionado: se entrena con tráfico de API y no ofrece control para detenerlo.",
-  "This removes {scope}, plus the spooled tool results, diffs, and prompt history under this project's .burin folder. It cannot be undone. Run /retention clear confirm to proceed.": "Esto elimina {scope}, además de los resultados de herramientas en cola, los diffs y el historial de prompts dentro de la carpeta .burin de este proyecto. No se puede deshacer. Ejecuta /retention clear confirm para continuar.",
   "This service does not provide an interactive setup flow.": "Este servicio no proporciona un flujo de configuración interactivo.",
   "This turn could not update the saved conversation. Your last saved copy is session {session_id} at {}.": "Esta acción no pudo actualizar la conversación guardada. Tu última copia guardada es la sesión {session_id} en {0}.",
   "Timeline": "Cronología",
@@ -2083,5 +2082,15 @@
   "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "No se instaló ninguna actualización. Si descargaste la instalación, obtén la última versión en https://github.com/burin-labs/burin-releases/releases, extrae el archivo para tu plataforma y reemplaza el paquete instalado completo. Si un gestor de paquetes instaló burin, actualízalo con ese mismo gestor de paquetes.",
   "{summary}. Not removed: {}": "{summary}. No se eliminó: {0}",
   "{} is a link; replace it with a real folder": "{0} es un enlace; reemplácelo por una carpeta real",
-  "{} has files Burin did not write": "{0} contiene archivos que Burin no escribió"
+  "{} has files Burin did not write": "{0} contiene archivos que Burin no escribió",
+  "tool results, diffs, conversation logs, pasted text and images, refused edits, notes typed with /feedback, and prompt history": "los resultados de herramientas, los diffs, los registros de conversaciones, los textos e imágenes pegados, las ediciones rechazadas, las notas escritas con /feedback y el historial de prompts",
+  "A conversation open in another window or in the Mac app goes too.": "También se borra una conversación abierta en otra ventana o en la app para Mac.",
+  "Checkpoints stay, so files can still be restored.": "Los puntos de control se conservan, así que los archivos aún se pueden restaurar.",
+  "This removes {scope} in this project, along with {}. It cannot be undone. {} {} Run /retention clear confirm to proceed.": "Esto elimina {scope} en este proyecto, junto con {0}. No se puede deshacer. {1} {2} Ejecuta /retention clear confirm para continuar.",
+  "sessions clear removes every saved session in this project, along with {}. It cannot be undone. {} {} Re-run with --yes to confirm.": "sessions clear elimina cada sesión guardada en este proyecto, junto con {0}. No se puede deshacer. {1} {2} Vuelve a ejecutarlo con --yes para confirmar.",
+  "The current conversation keeps its files. A file whose name does not say which conversation it belongs to stays if it changed since the current one began.": "La conversación actual conserva sus archivos. Un archivo cuyo nombre no indica a qué conversación pertenece se conserva si cambió desde que empezó la actual.",
+  "{} has files the open conversation may still need": "{0} contiene archivos que la conversación abierta aún puede necesitar",
+  "{} has files that match no saved conversation": "{0} contiene archivos que no corresponden a ninguna conversación guardada",
+  "Burin stopped this reply because the folder is no longer trusted.": "Burin detuvo esta respuesta porque la carpeta ya no es de confianza.",
+  "A server it started in the background may still be running.": "Es posible que un servidor iniciado en segundo plano siga en ejecución."
 }

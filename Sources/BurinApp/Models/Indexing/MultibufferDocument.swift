@@ -109,7 +109,7 @@ class MultibufferDocument: ObservableObject, Identifiable {
         var plans: [MultibufferFileSave] = []
         for (filePath, fileExcerpts) in dirtyByFile.sorted(by: { $0.key < $1.key }) {
             do {
-                let fileContent = try String(contentsOfFile: filePath, encoding: .utf8)
+                let fileContent = try ProjectFileEditor.text(of: filePath)
                 var lines = fileContent.components(separatedBy: "\n")
 
                 // Sort excerpts by line range descending so we patch from bottom up
@@ -150,11 +150,10 @@ class MultibufferDocument: ObservableObject, Identifiable {
         guard errors.isEmpty else { return MultibufferSaveResult(savedPaths: [], errors: errors) }
         for plan in plans {
             do {
-                guard try String(contentsOfFile: plan.path, encoding: .utf8) == plan.before else {
-                    errors.append("\(URL(fileURLWithPath: plan.path).lastPathComponent): The file changed while saving.")
-                    continue
+                try ProjectFileEditor.change(plan.path) { text in
+                    guard text == plan.before else { throw ProjectFileEditor.Failure.changedMeanwhile }
+                    return plan.after
                 }
-                try ProjectFile.write(plan.after, to: plan.path, by: .person())
                 savedPaths.append(plan.path)
                 refreshExcerpts(path: plan.path, content: plan.after, saved: plan.edits)
             } catch {

@@ -209,7 +209,7 @@ enum BoundedCLIProcessRunner {
         let oversizedLineMarker = "__BURIN_OVERSIZED_HARN_OUTPUT_LINE__"
         let invalidUTF8Marker = "__BURIN_INVALID_UTF8_HARN_OUTPUT_LINE__"
         while true {
-            let chunk = fileHandle.availableData
+            let chunk = fileHandle.nextOutput()
             if chunk.isEmpty {
                 break
             }

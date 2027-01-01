@@ -58,6 +58,16 @@ enum HarnLLMEnvironment {
         let runtimeProvider: String
         let supply: Supply
         let explanation: String
+        /// The other computer a local model server runs on; nil on this Mac.
+        var serverHost: String?
+
+        var displayLabel: String {
+            serverHost == nil ? supply.displayLabel : String(localized: "On another computer")
+        }
+
+        var shortLabel: String {
+            serverHost == nil ? supply.shortLabel : String(localized: "on another computer")
+        }
     }
 
     struct Resolution {
@@ -392,13 +402,7 @@ enum HarnLLMEnvironment {
         // Independent SDK inputs bypass API-key staging. Fixture callers omit
         // this environment; Harn owns the SDK's request-time authentication.
         env.merge(sdkEnvironment) { projected, _ in projected }
-        let route = makeRoute(
-            modelID: inputs.selectedModel,
-            providerName: inputs.selectedProvider,
-            catalogProvider: inputs.catalogProvider,
-            hasDirectSupply: hasDirectSupply(inputs: inputs, projectedCredentials: projectedCredentials)
-        )
-        if route.catalogProvider == "ollama" {
+        if inputs.selectedProvider == "ollama" {
             env["OLLAMA_HOST"] = OllamaRuntimeSettings.resolvedBaseURL(
                 environment: env, inheritedEnvironment: ProcessInfo.processInfo.environment
             )
@@ -407,6 +411,13 @@ enum HarnLLMEnvironment {
             env[LocalLLMSettings.baseURLEnvKey] = localBaseURL
         }
         env["HARN_LLM_TIMEOUT"] = "135"
+        let route = makeRoute(
+            modelID: inputs.selectedModel,
+            providerName: inputs.selectedProvider,
+            catalogProvider: inputs.catalogProvider,
+            hasDirectSupply: hasDirectSupply(inputs: inputs, projectedCredentials: projectedCredentials),
+            serverHost: otherComputer(serving: inputs.catalogProvider, environment: env)
+        )
         return Resolution(environment: env, route: route)
     }
 
@@ -450,11 +461,24 @@ enum HarnLLMEnvironment {
         let byProvider: [String: ResolvedCredential]
     }
 
+    /// The host in the provider's server address, unless it is this Mac.
+    private static func otherComputer(
+        serving provider: ProviderRegistry.Provider?, environment: [String: String]
+    ) -> String? {
+        let inherited = ProcessInfo.processInfo.environment.merging(environment) { _, launched in launched }
+        guard let address = provider?.resolvedBaseURL(environment: inherited) else { return nil }
+        let host = URLComponents(string: address.contains("://") ? address : "http://\(address)")?.host
+        // An address nobody can read is not proof that the work stays here.
+        guard !LocalAgentSessionLocatorTrustGate.isLoopbackHost(host) else { return nil }
+        return host ?? address
+    }
+
     private static func makeRoute(
         modelID: String,
         providerName: String,
         catalogProvider: ProviderRegistry.Provider?,
-        hasDirectSupply: Bool
+        hasDirectSupply: Bool,
+        serverHost: String?
     ) -> Route {
         let displayName = catalogProvider?.displayName ?? providerName
         if catalogProvider?.classification.lowercased() == "local" {
@@ -463,7 +487,9 @@ enum HarnLLMEnvironment {
                 catalogProvider: providerName,
                 runtimeProvider: providerName,
                 supply: .local,
-                explanation: String(localized: "Runs on the local \(displayName) provider.")
+                explanation: serverHost.map { String(localized: "Runs on \($0), not on this Mac.") }
+                    ?? String(localized: "Runs on the local \(displayName) provider."),
+                serverHost: serverHost
             )
         }
         if hasDirectSupply {

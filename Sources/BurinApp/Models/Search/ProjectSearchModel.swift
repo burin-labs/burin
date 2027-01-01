@@ -115,24 +115,32 @@ class ProjectSearchModel: ObservableObject {
         guard canReplaceAll,
               let pattern = SearchPattern(query: request.query, caseSensitive: caseSensitive, regex: useRegex, wholeWord: wholeWord)
         else { return }
-        var failures: [String] = []
-        for (filePath, fileResults) in groupedResults.sorted(by: { $0.key < $1.key }) {
-            guard let content = ProjectFileSearch.readText(filePath) else { continue }
-            var lines = content.components(separatedBy: "\n")
-            for result in fileResults where lines.indices.contains(result.lineNumber - 1) {
-                lines[result.lineNumber - 1] = pattern.replacing(lines[result.lineNumber - 1], with: replaceText)
-            }
+        var replaced = 0
+        var failures: [String: Error] = [:]
+        for (filePath, _) in groupedResults {
             do {
-                try ProjectFile.write(lines.joined(separator: "\n"), to: filePath, by: .person())
+                // Every line, not the line numbers found: an open tab's unsaved
+                // edits can have moved them.
+                var found = 0
+                try ProjectFileEditor.change(filePath) { content in
+                    var lines = content.components(separatedBy: "\n")
+                    for index in lines.indices where pattern.firstRange(in: lines[index]) != nil {
+                        lines[index] = pattern.replacing(lines[index], with: replaceText)
+                        found += 1
+                    }
+                    return lines.joined(separator: "\n")
+                }
+                replaced += found
             } catch {
-                failures.append(error.localizedDescription)
+                failures[filePath] = error
                 projectSearchLogger.error("Failed to replace in \(filePath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
             }
         }
-        if !failures.isEmpty {
-            NotificationManager.shared.addNotification(
-                .error(String(localized: "Some files were not changed"), detail: failures.joined(separator: "\n"))
-            )
+        ProjectFileEditor.warn(about: failures)
+        if failures.isEmpty, replaced != resultCount {
+            NotificationManager.shared.addNotification(.warning(String(
+                localized: "Replaced matches on \(replaced) lines. The results listed \(resultCount), because files have changed since the search."
+            )))
         }
         search()
     }

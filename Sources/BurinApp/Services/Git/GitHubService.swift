@@ -40,8 +40,13 @@ class GitHubService: ObservableObject {
     }
 
     func detectRepo(projectRoot: String) async {
+        if self.projectRoot != projectRoot {
+            (owner, repo) = ("", "")
+            pullRequests = []
+        }
         self.projectRoot = projectRoot
         let output = await runGit(["remote", "get-url", "origin"], at: projectRoot)
+        guard self.projectRoot == projectRoot else { return }
         let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 

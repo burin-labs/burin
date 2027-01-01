@@ -200,6 +200,7 @@ fn spawn_terminal(
         .env("HOME", home)
         .env("BURIN_HOME", home.join(".burin"))
         .env("BURIN_SKIP_KEYCHAIN", "1")
+        .env("BURIN_TEST_KEYS_ONLY", "1")
         .env("DO_NOT_TRACK", "1")
         .env("BURIN_PROVIDER_CATALOG", catalog)
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())

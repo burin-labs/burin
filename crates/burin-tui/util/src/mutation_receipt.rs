@@ -625,7 +625,15 @@ pub fn record_mutation<T>(
 /// mutation instead of after it.
 fn reserve_ledger(scope_root: &Path, artifact: &Path) -> Result<fs::File> {
     let dir = ensure_receipts_dir(scope_root, artifact)?;
-    private_state::open_private_append(&dir.join(LEDGER_FILE)).map_err(Into::into)
+    let ledger = dir.join(LEDGER_FILE);
+    let in_home = crate::paths::burin_home()
+        .is_some_and(|home| home == owning_burin_dir(scope_root, artifact));
+    if in_home {
+        private_state::open_private_append_in_home(&ledger)
+    } else {
+        private_state::open_private_append(&ledger)
+    }
+    .map_err(Into::into)
 }
 
 /// The `.burin` directory that owns `artifact`, or the scope root's when the

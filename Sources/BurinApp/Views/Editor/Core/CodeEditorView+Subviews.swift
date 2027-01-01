@@ -260,24 +260,9 @@ struct DiagnosticPopoverView: View {
             return
         }
 
-        applyWorkspaceEditToDisk(edit)
-        await MainActor.run { onDismiss() }
-    }
-
-    /// Write a resolved `WorkspaceEdit` to disk, one file at a time. Position
-    /// math is delegated to the shared `LSPWorkspaceEditApplier` so multi-file
-    /// repairs apply with the same UTF-16 semantics as rename and quick-fixes.
-    private func applyWorkspaceEditToDisk(_ edit: LSPWorkspaceEdit) {
-        for (uri, textEdits) in edit.changes {
-            let path = LSPFileURI.filePath(from: uri)
-            guard let data = FileManager.default.contents(atPath: path),
-                  let content = String(data: data, encoding: .utf8) else { continue }
-            let edited = LSPWorkspaceEditApplier.apply(textEdits, to: content)
-            do {
-                try ProjectFile.write(edited, to: path, by: .person())
-            } catch {
-                editorSubviewsLogger.error("Failed to apply code action to \(path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-            }
+        await MainActor.run {
+            ProjectFileEditor.apply(edit)
+            onDismiss()
         }
     }
 }

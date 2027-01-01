@@ -1,6 +1,8 @@
 "Trust this folder to use Git here." = "Faites confiance à ce dossier pour y utiliser Git.";
 "Trust this folder to run its code." = "Faites confiance à ce dossier pour exécuter son code.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin a arrêté cette réponse, car le dossier n’est plus approuvé.";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "Le code de %@ a changé pendant que Burin travaillait. Rien n’a été remplacé.";
+"Open %@ to accept this edit. Nothing was replaced." = "Ouvrez %@ pour accepter cette modification. Rien n’a été remplacé.";
 "A server it started in the background may still be running." = "Un serveur lancé en arrière-plan est peut-être encore en cours d’exécution.";
 "Code intelligence is off until you trust it." = "L'assistance au code est désactivée tant que vous ne lui faites pas confiance.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Les questions des agents, les approbations et les sessions de workflow terminées, échouées ou manquées apparaîtront ici.";
@@ -2059,6 +2061,7 @@
 "Omitted" = "Omis";
 "On" = "Activé";
 "On a timer" = "Sur minuterie";
+"On another computer" = "Sur un autre ordinateur";
 "On this Mac" = "Sur ce Mac";
 "On this Mac only" = "Sur ce Mac uniquement";
 "On-device — runs locally, free, no data leaves your Mac." = "Sur l’appareil — fonctionne localement, gratuit, aucune donnée ne quitte votre Mac.";
@@ -2751,6 +2754,7 @@
 "Runs" = "Exécutions";
 "Runs appear after a trigger dispatches." = "Les exécutions apparaissent après le déclenchement d'un trigger.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "Exécute tout automatiquement. Aucune confirmation. Mode le plus rapide — faites entièrement confiance à l’agent.";
+"Runs on %@, not on this Mac." = "S’exécute sur %1$@, pas sur ce Mac.";
 "Runs on the local %@ provider." = "S’exécute sur le fournisseur local %1$@.";
 "Runtime" = "Temps d’exécution";
 "Runtime environment" = "Environnement d’exécution";
@@ -3635,6 +3639,7 @@
 "off" = "désactivé";
 "ok" = "ok";
 "on" = "activé";
+"on another computer" = "sur un autre ordinateur";
 "on this Mac" = "sur ce Mac";
 "over budget" = "au-delà du budget";
 "p50 %@" = "p50 %1$@";
@@ -4000,4 +4005,7 @@
 "%@ is read-only" = "%1$@ est en lecture seule";
 "Overwrite it anyway? It stays read-only afterwards." = "L’écraser quand même ? Il restera en lecture seule.";
 "Overwrite" = "Écraser";
-"Some files were not changed" = "Certains fichiers n’ont pas été modifiés";
+"This chat’s messages could not be loaded. They are still saved on this Mac." = "Impossible de charger les messages de cette discussion. Ils sont toujours enregistrés sur ce Mac.";
+"“%@” could not be deleted. It is still saved on this Mac." = "Impossible de supprimer « %@ ». L’élément est toujours enregistré sur ce Mac.";
+"“%@” could not be renamed." = "Impossible de renommer « %@ ».";
+"Loading messages…" = "Chargement des messages…";

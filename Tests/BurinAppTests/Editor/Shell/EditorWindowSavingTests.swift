@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import SwiftUI
 import XCTest
 @testable import BurinApp
@@ -69,7 +70,7 @@ final class EditorWindowSavingTests: XCTestCase {
     private func wait(_ seconds: TimeInterval = 20, until isDone: () -> Bool) {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end, !isDone() {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            TestWait.oneTurn()
             hosting.layoutSubtreeIfNeeded()
         }
     }

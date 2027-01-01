@@ -305,7 +305,8 @@ fn write_plan_bytes(
         toml::to_string_pretty(plan).map_err(|err| format!("failed to encode plan: {err}"))?;
     let text =
         format!("# Burin worktree lifecycle plan. Edit setup/teardown commands here.\n{encoded}");
-    fs::write(path, text).map_err(|err| format!("failed to write {}: {err}", path.display()))
+    burin_tui_durable_file::write_project_file(path, text.as_bytes())
+        .map_err(|err| format!("failed to write {}: {err}", path.display()))
 }
 
 #[must_use]
@@ -564,10 +565,7 @@ fn append_receipt(project_root: &Path, receipt: &LifecycleCommandReceipt) -> Res
     burin_dir::ensure_project_burin_dir(project_root)
         .map_err(|err| format!("failed to create {}/.burin: {err}", project_root.display()))?;
     let path = receipt_path(project_root);
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
+    let mut file = crate::private_state::open_private_append(&path)
         .map_err(|err| format!("failed to open {}: {err}", path.display()))?;
     let line =
         serde_json::to_string(receipt).map_err(|err| format!("failed to encode receipt: {err}"))?;

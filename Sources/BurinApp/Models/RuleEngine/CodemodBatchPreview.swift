@@ -158,25 +158,21 @@ struct CodemodBatchApplyFailure: Equatable, Identifiable {
     }
 }
 
+@MainActor
 enum CodemodBatchApplier {
     static func apply(
         changes: [CodemodPreviewChange],
-        projectRoot: String,
-        fileManager: FileManager = .default
+        projectRoot: String
     ) -> CodemodBatchApplyResult {
         var result = CodemodBatchApplyResult()
         for change in changes where change.canApplyAfterReview {
             do {
                 guard !projectRoot.isEmpty else { throw CodemodBatchApplyError.missingProjectRoot(change.path) }
-                let place = try ToolPath(change.path, roots: [projectRoot])
-                guard let source = try place.read().flatMap({ String(bytes: $0, encoding: .utf8) }) else {
-                    throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: place.full])
+                let path = try ToolPath(change.path, roots: [projectRoot]).full
+                let outcome = try ProjectFileEditor.change(path, by: .assistant(roots: [projectRoot])) {
+                    try UnifiedDiffApplier.apply(change.diff, to: $0)
                 }
-                let edited = try UnifiedDiffApplier.apply(change.diff, to: source)
-                if edited != source {
-                    try place.write(Data(edited.utf8))
-                    result.appliedPaths.insert(place.full)
-                }
+                if outcome != .unchanged { result.appliedPaths.insert(path) }
                 result.appliedChangeIDs.insert(change.id)
             } catch {
                 result.failures.append(CodemodBatchApplyFailure(
