@@ -122,7 +122,7 @@ test("production smoke refuses metadata that the previous version/hash checks ac
     f.metadata.linkedHarn.source.revision = "c".repeat(40)
     f.writeMetadata()
     const baseline = execFileSync("git", ["show", "HEAD:scripts/release-smoke.sh"], { cwd: root, encoding: "utf8" })
-    const oldBlock = baseline.slice(baseline.indexOf("BURIN_CLI_INFO="))
+    const oldBlock = baseline.slice(baseline.indexOf("BURIN_CLI_INFO="), baseline.indexOf('if [ -e "${BUNDLED_HARN_GUARD_NEURAL}" ]'))
     assert.ok(oldBlock.includes("EXPECTED_PRODUCT_VERSION"))
     const plutil = join(f.scratch, "plutil")
     writeFileSync(plutil, `#!${process.execPath}\nlet s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>console.log(JSON.parse(s).version));\n`, { mode: 0o755 })
