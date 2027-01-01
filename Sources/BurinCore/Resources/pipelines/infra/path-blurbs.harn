@@ -88,7 +88,13 @@ pub fn caption_to_send(record: dict?, caption: string?, sendable: dict) -> strin
  * target. Without a repository here or above, nothing says what is ignored, so
  * hidden files and folders stay out. When `ok` is false, nothing may be sent.
  */
-pub fn paths_to_send(harness: Harness, root: string, paths: list<string>, above: bool) -> dict {
+pub fn paths_to_send(
+  harness: Harness,
+  root: string,
+  paths: list<string>,
+  above: bool,
+  known: dict? = nil,
+) -> dict {
   let targets: dict<string, string> = {}
   for path in paths.unique() {
     if !allowed_path(path) || path_blurb_normalize(path) != path {
@@ -100,7 +106,7 @@ pub fn paths_to_send(harness: Harness, root: string, paths: list<string>, above:
     }
   }
   const names = (keys(targets) + values(targets)).unique().to_list()
-  const ignore = ignored_paths(harness, root, names, above)
+  const ignore = ignored_paths(harness, root, names, above, known)
   const withheld = select_files_to_show(harness, names).withheld
   const stays_out = { name ->
     return (ignore.ignored[name] ?? false) || (ignore.unanswered[name] ?? false)
@@ -197,8 +203,22 @@ pub fn ignore_rules_known(harness: Harness, root: string, above: bool?) -> bool 
  *
  * Git refuses the whole question when one path lies in a submodule or behind a
  * linked folder. Those paths are not asked about, and `unanswered` names them.
+ * `known` is an earlier answer of this pass; only names missing there are asked.
  */
-pub fn ignored_paths(harness: Harness, root: string, paths: list, above: bool = false) -> dict {
+pub fn ignored_paths(
+  harness: Harness,
+  root: string,
+  paths: list,
+  above: bool = false,
+  known: dict? = nil,
+) -> dict {
+  const before = known?.names ?? {}
+  const missing = paths.filter({ path -> !(before[path] ?? false) }).to_list()
+  // A failed answer stays failed, and a folder without Git has nothing to ask.
+  if known != nil
+    && (!(known?.ok ?? false) || known?.source == "no_git" || len(missing) == 0) {
+    return known ?? {}
+  }
   if len(paths) == 0 {
     return {ok: true, source: "no_paths", ignored: {}, unanswered: {}}
   }
@@ -206,9 +226,11 @@ pub fn ignored_paths(harness: Harness, root: string, paths: list, above: bool = 
     return {ok: true, source: "no_git", ignored: {}, unanswered: {}}
   }
   let folders: dict<string, bool> = {".": true}
-  let unanswered: dict<string, bool> = {}
+  let unanswered: dict<string, bool> = known?.unanswered ?? {}
+  let names: dict<string, bool> = before
   let asked: list<string> = []
-  for path in paths {
+  for path in missing {
+    names[path] = true
     const parts = path.split("/")
     let answers = true
     for count in 1..len(parts) {
@@ -226,14 +248,21 @@ pub fn ignored_paths(harness: Harness, root: string, paths: list, above: bool = 
     }
   }
   if len(asked) == 0 {
-    return {ok: true, source: "git_check_ignore", ignored: {}, unanswered: unanswered}
+    return {
+      ok: true,
+      source: "git_check_ignore",
+      ignored: known?.ignored ?? {},
+      unanswered: unanswered,
+      names: names,
+    }
   }
   const answer = git_ignored(harness, root, asked)
   return {
     ok: answer.ok,
     source: answer.ok ? "git_check_ignore" : "git_failed",
-    ignored: answer.ok ? answer.ignored : {},
+    ignored: answer.ok ? (known?.ignored ?? {}) + answer.ignored : {},
     unanswered: unanswered,
+    names: names,
   }
 }
 
@@ -260,7 +289,7 @@ fn clear_stale_repo_blurb(project: HarnessProject, path: string, kind: string, p
   )
 }
 
-pub fn refresh_repo_path_blurbs(harness: Harness, paths: list) -> dict {
+pub fn refresh_repo_path_blurbs(harness: Harness, paths: list, known: dict? = nil) -> dict {
   const root = host_project_root(harness)
   const requested = (paths ?? []).slice(0, MAX_PATHS_PER_PASS)
   let candidates: list = []
@@ -270,7 +299,7 @@ pub fn refresh_repo_path_blurbs(harness: Harness, paths: list) -> dict {
       candidates = candidates + [path]
     }
   }
-  const ignore = ignored_paths(harness, root, candidates)
+  const ignore = ignored_paths(harness, root, candidates, known != nil, known)
   const ready = ignore?.ok ?? false
   const source = ignore?.source ?? ""
   let records: list = []
