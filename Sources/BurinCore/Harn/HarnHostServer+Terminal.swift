@@ -74,6 +74,10 @@ extension HarnHostServer {
             try ChildProcessLaunch.launch(proc)
             ProcessSignalSupport.isolateInOwnProcessGroup(pid: proc.processIdentifier)
             let termId = "term-\(proc.processIdentifier)"
+            guard startedTerminals.withLock({ $0?[termId] = proc; return $0 != nil }) else {
+                StartedPrograms.end(proc)
+                return .object(["error": .string("the reply was stopped"), "is_error": .bool(true)])
+            }
             Self.terminalsLock.lock()
             Self.terminals[termId] = proc
             Self.terminalsLock.unlock()
@@ -81,6 +85,15 @@ extension HarnHostServer {
         } catch {
             return .object(["error": .string(error.localizedDescription)])
         }
+    }
+
+    /// Ends the commands this reply started here, at once, and starts no more.
+    public func endTerminals() {
+        let started = startedTerminals.withLock { terminals in
+            defer { terminals = nil }
+            return terminals ?? [:]
+        }
+        started.values.forEach(StartedPrograms.end)
     }
 
     func handleTerminalWaitForExit(params: ACPValue?) async -> ACPValue {

@@ -34,6 +34,8 @@ public final class HarnHostServer: Sendable {
     private let traceBuiltins = ProcessInfo.processInfo.environment["BURIN_TRACE_HARN_BUILTINS"] == "1"
     let traceACP = ProcessInfo.processInfo.environment["BURIN_TRACE_ACP"] == "1"
     private let agentToolBridge: HarnAgentToolBridge
+    /// The commands this reply started here; nil once they were ended.
+    let startedTerminals = MutexBox<[String: Process]?>(initialState: [:])
     let protectedProfileReauthenticator: @Sendable (String) async -> Bool
 
     // MARK: - Mutual exclusion

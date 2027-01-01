@@ -569,6 +569,8 @@ class ConversationManager: ObservableObject {
     private var treeCancellable: AnyCancellable?
     private var canonicalHydrationCancellable: AnyCancellable?
     private var trustCancellable: AnyCancellable?
+    /// What the running reply was told about its folder.
+    var replyTrust: ReplyTrust?
     // The observer tokens below are `nonisolated(unsafe)`: they are written
     // only on the main actor and also read in `deinit`, which has exclusive
     // access to the dying instance.

@@ -379,7 +379,9 @@ public final class HarnVMBridge: @unchecked Sendable {
             in: hostEnvironment,
             sessionPolicy: sessionPolicy
         )
-        let (readyEnvironment, admittedPolicy) = launchEnvironment.readingOnlyUntilTrusted(workspaceRoot)
+        let (readyEnvironment, admittedPolicy) = launchEnvironment.readingOnlyUntilTrusted(
+            workspaceRoot, isTrusted: config.folderIsTrusted
+        )
         trustedWorkspaceRoot.withLock { $0 = readyEnvironment[ProjectGit.pipelineLimitsVariable] == nil ? workspaceRoot : nil }
         var childEnvironment = readyEnvironment
         if let workspaceRoot {
@@ -494,6 +496,7 @@ public final class HarnVMBridge: @unchecked Sendable {
     }
 
     public var isRunning: Bool { process.isRunning }
+    var runningPID: Int32? { process.isRunning ? process.processIdentifier : nil }
 
     /// Stop the turn in flight, then terminate after a grace period.
     ///

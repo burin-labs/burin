@@ -7,29 +7,99 @@ import XCTest
 /// tests change the file and tell the app nothing.
 @MainActor
 final class FolderTrustTakenAwayTests: XCTestCase {
-    /// A reply in one window. Its model keeps asking for calls, has a command
-    /// running, and ignores being told to stop.
+    /// Stands in for the program a reply runs in. It starts a command and a tool
+    /// server, each in a session of its own and deaf to a polite stop, keeps
+    /// asking for calls, and ignores being told to stop. It notes what it did in
+    /// its own folder, and waits before it opens a session while `hold` is there.
+    private struct StandIn {
+        let folder: URL
+        var script: URL { folder.appendingPathComponent("model.py") }
+
+        init(in scratch: URL) throws {
+            folder = scratch.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Self.model.write(to: script, atomically: true, encoding: .utf8)
+        }
+
+        /// The requests it got.
+        var requests: [String] { read("requests.txt") }
+        /// The command and the tool server.
+        var programs: [Int32] { read("programs.txt").compactMap { Int32($0) } }
+        var areProgramsGone: Bool { programs.allSatisfy { kill($0, 0) != 0 } }
+        /// How much the command has written. It writes all the time.
+        var output: Int { (try? Data(contentsOf: folder.appendingPathComponent("output.txt")).count) ?? 0 }
+
+        func endPrograms() { programs.forEach { kill($0, SIGKILL) } }
+
+        private func read(_ name: String) -> [String] {
+            ((try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)) ?? "")
+                .split(separator: "\n").map(String.init)
+        }
+
+        private static let model = """
+        import json, os, subprocess, sys, threading, time
+
+        folder = os.path.dirname(os.path.abspath(__file__))
+
+        def note(name, text):
+            with open(os.path.join(folder, name), "a") as file:
+                file.write(str(text) + "\\n")
+
+        def send(message):
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\\n")
+            sys.stdout.flush()
+
+        def start(loop):
+            program = subprocess.Popen(
+                ["/bin/sh", "-c", "trap '' TERM HUP INT; while :; do " + loop + " sleep 0.05; done"],
+                cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
+            threading.Thread(target=program.wait, daemon=True).start()
+            note("programs.txt", program.pid)
+
+        def keep_calling(correlation):
+            number = 1000
+            while True:
+                number += 1
+                send({"id": number, "method": "host/call", "params": {
+                    "sessionId": "test-session", "promptCorrelation": {"messageId": correlation}, "name": "next_call"}})
+                time.sleep(0.1)
+
+        for line in sys.stdin:
+            message = json.loads(line)
+            method = message.get("method")
+            if method is None or "id" not in message:
+                continue
+            note("requests.txt", method)
+            if method == "session/prompt":
+                start("printf x >> output.txt;")
+                start("")
+                threading.Thread(target=keep_calling, args=(message["params"].get("messageId"),), daemon=True).start()
+                continue
+            while method == "session/new" and os.path.exists(os.path.join(folder, "hold")):
+                time.sleep(0.05)
+            result = {"sessionId": "test-session"} if method == "session/new" else {}
+            if method == "initialize":
+                result = {"agentCapabilities": {"promptCapabilities": {"delivery": {}}}}
+            send({"id": message["id"], "result": result})
+        """
+    }
+
+    /// A reply in one window.
     @MainActor
     private final class Reply {
         let manager = ConversationManager()
         let bridge: HarnVMBridge
-        let command: URL
+        let standIn: StandIn
         private(set) var calls = 0
         private var prompt: Task<Void, Error>?
 
         init(in project: URL, scratch: URL) throws {
-            let folder = scratch.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            command = folder.appendingPathComponent("command.txt")
-            let (script, pipeline) = (folder.appendingPathComponent("model.py"), folder.appendingPathComponent("test.harn"))
-            try Self.model.write(to: script, atomically: true, encoding: .utf8)
+            standIn = try StandIn(in: scratch)
+            let pipeline = standIn.folder.appendingPathComponent("test.harn")
             try "pipeline test() { }\n".write(to: pipeline, atomically: true, encoding: .utf8)
             bridge = HarnAgentTurn(
                 binaryPath: "/usr/bin/python3",
-                config: HarnVMConfig(
-                    timeoutSeconds: 120, launchArgumentsPrefix: [script.path],
-                    extraEnvironment: ["BURIN_TEST_COMMAND_OUTPUT": command.path]
-                ),
+                config: HarnVMConfig(timeoutSeconds: 120, launchArgumentsPrefix: [standIn.script.path]),
                 keepsRuntimeAlive: true
             ).bridge
             bridge.onRequest = { [weak self] _ in
@@ -45,47 +115,16 @@ final class FolderTrustTakenAwayTests: XCTestCase {
 
         private func count() { calls += 1 }
 
-        /// How much the command has written. It writes all the time.
-        var output: Int { (try? Data(contentsOf: command).count) ?? 0 }
-
-        var toldWhy: Bool { manager.entries.contains { $0.text.contains("no longer trusted") } }
+        var output: Int { standIn.output }
+        var toldWhy: Bool { manager.isToldWhy }
 
         func end() async {
             if bridge.isRunning { _ = bridge.signalActiveTurn(bridge.turnAdmission.currentID, signal: SIGKILL) }
             bridge.cancel()
             prompt?.cancel()
             _ = try? await prompt?.value
+            standIn.endPrograms()
         }
-
-        private static let model = """
-        import json, os, subprocess, sys, threading, time
-
-        def send(message):
-            sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\\n")
-            sys.stdout.flush()
-
-        def keep_calling(correlation):
-            number = 1000
-            while True:
-                number += 1
-                send({"id": number, "method": "host/call", "params": {
-                    "sessionId": "test-session", "promptCorrelation": {"messageId": correlation}, "name": "next_call"}})
-                time.sleep(0.1)
-
-        for line in sys.stdin:
-            message = json.loads(line)
-            method = message.get("method")
-            if method is None or "id" not in message:
-                continue
-            if method == "session/prompt":
-                subprocess.Popen(["/bin/sh", "-c", 'while :; do printf x >> "$BURIN_TEST_COMMAND_OUTPUT"; sleep 0.05; done'])
-                threading.Thread(target=keep_calling, args=(message["params"].get("messageId"),), daemon=True).start()
-                continue
-            result = {"sessionId": "test-session"} if method == "session/new" else {}
-            if method == "initialize":
-                result = {"agentCapabilities": {"promptCapabilities": {"delivery": {}}}}
-            send({"id": message["id"], "result": result})
-        """
     }
 
     private var scratch: URL!
@@ -121,7 +160,7 @@ final class FolderTrustTakenAwayTests: XCTestCase {
         XCTAssertEqual(window.workspaceTrustLevel, .trusted)
 
         terminal.setTrustLevel(.untrusted, forProjectRoot: project("one").path)
-        for reply in [first, second] { try await expectStopped(reply) }
+        try await expectStopped(first, second)
         await expect("the window shows that the folder is not trusted") { window.workspaceTrustLevel == .untrusted }
         try await expectRunning(other)
     }
@@ -133,7 +172,7 @@ final class FolderTrustTakenAwayTests: XCTestCase {
 
         let (one, two) = (try await reply(in: "one", trusting: true), try await reply(in: "two"))
         try FileManager.default.removeItem(at: record)
-        for reply in [one, two] { try await expectStopped(reply) }
+        try await expectStopped(one, two)
 
         // The file is a new one now, and is still watched.
         let later = try await reply(in: "two", trusting: true)
@@ -161,7 +200,81 @@ final class FolderTrustTakenAwayTests: XCTestCase {
         XCTAssertNil(reply.bridge.trustedWorkspaceRoot.withLock { $0 }, "the reply gained access while it ran")
     }
 
+    func testTakingTrustAwayStopsAReplyThatIsStillStarting() async throws {
+        let (manager, standIn) = try startableConversation()
+        let hold = standIn.folder.appendingPathComponent("hold")
+        try Data().write(to: hold)
+        XCTAssertTrue(manager.startTurn("test", images: [], contentBlocks: []))
+        await expect("the program of the reply runs") { standIn.requests.contains("session/new") }
+
+        terminal.setTrustLevel(.untrusted, forProjectRoot: project("one").path)
+        await expect("the reply stops") { !manager.isProcessing }
+        XCTAssertTrue(manager.isToldWhy)
+        try FileManager.default.removeItem(at: hold)
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertFalse(standIn.requests.contains("session/prompt"), "the reply began after all")
+        XCTAssertEqual(standIn.programs, [])
+    }
+
+    func testTakingTrustAwayStopsAReplyBeforeItsProgramRuns() async throws {
+        let (manager, standIn) = try startableConversation()
+        let (waiting, goOn) = (standIn.folder.appendingPathComponent("waiting"), standIn.folder.appendingPathComponent("go-on"))
+        let hook = standIn.folder.appendingPathComponent("hook.sh")
+        try "#!/bin/sh\ntouch '\(waiting.path)'\nwhile [ ! -e '\(goOn.path)' ]; do sleep 0.05; done\n"
+            .write(to: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        let settings = project("one").appendingPathComponent(".burin/settings.json")
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try """
+        {"hooks": {"userPromptSubmit": [{"matcher": "*", "hooks": [{"type": "command", "command": "\(hook.path)"}]}]}}
+        """.write(to: settings, atomically: true, encoding: .utf8)
+        HooksService.shared.loadHooks(projectRoot: project("one").path, workspaceTrust: .trusted)
+        addTeardownBlock { @MainActor in HooksService.shared.loadHooks(projectRoot: "", workspaceTrust: .untrusted) }
+
+        XCTAssertTrue(manager.startTurn("test", images: [], contentBlocks: []))
+        await expect("the hook runs") { FileManager.default.fileExists(atPath: waiting.path) }
+        terminal.setTrustLevel(.untrusted, forProjectRoot: project("one").path)
+        await expect("the reply stops") { !manager.isProcessing && !manager.admittingTurn }
+        XCTAssertTrue(manager.isToldWhy)
+        try Data().write(to: goOn)
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(standIn.requests, [], "a program ran for a reply that was stopped")
+    }
+
     // MARK: - Helpers
+
+    /// A conversation whose replies run in a stand-in instead of Burin's own
+    /// program, with no model behind it.
+    private func startableConversation() throws -> (ConversationManager, StandIn) {
+        let standIn = try StandIn(in: scratch)
+        let program = standIn.folder.appendingPathComponent("burin")
+        let real = HarnVMBridge.findBurinRuntimeBinary() ?? "/usr/bin/false"
+        try """
+        #!/bin/sh
+        [ "$1" = acp-serve ] && exec /usr/bin/python3 '\(standIn.script.path)'
+        exec '\(real)' "$@"
+        """.write(to: program, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        let previous = getenv(HarnVMBridge.burinRuntimeOverrideEnv).map { String(cString: $0) }
+        setenv(HarnVMBridge.burinRuntimeOverrideEnv, program.path, 1)
+        addTeardownBlock {
+            if let previous { setenv(HarnVMBridge.burinRuntimeOverrideEnv, previous, 1) } else { unsetenv(HarnVMBridge.burinRuntimeOverrideEnv) }
+        }
+        let fixture = standIn.folder.appendingPathComponent("replies.jsonl")
+        try #"{"id":"any","scope":"default","consume":"sticky","match":"*","text":"ok"}"#
+            .write(to: fixture, atomically: true, encoding: .utf8)
+        let manager = ConversationManager()
+        manager.configure(apiKey: "", projectRoot: project("one").path)
+        TestbenchRunSettingsStore.shared.configure(projectRoot: project("one").path)
+        TestbenchRunSettingsStore.shared.setMockFixturePath(fixture.path)
+        TestbenchRunSettingsStore.shared.setMode(.mock)
+        addTeardownBlock { @MainActor in
+            manager.cancelCurrentOperation()
+            manager.workspaceRuntime.retire()
+            standIn.endPrograms()
+        }
+        return (manager, standIn)
+    }
 
     private func project(_ name: String) -> URL { scratch.appendingPathComponent(name) }
 
@@ -174,16 +287,23 @@ final class FolderTrustTakenAwayTests: XCTestCase {
     }
 
     /// Nothing new starts, the command ends, and the person sees why.
-    private func expectStopped(_ reply: Reply, line: UInt = #line) async throws {
-        await expect("the reply stops", line: line) { !reply.manager.isProcessing }
-        XCTAssertTrue(reply.toldWhy, "nobody is told why", line: line)
-        let calls = reply.calls
+    private func expectStopped(_ replies: Reply..., line: UInt = #line) async throws {
+        await expect("the reply stops", line: line) { replies.allSatisfy { !$0.manager.isProcessing } }
+        let calls = replies.map(\.calls)
+        await expect("its command and tool server end", within: 2, line: line) {
+            replies.allSatisfy(\.standIn.areProgramsGone)
+        }
         // Burin gives a reply that ignores the stop a few seconds.
-        await expect("its command ends", line: line) { !reply.bridge.isRunning }
-        let output = reply.output
+        XCTAssertTrue(replies.allSatisfy(\.bridge.isRunning), "they ended only because the reply did", line: line)
+        await expect("the reply's own program ends", line: line) { replies.allSatisfy { !$0.bridge.isRunning } }
+        let output = replies.map(\.output)
         try await Task.sleep(for: .milliseconds(500))
-        XCTAssertEqual(reply.output, output, "the command went on", line: line)
-        XCTAssertEqual(reply.calls, calls, "a call was answered after the stop", line: line)
+        XCTAssertEqual(replies.map(\.output), output, "a command went on", line: line)
+        XCTAssertEqual(replies.map(\.calls), calls, "a call was answered after the stop", line: line)
+        for reply in replies {
+            XCTAssertTrue(reply.toldWhy, "nobody is told why", line: line)
+            XCTAssertEqual(reply.standIn.programs.count, 2, line: line)
+        }
     }
 
     private func expectRunning(_ reply: Reply, line: UInt = #line) async throws {
@@ -194,9 +314,15 @@ final class FolderTrustTakenAwayTests: XCTestCase {
         XCTAssertFalse(reply.toldWhy, line: line)
     }
 
-    private func expect(_ what: String, line: UInt = #line, _ isTrue: () -> Bool) async {
-        let end = Date().addingTimeInterval(30)
+    private func expect(
+        _ what: String, within seconds: TimeInterval = 30, line: UInt = #line, _ isTrue: () -> Bool
+    ) async {
+        let end = Date().addingTimeInterval(seconds)
         while !isTrue(), Date() < end { try? await Task.sleep(for: .milliseconds(50)) }
         XCTAssertTrue(isTrue(), what, line: line)
     }
+}
+
+private extension ConversationManager {
+    var isToldWhy: Bool { entries.contains { $0.text.contains("no longer trusted") } }
 }
