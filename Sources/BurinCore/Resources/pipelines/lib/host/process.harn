@@ -8,6 +8,7 @@ import { SchemaContract, schema_contract, schema_contract_check } from "std/sche
 import { validation_issue, validation_rule } from "std/schema"
 import { as_dict, as_list } from "../types/coerce"
 import { ProcessSandboxRefusal, SandboxNetworkGrants } from "../types/process-sandbox"
+import { host_folder_is_trusted } from "./folder-trust"
 import {
   GIT_READ_ONLY_VARIABLE,
   host_process_environment_policy,
@@ -424,12 +425,7 @@ fn host_process_lift_git_limits(harness: ProcessHostContext, params: dict) -> di
   if inherited_settings == "" {
     return params
   }
-  const trusted = try {
-    host_call("session.workspace_trusted", {root: host_process_default_cwd(harness)}) ?? false
-  } catch {
-    false
-  }
-  return if trusted == true {
+  return if host_folder_is_trusted(harness.env, host_process_default_cwd(harness)) {
     without_git_read_only_limits(params, inherited_settings)
   } else {
     params

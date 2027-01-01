@@ -7,11 +7,15 @@ import {
   project_topology_from_value,
   scan_result_from_value,
 } from "../types/host-adapter"
+import { host_folder_is_trusted } from "./folder-trust"
 import { host_metadata_get } from "./metadata"
-import { host_read_text } from "./workspace"
+import { host_project_root, host_read_text } from "./workspace"
 
 /** Project facts do not load prompt rendering or workflow policy. */
 pub fn load_scan_result(harness: Harness) -> ScanResult? {
+  if !host_folder_is_trusted(harness.env, host_project_root(harness)) {
+    return nil
+  }
   const raw = try {
     host_read_text(harness, ".burin/index/scan-result.json")
   } catch {

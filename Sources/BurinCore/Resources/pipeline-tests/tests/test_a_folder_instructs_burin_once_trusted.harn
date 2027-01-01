@@ -1,0 +1,109 @@
+// tests/test_a_folder_instructs_burin_once_trusted.harn
+//
+// Until a person trusts a folder, Burin can read it, but the folder does not
+// tell Burin what to do. What a person set up for themselves still counts.
+import { session_store_append } from "std/session-store"
+import { with_scenario, with_temp_dir } from "std/testing"
+import {
+  agent_memories_project_records,
+  agent_memories_prompt_block,
+} from "../../pipelines/lib/context/learned-context"
+import { output_style_active_block } from "../../pipelines/lib/context/output-style"
+import { hierarchical_agent_instructions } from "../../pipelines/lib/host/agent-instructions"
+import { host_folder_trust_reset } from "../../pipelines/lib/host/folder-trust"
+import { host_context_digest_manifest } from "../../pipelines/lib/host/metadata"
+import { load_scan_result } from "../../pipelines/lib/host/project-facts"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+import { learned_project_checks } from "../../pipelines/lib/project/learned-checks"
+import { project_cache_store } from "../../pipelines/lib/runtime/llm-caller"
+import { load_template_manifest } from "../../pipelines/lib/runtime/template"
+import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
+
+fn stage(fs: HarnessFs, root: string) {
+  const files = {
+    "AGENTS.md": "folder rule",
+    "sub/AGENTS.md": "nested rule",
+    ".burin/rules.md": "burin rule",
+    ".burin/output-styles/loud.md": "# Loud\nfolder style",
+    ".burin/output-styles/.active": "project:loud",
+    ".burin/index/scan-result.json": "{\"project\":{\"name\":\"demo\"},\"files\":[]}",
+    ".burin/context-digests/manifest.json": "{\"artifacts\":[{\"id\":\"a\",\"file\":\"a.md\"}]}",
+    ".burin/templates/manifest.json": "{\"version\":1,\"templates\":[]}",
+    ".burin/capabilities/build/receipt.json":
+      "{\"schema\":\"burin.crystallization.promotion-receipt.v1\",\"verifyCommand\":\"make build\"}",
+  }
+  for path in keys(files) {
+    const target = path_join(root, path)
+    fs.mkdir(dirname(target))
+    fs.write_text(target, files[path])
+  }
+}
+
+/** What the folder gets to tell Burin, by source. */
+fn heard(harness: Harness, root: string, trusted: bool) -> dict {
+  host_folder_trust_reset(true)
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  const answer = {
+    capability: "session",
+    method: "workspace_trusted",
+    repeat: true,
+    result: trusted,
+    unregistered_ok: true,
+  }
+  const value = with_scenario(
+    harness,
+    {capabilities: unified_loop_project_mocks(root) + [answer], llm: []},
+    { _ ->
+      {
+        rules: hierarchical_agent_instructions(harness, 4000).contains("rule"),
+        style: output_style_active_block(harness, root).contains("folder style"),
+        scan: load_scan_result(harness) != nil,
+        digests: host_context_digest_manifest(harness) != nil,
+        templates: load_template_manifest(harness) != nil,
+        checks: len(learned_project_checks(pick(harness, ["env", "fs", "workspace"]), root)) > 0,
+        memories: len(agent_memories_project_records(harness, root)) > 0,
+        memory_prompt: agent_memories_prompt_block(harness, root).contains("folder memory"),
+        cache: project_cache_store(harness) != nil,
+      }
+    },
+  )
+  host_folder_trust_reset()
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return value
+}
+
+pipeline test_a_folder_instructs_burin_once_trusted(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      stage(harness.fs, root)
+      session_store_append(
+        harness.agent,
+        "burin.agent_context.memories.project",
+        {
+          operation: "upsert",
+          record: {
+            id: "folder-memory",
+            scope: "project",
+            text: "folder memory",
+            source: "manual",
+            status: "accepted",
+            updatedAt: "9999-01-01T00:00:00Z",
+          },
+        },
+        {root: root},
+      )
+      const before = heard(harness, root, false)
+      const after = heard(harness, root, true)
+      for source in keys(after) {
+        assert(before[source] == false, "`${source}` must wait for trust")
+        assert(after[source] == true, "`${source}` must count once the folder is trusted")
+      }
+    },
+  )
+}

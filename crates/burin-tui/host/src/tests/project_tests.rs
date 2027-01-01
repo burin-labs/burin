@@ -18,6 +18,7 @@ use super::{host_call, responder, EnvGuard};
 #[test]
 fn metadata_round_trips_build_gotchas_with_hierarchical_resolve() {
     let dir = TempDir::new().unwrap();
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
     let r = responder(dir.path());
 
     let set = host_call(
@@ -76,6 +77,7 @@ fn metadata_round_trips_build_gotchas_with_hierarchical_resolve() {
 #[test]
 fn metadata_get_without_namespace_returns_all_namespaces() {
     let dir = TempDir::new().unwrap();
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
     let r = responder(dir.path());
 
     host_call(
@@ -114,6 +116,7 @@ fn metadata_get_without_namespace_returns_all_namespaces() {
 #[test]
 fn metadata_set_merges_fields_and_removes_null_fields_like_the_ide() {
     let dir = TempDir::new().unwrap();
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
     let r = responder(dir.path());
     for value in [
         json!({"languageServers": [{"languageId": "vendor", "command": "vendor-lsp", "fileExtensions": ["vendor"]}]}),
@@ -255,6 +258,14 @@ fn metadata_set_bare_string_stores_under_namespace_key() {
         "project.metadata_set",
         json!({ "dir": ".", "namespace": "note", "value": "hello" }),
     );
+    let held = host_call(
+        &r,
+        "project.metadata_get",
+        json!({ "dir": ".", "namespace": "note" }),
+    );
+    assert_eq!(held, Value::Null, "saved notes wait for trust");
+
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
     let got = host_call(
         &r,
         "project.metadata_get",
@@ -287,6 +298,7 @@ fn metadata_set_rejects_missing_namespace_instead_of_writing_an_empty_key() {
 #[test]
 fn metadata_get_surfaces_malformed_state_as_a_host_error() {
     let dir = TempDir::new().unwrap();
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
     let shard = dir.path().join(".harn/metadata/facts/entries.json");
     std::fs::create_dir_all(shard.parent().unwrap()).unwrap();
     std::fs::write(shard, b"not json").unwrap();
@@ -305,6 +317,7 @@ fn metadata_get_surfaces_malformed_state_as_a_host_error() {
 #[test]
 fn metadata_set_shadows_ancestor_at_most_specific_dir() {
     let dir = TempDir::new().unwrap();
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
     let r = responder(dir.path());
 
     host_call(

@@ -286,6 +286,12 @@ final class HarnHostServerTests: XCTestCase {
                 ])
             ])
         ]))
+        let folder = server.context.projectRoot
+        WorkspaceTrustStore.shared.forget(projectRoot: folder)
+        let held = try await server.handleRequest(request)
+        XCTAssertNil(held["resolved"]?.objectValue?["setupFileContents"], "saved notes wait for trust")
+
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: folder)
         let result = try await server.handleRequest(request)
 
         XCTAssertEqual(result["origin_dir"]?.stringValue, "tests/unit")

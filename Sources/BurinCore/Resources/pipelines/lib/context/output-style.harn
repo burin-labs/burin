@@ -1,3 +1,4 @@
+import { host_folder_is_trusted } from "../host/folder-trust"
 import {
   host_file_exists,
   host_list_entries,
@@ -60,6 +61,9 @@ fn output_style_read(harness: Harness, scope: string, id: string, workspace_root
 }
 
 fn output_style_active_selection(harness: Harness, workspace_root: string) -> dict? {
+  if !host_folder_is_trusted(harness.env, workspace_root) {
+    return nil
+  }
   const active_path = path_join(output_style_root(harness.fs, "project", workspace_root), ".active")
   if !host_file_exists(harness, active_path) {
     return nil
@@ -109,7 +113,12 @@ fn output_style_records_for_scope(harness: Harness, scope: string, workspace_roo
 }
 
 fn output_style_first_available(harness: Harness, workspace_root: string) -> dict? {
-  for scope in ["project", "user"] {
+  const scopes = if host_folder_is_trusted(harness.env, workspace_root) {
+    ["project", "user"]
+  } else {
+    ["user"]
+  }
+  for scope in scopes {
     const records = output_style_records_for_scope(harness, scope, workspace_root)
     if len(records) > 0 {
       return records[0]

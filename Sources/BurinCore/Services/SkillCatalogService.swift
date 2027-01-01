@@ -116,7 +116,10 @@ public final class SkillCatalogService: @unchecked Sendable {
     }
 
     public func enumerate() -> [SkillCatalogEntry] {
-        discover(includeBody: true, includeProjectSources: true)
+        discover(
+            includeBody: true,
+            includeProjectSources: WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot().path)
+        )
     }
 
     func skills(includeBody: Bool, includeProjectSources: Bool) -> [BurinSkill] {

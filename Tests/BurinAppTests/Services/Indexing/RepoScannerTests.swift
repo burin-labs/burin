@@ -355,6 +355,8 @@ final class RepoScannerTests: XCTestCase {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         try encoder.encode(cached).write(to: URL(fileURLWithPath: ScanResultCache.persistedPath(projectRoot: root)))
+        XCTAssertNil(ScanResultCache.loadLastKnown(projectRoot: root), "a saved scan waits for trust")
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root)
         try "let later = 2\n".write(
             toFile: (root as NSString).appendingPathComponent("later.swift"),
             atomically: true,

@@ -10,12 +10,13 @@ import {
 // ProjectEnrichment, and ProjectLifecycle.
 import { as_int, parse_json_or_nil } from "../types/coerce"
 import { ScanResult, scan_result_from_value } from "../types/host-adapter"
+import { host_folder_is_trusted } from "./folder-trust"
 import {
   host_context_digest_manifest,
   host_context_digests_are_usable,
   host_metadata_get,
 } from "./metadata"
-import { host_file_exists, host_list_entries, host_read_text } from "./workspace"
+import { host_file_exists, host_list_entries, host_project_root, host_read_text } from "./workspace"
 
 // ── Enrichment targets ──────────────────────────────────────────────
 /** One bounded file excerpt used to ground enrichment. */
@@ -489,6 +490,9 @@ pub fn metadata_ready_state(store: dict) -> string {
  * writes into the new path via `ContextDigestGenerator`.
  */
 pub fn ensure_skills_exist(harness: Harness) -> int {
+  if !host_folder_is_trusted(harness.env, host_project_root(harness)) {
+    return 0
+  }
   if !host_context_digests_are_usable() {
     return as_int(harness.project.generate_skills({}))
   }
@@ -524,6 +528,9 @@ pub fn ensure_skills_exist(harness: Harness) -> int {
 // ── Helpers ─────────────────────────────────────────────────────────
 /** Load and normalize the persisted scanner artifact at its owning boundary. */
 pub fn load_scan_result_for_enrichment(harness: Harness) -> ScanResult? {
+  if !host_folder_is_trusted(harness.env, host_project_root(harness)) {
+    return nil
+  }
   const text = host_read_text(harness, ".burin/index/scan-result.json")
   guard text else {
     return nil

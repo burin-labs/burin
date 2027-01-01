@@ -34,7 +34,7 @@ final class WorkspaceTrustReadinessTests: XCTestCase {
         XCTAssertEqual(concern.cause, .workspaceTrustNotGranted)
         XCTAssertEqual(
             concern.summary,
-            "This folder is read-only. Burin can read it but will not run commands or change files."
+            "This folder is read-only. Burin can read it, but it does not tell Burin what to do, and Burin will not run commands or change files."
         )
         XCTAssertTrue(concern.remedy.contains("connected services"))
         XCTAssertTrue(concern.remedy.contains("permission rules"))

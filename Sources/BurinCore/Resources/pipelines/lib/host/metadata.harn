@@ -5,6 +5,7 @@ import { as_dict, as_list } from "../types/coerce"
 //
 // Harn-owned metadata wrappers plus Burin host surfaces for outline and skills.
 import { host_ast_symbols } from "./ast"
+import { host_folder_is_trusted } from "./folder-trust"
 pub import {
   MetadataSnapshotStats,
   MetadataValues,
@@ -15,7 +16,7 @@ pub import {
 } from "./metadata-snapshot"
 import { host_metadata_snapshot_get } from "./metadata-snapshot"
 import { read_project_intake_status } from "./project-intake"
-import { host_file_exists, host_read_text } from "./workspace"
+import { host_file_exists, host_project_root, host_read_text } from "./workspace"
 
 /** Fixed inspection receipt normalized from the raw metadata host response. */
 pub struct MetadataInspectResult {
@@ -481,6 +482,9 @@ fn context_digest_skill_result(
 
 /** Load the generated context-digest manifest from the project workspace. */
 pub fn host_context_digest_manifest(harness: Harness) -> ContextDigestManifest? {
+  if !host_folder_is_trusted(harness.env, host_project_root(harness)) {
+    return nil
+  }
   const raw = host_read_text(harness, ".burin/context-digests/manifest.json")
   guard raw else {
     return nil
