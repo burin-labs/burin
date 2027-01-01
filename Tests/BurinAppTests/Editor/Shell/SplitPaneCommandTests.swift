@@ -169,8 +169,9 @@ final class SplitPaneCommandTests: XCTestCase {
             ("trimmed by the model", "    a()\n    b()\n", "x()\n    y()", "    x()\n    y()\n"),
             ("moved left", "    a()\n    b()\n", "x()\ny()", "    x()\n    y()\n"),
             ("a block moved left", "    a()\n", "if x {\n    y()\n\n}", "    if x {\n        y()\n\n    }\n"),
-            ("a block without an end moved left", "    a()\n", "if x:\n    y()", "    if x:\n        y()\n"),
-            ("only the first line of a block moved", "    a()\n", "if x:\n        y()", "    if x:\n        y()\n"),
+            ("a YAML list", "    a: 1\n", "items:\n    - a\n    - b", "    items:\n    - a\n    - b\n"),
+            ("two cases in a row", "    a()\n", "case 1:\n    case 2:\n        y()", "    case 1:\n    case 2:\n        y()\n"),
+            ("only the first line of a switch moved", "    a()\n", "switch x {\n    case 1:\n        y()\n    }", "    switch x {\n    case 1:\n        y()\n    }\n"),
             ("tabs moved left", "\ta()\n\tb()\n", "if x {\n\ty()\n}", "\tif x {\n\t\ty()\n\t}\n"),
             ("moved part of the way", "    a()\n    b()\n", "  x()\n  y()", "    x()\n    y()\n"),
             ("text at the left edge", "    a(\"\"\"\ntext\n    \"\"\")\n", "x(\"\"\"\ntext\n    \"\"\")", "    x(\"\"\"\ntext\n    \"\"\")\n"),
@@ -184,18 +185,34 @@ final class SplitPaneCommandTests: XCTestCase {
             ("Windows line breaks", "  a()\r\n  b()\r\n", "x()\n  y()", "  x()\r\n  y()\r\n"),
             ("a part of a line in such a file", "a()", "x()\ny()", "x()\r\ny()")
         ]
+        try await check(cases, in: right)
+    }
+
+    /// Only there does a colon say that the next line must be indented further.
+    func testAPythonBlockThatMovedLeftIsIndentedAgain() async throws {
+        try await check([
+            ("moved left", "    a()\n", "if x:\n    y()", "    if x:\n        y()\n"),
+            ("only the first line moved", "    a()\n", "if x:\n        y()", "    if x:\n        y()\n"),
+            ("a comment", "    a()\n", "# Steps:\n    y()", "    # Steps:\n    y()\n"),
+            ("a dictionary", "    \"a\": 1,\n", "\"a\":\n    1,", "    \"a\":\n    1,\n")
+        ], in: document("script.py"))
+    }
+
+    private func check(
+        _ cases: [(what: String, code: String, answer: String, edited: String)], in document: DocumentModel
+    ) async throws {
         let pane = split.focusedPane
         for (what, code, answer, edited) in cases {
             let isWindowsFile = edited.contains("\r\n")
             let above = isWindowsFile ? "above\r\n" : "above\n", below = "below"
-            right.change(to: above + code + below, basedOn: right.content)
+            document.change(to: above + code + below, basedOn: document.content)
             let edits = InlineEditService(documents: documents, split: split) { _, _ in answer }
             let range = NSRange(location: above.utf16.count, length: code.utf16.count)
-            edits.request(.init(instruction: "", code: code, range: range), in: pane, of: right)
-            await TestWait.until("the end of the request") { edits.state(in: pane, of: right) != .writing }
-            guard case .ready(let result) = edits.state(in: pane, of: right) else { XCTFail(what); continue }
-            edits.accept(result, in: pane, of: right)
-            XCTAssertEqual(Array(right.content.utf8), Array((above + edited + below).utf8), "\(what): \(right.content.debugDescription)")
+            edits.request(.init(instruction: "", code: code, range: range), in: pane, of: document)
+            await TestWait.until("the end of the request") { edits.state(in: pane, of: document) != .writing }
+            guard case .ready(let result) = edits.state(in: pane, of: document) else { XCTFail(what); continue }
+            edits.accept(result, in: pane, of: document)
+            XCTAssertEqual(Array(document.content.utf8), Array((above + edited + below).utf8), "\(what): \(document.content.debugDescription)")
         }
     }
 

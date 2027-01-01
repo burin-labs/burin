@@ -93,7 +93,10 @@ final class InlineEditService: ObservableObject {
             var code = ""
             var problem: String?
             do {
-                code = Self.fit(try await write(request, filePath), inPlaceOf: request.code, lineBreak: lineBreak)
+                code = Self.fit(
+                    try await write(request, filePath), inPlaceOf: request.code, lineBreak: lineBreak,
+                    isPython: LanguageRegistry.shared.language(forPath: filePath)?.id == "python"
+                )
             } catch { problem = error.localizedDescription }
             guard !Task.isCancelled, let self else { return }
             // Shown as an edit, an empty answer would delete the code.
@@ -155,7 +158,7 @@ final class InlineEditService: ObservableObject {
     /// The answer in place of `code`. Models put fences around it and leave off
     /// the white space at its ends; kept that way, the first line would move
     /// left and the line below would join the last. Empty if there is no code.
-    private static func fit(_ answer: String, inPlaceOf code: String, lineBreak: String) -> String {
+    private static func fit(_ answer: String, inPlaceOf code: String, lineBreak: String, isPython: Bool) -> String {
         let code = code.replacingOccurrences(of: "\r\n", with: "\n")
         let answer = withoutFences(answer.replacingOccurrences(of: "\r\n", with: "\n"), unlessIn: code)
         guard let start = answer.firstIndex(where: { !$0.isWhitespace }),
@@ -169,7 +172,9 @@ final class InlineEditService: ObservableObject {
         let blankLines = before.lastIndex(of: "\n").map { before[...$0] } ?? ""
         let indentation = before.dropFirst(blankLines.count)
         let edited: String
-        if let moved = movedBack(answer[lineStart...end], to: commonIndentation(of: code[...]) ?? indentation, firstLine: indentation) {
+        if let moved = movedBack(
+            answer[lineStart...end], to: commonIndentation(of: code[...]) ?? indentation, firstLine: indentation, isPython: isPython
+        ) {
             edited = moved
         } else if answer[lineStart..<start].hasPrefix(indentation) {
             // An answer that is indented further was meant to be.
@@ -182,7 +187,7 @@ final class InlineEditService: ObservableObject {
 
     /// The answer with all its lines indented like the chosen ones, if the model
     /// moved them all to the left. Nil if at most the first line lost anything.
-    private static func movedBack(_ answer: Substring, to indentation: Substring, firstLine: Substring) -> String? {
+    private static func movedBack(_ answer: Substring, to indentation: Substring, firstLine: Substring, isPython: Bool) -> String? {
         func isLess(_ line: Substring, than other: Substring) -> Bool {
             let own = line.prefix(while: \.isWhitespace)
             return own.count < other.count && other.hasPrefix(own)
@@ -190,13 +195,21 @@ final class InlineEditService: ObservableObject {
         let lines = answer.split(separator: "\n", omittingEmptySubsequences: false)
         let later = lines.dropFirst().filter { !$0.allSatisfy(\.isWhitespace) }
         guard let first = lines.first, let second = later.first, isLess(first, than: firstLine) else { return nil }
-        // The body of a block is indented further than the line that opens it,
-        // which it would not be if only that line moved.
-        let isBodyLevel = first.last.map { ":{([".contains($0) } == true
+        // A Python block has no end that shows the move, but its body must be
+        // indented further than the line that opens it. In other languages a
+        // line after a colon may stay at the same level.
+        let isBodyLevel = isPython && opensPythonBlock(first)
             && second.prefix(while: \.isWhitespace).count <= firstLine.count
         guard isBodyLevel || later.contains(where: { isLess($0, than: indentation) }) else { return nil }
         let own = commonIndentation(of: answer)?.count ?? 0
         return lines.map { $0.allSatisfy(\.isWhitespace) ? $0 : indentation + $0.dropFirst(own) }.joined(separator: "\n")
+    }
+
+    private static func opensPythonBlock(_ line: Substring) -> Bool {
+        let words: Set = [
+            "async", "case", "class", "def", "elif", "else", "except", "finally", "for", "if", "match", "try", "while", "with"
+        ]
+        return line.last == ":" && words.contains(String(line.drop(while: \.isWhitespace).prefix(while: \.isLetter)))
     }
 
     /// What every line that is not blank starts with. Nil if all are blank.
