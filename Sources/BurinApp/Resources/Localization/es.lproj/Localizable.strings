@@ -1276,7 +1276,7 @@
 "Files: %lld" = "Archivos: %1$lld";
 "Files: %lld, +%lld / -%lld" = "Archivos: %1$lld, +%2$lld / -%3$lld";
 "Fill %lld/%lld" = "Rellenar %1$lld/%2$lld";
-"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day." = "Completa los espacios en las descripciones del repositorio. Desactivado de forma predeterminada; las llamadas al modelo están limitadas a $0.25 por proyecto cada día.";
+"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model." = "Completa los espacios en las descripciones del repositorio. Desactivado de forma predeterminada; las llamadas al modelo están limitadas a $0.25 por proyecto cada día. Al abrir un proyecto de confianza, los nombres de archivo, las rutas y fragmentos breves se envían al modelo elegido.";
 "Filter" = "Filtrar";
 "Filter files..." = "Filtrar archivos...";
 "Filter locals" = "Filtrar locales";
@@ -3942,7 +3942,7 @@
 "Live rule diagnostics" = "Diagnósticos de reglas en vivo";
 "Run workspace rule packs as inline diagnostics and quick fixes." = "Ejecuta los paquetes de reglas del espacio de trabajo como diagnósticos en línea y correcciones rápidas.";
 "Fill gaps with a model" = "Completar huecos con un modelo";
-"Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac." = "Desactivado hasta que lo actives. Los modelos en la nube reciben fragmentos breves de archivos; los modelos locales se quedan en este Mac.";
+"Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac." = "Desactivado hasta que lo actives. Al abrir un proyecto de confianza, los nombres de archivo, las rutas y fragmentos breves se envían al modelo elegido. Los modelos locales se quedan en este Mac.";
 "Keep for this project" = "Conservar para este proyecto";
 "Don’t keep" = "No conservar";
 "Not kept yet" = "Aún no conservada";

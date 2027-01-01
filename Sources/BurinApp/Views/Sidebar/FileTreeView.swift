@@ -283,6 +283,10 @@ struct FileTreeView: View {
         .onReceive(NotificationCenter.default.publisher(for: .fileBlurbSettingsChanged)) { _ in
             blurbSettingsSequence += 1
         }
+        .onChange(of: fileSystem.workspaceTrustLevel) { _, _ in
+            // Model captions start with trust and stop without it.
+            blurbSettingsSequence += 1
+        }
         .task(id: blurbRefreshKey) {
             do {
                 try await Task.sleep(nanoseconds: 250_000_000)

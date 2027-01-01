@@ -1276,7 +1276,7 @@
 "Files: %lld" = "파일: %1$lld";
 "Files: %lld, +%lld / -%lld" = "파일: %1$lld개, +%2$lld / -%3$lld";
 "Fill %lld/%lld" = "%1$lld/%2$lld 채우기";
-"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day." = "저장소 설명의 빈칸을 채웁니다. 기본적으로 꺼져 있으며, 모델 호출은 프로젝트당 하루 $0.25로 제한됩니다.";
+"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model." = "저장소 설명의 빈칸을 채웁니다. 기본적으로 꺼져 있으며, 모델 호출은 프로젝트당 하루 $0.25로 제한됩니다. 신뢰하는 프로젝트를 열면 파일 이름, 경로, 짧은 발췌가 선택한 모델로 전송됩니다.";
 "Filter" = "필터";
 "Filter files..." = "파일 필터링...";
 "Filter locals" = "로컬 필터링";
@@ -3942,7 +3942,7 @@
 "Live rule diagnostics" = "실시간 규칙 진단";
 "Run workspace rule packs as inline diagnostics and quick fixes." = "작업 공간 규칙 팩을 인라인 진단과 빠른 수정으로 실행합니다.";
 "Fill gaps with a model" = "빈 부분을 모델로 채우기";
-"Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac." = "켜기 전까지는 꺼져 있습니다. 클라우드 모델은 짧은 파일 발췌를 받고, 로컬 모델은 이 Mac에서만 실행됩니다.";
+"Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac." = "켜기 전까지는 꺼져 있습니다. 신뢰하는 프로젝트를 열면 파일 이름, 경로, 짧은 발췌가 선택한 모델로 전송됩니다. 로컬 모델은 이 Mac에서만 실행됩니다.";
 "Keep for this project" = "이 프로젝트에 유지";
 "Don’t keep" = "유지 안 함";
 "Not kept yet" = "아직 유지 안 함";
