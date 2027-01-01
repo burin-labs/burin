@@ -71,6 +71,7 @@ extension CodeEditorView {
             isFocusedPane: isFocusedPane,
             onFocus: onFocus,
             gutterData: gutterData,
+            selection: selection,
             highlighter: highlighter,
             lineIndex: lineIndex
         )

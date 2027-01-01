@@ -131,7 +131,7 @@ final class AgentFollowState: ObservableObject {
         return recorded
     }
 
-    func open(_ observation: AgentFollowObservation) {
+    func open(_ observation: AgentFollowObservation, isFromPerson: Bool = false) {
         currentObservation = observation
         // Without its chat there is no window to show the file in.
         guard let conversation else { return }
@@ -141,7 +141,8 @@ final class AgentFollowState: ObservableObject {
             userInfo: [
                 "filePath": observation.filePath,
                 "source": "agent_follow",
-                "toolCallID": observation.toolCallID
+                "toolCallID": observation.toolCallID,
+                Notification.isFromPerson: isFromPerson
             ]
         )
         guard let line = observation.line else { return }

@@ -300,7 +300,6 @@
 "Accepting…" = "正在接受…";
 "Accessibility" = "辅助功能";
 "Accessibility needs" = "无障碍需求";
-"Account" = "账户";
 "Acknowledgements" = "致谢";
 "Act auto" = "自动执行";
 "Act with approval" = "经批准后执行";
@@ -357,7 +356,6 @@
 "Add your %@ API key in Settings to use this model." = "在“设置”中添加你的 %1$@ API 密钥以使用此模型。";
 "Added" = "已添加";
 "Adding…" = "正在添加…";
-"Adds a Live / Replay / Mock bar to the agent panel for deterministic runs. It stays visible whenever a non-live mode is active." = "为代理面板添加 Live / Replay / Mock 栏，以支持确定性运行。只要非实时模式处于活动状态，它就会保持可见。";
 "Adds the Personas picker to the agent panel. Personas are saved agent setups you can reuse. A referenced persona always shows, even when this is off." = "为代理面板添加 Personas 选择器。Personas 是已保存的代理设置，你可以重复使用。即使关闭此项，被引用的 persona 也会始终显示。";
 "Adjust the filters above to see more entries." = "调整上方筛选条件以查看更多条目。";
 "Admin merge" = "管理员合并";
@@ -371,15 +369,11 @@
 "Agent model picker" = "代理模型选择器";
 "Agent pane layout" = "代理窗格布局";
 "Agent response complete." = "代理响应已完成。";
-"Agent run mode" = "代理运行模式";
 "Agent sessions" = "代理会话";
-"Agent testbench controls" = "代理测试台控制";
 "Agent timeline" = "代理时间线";
 "Agent tokens" = "代理 tokens";
 "Agent transcript" = "代理转录";
 "Agent-first mode" = "智能体优先模式";
-"Agents off" = "代理已关闭";
-"Agents ready" = "代理已就绪";
 "Agents will populate this timeline as they make autonomy decisions." = "代理将在做出自主决策时填充此时间线。";
 "All" = "全部";
 "All (%lld)" = "全部（%1$lld）";
@@ -418,7 +412,6 @@
 "Analyze conventions" = "分析约定";
 "Analyze now" = "立即分析";
 "Analyze requested." = "已请求分析。";
-"Annotations" = "注释";
 "Answer" = "回答";
 "Answer with selected choices" = "使用所选选项回答";
 "Anthropic" = "Anthropic";
@@ -673,20 +666,15 @@
 "Child" = "子级";
 "Child tool operations" = "子工具操作";
 "Child tools" = "子工具";
-"Choose %@" = "选择%1$@";
 "Choose %@ and add prompt to message" = "选择 %1$@ 并将提示添加到消息中";
-"Choose Mock Fixture" = "选择模拟夹具";
-"Choose Replay Tape" = "选择回放磁带";
 "Choose System, Light, or Dark color scheme." = "选择系统、浅色或深色配色方案。";
 "Choose a linked worktree, create a new worktree, or open git actions" = "选择一个已链接的工作树，创建一个新的工作树，或打开 git 操作";
-"Choose a mock LLM fixture." = "选择一个模拟 LLM 夹具。";
 "Choose a model" = "选择模型";
 "Choose a model size and how much time it spends reasoning." = "选择模型大小以及它用于推理的时间。";
 "Choose a model to continue." = "选择一个模型以继续。";
 "Choose a name before creating this file on disk." = "在磁盘上创建此文件之前请选择一个名称。";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "选择一个预设，以控制默认显示哪些编辑器功能。你可以在下方覆盖单独的功能。";
 "Choose a project folder to start browsing files" = "选择一个项目文件夹以开始浏览文件";
-"Choose a replay tape." = "选择一条回放磁带。";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "选择一个任务以查看其时间线、结果摘要和生成的工件。";
 "Choose an open file tab that is hidden beyond the tab bar" = "选择一个隐藏在标签栏之外的已打开文件标签";
 "Choose template" = "选择模板";
@@ -823,7 +811,6 @@
 "Connect or run an MCP server, then refresh the catalog." = "连接或运行 MCP 服务器，然后刷新目录。";
 "Connect to this Burin server?" = "连接到此 Burin 服务器？";
 "Connected" = "已连接";
-"Connected agents: %lld" = "已连接的代理：%1$lld";
 "Connected as %@" = "已作为 %1$@ 连接";
 "Connected locally" = "已本地连接";
 "Connecting..." = "正在连接...";
@@ -1136,7 +1123,6 @@
 "Edit files yourself with AI guidance and review" = "在 AI 指导和审阅下自行编辑文件";
 "Edit jumps" = "编辑跳转";
 "Edit keybindings.json" = "编辑 keybindings.json";
-"Edit path" = "编辑路径";
 "Edit source code. Multi-cursor selections are announced as they change." = "编辑源代码。多光标选择在变化时会播报。";
 "Edit the file name before the first save" = "在首次保存前编辑文件名";
 "Edit with Assistant..." = "使用助手编辑...";
@@ -1273,7 +1259,6 @@
 "Failed to launch the Harn binary: %@" = "无法启动 Harn 二进制文件：%1$@";
 "Failed to load execution evidence." = "无法加载执行证据。";
 "Failed to load timeline." = "无法加载时间线。";
-"Failed to prepare replay fixture: %@" = "无法准备 replay fixture：%1$@";
 "Failed to query trust records." = "无法查询 trust 记录。";
 "Failed to stage: %@" = "无法暂存：%1$@";
 "Failed to start orchestrator: %@" = "无法启动 orchestrator：%1$@";
@@ -1320,7 +1305,6 @@
 "Findings" = "发现";
 "Fingerprint" = "指纹";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "精确请求的指纹。重放的调用必须与之匹配。点击可复制。";
-"Finish editing path" = "完成编辑路径";
 "Finish or stop the current run before forgetting its history." = "在忘记其历史记录之前，请先完成或停止当前运行。";
 "Finish setup without opening the demo project" = "完成设置而不打开演示项目";
 "Finished" = "已完成";
@@ -1572,7 +1556,6 @@
 "Invalid GitHub API URL" = "无效的 GitHub API URL";
 "Invalid HITL MCP response payload." = "无效的 HITL MCP 响应载荷。";
 "Invalid HITL notification payload." = "无效的 HITL 通知载荷。";
-"Invalid JSON on line %lld." = "第 %1$lld 行的 JSON 无效。";
 "Invalid regex" = "无效的正则表达式";
 "Invalid remote pointer URL." = "无效的远程指针 URL。";
 "Invalid response from GitHub" = "来自 GitHub 的响应无效";
@@ -1659,7 +1642,6 @@
 "Lines %lld-%lld" = "第 %1$lld-%2$lld 行";
 "Lines %lld–%lld" = "行 %1$lld–%2$lld";
 "Listening on device" = "在设备上监听";
-"Live" = "实时";
 "Ln %lld" = "第 %1$lld 行";
 "Ln %lld, Col %lld" = "第 %1$lld 行，第 %2$lld 列";
 "Load skill" = "加载技能";
@@ -1766,9 +1748,6 @@
 "Missing approval" = "缺少审批";
 "Missing bundled HITL MCP server script." = "缺少捆绑的 HITL MCP 服务器脚本。";
 "Missing manifest secret env vars: %@" = "清单中缺失的机密环境变量：%1$@";
-"Mock" = "模拟";
-"Mock LLM fixture not found." = "未找到用于模拟的 LLM 测试夹具。";
-"Mock fixture" = "模拟夹具";
 "Modal" = "模态";
 "Mode" = "模式";
 "Model" = "模型";
@@ -1874,7 +1853,6 @@
 "No activity yet" = "尚无活动";
 "No agent sessions yet" = "尚无代理会话";
 "No agent-authored workflow proposals waiting for review." = "没有等待审核的代理撰写的工作流提案。";
-"No annotations on this event." = "此事件没有注释。";
 "No approval blockers or dead-lettered events." = "没有批准阻塞项或已死信的事件。";
 "No artifacts recorded for this delegated task." = "此委派任务没有记录的工件。";
 "No auto-learned preferences saved yet." = "尚未保存任何自动学习的偏好设置。";
@@ -1950,7 +1928,6 @@
 "No pending changes" = "无待处理更改";
 "No pending fragments" = "没有待处理的片段";
 "No pending handoffs" = "无待处理交接";
-"No pending overlay writes at this point." = "此时没有待处理的覆盖写入。";
 "No pending permission requests." = "暂无待处理的权限请求。";
 "No pending requests" = "无待处理请求";
 "No personas available" = "没有可用的角色";
@@ -2213,7 +2190,6 @@
 "Output tokens" = "输出 token";
 "Outside spend" = "外部支出";
 "Outside the workspace" = "工作区外";
-"Overlay Diff" = "覆盖差异";
 "Override" = "覆盖";
 "Override drain decision" = "覆盖 drain 决策";
 "Override executable-file filtering and keep breakpoint controls enabled in docs, config, and other non-executable files." = "覆盖可执行文件过滤，并在文档、配置和其他非可执行文件中保持断点控制启用。";
@@ -2256,7 +2232,6 @@
 "Path:" = "路径：";
 "Pause" = "暂停";
 "Pause all panes" = "暂停所有窗格";
-"Pause teaching replay" = "暂停教学回放";
 "Pause to evaluate" = "暂停以进行评估";
 "Paused" = "已暂停";
 "Paused for subagent input" = "因子代理输入而暂停";
@@ -2305,7 +2280,6 @@
 "Planned action" = "计划中的操作";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "当代理运行完成、失败或被取消时播放轻微的系统声音。";
 "Play sound" = "播放声音";
-"Play teaching replay" = "播放教学回放";
 "Port" = "端口";
 "Pre-flight" = "预检";
 "Predicate" = "谓词";
@@ -2338,7 +2312,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "隐私已允许；这并不确认模型可达。";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "隐私：建议提示会发送到 %1$@；请查看提供商的数据政策。";
 "Privacy: suggestions stay on this machine." = "隐私：建议将保留在此机器上。";
-"Pro" = "专业版";
 "Proactive environment suggestions" = "主动式环境建议";
 "Probe Typecheck Selection" = "探测类型检查选择";
 "Probe facts" = "探测事实";
@@ -2458,7 +2431,6 @@
 "Refresh conventions" = "刷新约定";
 "Refresh policy" = "刷新策略";
 "Refresh pull requests" = "刷新拉取请求";
-"Refresh replay tapes" = "刷新回放磁带";
 "Refresh skill catalog" = "刷新技能目录";
 "Region" = "区域";
 "Regular expression" = "正则表达式";
@@ -2551,9 +2523,6 @@
 "Replay event" = "重放事件";
 "Replay failed." = "重放失败。";
 "Replay of" = "回放自";
-"Replay tape" = "回放磁带";
-"Replay tape has no LLM records." = "重放磁带没有 LLM 记录。";
-"Replay tape not found." = "未找到重放磁带。";
 "Reply" = "回复";
 "Reply..." = "回复...";
 "Repo" = "仓库";
@@ -2974,12 +2943,10 @@
 "Sibling-project detection" = "同级项目检测";
 "Side effects" = "副作用";
 "Side-effect ceiling" = "副作用上限";
-"Sign in to enable Pro features" = "登录以启用 Pro 功能";
-"Sign in to sync your settings across devices." = "登录以在设备之间同步你的设置。";
 "Allow online AI?" = "允许使用在线 AI？";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "在线 AI 会接收您的问题及随附的文件。您可以在“设置”中更改此选项。";
 "Allow online AI" = "允许使用在线 AI";
-"Use AI paid for by Burin during the beta." = "测试期间使用由 Burin 付费的 AI。";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "使用您用自己的密钥设置的模型提供方。费用由各提供方直接向您收取。";
 "Keep AI requests on this Mac." = "仅在此 Mac 上处理 AI 请求。";
 "More privacy choices" = "更多隐私选项";
 "Signer fingerprint" = "签名者指纹";
@@ -3155,7 +3122,6 @@
 "Task / prompt" = "任务 / 提示";
 "Task title is required." = "任务标题为必填项。";
 "Tasks" = "任务";
-"Teaching Frame" = "教学框架";
 "Team" = "团队";
 "Teardown command" = "拆除命令";
 "Teardown commands" = "拆除命令";
@@ -3172,8 +3138,6 @@
 "Test command" = "测试命令";
 "Test commands" = "测试命令";
 "Test run" = "测试运行";
-"Testbench annotation header is invalid." = "Testbench 注释头无效。";
-"Testbench annotation record is invalid." = "Testbench 注释记录无效。";
 "Testing…" = "正在测试…";
 "Tests run: %lld" = "已运行测试：%1$lld";
 "Tests: %lld" = "测试：%1$lld";
@@ -3261,7 +3225,6 @@
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "此姿态拒绝所选模型：目录记录显示它会使用 API 流量进行训练，而且没有提供停止该行为的控制项。请选择其他模型发送请求。";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "此项目推荐扩展（%1$lld）：%2$@。打开“扩展”→“市场”以查看。";
 "This project requires the following tools:" = "此项目需要以下工具：";
-"This recording has an invalid event." = "此录制包含无效事件。";
 "This recording is empty." = "此录制为空。";
 "This recording kept only a fingerprint of the request, not the request itself." = "此记录仅保留了请求的指纹，而不是请求本身。";
 "This recording's header is invalid." = "此录制的标题无效。";
@@ -3707,7 +3670,6 @@
 "validation ok" = "验证通过";
 "value" = "值";
 "via %@, %@" = "通过 %1$@，%2$@";
-"vtime" = "vtime";
 "waiting for remote graph…" = "正在等待远程图谱…";
 "warning" = "警告";
 "workspace, %@" = "工作区，%1$@";
@@ -3922,18 +3884,13 @@
 "Type a check for this task, such as a test that fails today." = "请为此任务输入检查，例如目前会失败的测试。";
 "Passed before the agent worked" = "智能体工作前已通过";
 "Permissions & privacy" = "权限与隐私";
-"Calls" = "调用";
-"Teaching" = "教学";
 "Model call" = "模型调用";
 "No call ran live, so there are no new answers to compare." = "没有调用实时运行，因此没有可比较的新回答。";
-"More for these runs" = "这些运行的更多操作";
 "Close the new run form" = "关闭新运行表单";
 "See every call, edit its prompt text, and replay with your edits." = "查看每个调用，编辑其提示文本，并使用你的修改重放。";
 "Click prompt text below to edit it." = "点击下方的提示文本即可编辑。";
 "Open run" = "打开运行";
 "This run has no model calls." = "此运行没有模型调用。";
-"Show its events" = "显示其事件";
-"Show runs as" = "运行显示方式";
 "Call details" = "调用详情";
 "%lld prompt files" = "%lld 个提示文件";
 "Removed lines are the original's; added lines are the replay's." = "删除的行来自原始运行，新增的行来自重放。";
@@ -4003,6 +3960,10 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "无法删除“%@”。它仍保存在这台 Mac 上。";
 "“%@” could not be renamed." = "无法重命名“%@”。";
 "Loading messages…" = "正在加载消息…";
+"This project uses prepared answers, not a model." = "此项目使用预先准备的回答，而不是模型。";
+"Use a real model" = "使用真实模型";
+"No file with prepared answers is set." = "未设置包含预先准备的回答的文件。";
+"The file with prepared answers is missing." = "缺少包含预先准备的回答的文件。";
 "The assistant is still working" = "助手仍在工作";
 "The reply being written now will stop." = "正在撰写的回复将停止。";
 "Stop Reply" = "停止回复";

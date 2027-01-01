@@ -42,13 +42,9 @@ const TARGETS: Target[] = [
     source: "harn-protocol.rs",
     destination: "crates/burin-tui/protocol/src/harn_protocol_generated.rs",
   },
-  {
-    source: "harn-protocol.ts",
-    destination: "burin-portal/src/generated/harn-protocol.ts",
-  },
 ]
 
-// Swift, Rust, and TypeScript artifacts share this single-line header (see
+// Swift and Rust artifacts share this single-line header (see
 // `crates/harn-cli/src/commands/dump_protocol_artifacts.rs`). We verify the
 // downloaded text starts with it before vendoring to catch accidental
 // substitutions (404 HTML pages, wrong-tag tarballs, etc).

@@ -18,16 +18,13 @@ extension TemplateDiscovery {
         library: TemplateLibrary,
         provider: LLMProviderInfo
     ) async {
-        var samplesByLanguage: [String: [(dir: String, content: String)]] = [:]
+        var samplesByLanguage: [String: [(dir: String, path: String)]] = [:]
 
         for (dir, files) in testDirs + sourceDirs {
             guard let path = files.first else { continue }
             let ext = URL(fileURLWithPath: path).pathExtension
             let lang = LanguageConfigRegistry.shared.config(forExtension: ext)?.id ?? ext
-            let fullPath = (projectRoot as NSString).appendingPathComponent(path)
-            guard let content = try? String(contentsOfFile: fullPath, encoding: .utf8) else { continue }
-            let truncated = content.components(separatedBy: "\n").prefix(60).joined(separator: "\n")
-            samplesByLanguage[lang, default: []].append((dir, truncated))
+            samplesByLanguage[lang, default: []].append((dir, path))
         }
 
         for (language, samples) in samplesByLanguage {
@@ -49,15 +46,9 @@ extension TemplateDiscovery {
 
     private func extractTemplatesViaLLM(
         language: String,
-        samples: [(dir: String, content: String)],
+        samples: [(dir: String, path: String)],
         provider: LLMProviderInfo
     ) async -> [(Template, String)] {
-        var renderedSamples = ""
-        for (dir, content) in samples.prefix(5) {
-            renderedSamples += "### \(dir)\n```\n\(content)\n```\n\n"
-        }
-        let samplesText = renderedSamples
-
         let runner = LightweightPipelineRunner(
             projectRoot: projectRoot,
             extraEnvironment: [
@@ -69,7 +60,8 @@ extension TemplateDiscovery {
             pipeline: "oneshot/template-discovery",
             input: .dict([
                 "language": .string(language),
-                "samples": .string(samplesText)
+                // The pipeline reads the files, because it knows the path rules.
+                "files": .list(samples.prefix(5).map { .dict(["dir": .string($0.dir), "path": .string($0.path)]) })
             ])
         )) ?? ""
 

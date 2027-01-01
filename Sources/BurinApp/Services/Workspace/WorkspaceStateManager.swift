@@ -29,6 +29,7 @@ struct WorkspaceState: Codable, Sendable {
     var showMinimap: Bool
     var splitPanes: [SplitPaneState]?
     var pinnedTabPaths: [String]?
+    var previewTabPath: String?
     var tabStates: [TabState]?
     var openCanvasIds: [String]?
     var activeCanvasId: String?

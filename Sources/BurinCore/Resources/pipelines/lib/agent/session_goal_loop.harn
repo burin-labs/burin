@@ -27,13 +27,56 @@ fn latest_delivered_steer(agent: HarnessAgent, session_id: string) -> dict? {
   return latest
 }
 
-/** The saved goal's model-facing context, or "" when no goal is active. */
-pub fn session_goal_context(fs: HarnessFs, goal: dict?, include_verify: bool) -> string {
+const CURRENT_REQUEST_OBJECTIVE: string = "the current request, as the person wrote it."
+
+/**
+ * The saved goal's model-facing context, or "" when no goal is active.
+ *
+ * Seeding a check for a turn without a goal stores the whole request as the
+ * objective. `request` is what the model already reads as the person's message;
+ * a goal with the same words points to it instead of printing it again.
+ */
+pub fn session_goal_context(
+  fs: HarnessFs,
+  goal: dict?,
+  include_verify: bool,
+  request: string = "",
+) -> string {
+  const asked = request.trim()
+  if asked && to_string(goal?.objective ?? "").trim() == asked {
+    const current = render_goal_pin_for(
+      fs,
+      goal,
+      GoalPinOptions {include_verify: include_verify, objective_text: CURRENT_REQUEST_OBJECTIVE},
+    )
+    return "Goal context for the current request:\n${current}"
+  }
   const body = render_goal_pin_for(fs, goal, GoalPinOptions {include_verify: include_verify})
   if !body {
     return ""
   }
   return "Earlier session goal context:\n${body}"
+}
+
+/** `request` while the session still holds it word for word, or "" once it was compacted away. */
+pub fn request_still_in_session(
+  agent: HarnessAgent,
+  session_id: string,
+  request: string,
+) -> string {
+  const asked = request.trim()
+  const held = agent_session_messages(agent, session_id).any(
+    { message ->
+      const content = message?.content
+      const texts = if type_of(content) == "list" {
+        content.map({ block -> to_string(block?.text ?? "") }).to_list()
+      } else {
+        [to_string(content ?? "")]
+      }
+      return message?.role == "user" && texts.any({ text -> text.contains(asked) })
+    },
+  )
+  return held ? request : ""
 }
 
 fn session_goal_context_slot(session_id: string) -> string {
@@ -54,8 +97,9 @@ pub fn deliver_session_goal_context(
   session_id: string,
   goal: dict?,
   include_verify: bool,
+  request: string = "",
 ) -> nil {
-  const context = session_goal_context(harness.fs, goal, include_verify)
+  const context = session_goal_context(harness.fs, goal, include_verify, request)
   if !context {
     return nil
   }
@@ -156,6 +200,7 @@ pub fn run_session_goal_loop(
     options.session_id,
     original,
     include_verify,
+    message,
   )
   const current = options
     + {
@@ -172,6 +217,7 @@ pub fn run_session_goal_loop(
           options.session_id,
           get_session_goal(harness.agent, goal_id),
           include_verify,
+          request_still_in_session(harness.agent, options.session_id, message),
         )
         return verdict
       },
