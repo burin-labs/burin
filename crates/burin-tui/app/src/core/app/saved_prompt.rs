@@ -57,6 +57,7 @@ impl App {
         // Asked once: the answer, an error, or the time limit ends it.
         pending.save = PromptSave::Stored(None);
         let ticket = pending.ticket;
+        let echoed_message_id = pending.echoed_message_id.clone();
         let request = self.session_id.as_ref().map(|session_id| {
             transport.request(
                 burin_tui_protocol::method::SESSION_TRUNCATE,
@@ -65,8 +66,11 @@ impl App {
         });
         match request {
             Some(Ok(id)) => {
-                self.pending_command_responses
-                    .insert(id, PendingCommandResponse::TakeBackPrompt { ticket });
+                let pending = PendingCommandResponse::TakeBackPrompt {
+                    ticket,
+                    echoed_message_id,
+                };
+                self.pending_command_responses.insert(id, pending);
             }
             _ => super::super::actions::finish_take_back(self, ticket, false),
         }

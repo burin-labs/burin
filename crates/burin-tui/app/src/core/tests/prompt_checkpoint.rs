@@ -695,6 +695,13 @@ fn esc_takes_a_stored_message_out_of_the_history_first() {
         assert_eq!(user_bubbles(&app, "run the tests"), usize::from(!gone));
         assert_eq!(app.view().unanswered, !gone);
         assert!(!app.turn_in_flight());
+
+        // An answer that comes too late still says what the history holds.
+        if removed.is_none() {
+            app.handle_command_response(&request, &serde_json::json!({}));
+            assert_eq!(user_bubbles(&app, "run the tests"), 0);
+            assert_eq!(app.composer.text(), "");
+        }
     }
 }
 

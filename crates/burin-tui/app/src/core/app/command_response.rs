@@ -44,6 +44,7 @@ pub enum PendingCommandResponse {
     /// Removing a stored message the person took back.
     TakeBackPrompt {
         ticket: u64,
+        echoed_message_id: String,
     },
     CanonicalForkHistory(canonical_fork::CanonicalForkRequest),
     ForkSession,
