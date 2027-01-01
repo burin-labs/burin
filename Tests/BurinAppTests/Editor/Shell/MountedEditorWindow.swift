@@ -40,7 +40,8 @@ final class MountedEditorWindow {
         ))
         window = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800),
-            styleMask: [.titled, .resizable], backing: .buffered, defer: true
+            // Made now, though never shown: a click is sent to a window by its number.
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
         window.contentView = hosting

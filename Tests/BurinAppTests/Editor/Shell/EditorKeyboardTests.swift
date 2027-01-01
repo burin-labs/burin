@@ -83,6 +83,18 @@ final class EditorKeyboardTests: XCTestCase {
         XCTAssertEqual(window.services.selection.path, window.path("main.go"), "the tab ignored the click")
     }
 
+    func testADoubleClickKeepsAPreviewTab() throws {
+        try openWindow()
+        try chooseInSidebar("other.go")
+        try chooseInSidebar("third.go")
+        TestWait.until("the preview tab replaced") { self.frameOfTab("other.go") == nil }
+
+        try send([.leftMouseDown, .leftMouseUp], toTab: "third.go")
+        try send([.leftMouseDown, .leftMouseUp], toTab: "third.go", clickCount: 2)
+        try chooseInSidebar("other.go")
+        XCTAssertNotNil(frameOfTab("third.go"), "the double click did not keep the tab")
+    }
+
     func testTypingGoesToTheTabLeftWhenOneCloses() throws {
         try openWindow(showing: ["main.go", "other.go"])
         NotificationCenter.default.post(name: .closeTab, object: nil)
@@ -91,8 +103,7 @@ final class EditorKeyboardTests: XCTestCase {
 
     func testTypingGoesToAFileChosenInTheSidebar() throws {
         try openWindow()
-        TestWait.until("the file in the sidebar") { !self.elements(L10n.Accessibility.file("other.go")).isEmpty }
-        _ = elements(L10n.Accessibility.file("other.go")).first?.accessibilityPerformPress()
+        try chooseInSidebar("other.go")
         try expectTypingGoesTo("other.go")
     }
 
@@ -106,8 +117,8 @@ final class EditorKeyboardTests: XCTestCase {
     func testTypingGoesToADefinitionInAnotherFile() throws {
         try openWindow()
         editorShowing("main.go")?.editorCoordinator?.editorActionHandler?(.openFile(path: window.path("other.go"), line: 3))
-        TestWait.until("the definition's line") { self.editorShowing("other.go")?.selectedRange().location == 17 }
-        try expectTypingGoesTo("other.go", at: 17)
+        TestWait.until("the definition's line") { self.editorShowing("other.go")?.selectedRange().location == 15 }
+        try expectTypingGoesTo("other.go", at: 15)
     }
 
     func testAFileComesBackWithItsCaret() throws {
@@ -193,7 +204,8 @@ final class EditorKeyboardTests: XCTestCase {
     private func openWindow(showing names: [String] = ["main.go"]) throws {
         AccessibilityProbe.enable()
         window = try MountedEditorWindow(files: [
-            "main.go": "func alpha() {}\n\n\nfunc beta() {}\n", "other.go": "package other\n\n\nfunc gamma() {}\n"
+            "main.go": "func alpha() {}\n\n\nfunc beta() {}\n", "other.go": "package other\n\n\nfunc gamma() {}\n",
+            "third.go": "package third\n"
         ]) { directory in
             let bin = directory.appendingPathComponent("bin")
             try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
@@ -215,10 +227,17 @@ final class EditorKeyboardTests: XCTestCase {
         return AccessibilityProbe.elements(label, in: window.hosting)
     }
 
+    private func chooseInSidebar(_ name: String) throws {
+        let label = L10n.Accessibility.file(name)
+        TestWait.until("the file in the sidebar") { !self.elements(label).isEmpty }
+        _ = elements(label).first?.accessibilityPerformPress()
+        TestWait.until(name) { self.editorShowing(name) != nil }
+    }
+
     private func click(_ tab: String) throws { try send([.leftMouseDown, .leftMouseUp], toTab: tab) }
 
     /// Each drag event is 30 points further down, off the tab bar.
-    private func send(_ types: [NSEvent.EventType], toTab name: String) throws {
+    private func send(_ types: [NSEvent.EventType], toTab name: String, clickCount: Int = 1) throws {
         let host = try XCTUnwrap(window.hosting.window)
         TestWait.until("the tab") { self.frameOfTab(name) != nil }
         let tab = try XCTUnwrap(frameOfTab(name))
@@ -227,13 +246,13 @@ final class EditorKeyboardTests: XCTestCase {
             if type == .leftMouseDragged { place.y -= 30 }
             host.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
                 with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: clickCount, pressure: 1
             )))
             window.settle(0.1)
         }
     }
 
-    /// The tab is the topmost place with the file's name.
+    /// The breadcrumbs and the sidebar show the name too, below the tab bar.
     private func frameOfTab(_ name: String) -> CGRect? {
         func search(_ node: Any) -> [CGRect] {
             guard let node = node as? NSObject, node.responds(to: #selector(NSView.accessibilityChildren)) else { return [] }
@@ -242,7 +261,9 @@ final class EditorKeyboardTests: XCTestCase {
             return (isNamed ? [element.accessibilityFrame()] : []) + (element.accessibilityChildren() ?? []).flatMap(search)
         }
         window.hosting.layoutSubtreeIfNeeded()
-        return search(window.hosting).max { $0.midY < $1.midY }
+        guard let host = window.hosting.window else { return nil }
+        let top = host.convertToScreen(window.hosting.convert(window.hosting.bounds, to: nil)).maxY
+        return search(window.hosting).first { $0.width > 0 && top - $0.midY < WorkbenchHeader.height }
     }
 
     private func views<View: NSView>(_ type: View.Type) -> [View] {
@@ -284,7 +305,8 @@ final class EditorKeyboardTests: XCTestCase {
 
     private func typeTheStartOfAName(in editor: NativeEditorTextView) {
         editor.window?.makeFirstResponder(editor)
-        editor.insertText("alph", replacementRange: NSRange(location: (editor.string as NSString).length, length: 0))
+        editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+        editor.insertText("\nalph", replacementRange: NSRange(location: NSNotFound, length: 0))
     }
 
     private func showCompletions() throws -> NativeCodeEditorView.Coordinator {
