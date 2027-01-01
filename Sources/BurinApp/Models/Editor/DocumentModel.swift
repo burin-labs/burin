@@ -217,8 +217,8 @@ class DocumentModel: ObservableObject {
         didSet {
             hasMergeConflictMarkers = GitConflictResolver.hasConflictMarkers(content)
             differsFromDisk = !content.isSameText(as: savedContent)
-            history.record(from: oldValue, to: content, by: editorBeingRead)
-            textSource = editorBeingRead
+            history.record(from: oldValue, to: content, by: editor)
+            textSource = editor
             contentChangedAt = Date()
             didChange.send()
         }
@@ -226,7 +226,6 @@ class DocumentModel: ObservableObject {
     /// The editor `content` last came from; nil after a reload, a format or an
     /// agent's edit. Two panes can show one file.
     private(set) weak var textSource: AnyObject?
-    private var editorBeingRead: AnyObject?
     private(set) var contentChangedAt = Date.distantPast
 
     /// Sent as soon as `content` has changed. Editors listen to this and do not
@@ -236,14 +235,16 @@ class DocumentModel: ObservableObject {
     /// Every change to `content`, as steps to take back.
     var undoManager: UndoManager { history.undoManager }
     private let history = DocumentHistory()
+    /// Who is typing the change being made.
+    private weak var editor: AnyObject?
 
     /// `base` is the text the writer started from. If the document has moved on
     /// since, both changes are kept. An editor names itself, so that what is
     /// typed in it makes one undo step.
     func change(to text: String, basedOn base: String, by editor: AnyObject? = nil) {
-        editorBeingRead = editor
+        self.editor = editor
+        defer { self.editor = nil }
         content = base.isSameText(as: content) ? text : TextMerge.merge(base: base, mine: text, theirs: content)
-        editorBeingRead = nil
     }
 
     /// Formats the saved file. Where the person typed meanwhile, their text wins.

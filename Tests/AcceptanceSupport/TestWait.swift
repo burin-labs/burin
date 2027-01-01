@@ -71,10 +71,15 @@ public enum TestWait {
         return last
     }
 
+    /// One turn of the main run loop, for work tied to a turn, such as closing an undo
+    /// group. It waits for nothing: use `until` or `steady` for anything that takes time.
+    @MainActor
+    public static func oneTurn() { turn(0.002) }
+
     /// `run(until:)` returns at once when the loop has nothing to wait on.
     @MainActor
-    private static func turn() {
-        let end = Date().addingTimeInterval(0.01)
+    private static func turn(_ length: TimeInterval = 0.01) {
+        let end = Date().addingTimeInterval(length)
         repeat { RunLoop.main.run(until: end) } while Date() < end
     }
 

@@ -599,15 +599,7 @@ final class DocumentLossTests: XCTestCase {
         XCTAssertFalse(document.hasUnsavedChanges, line: line)
     }
 
-    /// Lets the editors take in what changed. That is queued on the main run
-    /// loop, and can queue more once.
-    private func settle() {
-        for _ in 0..<2 {
-            let ran = expectation(description: "what was queued has run")
-            RunLoop.main.perform { ran.fulfill() }
-            wait(for: [ran], timeout: 60)
-        }
-    }
+    private func settle() { TestWait.oneTurn() }
 
     /// A text view and its coordinator, with an undo history as in a window.
     @MainActor
