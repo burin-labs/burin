@@ -112,8 +112,6 @@ struct RunConfigMenuEntries: View {
         if configManager.configurations.isEmpty {
             Text(L10n.RunConfigurations.noConfigurations)
         } else {
-            // A picker, because the app's own checkbox style would replace a
-            // toggle's system mark.
             Picker(L10n.RunConfigurations.title, selection: Binding(
                 get: { currentId },
                 set: { if let id = $0 { configManager.selectConfiguration(id: id) } }

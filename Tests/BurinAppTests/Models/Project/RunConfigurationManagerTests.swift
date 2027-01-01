@@ -120,6 +120,23 @@ final class RunConfigurationManagerTests: XCTestCase {
         XCTAssertEqual(manager.configurations.first { $0.name == "npm: build" }?.type, .run)
     }
 
+    func testSavedConfigurationsAreNeverMerged() async throws {
+        try #"{"scripts": {"build": "tsc"}}"#.write(
+            toFile: (tempDir as NSString).appendingPathComponent("package.json"), atomically: true, encoding: .utf8
+        )
+        let saving = RunConfigurationManager(configDirectory: runConfigDir, detectConfigurations: { _ in [] })
+        await saving.loadForProject(tempDir)
+        saving.addConfiguration(RunConfiguration(name: "Build", command: "npm run build"))
+        saving.addConfiguration(RunConfiguration(
+            name: "Build for release", command: "npm run build", environmentVariables: ["NODE_ENV": "production"]
+        ))
+
+        let manager = RunConfigurationManager(configDirectory: runConfigDir)
+        await manager.loadForProject(tempDir)
+
+        XCTAssertEqual(manager.configurations.map(\.name), ["Build", "Build for release"])
+    }
+
     func testTheMenuMarksTheConfigurationThatRuns() throws {
         guard #available(macOS 14.4, *) else { throw XCTSkip("NSHostingMenu needs macOS 14.4") }
         let manager = RunConfigurationManager(configDirectory: runConfigDir)

@@ -74,9 +74,12 @@ struct BurinToggleStyle: ToggleStyle {
             shape.fill(isOn ? BurinColors.accent : BurinColors.surfaceSubtle)
             shape.stroke(isOn ? Color.clear : BurinColors.border, lineWidth: BurinControlTokens.borderWidth)
             if isOn {
-                Image(systemName: "checkmark")
-                    .font(.system(size: side * CGFloat(BurinControlTokens.checkboxGlyphRatio), weight: .bold))
-                    .foregroundStyle(Color.white)
+                // A menu marks a chosen toggle itself and takes the first image
+                // here for the entry's icon. It doesn't look inside a mask.
+                Color.white.mask {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: side * CGFloat(BurinControlTokens.checkboxGlyphRatio), weight: .bold))
+                }
             }
         }
         .frame(width: side, height: side)

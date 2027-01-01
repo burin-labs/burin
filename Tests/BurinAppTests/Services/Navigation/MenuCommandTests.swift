@@ -107,6 +107,22 @@ final class MenuCommandTests: XCTestCase {
         XCTAssertFalse(window.didClose)
     }
 
+    /// The app's checkbox would bring a second checkmark, in place of the
+    /// entry's own icon.
+    func testAChosenToggleKeepsItsIconBesideTheSystemMark() throws {
+        guard #available(macOS 14.4, *) else { throw XCTSkip("NSHostingMenu needs macOS 14.4") }
+        let menu = NSHostingMenu(rootView: ForEach([true, false], id: \.self) { isOn in
+            Toggle(isOn: .constant(isOn)) { Label("Follow", systemImage: "scope") }
+        }.toggleStyle(.burinCheckbox))
+        menu.delegate?.menuNeedsUpdate?(menu)
+        menu.update()
+
+        XCTAssertEqual(menu.items.map(\.state), [.on, .off])
+        let icons = menu.items.map { $0.image?.accessibilityDescription }
+        XCTAssertNotNil(icons[1])
+        XCTAssertEqual(icons[0], icons[1])
+    }
+
     // MARK: - Reading menus
 
     private func items(_ content: some View) throws -> [Item] {
