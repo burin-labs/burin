@@ -89,6 +89,7 @@ import {
   assistant_unavailable_service_lines,
   private_workspace_mode_lines_for_input,
 } from "./assistant"
+import { begin_change_consent_turn } from "./change-consent"
 import { unified_loop_auto_compact_policy } from "./compaction-policy"
 import { completion_message_guidance } from "./completion-guidance"
 import { render_agent_loop_dry_run } from "./dry-run-render"
@@ -1090,6 +1091,7 @@ pub fn run_turn(
       // predecessor's goal is retired first; Harn closes the mark at the run's end.
       begin_session_goal_turn(harness.agent, session_id, input)
       begin_task_intent_turn(harness, session_id)
+      begin_change_consent_turn(harness, session_id, message)
       return run_session_turn(
         harness,
         message,

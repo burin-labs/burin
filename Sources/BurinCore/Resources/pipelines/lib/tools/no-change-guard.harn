@@ -3,13 +3,18 @@
 // "Don't change anything" is a limit on dispatch. The task-intent classifier
 // decides what the person's latest words mean; this file only applies it, so a
 // person who says it mid-run is obeyed from the next tool call on. An
-// unclassified request limits nothing.
+// unclassified request limits nothing. Where a person can answer, a request that
+// leaves it open is asked about before the first change (change-consent.harn).
 import { shell_command_from_argv } from "std/command"
 import { GitCommandRequest, git_command_plan } from "std/git"
+import { host_pipeline_input } from "../host/runtime"
+import { person_allows_changes } from "../runtime/change-consent"
 import {
   active_task_intent,
+  task_intent_confident,
   task_intent_forbids_file_changes,
   task_intent_needs_shell_or_network,
+  task_intent_requires_workspace_write,
 } from "../runtime/task-intent"
 import { tool_annotations_registry } from "./annotations"
 import {
@@ -42,6 +47,48 @@ fn with_limit_for_worker(fs: HarnessFs, call: dict, arg: string) -> dict {
 /** The refusal the model reads, naming what was not done. */
 fn no_change_refusal(fs: HarnessFs, action: string) -> string {
   return fs.render_prompt("prompts/no-change-guard/refused.harn.prompt", {action: action}).trim()
+}
+
+fn not_agreed_refusal(fs: HarnessFs, action: string) -> string {
+  return fs.render_prompt("prompts/no-change-guard/not-agreed.harn.prompt", {action: action}).trim()
+}
+
+/** The result a refused call returns in place of its own. */
+fn refused_result(call: dict, message: string, summary: string) -> dict {
+  const tool_name = to_string(call?.tool_name ?? "")
+  return {
+    ok: false,
+    status: "blocked",
+    tool_name: tool_name,
+    tool_call_id: call?.call_id,
+    arguments: burin_tool_args(call),
+    result: message,
+    rendered_result: message,
+    observation: "[result of ${tool_name}]\n${message}\n[end of ${tool_name} result]\n",
+    error: message,
+    error_category: "permission_denied",
+    audit: {
+      summary: summary,
+      layers: [{name: "with_no_change_instruction", status: "refused"}],
+    },
+  }
+}
+
+/**
+ * Whether the person leaves open if files may change and can be asked. A tool
+ * that is no file change for certain (a worker, a connected tool, a program run
+ * for its output) never raises the question.
+ */
+fn must_ask(harness: Harness, intent: dict, call: dict) -> bool {
+  const tool_name = to_string(call?.tool_name ?? "")
+  const changes_files = if tool_name == "run" || tool_name == "git" {
+    command_refusal(tool_name, burin_tool_args(call), true) != nil
+  } else {
+    writes_project_files(tool_annotations_registry()[tool_name] ?? {})
+  }
+  return changes_files && task_intent_confident(intent)
+    && !task_intent_requires_workspace_write(intent)
+    && host_pipeline_input(harness.env)?.question_ui_available == true
 }
 
 /**
@@ -89,6 +136,14 @@ pub fn with_no_change_instruction(harness: Harness) {
     }
     const intent = active_task_intent(harness)
     if !task_intent_forbids_file_changes(intent) {
+      if must_ask(harness, intent, call)
+        && !person_allows_changes(harness, to_string(call?.turn?.session_id ?? "")) {
+        return refused_result(
+          call,
+          not_agreed_refusal(harness.fs, tool_name),
+          "refused: the person did not agree to file changes",
+        )
+      }
       return next(call)
     }
     if worker_arg != nil {
@@ -111,21 +166,6 @@ pub fn with_no_change_instruction(harness: Harness) {
       }
       message = burin_read_only_command_error(harness.fs, reason)
     }
-    return {
-      ok: false,
-      status: "blocked",
-      tool_name: tool_name,
-      tool_call_id: call?.call_id,
-      arguments: burin_tool_args(call),
-      result: message,
-      rendered_result: message,
-      observation: "[result of ${tool_name}]\n${message}\n[end of ${tool_name} result]\n",
-      error: message,
-      error_category: "permission_denied",
-      audit: {
-        summary: "refused: the person said not to change files",
-        layers: [{name: "with_no_change_instruction", status: "refused"}],
-      },
-    }
+    return refused_result(call, message, "refused: the person said not to change files")
   }
 }

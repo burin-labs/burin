@@ -24,10 +24,12 @@ const ANSWER: string = "total adds the numbers."
 
 const STEER: string = "Do not edit any files. Just explain total."
 
-fn classifier_row(id: string, pattern: string, forbids: bool) -> dict {
+const OPEN: string = "total looks wrong"
+
+fn classifier_row(id: string, pattern: string, forbids: bool, requires: bool = !forbids) -> dict {
   const intent = task_intent_fixture(
-    forbids ? "answer" : "workspace_change",
-    !forbids,
+    requires ? "workspace_change" : "answer",
+    requires,
     forbids,
     forbids,
   )
@@ -68,7 +70,7 @@ fn report_row(id: string) -> dict {
 }
 
 /** What a turn did, what it asked the classifier, and which commands it asked the person about. */
-type TurnRecord = {events: list, classified: list<string>, asked: int}
+type TurnRecord = {events: list, classified: list<string>, asked: int, questions: int}
 
 /** Run one scripted turn. `steer` arrives as soon as the first edit settles. */
 fn scripted_turn(
@@ -78,6 +80,7 @@ fn scripted_turn(
   task: string,
   rows: list<dict>,
   steer: string = "",
+  answer: string? = nil,
 ) -> TurnRecord {
   const input = {
     task: task,
@@ -89,6 +92,7 @@ fn scripted_turn(
     },
     completion_judge_provider: "mock",
     completion_judge_model: "mock-judge",
+    question_ui_available: answer != nil,
     task_intent_classifier: {
       enabled: true,
       llm: {provider: "mock", model: "mock-model", schema_retries: 0, repair: {enabled: false}},
@@ -96,13 +100,18 @@ fn scripted_turn(
   }
   const script = [
     classifier_row("forbids", "*<task>*${STEER}*</task>*", true),
+    classifier_row("open", "*${OPEN}*</task>*", false, false),
+    classifier_row("agrees", "*<task>*yes*</task>*", false, false),
     classifier_row("edits", "*", false),
   ]
     + rows
     + [{id: "other", scope: "default", consume: "sticky", match: "*", text: "generic"}]
   return with_scenario(
     harness,
-    {capabilities: unified_loop_project_mocks(root, input)},
+    {
+      capabilities: unified_loop_project_mocks(root, input)
+        + [{capability: "interaction", method: "ask", result: answer, unregistered_ok: true}],
+    },
     { _ ->
       with_llm_mocks(
         harness.llm,
@@ -145,6 +154,9 @@ fn scripted_turn(
               .map({ made -> json_stringify(made.messages).split("<task>").last() ?? "" })
               .to_list(),
             asked: len(activity),
+            questions: len(
+              harness.testing.calls().filter({ made -> made?.capability == "interaction" }).to_list(),
+            ),
           }
         },
       )
@@ -229,6 +241,40 @@ pipeline test_an_edit_after_a_no_change_instruction_is_refused(harness: Harness)
         "a later request to edit must not be held to the earlier instruction",
       )
       assert_eq(later.asked, 1, "without the instruction the same command does ask")
+    },
+  )
+}
+
+pipeline test_yes_to_the_agents_offer_is_not_asked_about_again(harness: Harness) {
+  in_project(
+    harness,
+    { root ->
+      const session_id = "change-offer-" + harness.random.uuid()
+      const offer = {
+        id: "offer",
+        scope: "agent.main",
+        consume: "sticky",
+        match: "*",
+        text: "<user_response>total adds one too many.\n\nShall I fix it?</user_response><done>##DONE##</done>",
+      }
+      const turn = { task, rows ->
+        scripted_turn(harness, root, session_id, task, rows, "", "Only answer")
+      }
+      const asked = turn(
+        "${OPEN}, look at it.",
+        [edit_row("unasked", "first.py"), edit_row("again", "first.py"), offer],
+      )
+      assert_eq(asked.questions, 1, "an unclear request is asked about once")
+      assert_eq(harness.fs.read_text(root + "/first.py"), ORIGINAL)
+      const agreed = turn("yes", [edit_row("agreed", "first.py"), report_row("report")])
+      assert_eq(agreed.questions, 0, "yes answers the agent's own question")
+      assert_eq(harness.fs.read_text(root + "/first.py"), CHANGED)
+      const next = turn(
+        "${OPEN} in second.py too.",
+        [edit_row("next", "second.py"), report_row("report-2")],
+      )
+      assert_eq(next.questions, 1, "the yes was for that request only")
+      assert_eq(harness.fs.read_text(root + "/second.py"), ORIGINAL)
     },
   )
 }

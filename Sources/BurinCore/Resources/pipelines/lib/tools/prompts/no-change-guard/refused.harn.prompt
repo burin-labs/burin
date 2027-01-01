@@ -1,1 +1,1 @@
-Not run: the person asked for no file changes, so `{{ action }}` was refused. Every other way to change files is refused too, so do not try another tool. Answer them now from what you can read. If a change is needed, describe it and let them decide.
+Not run: the person asked for no file changes, so `{{ action }}` was refused. Every other way to change files is refused too, so do not try another tool. Answer them now from what you can read. If a change is needed, describe it and tell them that writing "Go ahead and change the files" allows it.
