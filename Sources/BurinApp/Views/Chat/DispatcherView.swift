@@ -67,8 +67,10 @@ struct DispatcherView: View {
                         },
                         onDelete: { id in
                             let wasActive = chatHistory.activeConversationId == id
-                            chatHistory.deleteConversation(id: id)
-                            if wasActive {
+                            // A running turn would go on writing to the chat.
+                            if wasActive, conversation.isProcessing { conversation.cancelCurrentOperation() }
+                            chatHistory.deleteConversation(id: id) {
+                                guard wasActive else { return }
                                 if let next = chatHistory.activeConversationId {
                                     chatHistory.activeConversationId = nil
                                     DispatcherConversationController.restore(

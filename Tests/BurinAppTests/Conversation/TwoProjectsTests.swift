@@ -26,6 +26,7 @@ final class TwoProjectsTests: XCTestCase {
 
     private var root: URL!
     private var panes: [Pane] = []
+    private var holdsServer = false
 
     override func setUp() async throws {
         try await super.setUp()
@@ -189,6 +190,109 @@ final class TwoProjectsTests: XCTestCase {
             try await waitUntil("the messages of \(name)") { pane.questions == ["Kept in \(name)"] }
         }
         XCTAssertEqual([alpha, beta].map(\.manager.representedSessionID), sessions)
+    }
+
+    // MARK: - Deleting and renaming
+
+    /// The app says that deleting removes the history, so it must not depend on
+    /// the retention setting, which can keep everything for good.
+    func testDeletingAChatRemovesItsMessagesAtOnce() async throws {
+        let alpha = try await open("alpha")
+        try await send("A private question", in: alpha)
+        XCTAssertEqual(try sessions(holding: "A private question", in: alpha).count, 1)
+        alpha.panel.closeChat(try XCTUnwrap(alpha.manager.savedChatID))
+        try await waitUntil("the chat to go") { alpha.history.conversations.isEmpty }
+        await settle(1)
+        XCTAssertEqual(try sessions(holding: "A private question", in: alpha), [])
+        XCTAssertTrue(alpha.questions.isEmpty)
+        XCTAssertNil(alpha.history.failedChange)
+    }
+
+    func testDeletingAChatDuringItsTurnLeavesNothingBehind() async throws {
+        let alpha = try await open("alpha")
+        try await send("First question", in: alpha)
+        let chat = try XCTUnwrap(alpha.manager.savedChatID)
+        XCTAssertTrue(alpha.manager.startTurn("Second question", images: [], contentBlocks: []))
+        try await waitUntil("the turn to start") { alpha.manager.isProcessing }
+        alpha.panel.closeChat(chat)
+        try await waitUntil("the chat to go") { alpha.history.conversation(id: chat) == nil }
+        await settle(3)
+        for question in ["First question", "Second question"] {
+            XCTAssertEqual(try sessions(holding: question, in: alpha), [], question)
+        }
+    }
+
+    func testAChangeTheStoreRefusesIsSaidAndUndone() async throws {
+        let alpha = try await open("alpha")
+        try await send("Keep me", in: alpha)
+        let chat = try XCTUnwrap(alpha.manager.savedChatID)
+        let title = try XCTUnwrap(alpha.history.conversation(id: chat)?.title)
+        let server = alpha.history.sessionServer
+        alpha.history.sessionServer = { _ in throw CocoaError(.fileReadUnknown) }
+
+        alpha.panel.closeChat(chat)
+        try await waitUntil("the refusal") { alpha.history.failedChange != nil }
+        XCTAssertEqual(alpha.history.failedChange?.message, L10n.Sessions.notDeleted(title))
+        XCTAssertNotNil(alpha.history.conversation(id: chat))
+        XCTAssertEqual(alpha.questions, ["Keep me"], "the chat stays on screen")
+        let retry = try XCTUnwrap(alpha.history.failedChange?.retry)
+
+        alpha.history.failedChange = nil
+        alpha.history.renameConversation(id: chat, title: "New name")
+        try await waitUntil("the refusal") { alpha.history.failedChange != nil }
+        XCTAssertEqual(alpha.history.failedChange?.message, L10n.Sessions.notRenamed(title))
+        XCTAssertEqual(alpha.history.conversation(id: chat)?.title, title)
+
+        alpha.history.sessionServer = server
+        retry()
+        try await waitUntil("the chat to go") { alpha.history.conversation(id: chat) == nil }
+        XCTAssertTrue(try stored(in: alpha).isEmpty)
+    }
+
+    /// The project opens again, with a new list, while the old one's change is on
+    /// its way, and then closes. The old change still needs the server.
+    func testReopeningAProjectDoesNotCutOffAnEarlierChange() async throws {
+        let alpha = try await open("alpha")
+        try await send("Delete me", in: alpha)
+        let chat = try XCTUnwrap(alpha.manager.savedChatID)
+        let server = alpha.history.sessionServer
+        holdsServer = true
+        alpha.history.sessionServer = { root in
+            let client = try await server(root)
+            while self.holdsServer { try await Task.sleep(for: .milliseconds(20)) }
+            return client
+        }
+        let old = alpha.history
+        old.deleteConversation(id: chat)
+        try await waitUntil("the server") { await self.serverCount() == 1 }
+        close(alpha)
+        let again = try await open("alpha")
+        XCTAssertFalse(again.history === old)
+        _ = try await again.history.canonicalSessionClient()
+        close(again)
+        await settle(1)
+        let running = await serverCount()
+        XCTAssertEqual(running, 1, "the first window's change still needs it")
+        holdsServer = false
+        try await waitUntil("the chat to go") { try self.sessions(holding: "Delete me", in: again).isEmpty }
+        XCTAssertNil(old.failedChange)
+        try await waitUntil("the server to stop") { await self.serverCount() == 0 }
+    }
+
+    func testAFolderOpenedThroughALinkRemembersItsChat() async throws {
+        let alpha = try await open("alpha")
+        try await send("Older", in: alpha)
+        let older = try XCTUnwrap(alpha.manager.representedSessionID)
+        alpha.history.createConversation(title: "New chat")
+        await settle()
+        try await send("Newer", in: alpha)
+        alpha.history.activeConversationId = alpha.history.conversations.first { $0.canonicalSessionID == older }?.id
+        await settle()
+        close(alpha)
+        panes = []
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("link"), withDestinationURL: alpha.folder)
+        let linked = try await open("link")
+        XCTAssertEqual(linked.history.activeCanonicalSessionID(), older)
     }
 
     // MARK: - Windows

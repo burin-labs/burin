@@ -385,14 +385,18 @@ public struct LocalAgentServerClient: Sendable {
         )
     }
 
-    /// Soft-delete through Harn so retention and search visibility stay owned
-    /// by the canonical store.
-    public func softDeleteCanonicalSession(sessionID: String) async throws {
-        _ = try await sendRaw(
-            method: "DELETE",
-            path: "/v1/session-store/sessions/\(Self.pathComponent(sessionID))",
-            body: nil
-        )
+    /// Remove a session and its messages from the canonical store at once,
+    /// whatever the retention setting. One that is already gone counts as removed.
+    public func deleteCanonicalSession(sessionID: String) async throws {
+        do {
+            _ = try await sendRaw(
+                method: "DELETE",
+                path: "/v1/session-store/sessions/\(Self.pathComponent(sessionID))/hard_delete",
+                body: nil
+            )
+        } catch LocalAgentServerError.requestFailed(statusCode: 404, _) {
+            return
+        }
     }
 
     /// Read Harn's semantic timeline projection. Product clients consume these

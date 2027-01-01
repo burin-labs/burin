@@ -160,14 +160,16 @@ extension ChatHistoryService {
 
     /// The chat a relaunch opens: the one last on screen in this project.
     private func lastOpenSession() -> String? {
-        projectRoot.flatMap { (defaults.dictionary(forKey: Self.lastOpenSessionsKey) as? [String: String])?[$0] }
+        projectRoot.flatMap {
+            (defaults.dictionary(forKey: Self.lastOpenSessionsKey) as? [String: String])?[ProjectServices.key($0)]
+        }
     }
 
     func rememberOpenChat() {
         guard let projectRoot, let session = conversations.first(where: { $0.id == activeConversationId })?.canonicalSessionID,
               session != lastOpenSession() else { return }
         var sessions = defaults.dictionary(forKey: Self.lastOpenSessionsKey) as? [String: String] ?? [:]
-        sessions[projectRoot] = session
+        sessions[ProjectServices.key(projectRoot)] = session
         defaults.set(sessions, forKey: Self.lastOpenSessionsKey)
     }
 

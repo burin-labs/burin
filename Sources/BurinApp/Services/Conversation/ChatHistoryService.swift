@@ -374,6 +374,8 @@ final class ChatHistoryService: ObservableObject {
     var defaults: UserDefaults = .standard
     /// Replaceable so a test can make the session server fail to start.
     var sessionServer: @MainActor (String) async throws -> LocalAgentServerClient = CompanionWorkspaces.canonicalClient
+    /// A change the person asked for that the store did not take.
+    @Published var failedChange: FailedChange?
     /// Set when a resumable recent conversation is detected on project open
     @Published var resumableConversationId: UUID?
 
@@ -382,7 +384,9 @@ final class ChatHistoryService: ObservableObject {
     let projectRoot: String?
     private(set) var isLoaded = false
     private var loading: Task<Void, Never>?
-    private var writes = 0
+    /// Changes on their way, by project: a list made when a project opens again
+    /// shares the server with the one before it.
+    private static var writes: [String: Int] = [:]
     private var stopsServer = false
 
     init(
@@ -433,9 +437,11 @@ final class ChatHistoryService: ObservableObject {
     /// Run a change to the stored chats. The project's server outlives its last
     /// window until every change has an answer.
     func write<Value>(_ change: (LocalAgentServerClient) async throws -> Value) async throws -> Value {
-        writes += 1
+        let project = projectRoot.map(ProjectServices.key) ?? ""
+        Self.writes[project, default: 0] += 1
         defer {
-            writes -= 1
+            let left = Self.writes[project, default: 1] - 1
+            Self.writes[project] = left == 0 ? nil : left
             stopUnusedServer()
         }
         return try await change(canonicalSessionClient())
@@ -453,7 +459,7 @@ final class ChatHistoryService: ObservableObject {
         guard stopsServer, let projectRoot else { return }
         Task {
             // Checked here, after a change made just before the window closed has started.
-            guard stopsServer, writes == 0,
+            guard stopsServer, Self.writes[ProjectServices.key(projectRoot)] == nil,
                   ProjectServices.existing(at: projectRoot)?.hasWindow != true else { return }
             await CompanionWorkspaces.stopServer(projectRoot: projectRoot)
         }
@@ -480,32 +486,38 @@ final class ChatHistoryService: ObservableObject {
         return conv.id
     }
 
-    func deleteConversation(id: UUID) {
-        let history = conversations
-            .first(where: { $0.id == id })?
-            .history
-        let isCanonical = history?.source == .harnProjection
-        let harnSessionID = history?.harnSessionId
-        if isCanonical, let canonicalSessionID = harnSessionID {
-            Task { @MainActor in
-                do {
-                    try await write { try await $0.softDeleteCanonicalSession(sessionID: canonicalSessionID) }
-                    await removeDeletedConversation(id: id)
-                } catch {
-                    chatHistoryLogger.error(
-                        "Harn rejected session deletion for \(canonicalSessionID, privacy: .public): \(error.localizedDescription)"
-                    )
-                }
-            }
-            return
+    struct FailedChange {
+        let message: String
+        let retry: @MainActor () -> Void
+    }
+
+    /// Delete a chat and its stored messages. The chat stays listed until the
+    /// store has removed it; `whenDeleted` runs once it has left the list.
+    func deleteConversation(id: UUID, whenDeleted: @escaping @MainActor () -> Void = {}) {
+        guard let chat = conversation(id: id), let sessionID = chat.canonicalSessionID else {
+            removeRow(id: id)
+            return whenDeleted()
         }
-        removeRow(id: id)
+        let retry: @MainActor () -> Void = { [weak self] in self?.deleteConversation(id: id, whenDeleted: whenDeleted) }
+        Task {
+            do {
+                try await write { try await $0.deleteCanonicalSession(sessionID: sessionID) }
+            } catch {
+                chatHistoryLogger.error(
+                    "Harn rejected session deletion for \(sessionID, privacy: .public): \(error.localizedDescription)"
+                )
+                failedChange = FailedChange(message: L10n.Sessions.notDeleted(chat.title), retry: retry)
+                return
+            }
+            await removeDeletedConversation(id: id, whenDeleted: whenDeleted)
+        }
     }
 
     /// Drop a chat the store has deleted at once, then reload. The reload also
     /// retires any older read that still lists it.
-    func removeDeletedConversation(id: UUID) async {
+    func removeDeletedConversation(id: UUID, whenDeleted: @MainActor () -> Void = {}) async {
         removeRow(id: id)
+        whenDeleted()
         await loadConversations()
     }
 
@@ -556,6 +568,8 @@ final class ChatHistoryService: ObservableObject {
 
     private func applyTitle(id: UUID, title: String, pinned: Bool) {
         if let idx = conversations.firstIndex(where: { $0.id == id }) {
+            let oldTitle = conversations[idx].title
+            let retry: @MainActor () -> Void = { [weak self] in self?.renameConversation(id: id, title: title) }
             conversations[idx].title = title
             indexConversation(conversations[idx])
             if conversations[idx].history.source == .harnProjection,
@@ -575,6 +589,10 @@ final class ChatHistoryService: ObservableObject {
                         chatHistoryLogger.error(
                             "Harn rejected session rename for \(sessionID, privacy: .public): \(error.localizedDescription)"
                         )
+                        if let row = conversations.firstIndex(where: { $0.id == id }), conversations[row].title == title {
+                            conversations[row].title = oldTitle
+                        }
+                        if pinned { failedChange = FailedChange(message: L10n.Sessions.notRenamed(oldTitle), retry: retry) }
                         await loadConversations()
                     }
                 }

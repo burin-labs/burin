@@ -117,15 +117,17 @@ extension LLMPanelView {
             sessionMetadata: sessionMetadata,
             isActive: chatHistory.activeConversationId == conv.id,
             onSelect: { switchToChat(conv.id) },
-            onClose: { closeChat(conv.id) },
+            onClose: { if conv.canonicalSessionID == nil { closeChat(conv.id) } else { chatToDelete = conv } },
             onRename: { chatHistory.renameConversation(id: conv.id, title: $0) }
         )
     }
 
     func closeChat(_ id: UUID) {
         let wasActive = chatHistory.activeConversationId == id
-        chatHistory.deleteConversation(id: id)
-        if wasActive {
+        // A running turn would go on writing to the chat.
+        if wasActive, conversation.isProcessing { conversation.cancelCurrentOperation() }
+        chatHistory.deleteConversation(id: id) {
+            guard wasActive else { return }
             conversation.clearConversation()
             inputText = ""
             attachedImages = []
