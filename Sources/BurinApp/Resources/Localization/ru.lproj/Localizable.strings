@@ -299,7 +299,6 @@
 "Accepting…" = "Принимаем…";
 "Accessibility" = "Специальные возможности";
 "Accessibility needs" = "Потребности в специальных возможностях";
-"Account" = "Аккаунт";
 "Acknowledgements" = "Благодарности";
 "Act auto" = "Действовать автоматически";
 "Act with approval" = "Действовать с одобрением";
@@ -2339,7 +2338,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "Конфиденциальность разрешена; это не подтверждает, что модель доступна.";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "Конфиденциальность: промпты предложений отправляются в %1$@; ознакомьтесь с политикой данных поставщика.";
 "Privacy: suggestions stay on this machine." = "Конфиденциальность: предложения остаются на этом компьютере.";
-"Pro" = "Pro";
 "Proactive environment suggestions" = "Проактивные предложения по среде";
 "Probe Typecheck Selection" = "Пробный typecheck выделенного фрагмента";
 "Probe facts" = "Пробные факты";
@@ -2976,12 +2974,10 @@
 "Sibling-project detection" = "Обнаружение соседних проектов";
 "Side effects" = "Побочные эффекты";
 "Side-effect ceiling" = "Предел побочных эффектов";
-"Sign in to enable Pro features" = "Войдите, чтобы включить функции Pro";
-"Sign in to sync your settings across devices." = "Войдите, чтобы синхронизировать настройки между устройствами.";
 "Allow online AI?" = "Разрешить онлайн-ИИ?";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "Онлайн-ИИ получает ваш вопрос и приложенные к нему файлы. Это решение можно изменить в настройках.";
 "Allow online AI" = "Разрешить онлайн-ИИ";
-"Use AI paid for by Burin during the beta." = "Используйте ИИ, который Burin оплачивает во время бета-тестирования.";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "Использовать поставщиков моделей, которых вы настроили со своими ключами. Каждый поставщик выставляет счёт напрямую вам.";
 "Keep AI requests on this Mac." = "Обрабатывать запросы к ИИ только на этом Mac.";
 "More privacy choices" = "Дополнительные настройки конфиденциальности";
 "Signer fingerprint" = "Отпечаток подписанта";

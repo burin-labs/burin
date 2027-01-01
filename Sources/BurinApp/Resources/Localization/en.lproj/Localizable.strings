@@ -300,7 +300,6 @@
 "Accepting…" = "Accepting…";
 "Accessibility" = "Accessibility";
 "Accessibility needs" = "Accessibility needs";
-"Account" = "Account";
 "Acknowledgements" = "Acknowledgements";
 "Act auto" = "Act auto";
 "Act with approval" = "Act with approval";
@@ -2339,7 +2338,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "Privacy is allowed; this does not confirm that the model is reachable.";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "Privacy: suggestion prompts are sent to %1$@; review the provider's data policy.";
 "Privacy: suggestions stay on this machine." = "Privacy: suggestions stay on this machine.";
-"Pro" = "Pro";
 "Proactive environment suggestions" = "Proactive environment suggestions";
 "Probe Typecheck Selection" = "Probe Typecheck Selection";
 "Probe facts" = "Probe facts";
@@ -2976,12 +2974,10 @@
 "Sibling-project detection" = "Sibling-project detection";
 "Side effects" = "Side effects";
 "Side-effect ceiling" = "Side-effect ceiling";
-"Sign in to enable Pro features" = "Sign in to enable Pro features";
-"Sign in to sync your settings across devices." = "Sign in to sync your settings across devices.";
 "Allow online AI?" = "Allow online AI?";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "Online AI receives your question and the files included with it. You can change this choice in Settings.";
 "Allow online AI" = "Allow online AI";
-"Use AI paid for by Burin during the beta." = "Use AI paid for by Burin during the beta.";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "Use the model providers you set up with your own keys. Each provider bills you directly.";
 "Keep AI requests on this Mac." = "Keep AI requests on this Mac.";
 "More privacy choices" = "More privacy choices";
 "Signer fingerprint" = "Signer fingerprint";
