@@ -1504,6 +1504,9 @@
 "Import community theme JSON files or share your own. Imported themes are stored under ~/.burin/themes/ and persist across launches." = "导入社区主题 JSON 文件或分享您自己的主题。导入的主题会存储在 ~/.burin/themes/ 下，并在多次启动之间保留。";
 "Import context pack…" = "导入上下文包…";
 "Import failed" = "导入失败";
+"Pack imported" = "已导入包";
+"The steps in this pack were not run." = "此包中的步骤未运行。";
+"Steps in this pack:" = "此包中的步骤：";
 "Import or export this chat, create a task from it, or clear it" = "导入或导出此聊天、从中创建任务，或清空它";
 "Import session bundle..." = "导入会话 bundle...";
 "Import theme..." = "导入主题...";
@@ -2471,7 +2474,6 @@
 "Rejected (%lld)" = "已拒绝（%1$lld）";
 "Rejection reasons" = "拒绝原因";
 "Relaunch" = "重新启动";
-"Release %@" = "发布 %1$@";
 "Release tag" = "发布标签";
 "Reload" = "重新加载";
 "Reload changed files and branch status" = "重新加载已更改文件和分支状态";

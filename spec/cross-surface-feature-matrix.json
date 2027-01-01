@@ -968,7 +968,7 @@
     },
     {
       "name": "/import-pack",
-      "description": "Import + run a local .harnpack bundle; surfaces trust + Release receipt",
+      "description": "Import a local .harnpack bundle; asks for trust and saves a receipt",
       "ide": {
         "status": "supported",
         "seam": "File → Import Pack… (Sources/BurinApp/burinApp.swift) → HarnpackImporter.runImport (Sources/BurinApp/Services/Engine/HarnpackImporter.swift) → HarnWorkflowPreviewRunner + HarnWorkflowRunReceiptRunner; trust modal in HarnpackTrustAlert, receipt rendered via HarnpackReleaseAlert (persisted under <project>/.burin/receipts/ so AuditTrailPanel picks it up)."

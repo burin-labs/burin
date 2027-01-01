@@ -78,15 +78,11 @@ pub fn format_import_pack_notice(outcome: &ImportPackOutcome) -> String {
     } else {
         ""
     };
-    localized_format!("Imported harnpack {} v{}, workflow {} v{}, status {}, run {}, {}/{} nodes executed. Receipt saved to {}.{}",
+    localized_format!("Imported harnpack {} v{}, workflow {} v{}. Its steps were not run. Receipt saved to {}.{}",
         outcome.bundle_id,
         outcome.bundle_version,
         outcome.workflow_id,
         outcome.workflow_version,
-        outcome.receipt_status,
-        outcome.run_id,
-        outcome.executed_node_count,
-        outcome.node_count,
         outcome.receipt_path,
         trust)
 }
