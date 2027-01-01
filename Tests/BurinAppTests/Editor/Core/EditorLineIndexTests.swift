@@ -109,15 +109,15 @@ final class EditorLineIndexTests: XCTestCase {
         defer { document.stopWatching() }
 
         XCTAssertFalse(document.hasUnsavedChanges)
-        document.content = "é\n<<<<<<< a\n=======\n"
+        document.change(to: "é\n<<<<<<< a\n=======\n", basedOn: document.content)
         XCTAssertTrue(document.hasUnsavedChanges)
         XCTAssertFalse(document.hasMergeConflictMarkers)
-        document.content += ">>>>>>> b\n"
+        document.change(to: document.content + ">>>>>>> b\n", basedOn: document.content)
         XCTAssertTrue(document.hasMergeConflictMarkers)
-        document.content = ""
+        document.change(to: "", basedOn: document.content)
         XCTAssertTrue(document.hasUnsavedChanges)
         XCTAssertFalse(document.hasMergeConflictMarkers)
-        document.content = "é\n"
+        document.change(to: "é\n", basedOn: document.content)
         XCTAssertFalse(document.hasUnsavedChanges)
     }
 
