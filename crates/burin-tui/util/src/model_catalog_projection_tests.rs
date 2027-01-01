@@ -161,6 +161,31 @@ fn local_vllm_gemma4_served_names_resolve_their_full_context_window() {
     }
 }
 
+#[test]
+fn a_shortcut_in_the_model_list_carries_only_its_model() {
+    // The list sends a row's route. That loses nothing only while a shortcut's
+    // own name resolves to exactly the same model and settings.
+    let catalog = ProviderCatalog::load(
+        repo_root().join("Sources/BurinCore/Resources/provider-catalog/provider-catalog.json"),
+    )
+    .expect("generated provider catalog loads");
+    let readiness = PickerHostReadiness {
+        configured_providers: Default::default(),
+    };
+    let mut shortcuts = catalog.picker_entries_with_readiness(&readiness, None);
+    shortcuts.retain(|entry| entry.is_preset);
+    assert_eq!(shortcuts.len(), catalog.variants.len());
+    assert!(!shortcuts.is_empty());
+    for entry in shortcuts {
+        assert_eq!(
+            resolve_from_catalog(&catalog, &entry.selector),
+            resolve_from_catalog(&catalog, &entry.served_route),
+            "{}",
+            entry.selector
+        );
+    }
+}
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../..")

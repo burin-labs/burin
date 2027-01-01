@@ -198,6 +198,22 @@ pub(crate) struct AcpServeRequest {
     pub(crate) pipeline: Option<String>,
     pub(crate) sandbox_profile: Option<String>,
     pub(crate) mode: String,
+    /// The version of the app that starts this program.
+    pub(crate) app_version: Option<String>,
+}
+
+impl AcpServeRequest {
+    /// The two change together, so a chat across versions could break anywhere.
+    pub(crate) fn require_same_version(&self, own: &str) -> Result<()> {
+        match self.app_version.as_deref() {
+            Some(app) if app != own => Err(anyhow!(
+                "Burin is version {app}, but the program its chats run on is version {own}. \
+                 In a Burin checkout, run `make swift-build`; otherwise reinstall Burin. \
+                 Then restart it."
+            )),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// If argv invokes `burin acp-serve ...`, parse it. Returns `None` for every
@@ -226,6 +242,12 @@ where
                 request.mode = iter
                     .next()
                     .ok_or_else(|| anyhow!(translate("--mode requires a value")))?;
+            }
+            "--app-version" => {
+                request.app_version = Some(
+                    iter.next()
+                        .ok_or_else(|| anyhow!("--app-version requires a value"))?,
+                );
             }
             other if other.starts_with('-') => {
                 return Err(anyhow!(localized_format!(
@@ -713,6 +735,21 @@ mod tests {
         );
         assert_eq!(request.mode, "review");
         assert_eq!(request.sandbox_profile, None);
+    }
+
+    #[test]
+    fn acp_serve_refuses_an_app_of_another_version() {
+        let started_by = |version: &str| {
+            acp_serve_request(owned(&["burin", "acp-serve", "--app-version", version]))
+                .expect("parse")
+                .expect("acp-serve should be recognized")
+                .require_same_version("1.2.3")
+        };
+        assert!(started_by("1.2.3").is_ok());
+        let refusal = started_by("1.2.4").unwrap_err().to_string();
+        for part in ["1.2.4", "1.2.3", "make swift-build"] {
+            assert!(refusal.contains(part), "{refusal}");
+        }
     }
 
     #[test]

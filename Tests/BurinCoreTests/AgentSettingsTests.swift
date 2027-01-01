@@ -122,6 +122,35 @@ final class AgentSettingsTests: XCTestCase {
         XCTAssertNil(resolved.maxTokens)
     }
 
+    /// The Mac app's settings row writes one value at a time. The file it makes
+    /// is `Tests/Fixtures/config-spending-limit-from-mac.json`, which the
+    /// terminal app's `agent_config` test reads too.
+    func testSavingTheLimitChangesNothingElseInTheSharedFile() throws {
+        let fixtures = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures")
+        func object(at path: String) throws -> NSDictionary {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? NSDictionary)
+        }
+        let seed = """
+            { "agent": { "later": true, "spendingLimits": { "maxCostUsd": null, "maxTokens": 500, "later": [1] } },
+              "tui": { "session": { "model": "x" } } }
+            """
+        try seed.write(toFile: configPath, atomically: true, encoding: .utf8)
+        try AgentSettings.saveMaxCostUsd(2.5, path: configPath)
+        XCTAssertEqual(
+            try object(at: configPath),
+            try object(at: fixtures.appendingPathComponent("config-spending-limit-from-mac.json").path)
+        )
+        let limited = AgentSettings.load(path: configPath).spendingLimits.resolved
+        XCTAssertEqual(limited.maxCostUsd, 2.5)
+        XCTAssertEqual(limited.maxTokens, 500)
+
+        try AgentSettings.saveSpendingLimitsEnabled(false, path: configPath)
+        XCTAssertNil(AgentSettings.load(path: configPath).spendingLimits.resolved.maxCostUsd)
+        try AgentSettings.saveSpendingLimitsEnabled(true, path: configPath)
+        XCTAssertEqual(AgentSettings.load(path: configPath).spendingLimits.resolved, limited)
+    }
+
     func testAWrittenCeilingWinsOverTheProductDefault() throws {
         let json = """
             { "agent": { "spendingLimits": { "maxCostUsd": 0.25 } } }

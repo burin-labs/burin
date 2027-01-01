@@ -292,6 +292,17 @@ pub fn resolve_key(app: &App, resolver: &mut ChordResolver<'_>, key: KeyEvent) -
         return Action::Ignore;
     }
 
+    let stops = key.code == KeyCode::Esc
+        || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL));
+    // Plain characters answer no permission card, so a message goes on.
+    let writes = matches!(key.code, KeyCode::Char(_))
+        && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
+        && !app.composer.text().is_empty()
+        && !app.approval.as_ref().is_some_and(|open| open.is_question());
+    if !stops && !writes && app.approval_ignores_keys() {
+        return Action::Ignore;
+    }
+
     // A mounted modal/overlay owns the keyboard: arrows navigate, Enter
     // confirms, Esc dismisses, and (for the pickers) printable chars + backspace
     // edit the filter query. Ctrl+C still quits everywhere.

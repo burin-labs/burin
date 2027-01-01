@@ -46,16 +46,30 @@ extension EditorView {
             conversation.pendingSystemIntegrationAction = PendingSystemIntegrationAction(
                 action: action, generation: conversation.executionGeneration
             )
+            sayIfStillWaiting(action)
             if case .runAgentTask = action {
                 conversation.reserveProjectPrompt()
             }
-            if !isCurrentProject(projectPath) {
-                fileSystem.openFolder(at: projectPath)
+            if !isCurrentProject(projectPath), !fileSystem.openFolder(at: projectPath) {
+                // The user stayed, so the request must not wait for that project.
+                conversation.pendingSystemIntegrationAction = nil
+                if case .runAgentTask = action { conversation.deferredProjectPromptID = nil }
             }
             return
         }
 
         performSystemIntegrationAction(action)
+    }
+
+    /// A project that does not finish opening must not leave the request unexplained.
+    private func sayIfStillWaiting(_ action: SystemIntegrationAction) {
+        Task { [weak conversation = self.conversation] in
+            try? await Task.sleep(for: SystemIntegrationActionHandler.patience)
+            guard conversation?.pendingSystemIntegrationAction?.action == action else { return }
+            NotificationManager.shared.addNotification(.info(
+                "The project is still opening", detail: "\(action.subject) opens when it is ready."
+            ))
+        }
     }
 
     func drainPendingSystemIntegrationAction() {
@@ -110,7 +124,7 @@ extension EditorView {
                 chatHistory: conversation.chatHistory,
                 id: id
             )
-            NotificationCenter.default.post(name: .focusAIChatInput, object: nil)
+            NotificationCenter.default.post(name: .focusAIChatInput, object: services)
 
         case .openCanonicalSession(let sessionID, let projectPath):
             openCanonicalSession(sessionID, projectPath: action.requestedProjectPath ?? projectPath)

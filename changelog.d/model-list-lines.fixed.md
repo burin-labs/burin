@@ -1,0 +1,2 @@
+- The `/model` list shows each model of a provider once. Searching another of its short names still finds it, and the line shows that name.
+- Lists fill their box, so the selected line stays visible in a small window.

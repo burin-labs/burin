@@ -496,7 +496,7 @@ final class IDEAgentDelegate: AgentDelegate {
 
     func agentDidFail(_ failure: HarnTurnFailure) {
         let entry = ChatEntry.turnOutcomeNotice(
-            "Error: \(failure.message)", level: .error, opensKeySettings: failure.opensKeySettings
+            "Error: \(failure.message)", level: .error, remedy: failure.remedy
         )
         let notices = takeClosingNotices()
         enqueueUpdate { [weak self] in

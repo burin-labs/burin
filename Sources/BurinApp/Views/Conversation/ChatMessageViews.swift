@@ -153,7 +153,7 @@ struct ChatEntryView: View {
                                     NSPasteboard.general.setString(entry.text, forType: .string)
                                 }
                             }
-                        NoticeKeySettingsButton(entry: entry)
+                        NoticeActions(entry: entry)
                     }
                 case .plannerQuestion:
                     PlannerQuestionBubbleView(

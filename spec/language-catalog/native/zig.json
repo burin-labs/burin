@@ -120,6 +120,9 @@
     "resolveExtensions": [
       "zig"
     ],
+    "nonTestCommands": [
+      "zig fmt"
+    ],
     "testCommands": {
       "zig": "zig build test --summary all"
     },

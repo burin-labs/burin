@@ -14,6 +14,7 @@ import {
 } from "../lang/formatter-contract"
 import { resolve_catalog_command } from "../lang/runtime"
 import { shell_quote_arg } from "../lang/shell"
+import { process_program_is_missing } from "../runtime/test-runner-availability"
 import { as_dict, parse_json_or_nil } from "../types/coerce"
 
 // lib/tools/post-edit-format.harn
@@ -352,13 +353,9 @@ fn unavailable_cause(result: ProcessExecutionResult) -> string {
     return "was blocked by the command policy"
   }
   const body = "${result.inline_output}\n${result.combined}".lower()
-  const missing = result.status == "spawn_failed"
-    || result.exit_code == 127
-    || body.contains("command not found")
-    || body.contains("not recognized")
-    || body.contains("no module named")
-    || body.contains("there is no package called")
-    || body.contains("flag provided but not defined")
+  const missing = process_program_is_missing(result)
+    || body.starts_with("flag provided but not defined")
+    || (result.exit_code != 0 && body.contains("there is no package called"))
   return missing ? FORMATTER_NOT_INSTALLED : ""
 }
 

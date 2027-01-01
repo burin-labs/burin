@@ -50,8 +50,6 @@ fn ready_intake_status() -> ProjectIntakeStatus {
     context_digest_drift_records: [],
     ready: true,
     maintenance_pending_count: 0,
-    maintenance_failed_count: 0,
-    maintenance_permanently_failed_count: 0,
     maintenance_running_lane: "",
     maintenance_documentation_drift_count: 0,
   }

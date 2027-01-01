@@ -47,7 +47,9 @@ impl App {
                 ));
             }
             let project_root = self.project_root.clone();
-            catalog.map(|catalog| ModelPickerState::new(&project_root, catalog))
+            let current = self.host_session_controls.selected_model();
+            let current = format!("{}:{}", current.provider, current.model);
+            catalog.map(|catalog| ModelPickerState::new(&project_root, catalog, Some(&current)))
         } else {
             None
         };
