@@ -136,16 +136,14 @@ fn start_sign_in_check(app: &App, engine_request: Option<u64>) -> String {
 }
 
 fn sign_in_result(project_root: &str, provider_id: &str, provider: &str) -> String {
-    let auth = ProviderCatalog::load_for_project(project_root)
-        .and_then(|catalog| {
-            catalog
-                .providers
-                .into_iter()
-                .find(|entry| entry.id == provider_id)
-        })
-        .map(|entry| entry.auth);
+    let catalog = ProviderCatalog::load_for_project(project_root);
+    let auth = catalog
+        .iter()
+        .flat_map(|catalog| &catalog.providers)
+        .find(|entry| entry.id == provider_id)
+        .map(|entry| &entry.auth);
     let store = ProviderCredentialStore::default_durable_source();
-    let key = match &auth {
+    let key = match auth {
         Some(auth) if !auth.env.is_empty() => {
             match provider_env::resolve_credential(
                 project_root,
