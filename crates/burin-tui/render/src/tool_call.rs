@@ -242,17 +242,6 @@ pub fn format_action_duration(duration: Duration) -> String {
     format!("{minutes}:{seconds:02}")
 }
 
-/// Tools whose consecutive compact rows collapse into one "Explored"
-/// transcript line (burin#5349).
-///
-/// Deprecated spelling kept for callers outside this crate. The classification
-/// itself belongs to the transcript model, not to a renderer, and lives in
-/// [`burin_tui_state::is_exploration_tool`]; a second copy here would let the
-/// two renderers disagree about what counts as exploration.
-pub fn is_transcript_read_only_tool(name: &str) -> bool {
-    burin_tui_state::is_exploration_tool(name)
-}
-
 /// Compact one-line row:
 /// `<glyph> <bold action-label>[ · <dim summary>][ · <dim duration>]`.
 ///

@@ -57,19 +57,6 @@ pub fn explain(
     Ok(render_text_payload(&payload, "Skill activation explain"))
 }
 
-pub fn explain_report(
-    project_root: &str,
-    project_skills_enabled: bool,
-    task_text: Option<&str>,
-) -> Result<Value> {
-    explain_payload(
-        project_root,
-        project_skills_enabled,
-        task_text,
-        Some("json"),
-    )
-}
-
 fn explain_payload(
     project_root: &str,
     project_skills_enabled: bool,

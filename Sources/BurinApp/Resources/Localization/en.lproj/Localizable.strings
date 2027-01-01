@@ -1,6 +1,8 @@
 "Trust this folder to use Git here." = "Trust this folder to use Git here.";
 "Trust this folder to run its code." = "Trust this folder to run its code.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin stopped this reply because the folder is no longer trusted.";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "The code in %@ changed while Burin was working. Nothing was replaced.";
+"Open %@ to accept this edit. Nothing was replaced." = "Open %@ to accept this edit. Nothing was replaced.";
 "A server it started in the background may still be running." = "A server it started in the background may still be running.";
 "Code intelligence is off until you trust it." = "Code intelligence is off until you trust it.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here.";
@@ -298,7 +300,6 @@
 "Accepting…" = "Accepting…";
 "Accessibility" = "Accessibility";
 "Accessibility needs" = "Accessibility needs";
-"Account" = "Account";
 "Acknowledgements" = "Acknowledgements";
 "Act auto" = "Act auto";
 "Act with approval" = "Act with approval";
@@ -376,8 +377,6 @@
 "Agent tokens" = "Agent tokens";
 "Agent transcript" = "Agent transcript";
 "Agent-first mode" = "Agent-first mode";
-"Agents off" = "Agents off";
-"Agents ready" = "Agents ready";
 "Agents will populate this timeline as they make autonomy decisions." = "Agents will populate this timeline as they make autonomy decisions.";
 "All" = "All";
 "All (%lld)" = "All (%1$lld)";
@@ -821,7 +820,6 @@
 "Connect or run an MCP server, then refresh the catalog." = "Connect or run an MCP server, then refresh the catalog.";
 "Connect to this Burin server?" = "Connect to this Burin server?";
 "Connected" = "Connected";
-"Connected agents: %lld" = "Connected agents: %1$lld";
 "Connected as %@" = "Connected as %1$@";
 "Connected locally" = "Connected locally";
 "Connecting..." = "Connecting...";
@@ -2059,6 +2057,7 @@
 "Omitted" = "Omitted";
 "On" = "On";
 "On a timer" = "On a timer";
+"On another computer" = "On another computer";
 "On this Mac" = "On this Mac";
 "On this Mac only" = "On this Mac only";
 "On-device — runs locally, free, no data leaves your Mac." = "On-device — runs locally, free, no data leaves your Mac.";
@@ -2336,7 +2335,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "Privacy is allowed; this does not confirm that the model is reachable.";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "Privacy: suggestion prompts are sent to %1$@; review the provider's data policy.";
 "Privacy: suggestions stay on this machine." = "Privacy: suggestions stay on this machine.";
-"Pro" = "Pro";
 "Proactive environment suggestions" = "Proactive environment suggestions";
 "Probe Typecheck Selection" = "Probe Typecheck Selection";
 "Probe facts" = "Probe facts";
@@ -2751,6 +2749,7 @@
 "Runs" = "Runs";
 "Runs appear after a trigger dispatches." = "Runs appear after a trigger dispatches.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully.";
+"Runs on %@, not on this Mac." = "Runs on %1$@, not on this Mac.";
 "Runs on the local %@ provider." = "Runs on the local %1$@ provider.";
 "Runtime" = "Runtime";
 "Runtime environment" = "Runtime environment";
@@ -2972,12 +2971,10 @@
 "Sibling-project detection" = "Sibling-project detection";
 "Side effects" = "Side effects";
 "Side-effect ceiling" = "Side-effect ceiling";
-"Sign in to enable Pro features" = "Sign in to enable Pro features";
-"Sign in to sync your settings across devices." = "Sign in to sync your settings across devices.";
 "Allow online AI?" = "Allow online AI?";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "Online AI receives your question and the files included with it. You can change this choice in Settings.";
 "Allow online AI" = "Allow online AI";
-"Use AI paid for by Burin during the beta." = "Use AI paid for by Burin during the beta.";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "Use the model providers you set up with your own keys. Each provider bills you directly.";
 "Keep AI requests on this Mac." = "Keep AI requests on this Mac.";
 "More privacy choices" = "More privacy choices";
 "Signer fingerprint" = "Signer fingerprint";
@@ -3635,6 +3632,7 @@
 "off" = "off";
 "ok" = "ok";
 "on" = "on";
+"on another computer" = "on another computer";
 "on this Mac" = "on this Mac";
 "over budget" = "over budget";
 "p50 %@" = "p50 %1$@";
@@ -3997,3 +3995,7 @@
 "Toggle Comment" = "Toggle Comment";
 "Could not refresh your chats" = "Could not refresh your chats";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Some chats may be missing or out of date. The chat you have open is not affected.";
+"This chat’s messages could not be loaded. They are still saved on this Mac." = "This chat’s messages could not be loaded. They are still saved on this Mac.";
+"“%@” could not be deleted. It is still saved on this Mac." = "“%@” could not be deleted. It is still saved on this Mac.";
+"“%@” could not be renamed." = "“%@” could not be renamed.";
+"Loading messages…" = "Loading messages…";

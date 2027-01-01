@@ -10,19 +10,35 @@ const LOGICAL_COMMAND_RESOLVER_TEST_KEY = "burin.lang.runtime.logical_command_re
  */
 let _resolved_executables: dict = {}
 
-fn detect_python_executable(harness: {env: HarnessEnv, tools: HarnessTools}) -> string {
-  const root = to_string(harness.env.get("HARN_PROJECT_ROOT") ?? "").trim()
-  for candidate in ["python3", "python"] {
-    const result = host_process_probe(
-      harness.tools,
+/**
+ * The first of `candidates` this host has, or nil when it has none.
+ *
+ * A candidate that does not answer in time is taken: the first start of a
+ * program can be slow, and passing over it would run the next name instead,
+ * which may not exist or may be another version. One that is there but fails
+ * is taken only when no later one is better.
+ */
+pub fn first_program_on_host(
+  tools: HarnessTools,
+  root: string,
+  candidates: list<string>,
+  timeout_ms: int = 5000,
+) -> string? {
+  let failing: string? = nil
+  for candidate in candidates {
+    const probe = host_process_probe(
+      tools,
       root,
-      {mode: "argv", argv: [candidate, "--version"], timeout_ms: 5000},
+      {mode: "argv", argv: [candidate, "--version"], timeout_ms: timeout_ms},
     )
-    if result.exit_code == 0 {
+    if probe.answer == "answered" || probe.answer == "no_answer" {
       return candidate
     }
+    if probe.answer == "failed" && failing == nil {
+      failing = candidate
+    }
   }
-  return "python"
+  return failing
 }
 
 /**
@@ -48,7 +64,12 @@ pub fn resolve_logical_executable(harness: Harness, logical_name: string) -> str
     const value = to_string(cached).trim()
     return value ? value : normalized
   }
-  const detected = detect_python_executable(pick(harness, ["env", "tools"]))
+  const root = to_string(harness.env.get("HARN_PROJECT_ROOT") ?? "").trim()
+  const detected = first_program_on_host(harness.tools, root, ["python3", "python"])
+  if detected == nil {
+    // Not remembered, so a Python installed during the run is found.
+    return normalized
+  }
   _resolved_executables = _resolved_executables + {[normalized]: detected}
   return detected
 }

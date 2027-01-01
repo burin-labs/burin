@@ -68,6 +68,12 @@ final class HarnCanonicalSessionStoreTests: XCTestCase {
                 '33333333-3333-3333-3333-333333333333', 'Other project',
                 '/tmp/other', NULL, 'user', '/tmp/other', NULL,
                 1000, 2000, 'open', 0, NULL, 0, 0, 0
+            ), (
+                'helper', NULL, '\(recordedPath)', NULL, 'user', '\(recordedPath)', NULL,
+                1000, 4000, 'open', 0, NULL, 0, 0, 0
+            ), (
+                'fork-from-the-start', NULL, '\(recordedPath)', NULL, 'user', '\(recordedPath)',
+                '11111111-1111-1111-1111-111111111111', 1000, 1500, 'open', 0, NULL, 0, 0, 0
             );
             INSERT INTO session_events VALUES (
                 '11111111-1111-1111-1111-111111111111', 2, 1, 'assistant',
@@ -84,7 +90,7 @@ final class HarnCanonicalSessionStoreTests: XCTestCase {
 
         let store = HarnCanonicalSessionStore(projectRoot: linkedRoot)
         let sessions = try store.listSessions()
-        XCTAssertEqual(sessions.map(\.id), ["11111111-1111-1111-1111-111111111111"])
+        XCTAssertEqual(sessions.map(\.id), ["11111111-1111-1111-1111-111111111111", "fork-from-the-start"])
         XCTAssertEqual(sessions[0].parentSessionID, "22222222-2222-2222-2222-222222222222")
         XCTAssertEqual(sessions[0].sessionType, "subagent")
         XCTAssertEqual(sessions[0].inputTokens, 12)

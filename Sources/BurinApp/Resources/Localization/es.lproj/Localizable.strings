@@ -1,6 +1,8 @@
 "Trust this folder to use Git here." = "Confía en esta carpeta para usar Git aquí.";
 "Trust this folder to run its code." = "Confía en esta carpeta para ejecutar su código.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin detuvo esta respuesta porque la carpeta ya no es de confianza.";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "El código de %@ cambió mientras Burin trabajaba. No se reemplazó nada.";
+"Open %@ to accept this edit. Nothing was replaced." = "Abre %@ para aceptar esta edición. No se reemplazó nada.";
 "A server it started in the background may still be running." = "Es posible que un servidor iniciado en segundo plano siga en ejecución.";
 "Code intelligence is off until you trust it." = "La asistencia de código está desactivada hasta que confíes en ella.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Las preguntas y aprobaciones de los agentes y las sesiones de flujo de trabajo terminadas, fallidas u omitidas aparecerán aquí.";
@@ -298,7 +300,6 @@
 "Accepting…" = "Aceptando…";
 "Accessibility" = "Accesibilidad";
 "Accessibility needs" = "Necesidades de accesibilidad";
-"Account" = "Cuenta";
 "Acknowledgements" = "Agradecimientos";
 "Act auto" = "Actuar automáticamente";
 "Act with approval" = "Actuar con aprobación";
@@ -376,8 +377,6 @@
 "Agent tokens" = "Tokens del agente";
 "Agent transcript" = "Transcripción del agente";
 "Agent-first mode" = "Modo de agente primero";
-"Agents off" = "Agentes desactivados";
-"Agents ready" = "Agentes listos";
 "Agents will populate this timeline as they make autonomy decisions." = "Los agentes completarán esta línea de tiempo a medida que tomen decisiones de autonomía.";
 "All" = "Todo";
 "All (%lld)" = "Todos (%1$lld)";
@@ -821,7 +820,6 @@
 "Connect or run an MCP server, then refresh the catalog." = "Conecta o ejecuta un servidor MCP y luego actualiza el catálogo.";
 "Connect to this Burin server?" = "¿Conectarte a este servidor de Burin?";
 "Connected" = "Conectado";
-"Connected agents: %lld" = "Agentes conectados: %1$lld";
 "Connected as %@" = "Conectado como %1$@";
 "Connected locally" = "Conectado localmente";
 "Connecting..." = "Conectando...";
@@ -2059,6 +2057,7 @@
 "Omitted" = "Omitido";
 "On" = "Activado";
 "On a timer" = "Con temporizador";
+"On another computer" = "En otro ordenador";
 "On this Mac" = "En este Mac";
 "On this Mac only" = "Solo en este Mac";
 "On-device — runs locally, free, no data leaves your Mac." = "En el dispositivo — se ejecuta localmente, gratis, no salen datos de tu Mac.";
@@ -2336,7 +2335,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "La privacidad está permitida; esto no confirma que el modelo sea accesible.";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "Privacidad: las indicaciones de sugerencias se envían a %1$@; revisa la política de datos del proveedor.";
 "Privacy: suggestions stay on this machine." = "Privacidad: las sugerencias permanecen en esta máquina.";
-"Pro" = "Pro";
 "Proactive environment suggestions" = "Sugerencias proactivas del entorno";
 "Probe Typecheck Selection" = "Selección de verificación de tipos de prueba";
 "Probe facts" = "Investigar hechos";
@@ -2751,6 +2749,7 @@
 "Runs" = "Ejecuciones";
 "Runs appear after a trigger dispatches." = "Las ejecuciones aparecen después de que un activador las despacha.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "Ejecuta todo automáticamente. Sin confirmaciones. Modo más rápido: confía plenamente en el agente.";
+"Runs on %@, not on this Mac." = "Se ejecuta en %1$@, no en este Mac.";
 "Runs on the local %@ provider." = "Se ejecuta en el proveedor local %1$@.";
 "Runtime" = "Tiempo de ejecución";
 "Runtime environment" = "Entorno de ejecución";
@@ -2972,12 +2971,10 @@
 "Sibling-project detection" = "Detección de proyectos hermanos";
 "Side effects" = "Efectos secundarios";
 "Side-effect ceiling" = "Límite de efectos secundarios";
-"Sign in to enable Pro features" = "Inicia sesión para habilitar las funciones Pro";
-"Sign in to sync your settings across devices." = "Inicia sesión para sincronizar tu configuración entre dispositivos.";
 "Allow online AI?" = "¿Permitir la IA en línea?";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "La IA en línea recibe tu pregunta y los archivos que la acompañan. Puedes cambiar esta opción en Ajustes.";
 "Allow online AI" = "Permitir la IA en línea";
-"Use AI paid for by Burin during the beta." = "Usa la IA financiada por Burin durante la beta.";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "Usa los proveedores de modelos que configuraste con tus propias claves. Cada proveedor te cobra directamente.";
 "Keep AI requests on this Mac." = "Mantén las solicitudes de IA en este Mac.";
 "More privacy choices" = "Más opciones de privacidad";
 "Signer fingerprint" = "Huella digital del firmante";
@@ -3635,6 +3632,7 @@
 "off" = "desactivado";
 "ok" = "ok";
 "on" = "activado";
+"on another computer" = "en otro ordenador";
 "on this Mac" = "en este Mac";
 "over budget" = "por encima del presupuesto";
 "p50 %@" = "p50 %1$@";
@@ -3997,3 +3995,7 @@
 "Toggle Comment" = "Alternar comentario";
 "Could not refresh your chats" = "No se pudieron actualizar tus chats";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Es posible que falten chats o que estén desactualizados. El chat abierto no se ve afectado.";
+"This chat’s messages could not be loaded. They are still saved on this Mac." = "No se pudieron cargar los mensajes de este chat. Siguen guardados en este Mac.";
+"“%@” could not be deleted. It is still saved on this Mac." = "No se pudo eliminar «%@». Sigue guardado en este Mac.";
+"“%@” could not be renamed." = "No se pudo cambiar el nombre de «%@».";
+"Loading messages…" = "Cargando mensajes…";

@@ -1,0 +1,1 @@
+- When hooks are set up, the terminal app and headless runs now say at the start that hooks only run in the Mac app, and that a hook that blocks a tool there blocks nothing here. They also name a settings file that cannot be read, because hooks in it run nowhere.

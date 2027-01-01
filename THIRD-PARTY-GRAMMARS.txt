@@ -340,7 +340,7 @@ Rust crate tree-sitter-bash
   https://github.com/tree-sitter/tree-sitter-bash
 Swift package tree-sitter-bash
   https://github.com/tree-sitter/tree-sitter-bash
-Swift package tree-sitter-typescript
+Swift package tree-sitter-grammars-spm, vendored tree-sitter-typescript
   https://github.com/tree-sitter/tree-sitter-typescript
 -------------------------------------------------------------------------------
 
@@ -384,7 +384,7 @@ Rust crate tree-sitter-json
   https://github.com/tree-sitter/tree-sitter-json
 Swift package tree-sitter-c
   https://github.com/tree-sitter/tree-sitter-c
-Swift package tree-sitter-cpp
+Swift package tree-sitter-grammars-spm, vendored tree-sitter-cpp
   https://github.com/tree-sitter/tree-sitter-cpp
 Swift package tree-sitter-go
   https://github.com/tree-sitter/tree-sitter-go
@@ -422,7 +422,7 @@ SOFTWARE.
 -------------------------------------------------------------------------------
 Rust crate tree-sitter-c-sharp
   https://github.com/tree-sitter/tree-sitter-c-sharp
-Swift package tree-sitter-c-sharp
+Swift package tree-sitter-grammars-spm, vendored tree-sitter-c-sharp
   https://github.com/tree-sitter/tree-sitter-c-sharp
 -------------------------------------------------------------------------------
 
@@ -1267,7 +1267,7 @@ SOFTWARE.
 
 
 -------------------------------------------------------------------------------
-Swift package tree-sitter-kotlin
+Swift package tree-sitter-grammars-spm, vendored tree-sitter-kotlin
   https://github.com/fwcd/tree-sitter-kotlin
 -------------------------------------------------------------------------------
 
@@ -1402,7 +1402,7 @@ SOFTWARE.
 -------------------------------------------------------------------------------
 Rust crate tree-sitter-php
   https://github.com/tree-sitter/tree-sitter-php
-Swift package tree-sitter-php
+Swift package tree-sitter-grammars-spm, vendored tree-sitter-php
   https://github.com/tree-sitter/tree-sitter-php
 -------------------------------------------------------------------------------
 
@@ -1550,7 +1550,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 -------------------------------------------------------------------------------
 Rust crate tree-sitter-ruby
   https://github.com/tree-sitter/tree-sitter-ruby
-Swift package tree-sitter-ruby
+Swift package tree-sitter-grammars-spm, vendored tree-sitter-ruby
   https://github.com/tree-sitter/tree-sitter-ruby
 -------------------------------------------------------------------------------
 
@@ -1612,7 +1612,7 @@ SOFTWARE.
 -------------------------------------------------------------------------------
 Rust crate tree-sitter-scala
   https://github.com/tree-sitter/tree-sitter-scala
-Swift package tree-sitter-scala
+Swift package tree-sitter-grammars-spm, vendored tree-sitter-scala
   https://github.com/tree-sitter/tree-sitter-scala
 -------------------------------------------------------------------------------
 
@@ -1642,7 +1642,7 @@ SOFTWARE.
 -------------------------------------------------------------------------------
 Rust crate tree-sitter-sequel
   https://github.com/derekstride/tree-sitter-sql
-Swift package tree-sitter-sql
+Swift package tree-sitter-grammars-spm, vendored tree-sitter-sql
   https://github.com/DerekStride/tree-sitter-sql
 -------------------------------------------------------------------------------
 

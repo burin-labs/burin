@@ -2554,7 +2554,12 @@ pipeline test_post_edit_verify_loop_appends_symbol_grounding(harness: Harness, t
             "Command failed: swift build\nSources/Battery.swift:110:32: error: cannot find 'kIOPSTimeToFullKey' in scope\nexit=1",
         },
       },
-      {capability: "workspace", method: "search", unregistered_ok: true, result: ""},
+      {
+        capability: "workspace",
+        method: "search",
+        unregistered_ok: true,
+        result: {matches: [], backend: "native"},
+      },
     ],
     { _ ->
       const feedback = post_edit_verify_feedback(harness, sid)
