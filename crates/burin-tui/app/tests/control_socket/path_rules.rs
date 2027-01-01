@@ -64,7 +64,9 @@ fn a_denied_file_stays_out_of_every_reading_tool() {
     let project = socket_project_dir();
     let project = project.path();
     let mock = write_project(project, "deny", &calls);
-    let run = finish(spawn_mocked_run(project, &mock, None, None, false, None));
+    let run = finish(spawn_mocked_run(
+        project, &mock, None, None, false, None, None,
+    ));
     let output = tool_output(project);
     assert!(!output.contains(PROTECTED), "{output}");
     // The search and the batch both reached the open file.
@@ -87,7 +89,7 @@ fn a_question_inside_a_batch_is_asked_and_obeyed() {
         let mock = write_project(project, "ask", &[call]);
         let socket_home = socket_home();
         let socket = socket_path(&socket_home);
-        let mut spawned = spawn_mocked_run(project, &mock, Some(&socket), None, false, None);
+        let mut spawned = spawn_mocked_run(project, &mock, Some(&socket), None, false, None, None);
         let ask = wait_for_pending_ask(&socket, &mut spawned.child);
         assert_eq!(ask["tool"], "look", "{ask}");
         assert!(ask["input"].to_string().contains("plan.txt"), "{ask}");

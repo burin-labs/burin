@@ -8,6 +8,8 @@ use std::path::Path;
 const EXECUTABLE: &str = "CARGO_BIN_EXE_burin";
 const CONSTRUCTED: &str = "burin_command(env!(\"CARGO_BIN_EXE_burin\"))";
 const CLOSED: &str = "\"BURIN_SKIP_KEYCHAIN\", \"1\"";
+/// Keeps it from reading a key file outside the temporary folder.
+const TEST_KEYS: &str = "\"BURIN_TEST_KEYS_ONLY\", \"1\"";
 
 /// Tests that need the path itself, with how often and what for.
 const OTHER_USES: &[(&str, usize, &str)] = &[
@@ -48,7 +50,12 @@ fn violations(file: &str, source: &str) -> Vec<String> {
     }
     // A cleared environment loses what the constructor set.
     let uses_burin = source.contains(EXECUTABLE);
-    if uses_burin && source.matches(".env_clear()").count() > source.matches(CLOSED).count() {
+    let cleared = source.matches(".env_clear()").count();
+    if uses_burin
+        && [CLOSED, TEST_KEYS]
+            .iter()
+            .any(|setting| cleared > source.matches(setting).count())
+    {
         found.push(format!(
             "{file}: clears burin's environment without closing the store again"
         ));
@@ -104,7 +111,9 @@ fn the_audit_rejects_each_way_to_leave_the_store_open() {
     assert_eq!(violations("new.rs", CONSTRUCTED).len(), 0);
     let cleared = format!("{CONSTRUCTED}.env_clear()");
     assert_eq!(violations("new.rs", &cleared).len(), 1);
-    let closed_again = format!("{cleared}.env({CLOSED})");
+    let store_closed = format!("{cleared}.env({CLOSED})");
+    assert_eq!(violations("new.rs", &store_closed).len(), 1);
+    let closed_again = format!("{store_closed}.env({TEST_KEYS})");
     assert_eq!(violations("new.rs", &closed_again).len(), 0);
     for opened in [
         "(\"BURIN_SKIP_KEYCHAIN\", \"0\".to_string())",

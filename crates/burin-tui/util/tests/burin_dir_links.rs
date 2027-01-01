@@ -11,9 +11,15 @@ use burin_tui_util::burin_dir::{
     ensure_project_burin_dir, ensure_project_burin_subdir, gitignore_contents,
     linked_records_notice,
 };
+use burin_tui_util::env_profile_commands::write_saved_profile;
 use burin_tui_util::git_checkpoint::{checkpoints_available, create_checkpoint};
 use burin_tui_util::input_history;
-use burin_tui_util::test_env::isolated_git;
+use burin_tui_util::mutation_receipt::{record_mutation, ArtifactPlan, MutationIntent};
+use burin_tui_util::test_env::{isolated_git, EnvGuard};
+use burin_tui_util::usage_store::{append_project_record, UsageRecord};
+use burin_tui_util::worktree_lifecycle::{self, PlanMutation};
+use burin_tui_util::worktree_sync_manifest;
+use serde_json::json;
 
 fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
@@ -186,4 +192,127 @@ fn a_linked_folder_makes_checkpoints_unavailable_not_failed() {
     assert!(create_checkpoint(&project, "test").is_err());
     assert!(!checkpoints_available(&project));
     assert_untouched(&other);
+}
+
+/// Each of these files is added to or locked, so a link in its place would
+/// lead the record, or an empty file, somewhere else.
+#[test]
+fn a_linked_file_is_not_written_through() {
+    let _git = isolated_git();
+    let (temp, project, other) = project_and_other();
+    let root = project.to_string_lossy().into_owned();
+    commit_repository(&project);
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&root);
+    fs::create_dir_all(project.join(".burin/checkpoints")).unwrap();
+    let target = other.join("existing");
+    fs::write(&target, "keep\n").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+    for name in ["usage.ndjson", "input-history.ndjson"] {
+        link_to(&temp, &target, &project.join(".burin").join(name));
+    }
+    let lock = project.join(".burin/checkpoints/.lifecycle.lock");
+    link_to(&temp, &other.join("made"), &lock);
+
+    input_history::append(&root, "a prompt", 10);
+    let record: UsageRecord = serde_json::from_str(
+        r#"{"schema_version":1,"recorded_at_ms":0,"session_id":"s","provider":"p","model":"m","known_cost_usd":0}"#,
+    )
+    .unwrap();
+    let usage = append_project_record(&project, &record).unwrap_err();
+    let checkpoint = create_checkpoint(&project, "before").unwrap_err();
+
+    assert!(
+        format!("{usage:#}").contains("usage.ndjson is a link"),
+        "{usage:#}"
+    );
+    assert!(checkpoint.to_string().contains("is a link"), "{checkpoint}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep\n");
+    let mode = fs::metadata(&target).unwrap().permissions().mode();
+    assert_eq!(
+        mode & 0o777,
+        0o644,
+        "its permissions are not ours to change"
+    );
+    assert!(!other.join("made").exists());
+    let notice = linked_records_notice(&project).unwrap();
+    assert!(notice.contains("usage.ndjson"), "{notice}");
+    assert!(notice.contains("input-history.ndjson"), "{notice}");
+    assert!(notice.contains("with a real file."), "{notice}");
+}
+
+/// The person names the command, not where the file leads.
+#[test]
+fn a_command_does_not_write_its_file_through_a_link() {
+    let (temp, project, other) = project_and_other();
+    let target = other.join("existing");
+    fs::write(&target, "keep\n").unwrap();
+    fs::create_dir(project.join(".burin")).unwrap();
+    let profile = project.join(".burin/environment-profile.json");
+    for path in [
+        &profile,
+        &worktree_sync_manifest::manifest_path(&project),
+        &worktree_lifecycle::plan_path(&project),
+    ] {
+        link_to(&temp, &target, path);
+    }
+
+    let manifest = worktree_sync_manifest::default_manifest(&project, &json!({}));
+    let plan = worktree_lifecycle::default_plan(&project);
+    for error in [
+        write_saved_profile(&project, &json!({})).unwrap_err(),
+        worktree_sync_manifest::write_manifest(&project, &manifest).unwrap_err(),
+        worktree_lifecycle::write_plan(&project, &plan, PlanMutation::Refresh).unwrap_err(),
+    ] {
+        assert!(error.contains("is a link"), "{error}");
+    }
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep\n");
+
+    // A shorter file replaces a longer one whole, and a team can read it.
+    fs::remove_file(&profile).unwrap();
+    fs::write(&profile, "x".repeat(500)).unwrap();
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o644)).unwrap();
+    write_saved_profile(&project, &json!({})).unwrap();
+    assert_eq!(fs::read_to_string(&profile).unwrap(), "{}\n");
+    assert_eq!(mode(&profile), 0o644);
+}
+
+/// Receipts for the person's own settings lie in their own Burin folder. A link
+/// there is theirs; the same link in a project can come from somebody else.
+#[test]
+fn receipts_follow_a_link_only_in_the_persons_own_folder() {
+    let (temp, project, other) = project_and_other();
+    let home = temp.path().join("home/.burin");
+    let guard = EnvGuard::new(&["HOME", "BURIN_HOME"]);
+    guard.set("HOME", temp.path().join("home"));
+    guard.set("BURIN_HOME", &home);
+    let record = |folder: &Path| {
+        let artifact = folder.join("settings.json");
+        let target = other.join("receipts.ndjson");
+        let _ = fs::remove_file(&target);
+        fs::write(&target, "").unwrap();
+        fs::create_dir_all(folder.join("receipts")).unwrap();
+        link_to(&temp, &target, &folder.join("receipts/mutations.ndjson"));
+        let intent = MutationIntent {
+            subsystem: "test",
+            action: "update",
+            target_kind: "file",
+            target_id: "settings.json",
+            scope: "user",
+        };
+        let result = record_mutation(&project, intent, ArtifactPlan::Known(&[&artifact]), |_| {
+            fs::write(&artifact, "{}").map_err(Into::into)
+        });
+        (
+            result.map_err(|error| format!("{error:#}")),
+            fs::read_to_string(&target).unwrap(),
+        )
+    };
+
+    let (result, receipts) = record(&home);
+    result.unwrap();
+    assert!(receipts.contains("settings.json"), "{receipts}");
+
+    let (result, receipts) = record(&project.join(".burin"));
+    assert!(result.unwrap_err().contains("is a link"));
+    assert_eq!(receipts, "");
 }
