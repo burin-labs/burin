@@ -246,7 +246,7 @@ jobs:
             output: .build/host-core/debug/libburin_host_core_ffi.dylib
           - target: tui-binary
             folder: crates/burin-tui/target/debug
-            output: crates/burin-tui/target/debug/burin
+            output: crates/burin-tui/target/debug/burin crates/burin-tui/target/debug/metadata-writer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -268,6 +268,12 @@ jobs:
           restore-keys: ${{ matrix.target }}-${{ runner.os }}-
       - name: Build ${{ matrix.target }}
         run: make ${{ matrix.target }}
+      - name: Build the Rust half of the shared metadata check
+        if: matrix.target == 'tui-binary'
+        working-directory: crates/burin-tui
+        run: |
+          cargo test --locked --no-run -p burin-tui-host --lib --message-format=json > "$RUNNER_TEMP/build.json"
+          cp "$(jq -r 'select(.executable and .target.name == "burin_tui_host") | .executable' "$RUNNER_TEMP/build.json")" target/debug/metadata-writer
       - name: Check that the committed Swift bindings are current
         if: matrix.target == 'host-core'
         run: |
@@ -385,6 +391,12 @@ jobs:
                 all, count["passed"], count["skipped"], count["failed"], dead
               exit !(count["passed"] > 0 && !dead && !count["failed"])
             }' "$RUNNER_TEMP/swift-tests.log"
+
+      - name: Let the Mac app and the terminal program write one metadata file at the same time
+        env:
+          BURIN_SKIP_KEYCHAIN: "1"
+          BURIN_METADATA_RUST_WRITER: ${{ github.workspace }}/crates/burin-tui/target/debug/metadata-writer
+        run: bash ./scripts/test-cross-process-metadata.sh
 
   # The required check of the public repository's branch protection. It fails unless
   # every job above succeeded, so a skipped or cancelled job never reads as green.
