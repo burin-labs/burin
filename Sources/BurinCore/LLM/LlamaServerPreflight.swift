@@ -122,7 +122,11 @@ public enum LlamaServerPreflight {
         }
     }
 
-    private static func launchServer(repoRoot: String) -> LocalRuntimeProblem? {
+    static func launchServer(repoRoot: String) -> LocalRuntimeProblem? {
+        // The launcher script is the project's own code.
+        guard WorkspaceTrustStore.shared.allowsProjectPrograms(in: repoRoot) else {
+            return .couldNotStart(kind: .llamaServer, diagnostic: "\(repoRoot) is not trusted")
+        }
         let script = (repoRoot as NSString).appendingPathComponent(launcherScriptRelativePath)
         guard FileManager.default.isExecutableFile(atPath: script) else {
             return .couldNotStart(

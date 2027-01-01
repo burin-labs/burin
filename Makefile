@@ -1,4 +1,4 @@
-.PHONY: setup build run check test lint fmt host-core tui-binary swift-packages swift-build swift-test swift-test-all
+.PHONY: setup app build run check test lint fmt host-core tui-binary swift-packages swift-build swift-test swift-test-all
 
 # Plain commands for the Rust TUI and headless app, and for the Swift package.
 # Pass focused arguments with ARGS, for example:
@@ -46,7 +46,8 @@ fmt:
 
 # The Swift package links the Rust host core as a shared library, and its native
 # tests drive the `burin` binary. Both build from crates/burin-tui on macOS.
-HOST_CORE := $(CURDIR)/.build/host-core/debug
+PROFILE ?= debug
+HOST_CORE := $(CURDIR)/.build/host-core/$(PROFILE)
 # Kept apart from the TUI's own target folder: the two builds link SQLite
 # differently, and in one folder each would invalidate the other's crates.
 HOST_CORE_TARGET := $(CURDIR)/$(TUI)/target/host-core
@@ -58,9 +59,13 @@ host-core:
 	MACOSX_DEPLOYMENT_TARGET="$$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' $(CURDIR)/Sources/BurinApp/Info.plist)" \
 	LIBSQLITE3_SYS_USE_PKG_CONFIG=1 SQLITE3_NO_PKG_CONFIG=1 SQLITE3_STATIC=0 \
 	SQLITE3_LIB_DIR="$$SDK/usr/lib" SQLITE3_INCLUDE_DIR="$$SDK/usr/include" \
-	$(SLOT) cargo build --locked --target-dir $(HOST_CORE_TARGET) -p burin-host-core-ffi
+	$(SLOT) cargo build --locked --target-dir $(HOST_CORE_TARGET) -p burin-host-core-ffi $(if $(filter release,$(PROFILE)),--release)
 	mkdir -p $(HOST_CORE)
-	bash ./scripts/host-core/publish-library.sh $(HOST_CORE_TARGET)/debug/libburin_host_core_ffi.dylib $(HOST_CORE)/libburin_host_core_ffi.dylib
+	bash ./scripts/host-core/publish-library.sh $(HOST_CORE_TARGET)/$(PROFILE)/libburin_host_core_ffi.dylib $(HOST_CORE)/libburin_host_core_ffi.dylib
+
+# "Burin Code.app", optimized, with Harn, the TUI program and all resources inside.
+app:
+	$(SLOT) ./build-app-bundle.sh
 
 swift-packages:
 	swift package resolve
@@ -78,12 +83,11 @@ swift-test: host-core tui-binary
 
 # Every test a Mac can run without prompting. Run it before a merge: it includes
 # the tests that start a real agent, which CI's hosted Macs cannot run. The two
-# tests left out by name use the login keychain, and BURIN_HOME keeps the rest
-# away from your own settings. Last, the IDE's and the TUI's code write one
-# metadata file at the same time.
+# tests left out by name use the login keychain. Do not set BURIN_HOME: each test
+# process makes its own, and tests that share one change each other's settings.
+# Last, the IDE's and the TUI's code write one metadata file at the same time.
 swift-test-all:
-	rm -rf "$(CURDIR)/.build/test-home" && mkdir -p "$(CURDIR)/.build/test-home"
-	BURIN_HOME="$(CURDIR)/.build/test-home" BURIN_SKIP_KEYCHAIN=1 BURIN_RUN_HARN_SUBPROCESS_TESTS=1 $(MAKE) swift-test ARGS="--parallel --num-workers 8 --verbose \
+	env -u BURIN_HOME BURIN_SKIP_KEYCHAIN=1 BURIN_RUN_HARN_SUBPROCESS_TESTS=1 $(MAKE) swift-test ARGS="--parallel --num-workers 8 --verbose \
 	--skip testBundledHarnAcceptsCredentialBrokerHelperPrograms \
 	--skip testFailingHelperReportsItsReasonWithoutEchoingTheCredential $(ARGS)"
 	BURIN_SKIP_KEYCHAIN=1 bash ./scripts/test-cross-process-metadata.sh

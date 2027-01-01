@@ -33,6 +33,9 @@ private func diagnosticsSignature(_ diagnostics: [DiagnosticEntry]) -> Int {
 
 struct NativeCodeEditorView: NSViewRepresentable {
     @Binding var text: String
+    /// The open file, if this editor shows one. It then gets every edit, and
+    /// `text` is only read.
+    var document: DocumentModel?
     var font: NSFont
     var textColor: NSColor
     var backgroundColor: NSColor
@@ -146,6 +149,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
         scrollView.documentView = documentView
 
         context.coordinator.textView = textView
+        context.coordinator.documentText = text
+        context.coordinator.document = document
         context.coordinator.scrollView = scrollView
         context.coordinator.documentView = documentView
         context.coordinator.gutterView = gutterView
@@ -258,32 +263,15 @@ struct NativeCodeEditorView: NSViewRepresentable {
             context.coordinator.lastAppliedFoldedLines = foldedLines
         }
 
-        let didModelTextChange = !context.coordinator.isUpdatingFromTextView && context.coordinator.currentText != text
-        if didModelTextChange {
-            let selectedRanges = textView.burinSelectedRanges
-            documentView.keepingPlace { textView.string = text }
-            let textLength = (textView.string as NSString).length
-            let clampedSelections = selectedRanges.map { range -> NSRange in
-                let safeLocation = min(range.location, textLength)
-                let safeLength = min(range.length, max(0, textLength - safeLocation))
-                return NSRange(location: safeLocation, length: safeLength)
-            }
-            textView.setBurinSelectedRanges(clampedSelections)
-            context.coordinator.invalidateHighlighting()
-
-            if !foldedLines.isEmpty {
-                context.coordinator.applyFoldVisuals()
-                context.coordinator.lastAppliedFoldedLines = foldedLines
-            }
-        }
+        context.coordinator.document = document
+        context.coordinator.takeDocumentText(document?.content ?? text)
 
         if scrollView.identifier?.rawValue != filePath {
             scrollView.identifier = filePath.map { NSUserInterfaceItemIdentifier(rawValue: $0) }
         }
 
-        let needsViewportSync = didModelTextChange || didFontChange
-        let needsHighlightRefresh = didModelTextChange
-            || didLanguageChange
+        let needsViewportSync = didFontChange
+        let needsHighlightRefresh = didLanguageChange
             || didThemeChange
             || didFontChange
             || didDiagnosticsChange
@@ -416,6 +404,48 @@ final class NativeEditorTextView: NSTextView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         editorCoordinator?.contextMenu(for: self, event: event) ?? super.menu(for: event)
+    }
+
+    /// Steps belong to the document, not to one of its editors. AppKit would
+    /// record its own in any manager it finds here, so `undoManager` is nil and
+    /// the commands are answered directly. Text without a document, as in a
+    /// notebook cell, uses its window's history.
+    private var history: UndoManager? { editorCoordinator?.document?.undoManager ?? undoManager }
+
+    @objc func undo(_ sender: Any?) { goThroughHistory { $0.undo() } }
+    @objc func redo(_ sender: Any?) { goThroughHistory { $0.redo() } }
+
+    private func goThroughHistory(_ move: (UndoManager) -> Void) {
+        guard let history else { return }
+        editorCoordinator?.isGoingThroughHistory = true
+        move(history)
+        editorCoordinator?.isGoingThroughHistory = false
+    }
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(undo(_:)):
+            menuItem.title = history?.undoMenuItemTitle ?? menuItem.title
+            return history?.canUndo ?? false
+        case #selector(redo(_:)):
+            menuItem.title = history?.redoMenuItemTitle ?? menuItem.title
+            return history?.canRedo ?? false
+        default: return super.validateMenuItem(menuItem)
+        }
+    }
+
+    /// Also when an input method gives up what it was composing, which AppKit
+    /// does not report as a change of text.
+    override func unmarkText() {
+        // AppKit also calls this on ordinary keys.
+        let wasComposing = hasMarkedText()
+        super.unmarkText()
+        if wasComposing { editorCoordinator?.catchUpSoon() }
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        if !hasMarkedText() { editorCoordinator?.catchUpSoon() }
     }
 
     override func scrollRangeToVisible(_ range: NSRange) {

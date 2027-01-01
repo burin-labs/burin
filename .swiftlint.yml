@@ -77,9 +77,22 @@ custom_rules:
   test_defaults_suite:
     name: "Test defaults suites go through TestUserDefaults"
     included: "Tests/.*\\.swift"
-    excluded: "Tests/AcceptanceSupport/TestUserDefaults\\.swift"
+    # MemoryUserDefaults opens an empty suite to read the system's settings, and never writes it.
+    excluded: "Tests/(AcceptanceSupport/TestUserDefaults|XCTestReceipts/MemoryUserDefaults)\\.swift"
     regex: '\bUserDefaults\s*\(\s*suiteName\s*:'
     message: "Use TestUserDefaults.suite(_:): a real suite's plist survives deletion and is left behind (bc#10785)."
+    severity: error
+  test_fixed_pause:
+    name: "Tests wait for a state, not for an amount of time"
+    included: "Tests/.*\\.swift"
+    # The files after TestWait predate the rule. Take one out when you convert it.
+    excluded: "Tests/(AcceptanceSupport/TestWait|BurinAppTests/(Conversation/MountedAssistantPane|Editor/(Core/EditorViewportTests|Perf/EditorLargeFileHarness|Shell/(EditorWindowRedrawTests|EditorWindowThemeTests|MainWindowChromeTests)))|BurinCoreTests/AuditReceipts/ReceiptStoreTests)\\.swift"
+    regex: 'RunLoop\s*\.\s*(main|current)\s*\.\s*run\('
+    excluded_match_kinds:
+      - comment
+      - doccomment
+      - string
+    message: "Use TestWait.until or TestWait.steady: a fixed pause is too short on a busy Mac, and the failure never says what was missing."
     severity: error
   core_process_launch:
     name: "Native code launches processes through ChildProcessLaunch"
@@ -91,6 +104,16 @@ custom_rules:
       - doccomment
       - string
     message: "Use ChildProcessLaunch.launch(_:lifetime:): it records the child so host exit stops it, and on Linux it clears the Dispatch signal mask that blocks SIGTERM."
+    severity: error
+  project_git_only:
+    name: "Git in a project folder goes through ProjectGit"
+    included: "Sources/(BurinApp|BurinCore|LSPClient)/.*\\.swift"
+    excluded: "Sources/(BurinCore/Platform/(ProjectGit|GitExecutableResolver)|BurinApp/Services/(Environment/WorkspaceRepositoryMetadata|Onboarding/FirstRunDemoProject))\\.swift"
+    regex: 'GitExecutableResolver\s*\.\s*resolve|WorkspaceGit\s*\.\s*executable|/bin/git"|executable\w*\s*[:=]\s*"git"|\[\s*"git"\s*,'
+    excluded_match_kinds:
+      - comment
+      - doccomment
+    message: "Use ProjectGit.launch: until the folder is trusted it only reads, whatever the repository's configuration says."
     severity: error
   no_print:
     name: "No print statements"

@@ -285,6 +285,7 @@ final class TestRunnerService: ObservableObject {
     }
 
     private func runCommand(_ command: String, projectRoot: String) {
+        guard ProjectPrograms.mayRun(in: projectRoot) else { return }
         runStatus = .running
         lastOutput = ""
 

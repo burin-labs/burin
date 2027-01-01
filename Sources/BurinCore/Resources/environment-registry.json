@@ -74,6 +74,14 @@
       }
     },
     {
+      "name": "BURIN_GIT_READ_ONLY",
+      "description": "Set by the native host, never by a person, on a bundled pipeline that runs in a folder the person has not trusted: Git only reads there. The value is the number of Git settings the environment held before. The pipeline's process owner lifts the limits with it once the folder is trusted during a turn.",
+      "surfaces": {
+        "harn": ["Sources/BurinCore/Resources/pipelines/lib/host/process-policy.harn"],
+        "swift": ["Sources/BurinCore/Platform/ProjectGit.swift"]
+      }
+    },
+    {
       "name": "BURIN_HARN_SECRET_STORE_PATH",
       "description": "Test-only override pointing Harn secret storage at a JSON file instead of the login Keychain. Gated by TestOnlyOverridePolicy: a release build ignores it unless BURIN_TESTING=1.",
       "surfaces": {

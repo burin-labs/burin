@@ -86,7 +86,7 @@ final class DocumentModelDraftTests: XCTestCase {
         let savedPath = (tempDir as NSString).appendingPathComponent("FeatureView.swift")
         let document = DocumentModel(filePath: draftPath)
 
-        document.content = "struct FeatureView {}"
+        document.change(to: "struct FeatureView {}", basedOn: document.content)
         document.markAsUnsavedDraft()
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: draftPath))

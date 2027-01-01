@@ -88,6 +88,7 @@ extension EditorView {
 
     func handleWorkspaceTrustChanged() async {
         guard let workspace = fileSystem.workspace else { return }
+        conversation.stopIfTrustWasTakenAway()
         await configureConversation()
         await configureServices(for: workspace)
     }

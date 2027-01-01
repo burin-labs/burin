@@ -39,6 +39,9 @@ extension HarnHostServer {
         guard !repository.isEmpty, prNumber > 0 else {
             return .object(["error": .string("gh_snapshot requires {repository, pr_number}")])
         }
+        guard WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot) else {
+            return .object(["error": .string("gh_unavailable: \(PRMonitorHostShell.needsTrust.output)")])
+        }
         let result = await PRMonitorHostShell.run(
             executable: "gh",
             arguments: [
@@ -78,9 +81,8 @@ extension HarnHostServer {
         }
         let fileManager = FileManager.default
         if fileManager.fileExists(atPath: path) {
-            _ = await PRMonitorHostShell.run(
-                executable: "git",
-                arguments: ["fetch", "origin", headRef],
+            _ = await PRMonitorHostShell.git(
+                ["fetch", "origin", headRef],
                 currentDirectory: path
             )
             do {
@@ -107,9 +109,8 @@ extension HarnHostServer {
         }
         let branch = "burin/pr-\(prNumber)-monitor"
         let ref = headSHA.isEmpty ? "origin/\(headRef)" : headSHA
-        let result = await PRMonitorHostShell.run(
-            executable: "git",
-            arguments: ["worktree", "add", "-B", branch, path, ref],
+        let result = await PRMonitorHostShell.git(
+            ["worktree", "add", "-B", branch, path, ref],
             currentDirectory: projectRoot
         )
         guard result.exitCode == 0 else {
@@ -150,7 +151,9 @@ extension HarnHostServer {
         let commands = object["commands"]?.arrayValue?.compactMap { $0.stringValue } ?? []
         var results: [ACPValue] = []
         for command in commands {
-            let result = await PRMonitorHostShell.runShell(command, currentDirectory: worktree)
+            let result = WorkspaceTrustStore.shared.allowsProjectPrograms(in: worktree)
+                ? await PRMonitorHostShell.runShell(command, currentDirectory: worktree)
+                : PRMonitorHostShell.needsTrust
             results.append(.object([
                 "command": .string(command),
                 "exit_code": .int(Int(result.exitCode)),
@@ -198,9 +201,8 @@ extension HarnHostServer {
             )
         }
 
-        let status = await PRMonitorHostShell.run(
-            executable: "git",
-            arguments: ["status", "--porcelain"],
+        let status = await PRMonitorHostShell.git(
+            ["status", "--porcelain"],
             currentDirectory: worktree
         )
         guard status.exitCode == 0 else {
@@ -213,25 +215,22 @@ extension HarnHostServer {
                 output: "No changes to push."
             )
         }
-        let add = await PRMonitorHostShell.run(
-            executable: "git",
-            arguments: ["add", "-A"],
+        let add = await PRMonitorHostShell.git(
+            ["add", "-A"],
             currentDirectory: worktree
         )
         guard add.exitCode == 0 else {
             return Self.commandResultACP(command: "git add -A", exitCode: add.exitCode, output: add.output)
         }
-        let commit = await PRMonitorHostShell.run(
-            executable: "git",
-            arguments: ["commit", "-m", message],
+        let commit = await PRMonitorHostShell.git(
+            ["commit", "-m", message],
             currentDirectory: worktree
         )
         guard commit.exitCode == 0 else {
             return Self.commandResultACP(command: "git commit -m ...", exitCode: commit.exitCode, output: commit.output)
         }
-        let push = await PRMonitorHostShell.run(
-            executable: "git",
-            arguments: ["push", "origin", "HEAD:\(headRef)"],
+        let push = await PRMonitorHostShell.git(
+            ["push", "origin", "HEAD:\(headRef)"],
             currentDirectory: worktree
         )
         return Self.commandResultACP(
@@ -417,18 +416,13 @@ extension HarnHostServer {
     private func handlePRMonitorResolveRepository(params: ACPValue) -> ACPValue {
         let object = params.objectValue ?? [:]
         let projectRoot = object["project_root"]?.stringValue ?? environment.projectRoot
-        #if os(Windows)
-        let executable = "git"
-        let arguments = ["remote", "get-url", "origin"]
-        #else
-        let executable = "/usr/bin/env"
-        let arguments = ["git", "remote", "get-url", "origin"]
-        #endif
-        guard let result = try? SubprocessDrain.run(
-            executable: executable,
-            arguments: arguments,
+        guard let launch = ProjectGit.launch(
+            ["remote", "get-url", "origin"], at: projectRoot, trusted: false
+        ), let result = try? SubprocessDrain.run(
+            executable: launch.executable,
+            arguments: launch.arguments,
             currentDirectory: projectRoot,
-            environment: nil,
+            environment: launch.environment,
             timeout: nil,
             standardInput: .inherit,
             outputMode: .discardStderr
@@ -782,7 +776,23 @@ enum PRMonitorHostShell {
         #endif
     }
 
-    static func run(executable: String, arguments: [String], currentDirectory: String) async -> Result {
+    static let needsTrust = Result(exitCode: 126, output: "Trust this folder first.")
+
+    static func git(_ arguments: [String], currentDirectory: String) async -> Result {
+        guard ProjectGit.isAvailable else { return Result(exitCode: 127, output: "Git is unavailable.") }
+        guard let launch = ProjectGit.launch(
+            arguments, at: currentDirectory,
+            trusted: WorkspaceTrustStore.shared.allowsProjectPrograms(in: currentDirectory)
+        ) else { return needsTrust }
+        return await run(
+            executable: launch.executable, arguments: launch.arguments,
+            currentDirectory: currentDirectory, environment: launch.environment
+        )
+    }
+
+    static func run(
+        executable: String, arguments: [String], currentDirectory: String, environment: [String: String]? = nil
+    ) async -> Result {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 #if os(Windows)
@@ -797,7 +807,7 @@ enum PRMonitorHostShell {
                         executable: resolvedExecutable,
                         arguments: resolvedArguments,
                         currentDirectory: currentDirectory,
-                        environment: nil,
+                        environment: environment,
                         timeout: nil,
                         standardInput: .inherit
                     )
