@@ -957,6 +957,7 @@ pipeline test_a_request_for_descriptions_holds_no_protected_text(harness: Harnes
         harness.llm,
         [answer, answer, answer, answer, answer],
         { _ ->
+          harness.testing.respond("session", "workspace_trusted", true, nil, true, true)
           fill_model_path_blurbs_with_route(
             harness,
             {
@@ -967,6 +968,7 @@ pipeline test_a_request_for_descriptions_holds_no_protected_text(harness: Harnes
               settings: {enabled: true, model: "auto", daily_spend_cap_usd: 0.25},
               budget_status: "reserved",
               max_paths: 8,
+              repository_above: false,
             },
             AutoModelRoute {provider: "mock", model: "mock-model", is_local: true},
           )

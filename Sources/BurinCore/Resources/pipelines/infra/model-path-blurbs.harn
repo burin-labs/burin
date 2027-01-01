@@ -23,6 +23,7 @@ import {
   current_path_blurb_hash,
   directory_blurb_evidence,
   folder_entries,
+  ignore_rules_known,
   nested_repository,
   paths_to_send,
   refresh_repo_path_blurbs,
@@ -621,28 +622,65 @@ fn clean_model_blurb(raw: string) -> string {
   return blurb
 }
 
-fn invoke_file_blurb(harness: Harness, prompt: string, options: dict, is_local: bool) -> dict {
-  const envelope = try {
-    cached_structured_call(
-      harness,
-      prompt,
-      BLURB_SCHEMA,
-      with_call_role(options, FILE_BLURB_CALL_ROLE),
-    )
+/** The host's answer now, not the one from the start of the pass. */
+fn folder_trusted(root: string) -> bool {
+  return try {
+    host_call("session.workspace_trusted", {root: root}) == true
   } catch {
-    {ok: false}
+    false
   }
-  const usage = envelope?.usage ?? {}
-  const blurb = clean_model_blurb(envelope?.value?.blurb ?? "")
-  return {
-    ok: (envelope?.ok ?? false) && blurb,
-    blurb: blurb,
-    input_tokens: to_int(usage?.input_tokens) ?? 0,
-    output_tokens: to_int(usage?.output_tokens) ?? 0,
-    cost_usd: to_float(usage?.cost_usd) ?? 0.0,
-    accounting_complete: is_local
-      || (usage?.accounting_status == "reported" && usage?.cost_usd != nil),
+}
+
+/**
+ * Ask for one caption, again when the answer is no caption. Trust can end at any
+ * time, so each request asks for it first; the call itself repeats nothing.
+ */
+fn invoke_file_blurb(
+  harness: Harness,
+  root: string,
+  prompt: string,
+  options: dict,
+  is_local: bool,
+) -> dict {
+  let result = {
+    ok: false,
+    blurb: "",
+    requests: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+    cost_usd: 0.0,
+    accounting_complete: true,
   }
+  while !result.ok && result.requests < 3 && folder_trusted(root) {
+    const envelope = try {
+      cached_structured_call(
+        harness,
+        prompt,
+        BLURB_SCHEMA,
+        with_call_role(options, FILE_BLURB_CALL_ROLE)
+          + {schema_retries: 0, repair: {enabled: false}},
+      )
+    } catch {
+      {ok: false}
+    }
+    const usage = envelope?.usage ?? {}
+    const answered = to_int(usage?.output_tokens) ?? 0
+    const blurb = clean_model_blurb(envelope?.value?.blurb ?? "")
+    result = {
+      ok: (envelope?.ok ?? false) && blurb != "",
+      blurb: blurb,
+      requests: result.requests + 1,
+      input_tokens: result.input_tokens + (to_int(usage?.input_tokens) ?? 0),
+      output_tokens: result.output_tokens + answered,
+      cost_usd: result.cost_usd + (to_float(usage?.cost_usd) ?? 0.0),
+      accounting_complete: result.accounting_complete
+        && (is_local || (usage?.accounting_status == "reported" && usage?.cost_usd != nil)),
+    }
+    if answered == 0 {
+      break
+    }
+  }
+  return result
 }
 
 fn route_is_local(route: AutoModelRoute?) -> bool {
@@ -743,8 +781,12 @@ pub fn fill_model_path_blurbs_with_route(
   input: dict,
   route_override: AutoModelRoute?,
 ) -> dict {
-  const policy = file_blurb_policy(input)
   const root = host_project_root(harness)
+  const settings = input?.settings ?? {}
+  const repository_above = input?.repository_above
+  const may_send = settings?.enabled == true && folder_trusted(root)
+    && ignore_rules_known(harness, root, repository_above)
+  const policy = file_blurb_policy(input + {settings: settings + {enabled: may_send}})
   const max_paths = max(1, min(to_int(input?.max_paths) ?? 128, 128))
   const background = input?.background ?? false
   const visible = if background {
@@ -890,7 +932,12 @@ pub fn fill_model_path_blurbs_with_route(
     }
     return {ok: false, reason: "model_unavailable", attempted: 0, records: repo?.records ?? []}
   }
-  const check = paths_to_send(harness, root, mentioned_paths(harness, requested))
+  const check = paths_to_send(
+    harness,
+    root,
+    mentioned_paths(harness, requested),
+    repository_above != false,
+  )
   if !check.ok {
     return {ok: false, reason: "repository_unavailable", attempted: 0, records: repo?.records ?? []}
   }
@@ -941,8 +988,8 @@ pub fn fill_model_path_blurbs_with_route(
       "@prompts/infra/file-blurb.harn.prompt",
       {path: path, kind: kind, context: evidence},
     )
-    attempted = attempted + 1
-    const outcome = invoke_file_blurb(harness, prompt, options, route_is_local(route))
+    const outcome = invoke_file_blurb(harness, root, prompt, options, route_is_local(route))
+    attempted = attempted + min(outcome.requests, 1)
     input_tokens = input_tokens + (outcome?.input_tokens ?? 0)
     output_tokens = output_tokens + (outcome?.output_tokens ?? 0)
     cost_usd = cost_usd + (outcome?.cost_usd ?? 0.0)
@@ -1022,8 +1069,8 @@ pub fn fill_model_path_blurbs_with_route(
       "@prompts/infra/file-blurb.harn.prompt",
       {path: path, kind: kind, context: parent_context},
     )
-    attempted = attempted + 1
-    const outcome = invoke_file_blurb(harness, prompt, options, route_is_local(route))
+    const outcome = invoke_file_blurb(harness, root, prompt, options, route_is_local(route))
+    attempted = attempted + min(outcome.requests, 1)
     input_tokens = input_tokens + (outcome?.input_tokens ?? 0)
     output_tokens = output_tokens + (outcome?.output_tokens ?? 0)
     cost_usd = cost_usd + (outcome?.cost_usd ?? 0.0)

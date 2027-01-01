@@ -132,6 +132,7 @@ fn caption_requests(
         "",
         serde_json::json!({
             "paths": paths,
+            "repository_above": false,
             "settings": {
                 "enabled": true,
                 "model": "groq:openai/gpt-oss-120b",

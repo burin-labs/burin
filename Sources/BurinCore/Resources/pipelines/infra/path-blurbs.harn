@@ -9,7 +9,7 @@ import {
 } from "../lib/context/path-blurbs"
 import { repo_hud_current_path_hash } from "../lib/context/repo-hud/path-facts"
 import { select_files_to_show, stored_path } from "../lib/host/file-access"
-import { host_process_run } from "../lib/host/process"
+import { host_process_exec } from "../lib/host/process"
 import { host_set_result } from "../lib/host/runtime"
 import {
   host_file_exists,
@@ -85,15 +85,13 @@ pub fn caption_to_send(record: dict?, caption: string?, sendable: dict) -> strin
  * Which of `paths` a model may learn about, by name or by text.
  *
  * Git's ignore rules and the path rules decide, for a link also about its
- * target. Without a repository nothing says what is ignored, so hidden files
- * and folders stay out. When `ok` is false, nothing may be sent.
+ * target. Without a repository here or above, nothing says what is ignored, so
+ * hidden files and folders stay out. When `ok` is false, nothing may be sent.
  */
-pub fn paths_to_send(harness: Harness, root: string, paths: list<string>) -> dict {
+pub fn paths_to_send(harness: Harness, root: string, paths: list<string>, above: bool) -> dict {
   let targets: dict<string, string> = {}
   for path in paths.unique() {
-    // Git prints a name with such characters in quotes, so its answer can't be matched.
-    if !allowed_path(path) || path_blurb_normalize(path) != path
-      || regex_match(r"[\x00-\x1f\x22\x7f]", path) != nil {
+    if !allowed_path(path) || path_blurb_normalize(path) != path {
       continue
     }
     const target = stored_path(harness, path)
@@ -102,10 +100,11 @@ pub fn paths_to_send(harness: Harness, root: string, paths: list<string>) -> dic
     }
   }
   const names = (keys(targets) + values(targets)).unique().to_list()
-  const ignore = ignored_paths(harness, root, names)
+  const ignore = ignored_paths(harness, root, names, above)
   const withheld = select_files_to_show(harness, names).withheld
   const stays_out = { name ->
-    return (ignore.ignored[name] ?? false) || withheld.contains(name)
+    return (ignore.ignored[name] ?? false) || (ignore.unanswered[name] ?? false)
+      || withheld.contains(name)
       || (ignore.source == "no_git" && name.split("/").any({ part -> part.starts_with(".") }))
   }
   let sendable: dict<string, bool> = {}
@@ -161,35 +160,81 @@ pub fn current_path_blurb_hash(harness: Harness, path: string, kind: string) -> 
   }
 }
 
-/**
- * Query only requested rows. A whole-repo inventory can exceed the host output
- * cap even after a top-level re-ask, so absence from it cannot prove ignore.
- */
-pub fn ignored_paths(harness: Harness, root: string, paths: list) -> dict {
-  if len(paths) == 0 {
-    return {ok: true, source: "no_paths", ignored: {}}
-  }
-  if !host_file_exists(harness, "${root}/.git") {
-    return {ok: true, source: "no_git", ignored: {}}
-  }
-  const result = host_process_run(
+/** Git's answer for `paths`. `ok` is false when it gave none. */
+fn git_ignored(harness: Harness, root: string, paths: list) -> dict {
+  const result = host_process_exec(
     harness,
-    ["git"] + GIT_NO_HELPER_OPTIONS + ["-c", "core.quotePath=false", "check-ignore", "--"] + paths,
-    root,
-    "inherit",
-    10000,
+    {
+      mode: "argv",
+      argv: ["git"] + GIT_NO_HELPER_OPTIONS + ["check-ignore", "-z", "--stdin"],
+      stdin: join(paths, "\0"),
+      cwd: root,
+      env_mode: "inherit",
+      timeout_ms: 10000,
+    },
   )
-  if result.exit_code != 0 && result.exit_code != 1 {
-    return {ok: false, source: "git_failed", ignored: {}}
-  }
   let ignored: dict = {}
-  for line in result.stdout.split("\n") {
-    const path = path_blurb_normalize(line)
+  for path in result.stdout.split("\0") {
     if path {
       ignored[path] = true
     }
   }
-  return {ok: true, source: "git_check_ignore", ignored: ignored}
+  return {ok: result.exit_code == 0 || result.exit_code == 1, ignored: ignored}
+}
+
+/**
+ * Whether ignore rules can be read. `above` is the host's word on a repository
+ * in a parent folder: the sandbox can hide one, and then Git says there is none.
+ */
+pub fn ignore_rules_known(harness: Harness, root: string, above: bool?) -> bool {
+  return above == false || host_file_exists(harness, "${root}/.git")
+    || git_ignored(harness, root, ["."]).ok
+}
+
+/**
+ * Query only requested rows. A whole-repo inventory can exceed the host output
+ * cap even after a top-level re-ask, so absence from it cannot prove ignore.
+ *
+ * Git refuses the whole question when one path lies in a submodule or behind a
+ * linked folder. Those paths are not asked about, and `unanswered` names them.
+ */
+pub fn ignored_paths(harness: Harness, root: string, paths: list, above: bool = false) -> dict {
+  if len(paths) == 0 {
+    return {ok: true, source: "no_paths", ignored: {}, unanswered: {}}
+  }
+  if !above && !host_file_exists(harness, "${root}/.git") {
+    return {ok: true, source: "no_git", ignored: {}, unanswered: {}}
+  }
+  let folders: dict<string, bool> = {".": true}
+  let unanswered: dict<string, bool> = {}
+  let asked: list<string> = []
+  for path in paths {
+    const parts = path.split("/")
+    let answers = true
+    for count in 1..len(parts) {
+      const folder = join(parts[:count], "/")
+      if folders[folder] == nil {
+        folders[folder] = !nested_repository(harness, folder)
+          && stored_path(harness, folder) == folder
+      }
+      answers = answers && (folders[folder] ?? false)
+    }
+    if answers {
+      asked = asked + [path]
+    } else {
+      unanswered[path] = true
+    }
+  }
+  if len(asked) == 0 {
+    return {ok: true, source: "git_check_ignore", ignored: {}, unanswered: unanswered}
+  }
+  const answer = git_ignored(harness, root, asked)
+  return {
+    ok: answer.ok,
+    source: answer.ok ? "git_check_ignore" : "git_failed",
+    ignored: answer.ok ? answer.ignored : {},
+    unanswered: unanswered,
+  }
 }
 
 fn clear_stale_repo_blurb(project: HarnessProject, path: string, kind: string, previous: dict?) {

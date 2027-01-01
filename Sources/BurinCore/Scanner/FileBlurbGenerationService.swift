@@ -79,10 +79,7 @@ public enum FileBlurbGenerationService {
     }
 
     private static func runSerialized(projectRoot: String, visiblePaths: [String], background: Bool) async -> String? {
-        var settings = FileBlurbSettings.load()
-        // A model learns names and text of the folder, so the folder must be trusted.
-        settings.enabled = settings.enabled
-            && WorkspaceTrustStore.effectiveTrustLevel(projectRoot: projectRoot).allowsProjectCapabilities
+        let settings = FileBlurbSettings.load()
         let requests = pathRequests(projectRoot: projectRoot, paths: Array(visiblePaths.prefix(settings.maxPathsPerPass)))
         guard !requests.isEmpty || background else { return "{\"ok\":true,\"records\":[]}" }
 
@@ -100,6 +97,7 @@ public enum FileBlurbGenerationService {
                 "paths": .list(requests),
                 "max_paths": .int(settings.maxPathsPerPass),
                 "background": .bool(background),
+                "repository_above": .bool(hasRepositoryAbove(projectRoot)),
                 "settings": .dict([
                     "enabled": .bool(settings.enabled),
                     "model": .string(settings.model),
@@ -204,6 +202,17 @@ public enum FileBlurbGenerationService {
         guard isLocal, usage.costUsd == 0 else { return false }
         try recorder.record(usage)
         return true
+    }
+
+    /// Ignore rules of a repository above the folder apply in it too. The
+    /// sandbox hides that repository, so the pipeline can't find out by itself.
+    static func hasRepositoryAbove(_ projectRoot: String) -> Bool {
+        var folder = URL(fileURLWithPath: projectRoot).resolvingSymlinksInPath()
+        while folder.pathComponents.count > 1 {
+            folder.deleteLastPathComponent()
+            if FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path) { return true }
+        }
+        return false
     }
 
     private static func pathRequests(projectRoot: String, paths: [String]) -> [HarnValue] {
