@@ -522,13 +522,7 @@ pub fn tool_contracts(
       executor: "harn",
       handler: { args -> handler_verify(harness, args, options?.verifier_authority) },
       prepare: { args -> prepare_verify(harness, args, dispatch) },
-      parameters: {
-        reason: {
-          type: "string",
-          description: "Optional short reason for command-policy audit context.",
-          required: false,
-        },
-      },
+      parameters: {},
       policy: run_runtime_policy(),
       returns: RUN_TOOL_OUTPUT_SCHEMA,
     },

@@ -26,7 +26,7 @@ import {
   burin_emit_command_steering_suggestion,
 } from "./run-policy-steering"
 
-type GitHostOptions = {cwd?: string, timeout_ms?: int, reason?: string}
+type GitHostOptions = {cwd?: string, timeout_ms?: int}
 
 type GitToolRequest = GitCommandRequest & GitHostOptions
 
@@ -167,7 +167,7 @@ pub fn agent_git_result(harness: Harness, params: dict) -> ToolHandlerDispatchRe
     capture: {stdout: true, stderr: true, merge_stderr: true, max_inline_bytes: 50000},
     policy_context: {
       tool: "git",
-      reason: input.reason ?? "agent git ${plan.operation}",
+      reason: "agent git ${plan.operation}",
       operation: plan.operation,
       mutating: plan.mutating,
     },

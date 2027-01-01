@@ -4646,12 +4646,7 @@
         ]
       },
       "inputSchema": {
-        "properties": {
-          "reason": {
-            "description": "Optional short reason for command-policy audit context.",
-            "type": "string"
-          }
-        },
+        "properties": {},
         "type": "object"
       },
       "name": "verify",
@@ -7049,16 +7044,6 @@
                   "type": "string"
                 },
                 "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "reason": {
-            "anyOf": [
-              {
-                "type": "string"
               },
               {
                 "type": "null"

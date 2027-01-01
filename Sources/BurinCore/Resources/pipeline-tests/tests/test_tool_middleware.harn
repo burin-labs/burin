@@ -1,18 +1,17 @@
-import { agent_tool_result_is_ok, agent_tool_result_outcome } from "std/agent/tool_lifecycle"
 // test_tool_middleware.harn — unit coverage for `lib/tools/middleware.harn`.
 //
 // The pipeline-level integration (every `agent_loop` in lib/runtime/agent-loop.harn
 // gets the middleware wired) is enforced by tool-surface validation tests
 // elsewhere. These tests pin the closure-level behavior (redaction +
-// summary + required-reason + custom layer composition) directly so a
+// summary + custom layer composition) directly so a
 // regression doesn't have to drive a full agent loop to surface.
-import { with_capability_fixtures } from "std/testing"
+import { agent_loop } from "std/agent/loop"
+import { agent_tool_result_is_ok, agent_tool_result_outcome } from "std/agent/tool_lifecycle"
+import { with_capability_fixtures, with_scenario } from "std/testing"
 import {
   burin_redactor,
-  burin_required_reason_defaults,
   burin_summary_renderer,
   burin_tool_caller,
-  burin_tools_with_middleware,
 } from "../../pipelines/lib/tools/middleware"
 import {
   tool_result_post_edit_check_status_from_record,
@@ -56,22 +55,6 @@ fn envelope_at(name: string, args: dict, session_id: string, iteration: int) -> 
       call_id: "call-${name}-${to_string(iteration)}",
       turn: {iteration: iteration, session_id: session_id},
     }
-}
-
-/**
- * Project a decorated registry into the input schema the model is actually
- * served. `tool_schema` is the runtime's own catalog projection, so asserting
- * here is asserting about what reaches the model, not about a registry entry
- * nobody sends. A decoration that is present on the entry and lost in
- * projection fails this, which an entry-only assertion cannot catch.
- */
-fn model_input_schema(registry: any) -> dict {
-  const catalog = tool_schema(registry)
-  const tools = catalog?.tools ?? []
-  if len(tools) == 0 {
-    return {}
-  }
-  return tools[0]?.inputSchema ?? {}
 }
 
 fn audit_layer_names(result: dict) -> list {
@@ -138,13 +121,7 @@ pipeline test_same_turn_run_after_blocking_post_edit_diagnostics_is_skipped(harn
       const dispatch_count = harness.runtime.atomic(0)
       const caller = burin_tool_caller(
         harness,
-        {
-          audit_sink: nil,
-          telemetry_sink: nil,
-          redactor: nil,
-          required_reason: nil,
-          summary_renderer: nil,
-        },
+        {audit_sink: nil, telemetry_sink: nil, redactor: nil, summary_renderer: nil},
       )
       fn next(call: any) {
         const _ = harness.runtime.atomic_add(dispatch_count, 1)
@@ -203,13 +180,7 @@ pipeline test_same_turn_guard_uses_shared_blocking_diagnostics_classifier(harnes
       const dispatch_count = harness.runtime.atomic(0)
       const caller = burin_tool_caller(
         harness,
-        {
-          audit_sink: nil,
-          telemetry_sink: nil,
-          redactor: nil,
-          required_reason: nil,
-          summary_renderer: nil,
-        },
+        {audit_sink: nil, telemetry_sink: nil, redactor: nil, summary_renderer: nil},
       )
       fn next(call: any) {
         const _ = harness.runtime.atomic_add(dispatch_count, 1)
@@ -283,13 +254,7 @@ pipeline test_rejected_not_applied_edit_remains_a_failed_lifecycle_result(harnes
     { _ ->
       const caller = burin_tool_caller(
         harness,
-        {
-          audit_sink: nil,
-          telemetry_sink: nil,
-          redactor: nil,
-          required_reason: nil,
-          summary_renderer: nil,
-        },
+        {audit_sink: nil, telemetry_sink: nil, redactor: nil, summary_renderer: nil},
       )
       fn next(call: any) {
         const rejected = producer_edit_result(
@@ -340,13 +305,7 @@ pipeline test_next_turn_run_after_blocking_post_edit_diagnostics_dispatches(harn
       const dispatch_count = harness.runtime.atomic(0)
       const caller = burin_tool_caller(
         harness,
-        {
-          audit_sink: nil,
-          telemetry_sink: nil,
-          redactor: nil,
-          required_reason: nil,
-          summary_renderer: nil,
-        },
+        {audit_sink: nil, telemetry_sink: nil, redactor: nil, summary_renderer: nil},
       )
       fn next(call: any) {
         const _ = harness.runtime.atomic_add(dispatch_count, 1)
@@ -393,13 +352,7 @@ pipeline test_same_turn_run_after_diff_sanity_advisory_is_skipped(harness: Harne
       const dispatch_count = harness.runtime.atomic(0)
       const caller = burin_tool_caller(
         harness,
-        {
-          audit_sink: nil,
-          telemetry_sink: nil,
-          redactor: nil,
-          required_reason: nil,
-          summary_renderer: nil,
-        },
+        {audit_sink: nil, telemetry_sink: nil, redactor: nil, summary_renderer: nil},
       )
       fn next(call: any) {
         const _ = harness.runtime.atomic_add(dispatch_count, 1)
@@ -447,35 +400,92 @@ pipeline test_same_turn_run_after_diff_sanity_advisory_is_skipped(harness: Harne
   )
 }
 
-pipeline test_default_caller_composes_required_reason_and_summary(harness: Harness) {
+pipeline test_reason_reaches_only_a_tool_that_declares_it(harness: Harness) {
   with_capability_fixtures(
     harness.testing,
     empty_runtime_input_mocks(),
     { _ ->
       const caller = burin_tool_caller(harness)
-      const result = caller(
-        envelope("search", {query: "ServiceError", reason: "find the type"}),
-        synthetic_next(),
+      const reason = {type: "string"}
+      for schema in [
+        nil,
+        {query: {type: "string"}},
+        {type: "object", properties: {query: {type: "string"}}},
+      ] {
+        const result = caller(
+          envelope("search", {query: "ServiceError", reason: "find the type"}) + {schema: schema},
+          synthetic_next(),
+        )
+        assert(result?.ok, "a reason the tool does not declare must not fail the call")
+        assert_eq(result?.arguments, {query: "ServiceError"})
+        assert_eq(result?.audit?.summary, "find the type", "the log keeps the stated reason")
+        const names = audit_layer_names(result)
+        assert(names.contains("with_summary"), "with_summary layer must run by default")
+        assert(names.contains("with_redaction"), "with_redaction layer must run by default")
+      }
+      for schema in [{reason: reason}, {type: "object", properties: {reason: reason}}] {
+        const result = caller(
+          envelope("close_ticket", {reason: "duplicate"}) + {schema: schema},
+          synthetic_next(),
+        )
+        assert_eq(
+          result?.arguments,
+          {reason: "duplicate"},
+          "an outside tool must receive the reason it asks for",
+        )
+      }
+    },
+  )
+}
+
+/** The whole path: Harn must not refuse the call before Burin can drop the field. */
+pipeline test_a_stray_reason_does_not_refuse_a_call(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [{capability: "runtime", method: "pipeline_input", result: {}}],
+      llm: [
+        {
+          tool_calls: [
+            {id: "peek", name: "peek", arguments: {path: "a.txt", reason: "check the file"}},
+          ],
+        },
+        {text: "Done."},
+      ],
+    },
+    { _ ->
+      const received = harness.runtime.atomic(0)
+      const tools = tool_define(
+        tool_registry(),
+        "peek",
+        "Read a fixture",
+        {
+          parameters: {path: {type: "string", required: true}},
+          returns: {type: "string"},
+          handler: { args ->
+            assert_eq(args, {path: "a.txt"})
+            harness.runtime.atomic_add(received, 1)
+            return "peeked"
+          },
+        },
       )
-      assert(result?.ok, "default caller must dispatch through to next on a benign call")
-      assert(
-        result?.audit?.summary == "find the type",
-        "with_required_reason must surface the model-supplied reason on audit.summary",
+      const run = agent_loop(
+        harness,
+        "Read the fixture",
+        "Use the provided tool",
+        {
+          provider: "mock",
+          tools: tools,
+          tool_caller: burin_tool_caller(harness),
+          tool_format: "native",
+          max_iterations: 2,
+          turn_policy: {require_action_or_yield: false},
+        },
       )
-      const names = audit_layer_names(result)
+      assert_eq(harness.runtime.atomic_get(received), 1, "the handler must run without the reason")
       assert(
-        names.contains("with_required_reason"),
-        "with_required_reason layer must run by default",
-      )
-      assert(names.contains("with_summary"), "with_summary layer must run by default")
-      assert(names.contains("with_redaction"), "with_redaction layer must run by default")
-      assert(
-        result?.arguments?.reason == nil,
-        "with_required_reason must strip its synthetic field before strict MCP dispatch",
-      )
-      assert(
-        result?.arguments?.query == "ServiceError",
-        "stripping the synthetic reason must preserve the tool's declared arguments",
+        json_stringify(transcript_messages(run.transcript)).contains("peeked"),
+        "the model must receive the result, not a refusal",
       )
     },
   )
@@ -492,7 +502,6 @@ pipeline test_caller_normalizes_same_tool_run_command_args(harness: Harness) {
           audit_sink: nil,
           telemetry_sink: nil,
           redactor: nil,
-          required_reason: nil,
           summary_renderer: nil,
           futile_retry_guard: nil,
           edit_target_mistake_counter: nil,
@@ -562,22 +571,14 @@ pipeline test_audit_and_telemetry_sinks_fire(harness: Harness) {
   )
 }
 
-/**
- * burin_summary_renderer fires when with_required_reason fills the blank
- * (reason becomes "(no reason given)"). Either the rendered search summary or
- * the fill-blank reason is acceptable; assert something lands on audit.summary
- * so the host UI never sees nil.
- */
-pipeline test_summary_renderer_falls_back_when_no_reason(harness: Harness) {
+pipeline test_summary_names_the_call_when_no_reason_is_given(harness: Harness) {
   with_capability_fixtures(
     harness.testing,
     empty_runtime_input_mocks(),
     { _ ->
       const caller = burin_tool_caller(harness)
       const result = caller(envelope("search", {query: "DropBox"}), synthetic_next())
-      assert(result?.ok, "missing reason must not block the call (default fill_blank policy)")
-      const summary = to_string(result?.audit?.summary ?? "")
-      assert(len(summary) > 0, "audit.summary must be populated even when the model omits a reason")
+      assert_eq(result?.audit?.summary, "search: DropBox")
     },
   )
 }
@@ -716,7 +717,6 @@ pipeline test_tool_name_alias_middleware_rewrites_provider_prefixed_exec(harness
           audit_sink: nil,
           telemetry_sink: nil,
           redactor: nil,
-          required_reason: nil,
           summary_renderer: nil,
           futile_retry_guard: nil,
           edit_target_mistake_counter: nil,
@@ -892,134 +892,20 @@ pipeline test_tool_name_alias_middleware_rewrites_provider_prefixed_exec(harness
   )
 }
 
-pipeline test_strict_required_reason_rejects_missing_reason(harness: Harness) {
-  with_capability_fixtures(
-    harness.testing,
-    empty_runtime_input_mocks(),
-    { _ ->
-      const caller = burin_tool_caller(
-        harness,
-        {required_reason: burin_required_reason_defaults() + {on_missing: "reject"}},
-      )
-      const result = caller(envelope("search", {query: "x"}), synthetic_next())
-      assert(!result?.ok, "strict mode must reject calls that omit `reason`")
-      assert(
-        to_string(result?.error_category) == "schema_violation",
-        "strict mode must classify the rejection as a schema_violation",
-      )
-    },
-  )
-}
-
 /**
- * The production-path falsifier for schema decoration.
- *
- * The three tests below build a one-tool registry by hand, which proves the
- * decorator's behavior but not that it reaches anything real. This one starts
- * from `select_tools`, the same call `agent-loop.harn` makes to build the tool
- * surface for a turn, runs it through the same `burin_tools_with_middleware`,
- * and asserts against the projected catalog rather than the registry entry.
- *
- * Without this, a change that fixed only the hand-built fixtures could leave
- * the real surface serving a schema with no injected parameters and every test
- * would still pass.
- *
- * The count and own-parameter assertions are the non-null control: an empty or
- * collapsed projection fails here instead of vacuously satisfying a `contains`
- * check against nothing.
+ * Only command rows show the reason, so only `run` asks for it. Checked on the
+ * projected catalog, which is what the model is sent.
  */
-pipeline test_production_tool_surface_serves_the_injected_parameters(harness: Harness) {
-  const names = ["look", "search", "edit"]
-  const decorated = burin_tools_with_middleware(harness, select_tools(harness, names))
-  const tools = tool_schema(decorated)?.tools ?? []
-  assert(
-    len(tools) == len(names),
-    "the production tool surface must project every selected tool; got ${len(tools)} for ${len(names)} names",
+pipeline test_only_run_asks_for_a_reason(harness: Harness) {
+  const names = ["look", "search", "edit", "git", "verify", "run"]
+  const tools = tool_schema(select_tools(harness, names))?.tools ?? []
+  assert_eq(len(tools), len(names), "every selected tool must be served")
+  const asking = tools.filter(
+    { served -> keys(served?.inputSchema?.properties ?? {}).contains("reason") },
   )
-  for served in tools {
-    const tool_name = to_string(served?.name ?? "")
-    const properties = keys(served?.inputSchema?.properties ?? {})
-    assert(
-      len(properties) > 2,
-      "'${tool_name}' must serve its own parameters as well as the injected ones; got ${json_stringify(properties)}",
-    )
-    assert(
-      contains(properties, "reason"),
-      "the served schema for '${tool_name}' must carry the injected `reason` parameter",
-    )
-  }
-}
-
-pipeline test_burin_tools_with_middleware_injects_reason_param(harness: Harness) {
-  let registry = tool_registry()
-  registry = tool_define(
-    registry,
-    "search",
-    "Search a project",
-    {
-      handler: { _ -> "" },
-      parameters: {query: {schema: {type: "string"}, required: true}},
-      returns: {type: "string"},
-    },
-  )
-  const decorated = burin_tools_with_middleware(harness, registry)
-  const entry = decorated.tools[0]
-  assert(
-    entry?.parameters.keys().contains("reason"),
-    "schema decoration must add `reason` to the tool's parameters",
-  )
-  assert(
-    !(entry?.parameters?.reason?.required ?? false),
-    "default schema decoration must mark the injected reason field optional",
-  )
-  // The registry entry is not what the model reads. Project it the way the
-  // runtime does and assert against the served schema, so a decoration that
-  // never survives projection cannot pass this test.
-  const served = model_input_schema(decorated)
-  assert(
-    served?.properties.keys().contains("reason"),
-    "the served tool schema must carry the injected `reason` parameter",
-  )
-  assert(
-    served?.properties.keys().contains("query"),
-    "projection must keep the tool's own parameters alongside the injected one",
-  )
-  assert(
-    !contains(served?.required ?? [], "reason"),
-    "default schema decoration must keep `reason` optional so provider-native calls do not drop real args when weaker models omit it",
-  )
-}
-
-pipeline test_burin_tools_with_middleware_can_require_reason_in_schema(harness: Harness) {
-  let registry = tool_registry()
-  registry = tool_define(
-    registry,
-    "search",
-    "Search a project",
-    {
-      handler: { _ -> "" },
-      parameters: {query: {schema: {type: "string"}, required: true}},
-      returns: {type: "string"},
-    },
-  )
-  const decorated = burin_tools_with_middleware(
-    harness,
-    registry,
-    {
-      required_reason: burin_required_reason_defaults()
-        + {on_missing: "reject", schema_required: true},
-    },
-  )
-  const entry = decorated.tools[0]
-  assert(
-    entry?.parameters?.reason?.required,
-    "strict schema decoration must mark the injected reason field required",
-  )
-  const served = model_input_schema(decorated)
-  assert(
-    contains(served?.required ?? [], "reason"),
-    "strict schema decoration must be available for callers that explicitly reject missing reasons, and must survive into the served schema",
-  )
+    .map({ served -> served.name })
+    .to_list()
+  assert_eq(asking, ["run"])
 }
 
 pipeline test_opt_out_drops_layers(harness: Harness) {
@@ -1029,13 +915,7 @@ pipeline test_opt_out_drops_layers(harness: Harness) {
     { _ ->
       const caller = burin_tool_caller(
         harness,
-        {
-          audit_sink: nil,
-          telemetry_sink: nil,
-          redactor: nil,
-          required_reason: nil,
-          summary_renderer: nil,
-        },
+        {audit_sink: nil, telemetry_sink: nil, redactor: nil, summary_renderer: nil},
       )
       const result = caller(envelope("look", {file: "src/x.swift"}), synthetic_next())
       assert(result?.ok, "opt-out caller must still pass the call through")
@@ -1060,7 +940,7 @@ pipeline test_audit_metadata_attaches_consistent_shape(harness: Harness) {
       )
       assert(
         result?.audit?.summary == "verify the change",
-        "audit.summary must carry the reason from with_required_reason",
+        "audit.summary must carry the stated reason",
       )
       const names = audit_layer_names(result)
       assert(
@@ -1102,7 +982,6 @@ pipeline test_shallow_shell_listing_keeps_terminal_identity_in_evidence(harness:
           audit_sink: nil,
           telemetry_sink: nil,
           redactor: nil,
-          required_reason: nil,
           summary_renderer: nil,
           futile_retry_guard: nil,
           edit_target_mistake_counter: nil,
@@ -1153,7 +1032,6 @@ pipeline test_ls_flags_reach_terminal_dispatch(harness: Harness) {
           audit_sink: nil,
           telemetry_sink: nil,
           redactor: nil,
-          required_reason: nil,
           summary_renderer: nil,
           futile_retry_guard: nil,
           edit_target_mistake_counter: nil,

@@ -348,8 +348,8 @@ public struct ToolCallEntry: Identifiable, Sendable, Equatable {
 /// stack (`Sources/BurinCore/Resources/pipelines/lib/tools/middleware.harn`).
 /// Mirrors the conventional shape from std/llm/tool_middleware so a
 /// renderer can read the same field whether the audit came from
-/// `with_required_reason` (model-supplied "why"), `with_summary`
-/// (rendered fallback), or `with_consent` (host-side approval).
+/// `with_summary` (the model's stated reason, or a line naming the
+/// call) or `with_consent` (host-side approval).
 public struct ToolCallAudit: Sendable, Equatable {
     /// User-facing one-liner. ACP `title` / OpenAI `summary_text`.
     public var summary: String?

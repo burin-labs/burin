@@ -76,7 +76,7 @@ pub import { unified_loop_user_language_directive } from "../context/user-langua
 import { feature_flags_freeze, purpose_labels_enabled, turn_cap } from "../host/feature-flags"
 import { host_metadata_cache_reset, host_metadata_log_snapshot_stats } from "../host/metadata"
 import { host_pipeline_input, host_workspace, task_message_opts } from "../host/runtime"
-import { burin_tool_caller, burin_tools_with_middleware } from "../tools/middleware"
+import { burin_tool_caller } from "../tools/middleware"
 import { burin_tool_precheck_supported, with_burin_command_policy } from "../tools/run-policy"
 import { burin_command_precheck } from "../tools/run-policy-steering"
 import { ToolRegistryExtension, select_tools } from "../tools/surface"
@@ -213,8 +213,7 @@ fn resolve_provider_tool_surface(
     agent_context_profile,
     live_turn,
   )
-  const selected_tools = select_tools(harness, names, contracts, extend_tools)
-  const base_tools = burin_tools_with_middleware(harness, selected_tools)
+  const base_tools = select_tools(harness, names, contracts, extend_tools)
   const project_workspace_root = loop_project_workspace_root(harness, precomputed_project_root)
   const project_signature = loop_project_signature(
     pick(harness, ["obs", "project"]),

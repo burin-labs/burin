@@ -12,7 +12,7 @@
 //    - Duration, executor
 //
 //  Click expands a row to show:
-//    - Audit layer chain ("consent → audit_log → with_required_reason")
+//    - Audit layer chain ("consent → audit_log → with_summary")
 //    - Raw audit dict pretty-printed
 //
 //  Anchoring: the design calls for ProvenanceMenu when it
