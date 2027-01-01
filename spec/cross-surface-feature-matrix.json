@@ -1723,7 +1723,7 @@
       },
       "tui": {
         "status": "supported",
-        "seam": "crates/burin-tui/render/src/approval.rs + crates/burin-tui/permissions + crates/burin-tui/state/src/queue.rs; headless: crates/burin-tui/headless/src/subcommands/engine.rs (--approve)",
+        "seam": "crates/burin-tui/render/src/approval.rs + crates/burin-tui/permissions; headless: crates/burin-tui/headless/src/subcommands/engine.rs (--approve)",
         "headless_supported": true
       }
     },
@@ -2394,7 +2394,7 @@
       ],
       "ide": {
         "status": "supported",
-        "seam": "Testbench replay sidebar + docs/replay/01-annotation-format.md + HarnWorkflowRunReceiptRunner.swift"
+        "seam": "Recorded runs in the Replay sidebar + HarnWorkflowRunReceiptRunner.swift"
       },
       "tui": {
         "status": "supported",

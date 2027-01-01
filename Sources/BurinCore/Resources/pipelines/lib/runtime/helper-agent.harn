@@ -1,0 +1,26 @@
+/**
+ * lib/runtime/helper-agent.harn: the one way to start an agent beside the main one.
+ *
+ * Helpers get Burin's tool caller here, so their calls follow the same path
+ * rules as the main agent's. No other module starts a helper by itself.
+ */
+import { agent_fanout } from "std/agent/workers"
+import { sub_agent_run } from "std/agents"
+import { burin_tool_caller } from "../tools/middleware"
+
+/** Run one helper agent and return Harn's result for it. */
+pub fn run_helper_agent(harness: Harness, task: string, options: dict) -> dict {
+  return sub_agent_run(harness, task, options + {tool_caller: burin_tool_caller(harness)})
+}
+
+/** Run several helper agents at once. Results keep the order of the requests. */
+pub fn run_helper_agents(harness: Harness, requests: list<dict>, options: dict) -> list {
+  const checked = requests.map(
+    { request ->
+      request
+        + {options: (request?.options ?? {}) + {tool_caller: burin_tool_caller(harness)}}
+    },
+  )
+    .to_list()
+  return to_list(agent_fanout(harness, checked, options))
+}

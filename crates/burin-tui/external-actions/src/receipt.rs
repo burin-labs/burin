@@ -1,26 +1,19 @@
 //! Burin product envelopes over Harn's generated, value-free activity DTOs.
 
 use burin_tui_protocol::{
-    HarnExternalActionActivityRecord, HarnExternalActionActor,
-    HarnExternalActionAuthorizationRecord, HarnExternalActionDecision,
-    HarnExternalActionDisclosureReceipt, HarnExternalActionDispatchRecord, HarnExternalActionError,
-    HarnExternalActionPolicyEvaluation, HarnExternalActionReceipt,
-    HarnExternalActionReceiptReconciliation, HarnExternalActionReconciliationRecord,
-    HarnExternalActionRequester, HarnExternalActionRetryLink, HarnToolPermissionActivityRecord,
+    HarnExternalActionActivityRecord, HarnExternalActionActor, HarnExternalActionDisclosureReceipt,
+    HarnExternalActionDispatchRecord, HarnExternalActionReceipt,
+    HarnExternalActionReconciliationRecord, HarnExternalActionRequester,
+    HarnExternalActionRetryLink, HarnToolPermissionActivityRecord,
 };
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 pub type ActivityActor = HarnExternalActionActor;
 pub type ActivityRequester = HarnExternalActionRequester;
-pub type ActivityPolicyEvaluation = HarnExternalActionPolicyEvaluation;
-pub type ActivityDecision = HarnExternalActionDecision;
-pub type ActivityAuthorization = HarnExternalActionAuthorizationRecord;
 pub type ActivityDisclosure = HarnExternalActionDisclosureReceipt;
 pub type ActivityDispatch = HarnExternalActionDispatchRecord;
 pub type ActivityReconciliation = HarnExternalActionReconciliationRecord;
-pub type ReceiptError = HarnExternalActionError;
-pub type ReceiptReconciliation = HarnExternalActionReceiptReconciliation;
 pub type RetryLink = HarnExternalActionRetryLink;
 pub type ReceiptRecord = HarnExternalActionReceipt;
 pub type ActivityRecord = HarnExternalActionActivityRecord;

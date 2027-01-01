@@ -304,11 +304,14 @@ final class DocumentOutline {
         listSymbols()
     }
 
+    @ObservationIgnored var didJump: ((String) -> Void)?
+
     func jump(to id: Int) {
         guard let path, let line = symbols.nameLine(of: id) else { return }
         let target: [String: Any] = ["line": line + 1, "filePath": path]
         NotificationCenter.default.post(name: .editorScrollToLine, object: nil, userInfo: target)
         NotificationCenter.default.post(name: .editorFlashLine, object: nil, userInfo: target)
+        didJump?(path)
     }
 
     func highlight(for id: Int) -> OutlineHighlight {
