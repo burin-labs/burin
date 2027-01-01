@@ -3975,7 +3975,7 @@
 "Toggle Comment" = "Toggle Comment";
 "Could not refresh your chats" = "Could not refresh your chats";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Some chats may be missing or out of date. The chat you have open is not affected.";
-"%@ is read-only" = "%@ is read-only";
+"%@ is read-only" = "%1$@ is read-only";
 "Overwrite it anyway? It stays read-only afterwards." = "Overwrite it anyway? It stays read-only afterwards.";
 "Overwrite" = "Overwrite";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "This chat’s messages could not be loaded. They are still saved on this Mac.";
@@ -3995,3 +3995,9 @@
 "Stop Reply" = "Stop Reply";
 "%@ is open with unsaved changes" = "%1$@ is open with unsaved changes";
 "Choose another name or folder, or cancel and save that file first." = "Choose another name or folder, or cancel and save that file first.";
+"Burin could not tell whether the goal was met." = "Burin could not tell whether the goal was met.";
+"Goal met." = "Goal met.";
+"Goal not met." = "Goal not met.";
+"Goal not met: %lld of %lld requirements." = "Goal not met: %1$lld of %2$lld requirements.";
+"Goal partly met." = "Goal partly met.";
+"Goal partly met: %lld of %lld requirements." = "Goal partly met: %1$lld of %2$lld requirements.";

@@ -3995,3 +3995,9 @@
 "Stop Reply" = "停止回复";
 "%@ is open with unsaved changes" = "%1$@ 已打开，且有未保存的更改";
 "Choose another name or folder, or cancel and save that file first." = "请选择其他名称或文件夹，或取消并先保存该文件。";
+"Burin could not tell whether the goal was met." = "Burin 无法判断目标是否达成。";
+"Goal met." = "目标已达成。";
+"Goal not met." = "目标未达成。";
+"Goal not met: %lld of %lld requirements." = "目标未达成：%2$lld 项要求中完成 %1$lld 项。";
+"Goal partly met." = "目标部分达成。";
+"Goal partly met: %lld of %lld requirements." = "目标部分达成：%2$lld 项要求中完成 %1$lld 项。";
