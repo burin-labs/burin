@@ -868,6 +868,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         // Stop auto-save and clear PID (graceful shutdown)
         AutoSaveService.shared.stop()
         CrashDetectionService.shared.clearPID()
+        WorkspaceStateManager.shared.finishSaving()
 
         // Graceful shutdown should not create a new recovery session.
         UnsavedChangesManager.shared.clearCache()
