@@ -204,8 +204,9 @@ public enum HarnpackImportFlow {
         askForTrust: (HarnpackTrustRequest) -> HarnpackTrustDecision
     ) throws -> HarnpackImportOutcome {
         let projectRoot = openFolder ?? BurinPlatformPaths.homeDirectory
-        let requireTrust: @Sendable (String) throws -> Void = openFolder == nil
-            ? { _ in } : WorkspaceTrustStore.shared.requireProjectPrograms(in:)
+        let requireTrust: @Sendable (String) throws -> Void = { folder in
+            if openFolder != nil { try WorkspaceTrustStore.shared.requireProjectPrograms(in: folder) }
+        }
         let previewProvider = previewProvider ?? { bundle, root in
             try HarnWorkflowPreviewRunner(requireTrust: requireTrust).previewBundle(at: bundle, projectRoot: root)
         }
