@@ -1815,6 +1815,7 @@
 "New Terminal Tab" = "Nova Aba do Terminal";
 "New approval requests will appear here." = "Novas solicitações de aprovação aparecerão aqui.";
 "New chat" = "Novo chat";
+"Outline" = "Esboço";
 "Switch conversation" = "Trocar de conversa";
 "New file" = "Novo arquivo";
 "New name" = "Novo nome";
@@ -2015,7 +2016,6 @@
 "OAuth secret reference" = "Referência do segredo OAuth";
 "OK" = "OK";
 "OTLP endpoint:" = "Endpoint OTLP:";
-"OUTLINE" = "ESBOÇO";
 "OUTPUT" = "SAÍDA";
 "Objective" = "Objetivo";
 "Occurrences" = "Ocorrências";

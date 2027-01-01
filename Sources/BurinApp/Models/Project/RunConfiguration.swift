@@ -77,6 +77,12 @@ extension RunConfiguration {
         return "\(trimmedCommand) \(trimmedArguments)"
     }
 
+    /// Equal for two configurations that run the same command in the same
+    /// folder, whatever they are called and whichever kind they are.
+    func launchIdentity(projectRoot: String?) -> [String] {
+        [resolvedWorkingDirectory(projectRoot: projectRoot), launchCommand]
+    }
+
     func resolvedWorkingDirectory(projectRoot: String?) -> String {
         let raw = workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.isEmpty {
@@ -142,10 +148,9 @@ class RunConfigurationManager: ObservableObject {
         // first one; its results are not ours to merge.
         guard projectPath == standardizedPath else { return }
         // Merge auto-detected configs that don't already exist by command scope.
-        var existingSignatures = Set(configurations.map(configurationSignature))
-        for config in detected where !existingSignatures.contains(configurationSignature(config)) {
+        var known = Set(configurations.map { $0.launchIdentity(projectRoot: standardizedPath) })
+        for config in detected where known.insert(config.launchIdentity(projectRoot: standardizedPath)).inserted {
             configurations.append(config)
-            existingSignatures.insert(configurationSignature(config))
         }
         restoreSelection()
     }
@@ -264,16 +269,6 @@ class RunConfigurationManager: ObservableObject {
         // Simple hash from path for filename safety
         let hash = path.utf8.reduce(0) { ($0 &<< 5) &- $0 &+ UInt64($1) }
         return String(hash, radix: 16)
-    }
-
-    private func configurationSignature(_ config: RunConfiguration) -> String {
-        let root = projectPath ?? ""
-        let workingDirectory = config.resolvedWorkingDirectory(projectRoot: root)
-        return [
-            workingDirectory,
-            config.launchCommand,
-            config.type.rawValue
-        ].joined(separator: "\u{0}")
     }
 
     private func runPriority(_ config: RunConfiguration) -> Int {
