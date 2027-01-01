@@ -298,7 +298,6 @@
 "Accepting…" = "Aceitando…";
 "Accessibility" = "Acessibilidade";
 "Accessibility needs" = "Necessidades de acessibilidade";
-"Account" = "Conta";
 "Acknowledgements" = "Agradecimentos";
 "Act auto" = "Atuar automaticamente";
 "Act with approval" = "Atuar com aprovação";
@@ -2336,7 +2335,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "A privacidade é permitida; isso não confirma que o modelo esteja acessível.";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "Privacidade: os prompts de sugestão são enviados para %1$@; revise a política de dados do provedor.";
 "Privacy: suggestions stay on this machine." = "Privacidade: as sugestões permanecem nesta máquina.";
-"Pro" = "Pro";
 "Proactive environment suggestions" = "Sugestões proativas de ambiente";
 "Probe Typecheck Selection" = "Selecionar tipo de verificação de tipo";
 "Probe facts" = "Fatos de sondagem";
@@ -2972,12 +2970,10 @@
 "Sibling-project detection" = "Detecção de projetos irmãos";
 "Side effects" = "Efeitos colaterais";
 "Side-effect ceiling" = "Limite máximo de efeitos colaterais";
-"Sign in to enable Pro features" = "Entre para ativar os recursos Pro";
-"Sign in to sync your settings across devices." = "Entre para sincronizar suas configurações entre dispositivos.";
 "Allow online AI?" = "Permitir IA online?";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "A IA online recebe sua pergunta e os arquivos anexados a ela. Você pode alterar essa escolha em Ajustes.";
 "Allow online AI" = "Permitir IA online";
-"Use AI paid for by Burin during the beta." = "Use a IA custeada pelo Burin durante a versão beta.";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "Use os provedores de modelos que você configurou com suas próprias chaves. Cada provedor cobra de você diretamente.";
 "Keep AI requests on this Mac." = "Mantenha as solicitações de IA neste Mac.";
 "More privacy choices" = "Mais opções de privacidade";
 "Signer fingerprint" = "Impressão digital do assinante";

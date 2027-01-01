@@ -298,7 +298,6 @@
 "Accepting…" = "受け入れ中…";
 "Accessibility" = "アクセシビリティ";
 "Accessibility needs" = "アクセシビリティのニーズ";
-"Account" = "アカウント";
 "Acknowledgements" = "謝辞";
 "Act auto" = "自動実行";
 "Act with approval" = "承認付きで実行";
@@ -2336,7 +2335,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "プライバシーは許可されています。これはモデルに到達可能であることを確認するものではありません。";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "プライバシー: 提案プロンプトは %1$@ に送信されます。プロバイダのデータポリシーを確認してください。";
 "Privacy: suggestions stay on this machine." = "プライバシー: 提案はこのマシン上に留まります。";
-"Pro" = "Pro";
 "Proactive environment suggestions" = "環境の先回り提案";
 "Probe Typecheck Selection" = "型チェック選択のプローブ";
 "Probe facts" = "事実を調査";
@@ -2972,12 +2970,10 @@
 "Sibling-project detection" = "兄弟プロジェクトの検出";
 "Side effects" = "副作用";
 "Side-effect ceiling" = "副作用の上限";
-"Sign in to enable Pro features" = "Pro 機能を有効にするにはサインインしてください";
-"Sign in to sync your settings across devices." = "設定をデバイス間で同期するにはサインインしてください。";
 "Allow online AI?" = "オンラインAIを許可しますか？";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "オンラインAIには、質問と添付ファイルが送信されます。この選択は「設定」で変更できます。";
 "Allow online AI" = "オンラインAIを許可";
-"Use AI paid for by Burin during the beta." = "ベータ版では、Burinが費用を負担するAIを使用します。";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "自分のキーで設定したモデルプロバイダを使用します。料金は各プロバイダから直接請求されます。";
 "Keep AI requests on this Mac." = "AIへのリクエストをこのMac内に限定します。";
 "More privacy choices" = "その他のプライバシー設定";
 "Signer fingerprint" = "署名者のフィンガープリント";

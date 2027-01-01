@@ -298,7 +298,6 @@
 "Accepting…" = "Aceptando…";
 "Accessibility" = "Accesibilidad";
 "Accessibility needs" = "Necesidades de accesibilidad";
-"Account" = "Cuenta";
 "Acknowledgements" = "Agradecimientos";
 "Act auto" = "Actuar automáticamente";
 "Act with approval" = "Actuar con aprobación";
@@ -2336,7 +2335,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "La privacidad está permitida; esto no confirma que el modelo sea accesible.";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "Privacidad: las indicaciones de sugerencias se envían a %1$@; revisa la política de datos del proveedor.";
 "Privacy: suggestions stay on this machine." = "Privacidad: las sugerencias permanecen en esta máquina.";
-"Pro" = "Pro";
 "Proactive environment suggestions" = "Sugerencias proactivas del entorno";
 "Probe Typecheck Selection" = "Selección de verificación de tipos de prueba";
 "Probe facts" = "Investigar hechos";
@@ -2972,12 +2970,10 @@
 "Sibling-project detection" = "Detección de proyectos hermanos";
 "Side effects" = "Efectos secundarios";
 "Side-effect ceiling" = "Límite de efectos secundarios";
-"Sign in to enable Pro features" = "Inicia sesión para habilitar las funciones Pro";
-"Sign in to sync your settings across devices." = "Inicia sesión para sincronizar tu configuración entre dispositivos.";
 "Allow online AI?" = "¿Permitir la IA en línea?";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "La IA en línea recibe tu pregunta y los archivos que la acompañan. Puedes cambiar esta opción en Ajustes.";
 "Allow online AI" = "Permitir la IA en línea";
-"Use AI paid for by Burin during the beta." = "Usa la IA financiada por Burin durante la beta.";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "Usa los proveedores de modelos que configuraste con tus propias claves. Cada proveedor te cobra directamente.";
 "Keep AI requests on this Mac." = "Mantén las solicitudes de IA en este Mac.";
 "More privacy choices" = "Más opciones de privacidad";
 "Signer fingerprint" = "Huella digital del firmante";

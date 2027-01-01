@@ -298,7 +298,6 @@
 "Accepting…" = "수락 중…";
 "Accessibility" = "접근성";
 "Accessibility needs" = "접근성 요구 사항";
-"Account" = "계정";
 "Acknowledgements" = "감사의 말";
 "Act auto" = "자동 실행";
 "Act with approval" = "승인과 함께 실행";
@@ -2336,7 +2335,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "개인정보 사용이 허용되었습니다. 이것이 모델에 연결할 수 있음을 의미하지는 않습니다.";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "개인정보: 제안 프롬프트는 %1$@로 전송됩니다. 제공업체의 데이터 정책을 확인하세요.";
 "Privacy: suggestions stay on this machine." = "개인정보: 제안은 이 기기에만 유지됩니다.";
-"Pro" = "Pro";
 "Proactive environment suggestions" = "선제적 환경 제안";
 "Probe Typecheck Selection" = "타입체크 선택 항목 조사";
 "Probe facts" = "사실 조사";
@@ -2972,12 +2970,10 @@
 "Sibling-project detection" = "형제 프로젝트 감지";
 "Side effects" = "부작용";
 "Side-effect ceiling" = "부작용 상한";
-"Sign in to enable Pro features" = "Pro 기능을 사용하려면 로그인하세요";
-"Sign in to sync your settings across devices." = "기기 간에 설정을 동기화하려면 로그인하세요.";
 "Allow online AI?" = "온라인 AI를 허용할까요?";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "온라인 AI는 질문과 첨부된 파일을 받습니다. 이 선택은 설정에서 변경할 수 있습니다.";
 "Allow online AI" = "온라인 AI 허용";
-"Use AI paid for by Burin during the beta." = "베타 기간에는 Burin이 비용을 부담하는 AI를 사용합니다.";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "사용자의 키로 설정한 모델 제공업체를 사용합니다. 요금은 각 제공업체가 직접 청구합니다.";
 "Keep AI requests on this Mac." = "AI 요청을 이 Mac 안에서만 처리합니다.";
 "More privacy choices" = "추가 개인정보 보호 옵션";
 "Signer fingerprint" = "서명자 지문";
