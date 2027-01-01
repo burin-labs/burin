@@ -364,15 +364,15 @@ final class UnsavedWorkTests: XCTestCase {
         let first = try open("one")
         wait { gate.isWaiting }
         let request = ask(for: "one/more.txt", in: "one")
-        XCTAssertFalse(request.follow(in: first), "the project was open already")
+        XCTAssertFalse(request.follow(in: first.services), "the project was open already")
 
         let second = try open("two")
         wait(turns: 300) { second.services.conversation.openingWorkspace == nil }
         XCTAssertNil(second.services.conversation.openingWorkspace)
         gate.letGo()
-        wait(turns: 300) { request.follow(in: first) }
+        wait(turns: 300) { request.follow(in: first.services) }
         XCTAssertNil(first.services.conversation.openingWorkspace, "the project never finished opening")
-        XCTAssertTrue(request.follow(in: first), request.report)
+        XCTAssertTrue(request.follow(in: first.services), request.report)
     }
 
     func testAFileThatWaitsForItsProjectIsExplained() throws {
@@ -394,10 +394,10 @@ final class UnsavedWorkTests: XCTestCase {
         }
         wait(turns: 300) { isSaid() }
         XCTAssertTrue(isSaid())
-        XCTAssertFalse(request.follow(in: window))
+        XCTAssertFalse(request.follow(in: window.services))
         gate.letGo()
-        wait(turns: 300) { request.follow(in: window) }
-        XCTAssertTrue(request.follow(in: window), request.report)
+        wait(turns: 300) { request.follow(in: window.services) }
+        XCTAssertTrue(request.follow(in: window.services), request.report)
     }
 
     // MARK: - Closing
@@ -532,11 +532,11 @@ final class UnsavedWorkTests: XCTestCase {
     private func openFile(_ name: String, in window: TestWindow) throws -> DocumentModel {
         XCTAssertTrue(window === windows.last)
         let request = ask(for: name, in: String(name.prefix { $0 != "/" }))
-        wait { request.follow(in: window) }
+        wait { request.follow(in: window.services) }
         if window.services.documents.all[path(name)] == nil {
             // Slow or lost? A slow one still opens the file.
             request.note("the limit was reached")
-            wait(turns: 600) { request.follow(in: window) }
+            wait(turns: 600) { request.follow(in: window.services) }
             XCTFail("\(name) did not open in time. \(request.report)")
         }
         return try XCTUnwrap(window.services.documents.all[path(name)])
@@ -544,62 +544,10 @@ final class UnsavedWorkTests: XCTestCase {
 
     /// Asks for a file as Finder does.
     private func ask(for name: String, in project: String) -> FileRequest {
-        let request = FileRequest(file: path(name), windows: windows)
+        let request = FileRequest(file: path(name), windows: windows.map(\.services))
         let action = SystemIntegrationAction.openFile(path: path(name), projectPath: path(project))
         request.note(SystemIntegrationActionHandler.shared.handle(action) ? "a window took the request" : "no window took the request")
         return request
-    }
-
-    /// What became of a request to open a file, for when it doesn't open.
-    @MainActor
-    private final class FileRequest {
-        private let file: String
-        private let windows: [TestWindow]
-        private let start = Date()
-        private let startCPU = clock()
-        private let oldNotices = Set(NotificationManager.shared.notifications.map(\.id))
-        private var turns = 0
-        private var steps: [String] = []
-        private var last = ""
-
-        init(file: String, windows: [TestWindow]) {
-            self.file = file
-            self.windows = windows
-        }
-
-        /// True once the window has the file. Notes each change on the way.
-        func follow(in window: TestWindow) -> Bool {
-            turns += 1
-            let isOpen = window.services.documents.all[file] != nil
-            note(isOpen ? "the file opened" : whereItIs)
-            return isOpen
-        }
-
-        private var whereItIs: String {
-            if let index = windows.firstIndex(where: { $0.services.conversation.pendingSystemIntegrationAction != nil }) {
-                let conversation = windows[index].services.conversation
-                return "window \(index + 1) holds it until its project is open (still opening: "
-                    + "\(conversation.openingWorkspace != nil), project: \(conversation.projectRoot), "
-                    + "chats loaded: \(conversation.chatHistory.isLoaded))"
-            }
-            let notices = NotificationManager.shared.notifications.filter { !oldNotices.contains($0.id) }
-            if let notice = notices.last(where: { $0.message.hasPrefix("Could not open") }) {
-                return "opening failed: \(notice.message), \(notice.detail ?? "")"
-            }
-            return "no window has the request, and the file is not open"
-        }
-
-        func note(_ step: String) {
-            guard step != last else { return }
-            last = step
-            let cpu = Double(clock() - startCPU) / Double(CLOCKS_PER_SEC)
-            steps.append(String(format: "after %.1f s, %.1f s of CPU and %d turns: ", -start.timeIntervalSinceNow, cpu, turns) + step)
-        }
-
-        var report: String {
-            note("the end")
-            return steps.joined(separator: "; ")
-        }
     }
 
     private func settle(_ seconds: TimeInterval) {
