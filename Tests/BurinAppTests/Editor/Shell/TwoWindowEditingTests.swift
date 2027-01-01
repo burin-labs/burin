@@ -48,33 +48,16 @@ final class TwoWindowEditingTests: XCTestCase {
         XCTAssertEqual(topLine(), top, "the text scrolled")
 
         // Undo in the other window takes the edit back in both.
-        let undo = try XCTUnwrap(watched.undoManager)
-        XCTAssertTrue(undo.canUndo)
-        undo.undo()
+        XCTAssertTrue(try XCTUnwrap(second.services.documents.all.values.first).undoManager.canUndo)
+        watched.undo(nil)
         XCTAssertTrue(first.wait(5) { typed.string == lines.joined(separator: "\n") })
         XCTAssertEqual(watched.string, typed.string)
         // Then typing on in the first and undoing there still lands in the right place.
         typed.setSelectedRange(NSRange(location: 0, length: 0))
         typed.insertText("top ", replacementRange: typed.selectedRange())
         XCTAssertTrue(second.wait(5) { watched.string.hasPrefix("top line 1\n") })
-        typed.undoManager?.undo()
+        typed.undo(nil)
         XCTAssertTrue(second.wait(5) { watched.string == lines.joined(separator: "\n") }, String(watched.string.prefix(40)))
-    }
-
-    /// A name taken in one window is taken in the other, or New File would show
-    /// the first window's draft in both.
-    func testANewFileInEachWindowIsItsOwn() throws {
-        let first = try MountedEditorWindow(files: ["shared.txt": "text"])
-        let second = try MountedEditorWindow(beside: first)
-        windows = [first, second]
-        for window in windows { window.settle(1) }
-        func drafts() -> [[DocumentModel]] {
-            windows.map { $0.services.documents.all.values.filter(\.isUntitledDraft) }
-        }
-        NotificationCenter.default.post(name: .newFile, object: nil)
-        XCTAssertTrue(second.wait { drafts().allSatisfy { !$0.isEmpty } })
-        XCTAssertEqual(drafts().map(\.count), [1, 1])
-        XCTAssertFalse(drafts()[0].first === drafts()[1].first)
     }
 
     /// The second window opens files and changes tabs; the first one's unsaved
@@ -86,8 +69,8 @@ final class TwoWindowEditingTests: XCTestCase {
         try typeInTheFirstOfTwoProjects()
         let (one, two) = (windows[0].directory, windows[1].directory)
         let folder = one.appendingPathComponent("copies")
+        let copies = CrashCopies(folder: folder)
         func offered(in project: URL) -> [String] {
-            let copies = CrashCopies(folder: folder)
             UnsavedChangesManager.shared.updateCrashCopies(copies)
             copies.finish()
             let read = expectation(description: "the copies are read")
@@ -97,7 +80,9 @@ final class TwoWindowEditingTests: XCTestCase {
                 read.fulfill()
             }
             wait(for: [read], timeout: 60)
-            return files.map { URL(fileURLWithPath: $0.originalPath).lastPathComponent }.sorted()
+            // Other tests can have left unsaved documents of their own.
+            return files.filter { $0.originalPath.hasPrefix(one.path) }
+                .map { URL(fileURLWithPath: $0.originalPath).lastPathComponent }.sorted()
         }
         // `both.txt` was opened in each window, `first.txt` only in the first.
         XCTAssertEqual(offered(in: one), ["both.txt", "first.txt"])

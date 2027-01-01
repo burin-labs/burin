@@ -115,6 +115,7 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
                 changed[top + 5] += "\n// below"
 
                 harness.coordinator.takeDocumentText(changed.joined(separator: "\n"))
+                XCTAssertTrue(harness.textView.string == changed.joined(separator: "\n"), "the text is wrong")
                 let expected = changed[top] + "\n"
                 let name = "laid out \(isLaidOut), top line changed \(changesTopLine)"
                 XCTAssertEqual(harness.firstVisibleText, expected, "right after, \(name)")
