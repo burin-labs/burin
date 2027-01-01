@@ -7,6 +7,113 @@
 use super::*;
 use tokio::sync::mpsc;
 
+/// A model stream can die while the channel stays busy. Frames that carry no
+/// work arrive every ten seconds here, and the turn still ends at its limit.
+/// Before, each one restarted the limit and the turn ran on.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn frames_that_carry_no_work_do_not_restart_the_inactivity_limit() {
+    let idle_updates = [
+        json!({ "sessionUpdate": "keep_alive" }),
+        json!({ "sessionUpdate": "call_progress", "content": { "delta": "", "visible_delta": "" } }),
+        json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "" } }),
+        json!({
+            "sessionUpdate": "inference_speed",
+            "_meta": { "harn": {
+                "callId": "call-1", "provider": "local", "model": "stub", "phase": "streaming",
+                "isFinal": false, "elapsedMs": 10, "outputTokens": 0, "tokenSource": "estimated",
+            } },
+        }),
+    ];
+    for update in idle_updates {
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let limit = Duration::from_secs(60);
+        let started = tokio::time::Instant::now();
+        let drain = tokio::task::spawn(async move {
+            let turn =
+                drain_prompt_turn_uncontrolled(&mut rx, 4720, limit, None, None, |_, _, _| Ok(()))
+                    .await
+                    .expect("drain");
+            (turn, started.elapsed())
+        });
+        // A real step at ten seconds, then only idle frames.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        tx.send(heartbeat_frame("sess-4720", 1)).expect("send step");
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let _ = tx.send(session_update_frame("sess-4720", update.clone()));
+        }
+        drop(tx);
+        let (turn, elapsed) = drain.await.expect("join drain");
+        assert_eq!(
+            turn.incomplete_reason.as_deref(),
+            Some("inactivity_timeout"),
+            "{update}"
+        );
+        assert!(elapsed < Duration::from_secs(75), "{update}: {elapsed:?}");
+    }
+}
+
+fn speed_sample(provider: &str, phase: &str, output_tokens: u64) -> String {
+    session_update_frame(
+        "sess-local",
+        json!({
+            "sessionUpdate": "inference_speed",
+            "_meta": { "harn": {
+                "callId": "call-1", "provider": provider, "model": "stub", "phase": phase,
+                "isFinal": false, "elapsedMs": 10, "outputTokens": output_tokens,
+                "tokenSource": "estimated",
+            } },
+        }),
+    )
+}
+
+/// A model on this computer can read a long prompt for minutes and send
+/// nothing. Harn sends one sample at the start of a call and the next with its
+/// first output. Online, or after that output, the same silence ends the turn.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_local_model_may_read_its_prompt_for_longer_than_the_inactivity_limit() {
+    let guard = EnvGuard::new(&["OLLAMA_HOST"]);
+    guard.set("OLLAMA_HOST", "http://127.0.0.1:11434");
+    for (provider, answered_first, completes) in [
+        ("ollama", false, true),
+        ("ollama", true, false),
+        ("openai", false, false),
+    ] {
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1800);
+        let drain = tokio::task::spawn(async move {
+            drain_prompt_turn_uncontrolled(
+                &mut rx,
+                7,
+                Duration::from_secs(300),
+                Some(deadline),
+                None,
+                |_, _, _| Ok(()),
+            )
+            .await
+            .expect("drain")
+        });
+        tx.send(speed_sample(provider, "awaiting_first_token", 0))
+            .expect("call starts");
+        if answered_first {
+            tx.send(speed_sample(provider, "responding", 1))
+                .expect("first output");
+        }
+        tokio::time::sleep(Duration::from_secs(360)).await;
+        let _ = tx.send(assistant_chunk_frame("sess-local", "Done."));
+        let _ = tx.send(prompt_response_frame(7));
+        let turn = drain.await.expect("join drain");
+        let case = format!("{provider}, answered first: {answered_first}");
+        assert_eq!(turn.completed, completes, "{case}");
+        assert_eq!(
+            turn.incomplete_reason.as_deref(),
+            (!completes).then_some("inactivity_timeout"),
+            "{case}"
+        );
+        assert_eq!(turn.tool_call_inactivity_extensions, 0, "{case}");
+    }
+}
+
 /// The reviewer's own failure, in a unit test. A tool call the agent issued and
 /// that has not settled emits NO frames while the host runs it, so a frame-gap
 /// watchdog cannot tell it from a lost engine — and the model picks

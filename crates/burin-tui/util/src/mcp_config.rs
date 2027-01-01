@@ -51,36 +51,6 @@ impl fmt::Display for McpItemKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct McpAllowlistItem {
-    pub server: String,
-    pub kind: McpItemKind,
-    pub name: String,
-    pub enabled: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpAllowlist {
-    #[serde(default = "default_schema_version")]
-    pub schema_version: u32,
-    #[serde(default = "default_true")]
-    pub default_enabled: bool,
-    #[serde(default)]
-    pub items: Vec<McpAllowlistItem>,
-}
-
-impl Default for McpAllowlist {
-    fn default() -> Self {
-        Self {
-            schema_version: MCP_ALLOWLIST_SCHEMA_VERSION,
-            default_enabled: true,
-            items: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct McpCatalog {
     pub schema_version: u32,
     pub default_enabled: bool,
@@ -185,14 +155,6 @@ impl McpStdioServerConfig {
             .collect::<Vec<_>>()
             .join(" ")
     }
-}
-
-fn default_schema_version() -> u32 {
-    MCP_ALLOWLIST_SCHEMA_VERSION
-}
-
-fn default_true() -> bool {
-    true
 }
 
 pub fn user_mcp_config_path() -> Result<PathBuf, String> {

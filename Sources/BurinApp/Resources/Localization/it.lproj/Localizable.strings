@@ -41,12 +41,7 @@
 "%@ (%@) — %@" = "%1$@ (%2$@) — %3$@";
 "%@ (%@), %@" = "%1$@ (%2$@), %3$@";
 "%@ (%@), %@, %@ token context" = "%1$@ (%2$@), %3$@, contesto di %4$@ token";
-"%@ (installed)" = "%1$@ (installato)";
-"%@ (installed, failed verification)" = "%1$@ (installato, verifica non riuscita)";
-"%@ (installed, verified)" = "%1$@ (installato, verificato)";
 "%@ (need %@)" = "%1$@ (serve %2$@)";
-"%@ (not installed)" = "%1$@ (non installato)";
-"%@ (not installed, gated)" = "%1$@ (non installato, con accesso limitato)";
 "%@ (⌘⇧T)" = "%1$@ (⌘⇧T)";
 "%@ - %lld matches" = "%1$@ - %2$lld corrispondenze";
 "%@ -> %@" = "%1$@ -> %2$@";
@@ -256,7 +251,6 @@
 "A set time" = "Un orario impostato";
 "A turn fails" = "Un turno fallisce";
 "A turn finishes" = "Un turno termina";
-"A verified neural model is installed but not selected as the active preference. Local ML uses the built-in heuristic classifier with Spotlight framing until you choose an installed verified model as Active." = "Un modello neurale verificato è installato ma non è selezionato come preferenza attiva. Local ML usa il classificatore euristico integrato con il framing di Spotlight finché non scegli un modello verificato installato come Attivo.";
 "A2A hop" = "Passaggio A2A";
 "AGENTS.md" = "AGENTS.md";
 "AI" = "IA";
@@ -273,7 +267,6 @@
 "About" = "Informazioni";
 "About Burin Code" = "Informazioni su Burin Code";
 "Accept" = "Accetta";
-"Accept %@ and Install" = "Accetta %1$@ e installa";
 "Accept & save to .burin/context-packs" = "Accetta e salva in .burin/context-packs";
 "Accept & save to repo" = "Accetta e salva nel repository";
 "Accept A" = "Accetta A";
@@ -311,7 +304,6 @@
 "Active" = "Attivo";
 "Active (%lld)" = "Attivi (%1$lld)";
 "Active / cap" = "Attivo / limite";
-"Active model" = "Modello attivo";
 "Active session" = "Sessione attiva";
 "Activity" = "Attività";
 "Activity only" = "Solo attività";
@@ -774,12 +766,14 @@
 "Commit" = "Commit";
 "Commit & Push" = "Commit e Push";
 "Commit Changes" = "Commit delle modifiche";
+"Commit failed" = "Commit non riuscito";
 "Commit message" = "Messaggio di commit";
 "Commit message..." = "Messaggio di commit...";
 "Commit..." = "Commit...";
 "Commits" = "Commit";
 "Commits: %lld" = "Commit: %1$lld";
 "Committed to " = "Committato a ";
+"Committed, but the push failed" = "Commit eseguito, ma il push non è riuscito";
 "Compact transcript before switching" = "Trascrizione compatta prima del cambio";
 "Compare" = "Confronta";
 "Compare conflict" = "Conflitto di confronto";
@@ -1184,7 +1178,7 @@
 "Event" = "Evento";
 "Event %@" = "Evento %1$@";
 "Events" = "Eventi";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection - the built-in heuristic by default, or a neural model you download with `harn guard install`. A flagged score also gates injection->write attacks." = "Tutto ciò che c’è in Spotlight, più un classificatore sul dispositivo che valuta i contenuti non attendibili per le injection — per impostazione predefinita l’euristico integrato, oppure un modello neurale che scarichi con `harn guard install`. Un punteggio segnalato blocca anche gli attacchi injection->write.";
+"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Tutto ciò che c’è in Spotlight, più un classificatore sul dispositivo che valuta i contenuti non attendibili per le injection con un’euristica integrata. Un punteggio segnalato blocca anche gli attacchi injection->write.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Tutto ciò che c’è in Spotlight, più la marcatura riga per riga dei contenuti non attendibili per il framing più forte.";
 "Evidence" = "Evidenza";
 "Evidence gap, %@" = "Gap di evidenza, %1$@";
@@ -1492,6 +1486,9 @@
 "Import community theme JSON files or share your own. Imported themes are stored under ~/.burin/themes/ and persist across launches." = "Importa file JSON di temi della community o condividi il tuo. I temi importati vengono archiviati in ~/.burin/themes/ e persistono tra un avvio e l'altro.";
 "Import context pack…" = "Importa pacchetto di contesto…";
 "Import failed" = "Importazione non riuscita";
+"Pack imported" = "Pacchetto importato";
+"The steps in this pack were not run." = "I passaggi di questo pacchetto non sono stati eseguiti.";
+"Steps in this pack:" = "Passaggi di questo pacchetto:";
 "Import or export this chat, create a task from it, or clear it" = "Importa o esporta questa chat, crea un'attività da essa oppure svuotala";
 "Import session bundle..." = "Importa bundle di sessione...";
 "Import theme..." = "Importa tema...";
@@ -1542,7 +1539,6 @@
 "Install extension “%@”?" = "Installare l’estensione “%1$@”?";
 "Install failed: %@" = "Installazione non riuscita: %1$@";
 "Install for repo" = "Installa per il repository";
-"Install guard model?" = "Installare il modello di protezione?";
 "Install third-party extension?" = "Installare un’estensione di terze parti?";
 "Installed" = "Installato";
 "Installed %@ successfully." = "%1$@ installato correttamente.";
@@ -1692,7 +1688,7 @@
 "Manage Worktrees" = "Gestisci worktree";
 "Manage Worktrees..." = "Gestisci worktree...";
 "Manage personas..." = "Gestisci personaggi...";
-"Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Modelli facoltativi sul dispositivo che controllano pagine web e risultati degli strumenti MCP alla ricerca di istruzioni rivolte all'agente. Usati quando Difesa contro le prompt injection è impostata su ML locale.";
+"Chats don't use these models yet, so none can be installed here." = "Le chat non usano ancora questi modelli, quindi qui non se ne possono installare.";
 "Manifest" = "Manifesto";
 "Manifest default (%@)" = "Predefinito del manifest (%1$@)";
 "Manifest file" = "File manifest";
@@ -1805,16 +1801,13 @@
 "Needs review" = "Da rivedere";
 "Needs setup" = "Richiede configurazione";
 "Needs setup." = "Richiede configurazione.";
-"Neural guard model is active for Local ML scoring; Spotlight framing still applies." = "Il modello neurale di protezione è attivo per il punteggio Local ML; il framing di Spotlight continua comunque ad applicarsi.";
-"Model checking is ready" = "Il controllo tramite modelli è pronto";
-"Neural runtime companion is not bundled. Local ML uses the built-in heuristic classifier with Spotlight framing until a verified model and neural companion are available." = "Il compagno del runtime neurale non è incluso nel bundle. Local ML usa il classificatore euristico integrato con il framing di Spotlight finché non sono disponibili un modello verificato e un compagno neurale.";
-"Model checking is turned off" = "Il controllo tramite modelli è disattivato";
-"Neural runtime is disabled. Local ML uses the built-in heuristic classifier with Spotlight framing until the neural runtime flag is enabled and a verified model is installed." = "Il runtime neurale è disabilitato. Local ML usa il classificatore euristico integrato con il framing di Spotlight finché il flag del runtime neurale non viene abilitato e un modello verificato non viene installato.";
-"Model checking isn't included in this build" = "Il controllo tramite modelli non è incluso in questa build";
 "Never" = "Mai";
 "Never refreshed" = "Mai aggiornato";
 "New" = "Nuovo";
 "New Canvas" = "Nuova Canvas";
+"New commits arrived. Check that your line comments are still on the right lines." = "Sono arrivati nuovi commit. Controlla che i commenti siano ancora sulle righe giuste.";
+"Files not shown by GitHub: %lld. You can comment or request changes, but not approve." = "File non mostrati da GitHub: %1$lld. Puoi commentare o richiedere modifiche, ma non approvare.";
+"The chat is busy. Try again when it has finished." = "La chat è occupata. Riprova quando ha finito.";
 "New File" = "Nuovo file";
 "New File..." = "Nuovo file...";
 "New Folder" = "Nuova cartella";
@@ -1878,6 +1871,7 @@
 "No crystallization bundles" = "Nessun bundle di cristallizzazione";
 "No custom themes imported yet." = "Nessun tema personalizzato importato ancora.";
 "No debug session" = "Nessuna sessione di debug";
+"No definition found" = "Nessuna definizione trovata";
 "No delegated tasks" = "Nessun compito delegato";
 "No diagnostics" = "Nessuna diagnostica";
 "No directory context drift" = "Nessuna deriva del contesto della directory";
@@ -1901,6 +1895,7 @@
 "No harn.toml found in this workspace." = "Nessun harn.toml trovato in quest’area di lavoro.";
 "No hypothesis selected" = "Nessuna ipotesi selezionata";
 "No importable settings found for this editor." = "Nessuna impostazione importabile trovata per questo editor.";
+"No information" = "Nessuna informazione";
 "No inline diff summary" = "Nessun riepilogo diff in linea";
 "No inline preview available — this repair will be requested from the server." = "Nessuna anteprima in linea disponibile — questa correzione verrà richiesta al server.";
 "No install recipe for %@ on this OS." = "Nessuna ricetta di installazione per %1$@ su questo sistema operativo.";
@@ -1945,6 +1940,7 @@
 "No recorded model calls in this run." = "Nessuna chiamata del modello registrata in questa esecuzione.";
 "No recorded retry attempts." = "Nessun tentativo di ripetizione registrato.";
 "No recorded runs" = "Nessuna esecuzione registrata";
+"No references found" = "Nessun riferimento trovato";
 "No registered local triggers." = "Nessun trigger locale registrato.";
 "No remembered rules at this layer yet." = "Nessuna regola memorizzata ancora a questo livello.";
 "No repair workers dispatched for this repo this sweep." = "Nessun worker di riparazione inviato per questo repository in questo sweep.";
@@ -1979,7 +1975,6 @@
 "No usable installed model was found. Install a model or choose another provider." = "Non è stato trovato alcun modello installato utilizzabile. Installa un modello o scegli un altro provider.";
 "No variables" = "Nessuna variabile";
 "No variables in this conversation" = "Nessuna variabile in questa conversazione";
-"No verified installed neural model is available. Local ML uses the built-in heuristic classifier with Spotlight framing until you install and verify a model." = "Non è disponibile alcun modello neurale verificato installato. Local ML usa il classificatore euristico integrato con il framing di Spotlight finché non installi e verifichi un modello.";
 "No widget runtimes" = "Nessun runtime di widget";
 "No worker queues have pending local jobs." = "Nessuna coda di worker ha job locali in sospeso.";
 "No workflow notifications" = "Nessuna notifica del workflow";
@@ -2284,7 +2279,6 @@
 "Port" = "Porta";
 "Pre-flight" = "Pre-volo";
 "Predicate" = "Predicato";
-"Preferred model after installation" = "Modello preferito dopo l'installazione";
 "Preparing dictation" = "Preparazione della dettatura";
 "Preparing the on-device model… titles use the cloud until it's ready." = "Preparazione del modello sul dispositivo… i titoli usano il cloud finché non è pronto.";
 "Prerequisites" = "Prerequisiti";
@@ -2351,12 +2345,14 @@
 "Publisher: %@" = "Editore: %1$@";
 "Publisher: %@ (first-party)" = "Editore: %1$@ (prima parte)";
 "Pull" = "Pull";
+"Pull failed" = "Pull non riuscito";
 "Pull request created." = "Pull request creata.";
 "Pull requests" = "Pull request";
 "Pull requests panel" = "Pannello delle pull request";
 "Purge all" = "Elimina tutto";
 "Purge all selected DLQ entries?" = "Eliminare tutte le voci DLQ selezionate?";
 "Push" = "Push";
+"Push failed" = "Push non riuscito";
 "Pushed" = "Inviato";
 "Queries" = "Query";
 "Question" = "Domanda";
@@ -2448,7 +2444,6 @@
 "Rejected (%lld)" = "Rifiutato (%1$lld)";
 "Rejection reasons" = "Motivi del rifiuto";
 "Relaunch" = "Rilancia";
-"Release %@" = "Rilascia %1$@";
 "Release tag" = "Tag di rilascio";
 "Reload" = "Ricarica";
 "Reload changed files and branch status" = "Ricarica i file modificati e lo stato del branch";
@@ -3013,6 +3008,7 @@
 "Stage All" = "Metti tutto in stage";
 "Stage Changes" = "Metti le modifiche in stage";
 "Stage every unstaged file" = "Metti in stage ogni file non in stage";
+"Stage failed" = "Aggiunta allo stage non riuscita";
 "Stage file" = "Metti in stage il file";
 "Staged edits to the prompt files. The recorded run is unchanged until you keep them." = "Modifiche messe in stage ai file del prompt. L'esecuzione registrata rimane invariata finché non le mantieni.";
 "Staged files: %lld" = "File in staging: %1$lld";
@@ -3339,6 +3335,7 @@
 "Unsafe checkpoint path: %@" = "Percorso del checkpoint non sicuro: %1$@";
 "Unstage" = "Rimuovi dallo stage";
 "Unstage All" = "Rimuovi tutto dallo stage";
+"Unstage failed" = "Rimozione dallo stage non riuscita";
 "Unstage file" = "Rimuovi dal stage il file";
 "Unsupported handoff envelope kind: %@." = "Tipo di envelope di handoff non supportato: %1$@.";
 "Until %@" = "Fino a %1$@";

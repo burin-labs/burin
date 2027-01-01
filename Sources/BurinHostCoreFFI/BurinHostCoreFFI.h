@@ -444,6 +444,12 @@ RustBuffer uniffi_burin_host_core_ffi_fn_func_automatic_routing_disclosure(RustC
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_BURIN_HOST_CORE_FFI_FN_FUNC_BURIN_VERSION
+#define UNIFFI_FFIDEF_UNIFFI_BURIN_HOST_CORE_FFI_FN_FUNC_BURIN_VERSION
+RustBuffer uniffi_burin_host_core_ffi_fn_func_burin_version(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_BURIN_HOST_CORE_FFI_FN_FUNC_CAPTURE_APPROVAL_DECISION
 #define UNIFFI_FFIDEF_UNIFFI_BURIN_HOST_CORE_FFI_FN_FUNC_CAPTURE_APPROVAL_DECISION
 RustBuffer uniffi_burin_host_core_ffi_fn_func_capture_approval_decision(RustBuffer request_json, int8_t allow, RustCallStatus *_Nonnull out_status
@@ -831,6 +837,12 @@ uint16_t uniffi_burin_host_core_ffi_checksum_func_approval_rule_authority(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_BURIN_HOST_CORE_FFI_CHECKSUM_FUNC_AUTOMATIC_ROUTING_DISCLOSURE
 #define UNIFFI_FFIDEF_UNIFFI_BURIN_HOST_CORE_FFI_CHECKSUM_FUNC_AUTOMATIC_ROUTING_DISCLOSURE
 uint16_t uniffi_burin_host_core_ffi_checksum_func_automatic_routing_disclosure(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_BURIN_HOST_CORE_FFI_CHECKSUM_FUNC_BURIN_VERSION
+#define UNIFFI_FFIDEF_UNIFFI_BURIN_HOST_CORE_FFI_CHECKSUM_FUNC_BURIN_VERSION
+uint16_t uniffi_burin_host_core_ffi_checksum_func_burin_version(void
     
 );
 #endif

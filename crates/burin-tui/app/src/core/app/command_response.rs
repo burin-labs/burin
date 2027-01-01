@@ -35,6 +35,8 @@ impl super::App {
 pub enum PendingCommandResponse {
     /// `/pending`: Harn's list of messages it has not inserted yet.
     PendingPrompts,
+    /// `/doctor`: any answer shows that the engine is running.
+    Doctor,
     CanonicalForkHistory(canonical_fork::CanonicalForkRequest),
     ForkSession,
     WorkspaceAnchor(workspace_anchor::WorkspaceAnchorCommand),
@@ -75,6 +77,7 @@ impl PendingCommandResponse {
     pub(super) fn render_success(&self, result: &Value) -> String {
         match self {
             Self::PendingPrompts => super::prompt_deliveries::render_pending_prompts(result),
+            Self::Doctor => burin_tui_util::localization::translate("Engine: answers").to_string(),
             Self::CanonicalForkHistory(_) => unreachable!("history is decoded before rendering"),
             Self::ForkSession => unreachable!("fork results are validated before rendering"),
             Self::WorkspaceAnchor(command) => command.render_response(result),
@@ -98,6 +101,7 @@ impl PendingCommandResponse {
 
     pub(super) fn error_label(&self) -> &'static str {
         match self {
+            Self::Doctor => burin_tui_util::localization::translate("Engine check"),
             Self::PendingPrompts => {
                 burin_tui_util::localization::translate("Listing pending messages")
             }

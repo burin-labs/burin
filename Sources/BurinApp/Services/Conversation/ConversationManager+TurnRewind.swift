@@ -23,7 +23,7 @@ typealias TurnRewindRunner = @MainActor (
 enum TurnRewindError: LocalizedError {
     case runtimeMissing
 
-    var errorDescription: String? { HarnPromptFailureNotice.runtimeMissingMessage }
+    var errorDescription: String? { HarnPromptFailureNotice.ownProgramMissingMessage }
 }
 
 extension ConversationManager {
@@ -328,7 +328,7 @@ extension ConversationManager {
             maxDuration: 120, projectRoot: root, llmEnvironment: &environment,
             executionPlan: TestbenchRunSettingsStore.shared.executionPlan(projectRoot: root)
         )
-        guard let launcher = HarnVMBridge.findRuntimeLauncher(config: vmConfig) else { throw TurnRewindError.runtimeMissing }
+        guard let launcher = HarnVMBridge.findRuntimeLauncher() else { throw TurnRewindError.runtimeMissing }
         let pipelinePath = try resolveAgentPipelinePath(
             pipelineName: resolvedPipelineName(), personaInvocation: nil, projectRoot: root, vmConfig: vmConfig
         ).get()

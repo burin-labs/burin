@@ -126,19 +126,9 @@ pub fn stall_ladder_decision_receipt_kind() -> string {
   return "stall_ladder_decision"
 }
 
-/** Receipt name used by archived exploration-pressure trials. */
-pub fn stall_ladder_exploration_lane() -> string {
-  return "exploration_budget"
-}
-
 /** The same-file, same-class edit-rejection strategy lane. */
 pub fn stall_ladder_edit_rejection_lane() -> string {
   return "edit_rejection_loop"
-}
-
-/** The runtime-owned lane census consumed by receipt and liveness projections. */
-pub fn stall_ladder_lanes() -> list<string> {
-  return [stall_ladder_edit_rejection_lane()]
 }
 
 /** Record the strategy chosen for a repeated edit rejection. */

@@ -246,12 +246,6 @@ class ModelRegistry: ObservableObject {
             .store(in: &settingsObservers)
     }
 
-    /// Open-weight models filtered to the selected backend (+ HuggingFace).
-    var openWeightModels: [LLMModel] {
-        let providers: [LLMProviderType] = [.huggingface, openWeightBackend]
-        return providers.flatMap { modelsForProvider($0) }
-    }
-
     var allModels: [LLMModel] {
         if let cachedModels { return cachedModels }
         var seen = Set<LLMModel>()

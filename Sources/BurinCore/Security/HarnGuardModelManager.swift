@@ -168,19 +168,6 @@ public final class HarnGuardModelManager: @unchecked Sendable {
     }
 
     @discardableResult
-    public func install(
-        modelID: String = recommendedModelID,
-        projectRoot: String?,
-        force: Bool = false
-    ) async throws -> HarnGuardCommandResult {
-        var arguments = ["guard", "install", modelID, "--accept-license"]
-        if force {
-            arguments.append("--force")
-        }
-        return try await runGuard(arguments: arguments, projectRoot: projectRoot)
-    }
-
-    @discardableResult
     public func remove(
         modelID: String,
         projectRoot: String?

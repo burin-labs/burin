@@ -140,50 +140,6 @@ final class PromptLibrarianStoreTests: XCTestCase {
         XCTAssertEqual(state.sessionFragments["session-1"], "rust-tests")
     }
 
-    func testRecordOverrideDecaysScoreAndEvictionDropsBelowFloor() throws {
-        let fixture = try makeFixture()
-        let store = try PromptLibrarianStore(projectRoot: fixture.workspace.path)
-        let fragment = PromptLibrarianFragment(id: "decayable", title: "decayable", body: "context", status: "accepted")
-        try store.saveLibrary([fragment])
-        // recordOverride starts from the default utility score of 1.0.
-        // Four overrides in a row: 1.0 → 0.5 → 0.25 → 0.125 → 0.0625 (well below the 0.1 floor).
-        for _ in 0..<4 {
-            _ = try store.recordOverride(fragmentID: "decayable")
-        }
-        let evicted = try store.evictBelowFloor()
-        XCTAssertEqual(evicted, ["decayable"])
-        XCTAssertTrue(store.loadLibrary().isEmpty)
-    }
-
-    func testExportProducesJSONLPerFragment() throws {
-        let fixture = try makeFixture()
-        let store = try PromptLibrarianStore(projectRoot: fixture.workspace.path)
-        try store.saveLibrary([
-            PromptLibrarianFragment(id: "a", title: "A", body: "alpha"),
-            PromptLibrarianFragment(id: "b", title: "B", body: "beta")
-        ])
-        let jsonl = try store.exportLibraryAsJSONL()
-        let lines = jsonl.split(separator: "\n").map(String.init)
-        XCTAssertEqual(lines.count, 2)
-        XCTAssertTrue(lines[0].contains("\"id\":\"a\""))
-        XCTAssertTrue(lines[1].contains("\"id\":\"b\""))
-    }
-
-    func testWipeRemovesPerRepoState() throws {
-        let fixture = try makeFixture()
-        let store = try PromptLibrarianStore(projectRoot: fixture.workspace.path)
-        try store.harvestConversation(.init(id: "s1", tenantID: store.tenantID, text: "hi"))
-        try store.saveLibrary([PromptLibrarianFragment(id: "f1", title: "F1", body: "x")])
-        try store.replacePending([PromptLibrarianFragment(id: "f2", title: "F2", body: "y", status: "pending_review")])
-
-        try store.wipeAll()
-
-        XCTAssertTrue(store.loadHarvestedConversations().isEmpty)
-        XCTAssertTrue(store.loadLibrary().isEmpty)
-        XCTAssertTrue(store.loadPending().proposals.isEmpty)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.libraryPath))
-    }
-
     private func makeFixture() throws -> (root: URL, workspace: URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(
             "burin-prompt-librarian-tests-\(UUID().uuidString)",

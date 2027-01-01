@@ -27,6 +27,16 @@ public enum HarnPromptFailureNotice {
     public static let runtimeMissingMessage =
         "Burin's agent runtime is not installed in this build. \(runtimeSetupRemedy)"
 
+    /// Chats run on Burin's own program and on nothing else.
+    public static var ownProgramMissingMessage: String {
+        ownProgramMissingMessage(isFromSource: LaunchOrigin.isFromSource)
+    }
+
+    static func ownProgramMissingMessage(isFromSource: Bool) -> String {
+        "The program that Burin's chats run on is missing, so this chat can't start. " + (isFromSource
+            ? "Run `make swift-build` in your Burin checkout, then restart Burin." : "Reinstall Burin, then reopen it.")
+    }
+
     /// What the user is told when a turn ends on its own terms but leaves
     /// nothing to read.
     ///

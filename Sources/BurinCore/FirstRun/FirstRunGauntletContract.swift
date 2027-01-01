@@ -63,7 +63,7 @@ public enum FirstRunGauntletStageID: String, Codable, Sendable, CaseIterable {
     public var verdictProvenance: String {
         switch self {
         case .harnBinary:
-            return "HarnVMBridge.findPreferredHarnBinary + harn --version"
+            return "HarnVMBridge.findHarnBinary + harn --version"
         case .runtimeProjection:
             return "AgentRuntimeReadiness.runPackageDoctor + runPipelineTreeCheck"
         case .credentialGrant:

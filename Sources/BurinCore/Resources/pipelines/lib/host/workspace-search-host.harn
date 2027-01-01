@@ -269,7 +269,3 @@ pub fn host_search_ranked_result(harness: Harness, params: dict) -> ToolHandlerD
     ),
   )
 }
-
-pub fn host_search_ranked(harness: Harness, params: dict) -> string {
-  return host_search_ranked_result(harness, params).text
-}
