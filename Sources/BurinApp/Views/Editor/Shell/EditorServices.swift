@@ -26,7 +26,17 @@ final class EditorServices: ObservableObject {
     let autoSaveService = AutoSaveService.shared
 
     /// The window showing these services, once it has one.
-    weak var window: NSWindow?
+    weak var window: NSWindow? {
+        didSet {
+            guard window !== oldValue else { return }
+            if let oldValue { ProjectWindows.shared.remove(oldValue) }
+            if let window { ProjectWindows.shared.add(window) }
+        }
+    }
+
+    /// Whether a menu command or shortcut is meant for this window.
+    var isInFront: Bool { window != nil && window === ProjectWindows.shared.front }
+
     let documents = OpenDocuments()
     let selection = SelectedFile()
     let caret = EditorCaret()

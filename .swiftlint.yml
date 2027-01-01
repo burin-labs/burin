@@ -94,6 +94,16 @@ custom_rules:
       - string
     message: "Use TestWait.until or TestWait.steady: a fixed pause is too short on a busy Mac, and the failure never says what was missing."
     severity: error
+  window_command:
+    name: "A command acts in the front project window only"
+    included: "Sources/BurinApp/.*\\.swift"
+    # News for every window. Add a name only if no window does work the user asked for.
+    regex: '\.onReceive\(\s*NotificationCenter\.default\.publisher\(\s*for:\s*\.(?!(agentFilesChanged|agentTurnCompleted|ambientAdvisorSettingsDidChange|commitDetected|dayPlanStateDidChange|editorContentDidChange|editorCursorMoved|editorSelectionsChanged|editorTextSettled|editorVisibleRangeChanged|fileBlurbGenerationStatusChanged|fileBlurbSettingsChanged|layoutPreferenceDidSave|mergeConflictResolved|modelChanged|scopeAlertResolved|settingsDidClose|toggleAgentMode|workspaceTrustGranted)\b)'
+    excluded_match_kinds:
+      - comment
+      - doccomment
+    message: "Use onWindowCommand(_:): onReceive runs in every open project, so a push would push them all."
+    severity: error
   core_process_launch:
     name: "Native code launches processes through ChildProcessLaunch"
     included: "Sources/(BurinApp|BurinCore|LSPClient)/.*\\.swift"

@@ -288,7 +288,8 @@ extension NativeCodeEditorView.Coordinator {
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, let textView = self.textView else { return }
+                    guard let self, let textView = self.textView,
+                          textView.window?.isBehindAnotherProject != true else { return }
                     let selectedRange = textView.selectedRange()
                     guard selectedRange.length > 0 else { return }
                     let selection = (textView.string as NSString).substring(with: selectedRange)
@@ -313,7 +314,8 @@ extension NativeCodeEditorView.Coordinator {
             ) { [weak self] notification in
                 let targetPath = notification.userInfo?["filePath"] as? String
                 MainActor.assumeIsolated {
-                    guard let self, let textView = self.textView else { return }
+                    guard let self, let textView = self.textView,
+                          textView.window?.isBehindAnotherProject != true else { return }
                     if let targetPath, targetPath != self.filePath { return }
                     let selectedRange = textView.selectedRange()
                     guard selectedRange.length > 0 else { return }

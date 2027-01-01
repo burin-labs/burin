@@ -142,8 +142,8 @@ struct FindReplaceView: View {
             if searchText.isEmpty { searchText = Self.lastSearch }
             updateMatches()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .findNext)) { _ in findNext() }
-        .onReceive(NotificationCenter.default.publisher(for: .findPrevious)) { _ in findPrevious() }
+        .onWindowCommand(.findNext) { _ in findNext() }
+        .onWindowCommand(.findPrevious) { _ in findPrevious() }
         .onDisappear {
             Self.openBars -= 1
             Self.lastSearch = searchText
