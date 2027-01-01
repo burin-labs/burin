@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import SwiftUI
 import XCTest
@@ -552,7 +553,7 @@ final class DocumentLossTests: XCTestCase {
         XCTAssertFalse(document.hasUnsavedChanges, line: line)
     }
 
-    private func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.002)) }
+    private func settle() { TestWait.oneTurn() }
 
     /// A text view and its coordinator, with an undo history as in a window.
     @MainActor
