@@ -169,8 +169,8 @@
       "name": "/skill-catalog",
       "description": "Browse the resolved skill catalog",
       "ide": {
-        "status": "supported",
-        "seam": "Sources/BurinApp/Views/Workbench/WorkbenchSkillsTab.swift + Sources/BurinCore/Services/SkillCatalogService.swift"
+        "status": "non_goal",
+        "reason": "The Mac app has no /skill-catalog command and no catalog view. /skill list and /skill show print the same skills in the chat, and Load skill in the command palette searches and loads them."
       },
       "tui": {
         "status": "supported",
@@ -1325,7 +1325,7 @@
       "description": "List/inspect/run/shadow Harn workflow + crystallization packages",
       "ide": {
         "status": "supported",
-        "seam": "HarnWorkflowPreviewView.swift + CrystallizationCandidateDetailView.swift"
+        "seam": "CrystallizationCandidateDetailView.swift"
       },
       "tui": {
         "status": "partial",
@@ -1887,7 +1887,7 @@
       "title": "Harn workflow packages and crystallization candidates",
       "ide": {
         "status": "supported",
-        "seam": "HarnWorkflowPreviewView.swift + CrystallizationCandidateDetailView.swift + CrystallizationInboxStore.swift"
+        "seam": "CrystallizationCandidateDetailView.swift + CrystallizationInboxStore.swift"
       },
       "tui": {
         "status": "partial",
@@ -2496,7 +2496,7 @@
       ],
       "ide": {
         "status": "supported",
-        "seam": "PersonaManagerView, WorkflowNotificationInboxView, HarnWorkflowPreviewView, and MergeCaptainSupervisionView.",
+        "seam": "PersonaManagerView, WorkflowNotificationInboxView, and MergeCaptainSupervisionView.",
         "seam_unverifiable": true
       },
       "tui": {
