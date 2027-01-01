@@ -250,6 +250,8 @@ final class FolderTrustTakenAwayTests: XCTestCase {
     /// A conversation whose replies run in a stand-in instead of Burin's own
     /// program, with no model behind it.
     private func startableConversation() async throws -> (ConversationManager, StandIn) {
+        // The list of models comes from the real program, which the stand-in replaces below.
+        try await ProviderRegistry.shared.prepareDefaultSelection()
         let standIn = try StandIn(in: scratch)
         let program = standIn.folder.appendingPathComponent("burin")
         let real = HarnVMBridge.findBurinRuntimeBinary() ?? "/usr/bin/false"
