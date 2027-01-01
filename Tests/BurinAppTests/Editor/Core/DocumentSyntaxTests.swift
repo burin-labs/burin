@@ -1,5 +1,6 @@
 import AcceptanceSupport
 import AppKit
+import BurinCore
 import XCTest
 @testable import BurinApp
 
@@ -16,17 +17,47 @@ final class DocumentSyntaxTests: XCTestCase {
 
     override func tearDown() async throws { ParseTimeRecorder.shared.setEnabled(false) }
 
-    func testSwitchingBackToAFileParsesNothing() throws {
-        let code = (1...400).map { "int value\($0) = \($0);" }.joined(separator: "\n")
-        let window = try MountedEditorWindow(files: ["first.c": code, "second.c": "int other;\n"])
+    /// Going back and forth keeps one tree for each open file and one editor in
+    /// all. Closing the files gives the trees back.
+    func testSwitchingFilesParsesNothingAgainAndLeavesNothingBehind() throws {
+        let codes = ["first.c": large("int", lines: 400), "second.c": large("long", lines: 300)]
+        let window = try MountedEditorWindow(files: codes)
         defer { window.close() }
         window.settle(1)
-        window.open("first.c")
-        TestWait.until("the file parsed") { fullParses(of: code) > 0 }
-        window.open("second.c")
-        window.open("first.c")
-        TestWait.until("its colors back") { window.textView.map { color(at: 0, in: $0) != nil } ?? false }
-        XCTAssertEqual(fullParses(of: code), 1)
+        var texts: [() -> NSTextStorage?] = []
+        for name in ["first.c", "second.c", "first.c", "second.c", "first.c", "second.c", "first.c"] {
+            window.open(name)
+            TestWait.until("the colors of \(name)") { window.textView.map { color(at: 0, in: $0) != nil } ?? false }
+            autoreleasepool {
+                weak var text = window.textView?.textStorage
+                texts.append { text }
+            }
+        }
+        XCTAssertEqual(codes.values.map(fullParses), [1, 1])
+        TestWait.until("the editors that were left freed", lastSeen: "\(texts.count { $0() != nil })") {
+            autoreleasepool { texts.dropLast().allSatisfy { $0() == nil } }
+        }
+
+        let trees = codes.keys.compactMap { name in
+            window.services.documents.all[window.path(name)].map { document in
+                let tree = FreeingThread()
+                let isWatched = MutexBox(initialState: false)
+                document.syntax.inspectTree { owner in
+                    if let owner { tree.watch(owner) }
+                    isWatched.withLock { $0 = owner != nil }
+                }
+                TestWait.until("the tree of \(name)") { isWatched.withLock { $0 } }
+                return tree
+            }
+        }
+        XCTAssertEqual(trees.count, 2)
+        XCTAssertEqual(trees.map { $0.wasMain.withLock { $0 } }, [nil, nil], "an open file lost its tree")
+        for _ in codes {
+            NotificationCenter.default.post(name: .closeTab, object: nil)
+            window.settle(0.5)
+        }
+        TestWait.until("the trees of closed files freed") { trees.allSatisfy { $0.wasMain.withLock { $0 } != nil } }
+        XCTAssertEqual(trees.map { $0.wasMain.withLock { $0 } }, [false, false], "freeing a tree held up the main thread")
     }
 
     func testAnAnswerForOlderTextIsNotUsed() {

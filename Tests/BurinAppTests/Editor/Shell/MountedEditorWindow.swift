@@ -100,7 +100,7 @@ extension DocumentModel {
 }
 
 /// Records which thread frees an object.
-final class FreeingThread {
+final class FreeingThread: Sendable {
     let wasMain = MutexBox<Bool?>(initialState: nil)
 
     private final class Tag {

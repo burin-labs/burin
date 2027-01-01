@@ -94,6 +94,9 @@ final class DocumentSyntax {
     /// to 58 bytes for each character.
     fileprivate var bytes: Int { length * 55 }
 
+    /// Shows what owns the tree to `body`, on the queue it lives on.
+    func inspectTree(_ body: @escaping @Sendable (AnyObject?) -> Void) { worker.inspect(body) }
+
     fileprivate func freeTree() {
         length = 0
         worker.freeTree()
@@ -108,6 +111,10 @@ final class DocumentSyntax {
             let highlighter = highlighter ?? MultiLanguageHighlighter()
             self.highlighter = highlighter
             return highlighter.spans(for: text, language: language, in: range)
+        }
+
+        func inspect(_ body: @escaping @Sendable (AnyObject?) -> Void) {
+            queue.async { body(self.highlighter) }
         }
 
         /// A large tree takes about 10 ms to free, so that happens here too.
