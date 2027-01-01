@@ -36,6 +36,14 @@ pipeline test_native_lookup_census_separates_dynamic_keys_and_rejects_unreadable
   assert(is_err(multiline))
 }
 
+pipeline test_native_lookup_census_reads_swiftui_texts_and_leaves_out_unlocalized_ones() {
+  const lookup = native_localized_lookup_census(
+    "Text(\"Shown\")\nButton(\"Press\", role: .cancel) {}\nRow().help(\"Hover\").accessibilityLabel(\"Spoken\")\nText(verbatim: \"v1\")\nText(\"Plain \" + name)\nMyText(\"Custom\")\n// Label(\"Comment\")\nText(\"\\(count) files\")",
+  )
+  assert_eq(lookup.literals, ["Shown", "Press", "Hover", "Spoken"])
+  assert_eq(lookup.interpolated, 1)
+}
+
 pipeline test_native_lookup_census_preserves_multiline_indentation_and_continuations() {
   const lookup = native_localized_lookup_census(
     "String(localized: \"\"\"\n    First \\\n    second.\n      More \"detail\".\n    // This is string content.\n    \"\"\")\nString(localized: \"\"\"\n    Room: \\(room)\n    \"\"\")",

@@ -7,32 +7,14 @@ type NativeSwiftValue = {value: string}
 pub type NativeLookupCensus = {literals: list<string>, interpolated: int}
 
 /**
- * Literal VoiceOver hints and labels. SwiftUI's `accessibilityHint(_:)` and
- * `accessibilityLabel(_:)` look a literal up in the catalog, so one with no
- * entry is spoken in English in every locale. Interpolated literals are
- * formatted keys and are left to the catalog's own format checks.
+ * The fixed texts SwiftUI and `String(localized:)` look up in the catalog. One
+ * with no entry is shown or spoken in English in every language. Texts with
+ * inserted values are only counted. A text chosen by a condition is not seen.
  */
-pub fn native_accessibility_literals(source: string) -> list<string> {
-  const captures = schema_expect(
-    regex_captures(
-      "\\.accessibility(?:Hint|Label)\\(\\s*(\"(?:[^\"\\\\]|\\\\.)*\")\\s*\\)",
-      source,
-    ),
-    schema_of(Captures),
-  )
-  return captures.map({ entry -> entry.groups[0] ?? "" }).filter(
-    { literal -> !literal.contains("\\(") },
-  )
-    .map({ literal -> schema_expect(json_parse(literal), schema_of(NativeMessage)) })
-    .filter({ value -> value.trim() != "" })
-    .to_list()
-}
-
-/** Swift localization keys; interpolated keys are reported separately. */
 pub fn native_localized_lookup_census(source: string) -> NativeLookupCensus {
   const captures = schema_expect(
     regex_captures(
-      r"(?m)^[ \t]*//[^\n]*|\bString\s*\(\s*localized:\s*(\x22{3}[\s\S]*?\x22{3}|\x22(?:[^\x22\\]|\\.)*\x22)",
+      r"(?m)^[ \t]*//[^\n]*|(?:\bString\s*\(\s*localized:|\b(?:Text|Label|Button|Toggle|Section)\(|\.(?:help|accessibilityHint|accessibilityLabel)\()\s*(\x22{3}[\s\S]*?\x22{3}|\x22(?:[^\x22\\\n]|\\.)*\x22)\s*[,)]",
       source,
     ),
     schema_of(Captures),
