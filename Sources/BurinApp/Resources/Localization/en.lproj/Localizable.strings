@@ -1,6 +1,8 @@
 "Trust this folder to use Git here." = "Trust this folder to use Git here.";
 "Trust this folder to run its code." = "Trust this folder to run its code.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin stopped this reply because the folder is no longer trusted.";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "The code in %@ changed while Burin was working. Nothing was replaced.";
+"Open %@ to accept this edit. Nothing was replaced." = "Open %@ to accept this edit. Nothing was replaced.";
 "A server it started in the background may still be running." = "A server it started in the background may still be running.";
 "Code intelligence is off until you trust it." = "Code intelligence is off until you trust it.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here.";

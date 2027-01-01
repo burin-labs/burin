@@ -1,6 +1,8 @@
 "Trust this folder to use Git here." = "ここで Git を使うには、このフォルダを信頼してください。";
 "Trust this folder to run its code." = "コードを実行するには、このフォルダを信頼してください。";
 "Burin stopped this reply because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの返信を停止しました。";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "Burin の処理中に %@ のコードが変更されました。何も置き換えられていません。";
+"Open %@ to accept this edit. Nothing was replaced." = "この編集を受け入れるには %@ を開いてください。何も置き換えられていません。";
 "A server it started in the background may still be running." = "バックグラウンドで起動したサーバーがまだ動作している可能性があります。";
 "Code intelligence is off until you trust it." = "信頼するまでコード支援はオフです。";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "エージェントからの質問、承認、および完了、失敗、未実施のワークフローセッションがここに表示されます。";

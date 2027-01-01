@@ -337,23 +337,10 @@ extension NativeCodeEditorView.Coordinator {
             NotificationCenter.default.addObserver(
                 forName: .applyInlineEdit,
                 object: nil,
-                queue: .main
+                queue: nil
             ) { [weak self] notification in
-                let editedCode = notification.userInfo?["editedCode"] as? String
-                let range = notification.userInfo?["range"] as? NSRange
-                let targetPath = notification.userInfo?["filePath"] as? String
-                MainActor.assumeIsolated {
-                    guard let self,
-                          let textView = self.textView,
-                          let editedCode,
-                          let range
-                    else { return }
-                    if let targetPath, targetPath != self.filePath { return }
-                    if textView.shouldChangeText(in: range, replacementString: editedCode) {
-                        textView.replaceCharacters(in: range, with: editedCode)
-                        textView.didChangeText()
-                    }
-                }
+                guard let acceptance = notification.object as? InlineEditService.Acceptance else { return }
+                MainActor.assumeIsolated { self?.apply(acceptance) }
             }
         )
 
