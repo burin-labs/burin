@@ -3,7 +3,7 @@
 //  burin
 //
 //  Project-scoped controls for deterministic agent runs. Live mode leaves
-//  providers untouched; mock and replay mode feed Harn's existing
+//  providers untouched; mock mode feeds Harn's existing
 //  BURIN_LLM_MOCK_PATH hook so the pipeline behavior stays Harn-owned.
 //
 
@@ -18,16 +18,15 @@ private let testbenchRunSettingsLogger = Logger(
 
 enum TestbenchAgentRunMode: String, Codable, CaseIterable, Identifiable {
     case live
-    case replay
     case mock
 
     var id: String { rawValue }
 
     /// Whether this run consumes the selected provider's live model supply.
     ///
-    /// Mock and replay still exercise the real Harn runtime and host surface,
-    /// but their model responses come from the configured fixture. Treating
-    /// them as live turns needlessly stages credentials, starts local model
+    /// Mock still exercises the real Harn runtime and host surface,
+    /// but its model responses come from the configured fixture. Treating
+    /// it as a live turn needlessly stages credentials, starts local model
     /// servers, and can reject a deterministic run for an unrelated missing
     /// provider key.
     var modelSource: HarnLLMEnvironment.ModelSource {
@@ -37,7 +36,6 @@ enum TestbenchAgentRunMode: String, Codable, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .live: return String(localized: "Live")
-        case .replay: return String(localized: "Replay")
         case .mock: return String(localized: "Mock")
         }
     }
@@ -45,7 +43,6 @@ enum TestbenchAgentRunMode: String, Codable, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .live: return "antenna.radiowaves.left.and.right"
-        case .replay: return "play.rectangle.on.rectangle"
         case .mock: return "testtube.2"
         }
     }
@@ -53,7 +50,6 @@ enum TestbenchAgentRunMode: String, Codable, CaseIterable, Identifiable {
     var help: String {
         switch self {
         case .live: return "Run the agent against the real model"
-        case .replay: return "Replay a recorded agent run from a tape file"
         case .mock: return "Run the agent against canned responses from a fixture file"
         }
     }
@@ -62,7 +58,6 @@ enum TestbenchAgentRunMode: String, Codable, CaseIterable, Identifiable {
 struct TestbenchRunSettings: Codable, Equatable {
     var mode: TestbenchAgentRunMode = .live
     var mockFixturePath: String = ""
-    var replayTapePath: String = ""
 }
 
 /// One immutable answer to how a turn obtains model responses.
@@ -116,10 +111,6 @@ final class TestbenchRunSettingsStore: ObservableObject {
         settings.mockFixturePath = standardized(path)
     }
 
-    func setReplayTapePath(_ path: String) {
-        settings.replayTapePath = standardized(path)
-    }
-
     func executionPlan(projectRoot: String) -> TestbenchExecutionPlan {
         configure(projectRoot: projectRoot)
         lastRuntimeError = nil
@@ -139,39 +130,6 @@ final class TestbenchRunSettingsStore: ObservableObject {
                 "BURIN_LLM_MOCK_PATH": path,
                 "BURIN_CACHE_DISABLE": "1"
             ]
-        case .replay:
-            let path = standardized(settings.replayTapePath)
-            guard fileManager.fileExists(atPath: path) else {
-                let message = path.isEmpty ? String(localized: "Choose a replay tape.") : String(localized: "Replay tape not found.")
-                runtimeEnvironment = failureEnvironment(message: message, projectRoot: projectRoot)
-                return plan(projectRoot: projectRoot, runtimeEnvironment: runtimeEnvironment)
-            }
-            do {
-                let outputDir = URL(fileURLWithPath: projectRoot)
-                    .appendingPathComponent(".burin/testbench/replay-llm-fixtures", isDirectory: true)
-                guard let fixtureURL = try TestbenchReplayFixtureWriter.writeLLMFixture(
-                    fromTapeAt: URL(fileURLWithPath: path),
-                    toDirectory: outputDir
-                ) else {
-                    runtimeEnvironment = failureEnvironment(
-                        message: String(localized: "Replay tape has no LLM records."),
-                        projectRoot: projectRoot
-                    )
-                    return plan(projectRoot: projectRoot, runtimeEnvironment: runtimeEnvironment)
-                }
-                runtimeEnvironment = [
-                    "BURIN_LLM_MOCK_PATH": fixtureURL.path,
-                    "BURIN_CACHE_DISABLE": "1",
-                    "BURIN_TESTBENCH_REPLAY_TAPE": path
-                ]
-            } catch {
-                let message = String(localized: "Failed to prepare replay fixture: \(error.localizedDescription)")
-                lastRuntimeError = message
-                testbenchRunSettingsLogger.error(
-                    "Failed to prepare replay fixture: \(error.localizedDescription, privacy: .public)"
-                )
-                runtimeEnvironment = failureEnvironment(message: message, projectRoot: projectRoot)
-            }
         }
         return plan(projectRoot: projectRoot, runtimeEnvironment: runtimeEnvironment)
     }

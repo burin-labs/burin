@@ -2,7 +2,7 @@
 //  LLMPanelView+Testbench.swift
 //  burin
 //
-//  Agent run controls for live, mock, and tape-backed replay execution.
+//  Agent run controls for live and mock execution.
 //
 
 import AppKit
@@ -113,7 +113,7 @@ private struct TestbenchInputPathRow: View {
 }
 
 extension LLMPanelView {
-    /// The testbench is a developer feature (deterministic mock/replay agent
+    /// The testbench is a developer feature (deterministic mock agent
     /// runs). Surface it only when opted in, or when a non-live mode is active
     /// so a mocked run is never invisible.
     var showsTestbenchRunModeBar: Bool {
@@ -221,16 +221,6 @@ extension LLMPanelView {
                         accessibilityID: "testbench.run.fixturePath",
                         chooseAction: { chooseTestbenchInput(mode: .mock) }
                     )
-                case .replay:
-                    TestbenchInputPathRow(
-                        label: String(localized: "Replay tape"),
-                        path: Binding(
-                            get: { testbenchRunSettings.settings.replayTapePath },
-                            set: { testbenchRunSettings.setReplayTapePath($0) }
-                        ),
-                        accessibilityID: "testbench.run.tapePath",
-                        chooseAction: { chooseTestbenchInput(mode: .replay) }
-                    )
                 }
             }
 
@@ -258,8 +248,6 @@ extension LLMPanelView {
             return
         case .mock:
             panel.title = String(localized: "Choose Mock Fixture")
-        case .replay:
-            panel.title = String(localized: "Choose Replay Tape")
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         switch mode {
@@ -267,8 +255,6 @@ extension LLMPanelView {
             return
         case .mock:
             testbenchRunSettings.setMockFixturePath(url.path)
-        case .replay:
-            testbenchRunSettings.setReplayTapePath(url.path)
         }
     }
 }

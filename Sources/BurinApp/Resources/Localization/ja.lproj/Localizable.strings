@@ -355,7 +355,6 @@
 "Add your %@ API key in Settings to use this model." = "このモデルを使用するには、設定で%1$@ APIキーを追加してください。";
 "Added" = "追加済み";
 "Adding…" = "追加中…";
-"Adds a Live / Replay / Mock bar to the agent panel for deterministic runs. It stays visible whenever a non-live mode is active." = "決定的な実行のために、エージェントパネルにLive / Replay / Mockバーを追加します。非ライブモードが有効な間は常に表示されます。";
 "Adds the Personas picker to the agent panel. Personas are saved agent setups you can reuse. A referenced persona always shows, even when this is off." = "エージェントパネルにPersonasピッカーを追加します。Personaは再利用できる保存済みのエージェント設定です。参照されているPersonaは、これがオフでも常に表示されます。";
 "Adjust the filters above to see more entries." = "上のフィルターを調整して、さらに多くの項目を表示してください。";
 "Admin merge" = "管理者マージ";
@@ -416,7 +415,6 @@
 "Analyze conventions" = "規約を分析";
 "Analyze now" = "今すぐ解析";
 "Analyze requested." = "分析が要求されました。";
-"Annotations" = "注釈";
 "Answer" = "回答";
 "Answer with selected choices" = "選択した項目で回答";
 "Anthropic" = "Anthropic";
@@ -674,7 +672,6 @@
 "Choose %@" = "%1$@ を選択";
 "Choose %@ and add prompt to message" = "%1$@ を選択してメッセージにプロンプトを追加";
 "Choose Mock Fixture" = "モックフィクスチャを選択";
-"Choose Replay Tape" = "リプレイテープを選択";
 "Choose System, Light, or Dark color scheme." = "システム、ライト、またはダークの配色を選択します。";
 "Choose a linked worktree, create a new worktree, or open git actions" = "リンクされたワークツリーを選択、新しいワークツリーを作成、または git 操作を開きます";
 "Choose a mock LLM fixture." = "モックの LLM フィクスチャを選択してください。";
@@ -684,7 +681,6 @@
 "Choose a name before creating this file on disk." = "このファイルをディスク上に作成する前に名前を選んでください。";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "既定で表示されるエディター機能を制御するプリセットを選択してください。下で個々の機能を上書きできます。";
 "Choose a project folder to start browsing files" = "ファイルの閲覧を始めるためのプロジェクトフォルダを選択してください";
-"Choose a replay tape." = "リプレイテープを選択してください。";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "タイムライン、結果の要約、生成された成果物を確認するには、タスクを選択してください。";
 "Choose an open file tab that is hidden beyond the tab bar" = "タブバーの先に隠れている開いているファイルタブを選択してください";
 "Choose template" = "テンプレートを選択";
@@ -1272,7 +1268,6 @@
 "Failed to launch the Harn binary: %@" = "Harnバイナリの起動に失敗しました: %1$@";
 "Failed to load execution evidence." = "実行の証拠の読み込みに失敗しました。";
 "Failed to load timeline." = "時系列の読み込みに失敗しました。";
-"Failed to prepare replay fixture: %@" = "再生フィクスチャの準備に失敗しました: %1$@";
 "Failed to query trust records." = "信頼記録の照会に失敗しました。";
 "Failed to stage: %@" = "ステージングに失敗しました: %1$@";
 "Failed to start orchestrator: %@" = "オーケストレータの起動に失敗しました: %1$@";
@@ -1571,7 +1566,6 @@
 "Invalid GitHub API URL" = "無効なGitHub API URL";
 "Invalid HITL MCP response payload." = "無効なHITL MCPレスポンスペイロードです。";
 "Invalid HITL notification payload." = "無効なHITL通知ペイロードです。";
-"Invalid JSON on line %lld." = "%1$lld行目のJSONが無効です。";
 "Invalid regex" = "正規表現が無効です";
 "Invalid remote pointer URL." = "無効なリモートポインタ URL です。";
 "Invalid response from GitHub" = "GitHubからの応答が無効です";
@@ -1873,7 +1867,6 @@
 "No activity yet" = "まだアクティビティはありません";
 "No agent sessions yet" = "まだエージェントセッションはありません";
 "No agent-authored workflow proposals waiting for review." = "レビュー待ちのエージェント作成ワークフロー提案はありません。";
-"No annotations on this event." = "このイベントには注釈がありません。";
 "No approval blockers or dead-lettered events." = "承認ブロッカーまたはデッドレター化したイベントはありません。";
 "No artifacts recorded for this delegated task." = "この委任タスクに記録された成果物はありません。";
 "No auto-learned preferences saved yet." = "まだ自動学習された設定は保存されていません。";
@@ -1949,7 +1942,6 @@
 "No pending changes" = "保留中の変更はありません";
 "No pending fragments" = "保留中のフラグメントはありません";
 "No pending handoffs" = "保留中のハンドオフはありません";
-"No pending overlay writes at this point." = "この時点で保留中のオーバーレイ書き込みはありません。";
 "No pending permission requests." = "保留中の権限要求はありません。";
 "No pending requests" = "保留中の要求はありません";
 "No personas available" = "利用可能なペルソナはありません";
@@ -2212,7 +2204,6 @@
 "Output tokens" = "出力トークン";
 "Outside spend" = "外部支出";
 "Outside the workspace" = "ワークスペース外";
-"Overlay Diff" = "オーバーレイ差分";
 "Override" = "上書き";
 "Override drain decision" = "ドレイン判定を上書き";
 "Override executable-file filtering and keep breakpoint controls enabled in docs, config, and other non-executable files." = "実行可能ファイルのフィルタリングを上書きし、docs、config、その他の非実行ファイルではブレークポイント制御を有効のままにします。";
@@ -2255,7 +2246,6 @@
 "Path:" = "パス:";
 "Pause" = "一時停止";
 "Pause all panes" = "すべてのペインを一時停止";
-"Pause teaching replay" = "ティーチング再生を一時停止";
 "Pause to evaluate" = "評価のために一時停止";
 "Paused" = "一時停止中";
 "Paused for subagent input" = "サブエージェントの入力待ちで一時停止中";
@@ -2304,7 +2294,6 @@
 "Planned action" = "計画されたアクション";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "エージェントの実行が完了、失敗、またはキャンセルされたときに、控えめなシステムサウンドを再生します。";
 "Play sound" = "サウンドを再生";
-"Play teaching replay" = "ティーチング再生を再生";
 "Port" = "ポート";
 "Pre-flight" = "事前確認";
 "Predicate" = "述語";
@@ -2457,7 +2446,6 @@
 "Refresh conventions" = "規約を更新";
 "Refresh policy" = "ポリシーを更新";
 "Refresh pull requests" = "プルリクエストを更新";
-"Refresh replay tapes" = "再生テープを更新";
 "Refresh skill catalog" = "スキルカタログを更新";
 "Region" = "リージョン";
 "Regular expression" = "正規表現";
@@ -2550,9 +2538,6 @@
 "Replay event" = "イベントを再生";
 "Replay failed." = "リプレイに失敗しました。";
 "Replay of" = "のリプレイ";
-"Replay tape" = "リプレイテープ";
-"Replay tape has no LLM records." = "リプレイテープにLLMレコードがありません。";
-"Replay tape not found." = "リプレイテープが見つかりません。";
 "Reply" = "返信";
 "Reply..." = "返信...";
 "Repo" = "リポジトリ";
@@ -3155,7 +3140,6 @@
 "Task / prompt" = "タスク / プロンプト";
 "Task title is required." = "タスクタイトルは必須です。";
 "Tasks" = "タスク";
-"Teaching Frame" = "学習フレーム";
 "Team" = "チーム";
 "Teardown command" = "終了処理コマンド";
 "Teardown commands" = "終了処理コマンド";
@@ -3172,8 +3156,6 @@
 "Test command" = "テストコマンド";
 "Test commands" = "テストコマンド";
 "Test run" = "テスト実行";
-"Testbench annotation header is invalid." = "Testbench の注釈ヘッダーが無効です。";
-"Testbench annotation record is invalid." = "Testbench の注釈レコードが無効です。";
 "Testing…" = "テスト中…";
 "Tests run: %lld" = "実行済みテスト: %1$lld";
 "Tests: %lld" = "テスト: %1$lld";
@@ -3262,7 +3244,6 @@
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "このポスチャーは選択されたモデルを拒否します。カタログには API トラフィックで学習すると記録されており、それを停止する制御はありません。リクエストを送るには別のモデルを選択してください。";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "このプロジェクトでは拡張機能（%1$lld）を推奨しています: %2$@。確認するには Extensions → Marketplace を開いてください。";
 "This project requires the following tools:" = "このプロジェクトには次のツールが必要です:";
-"This recording has an invalid event." = "このrecordingには無効なイベントがあります。";
 "This recording is empty." = "このrecordingは空です。";
 "This recording kept only a fingerprint of the request, not the request itself." = "この記録には、リクエスト自体ではなくリクエストのフィンガープリントのみが保持されています。";
 "This recording's header is invalid." = "このrecordingのヘッダーが無効です。";
@@ -3708,7 +3689,6 @@
 "validation ok" = "検証に成功しました";
 "value" = "値";
 "via %@, %@" = "%1$@ 経由、%2$@";
-"vtime" = "vtime";
 "waiting for remote graph…" = "リモートグラフを待機中…";
 "warning" = "警告";
 "workspace, %@" = "ワークスペース、%1$@";
@@ -3923,18 +3903,13 @@
 "Type a check for this task, such as a test that fails today." = "このタスク用のチェックを入力してください（例: 現在失敗するテスト）。";
 "Passed before the agent worked" = "エージェントの作業前から合格";
 "Permissions & privacy" = "権限とプライバシー";
-"Calls" = "呼び出し";
-"Teaching" = "学習";
 "Model call" = "モデル呼び出し";
 "No call ran live, so there are no new answers to compare." = "ライブで実行された呼び出しがないため、比較する新しい回答はありません。";
-"More for these runs" = "これらの実行のその他の操作";
 "Close the new run form" = "新しい実行のフォームを閉じる";
 "See every call, edit its prompt text, and replay with your edits." = "各呼び出しを確認し、プロンプトのテキストを編集して、編集内容で再実行します。";
 "Click prompt text below to edit it." = "下のプロンプトのテキストをクリックして編集します。";
 "Open run" = "実行を開く";
 "This run has no model calls." = "この実行にはモデル呼び出しがありません。";
-"Show its events" = "イベントを表示";
-"Show runs as" = "実行の表示方法";
 "Call details" = "呼び出しの詳細";
 "%lld prompt files" = "%lld 個のプロンプトファイル";
 "Removed lines are the original's; added lines are the replay's." = "削除行は元の実行、追加行は再実行のものです。";
