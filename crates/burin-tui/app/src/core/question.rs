@@ -1,6 +1,7 @@
 //! A question from the model, asked on the approval card.
 
 use anyhow::Result;
+pub(super) use burin_host_core::QUESTION_NO_ANSWER as NO_ANSWER;
 use burin_tui_engine::{AcpClientTransport, HostResponse};
 use burin_tui_render::approval::QUESTION_REQUEST;
 use burin_tui_render::{ApprovalOption, ApprovalRequest, ApprovalState};
@@ -10,9 +11,6 @@ use burin_tui_util::notification_config::NotificationEvent;
 use serde_json::{json, Value};
 
 use super::app::{App, ApprovalReplyKind, PendingApproval};
-
-/// What the model reads when the person closes a question or stops the turn.
-pub(super) const NO_ANSWER: &str = "The person closed the question without an answer. This is not permission. Do not do anything that needed a yes. Continue only with work that does not depend on the answer, or stop and say what you need to know.";
 
 impl PendingApproval {
     pub(super) fn is_question(&self) -> bool {
