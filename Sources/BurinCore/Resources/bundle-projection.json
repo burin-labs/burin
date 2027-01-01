@@ -1203,6 +1203,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/host/file-access.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/host/look-inspection-format.harn"
     },
     {
@@ -2144,6 +2149,11 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/runtime/headless-verify-seed.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/helper-agent.harn"
     },
     {
       "kind": "resource",
@@ -3238,6 +3248,16 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/tools/checked-change.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/child-call.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/tools/command-output-tool.harn"
     },
     {
@@ -3464,6 +3484,11 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/tools/parse-diagnostics.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/path-arguments.harn"
     },
     {
       "kind": "resource",
