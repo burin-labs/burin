@@ -137,6 +137,11 @@ impl BurinHostResponder {
                     "interactive_user_present".to_string(),
                     Value::Bool(self.config.interactive_user_present),
                 );
+                // This surface shows `interaction.ask` and waits for the answer.
+                payload.insert(
+                    "question_ui_available".to_string(),
+                    Value::Bool(self.config.interactive_user_present),
+                );
                 // Session-stable bootstrap invalidation token (bc#5379). Read
                 // fresh per turn so a watcher-driven bump re-walks next turn;
                 // absent a watcher it stays 0 (served session-stable).

@@ -16,6 +16,8 @@ final class SettingsViewUITests: XCTestCase {
         }
         XCTAssertEqual(SettingsDestination.apiKeys.tab, .models)
         XCTAssertEqual(SettingsDestination.privacy.tab, .permissions)
+        XCTAssertEqual(SettingsDestination.spendingLimit.tab, .agent)
+        XCTAssertEqual(SettingsDestination.spendingLimit.rowID, SettingsRow.spendingLimit.rawValue)
         XCTAssertEqual(SettingsDestination.setting(SettingsRegistry.ollamaNumCtx).tab, .models)
         XCTAssertEqual(SettingsDestination.setting(SettingsRegistry.otelEnabled).tab, .permissions)
     }

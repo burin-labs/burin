@@ -438,21 +438,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/infra/repo-hud-path-fact.harn.prompt"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/infra/repo-hud-path-facts.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/infra/repo-hud-preview.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/infra/tui-smoke.harn"
     },
     {
@@ -599,21 +584,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/context/builder-shards/cross-cutting-helpers.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/evidence-selection.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/first-action.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/input-normalization.harn"
     },
     {
       "kind": "resource",
@@ -784,11 +754,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/context/project-probe.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/prompt-format.harn"
     },
     {
       "kind": "resource",
@@ -973,11 +938,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/grounding/mod.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/grounding/outline-liveness.harn"
     },
     {
@@ -994,11 +954,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/grounding/prompts/lang-authoring/write-deterministic-tests-against-that-seam.harn.prompt"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/grounding/prompts/mod/grounding-check-your-prose-references-item.harn.prompt"
     },
     {
       "kind": "resource",
@@ -1368,6 +1323,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/test-credit/not-verified.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/host/prompts/workspace-glob/stopped-after-reaching-limit-there-may.harn.prompt"
     },
     {
@@ -1439,6 +1399,11 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/host/test-authority.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/test-credit.harn"
     },
     {
       "kind": "resource",
@@ -1789,6 +1754,11 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/runtime/call-roles.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/change-consent.harn"
     },
     {
       "kind": "resource",
@@ -2238,6 +2208,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/change-consent/question.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/runtime/prompts/emit-feedback-tool-intent/you-described-a-tool-call-but.harn.prompt"
     },
     {
@@ -2574,6 +2549,11 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/runtime/served-system-preview.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/session-listener.harn"
     },
     {
       "kind": "resource",
@@ -3408,6 +3388,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/tools/no-change-guard.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/tools/package-guard.harn"
     },
     {
@@ -3634,6 +3619,21 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/tools/prompts/missing-dep-diagnostic/the-manifest-already-declares-these-dependencies.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/no-change-guard/not-agreed.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/no-change-guard/refused.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/no-change-guard/worker-limit.harn.prompt"
     },
     {
       "kind": "resource",

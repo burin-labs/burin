@@ -12,47 +12,158 @@ import SwiftUI
 import SwiftTerm
 import BurinCore
 
+// MARK: - TerminalSession
+
+/// A terminal tab: its shell, and the view that shows it.
+///
+/// The tab keeps both, so a command goes on while the panel is hidden or shows
+/// something else, until the tab or its window closes.
+@MainActor
+final class TerminalSession: ObservableObject, Identifiable, LocalProcessTerminalViewDelegate {
+    let id = UUID()
+    @Published var name: String
+    @Published private(set) var isAlive = true
+    @Published var isRenaming = false
+    private(set) var workingDirectory: String
+    let initialCommand: String?
+    let environment: [String: String]
+    let shellPath = ShellPathResolver.preferredShell()
+    private var currentTerminal: ShellTerminalView?
+
+    init(
+        name: String,
+        workingDirectory: String,
+        initialCommand: String? = nil,
+        environment: [String: String] = [:]
+    ) {
+        self.name = name
+        self.workingDirectory = workingDirectory
+        self.initialCommand = initialCommand
+        self.environment = environment
+    }
+
+    /// Made when the tab first shows.
+    var terminal: ShellTerminalView {
+        if let currentTerminal { return currentTerminal }
+        let terminal = ShellTerminalView(frame: .zero)
+        terminal.processDelegate = self
+        _ = ShellTerminalView.keyPresses
+        currentTerminal = terminal
+        return terminal
+    }
+
+    /// Nothing is lost when this tab gets a new shell.
+    var isUnused: Bool { initialCommand == nil && currentTerminal?.hasInput != true }
+
+    func relaunch(in directory: String? = nil) {
+        end()
+        workingDirectory = directory ?? workingDirectory
+        isAlive = true
+    }
+
+    /// Hangs up, as a closed terminal does: the shell ends and tells its jobs.
+    /// SwiftUI can keep the view for a while, so letting go is not enough.
+    func end() {
+        guard let terminal = currentTerminal else { return }
+        currentTerminal = nil
+        terminal.processDelegate = nil
+        // Zero once the shell has exited, when its number may be another program's.
+        let shell = terminal.process.shellPid
+        if shell > 0 { kill(shell, SIGHUP) }
+    }
+
+    /// The shell starts once, and the command is sent once.
+    func startShell(isDarkTheme: Bool) {
+        guard !terminal.hasStarted else { return }
+        terminal.hasStarted = true
+        let environment = TerminalProcessEnvironment.build(
+            inherited: ProcessInfo.processInfo.environment,
+            overrides: self.environment,
+            isDarkTheme: isDarkTheme
+        )
+        terminal.startProcess(
+            executable: shellPath,
+            args: ["-l"],
+            environment: TerminalProcessEnvironment.entries(environment),
+            execName: "-\((shellPath as NSString).lastPathComponent)",
+            currentDirectory: workingDirectory
+        )
+        guard let command = initialCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak terminal] in
+            terminal?.send(txt: command + "\n")
+        }
+    }
+
+    func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
+    func setTerminalTitle(source: LocalProcessTerminalView, title: String) { name = title }
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    func processTerminated(source: TerminalView, exitCode: Int32?) { isAlive = false }
+}
+
+// MARK: - ShellTerminalView
+
+/// A terminal that remembers whether its shell was started and used.
+final class ShellTerminalView: LocalProcessTerminalView {
+    var hasStarted = false
+    private(set) var hasInput = false
+
+    /// Once the view is where it belongs.
+    func takeKeyboard() {
+        DispatchQueue.main.async { [weak self] in self?.window?.makeFirstResponder(self) }
+    }
+
+    /// Notes each key that reaches a terminal. Its `keyDown` can't be overridden
+    /// here, and text alone would miss the arrow that brings a command back.
+    fileprivate static let keyPresses = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        if !event.modifierFlags.contains(.command) {
+            (event.window?.firstResponder as? ShellTerminalView)?.hasInput = true
+        }
+        return event
+    }
+
+    override func paste(_ sender: Any) {
+        hasInput = true
+        super.paste(sender)
+    }
+}
+
 // MARK: - Container view that blocks window dragging
 
-/// Wraps the terminal view and prevents mouse events from moving the window.
+/// The place a terminal shows in, and keeps its clicks from moving the window.
 final class TerminalContainerView: NSView {
-    private weak var terminalAwaitingLayout: NSView?
-    private var pendingProcessStart: (() -> Void)?
+    private var terminal: ShellTerminalView?
+    private var didLayOut: () -> Void = {}
 
     override var mouseDownCanMoveWindow: Bool { false }
 
-    /// Starts the terminal only after Auto Layout has assigned it a usable size.
-    ///
-    /// SwiftTerm creates a zero-frame terminal at its default 80-column size. If
-    /// zsh starts before the first layout, its startup `PROMPT_SP` erase sequence
-    /// can race the subsequent resize and leave the normally self-erasing `%`
-    /// marker in scrollback.
-    func startProcessWhenLaidOut(in terminal: NSView, _ start: @escaping () -> Void) {
-        terminalAwaitingLayout = terminal
-        pendingProcessStart = start
-        startProcessIfReady()
+    /// Showing a terminal gives it the keyboard.
+    func show(_ terminal: ShellTerminalView, didLayOut: @escaping () -> Void) {
+        self.didLayOut = didLayOut
+        guard terminal.superview !== self else { return }
+        if let old = self.terminal, old.superview === self { old.removeFromSuperview() }
+        self.terminal = terminal
+        addSubview(terminal)
+        needsLayout = true
+        terminal.takeKeyboard()
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsLayout = true
+    }
+
+    /// The terminal keeps its size until there is a usable one: at no width its
+    /// text would wrap at every letter. A shell started before that leaves the
+    /// `%` of zsh's first prompt in view.
     override func layout() {
         super.layout()
-        startProcessIfReady()
-    }
-
-    private func startProcessIfReady() {
-        guard let terminal = terminalAwaitingLayout,
-              terminal.bounds.width > 0,
-              terminal.bounds.height > 0,
-              let start = pendingProcessStart else {
-            return
-        }
-
-        pendingProcessStart = nil
-        terminalAwaitingLayout = nil
-        start()
+        guard let terminal, terminal.superview === self, !bounds.isEmpty else { return }
+        terminal.frame = bounds
+        didLayOut()
     }
 
     override func mouseDown(with event: NSEvent) {
-        if let terminal = subviews.first {
+        if let terminal {
             window?.makeFirstResponder(terminal)
             terminal.mouseDown(with: event)
         }
@@ -61,86 +172,20 @@ final class TerminalContainerView: NSView {
 
 // MARK: - PTYTerminalViewRepresentable
 
+/// Shows the terminal a session keeps.
 struct PTYTerminalViewRepresentable: NSViewRepresentable {
-    let workingDirectory: String
-    let shell: String
-    var initialCommand: String?
-    var environmentOverrides: [String: String] = [:]
-    var isDarkTheme: Bool = true
+    let session: TerminalSession
+    /// Another one after a relaunch.
+    let terminal: ShellTerminalView
+    let isDarkTheme: Bool
     let font: NSFont
-    let onTitleChange: (@MainActor (String) -> Void)?
-    let onProcessTerminated: (@MainActor (Int32?) -> Void)?
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(
-            onTitleChange: onTitleChange,
-            onProcessTerminated: onProcessTerminated
-        )
-    }
-
-    func makeNSView(context: Context) -> TerminalContainerView {
-        let container = TerminalContainerView(frame: .zero)
-
-        let tv = LocalProcessTerminalView(frame: .zero)
-        tv.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(tv)
-
-        NSLayoutConstraint.activate([
-            tv.topAnchor.constraint(equalTo: container.topAnchor),
-            tv.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            tv.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            tv.trailingAnchor.constraint(equalTo: container.trailingAnchor)
-        ])
-
-        context.coordinator.terminalView = tv
-        tv.processDelegate = context.coordinator
-
-        // Set terminal colors based on app theme
-        applyTerminalColors(tv, isDark: isDarkTheme)
-
-        tv.font = font
-
-        // Start the shell only after SwiftUI has given the terminal its real
-        // dimensions. This keeps the PTY and SwiftTerm emulator at one width
-        // throughout zsh's initial prompt erase sequence.
-        let shellName = (shell as NSString).lastPathComponent
-        let environment = TerminalProcessEnvironment.build(
-            inherited: ProcessInfo.processInfo.environment,
-            overrides: environmentOverrides,
-            isDarkTheme: isDarkTheme
-        )
-        let environmentEntries = TerminalProcessEnvironment.entries(environment)
-        let command = initialCommand?.trimmingCharacters(in: .whitespacesAndNewlines)
-        container.startProcessWhenLaidOut(in: tv) { [weak tv] in
-            guard let tv else { return }
-            tv.startProcess(
-                executable: shell,
-                args: ["-l"],
-                environment: environmentEntries,
-                execName: "-\(shellName)",
-                currentDirectory: workingDirectory
-            )
-
-            if let command, !command.isEmpty {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak tv] in
-                    tv?.send(txt: command.hasSuffix("\n") ? command : command + "\n")
-                }
-            }
-        }
-
-        // Make terminal first responder once it's in the window
-        DispatchQueue.main.async {
-            tv.window?.makeFirstResponder(tv)
-        }
-
-        return container
-    }
+    func makeNSView(context: Context) -> TerminalContainerView { TerminalContainerView(frame: .zero) }
 
     func updateNSView(_ container: TerminalContainerView, context: Context) {
-        if let tv = context.coordinator.terminalView {
-            applyTerminalColors(tv, isDark: isDarkTheme)
-            if tv.font != font { Self.change(tv, to: font) }
-        }
+        applyTerminalColors(terminal, isDark: isDarkTheme)
+        if terminal.font != font { Self.change(terminal, to: font) }
+        container.show(terminal) { [weak session, isDarkTheme] in session?.startShell(isDarkTheme: isDarkTheme) }
     }
 
     /// Lines wrap again at the new size. Someone reading back stays where they
@@ -161,36 +206,6 @@ struct PTYTerminalViewRepresentable: NSViewRepresentable {
         // default-foreground-on-black segment is dark on dark in light mode, so
         // hold every cell to WCAG AA contrast against its own background.
         tv.minimumContrastRatio = 4.5
-    }
-
-    // MARK: - Coordinator
-
-    class Coordinator: NSObject, LocalProcessTerminalViewDelegate {
-        weak var terminalView: LocalProcessTerminalView?
-        private let onTitleChange: (@MainActor (String) -> Void)?
-        private let onProcessTerminated: (@MainActor (Int32?) -> Void)?
-
-        init(
-            onTitleChange: (@MainActor (String) -> Void)?,
-            onProcessTerminated: (@MainActor (Int32?) -> Void)?
-        ) {
-            self.onTitleChange = onTitleChange
-            self.onProcessTerminated = onProcessTerminated
-        }
-
-        func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
-
-        func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
-            guard let onTitleChange else { return }
-            Task { @MainActor in onTitleChange(title) }
-        }
-
-        func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
-
-        func processTerminated(source: TerminalView, exitCode: Int32?) {
-            guard let onProcessTerminated else { return }
-            Task { @MainActor in onProcessTerminated(exitCode) }
-        }
     }
 }
 

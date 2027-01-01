@@ -212,6 +212,7 @@ extension ConversationManager {
                     oldContent: change.oldContent,
                     newContent: change.newContent,
                     toolName: change.toolName,
+                    writer: .assistant(roots: editableRoots),
                     existedBefore: change.existedBefore
                 )
             } else {
@@ -220,6 +221,7 @@ extension ConversationManager {
                     oldContent: change.oldContent,
                     newContent: change.newContent,
                     toolName: change.toolName,
+                    writer: .assistant(roots: editableRoots),
                     existedBefore: change.existedBefore
                 )
             }
@@ -254,7 +256,7 @@ extension ConversationManager {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 NotificationCenter.default.post(
                     name: .openFileInEditor,
-                    object: nil,
+                    object: self,
                     userInfo: ["filePath": lastPath]
                 )
             }

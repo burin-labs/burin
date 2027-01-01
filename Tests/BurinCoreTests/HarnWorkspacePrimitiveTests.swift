@@ -69,21 +69,12 @@ final class HarnWorkspacePrimitiveTests: XCTestCase {
         XCTAssertNil(results["secrets.txt"]?.stringValue, "should not preread through a symlink escape")
     }
 
-    func testAppendJSONLAppendsRecord() async throws {
-        let tmp = NSTemporaryDirectory() + "burin-append-jsonl-\(UUID().uuidString).log"
-        let result = try await hostCall(makeServer(), "workspace.append_jsonl", [
-            "path": .string(tmp),
-            "record": .object(["event": .string("test"), "n": .int(1),
-                               "nulls": .array([.null, .object(["value": .null])])])
-        ])
-        XCTAssertEqual(result["success"]?.boolValue, true)
-        let text = try String(contentsOfFile: tmp, encoding: .utf8)
-        XCTAssertTrue(text.contains("\"event\":\"test\""))
-        let record = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
-        let nulls = try XCTUnwrap(record?["nulls"] as? [Any])
+    func testNullsSurviveTheConversionToFoundationJSON() throws {
+        let value = ACPValue.object(["nulls": .array([.null, .object(["value": .null])])])
+        let record = try XCTUnwrap(value.jsonObject as? [String: Any])
+        let nulls = try XCTUnwrap(record["nulls"] as? [Any])
         XCTAssertTrue(nulls[0] is NSNull)
         XCTAssertTrue((nulls[1] as? [String: Any])?["value"] is NSNull)
-        try? FileManager.default.removeItem(atPath: tmp)
     }
 
     func testValidateStructuredAcceptsJSON() async throws {

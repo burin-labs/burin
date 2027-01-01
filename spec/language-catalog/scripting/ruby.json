@@ -138,6 +138,11 @@
     "resolveExtensions": [
       "rb"
     ],
+    "nonTestCommands": [
+      "bundle install",
+      "bundle exec rubocop",
+      "rubocop"
+    ],
     "testCommands": {
       "rspec": "bundle exec rspec",
       "minitest": "bundle exec ruby -Itest"

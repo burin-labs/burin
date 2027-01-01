@@ -14,6 +14,11 @@ struct RunConfigDropdown: View {
     /// What Run starts for the file on screen.
     var runnableConfig: RunConfiguration?
     var syncStatus: WorktreeSyncProgress?
+    private static let spacing: CGFloat = 4
+    /// Without the text that says there is no configuration.
+    var isCompact = false
+    /// Gets the room that text takes.
+    var onTextWidth: (CGFloat) -> Void = { _ in }
     var onRun: (RunConfiguration) -> Void
     var onEditConfigurations: () -> Void
 
@@ -45,21 +50,7 @@ struct RunConfigDropdown: View {
 
             // Config picker
             Menu {
-                if configManager.configurations.isEmpty {
-                    Text(L10n.RunConfigurations.noConfigurations)
-                } else {
-                    ForEach(configManager.configurations) { config in
-                                                Button(action: { configManager.selectConfiguration(id: config.id) }, label: {
-                            HStack {
-                                Image(systemName: config.type.icon)
-                                Text(config.name)
-                                if config.id == configManager.selectedConfigId {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        })
-                    }
-                }
+                RunConfigMenuEntries(configManager: configManager, currentId: runnableConfig?.id)
 
                 Divider()
 
@@ -67,20 +58,19 @@ struct RunConfigDropdown: View {
                     onEditConfigurations()
                 }
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: Self.spacing) {
                     if let config = runnableConfig {
-                        Image(systemName: config.type.icon)
-                            .font(.burin(BurinFontSize.caption))
                         Text(config.name)
                             .font(.burin(BurinFontSize.label))
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .frame(maxWidth: 160, alignment: .leading)
-                    } else {
+                    } else if !isCompact {
                         Text(L10n.RunConfigurations.noConfig)
                             .font(.burin(BurinFontSize.label))
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: true, vertical: false)
+                            .onGeometryChange(for: CGFloat.self, of: \.size.width) { onTextWidth($0 + Self.spacing) }
                     }
                     Image(systemName: "chevron.down")
                         .font(.system(size: 7))
@@ -109,6 +99,26 @@ struct RunConfigDropdown: View {
         }
         guard let config = runnableConfig else { return L10n.RunConfigurations.runSelected }
         return "\(L10n.RunConfigurations.runSelected): \(config.name)"
+    }
+}
+
+/// The configurations to choose from, with macOS's own checkmark on the one
+/// the bar names.
+struct RunConfigMenuEntries: View {
+    @ObservedObject var configManager: RunConfigurationManager
+    var currentId: UUID?
+
+    var body: some View {
+        if configManager.configurations.isEmpty {
+            Text(L10n.RunConfigurations.noConfigurations)
+        } else {
+            ForEach(configManager.configurations) { config in
+                Toggle(config.name, isOn: Binding(
+                    get: { config.id == currentId },
+                    set: { _ in configManager.selectConfiguration(id: config.id) }
+                ))
+            }
+        }
     }
 }
 

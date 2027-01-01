@@ -1,0 +1,1 @@
+- Words in your files, such as "command not found", no longer make Burin think a formatter or checker is missing. Before, that could hide real errors and switch the formatter off for the rest of the chat.

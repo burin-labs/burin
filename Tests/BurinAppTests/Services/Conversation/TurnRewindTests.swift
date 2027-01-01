@@ -44,11 +44,12 @@ final class TurnRewindTests: XCTestCase {
     private func makeRewindable() throws -> Rewindable {
         let service = project.chatHistory
         let conversationId = service.createConversation(title: "Edits")
-        try service.bindCanonicalSession("parent-session", to: XCTUnwrap(service.activeBindingContext()))
+        try service.bindCanonicalSession("parent-session", to: XCTUnwrap(service.bindingContext(for: conversationId)))
         let manager = ConversationManager(defaults: TestUserDefaults.suite(suiteName)!)
         manager.openProject(projectRoot.path)
         manager.projectRoot = projectRoot.path
         manager.rewindSettingsPath = projectRoot.appendingPathComponent("config.json").path
+        manager.savedConversationID = conversationId
         var turn = ChatEntry(kind: .userMessage, text: "edit lib")
         turn.historyAnchor = HarnHistoryAnchor(sessionId: "parent-session", sourceEventId: "source-1")
         turn.callerMessageId = "message-1"

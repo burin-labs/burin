@@ -1,0 +1,15 @@
+{
+  "agent": {
+    "later": true,
+    "spendingLimits": {
+      "later": [1],
+      "maxCostUsd": 2.5,
+      "maxTokens": 500
+    }
+  },
+  "tui": {
+    "session": {
+      "model": "x"
+    }
+  }
+}

@@ -323,8 +323,7 @@ struct AgentContextWorkbenchView: View {
     private func createRootAgentsFile() {
         let path = (projectRoot as NSString).appendingPathComponent("AGENTS.md")
         if !FileManager.default.fileExists(atPath: path) {
-            try? "# AGENTS.md\n\n## Project Instructions\n\n"
-                .write(toFile: path, atomically: true, encoding: .utf8)
+            _ = try? ProjectFile.write("# AGENTS.md\n\n## Project Instructions\n\n", to: path, by: .person())
         }
         reloadAll()
         selectedRulesPath = path
@@ -334,7 +333,7 @@ struct AgentContextWorkbenchView: View {
     private func saveRulesFile() {
         guard let selectedRulesPath else { return }
         do {
-            try rulesText.write(toFile: selectedRulesPath, atomically: true, encoding: .utf8)
+            try ProjectFile.write(rulesText, to: selectedRulesPath, by: .person())
             status = "Saved \(relativePath(selectedRulesPath))."
         } catch {
             status = error.localizedDescription
@@ -474,10 +473,10 @@ struct AgentContextWorkbenchObserverModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onReceive(NotificationCenter.default.publisher(for: .openAgentContextWorkbench)) { _ in
+            .onWindowCommand(.openAgentContextWorkbench) { _ in
                 showAgentContextWorkbench = true
             }
-            .onReceive(NotificationCenter.default.publisher(for: .cycleOutputStyle)) { _ in
+            .onWindowCommand(.cycleOutputStyle) { _ in
                 cycleOutputStyle()
             }
             .background(

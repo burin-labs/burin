@@ -9,14 +9,15 @@ import os
 
 struct RunConfigurationObserverModifier: ViewModifier {
     @Binding var isEditorPresented: Bool
+    let hasProject: Bool
     let runSelectedConfiguration: () -> Void
 
     func body(content: Content) -> some View {
         content
-            .onReceive(NotificationCenter.default.publisher(for: .runSelectedConfiguration)) { _ in
+            .onWindowCommand(.runSelectedConfiguration, when: hasProject) { _ in
                 runSelectedConfiguration()
             }
-            .onReceive(NotificationCenter.default.publisher(for: .editRunConfigurations)) { _ in
+            .onWindowCommand(.editRunConfigurations) { _ in
                 isEditorPresented = true
             }
             .sheet(isPresented: $isEditorPresented) {
@@ -30,7 +31,7 @@ struct RunConfigurationObserverModifier: ViewModifier {
 /// the resolved Harn VM binary with `--version`.
 struct ShowEngineVersionObserverModifier: ViewModifier {
     func body(content: Content) -> some View {
-        content.onReceive(NotificationCenter.default.publisher(for: .showEngineVersion)) { _ in
+        content.onWindowCommand(.showEngineVersion) { _ in
             guard FeatureFlags.shared.isNotificationVisible(.showEngineVersion) else { return }
             EngineVersionAlert.show()
         }
@@ -44,7 +45,7 @@ struct ImportPackObserverModifier: ViewModifier {
     let projectRoot: String?
 
     func body(content: Content) -> some View {
-        content.onReceive(NotificationCenter.default.publisher(for: .openImportPackPicker)) { _ in
+        content.onWindowCommand(.openImportPackPicker) { _ in
             HarnpackImporter.runImport(projectRoot: projectRoot)
         }
     }

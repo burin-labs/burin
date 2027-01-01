@@ -169,9 +169,7 @@ extension EditorView {
 
     func closeTab(path: String) {
         if pinnedTabPaths.contains(path) {
-            NotificationManager.shared.addNotification(
-                .info("Tab is pinned — unpin it first to close")
-            )
+            HoverTooltipWindow.showAnswer(String(localized: "This tab is pinned. Unpin it to close it."))
             return
         }
         requestTabClosures([path])
@@ -358,8 +356,15 @@ extension EditorView {
     private func remapDraftDocument(from oldPath: String, to newPath: String) {
         guard let doc = openDocuments[oldPath] else { return }
         doc.prepareForFirstSave(at: newPath)
-        openDocuments.rename(oldPath, to: newPath)
-        openTabPaths = openTabPaths.map { $0 == oldPath ? newPath : $0 }
+        OpenDocuments.rename(oldPath, to: newPath)
+        editorActionsLogger.info(
+            "Promoted untitled draft from \(oldPath, privacy: .private(mask: .hash)) to \(newPath, privacy: .private(mask: .hash))"
+        )
+    }
+
+    /// A draft got its name, here or in the question asked before closing.
+    func followRename(from oldPath: String, to newPath: String) {
+        openTabPaths = openTabPaths.filter { $0 != newPath }.map { $0 == oldPath ? newPath : $0 }
         tabCloseRequest?.paths = tabCloseRequest?.paths.map { $0 == oldPath ? newPath : $0 } ?? []
 
         if pinnedTabPaths.contains(oldPath) {
@@ -376,9 +381,10 @@ extension EditorView {
         if let session = mergeConflictSessions.removeValue(forKey: oldPath) {
             mergeConflictSessions[newPath] = session
         }
-        editorActionsLogger.info(
-            "Promoted untitled draft from \(oldPath, privacy: .private(mask: .hash)) to \(newPath, privacy: .private(mask: .hash))"
-        )
+        // At once: the window or Burin may close right after this.
+        if let workspace = fileSystem.workspace, restoredRoot == workspace.primary.path {
+            workspaceManager.saveImmediately(state: currentWorkspaceState(), for: workspace)
+        }
     }
 
     // MARK: - Utilities
@@ -774,8 +780,9 @@ extension EditorView {
     func launchPreferredRunConfiguration() {
         guard canLaunchProjectCommand() else { return }
         let manager = RunConfigurationManager.shared
-        guard let config = manager.configurationToRun(activeFilePath: selectedFilePath) else {
-            NotificationManager.shared.addNotification(.info("No run configuration is available for this project."))
+        guard let config = manager.configurationToRun(in: fileSystem.rootPath, activeFilePath: selectedFilePath) else {
+            // Where one is made.
+            if fileSystem.rootPath == nil { NSSound.beep() } else { showRunConfigurationEditor = true }
             return
         }
         launchRunConfiguration(config)

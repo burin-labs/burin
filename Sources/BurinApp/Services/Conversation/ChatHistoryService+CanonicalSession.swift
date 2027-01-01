@@ -22,18 +22,18 @@ extension ChatHistoryService {
         let history: ChatHistoryService
     }
 
-    func activeBindingContext() -> BindingContext? {
-        guard let projectRoot, let activeConversationId,
-              conversations.contains(where: { $0.id == activeConversationId }) else { return nil }
-        return BindingContext(conversationID: activeConversationId, projectRoot: projectRoot, history: self)
+    /// For the chat a pane shows. The selection is no answer: windows share it.
+    func bindingContext(for chat: UUID?) -> BindingContext? {
+        guard let projectRoot, let chat, conversation(id: chat) != nil else { return nil }
+        return BindingContext(conversationID: chat, projectRoot: projectRoot, history: self)
     }
 
     /// A runtime acknowledgement adopts the draft row's canonical session.
     /// The next turn must not depend on a SwiftUI save callback or run-view
     /// export to discover the history the runtime has already committed.
     func bindCanonicalSession(_ sessionID: String, to context: BindingContext) throws {
-        guard !sessionID.isEmpty, context.history === self,
-              activeConversationId == context.conversationID,
+        guard !sessionID.isEmpty, context.history === self, isFor(context.projectRoot),
+              !waitingDeletions.contains(where: { $0.covers(context.conversationID) }),
               let index = conversations.firstIndex(where: { $0.id == context.conversationID }) else {
             throw HarnSessionForkError.unacknowledgedSelection
         }

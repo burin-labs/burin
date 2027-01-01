@@ -18,6 +18,7 @@ extension ConversationManager {
             throw ConversationSkillLoadError("Open a project before loading a skill")
         }
 
+        let chat = draftConversationID
         let context = AgentContext(projectRoot: projectRoot, task: "load skill \(trimmedName)")
         let callbacks = HostCallbackRegistry()
         let projectRoot = self.projectRoot
@@ -56,6 +57,8 @@ extension ConversationManager {
             throw ConversationSkillLoadError("Invalid skill payload returned for '\(trimmedName)'")
         }
 
+        // A skill goes to the model with the chat it was loaded in, not with another.
+        guard chat == draftConversationID else { return }
         let renderedPrompt = renderLoadedSkillPrompt(name: loadedName, body: body)
         if let index = loadedSkillNames.firstIndex(of: loadedName) {
             loadedSkillPrompts[index] = renderedPrompt

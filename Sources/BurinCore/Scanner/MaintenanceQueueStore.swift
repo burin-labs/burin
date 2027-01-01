@@ -5,8 +5,8 @@
 //  Disk-backed maintenance queue for incremental context-maintenance lanes.
 //  Persists to `<projectRoot>/.burin/index/maintenance-queue.json` so
 //  pending work survives a process restart, and so user-facing surfaces
-//  (`/context`, the IDE inspector) can show pending/running/failed counts and
-//  drive retries from the same on-disk state the coordinator owns.
+//  (`/context`, the IDE inspector) can show pending and running work from the
+//  same on-disk state the coordinator owns.
 //
 //  Layout intentionally mirrors the lane separation in
 //  `IncrementalContextMaintenanceCoordinator`:
@@ -14,11 +14,8 @@
 //      Each carries the lane that still needs to run plus the file path.
 //      The coordinator removes entries from this
 //      list when the lane drains.
-//    - `failed` entries are paths that the pipeline raised on. They include
-//      a retry counter (max 3 attempts) and the most recent failure reason.
-//      `/context retry` re-enqueues retryable failed entries for active lanes;
-//      anything older than `failedRetentionSeconds` is garbage-collected on
-//      every load.
+//    - An entry whose run failed goes back to `pending` with its attempt
+//      counted, and is given up after `maxAttempts`.
 //
 //  This file is intentionally additive — the in-memory queues inside the
 //  coordinator remain authoritative for live execution. The on-disk state is
@@ -62,18 +59,15 @@ public struct MaintenanceQueueEntry: Codable, Equatable, Sendable, Hashable {
 
 public struct MaintenanceQueueState: Codable, Equatable, Sendable {
     public var pending: [MaintenanceQueueEntry]
-    public var failed: [MaintenanceQueueEntry]
     public var lastRunAt: Date?
     public var runningLane: String?
 
     public init(
         pending: [MaintenanceQueueEntry] = [],
-        failed: [MaintenanceQueueEntry] = [],
         lastRunAt: Date? = nil,
         runningLane: String? = nil
     ) {
         self.pending = pending
-        self.failed = failed
         self.lastRunAt = lastRunAt
         self.runningLane = runningLane
     }
@@ -83,21 +77,16 @@ public struct MaintenanceQueueState: Codable, Equatable, Sendable {
 /// an internal lock; the coordinator owns one instance per project root.
 public final class MaintenanceQueueStore: @unchecked Sendable {
 
-    /// Maximum number of retry attempts before a failed entry is marked
-    /// permanently-failed and ignored by `/context retry`.
+    /// Failed runs after which an entry is given up.
     public static let maxAttempts = 3
-
-    /// Failed entries older than this are dropped on load. Matches the "1 hour"
-    /// retention specified by issue #803.
-    public static let failedRetentionSeconds: TimeInterval = 3600
 
     private let projectRoot: String
     private let lock = NSLock()
     private var state: MaintenanceQueueState
 
-    public init(projectRoot: String, now: Date = Date()) {
+    public init(projectRoot: String) {
         self.projectRoot = projectRoot
-        self.state = Self.load(projectRoot: projectRoot, now: now) ?? MaintenanceQueueState()
+        self.state = Self.load(projectRoot: projectRoot) ?? MaintenanceQueueState()
     }
 
     // MARK: - Snapshot / counts
@@ -112,11 +101,6 @@ public final class MaintenanceQueueStore: @unchecked Sendable {
     public var pendingCount: Int {
         lock.lock(); defer { lock.unlock() }
         return state.pending.count
-    }
-
-    public var failedCount: Int {
-        lock.lock(); defer { lock.unlock() }
-        return state.failed.count
     }
 
     public var isRunning: Bool {
@@ -156,7 +140,7 @@ public final class MaintenanceQueueStore: @unchecked Sendable {
 
     /// Mark the lane as no longer running. Call after the pipeline completes
     /// (whether or not it succeeded). Successful entries are simply gone;
-    /// failures are surfaced via `recordFailures`.
+    /// failed ones go back to pending via `recordFailures`.
     public func endRun(lane _: MaintenanceQueueEntry.Lane, now: Date = Date()) {
         lock.lock()
         state.runningLane = nil
@@ -165,85 +149,36 @@ public final class MaintenanceQueueStore: @unchecked Sendable {
         persist()
     }
 
-    /// Record that one or more entries failed during the most recent run.
-    /// Each entry's `attempts` counter is incremented; entries with
-    /// `attempts >= maxAttempts` remain in the failed list but are skipped by
-    /// `retryFailed()`.
+    /// Put entries whose run failed back in `pending` with the attempt counted,
+    /// so the next run takes them along. The third failure drops the entry.
+    /// Returns the paths that are still due.
     public func recordFailures(
         _ entries: [MaintenanceQueueEntry],
         reason: String,
         now: Date = Date()
-    ) {
-        guard !entries.isEmpty else { return }
+    ) -> [String] {
+        guard !entries.isEmpty else { return [] }
+        var due: [String] = []
         lock.lock()
-        for entry in entries {
-            var updated = entry
-            updated.attempts = entry.attempts + 1
-            updated.lastFailure = reason
-            updated.lastFailedAt = now
-            // Replace any existing failed entry for the same (path, lane) so
-            // the attempts counter compounds across runs.
-            state.failed.removeAll { $0.path == entry.path && $0.lane == entry.lane }
-            state.failed.append(updated)
+        for var entry in entries {
+            entry.attempts += 1
+            entry.lastFailure = reason
+            entry.lastFailedAt = now
+            guard entry.attempts < Self.maxAttempts else {
+                queueStoreLog.warning("gave up \(entry.lane.rawValue) for \(entry.path) after \(entry.attempts) attempts: \(reason)")
+                continue
+            }
+            // The path may have been edited again while the run was going.
+            state.pending.removeAll { $0.path == entry.path && $0.lane == entry.lane }
+            state.pending.append(entry)
+            due.append(entry.path)
         }
         lock.unlock()
         persist()
+        return due
     }
 
-    /// Re-enqueue failed entries whose attempts are still under the cap.
-    /// When `lanes` is provided, failures for inactive lanes stay failed.
-    /// Returns the list of (path, lane) tuples that were moved back to
-    /// pending. Permanently-failed entries (attempts >= maxAttempts) stay in
-    /// the failed list and the count is returned alongside.
-    public struct RetryResult: Sendable, Equatable {
-        public let movedToPending: [MaintenanceQueueEntry]
-        public let permanentlyFailed: [MaintenanceQueueEntry]
-    }
-
-    @discardableResult
-    public func retryFailed(
-        now: Date = Date(),
-        lanes: Set<MaintenanceQueueEntry.Lane>? = nil
-    ) -> RetryResult {
-        lock.lock()
-        var moved: [MaintenanceQueueEntry] = []
-        var permanent: [MaintenanceQueueEntry] = []
-        var remaining: [MaintenanceQueueEntry] = []
-        for entry in state.failed {
-            if let lanes, !lanes.contains(entry.lane) {
-                remaining.append(entry)
-                continue
-            }
-            if entry.attempts >= Self.maxAttempts {
-                permanent.append(entry)
-                remaining.append(entry)
-                continue
-            }
-            // Avoid duplicate pending entries for the same (path, lane).
-            let alreadyPending = state.pending.contains { $0.path == entry.path && $0.lane == entry.lane }
-            if !alreadyPending {
-                state.pending.append(
-                    MaintenanceQueueEntry(
-                        path: entry.path,
-                        lane: entry.lane,
-                        enqueuedAt: now,
-                        attempts: entry.attempts,
-                        lastFailure: entry.lastFailure,
-                        lastFailedAt: entry.lastFailedAt
-                    )
-                )
-            }
-            moved.append(entry)
-        }
-        state.failed = remaining
-        lock.unlock()
-        persist()
-        return RetryResult(movedToPending: moved, permanentlyFailed: permanent)
-    }
-
-    /// Drop everything from both lists. Intended for tests and workspace
-    /// teardown; user-facing flows should prefer `retryFailed()` or wait
-    /// for natural GC.
+    /// Drop everything. Intended for tests and workspace teardown.
     public func reset() {
         lock.lock()
         state = MaintenanceQueueState()
@@ -277,9 +212,8 @@ public final class MaintenanceQueueStore: @unchecked Sendable {
         }
     }
 
-    /// Load + GC stale failures in one pass. Returns nil if no on-disk state
-    /// exists (caller starts from an empty queue).
-    public static func load(projectRoot: String, now: Date = Date()) -> MaintenanceQueueState? {
+    /// Returns nil if no on-disk state exists (caller starts from an empty queue).
+    public static func load(projectRoot: String) -> MaintenanceQueueState? {
         let path = persistedPath(projectRoot: projectRoot)
         guard let data = FileManager.default.contents(atPath: path) else { return nil }
         let decoder = JSONDecoder()
@@ -287,13 +221,6 @@ public final class MaintenanceQueueStore: @unchecked Sendable {
         guard var loaded = try? decoder.decode(MaintenanceQueueState.self, from: data) else {
             queueStoreLog.warning("failed to decode maintenance queue at \(path); starting empty")
             return nil
-        }
-        // GC: drop failed entries older than the retention window. Pending
-        // entries are kept regardless of age because they represent work the
-        // coordinator still owes the project.
-        let cutoff = now.addingTimeInterval(-failedRetentionSeconds)
-        loaded.failed = loaded.failed.filter { entry in
-            (entry.lastFailedAt ?? entry.enqueuedAt) >= cutoff
         }
         // A previously-running lane that never recorded `endRun` (process
         // crash, kill -9) shouldn't leave the queue permanently "running".

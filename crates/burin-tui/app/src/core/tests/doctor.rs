@@ -184,3 +184,67 @@ fn doctor_reports_a_folder_it_cannot_save_in_or_change() {
     assert!(after.contains("Saving conversations: failed."), "{after}");
     assert!(after.contains("Folder: trusted"), "{after}");
 }
+
+#[test]
+fn doctor_names_tool_servers_whose_program_is_missing() {
+    let root = canonical_tempdir().expect("project");
+    let home = canonical_tempdir().expect("home");
+    let _policy = burin_tui_util::test_env::permission_policy(
+        &home.path().join("user.json"),
+        &home.path().join("trust.json"),
+    );
+    let env = EnvGuard::new(&["BURIN_TUI_CONFIG_DIR"]);
+    env.set("BURIN_TUI_CONFIG_DIR", home.path());
+    std::fs::create_dir_all(root.path().join(".burin")).expect("project settings");
+    std::fs::write(root.path().join("here"), b"").expect("program");
+    let user = |servers: serde_json::Value| {
+        let settings = json!({ "mcpServers": servers }).to_string();
+        std::fs::write(home.path().join("mcp.json"), settings).expect("user settings");
+    };
+    std::fs::write(
+        root.path().join(".burin/mcp.json"),
+        json!({"mcpServers": {"from-project": {"command": "made-up-project-tool"}}}).to_string(),
+    )
+    .expect("project settings");
+    let project = root.path().to_string_lossy().into_owned();
+    let report = || {
+        let (transport, _requests) = ChannelTransport::for_test();
+        let mut app = App::new_with_project_root(project.clone());
+        run_command(&mut app, &transport, "/doctor")
+            .unwrap()
+            .unwrap()
+    };
+
+    user(json!({
+        "installed": {"command": "./here"},
+        "missing": {"command": "made-up-tool", "args": [KEY], "env": {"TOKEN": KEY}},
+        "one-line": {"command": format!("made-up-line --token {KEY}")},
+        "remote": {"url": "https://tools.example/mcp"}
+    }));
+    let text = report();
+    assert!(
+        text.contains("MCP server missing: made-up-tool was not found."),
+        "{text}"
+    );
+    assert!(
+        text.contains("MCP server one-line: made-up-line ... was not found."),
+        "{text}"
+    );
+    for absent in [KEY, "server installed", "server remote", "from-project"] {
+        assert!(!text.contains(absent), "{absent}: {text}");
+    }
+
+    user(json!({"installed": {"command": "./here"}}));
+    let text = report();
+    assert!(
+        text.contains("MCP servers: their programs are installed"),
+        "{text}"
+    );
+
+    burin_tui_permissions::run_trust(&project, &Default::default()).expect("trust");
+    let text = report();
+    assert!(
+        text.contains("MCP server from-project: made-up-project-tool"),
+        "{text}"
+    );
+}

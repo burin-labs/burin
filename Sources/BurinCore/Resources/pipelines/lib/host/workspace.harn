@@ -9,7 +9,6 @@ import { workspace_directory_entry_from_value } from "./workspace-directory-cont
 pub import {
   WorkspaceOperationResult,
   WorkspaceStructuredValidationResult,
-  host_workspace_append_jsonl,
   host_workspace_invalidate_caches,
   host_workspace_validate_structured,
 } from "./workspace-operations"

@@ -326,6 +326,11 @@ pub struct App {
     /// Populated when a `session/request_permission` host request arrives on the
     /// interactive path; cleared once the user chooses (and the reply is sent).
     pub approval: Option<PendingApproval>,
+    /// Cards that arrived while another was open, oldest first.
+    pub(crate) waiting_approvals: std::collections::VecDeque<super::approval::WaitingApproval>,
+    pub(crate) keys_ignored_since: Option<tokio::time::Instant>,
+    /// The message being written when a question took the message field.
+    pub(crate) draft_behind_question: Option<Composer>,
     /// Session-scoped approval rung used by the interactive permission path.
     ///
     /// A rung, not a bare `ApprovalMode`, because the mode alone cannot
@@ -873,6 +878,9 @@ impl App {
             mouse_capture: false,
             mouse_available: false,
             approval: None,
+            waiting_approvals: Default::default(),
+            keys_ignored_since: None,
+            draft_behind_question: None,
             workspace_trust_prompted: false,
             github_login_can_be_offered: false,
             first_run_hosted_credential: false,

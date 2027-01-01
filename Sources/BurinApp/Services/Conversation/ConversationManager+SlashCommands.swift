@@ -38,10 +38,7 @@ extension ConversationManager {
     }
 
     func handleKeysCommand(_ trimmed: String) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            appendSystemConversationMessage(await renderKeysCommand(trimmed))
-        }
+        answer(from: { [self] in await renderKeysCommand(trimmed) }, show: appendSystemConversationMessage)
     }
 
     func renderModelCommand(_ trimmed: String) -> String {

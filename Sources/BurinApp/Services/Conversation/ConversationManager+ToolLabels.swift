@@ -45,9 +45,9 @@ extension ConversationManager {
         sendMessage(combined.trimmingCharacters(in: .whitespacesAndNewlines), displayText: "MCP prompt, \(promptName)")
     }
 
-    /// `sessionIsGone` after a deletion. The goal went with the session, and a run
-    /// to clear it would bring the session back.
-    func clearConversation(sessionIsGone: Bool = false) {
+    /// Empties the pane. It writes nothing to the chat it leaves, whose goal stays
+    /// with it, and a run for a deleted one would bring it back.
+    func clearConversation() {
         runtimeState.inferenceSpeed = nil
         pendingPlanApproval = false
         pendingPlanHandoff = nil
@@ -73,9 +73,8 @@ extension ConversationManager {
         pendingPlannerQuestion = nil
         plannerQuestionContinuation?.resume(returning: nil)
         plannerQuestionContinuation = nil
-        if sessionIsGone { activeSessionGoal = nil } else { clearSessionGoalForCurrentConversation() }
+        leaveChat()
         representedSessionID = nil
-        draftConversationID = UUID()
         savedConversationID = nil
         conversationLogID = nil
         companionStoreRoot = nil

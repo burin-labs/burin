@@ -1,0 +1,54 @@
+{
+  "about": "Which file an assistant's edit may change. The Mac app and the terminal host both test against this file. Every case starts from a fresh copy of the layout in an empty folder, {base}. A case without \"result\": \"written\" must leave every file and link as it was.",
+  "project": "project",
+  "layout": {
+    "folders": ["project", "project/folder", "project/folder/below", "outside", "project-other"],
+    "files": {
+      "project/real.txt": "old",
+      "project/folder/a.txt": "old",
+      "project/folder/below/b.txt": "old",
+      "outside/secret.txt": "old",
+      "project-other/secret.txt": "old"
+    },
+    "links": {
+      "opened-through": "project",
+      "project/link.txt": "real.txt",
+      "project/second.txt": "link.txt",
+      "project/absolute.txt": "{base}/project/real.txt",
+      "project/linked": "folder",
+      "project/folder/up": "..",
+      "project/short": "folder/below",
+      "project/away.txt": "../outside/secret.txt",
+      "project/away": "../outside",
+      "project/folder/away": "{base}/outside"
+    }
+  },
+  "messages": {
+    "link": "Nothing was changed: {path} goes through a link, and the real path is {target}. Repeat the call with the path {target}.",
+    "outside": "is outside the project directory."
+  },
+  "cases": [
+    { "name": "a plain file", "path": "real.txt", "result": "written", "file": "project/real.txt" },
+    { "name": "a file in a folder", "path": "folder/a.txt", "result": "written", "file": "project/folder/a.txt" },
+    { "name": "dots that stay in the project", "path": "./folder/../real.txt", "result": "written", "file": "project/real.txt" },
+    { "name": "an absolute path in the project", "path": "{base}/project/folder/a.txt", "result": "written", "file": "project/folder/a.txt" },
+    { "name": "a project opened through a link", "open": "opened-through", "path": "folder/a.txt", "result": "written", "file": "project/folder/a.txt" },
+    { "name": "a project opened through a link, absolute path", "open": "opened-through", "path": "{base}/opened-through/folder/a.txt", "result": "written", "file": "project/folder/a.txt" },
+
+    { "name": "a linked file", "path": "link.txt", "result": "link", "target": "real.txt" },
+    { "name": "a link to a link", "path": "second.txt", "result": "link", "target": "real.txt" },
+    { "name": "a linked file with an absolute target", "path": "absolute.txt", "result": "link", "target": "real.txt" },
+    { "name": "a file in a linked folder", "path": "linked/a.txt", "result": "link", "target": "folder/a.txt" },
+    { "name": "a link to the project itself", "path": "folder/up/real.txt", "result": "link", "target": "real.txt" },
+    { "name": "dots after a linked folder", "path": "short/../a.txt", "result": "link", "target": "folder/a.txt" },
+
+    { "name": "dots out of the project", "path": "../outside/secret.txt", "result": "outside" },
+    { "name": "dots out of a folder", "path": "folder/../../outside/secret.txt", "result": "outside" },
+    { "name": "a neighbor with the same start", "path": "../project-other/secret.txt", "result": "outside" },
+    { "name": "an absolute path outside", "path": "{base}/outside/secret.txt", "result": "outside" },
+    { "name": "a linked file outside", "path": "away.txt", "result": "outside" },
+    { "name": "a linked folder outside", "path": "away/secret.txt", "result": "outside" },
+    { "name": "a linked folder outside, further down", "path": "folder/away/secret.txt", "result": "outside" },
+    { "name": "dots after a linked folder outside", "path": "short/../../../outside/secret.txt", "result": "outside" }
+  ]
+}
