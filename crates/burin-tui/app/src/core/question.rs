@@ -65,10 +65,9 @@ impl App {
             question.push_str("\n\n");
             question.push_str(translate("Several answers are possible, for example 1, 3."));
         }
-        self.keys_ignored_since = Some(tokio::time::Instant::now());
         self.composer_menu = None;
         self.draft_behind_question = Some(std::mem::take(&mut self.composer));
-        self.approval = Some(PendingApproval {
+        self.open_card(PendingApproval {
             request: ApprovalRequest::with_options(QUESTION_REQUEST, "ask_user", "", options)
                 .with_detail(question),
             state: ApprovalState::without_selection(),
@@ -79,7 +78,6 @@ impl App {
             session_command: None,
             tool_call_id: None,
         });
-        self.runtime.set_status(AgentStatus::AwaitingApproval);
         self.fire_notification(NotificationEvent::NeedsInput, 0);
     }
 

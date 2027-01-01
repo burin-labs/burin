@@ -285,6 +285,8 @@ fn run_sample(git: bool) -> SampleTerminal {
             submitted = true;
         }
         if submitted && !approved && visible.contains("[Ctrl+Y] Allow") {
+            // A new card ignores keys for half a second.
+            std::thread::sleep(Duration::from_millis(700));
             terminal.send(b"\x19");
             approved = true;
         }
