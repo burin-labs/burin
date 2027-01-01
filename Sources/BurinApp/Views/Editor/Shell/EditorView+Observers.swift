@@ -301,6 +301,11 @@ extension EditorView {
                 onDiscard: { CrashCopies.shared.discard(recoverableFiles) }
             )
         }
+        // Also when another window on this project has answered.
+        .onReceive(CrashCopies.shared.answered) { answered in
+            recoverableFiles.removeAll { answered.contains($0.copy) }
+            if recoverableFiles.isEmpty { showRecoveryPrompt = false }
+        }
         .modifier(DiffReviewSheetModifier(reviewState: conversation.reviewState))
         .onReceive(NotificationCenter.default.publisher(for: .openAgentReview)) { _ in
             conversation.reviewState.showDiffReview = true
