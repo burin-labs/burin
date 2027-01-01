@@ -120,10 +120,14 @@ final class HarnLLMEnvironmentTests: XCTestCase {
     }
 
     func testOnlyAModelOnThisMacIsLeftToHarnsTimeLimit() async throws {
-        let priorHost = getenv("OLLAMA_HOST").map { String(cString: $0) }
+        let keys = ["OLLAMA_HOST", "HARN_LLM_TIMEOUT"]
+        let prior = keys.map { key in getenv(key).map { String(cString: $0) } }
         defer {
-            if let priorHost { setenv("OLLAMA_HOST", priorHost, 1) } else { unsetenv("OLLAMA_HOST") }
+            for (key, value) in zip(keys, prior) {
+                if let value { setenv(key, value, 1) } else { unsetenv(key) }
+            }
         }
+        unsetenv("HARN_LLM_TIMEOUT")
         let hosted = try XCTUnwrap(ProviderRegistry.shared.providers().first(where: \.requiresAPIKey))
         func limit(_ provider: String, server: String) async -> String? {
             setenv("OLLAMA_HOST", server, 1)
@@ -137,7 +141,10 @@ final class HarnLLMEnvironmentTests: XCTestCase {
         let here = await limit("ollama", server: "http://127.0.0.1:11439")
         let otherComputer = await limit("ollama", server: "http://models.example.com:11434")
         let online = await limit(hosted.name, server: "http://127.0.0.1:11439")
+        setenv("HARN_LLM_TIMEOUT", "900", 1)
+        let named = await limit("ollama", server: "http://127.0.0.1:11439")
         XCTAssertNil(here)
+        XCTAssertEqual(named, "900", "a limit set when starting Burin must reach the session")
         XCTAssertEqual(otherComputer, "180")
         XCTAssertEqual(online, "180")
     }

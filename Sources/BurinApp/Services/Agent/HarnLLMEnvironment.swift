@@ -425,10 +425,11 @@ enum HarnLLMEnvironment {
             hasDirectSupply: hasDirectSupply(inputs: inputs, projectedCredentials: projectedCredentials),
             serverHost: otherComputer(serving: inputs.catalogProvider, environment: env)
         )
-        // Harn gives a model on this Mac its own, longer limit.
-        if route.supply != .local || route.serverHost != nil {
-            env["HARN_LLM_TIMEOUT"] = String(requestLimitSeconds)
-        }
+        // Harn gives a model on this Mac its own, longer limit. A session reads
+        // only what this environment names, so a limit set for Burin goes along.
+        let runsHere = route.supply == .local && route.serverHost == nil
+        env["HARN_LLM_TIMEOUT"] = runsHere
+            ? ProcessInfo.processInfo.environment["HARN_LLM_TIMEOUT"] : String(requestLimitSeconds)
         return Resolution(environment: env, route: route)
     }
 
