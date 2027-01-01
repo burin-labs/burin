@@ -266,6 +266,83 @@ final class DocumentLossTests: XCTestCase {
         }
     }
 
+    /// While a file is gone its folder is watched, and others may write there
+    /// all the time.
+    func testAFileThatReturnsToABusyFolderIsPickedUp() async throws {
+        let folder = url.deletingPathExtension()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("file.txt")
+        try "first\n".write(to: file, atomically: true, encoding: .utf8)
+        document.stopWatching()
+        document = DocumentModel(filePath: file.path)
+        let others = Task.detached {
+            var count = 0
+            while !Task.isCancelled {
+                count += 1
+                try? "x".write(to: folder.appendingPathComponent("other-\(count % 5)"), atomically: true, encoding: .utf8)
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        try FileManager.default.removeItem(at: file)
+        for _ in 0..<200 where !document.isDeletedOnDisk { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertTrue(document.isDeletedOnDisk)
+        try "back\n".write(to: file, atomically: true, encoding: .utf8)
+        await arrival(of: "back\n")
+        others.cancel()
+        await others.value
+    }
+
+    /// A program that writes for longer than the editor waits is read halfway,
+    /// and must be read again until it is done.
+    func testAHalfWrittenFileIsNotFinal() async throws {
+        let start = "one\ntwo\nthree\n"
+        for typed in ["", " typed"] {
+            try start.write(to: url, atomically: true, encoding: .utf8)
+            document.stopWatching()
+            document = DocumentModel(filePath: url.path)
+            write(start.replacingOccurrences(of: "one", with: "one" + typed))
+            var texts: [String] = []
+            let watching = document.didChange.sink { [document] in texts.append(document!.content) }
+            defer { watching.cancel() }
+
+            let added = (0..<40).map { "line \($0)\n" }
+            let writer = Task.detached { [url] in
+                let file = try FileHandle(forWritingTo: url!)
+                try file.truncate(atOffset: 0)
+                for piece in [start] + added {
+                    try file.write(contentsOf: Data(piece.utf8))
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                try file.close()
+            }
+            try await writer.value
+            let whole = start.replacingOccurrences(of: "one", with: "one" + typed) + added.joined()
+            for _ in 0..<200 where document.content != whole || document.conflict != nil { try await Task.sleep(for: .milliseconds(25)) }
+            XCTAssertEqual(document.content, whole)
+            XCTAssertNil(document.conflict)
+            XCTAssertEqual(document.hasUnsavedChanges, !typed.isEmpty)
+            XCTAssertTrue(texts.contains { $0.contains("line 0") && $0 != whole }, "never read halfway, so this showed nothing")
+        }
+    }
+
+    /// The last of a file can be written while the editor is taking in the rest.
+    func testTheLastWriteIsSeenWhileAnEarlierOneIsTakenIn() async throws {
+        var finished = false
+        let watching = document.didChange.sink { [document, url] in
+            guard !finished, document!.content == "first half\n" else { return }
+            finished = true
+            let file = try? FileHandle(forWritingTo: url!)
+            _ = try? file?.seekToEnd()
+            try? file?.write(contentsOf: Data("second half\n".utf8))
+            try? file?.close()
+        }
+        defer { watching.cancel() }
+        try "first half\n".write(to: url, atomically: false, encoding: .utf8)
+        await arrival(of: "first half\nsecond half\n")
+        XCTAssertTrue(finished)
+    }
+
     func testSavingAllOnQuitDoesNotWriteOverAChangeOnDisk() throws {
         write("mine\ntwo\nthree\n")
         try "theirs\ntwo\nthree\n".write(to: url, atomically: true, encoding: .utf8)
