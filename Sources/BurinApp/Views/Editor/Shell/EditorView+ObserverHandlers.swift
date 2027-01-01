@@ -30,14 +30,15 @@ extension EditorView {
 
         if oldWorkspace != nil { ChatHistoryService.shared.flushPendingSave() }
         leaveProjectTabs(of: oldWorkspace)
-        isOpeningProject = newRoot != nil
-        defer { isOpeningProject = false }
+        let opening = beginOpening(newRoot)
+        defer { finishOpening(opening) }
 
         await configureConversation()
-        guard fileSystem.workspace?.primary.path == newRoot else { return }
+        guard isStill(opening, newRoot) else { return }
         configuredConversationRoot = newRoot
         if let workspace = newWorkspace {
             await configureServices(for: workspace)
+            guard isStill(opening, newRoot) else { return }
             seedPendingHandoffIfNeeded(for: workspace)
         }
 

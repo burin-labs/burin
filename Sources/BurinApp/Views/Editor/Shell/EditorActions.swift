@@ -626,7 +626,8 @@ extension EditorView {
     func leaveProjectTabs(of workspace: Workspace?) {
         if let workspace {
             if restoredRoot == workspace.primary.path {
-                workspaceManager.save(state: currentWorkspaceState(), for: workspace)
+                // At once, because this project may be the next one opened again.
+                workspaceManager.saveImmediately(state: currentWorkspaceState(), for: workspace)
             }
             resetEditorStateForWorkspaceSwitch()
         }
