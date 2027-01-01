@@ -1,4 +1,5 @@
 import AcceptanceSupport
+import AppKit
 import BurinCore
 import XCTest
 @testable import BurinApp
@@ -29,9 +30,9 @@ final class AgentModeRecoveryTests: XCTestCase {
 
     func testTheQuestionComesWhenThePersonLeavesAgentMode() throws {
         try openWithACopyLeft()
-        XCTAssertNil(sheet, "agent mode asks nothing")
+        XCTAssertFalse(isAsking, "agent mode asks nothing")
         leaveAgentMode()
-        TestWait.until("the question") { self.sheet != nil }
+        TestWait.until("the question") { self.isAsking }
         XCTAssertEqual(copiesLeft().map(\.cachedContent), ["typed"], "the copy waits for an answer")
     }
 
@@ -41,12 +42,19 @@ final class AgentModeRecoveryTests: XCTestCase {
         window.settle(0.3)
         leaveAgentMode()
         window.settle(2)
-        XCTAssertNil(sheet, "the question was already answered")
+        XCTAssertFalse(isAsking, "the question was already answered")
     }
 
-    private var sheet: NSWindow? { window.hosting.window?.attachedSheet }
+    /// SwiftUI shows it in a window of its own, which isn't this window's `attachedSheet`.
+    private var isAsking: Bool {
+        NSApp.windows.contains { asking in
+            guard asking.isVisible, let content = asking.contentView else { return false }
+            return !AccessibilityProbe.elements(String(localized: "Select All"), in: content).isEmpty
+        }
+    }
 
     private func openWithACopyLeft() throws {
+        AccessibilityProbe.enable()
         window = try MountedEditorWindow(files: ["a.txt": "saved"]) { directory in
             let document = DocumentModel(filePath: directory.appendingPathComponent("a.txt").path)
             document.projects = [directory.path]
