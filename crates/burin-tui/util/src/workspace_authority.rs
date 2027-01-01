@@ -149,6 +149,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let project = root.to_string_lossy().into_owned();
+        crate::workspace_trust::declare_trusted_for_run(&project);
         write(
             &root,
             ".burin/mcp.json",

@@ -64,6 +64,7 @@ extension EditorView {
         // Detect worktree context and propagate to agent
         Task {
             let ctx = await gitService.detectWorktreeContext(at: root)
+            guard fileSystem.workspace?.primary.path == root else { return }
             if ctx.isWorktree, let mainPath = ctx.mainRepoPath {
                 conversation.worktreeInfo = WorktreeContext(
                     isWorktree: true,

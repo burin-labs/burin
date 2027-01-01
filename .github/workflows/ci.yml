@@ -135,6 +135,12 @@ jobs:
           restore-keys: ${{ matrix.target }}-${{ runner.os }}-
       - name: Build ${{ matrix.target }}
         run: make ${{ matrix.target }}
+      - name: Check that the committed Swift bindings are current
+        if: matrix.target == 'host-core'
+        run: |
+          make -o host-core bindings
+          git diff --exit-code -- Sources/BurinHostCoreBindings Sources/BurinHostCoreFFI ||
+            { echo "::error::Run 'make bindings' and commit the result."; exit 1; }
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         with:

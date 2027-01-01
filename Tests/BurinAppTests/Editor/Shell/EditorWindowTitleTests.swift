@@ -20,11 +20,8 @@ final class EditorWindowTitleTests: XCTestCase {
 
     private var project: URL!
     private var windows: [TitleWindow] = []
-    private var savedArguments: [String: Any] = [:]
 
     override func setUp() async throws {
-        savedArguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        saveAgentMode(false)
         project = FileManager.default.temporaryDirectory
             .appendingPathComponent("Title-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
@@ -40,15 +37,15 @@ final class EditorWindowTitleTests: XCTestCase {
         windows = []
         unsetenv("BURIN_UI_AUTOMATION")
         unsetenv("BURIN_UI_TEST_PROJECT_PATH")
-        UserDefaults.standard.setVolatileDomain(savedArguments, forName: UserDefaults.argumentDomain)
+        saveAgentMode(false)
         // The project scan may still be writing here, which makes this fail.
         try? FileManager.default.removeItem(at: project)
     }
 
     func testTheTitleIsNeverDrawnOverTheHeaders() throws {
         let name = project.lastPathComponent
-        let first = openWindow()
-        expectTitle(name, in: first, "opening a project")
+        let first = openedWindow()
+        expectTitle(startingWith: name, in: first, "opening a project")
 
         for file in ["one.txt", "two.txt", "one.txt"] {
             open(file)
@@ -69,8 +66,8 @@ final class EditorWindowTitleTests: XCTestCase {
         open("two.txt")
         expectTitle("\(name) \u{2014} two.txt", in: first, "leaving full screen")
 
-        let second = openWindow()
-        expectTitle(name, in: second, "a second window")
+        let second = openedWindow()
+        expectTitle(startingWith: name, in: second, "a second window")
         open("one.txt")
         for window in windows { expectTitle("\(name) \u{2014} one.txt", in: window, "a switch with two windows") }
         XCTAssertFalse(windows.contains { $0.shown.contains(true) }, "the title was shown for a moment")
@@ -191,6 +188,14 @@ final class EditorWindowTitleTests: XCTestCase {
         UnsavedChangesManager.shared.openDocuments.keys.filter { $0.hasPrefix(project.path) }.map { ($0 as NSString).lastPathComponent }.sorted()
     }
 
+    /// Waits for the project too, since its last tabs come back at the end.
+    private func openedWindow() -> TitleWindow {
+        let services = EditorServices()
+        let window = openWindow(services)
+        waitUntilOpened(project, services)
+        return window
+    }
+
     private func openWindow(_ services: EditorServices = EditorServices()) -> TitleWindow {
         let hosting = NSHostingView(rootView: EditorView(
             initialProjectPath: project.path, launchOptions: FirstRunLaunchOptions(arguments: []), services: services
@@ -222,16 +227,17 @@ final class EditorWindowTitleTests: XCTestCase {
         NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
     }
 
-    /// Saved settings are shared by every test process running now. The argument
-    /// domain is this process's own and is read ahead of them.
     private func saveAgentMode(_ isOn: Bool) {
-        var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        arguments[SettingsRegistry.agentModeEnabled.key] = isOn
-        UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.set(isOn, forKey: SettingsRegistry.agentModeEnabled.key)
     }
 
     private func expectTitle(_ title: String, in window: TitleWindow, _ step: String, line: UInt = #line) {
-        XCTAssertTrue(wait { window.title == title }, "\(step): the title is \(window.title)", line: line)
+        expectTitle(startingWith: title, in: window, step, line: line)
+        XCTAssertEqual(window.title, title, step, line: line)
+    }
+
+    private func expectTitle(startingWith title: String, in window: TitleWindow, _ step: String, line: UInt = #line) {
+        XCTAssertTrue(wait { window.title.hasPrefix(title) }, "\(step): the title is \(window.title)", line: line)
         _ = wait(0.3) { false }
         XCTAssertEqual(window.titleVisibility, .hidden, step, line: line)
     }
