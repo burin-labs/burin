@@ -3,6 +3,7 @@ use std::io::Write;
 use std::path::Path;
 
 use burin_tui_headless::completion_verdict::{completion_from_receipt, Completion};
+use burin_tui_session_core::with_other_model;
 use burin_tui_state::{MessageRole, TimelineItem, TimelineKind, TimelineStore, ToolCallEntry};
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -226,14 +227,16 @@ pub(in crate::core) fn turn_convergence_notice(
                 && receipt.get("gate_reason").and_then(Value::as_str)
                     == Some("required_checks_failed")
             {
-                "✗ Not finished: the repository's pre-commit checks refused this change."
+                with_other_model(burin_tui_util::localization::translate(
+                    "✗ Not finished: the repository's pre-commit checks refused this change.",
+                ))
             } else {
-                "⚠ Not finished: the completion checks did not establish a result."
+                burin_tui_util::localization::translate(
+                    "⚠ Not finished: the completion checks did not establish a result.",
+                )
+                .into()
             };
-            return Some(with_edited_file_list(
-                burin_tui_util::localization::translate(message).into(),
-                edited_paths,
-            ));
+            return Some(with_edited_file_list(message, edited_paths));
         }
         if let Some(verdict) = verdict {
             // A completion verdict answers whether the turn satisfied the
@@ -248,10 +251,11 @@ pub(in crate::core) fn turn_convergence_notice(
             let headline = match (verdict.completion, command) {
                 (Completion::Complete, _) => unreachable!("handled above"),
                 (Completion::Incomplete, Some(command)) => verify_failed_headline(&command),
-                (Completion::Incomplete, None) => burin_tui_util::localization::translate(
-                    "✗ Verification failed — fix before relying on this turn.",
-                )
-                .into(),
+                (Completion::Incomplete, None) => {
+                    with_other_model(burin_tui_util::localization::translate(
+                        "✗ Verification failed — fix before relying on this turn.",
+                    ))
+                }
                 (Completion::Unverified, _) => {
                     if !changed && verdict.saw_write != Some(true) {
                         return verdict.rejected.then(|| {
@@ -579,10 +583,10 @@ fn verified_command_label(command: &str) -> String {
 }
 
 fn verify_failed_headline(command: &str) -> String {
-    burin_tui_util::localized_format!(
+    with_other_model(&burin_tui_util::localized_format!(
         "✗ Verify failed: `{command}` — fix before relying on this turn.",
         command = verified_command_label(command)
-    )
+    ))
 }
 
 fn receipt_failed_check(receipt: &Value) -> Option<String> {
@@ -913,6 +917,7 @@ mod tests {
             notice.starts_with("✗ Verify failed: `cargo test -p parser`"),
             "got: {notice}"
         );
+        assert!(notice.contains("type /model."), "got: {notice}");
     }
 
     #[test]

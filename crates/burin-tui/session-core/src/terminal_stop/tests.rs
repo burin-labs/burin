@@ -353,6 +353,35 @@ fn a_checkpoint_with_no_message_says_no_more_than_it_knows() {
     assert_eq!(stop.machine_reason(), "agent_terminal_provider_error");
 }
 
+/// The app names `/model` where another model may get further. Headless has no
+/// such command, and a policy stop is not the model's doing.
+#[test]
+fn only_the_app_names_the_model_command_and_only_where_it_helps() {
+    for (checkpoint, helps) in [
+        (json!({"kind": "policy_no_progress"}), true),
+        (json!({"kind": "policy_thrash"}), true),
+        (json!({"kind": "provider_error"}), true),
+        (
+            json!({"kind": "provider_error", "terminalClass": "context_overflow"}),
+            true,
+        ),
+        (json!({"kind": "policy_guardrail"}), false),
+        (json!({"kind": "policy_budget"}), false),
+        (
+            json!({"kind": "runtime_error", "terminalClass": "resource_busy"}),
+            false,
+        ),
+    ] {
+        let stop = TerminalStop::from_checkpoint(&checkpoint).expect("a stop to explain");
+        let app = stop.summary_with_model_selector(&evidence(), Some("`/model`"));
+        assert_eq!(app.contains("/model"), helps, "{checkpoint}: {app}");
+        assert!(
+            !stop.summary(&evidence()).contains("/model"),
+            "{checkpoint}"
+        );
+    }
+}
+
 /// Exhausted managed credit is a billing stop. The person reads plain recovery
 /// copy, not the transport line (`burin HTTP 402 Payment Required [billing_limit]`).
 #[test]
