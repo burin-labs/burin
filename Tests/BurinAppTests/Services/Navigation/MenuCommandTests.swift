@@ -111,16 +111,24 @@ final class MenuCommandTests: XCTestCase {
     /// entry's own icon.
     func testAChosenToggleKeepsItsIconBesideTheSystemMark() throws {
         guard #available(macOS 14.4, *) else { throw XCTSkip("NSHostingMenu needs macOS 14.4") }
+        let burinMenu = menu(toggleStyle: .burinCheckbox), systemMenu = menu(toggleStyle: .automatic)
+        let burin = burinMenu.items, system = systemMenu.items
+        XCTAssertEqual(burin.map(\.state), [.on, .off])
+        XCTAssertFalse(system.contains { $0.image == nil }, "macOS gives no icons here: \(system.map(\.image))")
+        XCTAssertEqual(
+            burin.map { $0.image?.tiffRepresentation }, system.map { $0.image?.tiffRepresentation },
+            "\(burin.map(\.image)) instead of \(system.map(\.image))"
+        )
+    }
+
+    @available(macOS 14.4, *)
+    private func menu(toggleStyle: some ToggleStyle) -> NSMenu {
         let menu = NSHostingMenu(rootView: ForEach([true, false], id: \.self) { isOn in
             Toggle(isOn: .constant(isOn)) { Label("Follow", systemImage: "scope") }
-        }.toggleStyle(.burinCheckbox))
+        }.toggleStyle(toggleStyle))
         menu.delegate?.menuNeedsUpdate?(menu)
         menu.update()
-
-        XCTAssertEqual(menu.items.map(\.state), [.on, .off])
-        let icons = menu.items.map { $0.image?.accessibilityDescription }
-        XCTAssertNotNil(icons[1])
-        XCTAssertEqual(icons[0], icons[1])
+        return menu
     }
 
     // MARK: - Reading menus

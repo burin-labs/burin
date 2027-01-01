@@ -152,6 +152,9 @@ final class RunConfigurationManagerTests: XCTestCase {
         XCTAssertEqual(menu.items.map { $0.state == .on }, [false, true, false])
         XCTAssertTrue(menu.items.allSatisfy { $0.image == nil }, "An entry's own picture can pass for the mark.")
 
+        // A menu delivers its choice through the application, which a test
+        // running alone has not made yet.
+        _ = NSApplication.shared
         menu.performActionForItem(at: 2)
         XCTAssertEqual(manager.selectedConfigId, manager.configurations[2].id)
     }
