@@ -119,6 +119,10 @@ class GutterView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// Time labels by commit. Making one costs too much for every scroll step,
+    /// so they are kept for a minute.
+    var blameAges: (madeAt: Date, labels: [String: String]) = (.distantPast, [:])
+
     func updateBlame(_ lines: [BlameLine], show: Bool) {
         showBlame = show
         blameLines = Dictionary(uniqueKeysWithValues: lines.map { ($0.lineNumber, $0) })

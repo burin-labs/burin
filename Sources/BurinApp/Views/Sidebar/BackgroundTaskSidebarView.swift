@@ -477,7 +477,7 @@ struct BackgroundTaskSidebarView: View {
         NotificationCenter.default.post(
             name: .openFileInEditor,
             object: nil,
-            userInfo: ["filePath": path]
+            userInfo: ["filePath": path, Notification.isFromPerson: true]
         )
     }
 

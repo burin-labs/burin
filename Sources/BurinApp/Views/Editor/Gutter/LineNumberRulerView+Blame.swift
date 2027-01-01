@@ -61,6 +61,14 @@ extension GutterView {
         }
     }
 
+    private func age(of blame: BlameLine) -> String {
+        if blameAges.madeAt.timeIntervalSinceNow < -60 { blameAges = (.now, [:]) }
+        if let label = blameAges.labels[blame.commitHash] { return label }
+        let label = blame.date.timeAgo()
+        blameAges.labels[blame.commitHash] = label
+        return label
+    }
+
     func drawBlameAnnotation(lineNumber: Int, at y: CGFloat, lineHeight: CGFloat) {
         guard let blame = blameLines[lineNumber] else { return }
 
@@ -74,15 +82,18 @@ extension GutterView {
         let blameFont = NSFont.monospacedSystemFont(ofSize: 9 * zoom, weight: .regular)
         let blameColor = NSColor.secondaryLabelColor.withAlphaComponent(0.55)
 
-        let displayText = "\(blame.truncatedAuthor())  \(blame.relativeTime)"
+        let displayText = "\(blame.truncatedAuthor())  \(age(of: blame))"
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
         let attrs: [NSAttributedString.Key: Any] = [
             .font: blameFont,
-            .foregroundColor: blameColor
+            .foregroundColor: blameColor,
+            .paragraphStyle: paragraph
         ]
 
         let attrStr = NSAttributedString(string: displayText, attributes: attrs)
         let size = attrStr.size()
         let textY = y + (lineHeight - size.height) / 2
-        attrStr.draw(at: NSPoint(x: blameX, y: textY))
+        attrStr.draw(in: NSRect(x: blameX, y: textY, width: gutterWidth - 6 * zoom - blameX, height: size.height))
     }
 }

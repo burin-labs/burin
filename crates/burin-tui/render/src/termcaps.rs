@@ -6,10 +6,9 @@
 //! - [`ColorProfile`] detection + [`downsample`] — live detection delegates to
 //!   `supports-color`; the pure env helper keeps deterministic coverage for
 //!   Burin overrides and renderer tests.
-//! - Kitty keyboard protocol enable-gating + CSI-u decode —
-//!   `tui/src/util/kitty-keyboard.ts`. The actual push/pop is done by crossterm
-//!   in `app/src/main.rs`; this module owns the *gate* (`BURIN_KITTY_KEYBOARD`,
-//!   `TERM=dumb`, TTY) and a pure decoder for tests / fallback parsing.
+//! - Kitty keyboard protocol enable-gating — `tui/src/util/kitty-keyboard.ts`.
+//!   crossterm does the push/pop and the decoding; this module owns the *gate*
+//!   (`BURIN_KITTY_KEYBOARD`, `TERM=dumb`, TTY).
 //! - Mouse-mode gating — `tui/src/util/mouse-mode.ts` (`BURIN_TUI_NO_MOUSE` >
 //!   `BURIN_TUI_MOUSE` > config; crossterm emits the DECSET sequences).
 //! - OSC-8 hyperlinks — live detection delegates to `supports-hyperlinks`; the
@@ -312,70 +311,6 @@ pub fn should_enable_kitty_keyboard(env: &Env, stdin_is_tty: bool, stdout_is_tty
     stdin_is_tty && stdout_is_tty
 }
 
-/// The Kitty modifier flags decoded from a CSI-u modifier field, mirroring
-/// `decodeKittyModifiers`. The encoded value is `(mask + 1)`; we subtract 1 and
-/// read the bits.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct KittyModifiers {
-    pub shift: bool,
-    pub alt: bool,
-    pub ctrl: bool,
-    pub super_: bool,
-    pub hyper: bool,
-    pub meta: bool,
-    pub caps_lock: bool,
-    pub num_lock: bool,
-}
-
-/// Decode a CSI-u modifier field (`value`, the raw `1`-based number) into the
-/// individual modifier bits. `None`/`0` → no modifiers (mask 0).
-pub fn decode_kitty_modifiers(value: Option<u32>) -> KittyModifiers {
-    let mask = value.unwrap_or(1).saturating_sub(1);
-    KittyModifiers {
-        shift: mask & 1 != 0,
-        alt: mask & 2 != 0,
-        ctrl: mask & 4 != 0,
-        super_: mask & 8 != 0,
-        hyper: mask & 16 != 0,
-        meta: mask & 32 != 0,
-        caps_lock: mask & 64 != 0,
-        num_lock: mask & 128 != 0,
-    }
-}
-
-/// A decoded Kitty keyboard event, mirroring the fields of the TS
-/// `KittyKeyboardEvent` that the dispatcher consumes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KittyKeyEvent {
-    pub key_code: u32,
-    pub modifiers: KittyModifiers,
-}
-
-/// Parse a raw CSI-u escape sequence (`\x1b[<code>;<mods>u`) into a
-/// [`KittyKeyEvent`], mirroring `parseCsiU`. Returns `None` for anything that
-/// is not a well-formed CSI-u sequence. crossterm decodes these natively when
-/// the protocol is enabled; this decoder exists for tests and for raw bytes the
-/// terminal forwards before the protocol negotiation settles.
-pub fn parse_kitty_csi_u(input: &str) -> Option<KittyKeyEvent> {
-    let body = input.strip_prefix("\x1b[")?.strip_suffix('u')?;
-    // Drop any sub-parameters after `:` in each `;`-separated field, and only
-    // read the first two fields (key code, modifiers) like the TS regex.
-    let mut fields = body.split(';');
-    let code_field = fields.next()?;
-    let key_code: u32 = code_field.split(':').next()?.parse().ok()?;
-    let modifiers = match fields.next() {
-        Some(mods_field) => {
-            let raw = mods_field.split(':').next()?;
-            decode_kitty_modifiers(raw.parse().ok())
-        }
-        None => decode_kitty_modifiers(None),
-    };
-    Some(KittyKeyEvent {
-        key_code,
-        modifiers,
-    })
-}
-
 // --- Mouse mode --------------------------------------------------------------
 
 /// True when mouse tracking should be enabled, mirroring `shouldEnableMouseMode`
@@ -425,11 +360,6 @@ pub fn should_enable_sync_output(env: &Env, stdout_is_tty: bool) -> bool {
     }
     true
 }
-
-/// DECSET 2026 begin marker (atomic frame flip).
-pub const SYNC_BEGIN: &str = "\x1b[?2026h";
-/// DECSET 2026 end marker.
-pub const SYNC_END: &str = "\x1b[?2026l";
 
 // --- OSC-8 hyperlinks --------------------------------------------------------
 
@@ -778,39 +708,6 @@ mod tests {
             true,
             true
         ));
-    }
-
-    #[test]
-    fn kitty_modifier_decode() {
-        // No modifier field → all false.
-        assert_eq!(decode_kitty_modifiers(None), KittyModifiers::default());
-        assert_eq!(decode_kitty_modifiers(Some(1)), KittyModifiers::default());
-        // value 2 → mask 1 → shift.
-        assert!(decode_kitty_modifiers(Some(2)).shift);
-        // value 5 → mask 4 → ctrl.
-        assert!(decode_kitty_modifiers(Some(5)).ctrl);
-        // value 4 → mask 3 → shift + alt.
-        let m = decode_kitty_modifiers(Some(4));
-        assert!(m.shift && m.alt && !m.ctrl);
-    }
-
-    #[test]
-    fn kitty_csi_u_parse() {
-        // Ctrl+C: code 99 ('c'), modifier value 5 (ctrl).
-        let ev = parse_kitty_csi_u("\x1b[99;5u").unwrap();
-        assert_eq!(ev.key_code, 99);
-        assert!(ev.modifiers.ctrl);
-        // No modifier field → plain key.
-        let ev = parse_kitty_csi_u("\x1b[27u").unwrap();
-        assert_eq!(ev.key_code, 27);
-        assert_eq!(ev.modifiers, KittyModifiers::default());
-        // Sub-params after `:` are ignored on both fields.
-        let ev = parse_kitty_csi_u("\x1b[97:65;2:3u").unwrap();
-        assert_eq!(ev.key_code, 97);
-        assert!(ev.modifiers.shift);
-        // Non-CSI-u input rejected.
-        assert!(parse_kitty_csi_u("hello").is_none());
-        assert!(parse_kitty_csi_u("\x1b[1;2A").is_none());
     }
 
     // --- mouse mode ----------------------------------------------------------

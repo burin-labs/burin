@@ -435,6 +435,21 @@ extension DirectoryMetadataTests {
         XCTAssertEqual(loaded?.entries["."]?.contentHash, "root-content")
     }
 
+    func testTextSavedUnderOtherPathRulesIsNotLoaded() throws {
+        let root = NSTemporaryDirectory() + "burin-test-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        var store = DirectoryMetadataStore()
+        store.entries["."] = DirectoryMetadata()
+        store.entries["."]?.testFramework = "rspec"
+        try store.save(to: root)
+        XCTAssertNotNil(MetadataStorage.shared.load(from: root), "text saved under these rules stays")
+
+        try "1 other rules".write(toFile: root + "/.harn/saved-text-rules", atomically: true, encoding: .utf8)
+        MetadataStorage.shared.invalidateCache(for: root)
+        XCTAssertNil(MetadataStorage.shared.load(from: root)?.entries["."]?.testFramework)
+    }
+
     func testLoadFromMissingFileReturnsNil() {
         let result = DirectoryMetadataStore.load(from: "/nonexistent/path")
         XCTAssertNil(result)

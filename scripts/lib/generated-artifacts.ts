@@ -122,11 +122,6 @@ export const GENERATED_ARTIFACTS: GeneratedArtifactGroup[] = [
       "The CI job that builds the host core regenerates these and fails on a difference; Harn lint does not compile Rust.",
   },
   {
-    generator: "scripts/generate-harn-cargo-source.ts",
-    artifacts: ["scripts/lib/harn-cargo-source.generated.harn"],
-    checkJobLabel: "harn-cargo-source",
-  },
-  {
     generator: "scripts/generate-language-catalog.harn",
     artifacts: [
       "Sources/BurinCore/Resources/pipelines/data/language-catalog.json",
@@ -255,7 +250,6 @@ export const GENERATED_ARTIFACTS: GeneratedArtifactGroup[] = [
       "Sources/BurinCore/Harn/HarnRunSessionView.generated.swift",
       "crates/burin-tui/protocol/src/harn_protocol_generated.rs",
       "crates/burin-tui/protocol/src/harn_protocol_generated/",
-      "burin-portal/src/generated/harn-protocol.ts",
     ],
     checkJobLabel: "protocol-bindings",
   },

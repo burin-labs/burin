@@ -42,11 +42,6 @@
       "check": "experiment-artifact-contracts"
     },
     {
-      "path": "burin-portal/src/generated/harn-protocol.ts",
-      "generator": "scripts/generate-protocol-bindings.ts",
-      "check": "protocol-bindings"
-    },
-    {
       "path": "crates/burin-tui/burin-feature-flags-rs/src/launch_surface_generated.rs",
       "generator": "scripts/generate-launch-surface-visibility.harn",
       "check": "launch-surface-visibility"
@@ -160,11 +155,6 @@
       "path": "scripts/lib/experiment/generated/artifact-contracts.harn",
       "generator": "scripts/generate-experiment-artifact-contracts.harn",
       "check": "experiment-artifact-contracts"
-    },
-    {
-      "path": "scripts/lib/harn-cargo-source.generated.harn",
-      "generator": "scripts/generate-harn-cargo-source.ts",
-      "check": "harn-cargo-source"
     },
     {
       "path": "scripts/lib/issue-ask-headings.generated.ts",

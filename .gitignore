@@ -144,6 +144,7 @@ fastlane/test_output
 # under an excluded directory, so each needs its own `!dir/` before `!dir/**`.
 !Sources/BurinCore/Resources/pipeline-tests/tests/.burin/
 !Sources/BurinCore/Resources/pipeline-tests/tests/.burin/**
+Sources/BurinCore/Resources/pipeline-tests/tests/.burin/index/snapshot.bin
 !templates/
 !templates/.burin/
 !templates/.burin/**

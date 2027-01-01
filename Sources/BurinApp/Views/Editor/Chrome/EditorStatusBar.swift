@@ -19,7 +19,7 @@ extension EditorView {
     func navigateBack() {
         if let loc = navigationHistory.goBack() {
             suppressSelectionHistoryTracking = true
-            selectedFilePath = loc.filePath
+            openToType(loc.filePath)
             if let line = loc.line {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                     NotificationCenter.default.post(
@@ -35,7 +35,7 @@ extension EditorView {
     func navigateForward() {
         if let loc = navigationHistory.goForward() {
             suppressSelectionHistoryTracking = true
-            selectedFilePath = loc.filePath
+            openToType(loc.filePath)
             if let line = loc.line {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                     NotificationCenter.default.post(

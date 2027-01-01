@@ -1,5 +1,9 @@
 # Lifecycle Hooks
 
+> Hooks run in the Mac app only. In the terminal app and in headless runs they
+> do nothing, and a hook that blocks a tool in the Mac app blocks nothing there.
+> Both say so at the start when hooks are set up.
+
 Burin's lifecycle hooks are configured in `.burin/settings.json` under
 `hooks`. Each hook entry runs a shell command when the selected event
 fires. If the command writes to stdout, Burin interprets that output in
@@ -148,6 +152,8 @@ Example script output:
 
 ## Example: PreToolUse Dangerous Command Warning
 
+This warns in the Mac app only.
+
 ```json
 {
   "hooks": {
@@ -189,3 +195,7 @@ Example script output:
 If a hook should stop execution, print the JSON envelope if useful and
 exit with status `2`. Burin treats exit code `2` as the canonical block
 signal and surfaces `blockedMessage`/`blocked_message` as the reason.
+
+Only status `2` blocks. A hook that fails in another way, runs into its time
+limit, or cannot start gives a warning, and the tool runs. Blocking works in the
+Mac app only.

@@ -6,12 +6,9 @@ import {
   repo_path_blurb,
 } from "../lib/context/path-blurbs"
 import { git_inventory } from "../lib/context/workspace-inventory"
+import { text_to_show } from "../lib/host/file-access"
 import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
-import {
-  host_project_root,
-  host_read_text_best_effort,
-  host_resolve_workspace_path,
-} from "../lib/host/workspace"
+import { host_project_root, host_resolve_workspace_path } from "../lib/host/workspace"
 import { AutoModelRoute, resolve_auto_model_route_live } from "../lib/runtime/auto-model-ladder"
 import { FILE_BLURB_CALL_ROLE, with_call_role } from "../lib/runtime/call-roles"
 import { cached_structured_call } from "../lib/runtime/llm-caller"
@@ -556,7 +553,7 @@ fn file_evidence(harness: Harness, path: string) -> string {
   if binary_asset || !(stat?.is_file ?? false) || (to_int(stat?.size) ?? 0) > 65536 {
     return file_identity_evidence(harness, path)
   }
-  const text = to_string(host_read_text_best_effort(harness, path) ?? "")
+  const text = text_to_show(harness, path)
   return if text.trim() {
     text[:2200]
   } else {
