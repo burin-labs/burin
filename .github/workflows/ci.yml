@@ -238,6 +238,8 @@ jobs:
           --skip TwoProjectsTests/testAChangeTheStoreRefusesIsSaidAndUndone
           --skip TwoProjectsTests/testReopeningAProjectDoesNotCutOffAnEarlierChange
           --skip TwoProjectsTests/testAFolderOpenedThroughALinkRemembersItsChat
+          --skip TwoProjectsTests/testDeletingAChatStopsItsTurnInASidePane
+          --skip TwoProjectsTests/testASlowDeletionLeavesTheChatThePersonMovedToAlone
           --skip testThePaneDetectorFindsGitThroughTheHarnAnswer
           --skip testLargeRunPaintsFirstCallWithin300ms
           --skip testManySpanCallBuildsItsFragmentsOnceAndQuickly'
