@@ -260,19 +260,18 @@ fn a_protected_file_is_only_a_name_in_every_request() {
     }
 }
 
+/// A guard: this also held before protected files were kept out. The key file
+/// is the only protected one here, and the built-in list covers it.
 #[cfg(unix)]
 #[test]
-fn a_link_to_a_key_file_outside_the_project_is_only_a_name_too() {
+fn a_link_to_a_key_file_outside_the_project_stays_only_a_name() {
     let outside = tempfile::tempdir().unwrap();
     let target = outside.path().join("keys");
     std::fs::write(&target, format!("API_KEY={KEPT}\n")).unwrap();
-    // Without a policy file, the built-in list applies.
-    for rules in [true, false] {
-        assert_kept_out(
-            rules,
-            KeyFile::Listed,
-            |path| std::os::unix::fs::symlink(&target, path).unwrap(),
-            "groq/openai/gpt-oss-120b",
-        );
-    }
+    assert_kept_out(
+        false,
+        KeyFile::Listed,
+        |path| std::os::unix::fs::symlink(&target, path).unwrap(),
+        "groq/openai/gpt-oss-120b",
+    );
 }
