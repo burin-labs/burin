@@ -292,7 +292,12 @@ pub fn resolve_key(app: &App, resolver: &mut ChordResolver<'_>, key: KeyEvent) -
 
     let stops = key.code == KeyCode::Esc
         || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL));
-    if !stops && app.approval_ignores_keys() {
+    // Plain characters answer no permission card, so a message goes on.
+    let writes = matches!(key.code, KeyCode::Char(_))
+        && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
+        && !app.composer.text().is_empty()
+        && !app.approval.as_ref().is_some_and(|open| open.is_question());
+    if !stops && !writes && app.approval_ignores_keys() {
         return Action::Ignore;
     }
 
