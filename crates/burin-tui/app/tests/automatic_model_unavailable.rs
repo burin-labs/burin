@@ -3,7 +3,6 @@
 #![cfg(unix)]
 
 use serde_json::Value;
-use std::process::Command;
 
 #[test]
 fn no_eligible_hosted_or_installed_local_model_is_a_typed_refusal() {
@@ -34,11 +33,12 @@ fn no_eligible_hosted_or_installed_local_model_is_a_typed_refusal() {
     std::fs::write(&catalog_path, catalog.to_string()).unwrap();
     let credentials = "OPENAI_API_KEY=synthetic-readiness-key\n";
     std::fs::write(project.path().join(".env"), credentials).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_burin"))
+    let output = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"))
         .env_clear()
         .env("HOME", home.path())
         .env("BURIN_HOME", home.path().join(".burin"))
         .env("BURIN_SKIP_KEYCHAIN", "1")
+        .env("BURIN_TEST_KEYS_ONLY", "1")
         .env("PATH", "/usr/bin:/bin")
         .env("BURIN_PROVIDER_CATALOG", &catalog_path)
         .env("OPENAI_API_KEY", "synthetic-readiness-key")

@@ -1,5 +1,7 @@
 "Trust this folder to use Git here." = "Autorizza questa cartella per usare Git qui.";
 "Trust this folder to run its code." = "Autorizza questa cartella per eseguirne il codice.";
+"Burin stopped this reply because the folder is no longer trusted." = "Burin ha interrotto questa risposta perché la cartella non è più attendibile.";
+"A server it started in the background may still be running." = "Un server avviato in background potrebbe essere ancora in esecuzione.";
 "Code intelligence is off until you trust it." = "L'assistenza al codice è disattivata finché non la autorizzi.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Le domande degli agenti, le approvazioni e le sessioni di workflow completate, fallite o mancate appariranno qui.";
 "Back to Workflows" = "Torna ai workflow";
@@ -2497,7 +2499,7 @@
 "Remove from conversation" = "Rimuovi dalla conversazione";
 "Remove from recent projects" = "Rimuovi dai progetti recenti";
 "Remove only" = "Rimuovi solo";
-"Remove saved sessions and tool output older than this window when a project opens." = "Rimuovi le sessioni salvate e l’output degli strumenti più vecchi di questa finestra quando si apre un progetto.";
+"When a project opens, remove chats not used for this long and tool output written before then." = "All’apertura di un progetto, rimuove le chat non usate per questo periodo e l’output degli strumenti precedente.";
 "Remove selected configuration" = "Rimuovi configurazione selezionata";
 "Remove signer" = "Rimuovi firmatario";
 "Remove the attached MCP resource from this message" = "Rimuovi la risorsa MCP allegata da questo messaggio";
@@ -2790,7 +2792,7 @@
 "Saved keys could not be checked in Keychain. Check that Burin can access Keychain, then retry." = "Impossibile verificare le chiavi salvate in Portachiavi. Controlla che Burin possa accedere a Portachiavi, quindi riprova.";
 "Saved memory." = "Memoria salvata.";
 "Saved rewind content is damaged." = "Il contenuto di rewind salvato è danneggiato.";
-"Saved sessions, tool results, diffs, and prompt history stay on this Mac. The retention sweep runs before this project’s history is opened." = "Le sessioni salvate, i risultati degli strumenti, i diff e la cronologia dei prompt restano su questo Mac. La pulizia di conservazione viene eseguita prima dell'apertura della cronologia di questo progetto.";
+"Saved chats, tool results, diffs, and prompt history stay on this Mac. A chat is removed once it has not been used for the chosen time. Tool results, diffs, and logs go by when they were written." = "Le chat salvate, i risultati degli strumenti, i diff e la cronologia dei prompt restano su questo Mac. Una chat viene rimossa quando non è stata usata per il tempo scelto. Per i risultati degli strumenti, i diff e i log conta quando sono stati scritti.";
 "Saved to" = "Salvato in";
 "Saved workspace checkpoint is damaged." = "Il checkpoint dell'area di lavoro salvato è danneggiato.";
 "Saved your change in this window. The current run could not receive it and has been stopped. Send another message to retry." = "Hai salvato la modifica in questa finestra. L'esecuzione corrente non ha potuto riceverla ed è stata interrotta. Invia un altro messaggio per riprovare.";
@@ -3998,3 +4000,7 @@
 "Toggle Comment" = "Attiva/disattiva commento";
 "Could not refresh your chats" = "Impossibile aggiornare le chat";
 "Some chats may be missing or out of date. The chat you have open is not affected." = "Alcune chat potrebbero mancare o non essere aggiornate. La chat aperta non è interessata.";
+"This chat’s messages could not be loaded. They are still saved on this Mac." = "Impossibile caricare i messaggi di questa chat. Sono ancora salvati su questo Mac.";
+"“%@” could not be deleted. It is still saved on this Mac." = "Impossibile eliminare “%@”. È ancora salvato su questo Mac.";
+"“%@” could not be renamed." = "Impossibile rinominare “%@”.";
+"Loading messages…" = "Caricamento dei messaggi…";

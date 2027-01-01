@@ -1,0 +1,1 @@
+- A project's history clean-up could delete a chat that was still in use, because it counted from the day the chat began. It now counts from the last use, and keeps a chat together with the sessions it started.

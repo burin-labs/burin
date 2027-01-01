@@ -300,6 +300,13 @@ struct NativeCodeEditorView: NSViewRepresentable {
         }
     }
 
+    /// Every way of closing or changing a file ends here. The coordinator is
+    /// gone by the time the text view leaves the window.
+    static func dismantleNSView(_: NSScrollView, coordinator: Coordinator) {
+        coordinator.closeFloatingViews()
+        if let textView = coordinator.textView { coordinator.document?.lastSelection = textView.selectedRange() }
+    }
+
     private var editorAccessibilityLabel: String {
         var pieces = ["Code editor"]
         if let filePath {
@@ -367,15 +374,6 @@ final class NativeEditorTextView: NSTextView {
         }
         if didChangeResponder { editorCoordinator?.closeFloatingViews() }
         return didChangeResponder
-    }
-
-    /// Every way of closing or changing a file takes its editor out of the window.
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow !== window {
-            editorCoordinator?.closeFloatingViews()
-            if window != nil { editorCoordinator?.document?.lastSelection = selectedRange() }
-        }
-        super.viewWillMove(toWindow: newWindow)
     }
 
     override func viewDidMoveToWindow() {

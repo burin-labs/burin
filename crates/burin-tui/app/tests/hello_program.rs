@@ -4,7 +4,7 @@ mod common;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
@@ -33,7 +33,7 @@ struct HelloClient {
 impl HelloClient {
     fn start(project: &Path) -> Self {
         let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../harn/personas/hello.harn");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_burin"));
+        let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
         command
             .arg("acp-serve")
             .arg(&entry)

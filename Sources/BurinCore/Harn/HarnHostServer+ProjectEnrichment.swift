@@ -129,6 +129,7 @@ extension HarnHostServer {
         )
         hostServer.attach(to: vmBridge)
 
+        guard HostRequest.refusal == nil else { return .null }
         do {
             let receipt = try await turn.run(.init(
                 pipelinePath: pipelinePath,

@@ -5,13 +5,13 @@
 #![cfg(target_os = "linux")]
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 mod common;
 
 fn turn(project: &Path, home: &Path, fixture: &Path) -> Output {
     let lane = common::acquire_headless_process_lane();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     command
         .current_dir(home)
         .args(["headless", "--project"])

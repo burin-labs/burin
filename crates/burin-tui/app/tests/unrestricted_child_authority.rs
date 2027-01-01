@@ -324,8 +324,8 @@ fn the_confined_default_refuses_a_read_outside_the_workspace() {
 
     if let Some(reason) = confinement_unavailable() {
         // The machine-readable half. The prose below is for a person reading
-        // the log; this line is what `rust-tui-harn-linked` greps for and
-        // refuses, and a skip that emits only prose is one that job cannot see.
+        // the log; this line is what CI greps for and refuses, and a skip that
+        // emits only prose is one that it cannot see.
         burin_tui_util::test_skip::emit_test_skip(
             "the_confined_default_refuses_a_read_outside_the_workspace",
             "os-sandbox-backend-unavailable",

@@ -44,7 +44,7 @@ private struct ObservedValueModifier<Object: ObservableObject, Value: Equatable>
 /// window by value. Everything else must reach it through objects it observes
 /// or bindings, which keep working without the parent. Text size is always an
 /// input: fonts read it from user defaults, which no view observes.
-struct RedrawBoundary<Inputs: Equatable, Content: View>: View, Equatable {
+struct RedrawBoundary<Inputs: Equatable & Sendable, Content: View>: View, Equatable {
     let inputs: Inputs
     private let textSizes = BurinFontScaleArea.allCases.map { BurinUIFontScale.integerAdjustment(for: $0) }
     let content: Content

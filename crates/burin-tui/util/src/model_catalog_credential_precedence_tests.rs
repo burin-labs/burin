@@ -231,5 +231,5 @@ fn environment_precedes_the_durable_store() {
         resolved.0,
         provider_env::CredentialSource::Environment("BURIN_TEST_FIXTURE_API_KEY".to_string())
     );
-    assert_eq!(resolved.1, "from-environment");
+    crate::test_env::assert_key(resolved.1, "from-environment", "resolve_credential");
 }

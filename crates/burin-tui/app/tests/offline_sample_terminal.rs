@@ -200,6 +200,7 @@ fn spawn_terminal(
         .env("HOME", home)
         .env("BURIN_HOME", home.join(".burin"))
         .env("BURIN_SKIP_KEYCHAIN", "1")
+        .env("BURIN_TEST_KEYS_ONLY", "1")
         .env("DO_NOT_TRACK", "1")
         .env("BURIN_PROVIDER_CATALOG", catalog)
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -337,7 +338,11 @@ fn closing_the_terminal_owner_ends_the_product() {
     drop(terminal.master);
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
-        if terminal.child.0.try_wait().unwrap().is_some() {
+        if let Some(status) = terminal.child.0.try_wait().unwrap() {
+            assert!(
+                status.success(),
+                "a closed terminal must end in an ordinary quit: {status}"
+            );
             let survivors: Vec<u32> = started
                 .iter()
                 .copied()

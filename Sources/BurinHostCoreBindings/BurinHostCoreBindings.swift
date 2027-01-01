@@ -1018,11 +1018,17 @@ open class HostSessionInputs: HostSessionInputsProtocol, @unchecked Sendable {
     public func uniffiCloneHandle() -> UInt64 {
         return try! rustCall { uniffi_burin_host_core_ffi_fn_clone_hostsessioninputs(self.handle, $0) }
     }
-public convenience init() {
+    /**
+     * `may_open_saved_credentials` is the embedding app's own answer. This
+     * library cannot tell an app from a test bundle, and saved inputs stay
+     * unavailable until the app says it is one.
+     */
+public convenience init(mayOpenSavedCredentials: Bool) {
     let handle =
         try! rustCall() {
         uniffiCallStatus in
-    uniffi_burin_host_core_ffi_fn_constructor_hostsessioninputs_new(uniffiCallStatus
+    uniffi_burin_host_core_ffi_fn_constructor_hostsessioninputs_new(
+        FfiConverterBool.lower(mayOpenSavedCredentials),uniffiCallStatus
     )
 }
     self.init(unsafeFromHandle: handle)
@@ -5575,7 +5581,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_burin_host_core_ffi_checksum_constructor_nativemonitorsession_new() != 46302) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_burin_host_core_ffi_checksum_constructor_hostsessioninputs_new() != 23679) {
+    if (uniffi_burin_host_core_ffi_checksum_constructor_hostsessioninputs_new() != 17957) {
         return InitializationResult.apiChecksumMismatch
     }
 
