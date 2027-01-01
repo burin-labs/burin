@@ -23,7 +23,7 @@ enum HandoffEnvelopeBuilder {
             ?? Workspace(primaryPath: conversation.projectRoot)
         let entries = conversation.entries
         let savedChatID = conversation.savedChatID
-        let sourceSessionID = savedChatID.flatMap { ChatHistoryService.shared.conversation(id: $0)?.history.harnSessionId }
+        let sourceSessionID = savedChatID.flatMap { conversation.chatHistory.conversation(id: $0)?.history.harnSessionId }
             ?? savedChatID?.uuidString
             ?? conversation.currentACPSessionId
             ?? conversation.currentHarnRegistrySessionId?.uuidString

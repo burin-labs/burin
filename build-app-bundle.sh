@@ -8,14 +8,16 @@ source "${ROOT_DIR}/scripts/burin-cli-helper-layout.sh"
 source "${ROOT_DIR}/scripts/host-core/bundle.sh"
 source "${ROOT_DIR}/scripts/lib/native-localization-bundle.sh"
 
+# Optimized by default: unoptimized SwiftUI is several times slower.
+CONFIGURATION="${BURIN_BUNDLE_CONFIGURATION:-release}"
+
 # Build the app
-echo "Building Burin Code..."
-source "${ROOT_DIR}/scripts/ci-resource-limits.sh"
+echo "Building Burin Code (${CONFIGURATION})..."
 "${ROOT_DIR}/scripts/fetch-harn.sh" >/dev/null
-ci_resource_limits_swiftpm build --disable-automatic-resolution -c debug
+make swift-build PROFILE="${CONFIGURATION}" ARGS="--disable-automatic-resolution -c ${CONFIGURATION} --product burin"
 
 # Get paths
-BUILD_PATH="$(ci_resource_limits_swiftpm build --disable-automatic-resolution -c debug --show-bin-path)"
+BUILD_PATH="$(swift build --disable-automatic-resolution -c "${CONFIGURATION}" --show-bin-path)"
 EXECUTABLE="$BUILD_PATH/burin"
 APP_PATH="${ROOT_DIR}/Burin Code.app"
 BUNDLE_PATH="$APP_PATH/Contents/MacOS"
@@ -32,7 +34,8 @@ mkdir -p "$RESOURCES_PATH"
 # Copy executable
 cp "$EXECUTABLE" "$BUNDLE_PATH/burin"
 chmod +x "$BUNDLE_PATH/burin"
-host_core_bundle_stage "$ROOT_DIR" debug "$APP_PATH"
+host_core_bundle_stage "$ROOT_DIR" "$CONFIGURATION" "$APP_PATH"
+swift_back_deploy_stage "$APP_PATH"
 sparkle_framework_stage "$BUILD_PATH" "$APP_PATH"
 
 # Copy Info.plist from source. A dev-signed bundle has no update channel: its

@@ -15,6 +15,7 @@ import { ProtocolSideEffectLevel } from "../capabilities/side_effect_levels_gene
  */
 import { agent_look } from "../host/look"
 import { agent_glob, agent_search } from "../host/tools"
+import { dispatch_child_call } from "../tools/child-call"
 import { as_dict, as_list } from "../types/coerce"
 
 pub type CompositionSideEffectLevel = ProtocolSideEffectLevel
@@ -237,8 +238,8 @@ pub fn code_bundle_dispatch(harness: Harness, binding_name: string, input: dict)
   const args = input ?? {}
   for binding in code_bundle_bindings(harness) {
     if binding.name == binding_name {
-      const handler = binding.handler
-      return handler(args)
+      const result = dispatch_child_call(harness, binding_name, args, binding.handler)
+      return result.ok ? result.text : {error: result.text}
     }
   }
   return {error: "code_bundle binding '${binding_name}' is not wired"}

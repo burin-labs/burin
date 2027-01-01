@@ -187,10 +187,11 @@ pub fn prepare_harn_state_dir_with_override(
     selected: Option<std::ffi::OsString>,
 ) -> PathBuf {
     let has_explicit_state_dir = selected.as_ref().is_some_and(|raw| !raw.is_empty());
-    let state_dir = harn_state_dir_with_override(project_root, selected);
+    let state_dir = harn_state_dir_with_override(&project_root, selected);
     if !has_explicit_state_dir {
         ensure_default_harn_state_is_ignored(&state_dir);
     }
+    crate::saved_text::discard_outdated(project_root.as_ref(), &state_dir);
     state_dir
 }
 

@@ -44,7 +44,7 @@ final class GhostTextAccountingTests: XCTestCase {
             projectRoot: root.path,
             route: CompletionModelRoute(provider: .openai, modelID: "gpt-4o-mini")
         )
-        let result = await provider.complete(prefix: "function answer() { ", suffix: " }", language: "javascript")
+        let result = await provider.complete(prefix: "function answer() { ", suffix: " }", language: "javascript", path: "answer.js")
         let completion = try XCTUnwrap(result)
         XCTAssertEqual(completion.suggestion, "return 42;")
         XCTAssertEqual(completion.usage.inputTokens, 1000)
@@ -128,7 +128,7 @@ private struct CancellingCompletionProvider: GhostTextProvider {
     let providerName: String
     let cancel: @MainActor @Sendable () -> Void
 
-    func complete(prefix: String, suffix: String, language: String) async -> GhostTextCompletion? {
+    func complete(prefix: String, suffix: String, language: String, path: String) async -> GhostTextCompletion? {
         await cancel()
         return nil
     }

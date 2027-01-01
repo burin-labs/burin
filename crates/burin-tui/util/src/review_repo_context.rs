@@ -24,6 +24,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use crate::github_context::truncate_bytes;
+use crate::protected_paths::ProtectedPaths;
 use crate::review_artifact_path::{classify_changed_path, verification, ChangedFileKind};
 
 #[path = "review_change_intent.rs"]
@@ -123,6 +124,8 @@ pub struct ReviewRepoContextOptions {
     /// source on both canonical paths.
     pub changed_files_from_worktree: bool,
     pub project_root: String,
+    /// Files whose contents stay out; the review still names them.
+    pub protected: ProtectedPaths,
 }
 
 /// Gather every section. Never fails: a section that cannot be read
@@ -357,6 +360,9 @@ fn changed_file_content(
     options: &ReviewRepoContextOptions,
     relative_path: &str,
 ) -> Result<String, String> {
+    if options.protected.protects(relative_path) {
+        return Err("a path rule protects this file".to_string());
+    }
     if !options.changed_files_from_worktree {
         let spec = format!("{}:{relative_path}", options.head_rev);
         return run(
@@ -483,7 +489,11 @@ fn gather_referenced_definitions(
             }));
             continue;
         }
-        let sites = definition_sites(&declarations, changed, MAX_DEFINITION_SITES);
+        let sites = definition_sites(
+            &declarations,
+            |path| changed.contains(path) || options.protected.protects(path),
+            MAX_DEFINITION_SITES,
+        );
         if sites.is_empty() {
             entries.push(json!({
                 "symbol": symbol,
@@ -575,7 +585,7 @@ fn definition_pattern(symbol: &str) -> String {
 }
 
 /// Parse `git grep -n` output into sites outside the already-carried files.
-fn definition_sites(raw: &str, changed: &BTreeSet<String>, limit: usize) -> Vec<Value> {
+fn definition_sites(raw: &str, leave_out: impl Fn(&str) -> bool, limit: usize) -> Vec<Value> {
     let mut out = Vec::new();
     for row in raw.lines() {
         // `rev:path:line:text`, and a path may itself contain a colon.
@@ -589,7 +599,7 @@ fn definition_sites(raw: &str, changed: &BTreeSet<String>, limit: usize) -> Vec<
         let Some((number, text)) = rest.split_once(':') else {
             continue;
         };
-        if changed.contains(path) {
+        if leave_out(path) {
             continue;
         }
         let Ok(number) = number.parse::<u64>() else {

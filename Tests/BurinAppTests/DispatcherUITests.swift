@@ -6,6 +6,7 @@ import XCTest
 @MainActor
 final class DispatcherUITests: XCTestCase {
     private var tempRoot: URL!
+    private var history: ChatHistoryService!
 
     override func setUp() async throws {
         try await super.setUp()
@@ -15,7 +16,8 @@ final class DispatcherUITests: XCTestCase {
             at: tempRoot.appendingPathComponent(".burin").appendingPathComponent("conversations"),
             withIntermediateDirectories: true
         )
-        await ChatHistoryService.shared.configure(projectRoot: tempRoot.path)
+        history = ChatHistoryService(projectRoot: tempRoot.path)
+        await history.load()
     }
 
     override func tearDown() async throws {
@@ -27,15 +29,15 @@ final class DispatcherUITests: XCTestCase {
     }
 
     func testSessionDrawerRendersSavedDispatcherSummaries() throws {
-        let first = ChatHistoryService.shared.createConversation(title: "Fix parser state")
-        ChatHistoryService.shared.updateDispatcherSummary(
+        let first = history.createConversation(title: "Fix parser state")
+        history.updateDispatcherSummary(
             id: first,
             summary: "Summarized dispatcher state for parser routing."
         )
-        _ = ChatHistoryService.shared.createConversation(title: "Website launch")
+        history.createConversation(title: "Website launch")
 
         let sut = SessionDrawer(
-            chatHistory: ChatHistoryService.shared,
+            chatHistory: history,
             onSelect: { _ in },
             onNew: {},
             onDelete: { _ in },

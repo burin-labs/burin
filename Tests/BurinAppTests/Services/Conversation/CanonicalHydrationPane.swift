@@ -14,6 +14,7 @@ final class CanonicalHydrationPane {
     init(projectRoot: String) throws {
         defaults = try XCTUnwrap(TestUserDefaults.suite(suite))
         manager = ConversationManager(defaults: defaults, workspaceSideEffectsEnabled: false)
+        manager.openProject(projectRoot)
         manager.projectRoot = projectRoot
         let pane = LLMPanelView(conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore(),
                                 showsSideChatWorkspace: false)

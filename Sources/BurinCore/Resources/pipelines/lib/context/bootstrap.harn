@@ -57,6 +57,7 @@ import {
   STRUCTURAL_REPO_MAP_CONTEXT_FLAG_KEY,
   treatment_enabled,
 } from "../host/feature-flags"
+import { select_files_to_show } from "../host/file-access"
 import { host_pipeline_input, host_set_context_assembly, host_task } from "../host/runtime"
 import { host_project_root } from "../host/workspace"
 import { qmode_load_profile_layers } from "../qmode_profile"
@@ -66,6 +67,7 @@ import {
   lane_target_paths_from_options,
 } from "../runtime/lane-targets"
 import { unique_strings } from "../runtime/pipeline"
+import { CodeIndexRepoMap } from "../types/codeindex"
 import {
   ablation_includes_enrichment,
   ablation_includes_learned,
@@ -168,6 +170,26 @@ fn structural_repo_map_eligible(
   return max(target_count, len(target_paths ?? [])) > 1
 }
 
+/** The index renders its map at once, so a map that loses files is rendered again. */
+fn repo_map_without(map: CodeIndexRepoMap, withheld: list<string>) -> dict {
+  const entries = map.entries.filter({ entry -> !withheld.contains(entry.path) }).to_list()
+  let lines: list<string> = []
+  let current = ""
+  for entry in entries {
+    if entry.path != current {
+      lines = lines + ["${entry.path}:"]
+      current = entry.path
+    }
+    lines = lines + ["  ${to_string(entry.line)}: ${entry.signature}"]
+  }
+  return {
+    rendered: join(lines, "\n"),
+    entries: entries,
+    truncated: map.truncated,
+    overlay: map.overlay,
+  }
+}
+
 /** Build the optional structural repo map for multi-file/high-target lanes. */
 pub fn build_structural_repo_map(
   harness: Harness,
@@ -190,6 +212,13 @@ pub fn build_structural_repo_map(
   )
   if !map.rendered.trim() {
     return empty_structural_repo_map()
+  }
+  const selection = select_files_to_show(
+    harness,
+    map.entries.map({ entry -> entry.path }).to_list(),
+  )
+  if len(selection.withheld) > 0 {
+    return repo_map_without(map, selection.withheld)
   }
   return pick(map, ["rendered", "entries", "truncated", "overlay"])
 }

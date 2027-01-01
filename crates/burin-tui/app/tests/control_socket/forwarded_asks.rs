@@ -92,6 +92,28 @@ fn spawn_ask_run_with_verifier(
     } else {
         write_ask_mock(project)
     };
+    spawn_mocked_run(
+        project,
+        &mock_path,
+        socket,
+        ask_timeout,
+        supervised,
+        verify_command,
+        trust_ledger,
+    )
+}
+
+/// Spawn the real binary on a scripted model. The run keeps its event log in
+/// the project's `events` folder.
+pub(super) fn spawn_mocked_run(
+    project: &Path,
+    mock_path: &Path,
+    socket: Option<&Path>,
+    ask_timeout: Option<&str>,
+    supervised: bool,
+    verify_command: Option<&str>,
+    trust_ledger: Option<&Path>,
+) -> Spawned {
     let catalog = write_provider_catalog_with_tool_support(
         project,
         "provider-catalog.json",
@@ -119,12 +141,14 @@ fn spawn_ask_run_with_verifier(
             AGENT_TEST_INACTIVITY_TIMEOUT_SECONDS,
         ])
         .arg("--llm-mock")
-        .arg(&mock_path)
+        .arg(mock_path)
         .arg("--task")
         .arg(ASK_TASK)
         .env("BURIN_PIPELINE_DIR", bundled_pipelines_dir())
         .env("BURIN_SKIP_KEYCHAIN", "1")
         .env("BURIN_PROVIDER_CATALOG", &catalog)
+        .env("HARN_EVENT_LOG_BACKEND", "file")
+        .env("HARN_EVENT_LOG_DIR", project.join("events"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // With a ledger of its own the run depends on what that file says.
@@ -133,11 +157,7 @@ fn spawn_ask_run_with_verifier(
         None => command.arg("--trust-workspace"),
     };
     if let Some(verifier) = verify_command {
-        command
-            .arg("--verify-command")
-            .arg(verifier)
-            .env("HARN_EVENT_LOG_BACKEND", "file")
-            .env("HARN_EVENT_LOG_DIR", project.join("events"));
+        command.arg("--verify-command").arg(verifier);
     }
     if let Some(socket) = socket {
         command.arg("--control-socket").arg(socket);
@@ -223,7 +243,7 @@ fn a_refused_prepared_verifier_is_named_in_the_persisted_events() {
 }
 
 /// Every tool call update of a run, in the order its event log kept them.
-fn persisted_tool_updates(dir: &Path) -> Vec<Value> {
+pub(super) fn persisted_tool_updates(dir: &Path) -> Vec<Value> {
     let logs = std::fs::read_dir(dir).expect("the run's event log");
     let mut updates = Vec::new();
     for path in logs.map(|entry| entry.expect("event log entry").path()) {
@@ -242,7 +262,7 @@ fn persisted_tool_updates(dir: &Path) -> Vec<Value> {
 }
 
 /// Block until the run lists a waiting ask, and return it.
-fn wait_for_pending_ask(socket: &Path, child: &mut Child) -> Value {
+pub(super) fn wait_for_pending_ask(socket: &Path, child: &mut Child) -> Value {
     let deadline = Instant::now() + READY_TIMEOUT;
     let mut last = Value::Null;
     while Instant::now() < deadline {
@@ -277,7 +297,7 @@ fn wait_for_pending_ask(socket: &Path, child: &mut Child) -> Value {
 }
 
 /// Send a JSON-RPC response frame, the controller's answer to an ask.
-fn answer(socket: &Path, frame: Value) -> Value {
+pub(super) fn answer(socket: &Path, frame: Value) -> Value {
     let mut stream = UnixStream::connect(socket).expect("connect control socket");
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))

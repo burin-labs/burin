@@ -137,6 +137,7 @@ struct StudioRecordPanel: View {
     private var modelPicker: some View {
         CatalogModelPickerButton(
             modelRegistry: modelRegistry,
+            projectRoot: store.projectRoot,
             accessibilityIdentifier: "studio.record.model",
             isProviderConfigured: ModelProviderStatus.isConfigured,
             wraps: true

@@ -2,10 +2,12 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "${repo_root}/scripts/ci-resource-limits.sh"
+# Both writers run at the same time, so the whole script takes one build slot.
+if [[ -z "${BURIN_BUILD_SLOT_HELD:-}" ]]; then exec "$repo_root/scripts/build-slot.sh" "$0" "$@"; fi
+swift_test() { make -o host-core -o tui-binary swift-test ARGS="$*"; }
 (
   cd "$repo_root"
-  ci_resource_limits_swiftpm test --filter MetadataStorageConcurrencyTests/testConcurrentAccessDoesNotRace
+  swift_test --filter MetadataStorageConcurrencyTests/testConcurrentAccessDoesNotRace
   make test ARGS='-p burin-tui-host directory_metadata::tests::cross_process_rust_writer -- --exact'
 )
 
@@ -29,7 +31,7 @@ chmod 644 "$proof_root/project/.harn/metadata/facts/entries.json.lock.sqlite3"
   BURIN_METADATA_INTEROP_ROOT="$proof_root/project" \
     BURIN_METADATA_INTEROP_READY="$swift_ready" \
     BURIN_METADATA_INTEROP_START="$start_gate" \
-    ci_resource_limits_swiftpm test --skip-build --filter MetadataStorageConcurrencyTests/testCrossProcessSwiftWriter
+    swift_test --skip-build --filter MetadataStorageConcurrencyTests/testCrossProcessSwiftWriter
 ) &
 swift_pid=$!
 (
@@ -66,6 +68,6 @@ rust_pid=""
 (
   cd "$repo_root"
   BURIN_METADATA_INTEROP_ROOT="$proof_root/project" \
-    ci_resource_limits_swiftpm test --skip-build --filter \
+    swift_test --skip-build --filter \
     MetadataStorageConcurrencyTests/testCrossProcessResultContainsBothWriters
 )

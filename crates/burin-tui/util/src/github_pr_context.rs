@@ -7,6 +7,7 @@
 #[cfg(test)]
 use crate::github_context::GH_BINARY_ENV;
 use crate::github_context::{run_gh, truncate_bytes, truncate_chars};
+use crate::protected_paths::ProtectedPaths;
 use crate::review_diff_projection::project_review_diff;
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
@@ -31,6 +32,7 @@ pub struct GitHubPrContextOptions {
     pub base_task: Option<String>,
     pub trigger_comment: Option<String>,
     pub max_diff_bytes: usize,
+    pub protected: ProtectedPaths,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,7 +85,9 @@ pub fn build_agent_task(
     } else {
         options.max_diff_bytes
     };
-    let whole_diff = diff_text.as_deref().map(project_review_diff);
+    let whole_diff = diff_text
+        .as_deref()
+        .map(|diff| project_review_diff(diff, &options.protected));
     let (diff_text, diff_truncated) =
         truncate_bytes(whole_diff.as_deref().unwrap_or_default(), max_diff_bytes);
     let review_feedback = match gh_review_feedback(project_root, &view) {
@@ -838,6 +842,7 @@ exit 42
                 base_task: Some("Fix the failing check".to_string()),
                 trigger_comment: Some("@burin please repair this".to_string()),
                 max_diff_bytes: 1024,
+                protected: crate::protected_paths::ProtectedPaths::default(),
             },
         )
         .expect("context");
