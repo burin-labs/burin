@@ -871,7 +871,6 @@
 "Copy message only" = "Copiar apenas a mensagem";
 "Copy receipt id" = "Copiar ID do recibo";
 "Copy request ID %@" = "Copiar ID da solicitação %1$@";
-"Copy request JSON for this call" = "Copiar JSON da solicitação para esta chamada";
 "Copy row" = "Copiar linha";
 "Copy run as JSON Lines" = "Copiar execução como JSON Lines";
 "Copy session ID" = "Copiar ID da sessão";
@@ -2309,7 +2308,6 @@
 "Previous match" = "Correspondência anterior";
 "Previous response variant" = "Variante de resposta anterior";
 "Previous tab" = "Aba anterior";
-"Print or Save as PDF…" = "Imprimir ou Salvar como PDF…";
 "Priority" = "Prioridade";
 "Privacy" = "Privacidade";
 "Privacy is allowed; this does not confirm that the model is reachable." = "A privacidade é permitida; isso não confirma que o modelo esteja acessível.";

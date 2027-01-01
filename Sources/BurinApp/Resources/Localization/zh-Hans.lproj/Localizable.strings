@@ -871,7 +871,6 @@
 "Copy message only" = "仅复制消息";
 "Copy receipt id" = "复制收据 ID";
 "Copy request ID %@" = "复制请求 ID %1$@";
-"Copy request JSON for this call" = "复制此调用的请求 JSON";
 "Copy row" = "复制行";
 "Copy run as JSON Lines" = "复制运行为 JSON Lines";
 "Copy session ID" = "复制会话 ID";
@@ -2309,7 +2308,6 @@
 "Previous match" = "上一个匹配项";
 "Previous response variant" = "上一个响应变体";
 "Previous tab" = "上一个标签页";
-"Print or Save as PDF…" = "打印或存储为 PDF…";
 "Priority" = "优先级";
 "Privacy" = "隐私";
 "Privacy is allowed; this does not confirm that the model is reachable." = "隐私已允许；这并不确认模型可达。";

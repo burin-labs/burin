@@ -871,7 +871,6 @@
 "Copy message only" = "메시지만 복사";
 "Copy receipt id" = "영수증 id 복사";
 "Copy request ID %@" = "요청 ID %1$@ 복사";
-"Copy request JSON for this call" = "이 호출의 요청 JSON 복사";
 "Copy row" = "행 복사";
 "Copy run as JSON Lines" = "실행 결과를 JSON Lines로 복사";
 "Copy session ID" = "세션 ID 복사";
@@ -2309,7 +2308,6 @@
 "Previous match" = "이전 일치 항목";
 "Previous response variant" = "이전 응답 변형";
 "Previous tab" = "이전 탭";
-"Print or Save as PDF…" = "PDF로 인쇄하거나 저장…";
 "Priority" = "우선순위";
 "Privacy" = "개인정보";
 "Privacy is allowed; this does not confirm that the model is reachable." = "개인정보 사용이 허용되었습니다. 이것이 모델에 연결할 수 있음을 의미하지는 않습니다.";

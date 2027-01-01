@@ -871,7 +871,6 @@
 "Copy message only" = "Copy message only";
 "Copy receipt id" = "Copy receipt id";
 "Copy request ID %@" = "Copy request ID %1$@";
-"Copy request JSON for this call" = "Copy request JSON for this call";
 "Copy row" = "Copy row";
 "Copy run as JSON Lines" = "Copy run as JSON Lines";
 "Copy session ID" = "Copy session ID";
@@ -2309,7 +2308,6 @@
 "Previous match" = "Previous match";
 "Previous response variant" = "Previous response variant";
 "Previous tab" = "Previous tab";
-"Print or Save as PDF…" = "Print or Save as PDF…";
 "Priority" = "Priority";
 "Privacy" = "Privacy";
 "Privacy is allowed; this does not confirm that the model is reachable." = "Privacy is allowed; this does not confirm that the model is reachable.";
