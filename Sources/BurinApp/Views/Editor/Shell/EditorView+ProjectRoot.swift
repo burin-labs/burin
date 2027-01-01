@@ -11,7 +11,10 @@ import BurinCore
 extension EditorView {
     // MARK: - Workspace Change
 
-    func handleWorkspaceChange(_ newWorkspace: Workspace?) async {
+    /// Agent mode's counterpart of `handleWorkspaceChanged`. Both are the same
+    /// project when only its trust or its folders changed.
+    func handleWorkspaceChange(from oldWorkspace: Workspace?, to newWorkspace: Workspace?) async {
+        if oldWorkspace?.primary.path != newWorkspace?.primary.path { leaveProjectTabs(of: oldWorkspace) }
         isOpeningProject = newWorkspace != nil
         defer { isOpeningProject = false }
         await configureConversation()
@@ -58,6 +61,7 @@ extension EditorView {
                 conversation.worktreeInfo = nil
             }
         }
+        bringBackProjectTabs(of: root) // for when the user leaves agent mode
         finishProjectBinding(workspace)
         drainPendingSystemIntegrationAction()
     }
