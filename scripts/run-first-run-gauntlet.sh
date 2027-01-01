@@ -6,9 +6,6 @@
 # JSON summary and requires that each stage it claims to cover actually ran and
 # passed. Offline mode permits only the declared credential/live skips;
 # explicit --live requires all seven stages to pass.
-#
-# Its sibling, `./scripts/harnw run --no-sandbox scripts/first-turn-prompts.harn`, runs the fixed first-turn
-# prompt set on the built IDE and TUI with a real model and grades each reply.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -69,18 +66,16 @@ publish_output() {
   printf '%s<<%s\n%s\n%s\n' "$1" "${INVOCATION_DIR##*/}" "$2" "${INVOCATION_DIR##*/}" >> "${GITHUB_OUTPUT}"
 }
 
-source ./scripts/ci-resource-limits.sh
-
 # A Harn pull request check builds the gauntlet itself after repinning both the
 # linked Rust host and bundled runtime to the selected revision.
 if [ "${FIRST_RUN_GAUNTLET_PREBUILT:-0}" = 1 ]; then
   echo "Using the prebuilt burin-gauntlet..."
 else
   echo "Building burin-gauntlet..."
-  ci_resource_limits_swiftpm build --product burin-gauntlet
+  make swift-build ARGS='--product burin-gauntlet'
 fi
 
-GAUNTLET_BIN="$(ci_resource_limits_swiftpm build --product burin-gauntlet --show-bin-path)/burin-gauntlet"
+GAUNTLET_BIN="$(swift build --show-bin-path)/burin-gauntlet"
 if [ ! -x "${GAUNTLET_BIN}" ]; then
   echo "run-first-run-gauntlet: no burin-gauntlet binary at ${GAUNTLET_BIN}" >&2
   exit 1
@@ -90,8 +85,8 @@ fi
 # two host commands differently (#11554). A caller that staged it keeps it.
 if [ -z "${BURIN_CLI_BINARY:-}" ] && [ -z "${FIRST_RUN_GAUNTLET_IDE_RUNTIME_SKIP:-}" ]; then
   echo "Building the IDE runtime..."
-  ./scripts/tui-cargo.sh build -p burin-tui-app --bin burin
-  BURIN_CLI_BINARY="$(./scripts/tui-cargo.sh target-dir)/debug/burin"
+  make tui-binary
+  BURIN_CLI_BINARY="${ROOT_DIR}/crates/burin-tui/target/debug/burin"
   export BURIN_CLI_BINARY
 fi
 

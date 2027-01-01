@@ -9,11 +9,6 @@ source "$repo_root/scripts/lib/copy-source-tree.sh"
 git_fixture_detach_from_hook_env
 
 unset BURIN_PIPELINE BURIN_PROVIDER_CATALOG HARN_HOST_PROVIDERS_CONFIG
-unset HARN_BUILD_REVISION
-# Fake compilers measure installer dispatch without acquiring real build capacity
-# or starting the managed compiler-cache runtime.
-export BURIN_BUILD_SLOT_DISABLED=1
-export RUSTC_WRAPPER=''
 tmp_dir="$(mktemp -d)"
 trap 'git_fixture_cleanup "$tmp_dir"' EXIT
 # Every fixture package doctor appends the directory it was asked to inspect
@@ -55,10 +50,10 @@ stage_fixture_resources() {
   : > "$state/state/package-generations/$generation/lease.lock"
   cp "$repo_root/Sources/BurinCore/Resources/harn-runtime.toml" "$resources/harn-runtime.toml"
   cp "$repo_root/Sources/BurinCore/Resources/harn-static-check-capabilities.json" "$resources/harn-static-check-capabilities.json"
-  # npm/cli/tools/runtime-package.mjs runs Harn's own `package doctor` over the
-  # staged boundary and owns what a healthy one means. A synthetic fixture has
+  # The installer runs Harn's own `package doctor` over the staged packages and
+  # goes by its exit code. A synthetic fixture has
   # no real packages for the real doctor to bless, so it gets a stub at the
-  # location the projector looks for one. The stub records every invocation so
+  # location the installer looks for one. The stub records every invocation so
   # a test can prove the doctor actually ran, and answers whatever verdict the
   # calling test asks for; it never decides anything itself.
   mkdir -p "$resources/bin"
@@ -82,15 +77,9 @@ DOCTOR
 
 stage_fixture_cargo_owner() {
   local root="$1"
-  mkdir -p "$root/scripts/release" "$root/scripts/lib" "$root/crates/burin-tui"
-  cp "$repo_root/scripts/tui-cargo.sh" "$repo_root/scripts/build-slot.sh" "$root/scripts/"
-  cp "$repo_root/scripts/lib/build-slot-lock.py" "$repo_root/scripts/lib/harn-cargo-lock.ts" \
-    "$repo_root/scripts/lib/harn-version.ts" "$root/scripts/lib/"
-  cp "$repo_root/scripts/release/harn-payload-identity.ts" "$root/scripts/release/"
-  cp "$repo_root/.harn-version" "$root/"
-  if [[ -f "$repo_root/.harn-revision" ]]; then cp "$repo_root/.harn-revision" "$root/"; fi
-  cp "$repo_root/crates/burin-tui/Cargo.lock" "$repo_root/crates/burin-tui/rust-toolchain.toml" \
-    "$root/crates/burin-tui/"
+  mkdir -p "$root/crates/burin-tui"
+  cp "$repo_root/Makefile" "$root/"
+  cp "$repo_root/crates/burin-tui/rust-toolchain.toml" "$root/crates/burin-tui/"
 }
 
 # The projection is gitignored build output, so whether this checkout has one
@@ -119,26 +108,7 @@ artifact_dir="$tmp_dir/install-artifacts"
 target_dir="$tmp_dir"'/target $HOME "quoted" dir'
 mkdir -p "$fake_bin" "$install_bin" "$target_dir"
 
-# install-tui.sh projects the Harn package boundary through node. Several cases
-# below run with a deliberately narrow PATH to control which cargo is found, so
-# hand them node as a shim that execs the real one by absolute path. Widening
-# PATH instead would risk putting a real cargo in front of the fakes and make
-# the toolchain-pin cases measure the wrong binary.
-node_real="$(command -v node || true)"
-if [[ -z "$node_real" ]]; then
-  echo "node is required to run the install-tui tests" >&2
-  exit 1
-fi
-node_shim_bin="$tmp_dir/node-shim"
-mkdir -p "$node_shim_bin"
-cat > "$node_shim_bin/node" <<EOF
-#!/usr/bin/env bash
-exec "$node_real" "\$@"
-EOF
-chmod +x "$node_shim_bin/node"
-
-# The installer measures the toolchain against crates/burin-tui/rust-toolchain.toml
-# before it builds (#7769), so the fake reports the pin unless a test overrides it.
+# The fake compiler reports the pinned version.
 pinned_channel="$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' "$repo_root/crates/burin-tui/rust-toolchain.toml")"
 [[ -n "$pinned_channel" ]] || { echo "could not read the pinned channel" >&2; exit 1; }
 
@@ -158,7 +128,6 @@ for arg in "$@"; do
   [[ "$arg" == "--release" ]] && profile=release
 done
 printf '%s\n' "$profile" >> "${FAKE_CARGO_PROFILE_LOG:-/dev/null}"
-printf '%s\n' "${HARN_BUILD_REVISION:-}" >> "${FAKE_CARGO_SOURCE_LOG:-/dev/null}"
 mkdir -p "$target/$profile"
 # The single `burin` binary hosts both the interactive TUI and the
 # `burin headless ...` subcommand surface (#3960); there is no separate
@@ -188,38 +157,13 @@ export FAKE_CARGO_VERSION="$pinned_channel"
 
 profile_log="$tmp_dir/fake-cargo-profiles"
 : > "$profile_log"
-PATH="$fake_bin:$node_shim_bin:$PATH" \
+PATH="$fake_bin:$PATH" \
   BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
   BURIN_INSTALL_BIN_DIR="$install_bin" \
   BURIN_INSTALL_ARTIFACT_DIR="$artifact_dir" \
   CARGO_TARGET_DIR="$target_dir" \
   FAKE_CARGO_PROFILE_LOG="$profile_log" \
-  FAKE_CARGO_SOURCE_LOG="$tmp_dir/source-revision.log" \
   "$repo_root/scripts/install-tui.sh" > "$tmp_dir/install.out"
-
-expected_harn_revision="$(node --experimental-strip-types --no-warnings \
-  "$repo_root/scripts/release/harn-payload-identity.ts" --source-revision "$repo_root")"
-if [[ "$(cat "$tmp_dir/source-revision.log")" != "$expected_harn_revision" ]]; then
-  echo "installer Cargo did not receive the resolved Harn source revision" >&2
-  exit 1
-fi
-
-: > "$tmp_dir/refused-build.log"
-if PATH="$fake_bin:$node_shim_bin:$PATH" \
-  BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
-  HARN_BUILD_REVISION=0000000000000000000000000000000000000000 \
-  BURIN_INSTALL_BIN_DIR="$tmp_dir/refused-bin" \
-  BURIN_INSTALL_ARTIFACT_DIR="$tmp_dir/refused-artifacts" \
-  CARGO_TARGET_DIR="$target_dir" \
-  FAKE_CARGO_PROFILE_LOG="$tmp_dir/refused-build.log" \
-  "$repo_root/scripts/install-tui.sh" > "$tmp_dir/refused.stdout" 2> "$tmp_dir/refused.stderr"; then
-  echo "installer accepted a conflicting Harn source revision" >&2
-  exit 1
-fi
-grep -Fq 'HARN_BUILD_REVISION must match the resolved Harn source' "$tmp_dir/refused.stderr"
-test ! -s "$tmp_dir/refused-build.log"
-test ! -e "$tmp_dir/refused-bin/burin"
-test ! -e "$tmp_dir/refused-artifacts/burin"
 
 # Installs are for using the product: the default build must be optimized.
 if [[ "$(cat "$profile_log")" != "release" ]]; then
@@ -270,7 +214,7 @@ subdir_target="$tmp_dir/subdir-target"
 mkdir -p "$subdir_bin" "$subdir_target"
 (
   cd "$repo_root/crates/burin-tui"
-  PATH="$fake_bin:$node_shim_bin:$PATH" \
+  PATH="$fake_bin:$PATH" \
     BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
     BURIN_INSTALL_BIN_DIR="$subdir_bin" \
     CARGO_TARGET_DIR="$subdir_target" \
@@ -373,11 +317,8 @@ grep -q "Fix its permissions or reinstall:" "$tmp_dir/permissions.stderr"
 disposable_repo="$tmp_dir/fake-repo"
 mkdir -p "$disposable_repo/scripts" "$disposable_repo/crates/burin-tui" \
   "$disposable_repo/Sources/BurinCore/Resources"
-cp "$repo_root/scripts/install-tui.sh" "$repo_root/scripts/tui-cargo.sh" "$disposable_repo/scripts/"
+cp "$repo_root/scripts/install-tui.sh" "$disposable_repo/scripts/"
 stage_fixture_cargo_owner "$disposable_repo"
-# install-tui.sh projects the package boundary through npm/cli/tools, so a
-# synthetic checkout needs that tree reachable from its own repo root.
-ln -s "$repo_root/npm" "$disposable_repo/npm"
 stage_fixture_resources "$disposable_repo/Sources/BurinCore/Resources"
 printf '[workspace]\n' > "$disposable_repo/crates/burin-tui/Cargo.toml"
 chmod +x "$disposable_repo/scripts/install-tui.sh"
@@ -385,7 +326,7 @@ disposable_bin="$tmp_dir/disposable-bin"
 disposable_target="$tmp_dir/disposable-target"
 mkdir -p "$disposable_bin" "$disposable_target"
 set +e
-PATH="$fake_bin:$node_shim_bin:$PATH" \
+PATH="$fake_bin:$PATH" \
   BURIN_INSTALL_BIN_DIR="$disposable_bin" \
   CARGO_TARGET_DIR="$disposable_target" \
   "$disposable_repo/scripts/install-tui.sh" \
@@ -412,11 +353,8 @@ linked_git_config="$tmp_dir/linked-gitconfig"
 export GIT_CONFIG_GLOBAL="$linked_git_config"
 mkdir -p "$linked_main/scripts" "$linked_main/crates/burin-tui" \
   "$linked_main/Sources/BurinCore/Resources"
-cp "$repo_root/scripts/install-tui.sh" "$repo_root/scripts/tui-cargo.sh" "$linked_main/scripts/"
+cp "$repo_root/scripts/install-tui.sh" "$linked_main/scripts/"
 stage_fixture_cargo_owner "$linked_main"
-# install-tui.sh projects the package boundary through npm/cli/tools, so a
-# synthetic checkout needs that tree reachable from its own repo root.
-ln -s "$repo_root/npm" "$linked_main/npm"
 stage_fixture_resources "$linked_main/Sources/BurinCore/Resources"
 printf '[workspace]\n' > "$linked_main/crates/burin-tui/Cargo.toml"
 chmod +x "$linked_main/scripts/install-tui.sh"
@@ -424,16 +362,13 @@ git -C "$linked_main" init -q
 git_fixture_configure "$linked_main" "Burin installer test" installer-test@example.invalid
 mkdir -p "$linked_main/.git-hooks-disabled"
 git -C "$linked_main" config core.hooksPath "$linked_main/.git-hooks-disabled"
-git -c core.hooksPath="$linked_main/.git-hooks-disabled" -C "$linked_main" add scripts crates Sources npm .harn-version
-if [[ -f "$linked_main/.harn-revision" ]]; then
-  git -c core.hooksPath="$linked_main/.git-hooks-disabled" -C "$linked_main" add .harn-revision
-fi
+git -c core.hooksPath="$linked_main/.git-hooks-disabled" -C "$linked_main" add scripts crates Sources Makefile
 git -c core.hooksPath="$linked_main/.git-hooks-disabled" -C "$linked_main" commit -q -m "fixture"
 git -c core.hooksPath="$linked_main/.git-hooks-disabled" -C "$linked_main" worktree add -q -b linked-test "$linked_repo"
 mkdir -p "$linked_repo/crates/burin-tui"
 
 set +e
-PATH="$fake_bin:$node_shim_bin:$PATH" \
+PATH="$fake_bin:$PATH" \
   BURIN_INSTALL_BIN_DIR="$tmp_dir/linked-bin" \
   CARGO_TARGET_DIR="$tmp_dir/linked-target" \
   "$linked_repo/scripts/install-tui.sh" \
@@ -453,7 +388,7 @@ if [[ -e "$tmp_dir/linked-bin/burin" ]]; then
 fi
 
 BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
-  PATH="$fake_bin:$node_shim_bin:$PATH" \
+  PATH="$fake_bin:$PATH" \
   BURIN_INSTALL_BIN_DIR="$tmp_dir/linked-bin" \
   CARGO_TARGET_DIR="$tmp_dir/linked-target" \
   "$linked_repo/scripts/install-tui.sh" \
@@ -499,7 +434,7 @@ debug_target_dir="$tmp_dir/debug-target"
 debug_profile_log="$tmp_dir/fake-cargo-profiles-debug"
 mkdir -p "$debug_install_bin" "$debug_target_dir"
 : > "$debug_profile_log"
-PATH="$fake_bin:$node_shim_bin:$PATH" \
+PATH="$fake_bin:$PATH" \
   BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
   BURIN_INSTALL_BIN_DIR="$debug_install_bin" \
   BURIN_INSTALL_ARTIFACT_DIR="$debug_artifact_dir" \
@@ -512,7 +447,7 @@ if [[ "$(cat "$debug_profile_log")" != "debug" || ! -x "$debug_target_dir/debug/
   exit 1
 fi
 set +e
-PATH="$fake_bin:$node_shim_bin:$PATH" BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
+PATH="$fake_bin:$PATH" BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
   BURIN_INSTALL_BIN_DIR="$debug_install_bin" BURIN_INSTALL_ARTIFACT_DIR="$debug_artifact_dir" \
   BURIN_INSTALL_PROFILE=fast CARGO_TARGET_DIR="$debug_target_dir" FAKE_CARGO_PROFILE_LOG="$debug_profile_log" \
   "$repo_root/scripts/install-tui.sh" > /dev/null 2> "$tmp_dir/bad-profile.stderr"
@@ -522,97 +457,6 @@ if [[ "$status" -eq 0 ]] || ! grep -q "BURIN_INSTALL_PROFILE must be" "$tmp_dir/
   echo "an unknown BURIN_INSTALL_PROFILE must fail loudly, got exit $status" >&2
   exit 1
 fi
-
-# --- Toolchain pin (#7769) --------------------------------------------------
-# A cargo that ignores rust-toolchain.toml first on PATH must be refused before
-# anything is built, naming the resolved compiler, the pin, and the fix. HOME is
-# pointed at an empty directory so no ~/.cargo/bin rustup shim can repair it.
-pin_home="$tmp_dir/pin-home"
-pin_target="$tmp_dir/pin-target"
-pin_bin="$tmp_dir/pin-bin"
-pin_profile_log="$tmp_dir/pin-cargo-profiles"
-mkdir -p "$pin_home" "$pin_target" "$pin_bin"
-: > "$pin_profile_log"
-set +e
-PATH="$fake_bin:$node_shim_bin:/usr/bin:/bin" HOME="$pin_home" CARGO_HOME="$pin_home/.cargo" \
-  FAKE_CARGO_VERSION="1.98.0" FAKE_CARGO_PROFILE_LOG="$pin_profile_log" \
-  BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
-  BURIN_INSTALL_BIN_DIR="$pin_bin" BURIN_INSTALL_ARTIFACT_DIR="$tmp_dir/pin-artifacts" \
-  CARGO_TARGET_DIR="$pin_target" \
-  "$repo_root/scripts/install-tui.sh" > "$tmp_dir/pin-refuse.stdout" 2> "$tmp_dir/pin-refuse.stderr"
-status=$?
-set -e
-if [[ "$status" -eq 0 ]]; then
-  echo "an off-pin cargo first on PATH must make the installer exit non-zero" >&2
-  cat "$tmp_dir/pin-refuse.stderr" >&2
-  exit 1
-fi
-if [[ -e "$pin_target/release/burin" || -e "$pin_bin/burin" ]]; then
-  echo "an off-pin install must not produce a binary or a wrapper" >&2
-  exit 1
-fi
-if [[ -s "$pin_profile_log" ]]; then
-  echo "an off-pin install must refuse before starting a Cargo build" >&2
-  cat "$pin_profile_log" >&2
-  exit 1
-fi
-grep -q "refusing to build with cargo 1.98.0 from $fake_bin/cargo" "$tmp_dir/pin-refuse.stderr"
-grep -q "pins $pinned_channel" "$tmp_dir/pin-refuse.stderr"
-grep -Eq "Fix: (rustup toolchain install $pinned_channel|curl .*--default-toolchain $pinned_channel)" "$tmp_dir/pin-refuse.stderr"
-grep -q "BURIN_ALLOW_RAW_CARGO=1" "$tmp_dir/pin-refuse.stderr"
-
-# Negative control: the same invocation with a pinned cargo builds and prints the
-# compiler beside the artifact path. A guard that fails both ways measures nothing.
-PATH="$fake_bin:$node_shim_bin:/usr/bin:/bin" HOME="$pin_home" CARGO_HOME="$pin_home/.cargo" \
-  BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
-  BURIN_INSTALL_BIN_DIR="$pin_bin" BURIN_INSTALL_ARTIFACT_DIR="$tmp_dir/pin-artifacts" \
-  CARGO_TARGET_DIR="$pin_target" \
-  "$repo_root/scripts/install-tui.sh" > "$tmp_dir/pin-ok.stdout" 2> "$tmp_dir/pin-ok.stderr"
-test -x "$pin_bin/burin"
-grep -q "compiler: cargo $pinned_channel (pinned $pinned_channel) via $fake_bin/cargo; rustc $pinned_channel (fake)" "$tmp_dir/pin-ok.stdout"
-
-# Repair: a system-prefix cargo that is off-pin is skipped in favor of a rustup
-# shim under ~/.cargo/bin that measures the pin, and the swap is said out loud.
-repair_home="$tmp_dir/repair-home"
-repair_prefix="$tmp_dir/repair-prefix"
-repair_target="$tmp_dir/repair-target"
-repair_bin="$tmp_dir/repair-bin"
-mkdir -p "$repair_home/.cargo/bin" "$repair_prefix/bin" "$repair_target" "$repair_bin"
-cat > "$repair_prefix/bin/cargo" <<'EOF'
-#!/usr/bin/env bash
-if [[ "${1:-}" == "--version" ]]; then printf 'cargo 1.98.0 (Homebrew fake)\n'; exit 0; fi
-echo "the shadowing cargo must never build" >&2
-exit 99
-EOF
-chmod +x "$repair_prefix/bin/cargo"
-cp "$fake_bin/cargo" "$repair_home/.cargo/bin/cargo"
-cp "$fake_bin/rustc" "$repair_home/.cargo/bin/rustc"
-PATH="$repair_prefix/bin:$node_shim_bin:/usr/bin:/bin" HOME="$repair_home" CARGO_HOME="$repair_home/.cargo" \
-  TUI_CARGO_SYSTEM_PREFIXES="$repair_prefix" \
-  BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
-  BURIN_INSTALL_BIN_DIR="$repair_bin" BURIN_INSTALL_ARTIFACT_DIR="$tmp_dir/repair-artifacts" \
-  CARGO_TARGET_DIR="$repair_target" \
-  "$repo_root/scripts/install-tui.sh" > "$tmp_dir/repair.stdout" 2> "$tmp_dir/repair.stderr"
-test -x "$repair_bin/burin"
-grep -q "skipped $repair_prefix/bin/cargo (cargo 1.98.0), which ignores rust-toolchain.toml" "$tmp_dir/repair.stderr"
-grep -q "compiler: cargo $pinned_channel (pinned $pinned_channel) via $repair_home/.cargo/bin/cargo" "$tmp_dir/repair.stdout"
-
-# Escape hatch: BURIN_ALLOW_RAW_CARGO=1 builds off-pin but says so, in the
-# warning and in the provenance line, so the experiment is never mistaken for a
-# validated install.
-raw_bin="$tmp_dir/raw-bin"
-raw_target="$tmp_dir/raw-target"
-mkdir -p "$raw_bin" "$raw_target"
-PATH="$fake_bin:$node_shim_bin:/usr/bin:/bin" HOME="$pin_home" CARGO_HOME="$pin_home/.cargo" \
-  FAKE_CARGO_VERSION="1.98.0" BURIN_ALLOW_RAW_CARGO=1 \
-  BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
-  BURIN_INSTALL_BIN_DIR="$raw_bin" BURIN_INSTALL_ARTIFACT_DIR="$tmp_dir/raw-artifacts" \
-  CARGO_TARGET_DIR="$raw_target" \
-  "$repo_root/scripts/install-tui.sh" > "$tmp_dir/raw.stdout" 2> "$tmp_dir/raw.stderr"
-test -x "$raw_bin/burin"
-grep -q "WARNING: building with cargo 1.98.0 from $fake_bin/cargo, not the pinned $pinned_channel (BURIN_ALLOW_RAW_CARGO=1)" "$tmp_dir/raw.stderr"
-grep -q "compiler: cargo 1.98.0 (OFF PIN $pinned_channel, BURIN_ALLOW_RAW_CARGO=1) via $fake_bin/cargo" "$tmp_dir/raw.stdout"
-
 
 # --- #8706: an install must ship the Harn package boundary its pipelines import ---
 #
@@ -626,7 +470,7 @@ pkg_bin="$tmp_dir/pkg-bin"
 pkg_artifacts="$tmp_dir/pkg-artifacts"
 pkg_target="$tmp_dir/pkg-target"
 mkdir -p "$pkg_bin" "$pkg_target"
-PATH="$fake_bin:$node_shim_bin:$PATH" \
+PATH="$fake_bin:$PATH" \
   BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
   BURIN_INSTALL_BIN_DIR="$pkg_bin" \
   BURIN_INSTALL_ARTIFACT_DIR="$pkg_artifacts" \
@@ -664,22 +508,9 @@ if [[ "$checkout_is_bootstrapped" == "1" ]]; then
     exit 1
   fi
 fi
-# The distributable package-boundary layout has one owner,
-# RUNTIME_PACKAGE_TARGETS in npm/cli/tools/runtime-package.mjs, which the
-# release tarball projects through, and which install-tui.sh now projects
-# through as well. Assert the layout this test checks for is still the one the
-# owner defines, so a change there cannot silently pass this test.
-owner_targets="$(node --input-type=module -e "
-import { RUNTIME_PACKAGE_TARGETS } from '$repo_root/npm/cli/tools/runtime-package.mjs'
-console.log(Object.values(RUNTIME_PACKAGE_TARGETS).sort().join(' '))
-")"
-if [[ "$owner_targets" != ".harn harn-static-check-capabilities.json harn.lock harn.toml" ]]; then
-  echo "runtime-package.mjs changed the bundle layout to '$owner_targets'; install-tui.sh stages the old one" >&2
-  exit 1
-fi
-for owned in $owner_targets; do
+for owned in .harn harn-static-check-capabilities.json harn.lock harn.toml; do
   if [[ ! -e "$pkg_artifacts/$owned" ]]; then
-    echo "install did not stage '$owned', which runtime-package.mjs defines as part of the boundary" >&2
+    echo "install did not stage '$owned' beside the pipelines" >&2
     exit 1
   fi
 done
@@ -699,9 +530,8 @@ case "$pkg_state_mode" in
     ;;
 esac
 
-# The projector runs Harn's package doctor over the staged tree. If it never
-# ran, every doctor-owned guarantee below is vacuous, so prove it fired: once
-# for the pre-flight projection and once for the staging projection.
+# The installer runs Harn's package doctor over the staged tree. If it never
+# ran, every doctor-owned guarantee below is vacuous, so prove it fired.
 if [[ "$checkout_is_bootstrapped" != "1" ]]; then
   doctor_runs="$(wc -l < "$FAKE_HARN_DOCTOR_LOG" | tr -d ' ')"
   if [[ "$doctor_runs" -lt 2 ]]; then
@@ -742,7 +572,7 @@ mv "$tmp_dir/package-current.toml.bak" "$pkg_artifacts/.harn/package-current.tom
 partial_artifacts="$tmp_dir/partial-artifacts"
 mkdir -p "$partial_artifacts"
 set +e
-PATH="$fake_bin:$node_shim_bin:$PATH" \
+PATH="$fake_bin:$PATH" \
   BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
   BURIN_INSTALL_RESOURCES_DIR="$tmp_dir/nonexistent-resources" \
   BURIN_INSTALL_BIN_DIR="$tmp_dir/partial-bin" \
@@ -775,7 +605,7 @@ stage_fixture_resources "$unhealthy_resources"
 unhealthy_artifacts="$tmp_dir/unhealthy-artifacts"
 mkdir -p "$unhealthy_artifacts"
 set +e
-PATH="$fake_bin:$node_shim_bin:$PATH" \
+PATH="$fake_bin:$PATH" \
   BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
   FAKE_HARN_DOCTOR_OK=0 \
   BURIN_INSTALL_RESOURCES_DIR="$unhealthy_resources" \
@@ -806,7 +636,7 @@ done
 # A symlink anywhere in the package state is a substitution the install must
 # not copy into a distributable boundary: the link target is not part of what
 # ships, so the installed tree would resolve through a path that does not
-# exist on the user's machine. runtime-package.mjs owns that rule.
+# exist on the user's machine.
 symlinked_resources="$tmp_dir/symlinked-resources"
 stage_fixture_resources "$symlinked_resources"
 symlinked_generation="$symlinked_resources/harn-package-state/state/package-generations/generation-fixture"
@@ -816,7 +646,7 @@ ln -s "$repo_root/Sources/BurinCore/Resources/pipelines" \
 symlinked_artifacts="$tmp_dir/symlinked-artifacts"
 mkdir -p "$symlinked_artifacts"
 set +e
-PATH="$fake_bin:$node_shim_bin:$PATH" \
+PATH="$fake_bin:$PATH" \
   BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
   BURIN_INSTALL_RESOURCES_DIR="$symlinked_resources" \
   BURIN_INSTALL_BIN_DIR="$tmp_dir/symlinked-bin" \
@@ -830,7 +660,7 @@ if [[ "$status" -eq 0 ]]; then
   echo "install-tui.sh staged a package state containing a symlink" >&2
   exit 1
 fi
-if ! grep -q "malformed harn-package-state/state" "$tmp_dir/symlinked.stderr"; then
+if ! grep -q "harn-package-state contains a symbolic link" "$tmp_dir/symlinked.stderr"; then
   echo "install-tui.sh refused the symlinked package state without naming it" >&2
   cat "$tmp_dir/symlinked.stderr" >&2
   exit 1
@@ -849,7 +679,7 @@ nodoctor_resources="$tmp_dir/nodoctor-resources"
 stage_fixture_resources "$nodoctor_resources"
 rm -f "$nodoctor_resources/bin/harn"
 set +e
-PATH="$fake_bin:$node_shim_bin:$PATH" \
+PATH="$fake_bin:$PATH" \
   BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
   BURIN_INSTALL_RESOURCES_DIR="$nodoctor_resources" \
   BURIN_INSTALL_BIN_DIR="$tmp_dir/nodoctor-bin" \
@@ -863,7 +693,7 @@ if [[ "$status" -eq 0 ]]; then
   echo "install-tui.sh installed without running the Harn package doctor" >&2
   exit 1
 fi
-if ! grep -q "missing or malformed Harn package doctor" "$tmp_dir/nodoctor.stderr"; then
+if ! grep -q "bin/harn: No such file" "$tmp_dir/nodoctor.stderr"; then
   echo "install-tui.sh refused the missing doctor without naming it" >&2
   cat "$tmp_dir/nodoctor.stderr" >&2
   exit 1
@@ -875,17 +705,15 @@ unbootstrapped="$tmp_dir/unbootstrapped"
 mkdir -p "$unbootstrapped/Sources/BurinCore/Resources"
 ln -s "$repo_root/scripts" "$unbootstrapped/scripts"
 ln -s "$repo_root/crates" "$unbootstrapped/crates"
-# Copy rather than symlink: the projector refuses a symlinked source, so a
+# Copy rather than symlink: the installer refuses a symlinked source, so a
 # symlinked fixture would refuse for a reason other than the missing
 # projection and this case would pass without testing anything.
 for resource in pipelines provider-catalog providers.toml harn-runtime.toml harn-static-check-capabilities.json; do
   copy_source_tree "$repo_root/Sources/BurinCore/Resources" "$resource" \
     "$unbootstrapped/Sources/BurinCore/Resources"
 done
-# The installer resolves the package projector relative to its own repo root.
-ln -s "$repo_root/npm" "$unbootstrapped/npm"
 set +e
-PATH="$fake_bin:$node_shim_bin:$PATH" \
+PATH="$fake_bin:$PATH" \
   BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
   BURIN_INSTALL_RESOURCES_DIR= \
   BURIN_INSTALL_BIN_DIR="$tmp_dir/unboot-bin" \
@@ -899,11 +727,39 @@ if [[ "$status" -eq 0 ]]; then
   echo "install-tui.sh accepted a checkout with no projected Harn package generation" >&2
   exit 1
 fi
-if ! grep -q "missing harn-package-state" "$tmp_dir/unboot.stderr"; then
+if ! grep -q "harn-package-state.*No such file" "$tmp_dir/unboot.stderr"; then
   echo "install-tui.sh refused an unbootstrapped checkout without naming the missing projection" >&2
   cat "$tmp_dir/unboot.stderr" >&2
   exit 1
 fi
 grep -q "fetch-harn.sh" "$tmp_dir/unboot.stderr"
 
-echo "install-tui toolchain pin tests passed"
+# A checkout whose packages Harn rejects must leave the installed command as it
+# was, and must not start a build.
+broken_resources="$tmp_dir/broken-resources"
+stage_fixture_resources "$broken_resources"
+before="$(ls -A "$pkg_artifacts")"
+: > "$FAKE_HARN_DOCTOR_LOG"
+: > "$tmp_dir/broken-build.log"
+set +e
+PATH="$fake_bin:$PATH" \
+  BURIN_ALLOW_LINKED_WORKTREE_INSTALL=1 \
+  BURIN_INSTALL_RESOURCES_DIR="$broken_resources" \
+  FAKE_HARN_DOCTOR_OK=0 \
+  FAKE_CARGO_PROFILE_LOG="$tmp_dir/broken-build.log" \
+  BURIN_INSTALL_BIN_DIR="$pkg_bin" \
+  BURIN_INSTALL_ARTIFACT_DIR="$pkg_artifacts" \
+  CARGO_TARGET_DIR="$pkg_target" \
+  "$repo_root/scripts/install-tui.sh" > /dev/null 2> "$tmp_dir/broken.stderr"
+status=$?
+set -e
+if [[ "$status" -eq 0 || ! -s "$FAKE_HARN_DOCTOR_LOG" || -s "$tmp_dir/broken-build.log" ]]; then
+  echo "rejected packages must stop the install before it builds, got exit $status" >&2
+  exit 1
+fi
+grep -q "fetch-harn.sh" "$tmp_dir/broken.stderr"
+if [[ "$(ls -A "$pkg_artifacts")" != "$before" ]] || ! "$pkg_bin/burin" --still-works > /dev/null; then
+  echo "a refused install damaged the one that was there" >&2
+  exit 1
+fi
+echo "install-tui package tests passed"

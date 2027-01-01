@@ -42,14 +42,9 @@ SOURCE_RESOURCES="${BURIN_INSTALL_RESOURCES_DIR:-${REPO_ROOT}/Sources/BurinCore/
 SOURCE_PIPELINES="${SOURCE_RESOURCES}/pipelines"
 SOURCE_PROVIDER_CATALOG="${SOURCE_RESOURCES}/provider-catalog"
 SOURCE_PROVIDERS="${SOURCE_RESOURCES}/providers.toml"
-# The package boundary is projected by npm/cli/tools/runtime-package.mjs, which
-# owns which artifacts travel together, rejects symlinked sources, and runs
-# Harn's own `package doctor` over the staged tree. Reimplementing any of that
-# here would be a second, weaker copy of the same policy.
-# BURIN_RUNTIME_HARN_BIN overrides the doctor binary; it exists so tests can
-# supply a stand-in, the same seam scripts/package-tui-tarball.sh uses.
-RUNTIME_PACKAGE_CLI="${REPO_ROOT}/npm/cli/tools/runtime-package-cli.mjs"
-HARN_DOCTOR_BIN="${BURIN_RUNTIME_HARN_BIN:-${SOURCE_RESOURCES}/bin/harn}"
+# Harn checks the staged packages before anything is installed. A test can
+# supply a stand-in.
+HARN_BIN="${BURIN_RUNTIME_HARN_BIN:-${SOURCE_RESOURCES}/bin/harn}"
 
 # A path is disposable if the OS may reap it (temp dirs, throwaway worktrees).
 # Installing from one pins the wrapper to a path that can vanish, so we warn.
@@ -109,7 +104,7 @@ if is_disposable_path "${REPO_ROOT}"; then
     echo "  Reinstall from the durable checkout to avoid this:" >&2
     echo "    ${DURABLE_INSTALL_SCRIPT}" >&2
   else
-    echo "  Re-run install-tui.sh from a durable checkout (e.g. ~/projects/burin-code) to avoid this." >&2
+    echo "  Re-run install-tui.sh from a durable checkout (e.g. ~/projects/burin) to avoid this." >&2
   fi
   echo >&2
 fi
@@ -121,82 +116,45 @@ PIPELINE="${ARTIFACT_DIR}/pipelines/mode/auto.harn"
 PROVIDER_CATALOG="${ARTIFACT_DIR}/provider-catalog/provider-catalog.json"
 PROVIDERS="${ARTIFACT_DIR}/providers.toml"
 
-# The toolchain pin has one owner, scripts/tui-cargo.sh. Homebrew and distro
-# cargos ignore crates/burin-tui/rust-toolchain.toml, and an install built with
-# one is not the binary CI validated (#7769). Resolve, repair, or refuse before
-# a single crate compiles; the provenance line goes beside the artifact path.
-# shellcheck source=scripts/tui-cargo.sh
-source "${REPO_ROOT}/scripts/tui-cargo.sh"
-pushd "${TUI_DIR}" >/dev/null
-require_pinned_toolchain "install-tui.sh"
-popd >/dev/null
-TARGET_DIR="$(configure_target_dir)"
-BURIN_BIN="${TARGET_DIR}/${PROFILE}/burin"
-
-# `mode/auto.harn` imports installed Harn packages (`harn-duffel-connector`,
-# `harn-google-workspace-connector`). Harn resolves those by walking the
-# importing file's ancestors for the `.harn/package-current.toml` sentinel, so
-# pipelines copied on their own resolve nothing and every turn dies at import
-# before the model is reached (#8706).
+# Assemble the whole install beside the live one and let Harn check it, so a
+# checkout that cannot supply it leaves the installed command as it was.
 #
-# Project once into a throwaway directory BEFORE anything touches the live
-# artifact directory. The projector clears its destination before it does any
-# fallible work, so pointing it straight at a live install and having it refuse
-# would leave that install with no package boundary at all. Running it here
-# first means a refusal costs a temp directory, and the staging run later
-# operates on sources this one already proved good.
-if ! command -v node >/dev/null 2>&1; then
-  echo "install-tui.sh: node is required to stage the Harn package boundary." >&2
-  echo "  Install node, or run ./scripts/install-tui.sh from a checkout with it on PATH." >&2
+# The pipelines import installed Harn packages. Harn finds those by walking up
+# from the importing file to `.harn/package-current.toml`, so the packages sit
+# next to `pipelines/` (#8706). A link in them would lead out of the install.
+STAGE="$(mktemp -d "${ARTIFACT_DIR}/.install.XXXXXX")"
+trap 'rm -rf "${STAGE}"' EXIT
+if ! { cp -R "${SOURCE_PIPELINES}" "${STAGE}/pipelines" \
+    && cp -R "${SOURCE_PROVIDER_CATALOG}" "${STAGE}/provider-catalog" \
+    && cp "${SOURCE_PROVIDERS}" "${STAGE}/providers.toml" \
+    && cp "${SOURCE_RESOURCES}/harn-runtime.toml" "${STAGE}/harn.toml" \
+    && cp "${SOURCE_RESOURCES}/harn-static-check-capabilities.json" "${STAGE}/" \
+    && cp "${SOURCE_RESOURCES}/harn-package-state/project/harn.lock" "${STAGE}/harn.lock" \
+    && cp -R "${SOURCE_RESOURCES}/harn-package-state/state" "${STAGE}/.harn" \
+    && { links="$(find "${STAGE}/.harn" -type l)" && [[ -z "${links}" ]] \
+      || { echo "install-tui.sh: harn-package-state contains a symbolic link: ${links}" >&2; false; }; } \
+    && { report="$(cd "${STAGE}" && "${HARN_BIN}" package doctor 2>&1)" || { echo "${report}" >&2; false; }; }; }; then
+  echo "install-tui.sh: this checkout has no usable Harn packages, which the pipelines import." >&2
+  echo "  Run ./scripts/fetch-harn.sh in ${REPO_ROOT} and install again." >&2
   exit 1
 fi
-package_preflight_dir="$(mktemp -d "${TMPDIR:-/tmp}/burin-install-preflight.XXXXXX")"
-trap 'rm -rf "${package_preflight_dir:-}"' EXIT
-if ! node "${RUNTIME_PACKAGE_CLI}" project \
-    --resources-dir "${SOURCE_RESOURCES}" \
-    --dest-dir "${package_preflight_dir}" \
-    --harn-bin "${HARN_DOCTOR_BIN}"; then
-  echo "install-tui.sh: this checkout cannot supply a loadable Harn package boundary, so" >&2
-  echo "  the installed pipelines could not load their imports. The projector's message" >&2
-  echo "  above names the defect. Run ./scripts/fetch-harn.sh in ${REPO_ROOT} and" >&2
-  echo "  install again." >&2
-  exit 1
-fi
-rm -rf "${package_preflight_dir}"
-package_preflight_dir=""
-trap - EXIT
 
-echo "Building the Rust TUI binary (${PROFILE} profile) with ${TOOLCHAIN_PROVENANCE}..."
-CARGO_TARGET_DIR="${TARGET_DIR}" \
-  CARGO_NET_GIT_FETCH_WITH_CLI="${CARGO_NET_GIT_FETCH_WITH_CLI:-true}" \
-  "${REPO_ROOT}/scripts/tui-cargo.sh" build --locked "${CARGO_PROFILE_FLAGS[@]+"${CARGO_PROFILE_FLAGS[@]}"}" \
-    -p burin-tui-app --bin burin
+# Cargo resolves a relative target directory from crates/burin-tui, where make runs it.
+TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+[[ "${TARGET_DIR}" = /* ]] || TARGET_DIR="${TUI_DIR}/${TARGET_DIR}"
+COMPILER="$(cd "${TUI_DIR}" && rustc --version)"
+echo "Building the Rust TUI binary (${PROFILE} profile) with ${COMPILER}..."
+CARGO_TARGET_DIR="${TARGET_DIR}" make -C "${REPO_ROOT}" build \
+  ARGS="--locked ${CARGO_PROFILE_FLAGS[*]-} -p burin-tui-app --bin burin"
+install -m 755 "${TARGET_DIR}/${PROFILE}/burin" "${STAGE}/burin"
 
-# Cargo targets are disposable build outputs. Install the executable as its own
-# artifact so `cargo clean`, worktree cleanup, and target-directory rotation do
-# not silently break the command in PATH. The same-directory rename makes an
-# update atomic for concurrent readers.
-artifact_tmp="$(mktemp "${ARTIFACT_DIR}/.burin.XXXXXX")"
-trap 'rm -f "${artifact_tmp:-}"' EXIT
-install -m 755 "${BURIN_BIN}" "${artifact_tmp}"
-mv -f "${artifact_tmp}" "${INSTALLED_BURIN_BIN}"
-artifact_tmp=""
-trap - EXIT
-
-# Resources are installed beside the executable so the command remains usable
-# after Cargo output or the checkout that produced it is removed.
-rm -rf "${ARTIFACT_DIR}/pipelines" "${ARTIFACT_DIR}/provider-catalog"
-cp -R "${SOURCE_PIPELINES}" "${ARTIFACT_DIR}/pipelines"
-cp -R "${SOURCE_PROVIDER_CATALOG}" "${ARTIFACT_DIR}/provider-catalog"
-install -m 644 "${SOURCE_PROVIDERS}" "${PROVIDERS}"
-
-# Stage the package boundary at the artifact root, the nearest ancestor of the
-# staged pipelines (#8706). Same projector, same validation, now against the
-# real destination.
-node "${RUNTIME_PACKAGE_CLI}" project \
-  --resources-dir "${SOURCE_RESOURCES}" \
-  --dest-dir "${ARTIFACT_DIR}" \
-  --harn-bin "${HARN_DOCTOR_BIN}"
+# The executable and its resources live here, not in the checkout or in Cargo's
+# output, so cleaning either does not break the command. The executable goes
+# last, in one rename.
+for item in pipelines provider-catalog providers.toml harn.toml harn-static-check-capabilities.json harn.lock .harn burin; do
+  [[ "${item}" = burin ]] || rm -rf "${ARTIFACT_DIR:?}/${item}"
+  mv -f "${STAGE}/${item}" "${ARTIFACT_DIR}/${item}"
+done
 
 
 write_wrapper() {
@@ -303,7 +261,7 @@ echo
 echo "Installed repo-local Burin wrapper:"
 echo "  ${BIN_DIR}/burin"
 echo "  executable: ${INSTALLED_BURIN_BIN}"
-echo "  compiler: ${TOOLCHAIN_PROVENANCE}"
+echo "  compiler: ${COMPILER}"
 echo "  (run \`burin headless ...\` for the non-interactive/eval surface)"
 echo
 echo "Make sure ${BIN_DIR} is on PATH."
