@@ -1,3 +1,5 @@
+import BurinCore
+import SwiftUI
 import XCTest
 @testable import BurinApp
 
@@ -98,6 +100,43 @@ final class RunConfigurationManagerTests: XCTestCase {
         })
         manager.selectConfiguration(id: tuiTest.id)
         XCTAssertEqual(manager.configurationToRun(activeFilePath: activeFile)?.id, tuiTest.id)
+    }
+
+    /// The project's profile lists its build among the checks, and the package
+    /// file lists the same script.
+    func testACommandFoundTwiceIsListedOnce() async throws {
+        try #"{"scripts": {"dev": "vite", "build": "tsc"}}"#.write(
+            toFile: (tempDir as NSString).appendingPathComponent("package.json"), atomically: true, encoding: .utf8
+        )
+        try RepoEnvironmentProfile(testCommands: [
+            RepoEnvironmentCommand(id: "node-build", label: "Run Node build", command: "npm run build", reason: ""),
+            RepoEnvironmentCommand(id: "lint", label: "Lint", command: "npx eslint .", reason: "")
+        ]).save(projectRoot: tempDir)
+
+        let manager = RunConfigurationManager(configDirectory: runConfigDir)
+        await manager.loadForProject(tempDir)
+
+        XCTAssertEqual(manager.configurations.map(\.name).sorted(), ["npm: build", "npm: dev", "npx eslint ."])
+        XCTAssertEqual(manager.configurations.first { $0.name == "npm: build" }?.type, .run)
+    }
+
+    func testTheMenuMarksTheConfigurationThatRuns() throws {
+        guard #available(macOS 14.4, *) else { throw XCTSkip("NSHostingMenu needs macOS 14.4") }
+        let manager = RunConfigurationManager(configDirectory: runConfigDir)
+        manager.configurations = ["dev", "test", "build"].map { RunConfiguration(name: $0, command: "npm run \($0)") }
+
+        let menu = NSHostingMenu(rootView: RunConfigMenuEntries(
+            configManager: manager, currentId: manager.configurations[1].id
+        ))
+        menu.delegate?.menuNeedsUpdate?(menu)
+        menu.update()
+
+        XCTAssertEqual(menu.items.map(\.title), ["dev", "test", "build"])
+        XCTAssertEqual(menu.items.map { $0.state == .on }, [false, true, false])
+        XCTAssertTrue(menu.items.allSatisfy { $0.image == nil }, "An entry's own picture can pass for the mark.")
+
+        menu.performActionForItem(at: 2)
+        XCTAssertEqual(manager.selectedConfigId, manager.configurations[2].id)
     }
 
     func testCustomConfigurationsPersistAcrossManagerInstances() async {

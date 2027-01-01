@@ -50,21 +50,7 @@ struct RunConfigDropdown: View {
 
             // Config picker
             Menu {
-                if configManager.configurations.isEmpty {
-                    Text(L10n.RunConfigurations.noConfigurations)
-                } else {
-                    ForEach(configManager.configurations) { config in
-                                                Button(action: { configManager.selectConfiguration(id: config.id) }, label: {
-                            HStack {
-                                Image(systemName: config.type.icon)
-                                Text(config.name)
-                                if config.id == configManager.selectedConfigId {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        })
-                    }
-                }
+                RunConfigMenuEntries(configManager: configManager, currentId: runnableConfig?.id)
 
                 Divider()
 
@@ -74,8 +60,6 @@ struct RunConfigDropdown: View {
             } label: {
                 HStack(spacing: Self.spacing) {
                     if let config = runnableConfig {
-                        Image(systemName: config.type.icon)
-                            .font(.burin(BurinFontSize.caption))
                         Text(config.name)
                             .font(.burin(BurinFontSize.label))
                             .lineLimit(1)
@@ -115,6 +99,32 @@ struct RunConfigDropdown: View {
         }
         guard let config = runnableConfig else { return L10n.RunConfigurations.runSelected }
         return "\(L10n.RunConfigurations.runSelected): \(config.name)"
+    }
+}
+
+/// The configurations to choose from, with macOS's own checkmark on the one
+/// the bar names.
+struct RunConfigMenuEntries: View {
+    @ObservedObject var configManager: RunConfigurationManager
+    var currentId: UUID?
+
+    var body: some View {
+        if configManager.configurations.isEmpty {
+            Text(L10n.RunConfigurations.noConfigurations)
+        } else {
+            // A picker, because the app's own checkbox style would replace a
+            // toggle's system mark.
+            Picker(L10n.RunConfigurations.title, selection: Binding(
+                get: { currentId },
+                set: { if let id = $0 { configManager.selectConfiguration(id: id) } }
+            )) {
+                ForEach(configManager.configurations) { config in
+                    Text(config.name).tag(UUID?.some(config.id))
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
     }
 }
 
