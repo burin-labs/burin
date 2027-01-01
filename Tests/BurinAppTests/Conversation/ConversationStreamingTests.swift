@@ -185,7 +185,7 @@ final class ConversationStreamingTests: XCTestCase {
     }
 
     func testJumpsReachMessagesFarOffScreen() throws {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         let pane = try MountedAssistantPane(messageCount: 300)
         defer { pane.close() }
         let entries = pane.manager.entries

@@ -52,16 +52,15 @@ struct FlowConflictView: View {
                 .foregroundColor(.orange)
                 .frame(width: 18)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: BurinSpacing.xs) {
-                    Text(L10n.FlowSliceReview.conflictTitle)
-                        .font(.burin(BurinFontSize.body, weight: .semibold))
-                    Text(conflict.overlapKind.displayLabel)
-                        .font(.burin(BurinFontSize.caption, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, BurinSpacing.xs)
-                        .padding(.vertical, 1)
-                        .background(Color.orange)
-                        .continuousCornerRadius(BurinCornerRadius.xs)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: BurinSpacing.xs) {
+                        title.lineLimit(1)
+                        overlapLabel
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        title
+                        overlapLabel
+                    }
                 }
                 Text(commonPathLabel)
                     .font(.burin(BurinFontSize.caption, design: .monospaced))
@@ -76,6 +75,22 @@ struct FlowConflictView: View {
                     .frame(width: 18, height: 18)
             }
         }
+    }
+
+    private var title: some View {
+        Text(L10n.FlowSliceReview.conflictTitle)
+            .font(.burin(BurinFontSize.body, weight: .semibold))
+    }
+
+    private var overlapLabel: some View {
+        Text(conflict.overlapKind.displayLabel)
+            .font(.burin(BurinFontSize.caption, weight: .bold))
+            .lineLimit(1)
+            .foregroundColor(BurinColors.warning)
+            .padding(.horizontal, BurinSpacing.xs)
+            .padding(.vertical, 1)
+            .background(BurinColors.warningMuted)
+            .continuousCornerRadius(BurinCornerRadius.xs)
     }
 
     private var commonPathLabel: String {

@@ -20,7 +20,7 @@ struct BackgroundTaskSidebarView: View {
             if store.tasks.isEmpty {
                 emptyState
             } else {
-                SidebarListDetail {
+                SidebarListDetail(page: "tasks") {
                     taskList
                 } detail: {
                     taskDetail

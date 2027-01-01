@@ -125,7 +125,7 @@ final class OutlineRefreshTests: XCTestCase {
     }
 
     private func openWindow(indexing: Bool = false) throws {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         window = try MountedEditorWindow(files: ["main.go": "func alpha() {}\n\n\nfunc beta() {}\n"]) { directory in
             // A trusted project's own `bin` is searched for servers first.
             let bin = directory.appendingPathComponent("bin")

@@ -37,7 +37,7 @@ struct HandoffInboxView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(BurinSpacing.lg)
             } else {
-                LazyVStack(spacing: BurinSpacing.md) {
+                VStack(spacing: BurinSpacing.md) {
                     ForEach(requests) { request in
                         HandoffRequestRowView(request: request, onAction: onAction)
                     }

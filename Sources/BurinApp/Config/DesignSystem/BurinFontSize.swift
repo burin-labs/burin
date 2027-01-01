@@ -5,6 +5,8 @@
 //  Native text scaling. Metric values come from spec/design-metrics.json.
 //
 
+import BurinCore
+import Observation
 import SwiftUI
 
 enum BurinFontScaleArea: CaseIterable {
@@ -35,6 +37,7 @@ enum BurinUIFontScale {
         for area: BurinFontScaleArea,
         defaults: UserDefaults = .standard
     ) -> Int {
+        if defaults === UserDefaults.standard { FontScaleObserver.shared.trackRead() }
         if area == .ui || defaults.object(forKey: area.defaultsKey) != nil {
             return defaults.integer(forKey: area.defaultsKey)
         }
@@ -52,6 +55,42 @@ enum BurinUIFontScale {
         defaults: UserDefaults = .standard
     ) -> CGFloat {
         max(minimum ?? max(8, base - 2), base + adjustment(for: area, defaults: defaults))
+    }
+}
+
+/// Redraws every view that sized its text with `BurinUIFontScale` when a text
+/// size setting changes. `UserDefaults` alone tells no view that it did.
+private final class FontScaleObserver: Observable, @unchecked Sendable {
+    static let shared = FontScaleObserver()
+
+    private let registrar = ObservationRegistrar()
+    private let seen = MutexBox<[Int]>(initialState: FontScaleObserver.stored())
+    private var adjustments: [Int] { Self.stored() }
+
+    private init() {
+        NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: nil
+        ) { [weak self] _ in self?.defaultsChanged() }
+    }
+
+    func trackRead() {
+        registrar.access(self, keyPath: \.adjustments)
+    }
+
+    private func defaultsChanged() {
+        let current = Self.stored()
+        let changed = seen.withLock { seen in
+            defer { seen = current }
+            return seen != current
+        }
+        if changed { registrar.withMutation(of: self, keyPath: \.adjustments) {} }
+    }
+
+    /// Reads the settings without tracking, so it is safe while the observer is being made.
+    private static func stored() -> [Int] {
+        BurinFontScaleArea.allCases.map {
+            UserDefaults.standard.object(forKey: $0.defaultsKey) as? Int ?? .min
+        }
     }
 }
 

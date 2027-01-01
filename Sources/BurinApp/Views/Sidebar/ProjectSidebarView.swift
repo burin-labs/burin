@@ -263,14 +263,17 @@ struct ProjectSidebarView: View {
                     Divider()
                 }
                 ForEach(ProjectSidebarTab.tabs.filter { !shown.contains($0) }) { tab in
-                    Button { selectedTab = tab } label: { Label(tab.title, systemImage: tab.iconName) }
+                    Button { selectedTab = tab } label: { Label(menuTitle(for: tab), systemImage: tab.iconName) }
                         .help(tab.help)
                         .accessibilityLabel(accessibilityLabel(for: tab))
                 }
             } label: {
                 HStack(spacing: 2) {
                     Image(systemName: "ellipsis")
-                    if !shown.contains(.inbox) { tabBadge(for: .inbox) }
+                    let waiting = waitingCount(for: .slices) + (shown.contains(.inbox) ? 0 : waitingCount(for: .inbox))
+                    if waiting > 0 {
+                        badgePill(text: sidebarBadgeText(waiting), tint: BurinColors.accent)
+                    }
                 }
             }
             .menuStyle(.button)
@@ -279,6 +282,9 @@ struct ProjectSidebarView: View {
             .fixedSize()
             .help("More tabs. Current view: \(selectedTab.title)")
             .accessibilityLabel("More project tools")
+            .accessibilityValue(
+                ProjectSidebarTab.tabs.filter { !shown.contains($0) && waitingCount(for: $0) > 0 }
+                    .map(menuTitle).joined(separator: ", "))
             .disabled(fileSystem.rootPath == nil)
         }
         .padding(.horizontal, BurinSpacing.sm)
@@ -306,8 +312,23 @@ struct ProjectSidebarView: View {
     }
 
     private func accessibilityLabel(for tab: ProjectSidebarTab) -> String {
-        guard tab == .inbox else { return tab.title }
+        guard tab == .inbox else { return menuTitle(for: tab) }
         return orchestratorStore.inboxAccessibilityLabel
+    }
+
+    /// Menu items cannot draw a badge, so the count goes in the title.
+    private func menuTitle(for tab: ProjectSidebarTab) -> String {
+        let count = waitingCount(for: tab)
+        return count > 0 ? "\(tab.title) (\(count))" : tab.title
+    }
+
+    /// What the "..." button must not hide when the tab itself is not in the row.
+    private func waitingCount(for tab: ProjectSidebarTab) -> Int {
+        switch tab {
+        case .inbox: orchestratorStore.inboxCount
+        case .slices: sliceService.pendingProposals.count
+        default: 0
+        }
     }
 
     @ViewBuilder
@@ -391,6 +412,8 @@ struct HarnSidebarSectionView: View {
     @ObservedObject var proposalStore: WorkflowProposalSidebarStore
     let section: HarnSidebarSection
     let openPage: (ProjectSidebarTab) -> Void
+    /// Starts at the most it can be, so the first frame never cuts a request off.
+    @State private var requestsHeight = CGFloat.infinity
 
     init(
         store: HarnOrchestratorSidebarStore,
@@ -422,7 +445,7 @@ struct HarnSidebarSectionView: View {
                 } else if section == .dlq {
                     DlqBrowserView(store: store)
                 } else {
-                    SidebarListDetail {
+                    SidebarListDetail(page: section == .runs ? "runs" : "triggers") {
                         listColumn
                     } detail: {
                         detailColumn
@@ -433,23 +456,28 @@ struct HarnSidebarSectionView: View {
     }
 
     /// Requests keep their own space above the notifications, so nothing that
-    /// arrives or gets scrolled can move them out of sight.
+    /// arrives or gets scrolled can move them out of sight. The space fits them,
+    /// up to half of the page.
     @ViewBuilder
     private var inbox: some View {
         if store.hitlRequests.isEmpty && store.handoffRequests.isEmpty {
             workflowInbox
         } else {
-            SidebarListDetail {
-                requestList
-            } detail: {
-                workflowInbox
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    requestList
+                        .frame(height: min(requestsHeight, geometry.size.height / 2))
+                    Divider()
+                    workflowInbox
+                        .frame(maxHeight: .infinity)
+                }
             }
         }
     }
 
     private var requestList: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: BurinSpacing.lg) {
+            VStack(alignment: .leading, spacing: BurinSpacing.lg) {
                 if !store.handoffRequests.isEmpty {
                     HandoffInboxView(requests: store.handoffRequests, onAction: handleHandoffAction)
                 }
@@ -462,6 +490,7 @@ struct HarnSidebarSectionView: View {
                 )
             }
             .padding(BurinSpacing.md)
+            .onGeometryChange(for: CGFloat.self, of: \.size.height) { requestsHeight = $0 }
         }
     }
 
@@ -554,7 +583,7 @@ struct HarnSidebarSectionView: View {
                 .font(.burin(BurinFontSize.headline, weight: .semibold))
                 .lineLimit(1)
             Spacer()
-            Button(action: { Task { await store.refresh() } }, label: {
+            Button(action: refresh, label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.burin(BurinFontSize.body))
             })
@@ -568,6 +597,12 @@ struct HarnSidebarSectionView: View {
         .borderBottom()
     }
 
+    private func refresh() {
+        if section == .workflowCenter { proposalStore.refresh() }
+        Task { await store.refresh() }
+    }
+
+    /// Speaks up only when the local server needs attention.
     @ViewBuilder
     private var statusBanner: some View {
         switch store.runtimeState {
@@ -579,14 +614,6 @@ struct HarnSidebarSectionView: View {
                 actionTitle: nil,
                 action: nil
             )
-        case .running(let bind):
-            banner(
-                icon: "checkmark.circle.fill",
-                tint: .green,
-                message: String(localized: "Orchestrator running on \(bind)"),
-                actionTitle: nil,
-                action: nil
-            )
         case .notRunning(let bind):
             banner(
                 icon: "play.circle.fill",
@@ -595,14 +622,15 @@ struct HarnSidebarSectionView: View {
                 actionTitle: "Start orchestrator",
                 action: { Task { await store.startOrchestrator() } }
             )
-        case .unresolved, .unavailable:
+        case .running, .unresolved, .unavailable:
             EmptyView()
         }
     }
 
     @ViewBuilder
     private var connectorRecoveryDashboard: some View {
-        if !store.connectorRecoveryRows.isEmpty || store.connectorRecoveryError != nil {
+        let rows = store.connectorRecoveryRows.filter { section != .workflowCenter || !$0.isUsable }
+        if !rows.isEmpty || store.connectorRecoveryError != nil {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Connector health")
@@ -616,7 +644,7 @@ struct HarnSidebarSectionView: View {
                         .foregroundColor(.orange)
                         .lineLimit(2)
                 }
-                ForEach(store.connectorRecoveryRows) { row in
+                ForEach(rows) { row in
                     connectorRecoveryRow(row)
                 }
             }

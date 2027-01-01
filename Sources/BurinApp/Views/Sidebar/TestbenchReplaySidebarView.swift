@@ -136,7 +136,7 @@ struct TestbenchReplaySidebarView: View {
             tapeSummary(tape)
             scrubber(tape)
             Divider()
-            SidebarListDetail {
+            SidebarListDetail(page: "replay") {
                 eventList(tape)
             } detail: {
                 inspector(tape)

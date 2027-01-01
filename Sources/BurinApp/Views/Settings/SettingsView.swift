@@ -64,6 +64,7 @@ struct SettingsView: View {
     @State var providerNotice: (provider: LLMProviderType, message: String)?
     @State var healthStatuses: [String: HealthcheckResult] = [:]
     @State var healthcheckRunning: Bool = false
+    @StateObject var keyGuard = SavedKeyGuard(credentials: BurinCredentialClient.shared)
     @State var dataControlsPreview: HarnInferenceAdmissionSnapshot?
     @State var dataControlsProfileUnreadable = false
     @ObservedObject var privacyStore = PrivacyProfileStore.shared
@@ -242,6 +243,7 @@ struct SettingsView: View {
                 await mcpConnections.refreshConnectorRecovery(projectRoot: conversation.projectRoot)
             }
         }
+        .asksBeforeReplacingSavedKey(keyGuard)
         .onChange(of: settingsSearchQuery) { _, newValue in
             refreshSettingsSearchSelection(query: newValue)
         }

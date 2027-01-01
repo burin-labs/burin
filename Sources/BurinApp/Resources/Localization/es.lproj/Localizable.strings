@@ -1,6 +1,22 @@
 "Trust this folder to use Git here." = "Confía en esta carpeta para usar Git aquí.";
 "Trust this folder to run its code." = "Confía en esta carpeta para ejecutar su código.";
 "Code intelligence is off until you trust it." = "La asistencia de código está desactivada hasta que confíes en ella.";
+"local agent server" = "servidor de agente local";
+"Using the token from %@. It is not saved." = "Se usa el token de %1$@. No se guarda.";
+"Burin could not check for a saved token. Nothing was changed." = "Burin no pudo comprobar si hay un token guardado. No se cambió nada.";
+"Remove saved token" = "Eliminar token guardado";
+"Replace your saved %@ key?" = "¿Reemplazar tu clave guardada de %1$@?";
+"Burin could not check for a saved %@ key. Save this one anyway?" = "Burin no pudo comprobar si hay una clave guardada de %1$@. ¿Guardar esta de todos modos?";
+"A replaced key cannot be recovered from Burin." = "Una clave reemplazada no se puede recuperar desde Burin.";
+"Replace key" = "Reemplazar clave";
+"Keep saved key" = "Conservar la guardada";
+"Resolve the open conflicts before you accept." = "Resuelve los conflictos abiertos antes de aceptar.";
+"Fix the blocked checks before you accept." = "Corrige las comprobaciones bloqueadas antes de aceptar.";
+"A required test failed. Fix it before you accept." = "Falló una prueba obligatoria. Corrígela antes de aceptar.";
+"Edits: %lld" = "Ediciones: %1$lld";
+"Cancel stops this task at its next safe point." = "Cancelar detiene esta tarea en su próximo punto seguro.";
+"Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "Continuar da otra instrucción a esta tarea. Reasignar inicia una tarea nueva que sabe lo que hizo esta.";
+"Waiting for your answer" = "A la espera de tu respuesta";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Las preguntas y aprobaciones de los agentes y las sesiones de flujo de trabajo terminadas, fallidas u omitidas aparecerán aquí.";
 "Back to Workflows" = "Volver a Flujos de trabajo";
 "Burin could not save your key. Try again." = "Burin no pudo guardar tu clave. Inténtalo de nuevo.";
@@ -481,8 +497,6 @@
 "Assistive commands" = "Comandos asistivos";
 "Atom A" = "Átomo A";
 "Atom B" = "Átomo B";
-"Atoms / Conflicts / Invariants / Tests" = "Átomos / Conflictos / Invariantes / Pruebas";
-"Atoms: %lld" = "Átomos: %1$lld";
 "Attach an image or mention a file" = "Adjunta una imagen o menciona un archivo";
 "Attach session to conversation" = "Adjuntar sesión a la conversación";
 "Attach to Local Agent Server" = "Conectar al servidor local de agente";
@@ -546,7 +560,6 @@
 "Blocked events" = "Eventos bloqueados";
 "Blocked label" = "Etiqueta bloqueada";
 "Blocked safety" = "Seguridad bloqueada";
-"Blocking invariants must be resolved before this slice can be accepted." = "Las invariantes bloqueantes deben resolverse antes de que este fragmento pueda aceptarse.";
 "Blocking: %@" = "Bloqueante: %1$@";
 "Body" = "Cuerpo";
 "Both" = "Ambos";
@@ -1872,7 +1885,6 @@
 "No agent sessions yet" = "Aún no hay sesiones de agente";
 "No agent-authored workflow proposals waiting for review." = "No hay propuestas de flujo de trabajo creadas por el agente a la espera de revisión.";
 "No annotations on this event." = "No hay anotaciones en este evento.";
-"No approval blockers or dead-lettered events." = "No hay bloqueos de aprobación ni eventos en cola muerta.";
 "No artifacts recorded for this delegated task." = "No se registraron artefactos para esta tarea delegada.";
 "No auto-learned preferences saved yet." = "Aún no se han guardado preferencias aprendidas automáticamente.";
 "No automated install recipe for this OS. Install manually:" = "No hay una receta de instalación automatizada para este sistema operativo. Instale manualmente:";
@@ -1937,7 +1949,6 @@
 "No matching skills" = "No hay habilidades coincidentes";
 "No messages yet" = "Aún no hay mensajes";
 "No microphone input format is available." = "No hay disponible ningún formato de entrada de micrófono.";
-"No missed trigger envelopes waiting for catchup." = "No hay sobres de activación perdidos esperando recuperación.";
 "No models match that search." = "Ningún modelo coincide con esa búsqueda.";
 "No notifications" = "No hay notificaciones";
 "No orchestrator activity recorded for this event yet." = "Todavía no se registró actividad del orquestador para este evento.";
@@ -1963,7 +1974,6 @@
 "No recorded model calls in this run." = "No hay llamadas al modelo registradas en esta ejecución.";
 "No recorded retry attempts." = "No hay intentos de reintento registrados.";
 "No recorded runs" = "No hay ejecuciones registradas";
-"No registered local triggers." = "No hay activadores locales registrados.";
 "No remembered rules at this layer yet." = "Aún no hay reglas recordadas en esta capa.";
 "No repair workers dispatched for this repo this sweep." = "No se despacharon trabajadores de reparación para este repositorio en este barrido.";
 "No resolved skills found for this workspace." = "No se encontraron habilidades resueltas para este espacio de trabajo.";
@@ -1999,7 +2009,6 @@
 "No variables in this conversation" = "No hay variables en esta conversación";
 "No verified installed neural model is available. Local ML uses the built-in heuristic classifier with Spotlight framing until you install and verify a model." = "No hay disponible ningún modelo neuronal verificado instalado. Local ML usa el clasificador heurístico integrado con el encuadre Spotlight hasta que instales y verifiques un modelo.";
 "No widget runtimes" = "No hay tiempos de ejecución de widgets";
-"No worker queues have pending local jobs." = "No hay colas de trabajadores con trabajos locales pendientes.";
 "No workflow notifications" = "No hay notificaciones del flujo de trabajo";
 "No workspace file changes" = "No hay cambios de archivos en el espacio de trabajo";
 "No workspace is open — cannot export the fixture." = "No hay ningún espacio de trabajo abierto — no se puede exportar el fixture.";
@@ -2198,7 +2207,6 @@
 "Optional — recorded when produced." = "Opcional — registrado cuando se produce.";
 "Options" = "Opciones";
 "Orchestrator API key" = "Clave de API de Orchestrator";
-"Orchestrator running on %@" = "Orquestador en ejecución en %1$@";
 "Original task" = "Tarea original";
 "Other" = "Otro";
 "Out" = "Salida";
@@ -2282,7 +2290,6 @@
 "Persona packages are discovered locally. Reload to fetch them from disk." = "Los paquetes de personas se detectan localmente. Recarga para obtenerlos del disco.";
 "Persona-to-persona and persona-to-human handoffs will appear here." = "Las transferencias de persona a persona y de persona a humano aparecerán aquí.";
 "Personas" = "Personas";
-"Phase 0 — review Ship Captain proposals" = "Fase 0 — revisar propuestas de Ship Captain";
 "Picked from smaller readable files so your first glance is useful." = "Seleccionado de archivos legibles más pequeños para que tu primera vista sea útil.";
 "Pin tab" = "Fijar pestaña";
 "Pinned" = "Fijado";
@@ -2609,7 +2616,6 @@
 "Resolve this conflict by keeping both versions" = "Resuelve este conflicto conservando ambas versiones";
 "Resolve this conflict using the current branch version" = "Resuelve este conflicto usando la versión de la rama actual";
 "Resolve this conflict using the incoming branch version" = "Resuelve este conflicto usando la versión de la rama entrante";
-"Resolve typed Flow conflicts before accepting this slice." = "Resuelve los conflictos tipados de Flow antes de aceptar este fragmento.";
 "Resolved" = "Resuelto";
 "Resolved manifest secret environment variables: %lld." = "Variables de entorno secretas del manifiesto resueltas: %1$lld.";
 "Resolved: %@" = "Resuelto: %1$@";
@@ -2748,7 +2754,6 @@
 "Running..." = "Ejecutando...";
 "Running…" = "Ejecutando…";
 "Runs" = "Ejecuciones";
-"Runs appear after a trigger dispatches." = "Las ejecuciones aparecen después de que un activador las despacha.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "Ejecuta todo automáticamente. Sin confirmaciones. Modo más rápido: confía plenamente en el agente.";
 "Runs on %@, not on this Mac." = "Se ejecuta en %1$@, no en este Mac.";
 "Runs on the local %@ provider." = "Se ejecuta en el proveedor local %1$@.";
@@ -3002,7 +3007,6 @@
 "Skip setup" = "Omitir la configuración";
 "Skip the next match" = "Omitir la siguiente coincidencia";
 "Skipped" = "Omitido";
-"Slice review" = "Revisión de fragmentos";
 "Slices" = "Fragmentos";
 "Slowest step" = "Paso más lento";
 "Smart model routing" = "Enrutamiento inteligente de modelos";
@@ -3358,7 +3362,6 @@
 "Unassigned" = "Sin asignar";
 "Unavailable" = "No disponible";
 "Unavailable for %@" = "No disponible para %1$@";
-"Unavailable for this worker's current status" = "No disponible para el estado actual de este worker";
 "Under review" = "En revisión";
 "Understand this project" = "Comprender este proyecto";
 "Undo" = "Deshacer";

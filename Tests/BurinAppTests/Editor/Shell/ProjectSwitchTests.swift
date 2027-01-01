@@ -29,7 +29,7 @@ final class ProjectSwitchTests: XCTestCase {
 
     /// Two projects with saved tabs, and a window with neither open.
     private func openWindow(fileSystem: FileSystemModel = FileSystemModel()) throws {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("ProjectSwitch-\(UUID().uuidString)").resolvingSymlinksInPath()
         for project in ["first", "second"] {
