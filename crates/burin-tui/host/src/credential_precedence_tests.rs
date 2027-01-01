@@ -98,9 +98,10 @@ fn preflight_reports_missing_when_the_store_holds_no_key_either() {
 fn the_store_reports_a_missing_account_as_absent_not_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let store = file_store(&dir);
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         store.credential("never-stored").expect("store is readable"),
-        None
+        None,
+        "resolve_credential",
     );
 }
 
@@ -151,5 +152,5 @@ fn the_environment_still_precedes_the_credential_store() {
         resolved.0,
         CredentialSource::Environment(FIXTURE_KEY_ENV.to_string())
     );
-    assert_eq!(resolved.1, "from-environment");
+    burin_tui_util::test_env::assert_key(resolved.1, "from-environment", "resolve_credential");
 }

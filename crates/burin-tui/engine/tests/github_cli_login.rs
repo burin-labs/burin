@@ -264,6 +264,7 @@ async fn run_probe_on(base: EngineConfig, inherited: bool, decision: Option<&str
     let host_path = host_path();
     let guard = common::EnvGuard::new(&[
         "PATH",
+        "HOME",
         "BURIN_HOME",
         "BURIN_SKIP_KEYCHAIN",
         "HARN_SECRET_PROVIDERS",
@@ -313,6 +314,9 @@ async fn run_probe_on(base: EngineConfig, inherited: bool, decision: Option<&str
         )
         .unwrap();
     }
+    // Harn grants nothing either when the home is in the system temp, where the
+    // home of a test run is.
+    guard.set("HOME", &home);
     guard.set("BURIN_HOME", &home);
     guard.set("BURIN_SKIP_KEYCHAIN", "1");
     guard.set("HARN_SECRET_PROVIDERS", "env");

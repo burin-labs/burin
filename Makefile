@@ -33,7 +33,7 @@ check:
 	cd $(TUI) && cargo check --locked $(ARGS)
 
 test:
-	cd $(TUI) && cargo test --locked $(ARGS)
+	cd $(TUI) && $(CURDIR)/scripts/without-real-keys.sh cargo test --locked $(ARGS)
 
 lint:
 	cd $(TUI) && cargo clippy --locked --all-targets $(ARGS) -- -D warnings
@@ -83,6 +83,9 @@ tui-binary:
 
 # Without Rust edits, `make -o host-core -o tui-binary swift-test` reuses the
 # library and the binary that an earlier run built. The tests start the real
-# `burin`, which would otherwise open the saved keys of the person running them.
+# `burin`, so they run with an empty home and without the keys of the person
+# running them. The build before that keeps the usual home and its caches.
 swift-test: host-core tui-binary
-	BURIN_SKIP_KEYCHAIN=1 BURIN_CLI_BINARY=$(CURDIR)/$(TUI)/target/debug/burin swift test $(SWIFT_LINK) $(ARGS)
+	$(if $(findstring --skip-build,$(ARGS)),,swift build --build-tests $(SWIFT_LINK))
+	BURIN_SKIP_KEYCHAIN=1 BURIN_TEST_KEYS_ONLY=1 BURIN_CLI_BINARY=$(CURDIR)/$(TUI)/target/debug/burin \
+		./scripts/without-real-keys.sh swift test --skip-build $(SWIFT_LINK) $(ARGS)
