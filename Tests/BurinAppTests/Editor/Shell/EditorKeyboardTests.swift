@@ -121,6 +121,21 @@ final class EditorKeyboardTests: XCTestCase {
         try expectTypingGoesTo("other.go", at: 15)
     }
 
+    func testANewFileTakesTypingAndAClickAnywhere() throws {
+        try openWindow()
+        _ = elements(L10n.TabBar.createNewFile).first?.accessibilityPerformPress()
+        TestWait.until("the new file") { self.window.services.selection.path != self.window.path("main.go") }
+        let name = URL(fileURLWithPath: try XCTUnwrap(window.services.selection.path)).lastPathComponent
+        TestWait.until("its editor") { self.editorShowing(name) != nil }
+        window.settle(1)
+        let editor = try XCTUnwrap(editorShowing(name))
+        let pane = try XCTUnwrap(editor.enclosingScrollView)
+        let middle = pane.convert(CGPoint(x: pane.bounds.midX, y: pane.bounds.midY), to: nil)
+        let hit = window.hosting.window?.contentView?.superview?.hitTest(middle)
+        XCTAssertTrue(hit === editor, "a click in the middle goes to \(String(describing: hit)), the text is \(editor.frame)")
+        try expectTypingGoesTo(name)
+    }
+
     func testAFileComesBackWithItsCaret() throws {
         try openWindow(showing: ["other.go", "main.go"])
         try XCTUnwrap(editorShowing("main.go")).setSelectedRange(NSRange(location: 9, length: 0))

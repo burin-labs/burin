@@ -37,7 +37,7 @@ final class MountedEditorWindow {
         } }
         hosting = NSHostingView(rootView: EditorView(
             initialProjectPath: opensProject ? directory.path : nil,
-            launchOptions: FirstRunLaunchOptions(arguments: []),
+            launchOptions: FirstRunLaunchOptions(arguments: [], welcomesNewUsers: false),
             services: services,
             fileSystem: fileSystem
         ))
@@ -65,7 +65,10 @@ final class MountedEditorWindow {
     }
 
     /// Call this before sending the mouse's events to the window.
-    func takePresses() { window.takePresses() }
+    func takePresses() {
+        window.takePresses()
+        XCTAssertNil(window.attachedSheet, "a window with a sheet ignores presses")
+    }
 
     func path(_ name: String) -> String { directory.appendingPathComponent(name).path }
 
