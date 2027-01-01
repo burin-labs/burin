@@ -430,22 +430,6 @@ public final class PersonaSupervisionHost: @unchecked Sendable {
 
     // MARK: - Internal
 
-    private func runJSONArray(
-        arguments: [String],
-        personaName: String?,
-        projectRoot: String?
-    ) -> Result<[[String: Any]], PersonaSupervisionError> {
-        switch runRaw(arguments: arguments, personaName: personaName, projectRoot: projectRoot) {
-        case .success(let output):
-            guard let array = JSONParse.array(in: output) else {
-                return .failure(.invalidJSON(output))
-            }
-            return .success(array)
-        case .failure(let error):
-            return .failure(error)
-        }
-    }
-
     private func runJSONObject(
         arguments: [String],
         personaName: String?,

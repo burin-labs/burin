@@ -44,21 +44,6 @@ public struct HarnAgentsTaskStreamConfiguration: Sendable {
         self.maxReconnectAttempts = maxReconnectAttempts
     }
 
-    public static func taskStream(
-        baseURL: URL,
-        taskID: String,
-        bearerToken: String? = nil,
-        protocolVersion: String = HarnAgentsProtocol.version
-    ) -> HarnAgentsTaskStreamConfiguration {
-        let encodedTaskID = taskID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskID
-        let base = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return HarnAgentsTaskStreamConfiguration(
-            streamURL: URL(string: "\(base)/v1/tasks/\(encodedTaskID)/stream") ?? baseURL,
-            bearerToken: bearerToken,
-            protocolVersion: protocolVersion
-        )
-    }
-
     public static func sessionEventsStream(
         baseURL: URL,
         sessionID: String,
@@ -108,13 +93,8 @@ public final class HarnAgentsTaskStreamBridge: @unchecked Sendable {
         guard task == nil else { return }
         // Streaming is a product-owned background operation. Detachment keeps
         // caller task-local state (including XCTest issue capture) out of the
-        // long-lived reconnect loop while preserving its typed result for
-        // `waitUntilFinished()`.
+        // long-lived reconnect loop.
         task = Task.detached { [self] in try await run() }
-    }
-
-    public func waitUntilFinished() async throws {
-        try await task?.value
     }
 
     public func cancel() {

@@ -4,10 +4,6 @@ const VERIFICATION_MECHANISM_RECEIPT_SCHEMA: string = "burin.verification_mechan
 
 type VerificationMechanismReceiptExtra = {command?: string, detail?: string, path?: string, ...rest}
 
-pub fn verification_mechanism_receipt_schema() -> string {
-  return VERIFICATION_MECHANISM_RECEIPT_SCHEMA
-}
-
 pub fn emit_verification_mechanism_receipt(
   agent: HarnessAgent,
   session_id: string,

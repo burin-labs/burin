@@ -75,25 +75,11 @@ public enum DaemonMethod {
     /// multi-second wait inside `workspace/call`.
     public static let ready = "ready"
 
-    /// Block until the daemon's LSP warmup task has finished. Returns even if
-    /// some servers failed (their issues are surfaced via `status.lsp_issues`).
-    /// Separate from `ready` so the TUI can render a usable chat surface
-    /// while LSPs are still spinning up — and re-poll status when it returns.
-    public static let lspReady = "lsp_ready"
-
     /// Invoke a typed capability op against the workspace service.
     public static let workspaceCall = "workspace/call"
 
     /// Notify the workspace service that a file changed on disk.
     public static let fileChanged = "workspace/file_changed"
-
-    /// Return the generated provider/alias/model catalog as JSON. Backed by
-    /// BurinCore.ProviderRegistry so every frontend sees the same view.
-    public static let providersList = "providers/list"
-
-    /// Return the slash-command catalog as JSON. Backed by
-    /// BurinCore.SlashCommandRegistry.
-    public static let commandsList = "commands/list"
 }
 
 // MARK: - Paths

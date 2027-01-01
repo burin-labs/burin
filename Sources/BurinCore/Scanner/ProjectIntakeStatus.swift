@@ -210,16 +210,6 @@ public struct ProjectIntakeStatus: Codable, Equatable, Sendable {
         )
     }
 
-    public static func generatedContextDigestCount(projectRoot: String) -> Int {
-        let store = DirectoryMetadataStore.load(from: projectRoot)
-        return ContextDigestInventory.capture(projectRoot: projectRoot, metadataStore: store).freshCount
-    }
-
-    public static func staleGeneratedContextDigestCount(projectRoot: String) -> Int {
-        let store = DirectoryMetadataStore.load(from: projectRoot)
-        return ContextDigestInventory.capture(projectRoot: projectRoot, metadataStore: store).staleCount
-    }
-
     public static func contextDigestsAreReady(
         hasScanResult: Bool,
         metadataReadyState: String,
