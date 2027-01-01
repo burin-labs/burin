@@ -153,7 +153,7 @@ final class MainWindowChromeTests: XCTestCase {
         headersFillTitleBar: Bool = true, space: WindowButtonSpace = WindowButtonSpace()
     ) -> MainWindowChrome {
         MainWindowChrome(
-            representedPath: path, backgroundColor: color, headersFillTitleBar: headersFillTitleBar,
+            title: "Project", representedPath: path, backgroundColor: color, headersFillTitleBar: headersFillTitleBar,
             documents: documents, buttonSpace: space, conversation: conversation
         )
     }

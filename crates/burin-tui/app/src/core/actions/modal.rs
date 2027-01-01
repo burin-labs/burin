@@ -762,6 +762,7 @@ fn handle_github_login_choice(app: &mut App, allowed: bool) {
 }
 
 fn handle_workspace_trust_choice(app: &mut App, granted: bool, answered: bool) {
+    let was_trusted = app.project_programs_allowed();
     if granted || answered {
         let action = if granted { "grant" } else { "revoke" };
         let args = burin_tui_permissions::ActionArgs {
@@ -778,6 +779,7 @@ fn handle_workspace_trust_choice(app: &mut App, granted: bool, answered: bool) {
     }
     let read_only = burin_tui_permissions::workspace_is_untrusted_read_only(&app.project_root);
     app.announce_workspace_trust_state(read_only);
+    app.follow_workspace_trust(was_trusted);
 }
 
 fn handle_stop_card_choice(app: &mut App, transport: &dyn AcpClientTransport, option_id: &str) {

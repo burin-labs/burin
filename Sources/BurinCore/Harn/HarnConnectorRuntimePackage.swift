@@ -56,10 +56,13 @@ public final class HarnConnectorRuntimePackage: @unchecked Sendable {
         projectRoot: String,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         bundle: Bundle = BurinCoreResources.bundle,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        trustStore: WorkspaceTrustStore = .shared
     ) throws -> HarnConnectorRuntimePackage {
+        // The manifest can name connectors, so it counts once the folder is trusted.
         let project = URL(fileURLWithPath: projectRoot, isDirectory: true).standardizedFileURL
-        if fileManager.fileExists(atPath: project.appendingPathComponent("harn.toml").path) {
+        if fileManager.fileExists(atPath: project.appendingPathComponent("harn.toml").path),
+           trustStore.allowsProjectPrograms(in: project.path) {
             return Self(workingDirectory: project, stagedDirectory: nil, fileManager: fileManager)
         }
 

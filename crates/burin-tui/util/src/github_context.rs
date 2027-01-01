@@ -10,9 +10,10 @@ pub(crate) fn run_gh(project_root: &str, args: &[&str]) -> Result<String> {
         .chain(args.iter().copied())
         .collect::<Vec<_>>()
         .join(" ");
-    let output = crate::repo_command::repo_command(&binary)
+    let mut gh = crate::repo_command::repo_command(&binary);
+    crate::project_git::limit_project_git(&mut gh, project_root.as_ref());
+    let output = gh
         .args(args)
-        .current_dir(project_root)
         .output()
         .with_context(|| format!("run `{command}`"))?;
     if !output.status.success() {

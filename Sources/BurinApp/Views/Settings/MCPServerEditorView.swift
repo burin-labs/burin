@@ -9,6 +9,7 @@
 import SwiftUI
 
 struct MCPServerEditorView: View {
+    let projectRoot: String
     let onSave: (MCPServerConfig) -> Void
     let onCancel: () -> Void
 
@@ -17,9 +18,11 @@ struct MCPServerEditorView: View {
 
     init(
         config: MCPServerConfig,
+        projectRoot: String,
         onSave: @escaping (MCPServerConfig) -> Void,
         onCancel: @escaping () -> Void
     ) {
+        self.projectRoot = projectRoot
         self.onSave = onSave
         self.onCancel = onCancel
         _draft = State(initialValue: MCPServerEditorDraft(config: config))
@@ -190,7 +193,7 @@ struct MCPServerEditorView: View {
         isDiscovering = true
         Task {
             do {
-                let descriptor = try await MCPConnectionService.shared.discoverServer(url: url)
+                let descriptor = try await MCPConnectionService.shared.discoverServer(url: url, projectRoot: projectRoot)
                 await MainActor.run {
                     draft.applyDiscovery(descriptor)
                     isDiscovering = false

@@ -192,7 +192,9 @@ pub async fn bring_up_with_timeout(
             let mut params =
                 crate::run_authority::session_new_params_with_environment(project_root, policy);
             mount_additional_directories(&mut params, responder);
-            if config.workspace_checkpoint {
+            if config.workspace_checkpoint
+                && burin_tui_util::workspace_trust::allows_project_programs(project_root.as_ref())
+            {
                 params["workspaceCheckpoint"] = Value::Bool(true);
             }
             let new_id = transport.request("session/new", params)?;
@@ -241,7 +243,9 @@ pub async fn bring_up_with_timeout(
                 policy,
             );
             mount_additional_directories(&mut params, responder);
-            if config.workspace_checkpoint {
+            if config.workspace_checkpoint
+                && burin_tui_util::workspace_trust::allows_project_programs(project_root.as_ref())
+            {
                 params["workspaceCheckpoint"] = Value::Bool(true);
             }
             let load_id = transport.request(method::SESSION_LOAD, params)?;

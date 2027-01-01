@@ -28,44 +28,31 @@ extension EditorView {
             return
         }
 
-        if let oldWorkspace {
-            workspaceManager.save(state: currentWorkspaceState(), for: oldWorkspace)
-            ChatHistoryService.shared.flushPendingSave()
-        }
-
-        if oldRoot != nil {
-            resetEditorStateForWorkspaceSwitch()
-        }
-
-        isOpeningProject = newRoot != nil
-        defer { isOpeningProject = false }
+        if oldWorkspace != nil { ChatHistoryService.shared.flushPendingSave() }
+        leaveProjectTabs(of: oldWorkspace)
+        let opening = beginOpening(newRoot)
+        defer { finishOpening(opening) }
 
         await configureConversation()
-        guard fileSystem.workspace?.primary.path == newRoot else { return }
+        guard isStill(opening, newRoot) else { return }
         configuredConversationRoot = newRoot
         if let workspace = newWorkspace {
             await configureServices(for: workspace)
+            guard isStill(opening, newRoot) else { return }
             seedPendingHandoffIfNeeded(for: workspace)
         }
 
-        let shouldOpenTargetFileOnly = newRoot.map { root in
+        let isFileComing = newRoot.map { root in
             conversation.pendingSystemIntegrationAction?.action.opensSpecificFile(inProject: root) == true
         } ?? false
-        let restoredWorkspace = shouldOpenTargetFileOnly ? false : restoreWorkspaceState()
+        if let newRoot { bringBackProjectTabs(of: newRoot) }
         applyAutomationBootstrapIfNeeded()
-        if !shouldOpenTargetFileOnly && (!restoredWorkspace || (
-            selectedFilePath == nil &&
-            openTabPaths.isEmpty &&
-            activeCanvasId == nil &&
-            activeMultibufferId == nil &&
-            !isHomeTabActive
-        )) {
-            await openInitialProjectLandingIfNeeded()
-        }
+        if !isFileComing { await openInitialProjectLandingIfNeeded(opening, of: newRoot) }
+        guard isStill(opening, newRoot) else { return }
 
         if let newRoot {
             let left = await CrashCopies.shared.left(in: newRoot)
-            guard fileSystem.workspace?.primary.path == newRoot else { return }
+            guard isStill(opening, newRoot) else { return }
             recoverableFiles = left
             showRecoveryPrompt = !left.isEmpty
         }
@@ -89,6 +76,7 @@ extension EditorView {
         guard let workspace = fileSystem.workspace else { return }
         conversation.stopIfTrustWasTakenAway()
         await configureConversation()
+        guard fileSystem.workspace?.primary.path == workspace.primary.path else { return }
         await configureServices(for: workspace)
     }
 
@@ -106,6 +94,7 @@ extension EditorView {
         isHomeTabOpen = false
         isHomeTabActive = false
         dashboardHomeViewModel.configure(projectRoot: nil)
+        conversation.worktreeInfo = nil
         isEnriching = false
         dismissEnrichmentPrompt()
         enrichmentEstimate = nil
@@ -118,11 +107,11 @@ extension EditorView {
         let trustLevel = WorkspaceTrustStore.effectiveTrustLevel(projectRoot: root)
         gitService.refresh(projectRoot: root)
         projectState.configure(workspace: workspace)
+        MCPConfigStore.shared.reloadShownServers(of: root)
         if trustLevel.allowsProjectCapabilities {
             WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
         }
         TestRunnerService.shared.detectTestRunner(projectRoot: root)
-        MCPConfigStore.shared.loadFromConfigFile(projectRoot: root, workspaceTrust: trustLevel)
         await ChatHistoryService.shared.configure(projectRoot: root)
         guard fileSystem.workspace?.primary.path == root,
               ChatHistoryService.shared.projectRoot == root else { return }

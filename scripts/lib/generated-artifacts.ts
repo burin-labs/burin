@@ -111,7 +111,7 @@ export const GENERATED_ARTIFACTS: GeneratedArtifactGroup[] = [
     checkJobLabel: "ci-selection-closure",
   },
   {
-    generator: "scripts/host-core/build.sh",
+    generator: "make bindings",
     artifacts: [
       "Sources/BurinHostCoreBindings/BurinHostCoreBindings.swift",
       "Sources/BurinHostCoreFFI/BurinHostCoreFFI.h",
@@ -119,7 +119,7 @@ export const GENERATED_ARTIFACTS: GeneratedArtifactGroup[] = [
     ],
     checkJobLabel: null,
     unguardedReason:
-      "Every actual Swift build/test checks these projections against the pinned library and generator through scripts/host-core/build.sh; Harn lint does not compile Rust. Queries and --skip-build commands cannot supply build qualification.",
+      "The CI job that builds the host core regenerates these and fails on a difference; Harn lint does not compile Rust.",
   },
   {
     generator: "scripts/generate-harn-cargo-source.ts",

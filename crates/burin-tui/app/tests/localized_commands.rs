@@ -60,6 +60,7 @@ fn localized_commands_child() {
     let _git = burin_tui_util::test_env::isolated_git();
     let root = tempfile::tempdir().unwrap();
     common::init_seed_repo(root.path());
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&root.path().to_string_lossy());
     let flags_path = root.path().join("flags.local.json");
     let enabled: serde_json::Map<String, serde_json::Value> = LaunchSurface::ALL
         .iter()

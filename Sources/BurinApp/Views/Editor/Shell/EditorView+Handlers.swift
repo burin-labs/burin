@@ -363,11 +363,11 @@ extension EditorView {
             observeProjectBinding(workspace)
             submitAutomationPromptOnProjectOpen(workspace)
         }
-        .onChange(of: fileSystem.workspace) { _, newWorkspace in
-            Task { await handleWorkspaceChange(newWorkspace) }
+        .onChange(of: fileSystem.workspace) { oldWorkspace, newWorkspace in
+            Task { await handleWorkspaceChange(from: oldWorkspace, to: newWorkspace) }
         }
         .onChange(of: fileSystem.workspaceTrustLevel) { _, _ in
-            Task { await handleWorkspaceChange(fileSystem.workspace) }
+            Task { await handleWorkspaceChange(from: fileSystem.workspace, to: fileSystem.workspace) }
         }
         .onChange(in: secrets, of: \.anthropicAPIKey) { _ in Task { await configureConversation() } }
         .onChange(in: modelRegistry, of: \.selectedModelId) { _ in Task { await configureConversation() } }
@@ -391,6 +391,7 @@ extension EditorView {
     private func handleAgentModeOpenFile(_ notification: Notification) {
         guard let path = notification.userInfo?["filePath"] as? String else { return }
         disableAgentMode()
+        openFile(at: path)
         show(path, askedBy: notification)
     }
 

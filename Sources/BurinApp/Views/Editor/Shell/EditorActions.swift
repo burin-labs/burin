@@ -617,14 +617,39 @@ extension EditorView {
 
     func saveWorkspaceState() {
         guard let workspace = fileSystem.workspace else { return }
-        workspaceManager.save(state: currentWorkspaceState(), for: workspace)
+        // Until the last tabs are back, saving would lose them.
+        if restoredRoot == workspace.primary.path { workspaceManager.save(state: currentWorkspaceState(), for: workspace) }
         UnsavedChangesManager.shared.updateCrashCopies()
     }
 
-    func restoreWorkspaceState() -> Bool {
+    /// Keeps a project's tabs for next time and closes them.
+    func leaveProjectTabs(of workspace: Workspace?) {
+        if let workspace {
+            if restoredRoot == workspace.primary.path {
+                // At once, because this project may be the next one opened again.
+                workspaceManager.saveImmediately(state: currentWorkspaceState(), for: workspace)
+            }
+            resetEditorStateForWorkspaceSwitch()
+        }
+        restoredRoot = nil
+    }
+
+    /// Brings a project's last tabs back, once, however often and from whichever
+    /// mode it is opened. They come back behind what the user opened meanwhile.
+    func bringBackProjectTabs(of root: String) {
+        guard restoredRoot != root, fileSystem.workspace?.primary.path == root else { return }
+        restoreWorkspaceState()
+        restoredRoot = root
+        saveWorkspaceState()
+    }
+
+    private func restoreWorkspaceState() {
         guard let workspace = fileSystem.workspace,
-              let state = workspaceManager.load(for: workspace) else { return false }
+              let state = workspaceManager.load(for: workspace) else { return }
         let root = workspace.primary.path
+        // A file asked for from outside Burin opens right after this.
+        let isFileComing = conversation.pendingSystemIntegrationAction?.action.opensSpecificFile(inProject: root) == true
+        let canSelect = hasNothingOpen && !isFileComing
 
         paneSizes.fileTree = CGFloat(state.fileTreeWidth)
         paneSizes.assistant = CGFloat(state.llmPanelWidth)
@@ -637,7 +662,7 @@ extension EditorView {
         for path in state.openTabPaths {
             openFile(at: path)
         }
-        if let selected = state.selectedFilePath ?? state.openTabPaths.first {
+        if canSelect, let selected = state.selectedFilePath ?? state.openTabPaths.first {
             selectedFilePath = selected
         }
 
@@ -654,7 +679,7 @@ extension EditorView {
                 }
             }
             // Scroll the selected file to its saved cursor position
-            if let selected = selectedFilePath,
+            if canSelect, let selected = selectedFilePath,
                let line = state.tabState(for: selected)?.cursorPosition {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     NotificationCenter.default.post(
@@ -666,24 +691,24 @@ extension EditorView {
             }
         }
 
-        restoreCanvasState(from: state)
+        restoreCanvasState(from: state, canSelect: canSelect)
         if state.isHomeTabOpen == true {
             isHomeTabOpen = true
             dashboardHomeViewModel.configure(projectRoot: root)
-            if state.isHomeTabActive == true {
+            if canSelect, state.isHomeTabActive == true {
                 activateHomeDashboard()
             }
         }
-        return true
     }
 
-    func openInitialProjectLandingIfNeeded() async {
+    /// Meanwhile the person may open something, or another project, which has
+    /// nothing open either and must not get this one's file.
+    func openInitialProjectLandingIfNeeded(_ opening: UUID?, of root: String?) async {
         guard hasNothingOpen else { return }
 
-        if let preferred = await fileSystem.preferredLandingFilePath() {
-            // The scan yielded the main actor, so re-check that the user has
-            // not opened something in the meantime.
-            guard hasNothingOpen else { return }
+        let preferred = await fileSystem.preferredLandingFilePath()
+        guard isStill(opening, root), hasNothingOpen else { return }
+        if let preferred {
             openFile(at: preferred)
             selectedFilePath = preferred
             projectLandingSuggestions = []
@@ -691,7 +716,7 @@ extension EditorView {
         }
 
         let suggestions = await fileSystem.landingSuggestions(limit: 3)
-        guard hasNothingOpen else { return }
+        guard isStill(opening, root), hasNothingOpen else { return }
         projectLandingSuggestions = suggestions
     }
 
