@@ -27,6 +27,10 @@ final class TranscriptScrollFollower: ObservableObject {
     /// True from a resize until the end of its run-loop turn. SwiftUI also
     /// moves the offset in that turn, once it has measured the new rows.
     private var isResizing = false
+    /// Scrolls to a row, also one that is not laid out.
+    var scrollToRow: ((String) -> Void)?
+    /// The message being jumped to, and how many turns the list has to stay still.
+    private var jump: (row: String, turns: Int, start: TimeInterval)?
 
     func attach(to scrollView: NSScrollView) {
         guard self.scrollView !== scrollView else { return }
@@ -35,7 +39,10 @@ final class TranscriptScrollFollower: ObservableObject {
         scrollView.contentView.postsBoundsChangedNotifications = true
         scrollView.contentView.postsFrameChangedNotifications = true
         scrollView.documentView?.postsFrameChangedNotifications = true
-        observe(NSScrollView.willStartLiveScrollNotification, scrollView) { $0.isReaderScrolling = true }
+        observe(NSScrollView.willStartLiveScrollNotification, scrollView) {
+            $0.isReaderScrolling = true
+            $0.jump = nil
+        }
         observe(NSScrollView.didEndLiveScrollNotification, scrollView) {
             $0.isReaderScrolling = false
             $0.pinIfFollowing()
@@ -55,8 +62,39 @@ final class TranscriptScrollFollower: ObservableObject {
 
     /// Moves to the newest message and stays there.
     func follow() {
+        jump = nil
         if !isFollowing { isFollowing = true }
         pinIfFollowing()
+    }
+
+    /// SwiftUI scrolls to a far row by guessing the heights between, then measures
+    /// the rows it reached, which moves the list again. So ask until it stays still.
+    func jump(to row: String) {
+        if isFollowing { isFollowing = false }
+        jump = (row, Self.stillTurns, ProcessInfo.processInfo.systemUptime)
+        keepJumping()
+    }
+
+    private static let stillTurns = 5
+
+    private func keepJumping() {
+        guard let now = jump else { return }
+        // Keys and a plain mouse wheel scroll without announcing it.
+        if let event = NSApp.currentEvent, event.timestamp > now.start, [.keyDown, .scrollWheel].contains(event.type) {
+            jump = nil
+            return
+        }
+        let before = geometry
+        scrollToRow?(now.row)
+        scrollView?.window?.contentView?.layoutSubtreeIfNeeded()
+        let isStill = before.map { $0 == geometry } ?? false
+        jump?.turns = isStill ? now.turns - 1 : Self.stillTurns
+        if jump?.turns == 0 {
+            jump = nil
+            offsetChanged()
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.keepJumping() }
+        }
     }
 
     private func observe(
@@ -75,7 +113,7 @@ final class TranscriptScrollFollower: ObservableObject {
         })
     }
 
-    private struct Geometry {
+    private struct Geometry: Equatable {
         let offset: CGFloat
         /// The offset that shows the last line.
         let end: CGFloat
@@ -103,6 +141,7 @@ final class TranscriptScrollFollower: ObservableObject {
         guard !isPinning, let now = geometry else { return }
         let movedUp = now.offset < lastOffset - 0.5
         lastOffset = now.offset
+        guard jump == nil else { return }
         if now.end - now.offset <= Self.tolerance {
             if !isFollowing { isFollowing = true }
         } else if isReaderScrolling || !isResizing {
