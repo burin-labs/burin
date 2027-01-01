@@ -134,11 +134,11 @@ struct SymbolSearchView: View {
                         LazyVStack(spacing: 0) {
                             ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
                                 symbolRow(result, isSelected: index == selectedIndex)
-                                    .id(index)
-                                    .onTapGesture {
+                                    .rowButton {
                                         selectedIndex = index
                                         navigateToSelected()
                                     }
+                                    .id(index)
                             }
                         }
                     }
@@ -202,7 +202,6 @@ struct SymbolSearchView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
         .background(isSelected ? BurinColors.accent.opacity(0.8) : Color.clear)
-        .contentShape(Rectangle())
     }
 
     private func performSearch(_ query: String) {

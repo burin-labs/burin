@@ -708,39 +708,3 @@ public struct FlowConflictDecision: Codable, Equatable, Sendable {
         self.timestamp = timestamp
     }
 }
-
-// MARK: - Wire envelopes (notifications hub <-> bridge)
-
-/// `flow/slice_proposed` — Ship Captain publishes a brand-new candidate slice.
-public struct FlowSliceProposedEvent: Codable, Equatable, Sendable {
-    public let proposal: FlowSliceProposal
-    public init(proposal: FlowSliceProposal) {
-        self.proposal = proposal
-    }
-}
-
-/// `flow/slice_updated` — partial update for an existing proposal. Carries the
-/// full new state to keep the wire decoder simple.
-public struct FlowSliceUpdatedEvent: Codable, Equatable, Sendable {
-    public let proposal: FlowSliceProposal
-    public init(proposal: FlowSliceProposal) {
-        self.proposal = proposal
-    }
-}
-
-/// `flow/slice_withdrawn` — captain pulled the proposal (e.g. composing
-/// atoms invalidated it).
-public struct FlowSliceWithdrawnEvent: Codable, Equatable, Sendable {
-    public let sliceId: String
-    public let reason: String?
-
-    enum CodingKeys: String, CodingKey {
-        case sliceId = "slice_id"
-        case reason
-    }
-
-    public init(sliceId: String, reason: String? = nil) {
-        self.sliceId = sliceId
-        self.reason = reason
-    }
-}

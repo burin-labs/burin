@@ -41,7 +41,7 @@ struct AgentFollowView: View {
                 Section("Latest file") {
                     if let observation = state.currentObservation {
                         Button {
-                            state.open(observation)
+                            state.open(observation, isFromPerson: true)
                         } label: {
                             Label(observation.locationLabel, systemImage: "scope")
                         }
@@ -52,7 +52,7 @@ struct AgentFollowView: View {
                     Section("Recent files") {
                         ForEach(state.breadcrumbs.dropFirst().prefix(4)) { observation in
                             Button {
-                                state.open(observation)
+                                state.open(observation, isFromPerson: true)
                             } label: {
                                 Label(observation.locationLabel, systemImage: "doc.text")
                             }

@@ -93,9 +93,6 @@ enum BurinColors {
     /// Solid informational status (running, active, in progress, neutral notices).
     static var info: Color { roles.info.swiftUIColor }
 
-    /// Faint informational background for chips and callouts.
-    static var infoSubtle: Color { roles.info.swiftUIColor.opacity(0.10) }
-
     /// Solid success status.
     static var success: Color { roles.success.swiftUIColor }
 
@@ -125,9 +122,6 @@ enum BurinColors {
 
     /// Standard accent from the selected generated theme pack.
     static var accent: Color { roles.accent.swiftUIColor }
-
-    /// Complementary cool accent used in brand gradients and secondary emphasis.
-    static var accentSecondary: Color { roles.info.swiftUIColor }
 
     /// Subtle accent background (selected tabs, active indicators).
     static var accentSubtle: Color { accent.opacity(0.12) }
@@ -237,13 +231,5 @@ enum BurinColors {
 
         /// Solid removed marker for gutter glyphs.
         static var diffRemovedStrong: NSColor { roles.danger.nsColor }
-
-        /// Conflict marker line color in the merge editor.
-        static var conflictMarker: NSColor { roles.warning.nsColor }
-
-        /// Conflict marker line background in the merge editor.
-        static var conflictMarkerBackground: NSColor {
-            roles.warning.nsColor.withAlphaComponent(0.12)
-        }
     }
 }

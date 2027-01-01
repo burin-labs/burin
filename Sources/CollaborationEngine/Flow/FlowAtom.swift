@@ -2,7 +2,6 @@ import Foundation
 import Crypto
 
 public enum FlowAtomBuildError: Error, Sendable {
-    case invalidCharacterOffset
     case invalidAtomId(String)
 }
 
@@ -20,41 +19,6 @@ public struct FlowTextOp: Codable, Equatable, Sendable {
         self.kind = kind
         self.offset = offset
         self.content = content
-    }
-
-    public static func insert(
-        in document: String,
-        atCharacterOffset offset: Int,
-        content: String
-    ) throws -> FlowTextOp {
-        FlowTextOp(
-            kind: .insert,
-            offset: try byteOffset(in: document, atCharacterOffset: offset),
-            content: content
-        )
-    }
-
-    public static func delete(in document: String, atCharacterOffset offset: Int, length: Int) throws -> FlowTextOp {
-        guard length >= 0 else { throw FlowAtomBuildError.invalidCharacterOffset }
-        let start = try stringIndex(in: document, atCharacterOffset: offset)
-        let end = try stringIndex(in: document, atCharacterOffset: offset + length)
-        return FlowTextOp(
-            kind: .delete,
-            offset: UInt64(document[..<start].utf8.count),
-            content: String(document[start..<end])
-        )
-    }
-
-    static func byteOffset(in document: String, atCharacterOffset offset: Int) throws -> UInt64 {
-        let index = try stringIndex(in: document, atCharacterOffset: offset)
-        return UInt64(document[..<index].utf8.count)
-    }
-
-    private static func stringIndex(in document: String, atCharacterOffset offset: Int) throws -> String.Index {
-        guard offset >= 0, offset <= document.count else {
-            throw FlowAtomBuildError.invalidCharacterOffset
-        }
-        return document.index(document.startIndex, offsetBy: offset)
     }
 }
 
@@ -167,30 +131,6 @@ public struct FlowAtom: Codable, Equatable, Sendable {
         self.signature = try signer.sign(atomId: idBytes)
     }
 
-    public static func fromYATAInsert(
-        documentBefore: String,
-        characterOffset: Int,
-        text: String,
-        context: FlowAtomBuildContext,
-        signer: FlowAtomSigner = .shared
-    ) throws -> FlowAtomEvent {
-        let op = try FlowTextOp.insert(in: documentBefore, atCharacterOffset: characterOffset, content: text)
-        let atom = try FlowAtom(ops: [op], parents: context.parents, provenance: context.provenance, signer: signer)
-        return FlowAtomEvent(path: context.path, siteId: context.siteId, atom: atom)
-    }
-
-    public static func fromYATADelete(
-        documentBefore: String,
-        characterOffset: Int,
-        length: Int,
-        context: FlowAtomBuildContext,
-        signer: FlowAtomSigner = .shared
-    ) throws -> FlowAtomEvent {
-        let op = try FlowTextOp.delete(in: documentBefore, atCharacterOffset: characterOffset, length: length)
-        let atom = try FlowAtom(ops: [op], parents: context.parents, provenance: context.provenance, signer: signer)
-        return FlowAtomEvent(path: context.path, siteId: context.siteId, atom: atom)
-    }
-
     private static func validateAtomId(_ id: String) throws {
         guard id.count == 64, id.allSatisfy(\.isHexDigit) else {
             throw FlowAtomBuildError.invalidAtomId(id)
@@ -234,20 +174,6 @@ public struct FlowAtom: Codable, Equatable, Sendable {
             data.append(0)
         }
         return data
-    }
-}
-
-public struct FlowAtomBuildContext: Equatable, Sendable {
-    public let path: String
-    public let siteId: String
-    public let provenance: FlowProvenance
-    public let parents: [String]
-
-    public init(path: String, siteId: String, provenance: FlowProvenance, parents: [String] = []) {
-        self.path = path
-        self.siteId = siteId
-        self.provenance = provenance
-        self.parents = parents
     }
 }
 

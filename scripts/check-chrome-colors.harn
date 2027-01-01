@@ -96,11 +96,6 @@ const CONTENT_ALLOWLIST = [
     reason:
       "The canvas drawing surface renders the same chalkboard-and-paper illustration as its bezel.",
   },
-  {
-    path: "Sources/BurinApp/Views/Canvas/CanvasNSView+TextEditing.swift",
-    category: "authored-illustration",
-    reason: "The inline canvas text field sits on the paper illustration and matches its material.",
-  },
 ]
 
 // What a green result does NOT establish. Reported alongside the scanned-file
