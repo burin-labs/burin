@@ -427,7 +427,7 @@ let keyCodes: [String: CGKeyCode] = [
     "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25,
     "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "return": 36,
     "l": 37, "j": 38, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, "tab": 48,
-    " ": 49, "`": 50, "delete": 51, "escape": 53, "down": 125, "up": 126
+    " ": 49, "`": 50, "delete": 51, "escape": 53, "f5": 96, "f9": 101, "down": 125, "up": 126
 ]
 let modifierFlags: [String: CGEventFlags] = [
     "cmd": .maskCommand, "shift": .maskShift, "option": .maskAlternate, "ctrl": .maskControl
@@ -684,11 +684,19 @@ final class Session {
         } else {
             let at = try point(command["click"], in: frame)
             mouse(.mouseMoved, at)
-            usleep(50_000)
+            usleep(UInt32((command["rest_ms"] as? Double ?? 50) * 1_000))
             start = nowNs()
             mouse(.leftMouseDown, at)
-            usleep(40_000)
-            mouse(.leftMouseUp, at)
+            let hold = command["hold_ms"] as? Double ?? 40, drift = command["drift"] as? Double ?? 0
+            if drift > 0 {  // A hand moves a little while it presses.
+                usleep(UInt32(hold * 500))
+                mouse(.leftMouseDragged, CGPoint(x: at.x + drift, y: at.y))
+                usleep(UInt32(hold * 500))
+                mouse(.leftMouseUp, CGPoint(x: at.x + drift, y: at.y))
+            } else {
+                usleep(UInt32(hold * 1_000))
+                mouse(.leftMouseUp, at)
+            }
         }
         if command["measure"] as? Bool == false {
             usleep(200_000)
@@ -699,7 +707,7 @@ final class Session {
             throw Failure("the input changed nothing on screen in \(Int(timeout)) ms")
         }
         // A reply that is still arriving never settles.
-        if command["settle"] as? Bool == false { return ["first_ms": ms(start, first.ns)] }
+        if command["settle"] as? Bool == false { return ["first_ms": ms(start, first.ns), "pressed_ns": start] }
         // The tab strip can change and go still well before the text arrives,
         // so the text is waited for first.
         var filled: Change?
@@ -714,7 +722,7 @@ final class Session {
         }
         let settled = try settle(watcher, after: filled?.ns ?? start, quietMs: command["quiet_ms"] as? Double ?? 400, timeoutMs: max(timeout, 30_000))
         _ = try checkedWindow()
-        var shown = ["first_ms": ms(start, first.ns), "settle_ms": ms(start, settled)]
+        var shown: [String: Any] = ["first_ms": ms(start, first.ns), "settle_ms": ms(start, settled), "pressed_ns": start]
         if let filled { shown["text_ms"] = ms(start, filled.ns) }
         return shown
     }
@@ -861,7 +869,8 @@ final class Session {
         }
         _ = try checkedWindow()
         let shown = watcher.contentChanges(since: start).map(\.ns).filter { $0 <= end }
-        guard shown.count >= 5 else { throw Failure("only \(shown.count) frames changed while the app was watched") }
+        // A reader away from the end should see nothing move, so few frames can be right.
+        guard shown.count >= 5 || command["may_be_still"] as? Bool == true else { throw Failure("only \(shown.count) frames changed while the app was watched") }
         // Both ends count, so a freeze at either one stays in the record.
         let times = [start] + shown + [end]
         return ["gaps_ms": zip(times, times.dropFirst()).map { ms($0, $1) }, "duration_ms": ms(start, end), "answer_ms": answers]
@@ -899,7 +908,7 @@ final class Session {
     /// The start of that view's text, and its label.
     func textAt(_ command: [String: Any]) throws -> [String: Any] {
         guard let view = try textView(at: command), let length = read(view, kAXNumberOfCharactersAttribute) as? Int else { return [:] }
-        var range = CFRange(location: 0, length: min(length, 200)), text: CFTypeRef?
+        var range = CFRange(location: 0, length: min(length, command["count"] as? Int ?? 200)), text: CFTypeRef?
         AXUIElementCopyParameterizedAttributeValue(view, kAXStringForRangeParameterizedAttribute as CFString, AXValueCreate(.cfRange, &range)!, &text)
         return ["text": text as? String ?? "", "label": read(view, kAXDescriptionAttribute) as? String ?? ""]
     }
@@ -991,7 +1000,17 @@ final class Session {
             for child in read(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] { walk(child, area) }
         }
         guard let main = read(AXUIElementCreateApplication(pid), kAXMainWindowAttribute) else { throw Failure("the app exposes no main window") }
-        walk(main as! AXUIElement, nil)
+        if command["dialog"] as? Bool == true {  // A question, wherever it is: a window of its own, or on any window.
+            for one in read(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement] ?? [] {
+                if read(one, kAXModalAttribute) as? Bool == true || read(one, kAXSubroleAttribute) as? String == kAXDialogSubrole { walk(one, nil) }
+                for sheet in read(one, kAXChildrenAttribute) as? [AXUIElement] ?? [] where read(sheet, kAXRoleAttribute) as? String == kAXSheetRole { walk(sheet, nil) }
+            }
+        } else if command["sheet"] as? Bool == true {
+            let sheets = (read(main as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement] ?? []).filter { read($0, kAXRoleAttribute) as? String == kAXSheetRole }
+            for sheet in sheets { walk(sheet, nil) }
+        } else {
+            walk(main as! AXUIElement, nil)
+        }
         guard visited <= 20_000 else { throw Failure("the accessibility tree is too large to read whole") }
         var reply: [String: Any] = ["found": found.map(\.entry)]
         if let action = command["action"] as? String {
@@ -1084,10 +1103,110 @@ final class Session {
         return ["windows": all.count, "dialogs": all.filter { read($0, kAXModalAttribute) as? Bool == true || read($0, kAXSubroleAttribute) as? String == kAXDialogSubrole }.count]
     }
 
+    /// The menu items that Command and a letter stand for, and whether each is on.
+    func shortcut(_ command: [String: Any]) -> [String: Any] {
+        var items: [String] = []
+        func walk(_ element: AXUIElement, _ depth: Int) {
+            if read(element, kAXMenuItemCmdCharAttribute) as? String == command["letter"] as? String,
+               (read(element, kAXMenuItemCmdModifiersAttribute) as? Int ?? -1) == 0 {
+                items.append("\(read(element, kAXTitleAttribute) as? String ?? "?") (\(read(element, kAXEnabledAttribute) as? Bool == true ? "on" : "off"))")
+            }
+            if depth < 4 { for child in read(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] { walk(child, depth + 1) } }
+        }
+        if let bar = read(AXUIElementCreateApplication(pid), kAXMenuBarAttribute) { walk(bar as! AXUIElement, 0) }
+        return ["items": items]
+    }
+
+    /// Chooses a menu item by its title, wherever it is in the menu bar.
+    func menu(_ command: [String: Any]) throws -> [String: Any] {
+        let title = command["title"] as? String ?? ""
+        func find(_ element: AXUIElement, _ depth: Int) -> AXUIElement? {
+            if read(element, kAXRoleAttribute) as? String == kAXMenuItemRole, (read(element, kAXTitleAttribute) as? String)?.hasPrefix(title) == true { return element }
+            guard depth < 6 else { return nil }
+            for child in read(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] { if let found = find(child, depth + 1) { return found } }
+            return nil
+        }
+        guard let bar = read(AXUIElementCreateApplication(pid), kAXMenuBarAttribute), let item = find(bar as! AXUIElement, 0) else { throw Failure("no menu item is called \(title)") }
+        guard read(item, kAXEnabledAttribute) as? Bool == true else { throw Failure("the menu item \(title) is off") }
+        AXUIElementPerformAction(item, kAXPressAction as CFString)
+        usleep(500_000)
+        return [:]
+    }
+
+    /// Moves the pointer back and forth over the editor at 120 moves a second,
+    /// as a hand does. The reply says what that cost the app.
+    func sweep(_ command: [String: Any]) throws -> [String: Any] {
+        let frame = try checkedWindow(), from = try point(command["from"], in: frame), to = try point(command["to"], in: frame)
+        mouse(.mouseMoved, from)
+        usleep(700_000)
+        let moves = command["moves"] as? Int ?? 480, before = try usage(pid), start = nowNs()
+        for move in 1...moves {
+            let along = Double(move % 240) / 120, part = along <= 1 ? along : 2 - along
+            mouse(.mouseMoved, CGPoint(x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part))
+            let due = start + UInt64(move) * 8_333_333
+            if nowNs() < due { usleep(UInt32((due - nowNs()) / 1_000)) }
+        }
+        let after = try usage(pid)
+        return ["cpu_s": (after["cpu_s"] as? Double ?? 0) - (before["cpu_s"] as? Double ?? 0), "seconds": ms(start, nowNs()) / 1_000, "moves": moves]
+    }
+
+    /// Brings another of the app's windows to the front, by its place in the
+    /// app's own list, which runs from front to back.
+    func raise(_ command: [String: Any]) throws -> [String: Any] {
+        guard let all = read(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement],
+              let index = command["index"] as? Int, all.indices.contains(index) else { throw Failure("there is no such window") }
+        AXUIElementPerformAction(all[index], kAXRaiseAction as CFString)
+        AXUIElementSetAttributeValue(all[index], kAXMainAttribute as CFString, kCFBooleanTrue)
+        usleep(700_000)
+        return [:]
+    }
+
+    /// Ends the app as a crash would: no warning, and nothing else is told.
+    /// What it had started is ended a second later, so the next run is clean.
+    func crash() throws -> [String: Any] {
+        guard pid > 0 else { throw Failure("no app launched") }
+        watcher?.stop()
+        watcher = nil
+        let tree = processTree(pid), app = pid
+        kill(app, SIGKILL)
+        let deadline = nowNs() + 5_000_000_000
+        while kill(app, 0) == 0, nowNs() < deadline { usleep(20_000) }
+        guard kill(app, 0) != 0 else { throw Failure("the app outlived SIGKILL") }
+        usleep(1_000_000)
+        for one in tree where one != app { kill(one, SIGKILL) }
+        pid = 0
+        return [:]
+    }
+
     func still(_ command: [String: Any]) throws -> [String: Any] {
         _ = try live().settle(after: nowNs() - 1, quietMs: command["quiet_ms"] as? Double ?? 1_000,
                               timeoutMs: command["timeout_ms"] as? Double ?? 30_000)
         return [:]
+    }
+
+    /// Presses keys one after another without waiting for the app, `gap_ms`
+    /// apart, and says how long after the first one the last went down.
+    func keys(_ command: [String: Any]) throws -> [String: Any] {
+        _ = try checkedWindow()
+        let chords = command["keys"] as? [String] ?? [], gap = command["gap_ms"] as? Double ?? 100
+        var pressed: [UInt64] = []
+        for (number, chord) in chords.enumerated() {
+            if number > 0 { usleep(UInt32(gap * 1_000)) }
+            pressed.append(try press(chord))
+        }
+        return ["between_ms": ms(pressed.first ?? 0, pressed.last ?? 0)]
+    }
+
+    /// Drives an app that something else started.
+    func adopt(_ command: [String: Any]) throws -> [String: Any] {
+        guard let path = command["app"] as? String, let executable = Bundle(path: path)?.executableURL?.resolvingSymlinksInPath(),
+              let app = NSWorkspace.shared.runningApplications.first(where: { $0.executableURL?.resolvingSymlinksInPath() == executable }) else { throw Failure("the app is not running") }
+        let watcher = ScreenWatcher()
+        try watcher.start()
+        (self.watcher, pid) = (watcher, app.processIdentifier)
+        app.activate()
+        usleep(1_000_000)
+        return ["pid": pid]
     }
 
     func quit() -> [String: Any] {
@@ -1110,6 +1229,8 @@ final class Session {
         switch command["do"] as? String {
         case "host": return hostState()
         case "launch": return try launch(command)
+        case "adopt": return try adopt(command)
+        case "keys": return try keys(command)
         case "frame": return try frame(command)
         case "single": return try single(command)
         case "act": return try act(command)
@@ -1141,6 +1262,12 @@ final class Session {
         case "dialogs": return try dialogs()
         case "usage": return try usage(pid)
         case "png": try live().savePNG(command["path"] as? String ?? ""); return [:]
+        case "raise": return try raise(command)
+        case "crash": return try crash()
+        case "shortcut": return shortcut(command)
+        case "menu": return try menu(command)
+        case "sweep": return try sweep(command)
+        case "alive": return ["alive": pid > 0 && kill(pid, 0) == 0]
         case "quit": return quit()
         default: throw Failure("unknown command")
         }

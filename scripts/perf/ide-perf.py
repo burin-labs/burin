@@ -21,6 +21,7 @@ Burin, one agent turn started through the app's own automation hook.
 """
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -28,6 +29,7 @@ import os
 import platform
 import plistlib
 import random
+import re
 import shlex
 import shutil
 import statistics
@@ -48,7 +50,7 @@ MODEL_PORT = 18434
 # The middle of the editor's text, as window fractions: left, top, right, bottom.
 # From the window's top left, in points: past the round buttons, to the sidebar's edge.
 TITLE_ICONS, TITLE_TOLERANCE = [74, 2, 236, 36], 20
-STANDING = ("title_", "open_folder_", "outline_follows_edits")
+STANDING = ("title_", "open_folder_", "outline_follows_edits", "after_switch_")
 OUTLINE_ROWS = [0.01, 0.58, 0.16, 0.95]
 PANELS = {"showFileSidebar": True, "showLLMPanel": True, "showTerminal": True, "showDebugBar": True, "showSessionPane": False,
           "fileTreePosition": "left", "llmPanelPosition": "right", "terminalPosition": "bottom", "bottomPanelSelectedTab": "terminal",
@@ -64,6 +66,7 @@ KEYMAPS = {
     # Command-B is Burin's assistant panel. Builds before the native window have
     # no shortcut for the file sidebar, so that toggle is invalid on them.
     "burin": {**COMMON, "sidebar": "cmd+ctrl+s", "assistant": "cmd+b", "terminal": "cmd+`", "chat": "cmd+l", "chat_at": [0.86, 0.4],
+              "chat_box": [0.85, 0.87],  # Clicked, as on some builds the shortcut leaves the keys elsewhere.
               "project_window": "first"},
     "vscode": {**COMMON, "sidebar": "cmd+b", "terminal": "ctrl+`"},
     "zed": {**COMMON, "sidebar": "cmd+option+b", "terminal": "ctrl+`", "trust": "ctrl+cmd+s"},
@@ -82,6 +85,7 @@ KEYMAPS = {
 # A large file can repaint some 3 seconds after it first looks finished, so a
 # shorter wait would record either time by chance.
 OPEN_QUIET_MS = 4_000
+PERSON_PAUSE = 2  # Seconds between two switches.
 NO_REPLY = "the agent's reply never reached the conversation log"
 TEXT_SCENARIOS = ["launch_warm", "idle_empty", "open_small", "open_large", "type_small", "type_large", "scroll_editor", "idle_loaded"]
 
@@ -333,6 +337,11 @@ def prepare_burin_home(home, *projects):
     (home / "config" / "burin" / "wizard-completed").write_text(f"completed_at={stamp}\n")
 
 
+def remember_projects(home, *projects):
+    """Puts projects in Burin's Recent Projects menu, before a launch."""
+    (home / "recent-projects.json").write_text(json.dumps([{"path": str(project.resolve()), "name": project.name, "lastOpened": "2026-01-01T00:00:00Z"} for project in projects]))
+
+
 # -------------------------------------------------------------------- trial
 
 class Trial:
@@ -554,6 +563,27 @@ class Trial:
                     times.setdefault(f"to_{front[:-2]}_{key}", []).append(value)
         return times
 
+    def switch_small(self):
+        """The headline switch: between two small files, after a pause like a
+        person's. Right after other work the processor still runs fast, and a
+        large file leaves work behind, so neither stands for everyday use."""
+        if not self.keys.get("next_tab"):
+            raise Invalid(f"unsupported: the {self.options.keymap} keymap has no next_tab key")
+        files, times = ("second.c", "small.c"), {}
+        for name in files:
+            self.open_file(name, quiet_ms=OPEN_QUIET_MS)
+        front = files[1]
+        for _ in range(16):
+            time.sleep(PERSON_PAUSE)
+            shown = self.driver("act", key=self.keys["next_tab"], min_area=0.02, text_area=EDITOR_TEXT)
+            before, front = front, self.in_front(*files)
+            if front == before:
+                raise Invalid(f"{front} was still in front after the next-tab key")
+            for key, value in shown.items():
+                if key.endswith("_ms"):
+                    times.setdefault(key, []).append(value)
+        return times
+
     def switch_tabs_no_sidebar(self):
         """Without the file tree and the symbol outline below it."""
         self.driver("act", key=self.keys["sidebar"], min_area=0.05)
@@ -736,12 +766,12 @@ class Trial:
         finally:
             self.stop_model()
 
-    def relaunch(self, *args):
+    def relaunch(self, *args, scroll_bars=("-AppleShowScrollBars", "Always")):
         """A fresh start with first-run state, for a closer look by name. The
         arguments hold for this launch only and change no saved setting."""
         self.driver("quit")
         prepare_burin_home(self.work / "home", self.project, self.work / "other-project")
-        self.launch(args=["-AppleShowScrollBars", "Always", *args])
+        self.launch(args=[*scroll_bars, *args])
         self.driver("frame", size=WINDOW)
         self.open_project()
         self.driver("frame", size=WINDOW)
@@ -983,10 +1013,740 @@ class Trial:
                     break  # Nothing after this would mean anything.
             for _ in word:
                 self.driver("act", key="delete", measure=False)
+            self.driver("act", key="escape", measure=False)  # A completion list left open would cover the next file.
             self.driver("act", key=self.keys["save"], measure=False)
         if wrong:
             raise Invalid("; ".join(wrong))
         return {}
+
+    # Crash recovery. Two small projects, whose files have different names, so
+    # that a text offered for the wrong project shows.
+    PROMPT = "Recover unsaved changes?"
+    COPY_INTERVAL = 5  # Seconds; the shortest Burin offers.
+
+    def crash_recovery(self):
+        """Kills Burin with unsaved text in two windows, and checks what each
+        project offers, what restoring gives, and that no project is written to."""
+        self.wrong, self.project_before = [], self.project
+        one, two = (self.work / f"recovery-{name}" for name in ("one", "two"))
+        try:
+            self.recover_two_projects(one, two)
+            self.recover_in_two_windows(one)
+        finally:
+            self.project = self.project_before
+        if self.wrong:
+            raise Invalid("; ".join(self.wrong))
+        return {}
+
+    def recovery_folders(self, *folders):
+        self.driver("quit")
+        for number, folder in enumerate(folders):
+            shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir()
+            (folder / f"{folder.name[9:]}.c").write_text(c_source(60, 900_010 + number))
+            (folder / f"other-{folder.name[9:]}.txt").write_text(f"The other file of {folder.name}.\n")
+        prepare_burin_home(self.work / "home", *folders)
+        return {folder: self.contents(folder) for folder in folders}
+
+    @staticmethod
+    def contents(folder):
+        return {str(path.relative_to(folder)): path.read_text(errors="replace") if path.is_file() else None for path in sorted(folder.rglob("*"))}
+
+    def note(self, right, what, detail=""):
+        print(f"    {'right' if right else 'WRONG'}: {what}{': ' + str(detail) if detail and not right else ''}", file=sys.stderr, flush=True)
+        if not right:
+            self.wrong.append(what + (f" ({detail})" if detail else ""))
+        return right
+
+    def recovery_picture(self, name):
+        self.driver("png", path=str(self.options.out / f"{self.label}-recovery-{name}.png"))
+
+    def launch_for_recovery(self):
+        self.driver("quit")
+        self.launch(args=["-burin_autoSaveInterval", str(self.COPY_INTERVAL)])
+        self.driver("frame", size=WINDOW)
+
+    def shows(self, folder):
+        return bool(self.driver("labelled", prefix=f"other-{folder.name[9:]}.txt")["found"])
+
+    def answer_open_panel(self, folder):
+        self.driver("act", key="cmd+shift+g", measure=False)
+        time.sleep(1)
+        self.driver("act", text=str(folder).lower(), measure=False)
+        time.sleep(1)
+        for _ in range(2):  # The path, then the dialog.
+            self.driver("act", key="return", measure=False)
+            time.sleep(1)
+        time.sleep(3)
+
+    def open_two_windows(self, first, second):
+        """One window on each folder. Some builds ask both windows for a folder,
+        so if answering the first question does not do it, the second is tried."""
+        for answer in (1, 2):
+            self.launch_for_recovery()
+            self.driver("act", open=str(first), min_area=0.02, timeout_ms=60_000)
+            time.sleep(8)
+            if self.driver("dialogs")["windows"] != 2:
+                raise Invalid("opening a folder did not leave two windows, so nothing was tested")
+            if self.shows(first):
+                self.driver("raise", index=1)  # The empty one.
+            self.driver("frame", size=WINDOW)
+            self.driver("act", key="cmd+o", measure=False)
+            time.sleep(2)
+            for question in (1, 2):
+                if not self.driver("dialogs")["dialogs"]:
+                    break
+                if question == answer:
+                    self.answer_open_panel(second)
+                else:
+                    self.driver("act", key="escape", measure=False)
+                    time.sleep(2)
+            time.sleep(5)
+            seen = []
+            for _ in range(2):
+                seen.append({folder for folder in (first, second) if self.shows(folder)})
+                self.driver("raise", index=1)
+            if first != second and sorted(map(len, seen)) == [1, 1] and seen[0] != seen[1] or first == second and all(seen):
+                return
+        self.recovery_picture("setup")
+        raise Invalid("could not get one window on each folder, so nothing was tested")
+
+    def to_window(self, folder):
+        for _ in range(2):
+            if self.shows(folder):
+                self.driver("frame", size=WINDOW)
+                self.project = folder
+                return
+            self.driver("raise", index=1)
+        raise Invalid(f"no window shows {folder.name}")
+
+    def editor_text(self):
+        self.driver("hover", at=self.keys["chat_at"])  # Or a tip about the code can lie where the text is read.
+        return self.driver("text_at", at=self.keys["editor_at"], count=1_000_000).get("text")
+
+    def still_edited(self, edited):
+        """The edit is still there, once nothing lies over the editor."""
+        if not self.alive():
+            return False
+        if self.question(1):  # Burin's known second request for a folder.
+            print("      something still lies over the editor; pressing Escape", file=sys.stderr, flush=True)
+            self.driver("act", key="escape", measure=False)
+            time.sleep(1)
+        return self.editor_text() == edited
+
+    FIRST_LINE = [0.3, 0.088]  # A new file has only this, and a click below it does not reach the editor.
+
+    def leave_unsaved(self, folder, word):
+        """Unsaved text in a file and in an untitled one; returns both texts."""
+        name = f"{folder.name[9:]}.c"
+        self.open_file(name, quiet_ms=1_000)
+        self.place_caret(self.line_at(17))
+        self.driver("act", text=word, measure=False)
+        self.driver("act", key="escape", measure=False)
+        edited = self.editor_text()
+        if not inserted_once((folder / name).read_text(), edited or "", word):
+            raise Invalid("the text typed into the file is not in the editor, so nothing was tested")
+        self.driver("menu", title="New File")  # Command-N opens a window instead: two menu items have it.
+        time.sleep(1)
+        self.driver("act", click=self.FIRST_LINE, measure=False)
+        self.driver("act", text="untitled" + word, measure=False)
+        self.driver("act", key="escape", measure=False)
+        if self.editor_text() != "untitled" + word:
+            raise Invalid(f"the untitled file holds {(self.editor_text() or '')[:60]!r}, not what was typed")
+        return {name: edited, "Untitled": "untitled" + word}
+
+    def crash_now(self, what):
+        time.sleep(self.COPY_INTERVAL + 3)
+        self.recovery_picture(f"{what}-before-the-kill")
+        self.driver("crash")
+        copies = sorted((self.work / "home" / "recovery").rglob("*.burin-unsaved"))
+        print(f"    {len(copies)} copies in Burin's own folder after the kill", file=sys.stderr, flush=True)
+
+    def offered(self, seconds=20):
+        """The rows of the recovery prompt in the front window; None without one."""
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            labels = [item["label"] for item in self.driver("labelled", prefix="", sheet=True)["found"]]
+            if self.PROMPT in labels:
+                # A row's label is its name, its place and any warning.
+                return sorted({label for label in labels if re.match(r"(Untitled[^ ,]*|[\w-]+\.(c|txt)), ", label)})
+            time.sleep(0.5)
+        return None
+
+    def open_texts(self):
+        """The whole text of every open tab."""
+        texts = []
+        for _ in range(6):
+            time.sleep(1)
+            texts.append(self.editor_text())
+            self.driver("act", key=self.keys["next_tab"], measure=False)
+        return texts
+
+    def recover_two_projects(self, one, two):
+        before = self.recovery_folders(one, two)
+        self.open_two_windows(one, two)
+        typed = {}
+        for folder, word in ((one, "zqalpha"), (two, "zqbravo")):
+            self.to_window(folder)
+            typed[folder] = self.leave_unsaved(folder, word)
+        self.open_file("other-two.txt", quiet_ms=1_000)  # In the second window.
+        self.crash_now("two-projects")
+        for folder in (one, two):
+            self.note(self.contents(folder) == before[folder], f"nothing was written in {folder.name} before the kill",
+                      sorted(set(self.contents(folder)) ^ set(before[folder])) or "a file changed")
+        newer = before[two]["two.c"] + "/* Newer, from outside. */\n"
+        (two / "two.c").write_text(newer)
+        before[two]["two.c"] = newer
+        for folder in (one, two):
+            self.project = folder
+            self.launch_for_recovery()
+            self.open_project()
+            self.driver("frame", size=WINDOW)
+            rows = self.offered()
+            self.recovery_picture(f"{folder.name}-prompt")
+            if not self.note(rows is not None, f"{folder.name} offers its unsaved text"):
+                continue
+            names = sorted(row.split(",")[0] for row in rows)
+            self.note(names == sorted(typed[folder]), f"{folder.name} offers exactly its own two texts", names)
+            warned = [row.split(",")[0] for row in rows if "has changed since" in row]
+            self.note(warned == (["two.c"] if folder == two else []), f"{folder.name} says which file changed on disk", warned)
+            self.driver("act", key="return", measure=False)
+            time.sleep(3)
+            texts = self.open_texts()
+            self.recovery_picture(f"{folder.name}-restored")
+            for name, text in typed[folder].items():
+                self.note(text in texts, f"{folder.name}: {name} has the typed text again")
+            if folder == two and typed[two]["two.c"] in texts:
+                self.driver("act", key=self.keys["next_tab"], measure=False)
+                for _ in range(6):
+                    time.sleep(1)
+                    if self.editor_text() == typed[two]["two.c"]:
+                        break
+                    self.driver("act", key=self.keys["next_tab"], measure=False)
+                self.driver("act", click=self.keys["editor_at"], measure=False)
+                self.driver("act", key="cmd+z", measure=False)
+                time.sleep(1)
+                self.note(self.editor_text() == newer, "Undo after restoring brings back the newer text")
+            self.note(self.contents(folder) == before[folder], f"nothing was written in {folder.name} while restoring",
+                      sorted(set(self.contents(folder)) ^ set(before[folder])) or "a file changed")
+
+    def recover_in_two_windows(self, one):
+        before = self.recovery_folders(one)
+        self.open_two_windows(one, one)
+        self.to_window(one)
+        self.leave_unsaved(one, "zqcharlie")
+        self.crash_now("one-project")
+        self.open_two_windows(one, one)
+        prompts = []
+        for _ in range(2):
+            prompts.append(self.offered(5) is not None)
+            self.driver("raise", index=1)
+        if not self.note(all(prompts), "both windows on one project offer the text", prompts):
+            return
+        self.driver("act", key="return", measure=False)
+        time.sleep(3)
+        self.driver("raise", index=1)
+        self.recovery_picture("other-window-after-the-answer")
+        self.note(self.offered(2) is None, "answering in one window closes the prompt in the other")
+        self.note(self.contents(one) == before[one], "nothing was written in the project with two windows",
+                  sorted(set(self.contents(one)) ^ set(before[one])) or "a file changed")
+
+    LIST_AT = [0.45, 0.4]  # Under the list that "mal" on line 17 brings up, and in the text when there is none.
+
+    def list_is_open(self):
+        return not self.driver("text_at", at=self.LIST_AT).get("text")
+
+    def each_way_to_large(self, word):
+        """From small.c, after typing `word` there, to large.c: by Command-P,
+        by the next-tab key and by a click on its tab. Puts small.c back after."""
+        for name in ("large.c", "small.c"):
+            self.open_file(name, quiet_ms=OPEN_QUIET_MS)
+        for way in ("Command-P", "the next-tab key", "a click on the tab"):
+            self.driver("act", click=self.tab_of("small.c"), measure=False)
+            self.in_front("small.c")
+            self.place_caret(self.line_at(17))
+            if word:
+                self.driver("act", text=word, measure=False)
+                time.sleep(3)
+                if not self.list_is_open():
+                    raise Invalid("no completion list came up, so nothing was tested")
+            if way == "Command-P":
+                self.open_file("large.c", quiet_ms=1_000)
+            elif way == "the next-tab key":
+                self.driver("act", key=self.keys["next_tab"], measure=False)
+            else:
+                self.driver("act", click=self.tab_of("large.c"), measure=False)
+            time.sleep(3)
+            yield way
+            self.driver("act", key="escape", measure=False)
+            self.driver("act", click=self.tab_of("small.c"), measure=False)
+            self.place_caret(self.line_at(17))
+            self.driver("act", key="escape", measure=False)
+            for _ in word:
+                self.driver("act", key="delete", measure=False)
+            self.driver("act", key="escape", measure=False)
+            self.driver("act", key=self.keys["save"], measure=False)
+
+    def tab_of(self, name):
+        """The middle of a file's tab."""
+        # Above the editor, right of the file sidebar. The path bar is lower.
+        boxes = [item["box"] for item in self.driver("labelled", prefix=name)["found"]
+                 if item["box"] and item["box"][0] > 0.16 and item["box"][2] < 0.6 and (item["box"][1] + item["box"][3]) / 2 < 0.045]
+        if not boxes:
+            raise Invalid(f"no tab is labelled {name}")
+        left, top, right, bottom = max(boxes, key=lambda box: box[2] - box[0])
+        return [(left + right) / 2, (top + bottom) / 2]
+
+    def whole_text(self):
+        return self.driver("text_at", at=[0.45, 0.2], count=10_000_000).get("text") or ""
+
+    def after_switch_keyboard(self):
+        """What is typed right after a switch must land in the file it shows."""
+        original, word, wrong = (self.project / "large.c").read_text(), "zqxword", []
+        for way in self.each_way_to_large(""):
+            if self.whole_text() != original:
+                raise Invalid(f"large.c is not in front after {way}")
+            self.driver("act", text=word, measure=False)
+            time.sleep(1)
+            self.driver("act", key="escape", measure=False)
+            landed = inserted_once(original, self.whole_text(), word)
+            print(f"    {way}: {'right' if landed else 'WRONG'}, keys go to {self.driver('focus')['role']}", file=sys.stderr, flush=True)
+            if landed:
+                for _ in word:
+                    self.driver("act", key="delete", measure=False)
+                self.driver("act", key="escape", measure=False)
+                self.driver("act", key=self.keys["save"], measure=False)
+            else:
+                wrong.append(way)
+        if wrong:
+            raise Invalid(f"a word typed without a click did not land in the new file after {', '.join(wrong)}")
+        return {}
+
+    def after_switch_list(self):
+        """No completion list of the last file may stay open over the next."""
+        wrong = []
+        original = (self.project / "large.c").read_text()
+        for way in self.each_way_to_large("mal"):
+            if self.whole_text() != original:
+                raise Invalid(f"large.c is not in front after {way}")
+            still = self.list_is_open()
+            print(f"    {way}: {'WRONG, the list is still open' if still else 'right'}", file=sys.stderr, flush=True)
+            if still:
+                wrong.append(way)
+        if wrong:
+            raise Invalid(f"the last file's completion list stayed open after {', '.join(wrong)}")
+        return {}
+
+    # Leaving unsaved text by every way out of a window. Each answer is judged
+    # by the file on disk and by whether the window, project and edit are left.
+    DISCARD = "Don\u2019t Save"
+
+    def unsaved_work(self, only=""):
+        """`only` keeps the cases whose name begins with it."""
+        self.wrong, self.project_before = [], self.project
+        one, two = (self.work / f"recovery-{name}" for name in ("one", "two"))
+        cases = [(f"{way}, {answer}", lambda way=way, answer=answer: self.leave_by(way, answer, one, two))
+                 for way in ("close button", "Recent Projects", *(["File > Open"] if self.folder_dialog_starts(one) else [])) for answer in ("Cancel", self.DISCARD, "Save")]
+        cases += [(f"quit, {answer}", lambda answer=answer: self.leave_by("quitting", answer, one, two)) for answer in ("Cancel", self.DISCARD, "Save")]
+        cases += [(f"quit with two projects, {answer}", lambda answer=answer: self.quit_two_projects(answer, one, two)) for answer in ("Cancel", self.DISCARD, "Save All")]
+        cases += [("one file in two windows", lambda: self.one_file_in_two_windows(one)), ("two new files, Save All", lambda: self.quit_with_new_files(one)),
+                  ("two new files, Cancel", lambda: self.quit_with_new_files(one, "Cancel")), (f"two new files, {self.DISCARD}", lambda: self.quit_with_new_files(one, self.DISCARD)),
+                  ("Command-W", lambda: self.command_w(one)), ("a folder that refuses a save", lambda: self.save_refused(one))]
+        cases += [(f"{way} during a reply, {answer}", lambda way=way, answer=answer: self.close_during_reply(way, answer, one))
+                  for way in ("close button", "Command-W") for answer in ("Cancel", "Stop Reply")]
+        try:
+            for name, case in [case for case in cases if case[0].startswith(only)]:
+                print(f"   {name}", file=sys.stderr, flush=True)
+                self.case, self.project = name, one
+                try:
+                    case()
+                except Invalid as problem:  # The other cases still say something.
+                    self.note(False, f"{name}: the check could not finish", problem)
+                self.case_picture("end")
+        finally:
+            one.chmod(0o755) if one.exists() else None  # Or the next run could not clear the folder.
+            self.project = self.project_before
+        if self.wrong:
+            raise Invalid("; ".join(self.wrong))
+        return {}
+
+    def folder_dialog_starts(self, one):
+        """macOS at times cannot start its own folder dialog, in any build."""
+        self.case = "File > Open"
+        self.recovery_folders(one)
+        self.launch_for_recovery()
+        self.open_project()
+        self.driver("act", key="cmd+o", measure=False)
+        time.sleep(4)
+        self.case_picture("dialog")
+        failed = self.driver("labelled", prefix="The open file operation failed", dialog=True)["found"]
+        if failed:
+            print("   File > Open: NOT TESTED, macOS could not start its folder dialog", file=sys.stderr, flush=True)
+        return not failed
+
+    def case_picture(self, name):
+        with contextlib.suppress(Invalid):
+            self.driver("png", path=str(self.options.out / f"{self.label}-unsaved-{re.sub('[^a-z]+', '-', self.case.lower())}-{name}.png"))
+
+    def alive(self):
+        return self.driver("alive")["alive"]
+
+    def question(self, seconds=4):
+        """The words and the buttons of the question on screen; None without one."""
+        deadline = time.time() + seconds
+        while time.time() < deadline and self.alive():
+            with contextlib.suppress(Invalid):
+                found = self.driver("labelled", prefix="", dialog=True)["found"]
+                words = " | ".join(item["label"] for item in found if item["role"] == "AXStaticText" and item["label"])
+                if words:
+                    return {"words": words, "buttons": [item["label"] for item in found if item["role"] == "AXButton" and item["label"]]}
+            time.sleep(0.3)
+        return None
+
+    def asked(self, what, *names):
+        """Whether a question came up that names these files."""
+        asked = self.question()
+        self.case_picture("question")
+        if not self.note(asked is not None, f"{self.case}: {what} asks first"):
+            return None
+        print(f"      it says: {asked['words']!r}, buttons {asked['buttons']}", file=sys.stderr, flush=True)
+        self.note(all(name in asked["words"] for name in names), f"{self.case}: the question names {' and '.join(names)}", repr(asked["words"][:90]))
+        return asked
+
+    def answer(self, button):
+        with contextlib.suppress(Invalid):  # The app may quit before it replies.
+            self.driver("labelled", prefix=button, label=button, action="AXPress", dialog=True)
+        time.sleep(3)
+        if button != "Cancel":
+            self.note(self.question(1) is None, f"{self.case}: nothing is asked a second time")
+
+    def edit(self, folder, word):
+        """Types a word into the folder's C file; returns the edited text."""
+        name = f"{folder.name[9:]}.c"
+        self.open_file(name, quiet_ms=1_000)
+        self.place_caret(self.line_at(17))
+        self.driver("act", text=word, measure=False)
+        self.driver("act", key="escape", measure=False)
+        edited = self.editor_text()
+        if not inserted_once((folder / name).read_text(), edited or "", word):
+            raise Invalid("the typed text is not in the editor, so nothing was tested")
+        return edited
+
+    def close_window(self):
+        with contextlib.suppress(Invalid):  # The window may be gone when the reply is due.
+            self.driver("act", click=[0.012, 0.0215], measure=False)
+        time.sleep(1)
+
+    def on_disk(self, folder, text, what):
+        name = f"{folder.name[9:]}.c"
+        self.note((folder / name).read_text() == text, f"{self.case}: {what}")
+
+    def leave_by(self, way, answer, one, two):
+        self.recovery_folders(one, two)
+        remember_projects(self.work / "home", one, two)
+        original = (one / "one.c").read_text()
+        self.launch_for_recovery()
+        if way == "File > Open":  # In the first window: a window closed earlier would ask for a folder too.
+            self.driver("menu", title=one.name)
+            time.sleep(4)
+        else:
+            self.open_project()
+        self.driver("frame", size=WINDOW)
+        edited = self.edit(one, "zqalpha")
+        self.on_disk(one, original, "the file is untouched while the edit is unsaved")
+        if way == "close button":
+            self.close_window()
+        elif way == "quitting":
+            self.quit_over_code()
+        elif way == "Recent Projects":
+            with contextlib.suppress(Invalid):
+                self.driver("menu", title=two.name)
+        else:
+            self.driver("act", key="cmd+o", measure=False)
+            time.sleep(2)
+            self.case_picture("open-dialog")  # Reading the dialog instead keeps its Go to Folder field from opening.
+            with contextlib.suppress(Invalid):
+                self.answer_open_panel(two)
+        if self.asked(way, "one.c"):
+            self.on_disk(one, original, "the file is untouched while the question is open")
+            self.answer(answer)
+            if way == "File > Open" and self.question(1):
+                self.case_picture("second-folder-dialog")
+                print("      a second folder dialog came up; cancelling it", file=sys.stderr, flush=True)
+                self.driver("act", key="escape", measure=False)
+                time.sleep(2)
+        self.on_disk(one, edited if answer == "Save" else original, f"the file {'has the edit' if answer == 'Save' else 'is unchanged'} afterwards")
+        if answer == "Cancel":
+            self.note(self.still_edited(edited), f"{self.case}: the window stays and still has the edit")
+        elif way in ("close button", "quitting"):
+            self.note(not self.alive(), f"{self.case}: Burin ends")
+        else:
+            self.note(self.alive() and self.shows(two) and not self.shows(one), f"{self.case}: the window shows the other project")
+            self.note("zqalpha" not in (self.editor_text() or ""), f"{self.case}: the edited file has left the editor")
+
+    def quit_two_projects(self, answer, one, two):
+        self.recovery_folders(one, two)
+        original = {folder: (folder / f"{folder.name[9:]}.c").read_text() for folder in (one, two)}
+        self.open_two_windows(one, two)
+        edited = {}
+        for folder, word in ((one, "zqalpha"), (two, "zqbravo")):
+            self.to_window(folder)
+            edited[folder] = self.edit(folder, word)
+        self.driver("act", key="cmd+m", measure=False)
+        time.sleep(2)
+        self.quit_over_code()
+        if self.asked("quitting", "one.c", "two.c"):
+            self.answer(answer)
+        for folder in (one, two):
+            self.on_disk(folder, edited[folder] if answer == "Save All" else original[folder],
+                         f"{folder.name[9:]}.c {'has its edit' if answer == 'Save All' else 'is unchanged'} afterwards")
+        if answer != "Cancel":
+            self.note(not self.alive(), f"{self.case}: Burin ends")
+            return
+        seen = set()
+        for _ in range(3):  # The minimised window comes back when it is raised.
+            if self.alive():
+                seen.add(self.editor_text())
+                with contextlib.suppress(Invalid):
+                    self.driver("raise", index=1)
+                time.sleep(1)
+        for folder in (one, two):
+            self.note(edited[folder] in seen, f"{self.case}: the edit in {folder.name[9:]}.c is still open")
+
+    def one_file_in_two_windows(self, one):
+        self.recovery_folders(one)
+        original = (one / "one.c").read_text()
+        self.open_two_windows(one, one)
+        self.edit(one, "zqalpha")
+        self.driver("raise", index=1)
+        self.driver("frame", size=WINDOW)
+        # The editor shows the unsaved text, so `open_file`, which looks for the saved one, would not do.
+        self.driver("act", key=self.keys["quick_open"], measure=False)
+        self.driver("act", text="one.c", measure=False)
+        self.driver("act", key="return", measure=False)
+        time.sleep(3)
+        if "zqalpha" not in (self.editor_text() or ""):
+            raise Invalid("the second window does not show the unsaved text, so nothing was tested")
+        self.close_window()
+        self.note(self.question(3) is None, f"{self.case}: closing the first window asks nothing")
+        self.driver("frame", size=WINDOW)
+        self.close_window()
+        if self.asked("closing the second window", "one.c"):
+            self.answer(self.DISCARD)
+        self.on_disk(one, original, "the file is unchanged afterwards")
+
+    def tabs(self):
+        """The files in the tab bar, from left to right, and the one shown."""
+        found = [item for name in "abcde" for item in self.driver("labelled", prefix=f"tab-{name}.txt")["found"]
+                 if item["box"] and item["box"][0] > 0.155 and item["box"][1] < 0.045]
+        names = list(dict.fromkeys(re.match("tab-.[.]txt", item["label"])[0] for item in sorted(found, key=lambda item: item["box"][0])))
+        text = self.driver("text_at", at=self.keys["editor_at"], count=40).get("text") or ""
+        return names, (re.search("tab-.[.]txt", text) or [None])[0]
+
+    def quit_after_tab_change(self, unsaved=""):
+        """The tabs are as they were left, also when the last change came just
+        before Command-Q. `unsaved` types a word first and answers Save."""
+        one = self.work / "recovery-one"
+        self.wrong, project_before, self.project = [], self.project, one
+        try:
+            for last, keys in (("opening a fourth file", ["return", "cmd+q"]), ("closing a tab", ["cmd+w", "cmd+q"])):
+                self.case = f"quit after {last}"
+                print(f"   {self.case}", file=sys.stderr, flush=True)
+                self.recovery_folders(one)
+                for name in "abcde":
+                    (one / f"tab-{name}.txt").write_text(f"This is tab-{name}.txt.\n" + "A line of it.\n" * 40)
+                self.launch_for_recovery()
+                self.open_project()
+                self.driver("frame", size=WINDOW)
+                for name in "abc":
+                    self.open_file(f"tab-{name}.txt", quiet_ms=800)
+                if unsaved:
+                    self.open_file("tab-a.txt", quiet_ms=800)
+                    self.place_caret(self.line_at(17))
+                    self.driver("act", text="zqalpha", measure=False)
+                    self.driver("act", key="escape", measure=False)
+                    self.open_file("tab-c.txt", quiet_ms=800)
+                time.sleep(3)
+                saved = self.tabs()
+                if last == "opening a fourth file":
+                    self.driver("act", key="cmd+w", measure=False)
+                    self.driver("act", key="cmd+p", measure=False)
+                    self.driver("act", text="tab-d.txt", measure=False)
+                    time.sleep(0.5)
+                with contextlib.suppress(Invalid):
+                    self.driver("hover", at=self.keys["chat_at"])
+                between = self.driver("keys", keys=keys, gap_ms=400)["between_ms"]
+                if unsaved and self.asked("quitting", "tab-a.txt"):
+                    self.answer("Save")
+                deadline = time.time() + 15
+                while self.alive() and time.time() < deadline:
+                    time.sleep(0.1)
+                self.note(not self.alive(), f"{self.case}: Burin ends")
+                if unsaved:
+                    self.note("zqalpha" in (one / "tab-a.txt").read_text(), f"{self.case}: the typed word is in the file")
+                want = ["tab-a.txt", "tab-b.txt"] + (["tab-d.txt"] if last == "opening a fourth file" else [])
+                self.launch_for_recovery()
+                self.open_project()
+                self.driver("frame", size=WINDOW)
+                time.sleep(4)
+                self.case_picture("reopened")
+                names, shown = self.tabs()
+                print(f"      tabs saved before: {saved}; Command-Q {between:.0f} ms after the change; reopened: {names}, showing {shown}", file=sys.stderr, flush=True)
+                self.note(names == want, f"{self.case}: the tabs are as they were left", f"{names} and not {want}")
+                self.note(shown == ("tab-d.txt" if last == "opening a fourth file" else shown and "tab-b.txt"), f"{self.case}: the same tab is selected", shown)
+        finally:
+            self.project = project_before
+        if self.wrong:
+            raise Invalid("; ".join(self.wrong))
+        return {}
+
+    def quit_over_code(self):
+        """The pointer rests on the code, where the question will cover it: a
+        fault there once ended the app before anyone could answer."""
+        with contextlib.suppress(Invalid):
+            self.driver("hover", at=[0.45, 0.5])
+            self.driver("act", key="cmd+q", measure=False)
+
+    def quit_with_new_files(self, one, answer="Save All"):
+        self.recovery_folders(one)
+        remember_projects(self.work / "home", one)
+        before = self.contents(one)
+
+        def own(names):  # Burin's own folders in the project don't count.
+            return {name for name in names if not name.startswith((".burin", ".harn"))}
+        self.launch_for_recovery()
+        self.driver("menu", title=one.name)  # In the first window: a window closed earlier would get new files too.
+        time.sleep(4)
+        for word in ("zqfirst", "zqsecond"):
+            self.driver("menu", title="New File")  # Command-N opens a window instead: two menu items have it.
+            time.sleep(1)
+            self.driver("act", click=self.FIRST_LINE, measure=False)
+            self.driver("act", text=word, measure=False)
+            self.driver("act", key="escape", measure=False)
+            held = self.editor_text()
+            time.sleep(1)
+            self.case_picture(word)  # Also shows whether the tab has the unsaved mark.
+            if held != word:
+                raise Invalid(f"the new file holds {(held or '')[:60]!r} and not {word}, so nothing was tested")
+        self.quit_over_code()
+        if not self.asked("quitting", "Untitled"):
+            return
+        if answer != "Save All":
+            self.answer(answer)
+            added = own(self.contents(one)) - set(before)
+            self.note(not added, f"{self.case}: no file was added to the project", added)
+            self.note(self.alive() == (answer == "Cancel"), f"{self.case}: Burin {'stays open' if answer == 'Cancel' else 'ends'}")
+            if answer == "Cancel" and self.alive():
+                texts = self.open_texts()
+                self.note({"zqfirst", "zqsecond"} <= set(texts), f"{self.case}: both new files still hold their text")
+            return
+        with contextlib.suppress(Invalid):
+            self.driver("labelled", prefix="Save All", label="Save All", action="AXPress", dialog=True)
+        time.sleep(3)
+        self.case_picture("first-panel")
+        # A name of its own, in the folder the panel offers.
+        self.driver("act", key="cmd+a", measure=False)
+        self.driver("act", text="kept.txt", measure=False)
+        self.driver("act", key="return", measure=False)
+        time.sleep(3)
+        self.case_picture("second-panel")
+        self.driver("act", key="escape", measure=False)
+        time.sleep(3)
+        added = sorted(own(self.contents(one)) - set(before))
+        self.note(added == ["kept.txt"], f"{self.case}: only the first file was saved, in the project", added)
+        if (one / "kept.txt").exists():
+            self.note((one / "kept.txt").read_text().strip() in ("zqfirst", "zqsecond"), f"{self.case}: the saved file holds what was typed")
+        self.note(self.alive(), f"{self.case}: Burin stays open when the second panel is cancelled")
+        if self.alive():
+            tabs = [item for item in self.driver("labelled", prefix="kept.txt")["found"] if item["box"] and item["box"][1] < 0.045]
+            self.note(bool(tabs), f"{self.case}: the first tab has its new name")
+
+    def command_w(self, one):
+        self.recovery_folders(one)
+        original = (one / "one.c").read_text()
+        self.launch_for_recovery()
+        self.open_project()
+        self.driver("frame", size=WINDOW)
+        self.open_file("other-one.txt", quiet_ms=1_000)
+        edited = self.edit(one, "zqalpha")
+        self.driver("act", key="cmd+w", measure=False)
+        if self.asked("closing the tab", "one.c"):
+            self.answer("Cancel")
+            self.note(self.editor_text() == edited, f"{self.case}: Cancel keeps the tab and its edit")
+            self.driver("act", key="cmd+w", measure=False)
+            time.sleep(1)
+            self.answer(self.DISCARD)
+        self.on_disk(one, original, "the file is unchanged afterwards")
+        for press in range(1, 5):  # The other tab, and then no tab at all.
+            self.driver("act", key="cmd+w", measure=False)
+            time.sleep(1)
+        # Nothing is unsaved by now, so either end is fine; no question may come.
+        self.note(self.question(2) is None, f"{self.case}: with nothing unsaved it asks nothing")
+        print(f"      with no tab left, Burin {'keeps the window' if self.alive() else 'has closed the window'}", file=sys.stderr, flush=True)
+
+    def save_refused(self, one):
+        self.recovery_folders(one)
+        original = (one / "one.c").read_text()
+        self.launch_for_recovery()
+        self.open_project()
+        self.driver("frame", size=WINDOW)
+        edited = self.edit(one, "zqalpha")
+        one.chmod(0o555)  # Burin replaces a file when it saves, so it is the folder that has to refuse.
+        self.close_window()
+        if self.asked("close button", "one.c"):
+            with contextlib.suppress(Invalid):
+                self.driver("labelled", prefix="Save", label="Save", action="AXPress", dialog=True)
+            time.sleep(3)
+            self.case_picture("after-save")
+            written = (one / "one.c").read_text() == edited
+            print(f"      macOS {'let the write through' if written else 'refused the write'}; Burin {'is open' if self.alive() else 'has ended'}", file=sys.stderr, flush=True)
+            said = self.question(1)
+            if said:
+                print(f"      it then says: {said['words']!r}, buttons {said['buttons']}", file=sys.stderr, flush=True)
+                self.driver("act", key="return", measure=False)
+                time.sleep(1)
+            self.note((one / "one.c").read_text() == original, f"{self.case}: the file is unchanged")
+            self.note(self.still_edited(edited), f"{self.case}: the window stays and still has the edit")
+        one.chmod(0o755)
+
+    def close_during_reply(self, way, answer, one):
+        self.recovery_folders(one)
+        self.launch_for_recovery()
+        self.open_project()
+        self.driver("frame", size=WINDOW)
+        try:
+            self.start_reply()
+            if way == "close button":
+                self.close_window()
+            else:
+                for _ in range(3):  # Until no tab is left.
+                    if not [item for item in self.driver("labelled", prefix="other-one.txt")["found"] if item["box"] and item["box"][0] > 0.16 and item["box"][1] < 0.045]:
+                        break
+                    self.driver("act", key="cmd+w", measure=False)
+                    time.sleep(0.5)
+                if not self.alive():
+                    raise Invalid("the window closed with its last tab, so nothing was tested")
+                print(f"      Command-W stands for {self.driver('shortcut', letter='W')['items']}", file=sys.stderr, flush=True)
+                with contextlib.suppress(Invalid):
+                    self.driver("act", key="cmd+w", measure=False)
+            if way == "close button":
+                asked = self.asked(way, "still working")
+            else:  # Without a tab, Command-W may also do nothing at all: then the window and the reply must both go on.
+                asked = self.question() is not None
+                print(f"      Command-W {'asks' if asked else 'asks nothing'}", file=sys.stderr, flush=True)
+                answer = answer if asked else "Cancel"
+            self.arriving()  # Or the reply ended by itself and the answer would mean nothing.
+            if asked:
+                self.answer(answer)
+            pieces = len(self.model.sent_ns)
+            time.sleep(3)
+            more = len(self.model.sent_ns) - pieces
+            if answer == "Cancel":
+                self.note(self.alive() and more > 0, f"{self.case}: the window stays and the reply goes on", f"{more} more pieces")
+            else:
+                self.note(not self.alive() and not more and not self.model.finished, f"{self.case}: the window closes and the reply ends", f"{more} more pieces")
+        finally:
+            self.stop_model()
 
     def outline_follows_edits(self):
         """A function typed into the open file appears in the outline, and goes
@@ -1148,7 +1908,7 @@ class Trial:
     def start_reply(self):
         """Sends a message and returns once the reply has begun to arrive."""
         self.start_model()
-        self.driver("act", key=self.keys["chat"], measure=False)
+        self.driver("act", **({"click": self.keys["chat_box"]} if "chat_box" in self.keys else {"key": self.keys["chat"]}), measure=False)
         self.driver("act", text="summarize the loader", measure=False)
         self.sent = self.driver("usage")["ns"]
         shown = self.driver("act", key="return", min_area=0.002, settle=False)
@@ -1176,6 +1936,79 @@ class Trial:
         moved = self.driver("motion", at=self.keys["chat_at"], points_per_s=-1_200, swing=300, duration_ms=3_000, moving=True)
         self.arriving()
         return moved
+
+    LONG_CHAT = 150  # Questions, each with an answer.
+
+    def send_message(self, text):
+        self.driver("act", click=self.keys["chat_box"], measure=False)
+        self.driver("act", text=text, measure=False)
+        self.driver("act", key="return", measure=False)
+
+    def long_chat(self):
+        """A project with one chat of 300 short messages. Burin writes it itself,
+        once, by asking the stand-in model; each trial then starts from a copy."""
+        kept = ROOT / "fixtures.noindex" / "long-chat"
+        if (kept / ".complete").exists():
+            return kept
+        shutil.rmtree(kept, ignore_errors=True)
+        answer = "<user_response>Answer {0}. The loader reads the file, then `open()` checks step {0}.\n</user_response><done>##DONE##</done>"
+        self.model = PacedModel(MODEL_PORT, answer.format, helper_answer, chunks_per_s=1_000, chunk_length=200).__enter__()
+        try:
+            self.relaunch()
+            for number in range(1, self.LONG_CHAT + 1):
+                self.send_message(f"question {number} about the loader")
+                deadline = time.time() + 30
+                while self.model.requests.count("stream") < number or not self.model.finished:
+                    if time.time() > deadline:
+                        raise Invalid(f"question {number} of the long chat got no reply")
+                    time.sleep(0.05)
+                self.model.finished = False
+                time.sleep(1.2)
+                if number % 25 == 0:
+                    self.driver("png", path=str(self.options.out / f"long-chat-{number}.png"))
+                    print(f"      {number} questions answered", file=sys.stderr, flush=True)
+            time.sleep(3)
+        finally:
+            self.stop_model()
+            self.driver("quit")
+        clone(self.project, kept)
+        (kept / ".complete").touch()
+        return kept
+
+    def reply_to_reader(self, away):
+        """Frames and main-thread answers while a long reply arrives in a long
+        chat, with the reader `away` points above the end."""
+        kept = self.long_chat()
+        self.driver("quit")
+        self.project = clone(kept, self.work / "project")
+        self.relaunch()
+        time.sleep(3)
+        self.model = PacedModel(MODEL_PORT, reply_text(), helper_answer).__enter__()
+        self.model.go.clear()
+        try:
+            self.send_message("summarize the loader")
+            deadline = time.time() + 60
+            while "stream" not in self.model.requests:
+                if time.time() > deadline:
+                    raise Invalid(NO_REPLY)
+                time.sleep(0.02)
+            time.sleep(1)
+            if away:
+                self.driver("motion", at=self.keys["chat_at"], points_per_s=-3_000, duration_ms=1_000 * away / 3_000, moving=True)
+            time.sleep(2)
+            picture = f"{self.label}-{self.index}-reply-{away}"
+            self.driver("png", path=str(self.options.out / f"{picture}-before.png"))
+            self.model.go.set()
+            before = self.driver("usage")
+            seen = self.driver("watch", duration_ms=14_000, may_be_still=bool(away))
+            after = self.driver("usage")
+            self.arriving()
+            self.check_reply(timeout=120)
+            time.sleep(2)
+            self.driver("png", path=str(self.options.out / f"{picture}-after.png"))
+            return {**{key: value for key, value in seen.items() if key != "ok"}, "cpu_s": after["cpu_s"] - before["cpu_s"]}
+        finally:
+            self.stop_model()
 
     def finish_reply(self):
         """From the last piece sent to a finished, still conversation."""
@@ -1319,15 +2152,17 @@ class Trial:
             self.measure("first_click", self.first_click)
         # Closer looks, by name only, each in an app of its own.
         (self.project / "nested.swift").write_text(nested_source()[0])
-        looks = {"outline": ([], self.outline), "outline_follows_edits": ([], self.outline_follows_edits), "undo_word": ([], self.undo_word), "second_window": ([], self.second_window), "open_folder_after_close": ([], self.open_folder_after_close),
+        (self.project / "second.c").write_text(c_source(200, 900_777))
+        looks = {"switch_small": ([], self.switch_small), "outline": ([], self.outline), "outline_follows_edits": ([], self.outline_follows_edits), "after_switch_keyboard": ([], self.after_switch_keyboard), "after_switch_list": ([], self.after_switch_list), "undo_word": ([], self.undo_word), "crash_recovery": ([], self.crash_recovery), "unsaved_work": ([], self.unsaved_work), "second_window": ([], self.second_window), "open_folder_after_close": ([], self.open_folder_after_close),
                  "open_folder_two_windows": ([], self.open_folder_two_windows), "open_ready": ([], self.open_ready), "large_scroll": ([], self.large_scroll), "resize_anchor": ([], self.resize_anchor),
                  **{f"gutter_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.gutter_looks(scheme)) for scheme in ("light", "dark")},
                  **{f"title_{scheme}": (["-burin_colorScheme", scheme], lambda scheme=scheme: self.title_bar(scheme)) for scheme in ("light", "dark")}}
         for name, (args, body) in looks.items():
             # Every new Burin bundle gets these checks, asked for or not.
             standing = name.startswith(STANDING) and self.is_burin and self.label == "head" and self.index == 1
-            if name in (self.options.scenarios or []) or standing:
-                self.relaunch(*args)
+            if name in (self.options.scenarios or ["switch_small"]) or standing:
+                # A timing starts the app as any other launch does, and other editors read unknown arguments as files.
+                self.relaunch(*args, **({"scroll_bars": ()} if name == "switch_small" else {}))
                 self.measure(name, body)
 
     def skips(self, name):
@@ -1458,6 +2293,7 @@ CONDITIONS = ("name", "display_points", "display_pixels", "refresh_hz")
 PRIMARY = {
     **dict.fromkeys(("launch_cold", "launch_warm", "command_palette", "quick_open", "project_search", "settings"), ("first_p50",)),
     **dict.fromkeys(("toggle_sidebar", "toggle_terminal", "toggle_sidebar_large", "toggle_assistant", "toggle_assistant_large"), ("first_p50",)),
+    "switch_small": ("text_p50",),
     **dict.fromkeys(("switch_tabs", "switch_tabs_no_sidebar"), ("to_small_text_p50", "to_large_text_p50")),
     **dict.fromkeys(("open_project", "open_small", "open_large", "open_longlines"), ("settle_p50",)),
     **dict.fromkeys(("type_small", "type_large"), ("key_to_screen_p50", "key_to_screen_p95")),

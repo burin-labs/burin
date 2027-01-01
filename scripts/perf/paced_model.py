@@ -25,6 +25,8 @@ class PacedModel:
         self.sent_ns = []        # When each piece of the reply left.
         self.finished = False
         self.failure = None
+        self.go = threading.Event()  # Clear it to keep a reply back until a reader is in place.
+        self.go.set()
         model = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -76,12 +78,14 @@ class PacedModel:
                     model.failure = f"the app closed the reply early: {problem}"
 
             def stream(self):
+                text = reply if isinstance(reply, str) else reply(model.requests.count("stream"))
+                model.go.wait(120)
                 start = time.monotonic()
-                for index, at in enumerate(range(0, len(reply), chunk_length)):
+                for index, at in enumerate(range(0, len(text), chunk_length)):
                     # Against the start, so one late piece does not slow the rest.
                     time.sleep(max(0, start + index / chunks_per_s - time.monotonic()))
                     model.sent_ns.append(time.clock_gettime_ns(time.CLOCK_UPTIME_RAW))
-                    self.event({"content": reply[at:at + chunk_length]})
+                    self.event({"content": text[at:at + chunk_length]})
                 self.event({}, "stop")
                 self.wfile.write(b"data: [DONE]\n\n")
                 model.finished = True
