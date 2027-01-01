@@ -41,6 +41,7 @@ public enum ConnectedServiceAdmission {
 
     private struct RegistryRead {
         let projectRoot: String
+        let trusted: Bool
         let report: HarnConnectStatusReport?
         let readAt: Date
     }
@@ -124,15 +125,16 @@ public enum ConnectedServiceAdmission {
         vmConfig: HarnVMConfig,
         now: Date = Date()
     ) -> HarnConnectStatusReport? {
+        let trusted = WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot)
         let cached = cachedRead.withLock { $0 }
         if let cached,
-           cached.projectRoot == projectRoot,
+           cached.projectRoot == projectRoot, cached.trusted == trusted,
            now.timeIntervalSince(cached.readAt) < registryFreshness {
             return cached.report
         }
         let report = readStatusReport(projectRoot: projectRoot, vmConfig: vmConfig)
         cachedRead.withLock {
-            $0 = RegistryRead(projectRoot: projectRoot, report: report, readAt: now)
+            $0 = RegistryRead(projectRoot: projectRoot, trusted: trusted, report: report, readAt: now)
         }
         return report
     }

@@ -292,6 +292,7 @@ enum WorktreeDispatcher {
         }
 
         do {
+            if let link = ProjectHousekeeping.link(on: context.item.path, in: context.worktreePath) { throw link }
             guard try syncItem(context, paths: paths, platform: platform, fileManager: fileManager) else {
                 progress?(context.progress(
                     phase: .skipped,
@@ -549,6 +550,8 @@ enum WorktreeDispatcher {
             if relativePath.hasSuffix(".DS_Store") { continue }
             let sourcePath = (sourceDirectory as NSString).appendingPathComponent(relativePath)
             let destinationPath = (destinationDirectory as NSString).appendingPathComponent(relativePath)
+            let parent = (relativePath as NSString).deletingLastPathComponent
+            guard ProjectHousekeeping.link(on: parent, in: destinationDirectory) == nil else { continue }
             var isDirectory: ObjCBool = false
             guard fileManager.fileExists(atPath: sourcePath, isDirectory: &isDirectory) else { continue }
             if isDirectory.boolValue {

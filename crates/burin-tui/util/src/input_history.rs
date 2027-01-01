@@ -17,7 +17,6 @@
 //! write. That policy is not expressed here — it belongs to
 //! [`crate::private_state`], which owns it for every `.burin/` writer (#5747).
 
-use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -106,10 +105,7 @@ pub fn append(project_root: &str, line: &str, cap: usize) {
     }
 
     let path = input_history_path(project_root);
-    let Some(dir) = path.parent() else {
-        return;
-    };
-    if fs::create_dir_all(dir).is_err() {
+    if crate::burin_dir::ensure_project_burin_dir(project_root).is_err() {
         return;
     }
     let Ok(encoded) = serde_json::to_string(line) else {
@@ -162,6 +158,7 @@ pub fn append(project_root: &str, line: &str, cap: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tempfile::tempdir;
 
     fn root(dir: &tempfile::TempDir) -> String {

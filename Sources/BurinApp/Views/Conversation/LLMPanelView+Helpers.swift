@@ -19,45 +19,56 @@ extension LLMPanelView {
         }
     }
 
-    /// Every tab whole when they fit. Otherwise the tabs scroll horizontally
-    /// behind a pinned menu that lists every conversation, so a tab cut off at
-    /// the panel edge is never the only way to reach it.
+    /// Every tab whole when they fit. Otherwise a page of tabs scrolls
+    /// horizontally behind a pinned menu that lists every conversation, so a
+    /// tab cut off at the panel edge is never the only way to reach it.
+    @ViewBuilder
     var conversationTabStrip: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 0) {
-                conversationTabs
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 4) {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 0) { conversationTabs }
-                    }
-                    .horizontalStripScroll()
-                    // Fade the trailing edge so a tab cut by the panel reads as
-                    // more to scroll, not as a clipped label.
-                    .mask {
-                        HStack(spacing: 0) {
-                            Rectangle()
-                            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: 24)
-                        }
-                    }
-                    .onAppear {
-                        if let id = chatHistory.activeConversationId { proxy.scrollTo(id) }
-                    }
-                    .onChange(of: chatHistory.activeConversationId) { _, id in
-                        guard let id else { return }
-                        withAnimation(BurinMotion.standard) { proxy.scrollTo(id) }
-                    }
+        if chatHistory.conversations.count > ChatTabPage.size {
+            scrollingConversationTabs
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    conversationTabs
+                    Spacer(minLength: 0)
                 }
-                conversationMenu
+                scrollingConversationTabs
             }
         }
     }
 
+    private var scrollingConversationTabs: some View {
+        HStack(spacing: 4) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) { conversationTabs }
+                }
+                .horizontalStripScroll()
+                // Fade the trailing edge so a tab cut by the panel reads as
+                // more to scroll, not as a clipped label.
+                .mask {
+                    HStack(spacing: 0) {
+                        Rectangle()
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 24)
+                    }
+                }
+                .onAppear {
+                    if let id = chatHistory.activeConversationId { proxy.scrollTo(id) }
+                }
+                .onChange(of: chatHistory.activeConversationId) { _, id in
+                    guard let id else { return }
+                    withAnimation(BurinMotion.standard) { proxy.scrollTo(id) }
+                }
+            }
+            conversationMenu
+        }
+    }
+
     private var conversationTabs: some View {
-        ForEach(chatHistory.conversations) { conv in
+        let chats = chatHistory.conversations
+        let active = chats.firstIndex { $0.id == chatHistory.activeConversationId }
+        return ForEach(chats[ChatTabPage.range(count: chats.count, active: active)]) { conv in
             chatTab(conv, sessionMetadata: sessionInspector.metadata(for: conv))
                 .id(conv.id)
         }

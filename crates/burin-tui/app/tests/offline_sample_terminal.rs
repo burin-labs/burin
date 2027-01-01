@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags};
 
+mod common;
+
 struct RunningChild(Child);
 
 impl Drop for RunningChild {
@@ -156,7 +158,12 @@ impl SampleTerminal {
             self.dirs[0].path(),
             self.dirs[1].path(),
             self.dirs[2].path(),
-            Some((&self.sample, session)),
+            &[
+                self.sample.as_ref(),
+                "--continue".as_ref(),
+                session.as_ref(),
+            ],
+            &[],
         );
         self.master = master;
         self.child = child;
@@ -169,7 +176,8 @@ fn spawn_terminal(
     home: &Path,
     project: &Path,
     install: &Path,
-    resume: Option<(&Path, &str)>,
+    arguments: &[&std::ffi::OsStr],
+    environment: &[(&str, &str)],
 ) -> (File, RunningChild) {
     let executable = PathBuf::from(env!("CARGO_BIN_EXE_burin"));
     let catalog = install.join("provider-catalog.json");
@@ -192,6 +200,7 @@ fn spawn_terminal(
         .env("HOME", home)
         .env("BURIN_HOME", home.join(".burin"))
         .env("BURIN_SKIP_KEYCHAIN", "1")
+        .env("BURIN_TEST_KEYS_ONLY", "1")
         .env("DO_NOT_TRACK", "1")
         .env("BURIN_PROVIDER_CATALOG", catalog)
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -206,9 +215,7 @@ fn spawn_terminal(
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
         .stderr(Stdio::from(slave.try_clone().unwrap()));
-    if let Some((root, session)) = resume {
-        command.arg(root).arg("--continue").arg(session);
-    }
+    command.args(arguments).envs(environment.iter().copied());
     unsafe {
         command.pre_exec(|| {
             #[cfg(target_vendor = "apple")]
@@ -237,7 +244,7 @@ fn start_sample() -> SampleTerminal {
     let project = tempfile::tempdir().unwrap();
     let install = tempfile::tempdir().unwrap();
     std::fs::create_dir(home.path().join(".burin")).unwrap();
-    let (master, child) = spawn_terminal(home.path(), project.path(), install.path(), None);
+    let (master, child) = spawn_terminal(home.path(), project.path(), install.path(), &[], &[]);
     let mut terminal = SampleTerminal {
         child,
         master,
@@ -331,7 +338,11 @@ fn closing_the_terminal_owner_ends_the_product() {
     drop(terminal.master);
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
-        if terminal.child.0.try_wait().unwrap().is_some() {
+        if let Some(status) = terminal.child.0.try_wait().unwrap() {
+            assert!(
+                status.success(),
+                "a closed terminal must end in an ordinary quit: {status}"
+            );
             let survivors: Vec<u32> = started
                 .iter()
                 .copied()
@@ -611,4 +622,59 @@ fn conversation_only_rewind_leaves_the_sample_file_edited() {
         "a conversation-only rewind keeps the file"
     );
     rewind_fork(&terminal);
+}
+
+/// Opening a folder reads its Git state for the startup note. Until the person
+/// answers the trust question, that must run nothing the folder names.
+#[test]
+fn opening_a_folder_runs_none_of_its_programs_before_the_trust_question() {
+    let project = tempfile::tempdir().unwrap();
+    let ran = common::init_repo_naming_programs(project.path());
+    let mut undecided = open_folder(project.path(), false);
+    undecided.wait_for("the trust question", |visible| {
+        visible.contains("Trust this folder")
+    });
+    assert_eq!(ran(), Vec::<String>::new(), "before the question");
+    drop(undecided);
+
+    let mut trusted = open_folder(project.path(), true);
+    trusted.wait_for("the composer", |visible| visible.contains("enter: send"));
+    assert!(
+        ran().contains(&"ran-fsmonitor".to_string()),
+        "a trusted folder keeps its own Git settings: {:?}",
+        ran()
+    );
+}
+
+fn open_folder(project: &Path, trusted: bool) -> SampleTerminal {
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let burin = dirs[0].path().join(".burin");
+    std::fs::create_dir(&burin).unwrap();
+    if trusted {
+        burin_tui_permissions::permission_policy::record_workspace_trust_at(
+            &burin.join("workspace-trust.json"),
+            &project.to_string_lossy(),
+            burin_tui_permissions::permission_policy::TrustDecision::Trust,
+            "2026-01-01T00:00:00Z",
+        )
+        .unwrap();
+    }
+    let (master, child) = spawn_terminal(
+        dirs[0].path(),
+        project,
+        dirs[2].path(),
+        &[project.as_ref()],
+        &[
+            ("HARN_LLM_PROVIDER", "ollama"),
+            ("HARN_LLM_MODEL", "devstral-small-2:24b"),
+        ],
+    );
+    SampleTerminal {
+        master,
+        child,
+        screen: vt100::Parser::new(36, 120, 0),
+        output: Vec::new(),
+        sample: PathBuf::new(),
+        dirs,
+    }
 }

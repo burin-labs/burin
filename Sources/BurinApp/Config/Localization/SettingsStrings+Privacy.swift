@@ -29,7 +29,7 @@ extension SettingsL10n {
         static let readError = String(localized: "Could not read privacy choices. Model requests cannot start until the privacy settings are repaired.")
         static let choiceRequired = String(localized: "Choose where your source code may be sent before continuing.")
         static let sectionTitle = String(localized: "Local project history")
-        static let sectionHelp = String(localized: "Saved sessions, tool results, diffs, and prompt history stay on this Mac. The retention sweep runs before this project’s history is opened.")
+        static let sectionHelp = String(localized: "Saved chats, tool results, diffs, and prompt history stay on this Mac. A chat is removed once it has not been used for the chosen time. Tool results, diffs, and logs go by when they were written.")
         static let openProjectHelp = String(localized: "Open a project to manage its local history.")
         static let keepHistory = String(localized: "Keep history")
         static let days = String(localized: "Days")

@@ -4,16 +4,18 @@ import SwiftUI
 import XCTest
 @testable import BurinApp
 
-/// The caret of a file that was just opened, before and after its first click.
+/// The caret of a file that was just opened, before and after its first click,
+/// and text an input method is composing there.
 /// The window is never shown; it only gives the text view a responder chain.
 @MainActor
 final class EditorFirstClickTests: XCTestCase {
     private var window: NSWindow!
     private var textView: NativeEditorTextView!
+    private var hosting: NSHostingView<NativeCodeEditorView>!
 
     override func setUp() async throws {
         let content = (1...20).map { "line \($0)" }.joined(separator: "\n")
-        let hosting = NSHostingView(rootView: NativeCodeEditorView(
+        hosting = NSHostingView(rootView: NativeCodeEditorView(
             text: .constant(content),
             font: .monospacedSystemFont(ofSize: 13, weight: .regular),
             textColor: .labelColor,
@@ -37,6 +39,7 @@ final class EditorFirstClickTests: XCTestCase {
         window.close()
         window = nil
         textView = nil
+        hosting = nil
     }
 
     func testNewlyOpenedFileStartsWithTheCaretAtTheTop() {
@@ -59,6 +62,20 @@ final class EditorFirstClickTests: XCTestCase {
 
         XCTAssertTrue(window.firstResponder === textView)
         XCTAssertEqual(textView.selectedRange(), NSRange(location: target, length: 0))
+    }
+
+    /// The document has composed characters only once they are committed, so the
+    /// editor once took any redraw for a change that removed them.
+    func testARedrawLeavesTextBeingComposedAlone() {
+        window.makeFirstResponder(textView)
+        let before = textView.string
+        textView.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0),
+                               replacementRange: NSRange(location: NSNotFound, length: 0))
+        hosting.rootView.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
+        settle()
+        XCTAssertEqual(textView.font?.pointSize, 14, "the editor was not redrawn")
+        XCTAssertTrue(textView.hasMarkedText())
+        XCTAssertEqual(textView.string, "にほ" + before)
     }
 
     private func locationInWindow(ofCharacter index: Int) throws -> NSPoint {

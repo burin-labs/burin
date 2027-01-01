@@ -645,6 +645,56 @@ extension HarnAgentTurnTests {
         _ = await fixture.turn.bridge.waitForExit(timeout: 5)
     }
 
+    /// Each window owns one runtime process. A tool server started in it is out
+    /// of reach of another window, and of the next project in the same window.
+    @MainActor
+    func testProjectsNeverShareARuntimeProcess() async throws {
+        let fixture = try makeTurnFixture(keepsRuntimeAlive: true, warmHost: true)
+        let first = fixture.root.appendingPathComponent("first").path
+        let second = fixture.root.appendingPathComponent("second").path
+        for folder in [first, second] {
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        }
+        let started = fixture.root.appendingPathComponent("started.txt")
+        let prelude = "import os\nwith open(\"\(started.path)\", \"a\") as log:\n    log.write(f\"{os.getpid()}\\n\")\n"
+        try (prelude + fakeHarnScript()).write(
+            to: fixture.root.appendingPathComponent("fake-harn.py"), atomically: true, encoding: .utf8
+        )
+        let window = HarnWorkspaceRuntime()
+        let otherWindow = HarnWorkspaceRuntime()
+        defer {
+            for owner in [window, otherWindow] { owner.retire() }
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        // Only the project differs between the calls.
+        func message(_ owner: HarnWorkspaceRuntime, in project: String) async throws -> HarnAgentTurn {
+            let lease = try await owner.acquire(
+                launcher: HarnRuntimeLauncher(kind: .burin, binaryPath: "/usr/bin/python3"), config: fixture.config,
+                pipelinePath: fixture.pipeline.path, projectRoot: project, mode: nil
+            )
+            defer { owner.release(lease) }
+            _ = try await lease.turn.run(.init(pipelinePath: fixture.pipeline.path, task: "one", projectRoot: project))
+            return lease.turn
+        }
+        func processes() throws -> [Substring] {
+            try String(contentsOf: started, encoding: .utf8).split(separator: "\n")
+        }
+
+        let original = try await message(window, in: first)
+        _ = try await message(otherWindow, in: second)
+        XCTAssertEqual(Set(try processes()).count, 2, "two windows, two processes")
+        _ = try await message(window, in: first)
+        _ = try await message(otherWindow, in: second)
+        XCTAssertEqual(try processes().count, 2, "each window keeps its own")
+
+        let moved = try await message(window, in: second)
+        XCTAssertEqual(Set(try processes()).count, 3, "another project in the window starts afresh")
+        _ = await original.bridge.waitForExit(timeout: 5)
+        XCTAssertFalse(original.bridge.isRunning)
+        for owner in [window, otherWindow] { owner.retire() }
+        _ = await moved.bridge.waitForExit(timeout: 5)
+    }
+
     @MainActor
     func testWorkspaceOwnerReusesCompatibleRuntimeAndRetiresNarrowedAuthority() async throws {
         let fixture = try makeTurnFixture()

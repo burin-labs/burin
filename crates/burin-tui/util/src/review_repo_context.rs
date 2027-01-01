@@ -209,6 +209,8 @@ fn materialize_pull_request_head(
         return Ok(expected_head.to_ascii_lowercase());
     }
 
+    // A fetch writes to the repository.
+    crate::project_git::require_trust(project_root.as_ref())?;
     let remote = format!("https://github.com/{repository}.git");
     let pull_ref = format!("refs/pull/{pr_number}/head");
     run(
@@ -1013,9 +1015,10 @@ fn run_with_no_matches(
     allow_no_matches: bool,
 ) -> Result<String, String> {
     let binary = std::env::var(binary_env).unwrap_or_else(|_| fallback.to_string());
-    let output = crate::repo_command::repo_command(&binary)
+    let mut program = crate::repo_command::repo_command(&binary);
+    crate::project_git::limit_project_git(&mut program, project_root.as_ref());
+    let output = program
         .args(args)
-        .current_dir(project_root)
         .output()
         .map_err(|error| format!("`{fallback}` could not be run here: {error}"))?;
     let no_matches = allow_no_matches

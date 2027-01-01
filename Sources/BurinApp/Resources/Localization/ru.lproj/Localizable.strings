@@ -1,5 +1,7 @@
 "Trust this folder to use Git here." = "Чтобы использовать здесь Git, отметьте папку как доверенную.";
 "Trust this folder to run its code." = "Чтобы запускать код папки, отметьте её как доверенную.";
+"Burin stopped this reply because the folder is no longer trusted." = "Burin остановил этот ответ, потому что папка больше не доверенная.";
+"A server it started in the background may still be running." = "Сервер, запущенный в фоновом режиме, возможно, ещё работает.";
 "Code intelligence is off until you trust it." = "Помощь с кодом выключена, пока папка не отмечена как доверенная.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Здесь появятся вопросы агентов, запросы на одобрение, а также завершенные, неудачные и пропущенные сеансы рабочих процессов.";
 "Back to Workflows" = "Назад к рабочим процессам";
@@ -2056,6 +2058,7 @@
 "Omitted" = "Опущено";
 "On" = "Вкл.";
 "On a timer" = "По таймеру";
+"On another computer" = "На другом компьютере";
 "On this Mac" = "На этом Mac";
 "On this Mac only" = "Только на этом Mac";
 "On-device — runs locally, free, no data leaves your Mac." = "На устройстве — работает локально, бесплатно, данные не покидают ваш Mac.";
@@ -2495,7 +2498,7 @@
 "Remove from conversation" = "Удалить из разговора";
 "Remove from recent projects" = "Удалить из недавних проектов";
 "Remove only" = "Удалить только";
-"Remove saved sessions and tool output older than this window when a project opens." = "При открытии проекта удалять сохранённые сеансы и вывод инструментов старше этого периода.";
+"When a project opens, remove chats not used for this long and tool output written before then." = "При открытии проекта удалять чаты, которые не использовались в течение этого срока, и более старый вывод инструментов.";
 "Remove selected configuration" = "Удалить выбранную конфигурацию";
 "Remove signer" = "Удалить подписывающий сертификат";
 "Remove the attached MCP resource from this message" = "Удалить прикреплённый ресурс MCP из этого сообщения";
@@ -2748,6 +2751,7 @@
 "Runs" = "Запуски";
 "Runs appear after a trigger dispatches." = "Запуски появляются после отправки триггера.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "Всё выполняется автоматически. Без подтверждений. Самый быстрый режим — полностью доверяйте агенту.";
+"Runs on %@, not on this Mac." = "Работает на %1$@, а не на этом Mac.";
 "Runs on the local %@ provider." = "Работает на локальном провайдере %1$@.";
 "Runtime" = "Среда выполнения";
 "Runtime environment" = "Среда выполнения";
@@ -2787,7 +2791,7 @@
 "Saved keys could not be checked in Keychain. Check that Burin can access Keychain, then retry." = "Не удалось проверить сохранённые ключи в Связке ключей. Проверьте, что у Burin есть доступ к Связке ключей, затем повторите попытку.";
 "Saved memory." = "Память сохранена.";
 "Saved rewind content is damaged." = "Сохранённое содержимое отката повреждено.";
-"Saved sessions, tool results, diffs, and prompt history stay on this Mac. The retention sweep runs before this project’s history is opened." = "Сохранённые сессии, результаты инструментов, диффы и история запросов остаются на этом Mac. Очистка по сроку хранения выполняется до открытия истории этого проекта.";
+"Saved chats, tool results, diffs, and prompt history stay on this Mac. A chat is removed once it has not been used for the chosen time. Tool results, diffs, and logs go by when they were written." = "Сохранённые чаты, результаты инструментов, diff-файлы и история запросов остаются на этом Mac. Чат удаляется, если его не использовали в течение выбранного времени. Для результатов инструментов, diff-файлов и журналов учитывается время записи.";
 "Saved to" = "Сохранено в";
 "Saved workspace checkpoint is damaged." = "Сохранённая контрольная точка рабочего пространства повреждена.";
 "Saved your change in this window. The current run could not receive it and has been stopped. Send another message to retry." = "Ваше изменение в этом окне сохранено. Текущий запуск не смог его получить и был остановлен. Отправьте новое сообщение, чтобы повторить попытку.";
@@ -3632,6 +3636,7 @@
 "off" = "выкл";
 "ok" = "ок";
 "on" = "вкл";
+"on another computer" = "на другом компьютере";
 "on this Mac" = "на этом Mac";
 "over budget" = "превышен бюджет";
 "p50 %@" = "p50 %1$@";

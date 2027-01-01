@@ -300,9 +300,11 @@ class ConversationManager: ObservableObject {
             .filter { $0.isScoped(to: activeFilePath, projectRoot: projectRoot) }
             .map { $0.asPersonaManifest() }
         var seen = Set<String>()
-        availablePersonas = (baseAvailablePersonas + scopedRepoAgents).filter { manifest in
+        let personas = (baseAvailablePersonas + scopedRepoAgents).filter { manifest in
             seen.insert(manifest.id).inserted
         }
+        // Runs on every file switch, and publishing redraws the assistant.
+        if personas != availablePersonas { availablePersonas = personas }
     }
 
     private func updateRepoAgentDiagnostics(_ issues: [RepoAgentValidationIssue]) {
@@ -565,6 +567,9 @@ class ConversationManager: ObservableObject {
         }
     }
     private var projectCancellables: Set<AnyCancellable> = []
+    private var trustCancellable: AnyCancellable?
+    /// What the running reply was told about its folder.
+    var replyTrust: ReplyTrust?
     // The observer tokens below are `nonisolated(unsafe)`: they are written
     // only on the main actor and also read in `deinit`, which has exclusive
     // access to the dying instance.
@@ -638,6 +643,8 @@ class ConversationManager: ObservableObject {
             self?.objectWillChange.send()
         }
         followProject()
+
+        trustCancellable = FolderTrustWatcher.shared.changes.sink { [weak self] in self?.stopIfTrustWasTakenAway() }
 
         startObservingWorkerControlIntents()
         startObservingSubagentLifecycleControlIntents()

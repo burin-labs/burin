@@ -196,13 +196,10 @@ fn run_promote(project_root: &str, args: &[String]) -> Result<Value> {
         "authored candidate test",
     )?;
 
-    let burin_dir = project.join(".burin");
-    std::fs::create_dir_all(&burin_dir)
-        .with_context(|| format!("failed to create {}", burin_dir.display()))?;
-    let capabilities_root = burin_dir.join("capabilities");
-    let skills_root = burin_dir.join("skills");
-    std::fs::create_dir_all(&capabilities_root)?;
-    std::fs::create_dir_all(&skills_root)?;
+    let burin_dir = crate::burin_dir::ensure_project_burin_dir(&project)?;
+    let capabilities_root =
+        crate::burin_dir::ensure_project_burin_subdir(&project, "capabilities")?;
+    let skills_root = crate::burin_dir::ensure_project_burin_subdir(&project, "skills")?;
     let capability_target = capabilities_root.join(name);
     let skill_target = skills_root.join(name);
     if capability_target.exists() || skill_target.exists() {

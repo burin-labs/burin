@@ -23,7 +23,7 @@ extension ConversationManager {
             }
         }
         hostServer.onMCPCatalogChanged = { [weak env] _, _ in
-            let projectRoot = env?.projectRoot
+            guard let projectRoot = env?.projectRoot else { return }
             Task { @MainActor in
                 await MCPConnectionService.shared.refreshCatalog(projectRoot: projectRoot)
             }
@@ -151,7 +151,7 @@ extension ConversationManager {
         }
         payload["approval_policy"] = PermissionPolicyStore(
             projectRoot: projectRoot,
-            workspaceTrust: workspaceTrustResolver(projectRoot)
+            workspaceTrust: replyTrust?.level ?? workspaceTrustResolver(projectRoot)
         )
             .harnApprovalPolicy(mode: ApprovalMode.current.permissionApprovalMode, asksToTrust: true)
         payload["approval_resolver"] = .string(ApprovalMode.current.approvalResolver.rawValue)
@@ -193,7 +193,7 @@ extension ConversationManager {
     private func registerMCPConfigCallback(_ registry: HostCallbackRegistry) {
         registry.register("host.project.mcp_config") { _ in
             let projectRoot = await MainActor.run { self.projectRoot }
-            let runtimeServers = await MCPConnectionService.shared.runtimeServerConfigs(projectRoot: projectRoot)
+            let runtimeServers = MCPConnectionService.shared.runtimeServerConfigs(projectRoot: projectRoot)
             let servers = runtimeServers.map { server in
                 var dict: [String: HarnValue] = [
                     "name": .string(server.name),

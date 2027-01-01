@@ -1,4 +1,4 @@
-.PHONY: setup app build run check test lint fmt host-core tui-binary swift-packages swift-build swift-test swift-test-all
+.PHONY: setup app build run check test lint fmt host-core bindings tui-binary swift-packages swift-build swift-test swift-test-all
 
 # Plain commands for the Rust TUI and headless app, and for the Swift package.
 # Pass focused arguments with ARGS, for example:
@@ -36,7 +36,7 @@ check:
 	cd $(TUI) && $(SLOT) cargo check --locked $(ARGS)
 
 test:
-	cd $(TUI) && $(SLOT) cargo test --locked $(ARGS)
+	cd $(TUI) && $(SLOT) $(CURDIR)/scripts/without-real-keys.sh cargo test --locked $(ARGS)
 
 lint:
 	cd $(TUI) && $(SLOT) cargo clippy --locked --all-targets $(ARGS) -- -D warnings
@@ -67,6 +67,19 @@ host-core:
 app:
 	$(SLOT) ./build-app-bundle.sh
 
+# Swift calls the host core through code generated from the built library. Run
+# this after changing crates/burin-tui/host-core-ffi, and commit the result.
+BINDINGS := $(CURDIR)/.build/host-core/bindings
+
+bindings: host-core
+	cd $(TUI) && $(SLOT) cargo build --locked --target-dir $(HOST_CORE_TARGET) -p burin-host-core-bindgen
+	rm -rf $(BINDINGS)
+	cd $(TUI) && $(HOST_CORE_TARGET)/debug/burin-host-core-bindgen generate $(HOST_CORE)/libburin_host_core_ffi.dylib \
+		--language swift --config $(CURDIR)/scripts/host-core/uniffi.toml --out-dir $(BINDINGS) --no-format
+	cp $(BINDINGS)/BurinHostCoreBindings.swift Sources/BurinHostCoreBindings/
+	cp $(BINDINGS)/BurinHostCoreFFI.h Sources/BurinHostCoreFFI/
+	cp $(BINDINGS)/BurinHostCoreFFI.modulemap Sources/BurinHostCoreFFI/module.modulemap
+
 swift-packages:
 	swift package resolve
 
@@ -77,9 +90,13 @@ tui-binary:
 	cd $(TUI) && $(SLOT) cargo build --locked -p burin-tui-app --bin burin
 
 # Without Rust edits, `make -o host-core -o tui-binary swift-test` reuses the
-# library and the binary that an earlier run built.
+# library and the binary that an earlier run built. The tests start the real
+# `burin`, so they run with an empty home and without the keys of the person
+# running them. The build before that keeps the usual home and its caches.
 swift-test: host-core tui-binary
-	BURIN_CLI_BINARY=$(CURDIR)/$(TUI)/target/debug/burin $(SLOT) swift test $(SWIFT_LINK) $(ARGS)
+	$(if $(findstring --skip-build,$(ARGS)),,$(SLOT) swift build --build-tests $(SWIFT_LINK))
+	BURIN_SKIP_KEYCHAIN=1 BURIN_TEST_KEYS_ONLY=1 BURIN_CLI_BINARY=$(CURDIR)/$(TUI)/target/debug/burin \
+		$(SLOT) ./scripts/without-real-keys.sh swift test --skip-build $(SWIFT_LINK) $(ARGS)
 
 # Every test a Mac can run without prompting. Run it before a merge: it includes
 # the tests that start a real agent, which CI's hosted Macs cannot run. The two

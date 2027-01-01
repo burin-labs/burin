@@ -131,7 +131,9 @@ extension ConversationManager {
             if command.writes { Self.sessionGoalWrites[command.goalID] = Task { @MainActor in _ = await run.value } }
             answer(from: { await run.value }, show: { [weak self] outcome in
                 guard let self else { return }
-                if outcome.goalStateResolved { activeSessionGoal = outcome.goal }
+                // An answer from before a newer goal says nothing about that one.
+                let isNewest = command.writes || Self.sessionGoalWrites[command.goalID] == previous
+                if outcome.goalStateResolved, isNewest { activeSessionGoal = outcome.goal }
                 let failure = command.failure(outcome)
                 appendSystemConversationMessage(failure ?? (outcome.text.isEmpty ? "No active goal." : outcome.text))
             }, failure: command.failure)
@@ -142,10 +144,13 @@ extension ConversationManager {
         // Reading a banner must not create a conversation.
         let sessionID = sessionGoalIdentifier(createIfNeeded: false)
         guard !sessionID.isEmpty else { return }
-        let root = projectRoot
+        let root = projectRoot, write = Self.sessionGoalWrites[sessionID]
         answer(from: { [self] in
-            await runSessionGoalPipeline(projectRoot: root, args: ["show"], sessionID: sessionID)
+            await write?.value
+            return await runSessionGoalPipeline(projectRoot: root, args: ["show"], sessionID: sessionID)
         }, show: { [weak self] outcome in
+            // A goal written meanwhile is newer than this answer.
+            guard write == Self.sessionGoalWrites[sessionID] else { self?.refreshSessionGoalBanner(); return }
             // The chat's goal moves into its session with the first turn.
             guard let self, outcome.goalStateResolved,
                   sessionID == sessionGoalIdentifier(createIfNeeded: false) else { return }

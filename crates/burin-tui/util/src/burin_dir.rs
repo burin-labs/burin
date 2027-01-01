@@ -81,8 +81,6 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-use crate::private_state;
-
 /// The one classification of project-local `.burin/` artifacts, shared with the
 /// Swift IDE.
 const ARTIFACT_CATALOG_JSON: &str =
@@ -333,38 +331,153 @@ pub fn project_burin_dir(project_root: impl AsRef<Path>) -> PathBuf {
 /// Idempotent and cheap enough for hot paths: the marker is only written when
 /// absent or when Burin's own generated body has changed.
 pub fn ensure_project_burin_dir(project_root: impl AsRef<Path>) -> io::Result<PathBuf> {
-    let dir = project_burin_dir(project_root);
-    fs::create_dir_all(&dir)?;
-    private_state::restrict_dir_to_owner(&dir);
-    ensure_marker(&dir);
-    Ok(dir)
+    ensure_project_burin_subdir(project_root, "")
 }
 
 /// Create `<project_root>/.burin/<relative>` and make the owning `.burin`
 /// self-ignoring and owner-only. An empty `relative` is equivalent to
 /// [`ensure_project_burin_dir`].
 ///
-/// Every directory created under `.burin/` is restricted, not just the leaf:
-/// `create_dir_all` on a nested relative path also creates the intermediates,
-/// and an intermediate left at `0755` would expose the private leaf beneath it
-/// to a directory listing.
+/// Every directory created under `.burin/` is restricted, not just the leaf: an
+/// intermediate left at `0755` would expose the private leaf beneath it to a
+/// directory listing.
+///
+/// The project may be reached through a link. `.burin` and the folders in it may
+/// not be links: a checkout can carry one, and Burin's records would land
+/// wherever it leads.
 pub fn ensure_project_burin_subdir(
     project_root: impl AsRef<Path>,
     relative: impl AsRef<Path>,
 ) -> io::Result<PathBuf> {
-    let base = ensure_project_burin_dir(project_root)?;
-    let target = base.join(relative.as_ref());
-    if target != base {
-        fs::create_dir_all(&target)?;
-        // Walk down from `.burin/` so each intermediate `create_dir_all` just
-        // produced is restricted too.
-        let mut walked = base.clone();
-        for component in relative.as_ref().components() {
-            walked.push(component);
-            private_state::restrict_dir_to_owner(&walked);
+    let (project_root, relative) = (project_root.as_ref(), relative.as_ref());
+    fs::create_dir_all(project_root)?;
+    let real_root = fs::canonicalize(project_root)?;
+    burin_tui_durable_file::create_private_dirs_nofollow(
+        &real_root,
+        &Path::new(".burin").join(relative),
+    )
+    .map_err(|error| match linked_folder(project_root, relative) {
+        Some(link) => io::Error::new(
+            error.kind(),
+            localized_format!(
+                "{} is a link; replace it with a real folder",
+                link.display()
+            ),
+        ),
+        None => error,
+    })?;
+    ensure_marker(&project_burin_dir(&real_root));
+    let mut target = project_burin_dir(project_root);
+    // Joining "" would leave a trailing separator.
+    target.extend(relative);
+    Ok(target)
+}
+
+/// The first of `.burin` and the folders of `relative` in it that is a link,
+/// which [`ensure_project_burin_subdir`] refuses.
+#[must_use]
+pub fn linked_folder(
+    project_root: impl AsRef<Path>,
+    relative: impl AsRef<Path>,
+) -> Option<PathBuf> {
+    let mut folder = project_burin_dir(project_root);
+    let is_link = |folder: &Path| {
+        fs::symlink_metadata(folder).is_ok_and(|metadata| metadata.file_type().is_symlink())
+    };
+    if is_link(&folder) {
+        return Some(folder);
+    }
+    for name in relative.as_ref() {
+        folder.push(name);
+        if is_link(&folder) {
+            return Some(folder);
         }
     }
-    Ok(target)
+    None
+}
+
+/// The files in `.burin` that a session adds to.
+const ADDED_TO: &[&str] = &[
+    "usage.ndjson",
+    "input-history.ndjson",
+    "followups.ndjson",
+    "lane-receipts.ndjson",
+];
+
+/// What to tell a person once when a folder Burin keeps its records in is a
+/// link, and what that means for them. Checkpoints belong to the repository, so
+/// its top folder counts too. So does a file there that a session adds to.
+/// Shared context may be linked; Burin only reads it.
+#[must_use]
+pub fn linked_records_notice(project_root: impl AsRef<Path>) -> Option<String> {
+    let project_root = project_root.as_ref();
+    let all = linked_folder(project_root, "");
+    let checkpoints = crate::git_checkpoint::linked_store(project_root);
+    let mut links: Vec<PathBuf> = match &all {
+        Some(link) => vec![link.clone()],
+        None => artifacts()
+            .iter()
+            .filter(|rule| {
+                rule.kind == ArtifactKind::Directory
+                    && rule.tracking != ArtifactTracking::SharedContext
+            })
+            .filter_map(|rule| linked_folder(project_root, &rule.path))
+            .collect(),
+    };
+    let same = |a: &Path, b: &Path| match (a.parent(), b.parent()) {
+        (Some(x), Some(y)) => {
+            a.file_name() == b.file_name() && fs::canonicalize(x).ok() == fs::canonicalize(y).ok()
+        }
+        _ => a == b,
+    };
+    links.extend(checkpoints.clone());
+    let mut named: Vec<PathBuf> = Vec::new();
+    for link in links {
+        if !named.iter().any(|known| same(known, &link)) {
+            named.push(link);
+        }
+    }
+    let folders = named.len();
+    if all.is_none() {
+        let files = ADDED_TO
+            .iter()
+            .filter_map(|name| linked_folder(project_root, name));
+        named.extend(files);
+    }
+    if named.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = named
+        .iter()
+        .map(|link| link.display().to_string())
+        .collect();
+    let mut notice = match names.as_slice() {
+        [one] => format!("{one} is a link, and Burin does not write its records through links."),
+        several => format!(
+            "These are links, and Burin does not write its records through links: {}.",
+            several.join(", ")
+        ),
+    };
+    if all.is_some() {
+        notice.push_str(" Usage and feedback are not saved.");
+    }
+    if checkpoints.is_some() {
+        notice.push_str(" The assistant's changes can't be undone from a checkpoint.");
+    }
+    if linked_folder(project_root, "agents").is_some() {
+        notice.push_str(" Other sessions can't reach this one.");
+    }
+    if names.len() > folders {
+        notice.push_str(" What it would add to a linked file is not saved.");
+    }
+    notice.push_str(match (names.len(), folders) {
+        (1, 1) => " Replace the link with a real folder.",
+        (1, _) => " Replace the link with a real file.",
+        (_, 0) => " Replace each link with a real file.",
+        (several, folders) if several == folders => " Replace each link with a real folder.",
+        _ => " Replace each link with a real folder or file.",
+    });
+    Some(notice)
 }
 
 /// First line of the generated marker; also the ownership sentinel.
@@ -376,21 +489,22 @@ pub fn marker_header() -> &'static str {
 /// Write the marker unless a human owns the file. Best-effort by design: the
 /// caller asked for a directory, and failing to annotate it must never break
 /// the product. A caller that cannot write into the directory it just created
-/// will fail loudly on its own write.
+/// will fail loudly on its own write. A marker that is a link is left alone.
 fn ensure_marker(burin_dir: &Path) {
     let path = burin_dir.join(".gitignore");
+    let Ok(marker) = burin_tui_durable_file::Replace::new(&path).prepare_nofollow() else {
+        return;
+    };
     let desired = gitignore_contents();
-    match fs::read_to_string(&path) {
-        Ok(existing) if existing == desired => {}
-        Ok(existing) if existing.starts_with(marker_header()) => {
-            let _ = fs::write(&path, &desired);
-        }
+    let stale = match marker.read() {
         // A hand-written ignore file is the user's decision; leave it.
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let _ = fs::write(&path, &desired);
+        Ok(existing) => {
+            existing != desired.as_bytes() && existing.starts_with(marker_header().as_bytes())
         }
-        Err(_) => {}
+        Err(error) => error.is_not_found(),
+    };
+    if stale {
+        let _ = marker.bytes(desired.as_bytes());
     }
 }
 

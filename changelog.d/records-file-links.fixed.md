@@ -1,0 +1,1 @@
+- Burin no longer adds to or locks a file in a project's `.burin` that is itself a link, such as the usage or prompt history file. It names the link at startup. Commands that write a file there, such as `/env profile`, refuse a link too. Links in your own `~/.burin` still work.

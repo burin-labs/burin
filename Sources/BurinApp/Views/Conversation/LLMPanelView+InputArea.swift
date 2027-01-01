@@ -46,6 +46,7 @@ extension LLMPanelView {
     var composerModelPicker: some View {
         CatalogModelPickerButton(
             modelRegistry: modelRegistry,
+            projectRoot: conversation.projectRoot,
             accessibilityIdentifier: "chat-model-picker",
             isProviderConfigured: isProviderConfigured,
             wraps: true,

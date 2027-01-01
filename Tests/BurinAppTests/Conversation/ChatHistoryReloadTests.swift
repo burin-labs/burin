@@ -306,8 +306,11 @@ final class ChatHistoryReloadTests: XCTestCase {
         XCTAssertNotNil(log.feedbackLog.last?.canonicalEventId)
     }
 
+    /// What the pane tells assistive clients. Recognizing its picture misread small
+    /// text on a Mac without a Retina screen.
     private func words() throws -> String {
-        try MountedAssistantPane.words(in: XCTUnwrap(window.contentView))
+        AccessibilityProbe.enable()
+        return AccessibilityProbe.texts(in: try XCTUnwrap(window.contentView), inside: window.frame).joined(separator: "\n")
     }
 
     /// A stored chat, opened in the pane. No agent runs, so this works in CI.

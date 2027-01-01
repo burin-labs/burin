@@ -40,7 +40,7 @@ final class SessionInputRuntimeIntegrationTests: XCTestCase {
           harness.stdio.println("PRIVATE_INPUT_TRANSFER_REACHED")
         }
         """.write(to: pipeline, atomically: true, encoding: .utf8)
-        let inputs = HostSessionInputs()
+        let inputs = HostSessionInputs(mayOpenSavedCredentials: false)
         for (name, kind, value) in [
             ("SERVICE_KEY", InputKind.secret, "native-transfer-value-canary"),
             ("REGION", InputKind.variable, "west")

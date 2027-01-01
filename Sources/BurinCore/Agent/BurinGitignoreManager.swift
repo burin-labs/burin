@@ -76,6 +76,7 @@ public struct BurinGitignoreManager {
     /// is only written when absent or when Burin's own generated body changed.
     @discardableResult
     public static func ensureProjectBurinDirectory(projectRoot: String) throws -> String {
+        if let link = ProjectHousekeeping.link(on: ".burin", in: projectRoot) { throw link }
         let burinDir = projectBurinDirectory(projectRoot: projectRoot)
         try FileManager.default.createDirectory(atPath: burinDir, withIntermediateDirectories: true)
         restrictToOwner(path: burinDir)
@@ -96,6 +97,7 @@ public struct BurinGitignoreManager {
         projectRoot: String,
         relativePath: String
     ) throws -> String {
+        if let link = ProjectHousekeeping.link(on: ".burin/" + relativePath, in: projectRoot) { throw link }
         let burinDir = try ensureProjectBurinDirectory(projectRoot: projectRoot)
         guard !relativePath.isEmpty else { return burinDir }
         let target = (burinDir as NSString).appendingPathComponent(relativePath)

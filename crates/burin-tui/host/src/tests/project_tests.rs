@@ -469,6 +469,7 @@ fn project_mcp_config_returns_harn_runtime_specs() {
     .unwrap();
     let project = dir.path().join("project");
     std::fs::create_dir_all(project.join(".burin")).unwrap();
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&project.to_string_lossy());
     std::fs::write(
         project.join(".burin").join("mcp.json"),
         r#"{
@@ -503,6 +504,7 @@ fn project_mcp_stdio_config_is_anchored_to_project_root() {
     std::fs::create_dir_all(&config_dir).unwrap();
     let project = dir.path().join("project");
     std::fs::create_dir_all(project.join(".burin")).unwrap();
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&project.to_string_lossy());
     std::fs::write(
         project.join(".burin").join("mcp.json"),
         r#"{"mcpServers":{"repo-tools":{"command":"python3","args":[".burin/tools/server.py"]}}}"#,

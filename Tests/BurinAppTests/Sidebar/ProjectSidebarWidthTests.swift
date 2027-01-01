@@ -1,3 +1,4 @@
+#if DEBUG // uses hooks that release builds leave out
 import AcceptanceSupport
 import AppKit
 import SwiftUI
@@ -14,7 +15,7 @@ final class ProjectSidebarWidthTests: XCTestCase {
         let orchestrator = longWorkflowState()
         for tab in ProjectSidebarTab.allCases {
             let hosting = NSHostingView(rootView: ProjectSidebarView(
-                fileSystem: FileSystemModel(), selectedFilePath: .constant(nil), highlightedDirectoryPath: .constant(nil),
+                fileSystem: FileSystemModel(), selection: SelectedFile(), highlightedDirectoryPath: .constant(nil),
                 orchestratorStore: orchestrator, proposalStore: WorkflowProposalSidebarStore(),
                 taskStore: tasks, crystallizationStore: CrystallizationInboxStore(),
                 sliceService: FlowSliceService(), selectedTab: .constant(tab)))
@@ -124,3 +125,4 @@ final class ProjectSidebarWidthTests: XCTestCase {
         XCTAssertEqual(sidebarBadgeText(100), "99+")
     }
 }
+#endif

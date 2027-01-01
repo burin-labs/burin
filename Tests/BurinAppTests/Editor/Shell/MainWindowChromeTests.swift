@@ -16,10 +16,11 @@ final class MainWindowChromeTests: XCTestCase {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).txt")
         try Data().write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let document = DocumentModel(filePath: file.path)
+        let documents = OpenDocuments()
+        let document = try documents.open(file.path)
         let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let hosting = NSHostingView(rootView: chrome(file.path, .red, documents: [document]))
+        let hosting = NSHostingView(rootView: chrome(file.path, .red, documents: documents))
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
         XCTAssertEqual(window.representedURL?.path, file.path)
@@ -148,11 +149,11 @@ final class MainWindowChromeTests: XCTestCase {
     }
 
     private func chrome(
-        _ path: String?, _ color: Color, documents: [DocumentModel] = [],
+        _ path: String?, _ color: Color, documents: OpenDocuments = OpenDocuments(),
         headersFillTitleBar: Bool = true, space: WindowButtonSpace = WindowButtonSpace()
     ) -> MainWindowChrome {
         MainWindowChrome(
-            representedPath: path, backgroundColor: color, headersFillTitleBar: headersFillTitleBar,
+            title: "Project", representedPath: path, backgroundColor: color, headersFillTitleBar: headersFillTitleBar,
             documents: documents, buttonSpace: space, conversation: conversation
         )
     }

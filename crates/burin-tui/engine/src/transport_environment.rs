@@ -195,13 +195,28 @@ impl PreparedEngineLaunch {
         self
     }
 
+    /// The Git limits of a folder that is not trusted reach every child,
+    /// whatever else the session declares.
+    fn git_limit_names(&self) -> anyhow::Result<Vec<String>> {
+        use burin_tui_util::project_git;
+        if captured_value(&self.launcher, project_git::READ_ONLY_VARIABLE)?.is_none() {
+            return Ok(Vec::new());
+        }
+        let count = captured_value(&self.launcher, "GIT_CONFIG_COUNT")?;
+        Ok(project_git::limit_names(project_git::setting_count(
+            count.as_deref(),
+        )))
+    }
+
     pub fn declared_session_environment(
         &self,
         admitted: &[String],
         in_process: &[String],
     ) -> anyhow::Result<crate::run_authority::DeclaredSessionEnvironment> {
+        let mut admitted = admitted.to_vec();
+        admitted.extend(self.git_limit_names()?);
         crate::run_authority::declared_session_environment_with_launcher(
-            admitted,
+            &admitted,
             in_process,
             &self.launcher,
             self.github_login.as_deref(),
@@ -241,6 +256,19 @@ pub(crate) fn launcher_environment(
     launcher_environment_from_capture(config, project_root, LauncherEnvironment::capture())
 }
 
+fn captured_value(launcher: &LauncherEnvironment, name: &str) -> anyhow::Result<Option<String>> {
+    let captured = launcher.launch(
+        harn_vm::security::EnvironmentPolicyKind::Inherited,
+        Vec::new(),
+    )?;
+    Ok(harn_vm::security::lookup_env(
+        &captured,
+        name,
+        &|_| None,
+        &|_, _| None,
+    )?)
+}
+
 fn launcher_environment_from_snapshot(
     config: &crate::EngineConfig,
     project_root: &Path,
@@ -259,6 +287,21 @@ fn launcher_environment_from_capture(
     launcher: LauncherEnvironment,
 ) -> anyhow::Result<LauncherEnvironment> {
     let mut overlay = grant_launch_overlay(&config.sandbox);
+    // Only an interactive session hands its children the person's own Git
+    // settings, so only there are the limits added after them.
+    let interactive = config.interactivity == crate::EngineInteractivity::Interactive;
+    let captured = launcher.launch(
+        harn_vm::security::EnvironmentPolicyKind::Inherited,
+        Vec::new(),
+    )?;
+    overlay.extend(burin_tui_util::project_git::session_limits(
+        project_root,
+        |name| {
+            interactive
+                .then(|| harn_vm::security::lookup_env(&captured, name, &|_| None, &|_, _| None))?
+                .ok()?
+        },
+    ));
     if let Some(path) = config.llm_mock.read_only_roots().first() {
         overlay.insert(
             crate::llm_mock::REPLAY_PATH_ENV.to_string(),

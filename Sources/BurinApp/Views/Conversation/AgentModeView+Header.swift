@@ -160,6 +160,7 @@ extension AgentModeView {
     private var modelPickerMenu: some View {
         CatalogModelPickerButton(
             modelRegistry: modelRegistry,
+            projectRoot: conversation.projectRoot,
             accessibilityIdentifier: "agent-model-picker",
             isProviderConfigured: ModelProviderStatus.isConfigured
         )

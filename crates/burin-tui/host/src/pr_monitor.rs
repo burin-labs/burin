@@ -3,6 +3,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use burin_tui_protocol::{HostResponse, JSONRPC_METHOD_NOT_FOUND};
+use burin_tui_util::project_git::{
+    limit_project_git, project_git, project_git_change_within, require_trust,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
@@ -77,8 +80,7 @@ fn gh_snapshot(args: &Value, default_project_root: &Path) -> Value {
         return json!({ "error": "gh_snapshot requires {repository, pr_number}" });
     }
 
-    let result = run_program(
-        "gh",
+    let result = run_gh(
         &[
             "pr".to_string(),
             "view".to_string(),
@@ -217,11 +219,19 @@ fn prepare_worktree(args: &Value, default_project_root: &Path) -> Value {
         });
     }
 
+    if let Err(error) = require_trust(&project_root) {
+        return json!({
+            "error": format!("policy_denied: {error}"),
+            "path": path.to_string_lossy(),
+            "reused": false,
+        });
+    }
+
     if path.exists() {
-        let _ = run_program(
-            "git",
+        let _ = run_git_change(
             &["fetch".to_string(), "origin".to_string(), head_ref.clone()],
             &path,
+            &project_root,
         );
         return match write_policy_receipt(&path, &project_root, &head_ref) {
             Ok(()) => json!({ "path": path.to_string_lossy(), "reused": true }),
@@ -237,14 +247,14 @@ fn prepare_worktree(args: &Value, default_project_root: &Path) -> Value {
     // Marking the owning `.burin/` is what keeps it out of the parent repo's
     // `git status` and out of ignore-aware file scans, where a nested checkout
     // otherwise dominates the match set.
-    let prepared = burin_tui_util::burin_dir::ensure_project_burin_subdir(
-        &project_root,
-        "worktrees/pr-monitor",
-    )
-    .and_then(|_| match path.parent() {
-        Some(parent) => fs::create_dir_all(parent),
-        None => Ok(()),
-    });
+    let prepared = fs::canonicalize(&project_root)
+        .and_then(|root| {
+            burin_tui_util::burin_dir::ensure_project_burin_subdir(&root, "worktrees/pr-monitor")
+        })
+        .and_then(|_| match path.parent() {
+            Some(parent) => fs::create_dir_all(parent),
+            None => Ok(()),
+        });
     if let Err(error) = prepared {
         return json!({
             "error": format!("git_failed: {error}"),
@@ -259,8 +269,7 @@ fn prepare_worktree(args: &Value, default_project_root: &Path) -> Value {
     } else {
         head_sha
     };
-    let result = run_program(
-        "git",
+    let result = run_git_change(
         &[
             "worktree".to_string(),
             "add".to_string(),
@@ -269,6 +278,7 @@ fn prepare_worktree(args: &Value, default_project_root: &Path) -> Value {
             path.to_string_lossy().into_owned(),
             reference,
         ],
+        &project_root,
         &project_root,
     );
     if result.exit_code != 0 {
@@ -355,10 +365,10 @@ fn commit_and_push(args: &Value, default_project_root: &Path) -> Value {
         );
     }
 
-    let status = run_program(
-        "git",
+    let status = run_git_change(
         &["status".to_string(), "--porcelain".to_string()],
         &current_directory,
+        default_project_root,
     );
     if status.exit_code != 0 {
         return command_result("git status --porcelain", status.exit_code, status.output);
@@ -367,29 +377,29 @@ fn commit_and_push(args: &Value, default_project_root: &Path) -> Value {
         return command_result("git commit/push", 0, "No changes to push.");
     }
 
-    let add = run_program(
-        "git",
+    let add = run_git_change(
         &["add".to_string(), "-A".to_string()],
         &current_directory,
+        default_project_root,
     );
     if add.exit_code != 0 {
         return command_result("git add -A", add.exit_code, add.output);
     }
 
-    let commit = run_program(
-        "git",
+    let commit = run_git_change(
         &["commit".to_string(), "-m".to_string(), message],
         &current_directory,
+        default_project_root,
     );
     if commit.exit_code != 0 {
         return command_result("git commit -m ...", commit.exit_code, commit.output);
     }
 
     let refspec = format!("HEAD:{head_ref}");
-    let push = run_program(
-        "git",
+    let push = run_git_change(
         &["push".to_string(), "origin".to_string(), refspec.clone()],
         &current_directory,
+        default_project_root,
     );
     command_result(
         &format!("git push origin {refspec}"),
@@ -446,6 +456,7 @@ fn prepared_worktree(worktree_path: &str, project_root: &Path) -> Result<PathBuf
     {
         return Err("prepared worktree policy belongs to a different project root".to_string());
     }
+    require_trust(project_root)?;
     Ok(path)
 }
 
@@ -460,7 +471,10 @@ fn is_managed_worktree_path(path: &Path, project_root: &Path) -> bool {
     let root = managed_worktree_root(project_root);
     let comparable_path = comparable_existing_path(path);
     let comparable_root = comparable_existing_path(&root);
-    comparable_path != comparable_root && comparable_path.starts_with(comparable_root)
+    // The managed folder itself must not lead out of the project.
+    comparable_root.starts_with(comparable_existing_path(project_root))
+        && comparable_path != comparable_root
+        && comparable_path.starts_with(comparable_root)
 }
 
 fn comparable_existing_path(path: &Path) -> PathBuf {
@@ -537,11 +551,27 @@ fn write_policy_receipt(
             .to_string_lossy()
             .into_owned(),
     };
-    // The managed worktree is itself a checkout, so its `.burin/` is
-    // project-local to that worktree and gets its own marker.
-    let directory = burin_tui_util::burin_dir::ensure_project_burin_dir(worktree_path)?;
     let data = serde_json::to_vec_pretty(&receipt).map_err(std::io::Error::other)?;
-    fs::write(directory.join("pr-monitor-policy.json"), data)
+    // The managed worktree is itself a checkout, so its `.burin/` is
+    // project-local to that worktree and gets its own marker. What is checked
+    // out is not Burin's, and may have a link of that name.
+    write_burin_file(worktree_path, "", "pr-monitor-policy.json", &data).map(|_| ())
+}
+
+/// Write one of Burin's own records below `root`, through no link.
+fn write_burin_file(
+    root: &Path,
+    folder: &str,
+    filename: &str,
+    data: &[u8],
+) -> std::io::Result<PathBuf> {
+    let root = fs::canonicalize(root)?;
+    let directory = burin_tui_util::burin_dir::ensure_project_burin_subdir(&root, folder)?;
+    let path = directory.join(filename);
+    burin_tui_durable_file::Replace::new(&path)
+        .prepare_nofollow()?
+        .bytes(data)?;
+    Ok(path)
 }
 
 fn read_policy_receipt(worktree_path: &Path) -> Result<WorktreePolicyReceipt, String> {
@@ -578,23 +608,14 @@ fn persist_json_value(
     let Some(value) = args.get(value_key) else {
         return json!("");
     };
-    let directory = project_root
-        .join(".burin")
-        .join("workflows")
-        .join("pr-monitor")
-        .join(format!("pr-{pr_number}"));
-    let path = directory.join(filename);
-    let result = (|| -> std::io::Result<()> {
-        burin_tui_util::burin_dir::ensure_project_burin_subdir(
-            &project_root,
-            format!("workflows/pr-monitor/pr-{pr_number}"),
-        )?;
-        let data = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-        fs::write(&path, data)?;
-        Ok(())
-    })();
+    let result = serde_json::to_vec_pretty(value)
+        .map_err(std::io::Error::other)
+        .and_then(|data| {
+            let folder = format!("workflows/pr-monitor/pr-{pr_number}");
+            write_burin_file(&project_root, &folder, filename, &data)
+        });
     match result {
-        Ok(()) => json!(path.to_string_lossy()),
+        Ok(path) => json!(path.to_string_lossy()),
         Err(_) => json!(""),
     }
 }
@@ -670,8 +691,7 @@ fn append_supervision() -> Value {
 
 fn resolve_repository(args: &Value, default_project_root: &Path) -> Value {
     let project_root = project_root_arg(args, default_project_root);
-    let result = run_program(
-        "git",
+    let result = run_git(
         &[
             "remote".to_string(),
             "get-url".to_string(),
@@ -700,10 +720,36 @@ fn format_iso(date: OffsetDateTime) -> String {
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
 }
 
-fn run_program(executable: &str, arguments: &[String], current_directory: &Path) -> ProcessResult {
-    let mut command = program_command(executable);
-    command.args(arguments).current_dir(current_directory);
+/// `gh` runs Git in the folder itself, so it starts under the same limits.
+fn run_gh(arguments: &[String], directory: &Path) -> ProcessResult {
+    let mut command = burin_tui_util::repo_command::repo_command("gh");
+    limit_project_git(&mut command, directory);
+    command.args(arguments);
+    force_english_message_locale(&mut command);
     run_command(command)
+}
+
+fn run_git(arguments: &[String], directory: &Path) -> ProcessResult {
+    let mut command = project_git(directory);
+    command.args(arguments);
+    force_english_message_locale(&mut command);
+    run_command(command)
+}
+
+/// Git in `directory`, the project or a worktree prepared from it, for a call
+/// that changes or contacts a repository.
+fn run_git_change(arguments: &[String], directory: &Path, project_root: &Path) -> ProcessResult {
+    match project_git_change_within(directory, project_root) {
+        Ok(mut command) => {
+            command.args(arguments);
+            force_english_message_locale(&mut command);
+            run_command(command)
+        }
+        Err(output) => ProcessResult {
+            exit_code: 126,
+            output,
+        },
+    }
 }
 
 fn run_shell(command: &str, current_directory: &Path) -> ProcessResult {
@@ -723,19 +769,6 @@ fn run_command(mut command: Command) -> ProcessResult {
             output: error.to_string(),
         },
     }
-}
-
-#[cfg(windows)]
-fn program_command(executable: &str) -> Command {
-    burin_tui_util::repo_command::repo_command(executable)
-}
-
-#[cfg(not(windows))]
-fn program_command(executable: &str) -> Command {
-    let mut command = burin_tui_util::repo_command::repo_command("/usr/bin/env");
-    command.arg(executable);
-    force_english_message_locale(&mut command);
-    command
 }
 
 #[cfg(windows)]
@@ -951,6 +984,12 @@ mod tests {
         let worktree = managed_worktree_root(project.path()).join("pr-7");
         fs::create_dir_all(&worktree).expect("managed worktree");
         write_policy_receipt(&worktree, project.path(), "feature/pr-7").expect("policy receipt");
+        let denied = run_commands(
+            &json!({ "worktree_path": worktree.to_string_lossy(), "commands": ["true"] }),
+            project.path(),
+        );
+        assert_eq!(denied[0]["exit_code"], json!(126), "not trusted: {denied}");
+        burin_tui_util::workspace_trust::declare_trusted_for_run(&project.path().to_string_lossy());
         let encoded =
             fs::read_to_string(policy_receipt_dir(&worktree).join("pr-monitor-policy.json"))
                 .expect("policy receipt json");

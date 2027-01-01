@@ -163,12 +163,16 @@ fn resolve_portal_root(project_root: &str) -> Option<PathBuf> {
     }
 
     let project_root = Path::new(project_root);
-    for candidate in [
+    let candidates = [
         project_root.to_path_buf(),
         project_root.join("burin-portal"),
-    ] {
-        if looks_like_portal_root(&candidate) {
-            return Some(candidate);
+    ];
+    if burin_tui_util::workspace_trust::allows_project_programs(project_root) {
+        if let Some(root) = candidates
+            .into_iter()
+            .find(|path| looks_like_portal_root(path))
+        {
+            return Some(root);
         }
     }
 
@@ -182,12 +186,11 @@ fn resolve_portal_root(project_root: &str) -> Option<PathBuf> {
             return Some(root);
         }
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        if let Some(root) = find_portal_root_above(&cwd) {
-            return Some(root);
-        }
-    }
-    None
+    let cwd = std::env::current_dir().ok()?;
+    find_portal_root_above(&cwd).filter(|root| {
+        root.parent()
+            .is_some_and(burin_tui_util::workspace_trust::allows_project_programs)
+    })
 }
 
 fn non_empty_env_path(name: &str) -> Option<PathBuf> {
@@ -222,7 +225,10 @@ fn spawn_portal(portal_root: &Path) -> Result<Option<u32>, String> {
     supervisor::configure_detached(&mut command);
     command
         .spawn()
-        .map(|child| Some(child.id()))
+        .map(|child| {
+            burin_tui_util::started_programs::leave_alone(child.id());
+            Some(child.id())
+        })
         .map_err(|error| {
             burin_tui_util::localized_format!(
                 "Could not start the Burin Workbench portal: {error}",

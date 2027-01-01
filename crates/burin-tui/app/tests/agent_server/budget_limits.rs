@@ -24,7 +24,7 @@ fn serve_refuses_malformed_spend_limits_before_readiness() {
         let bind = listener.local_addr().unwrap().to_string();
         drop(listener);
         let mut server = ServerProcess(
-            Command::new(env!("CARGO_BIN_EXE_burin"))
+            burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"))
                 .args(["headless", "--print-json", "--project"])
                 .arg(&project)
                 .args(["serve", "--bind", &bind, "--pipeline"])

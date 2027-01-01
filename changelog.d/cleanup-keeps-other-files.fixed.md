@@ -1,0 +1,1 @@
+- Cleaning up or clearing a project's local history removes only files Burin wrote, and nothing through a linked folder. Clearing now names anything it left in place.
