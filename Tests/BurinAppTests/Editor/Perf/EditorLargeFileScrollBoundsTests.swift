@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import XCTest
 import BurinCore
 @testable import BurinApp
@@ -105,8 +106,7 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         harness.textView.setSelectedRange(NSRange(location: 0, length: 0))
         XCTAssertNotNil(harness.unlaidCharacter)
         harness.textView.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        XCTAssertEqual(harness.visibleLines.lowerBound, 1)
+        XCTAssertEqual(TestWait.steady("the first line") { harness.visibleLines.lowerBound }, 1)
     }
 
     /// A busy Mac can spend a jump's whole time allowance at once, and the steps
@@ -206,8 +206,7 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         XCTAssertNil(harness.unlaidCharacter)
 
         harness.setScrollOffsetY(1000)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-        XCTAssertEqual(harness.currentScrollOffsetY, 1000, accuracy: 1)
+        XCTAssertEqual(TestWait.steady("the scroll position", turns: 30) { harness.currentScrollOffsetY }, 1000, accuracy: 1)
     }
 
     /// Wrapped lines and folds make position and line number drift apart.
@@ -254,8 +253,8 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
 
             harness.fold([fold])
             XCTAssertEqual(harness.firstVisibleText, topLine, "right after folding \(name)")
-            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-            XCTAssertEqual(harness.firstVisibleText, topLine, "later, folding \(name)")
+            let laterTopLine = TestWait.steady("the top line", turns: 30) { harness.firstVisibleText }
+            XCTAssertEqual(laterTopLine, topLine, "later, folding \(name)")
 
             // The next edit must not bring back the place held while folding.
             harness.setScrollOffsetY(harness.maxScrollOffsetY / 4)

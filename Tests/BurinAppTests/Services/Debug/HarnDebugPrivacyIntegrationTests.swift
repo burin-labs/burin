@@ -17,13 +17,23 @@ final class HarnDebugPrivacyIntegrationTests: XCTestCase {
         return endpoint
     }
 
-    func testSavedBoundaryGovernsTheRealDebuggerProviderRequest() async throws {
-        try SubprocessIntegrationTestSupport.requireOptIn()
-        _ = try SubprocessIntegrationTestSupport.requireResolved(HarnDebugAdapterLocator.locate(), named: "harn-dap")
+    /// The debugger refuses a folder nobody trusted.
+    private func trustedFolder() throws -> URL {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("debug-provider-privacy-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root.path)
+        addTeardownBlock { @MainActor in
+            WorkspaceTrustStore.shared.forget(projectRoot: root.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        return root
+    }
+
+    func testSavedBoundaryGovernsTheRealDebuggerProviderRequest() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
+        _ = try SubprocessIntegrationTestSupport.requireResolved(HarnDebugAdapterLocator.locate(), named: "harn-dap")
+        let root = try trustedFolder()
         let receipt = root.appendingPathComponent("requests.json")
         let fixture = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

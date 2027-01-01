@@ -24,12 +24,10 @@ burin_cli_helper_resolve_source() {
 
 burin_cli_helper_build_development() {
   local root="$1"
-  local target_dir
-  target_dir="$("${root}/scripts/tui-cargo.sh" target-dir)" || return
+  local target_dir="${CARGO_TARGET_DIR:-${root}/crates/burin-tui/target}"
   # The debug helper exceeds the app's multicall size budget. Always ask Cargo
   # to validate the release build inputs, including when an older output exists.
-  BURIN_RUST_LOCAL=1 make -C "${root}" build \
-    ARGS='--release --locked -p burin-tui-app --bin burin' >&2 || return
+  make -C "${root}" build ARGS='--release --locked --bin burin' >&2 || return
   burin_cli_helper_resolve_source "${target_dir}/release/burin" ""
 }
 

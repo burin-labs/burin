@@ -82,6 +82,9 @@ public enum SubprocessIntegrationTestSupport {
             file: file,
             line: line
         )
+        // This process already has a Burin home of its own. A program it starts
+        // must use the same one, not yours and not another test's.
+        setenv("BURIN_HOME", BurinPlatformPaths.burinDirectory, 0)
     }
 
     /// Resolve a bundled Harn binary only inside the subprocess lane.

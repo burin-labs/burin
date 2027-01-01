@@ -28,6 +28,7 @@ class LSPManager: ObservableObject {
     private var projectRoot: String = ""
     private var registry: LSPServerRegistry
     private let projectDiscoveryEnabled: Bool
+    private let projectRegistry: (String) -> LSPServerRegistry
     private var diagnosticsByOwner: [String: [String: [DiagnosticEntry]]] = [:]
     private var openDocuments: [String: OpenDocumentSnapshot] = [:]
     /// How many editors show each file. Split panes can share one, and the
@@ -57,7 +58,11 @@ class LSPManager: ObservableObject {
     /// Long enough to skip most keys, short enough for diagnostics to feel live.
     static let typingPause = Duration.milliseconds(300)
 
-    init(registry: LSPServerRegistry? = nil) {
+    init(
+        registry: LSPServerRegistry? = nil,
+        projectRegistry: @escaping (String) -> LSPServerRegistry = { LSPServerRegistry.forProject($0) }
+    ) {
+        self.projectRegistry = projectRegistry
         self.registry = registry ?? LSPServerRegistry()
         projectDiscoveryEnabled = registry == nil
     }
@@ -65,8 +70,21 @@ class LSPManager: ObservableObject {
     func configure(projectRoot: String) {
         if self.projectRoot != projectRoot { stopAll() }
         self.projectRoot = projectRoot
-        if projectDiscoveryEnabled { registry = LSPServerRegistry.forProject(projectRoot) }
         RuleEngineSettingsStore.shared.load(projectRoot: projectRoot)
+        guard projectDiscoveryEnabled else { return }
+        let hadServers = !registry.supportedExtensions.isEmpty
+        registry = projectRegistry(projectRoot)
+        // Trust was taken away, or given while files were already open.
+        if registry.supportedExtensions.isEmpty {
+            stopAll()
+        } else if !hadServers {
+            for path in openDocuments.keys {
+                Task {
+                    await ensureServer(forExtension: fileExtension(path), sourcePath: path)
+                    await ensureRuleEngineServer()
+                }
+            }
+        }
     }
 
     // MARK: - Server Lifecycle
@@ -77,7 +95,7 @@ class LSPManager: ObservableObject {
         // a later workspace-trust grant are visible in the same IDE session.
         // Refresh before consulting a running server: a rescan can also replace
         // or remove its project-pinned executable.
-        if projectDiscoveryEnabled && !projectRoot.isEmpty { registry = LSPServerRegistry.forProject(projectRoot) }
+        if projectDiscoveryEnabled && !projectRoot.isEmpty { registry = projectRegistry(projectRoot) }
         let candidates = registry.resolveCandidates(forExtension: ext, sourcePath: sourcePath)
         let available = registry.resolveCandidates(forExtension: ext)
         let normalizedExt = LSPServerRegistry.normalizedExtension(ext)
@@ -142,6 +160,10 @@ class LSPManager: ObservableObject {
 
         do {
             try await client.start(projectRoot: resolved.workspaceRoot ?? projectRoot)
+            guard servers[serverId] === client else {
+                await client.stop()
+                return true
+            }
             serverStatus[serverId] = true
             await reopenDocuments { path in
                 resolved.fileExtensions.contains(fileExtension(path)) && resolved.contains(path: path)
@@ -192,6 +214,7 @@ class LSPManager: ObservableObject {
 
         do {
             try await client.start(projectRoot: projectRoot)
+            guard servers[ruleEngineServerId] === client else { return await client.stop() }
             serverStatus[ruleEngineServerId] = true
             if let pid = await client.processIdentifier {
                 trackedLSPPids[ruleEngineServerId, default: []].insert(pid)
@@ -573,7 +596,12 @@ class LSPManager: ObservableObject {
             return nil
         }
     }
+}
 
+// Repairs, symbol queries and refresh share the manager's single server lifecycle.
+// Keeping them in an extension keeps the main lifecycle type within the
+// repository's class-size guard without adding another owner.
+extension LSPManager {
     func codeActions(path: String, line: Int, character: Int, diagnostics: [DiagnosticEntry]) async -> [LSPCodeAction] {
         let ext = fileExtension(path)
         await ensureServer(forExtension: ext, sourcePath: path)
@@ -624,12 +652,7 @@ class LSPManager: ObservableObject {
         }
         return actions
     }
-}
 
-// Repairs, symbol queries and refresh share the manager's single server lifecycle.
-// Keeping them in an extension keeps the main lifecycle type within the
-// repository's class-size guard without adding another owner.
-extension LSPManager {
     /// Resolve a repair-backed code action that has no inline `edit` into the
     /// `WorkspaceEdit` that applies it, via harn-lsp's `harn.applyRepair`
     /// command. Returns `nil` when the server is unavailable, doesn't know the
@@ -731,5 +754,4 @@ extension LSPManager {
         await sendWaitingText(of: path)
         // The LSP will publish diagnostics asynchronously via the diagnostics handler
     }
-
 }

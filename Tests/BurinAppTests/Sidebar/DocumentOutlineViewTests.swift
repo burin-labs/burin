@@ -1,4 +1,5 @@
 #if DEBUG // uses hooks that release builds leave out
+import AcceptanceSupport
 import SwiftUI
 import XCTest
 import BurinCore
@@ -32,10 +33,10 @@ final class DocumentOutlineViewTests: XCTestCase {
         return outline
     }
 
-    private func wait(until isDone: () -> Bool) {
-        let deadline = Date().addingTimeInterval(5)
-        while !isDone(), Date() < deadline { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    private func wait(for what: String = "the outline's answer", until isDone: () -> Bool) {
+        TestWait.until(what, isDone)
+        // An answer is built off the main thread after it arrives.
+        TestWait.steady("the requests") { asked }
     }
 
     private func id(_ name: String, in outline: DocumentOutline) throws -> Int {
@@ -132,7 +133,7 @@ final class DocumentOutlineViewTests: XCTestCase {
         outline.textChanged(in: "/outline.ts", editedLine: 0, lineDelta: 1)
         reply?.resume(returning: [symbol("stale", 0...1)])
         reply = nil
-        wait { false || !outline.rows.isEmpty || reply != nil }
+        TestWait.steady("the rows", turns: 30) { outline.rows }
         XCTAssertEqual(outline.rows, [])
 
         outline.textSettled(in: "/outline.ts")
@@ -145,7 +146,7 @@ final class DocumentOutlineViewTests: XCTestCase {
     func testAnEmptyAnswerIsAskedForAgainWhenTheCaretMovesLater() {
         let patient = outline([])
         patient.moveCaret(toLine: 2)
-        wait { asked > 1 && false }
+        TestWait.steady("the requests", turns: 30) { asked }
         XCTAssertEqual(asked, 1)
 
         asked = 0
@@ -317,14 +318,14 @@ final class DocumentOutlineViewTests: XCTestCase {
         XCTAssertEqual(lines.withLock { $0 }, [5])
 
         XCTAssertEqual(try XCTUnwrap(action("Collapse symbol", of: outer)).handler?(), true)
-        settle(window)
+        TestWait.until("the symbol collapsed") {
+            element("Jump to symbol Outer", in: window)?.accessibilityValue() as? String == "Collapsed"
+                && element("Jump to symbol inner", in: window) == nil
+        }
         let collapsed = try XCTUnwrap(element("Jump to symbol Outer", in: window))
-        XCTAssertEqual(collapsed.accessibilityValue() as? String, "Collapsed")
-        XCTAssertNil(element("Jump to symbol inner", in: window))
 
         XCTAssertEqual(try XCTUnwrap(action("Expand symbol", of: collapsed)).handler?(), true)
-        settle(window)
-        XCTAssertNotNil(element("Jump to symbol inner", in: window))
+        TestWait.until("the symbol inside shown again") { element("Jump to symbol inner", in: window) != nil }
         XCTAssertEqual(lines.withLock { $0 }, [5], "Collapsing must not move the editor")
     }
 
@@ -334,9 +335,9 @@ final class DocumentOutlineViewTests: XCTestCase {
         let header = try XCTUnwrap(element("Collapse outline", in: window))
         XCTAssertEqual(header.accessibilityRole(), .button)
         XCTAssertTrue(header.accessibilityPerformPress())
-        settle(window)
-        XCTAssertNotNil(element("Expand outline", in: window))
-        XCTAssertNil(element("Jump to symbol Outer", in: window))
+        TestWait.until("the outline closed") {
+            element("Expand outline", in: window) != nil && element("Jump to symbol Outer", in: window) == nil
+        }
     }
 
     private var assistiveClient: Bool {
@@ -374,10 +375,9 @@ final class DocumentOutlineViewTests: XCTestCase {
     }
 
     private func settle(_ window: NSWindow) {
-        let deadline = Date().addingTimeInterval(0.4)
-        while Date() < deadline {
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        TestWait.steady("the rows drawn", turns: 30) {
             window.contentView?.layoutSubtreeIfNeeded()
+            return OutlineSymbolRow.bodyEvaluations
         }
     }
 

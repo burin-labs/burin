@@ -1,4 +1,5 @@
 #if DEBUG // uses hooks that release builds leave out
+import AcceptanceSupport
 import AppKit
 import SwiftUI
 import XCTest
@@ -22,8 +23,10 @@ final class ProjectSidebarWidthTests: XCTestCase {
                                   styleMask: [.borderless], backing: .buffered, defer: true)
             window.isReleasedWhenClosed = false
             window.contentView = hosting
-            settle()
-            hosting.layoutSubtreeIfNeeded()
+            TestWait.steady("the \(tab.rawValue) page's size") {
+                hosting.layoutSubtreeIfNeeded()
+                return [hosting.frame.size, hosting.fittingSize]
+            }
             XCTAssertEqual(hosting.frame.width, narrowest, "\(tab.rawValue) needs a wider sidebar.")
             window.contentView = nil
         }
@@ -86,19 +89,15 @@ final class ProjectSidebarWidthTests: XCTestCase {
                               styleMask: [.borderless], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.contentView = hosting
-        settle()
+        TestWait.until("the first run selected in the list") { firstTable(in: hosting)?.selectedRow == 0 }
         let table = try XCTUnwrap(firstTable(in: hosting))
-        XCTAssertEqual(table.selectedRow, 0)
         XCTAssertEqual(table.selectionHighlightStyle, .none)
 
         table.selectRowIndexes([1], byExtendingSelection: false)
-        settle()
-        XCTAssertEqual(store.selectedRunID, "second", "Rows must still be selectable.")
+        TestWait.until("the second run selected", lastSeen: store.selectedRunID ?? "none") {
+            store.selectedRunID == "second"
+        }
         XCTAssertEqual(table.selectionHighlightStyle, .none)
-    }
-
-    private func settle() {
-        for _ in 0..<4 { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
     }
 
     private func firstTable(in view: NSView) -> NSTableView? {

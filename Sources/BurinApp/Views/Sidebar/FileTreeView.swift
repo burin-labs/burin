@@ -427,6 +427,11 @@ struct FileTreeView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            Text(L10n.FileTree.codeIntelligenceNeedsTrust)
+                .font(.burin(BurinFontSize.caption))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
             Button {
                 fileSystem.trustCurrentWorkspace()
             } label: {

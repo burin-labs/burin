@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import SwiftUI
 import XCTest
@@ -105,8 +106,8 @@ final class EditorLineIndexTests: XCTestCase {
             received = changed
             coordinator.takeOutsideChange(changed)
             XCTAssertFalse(textView.hasMarkedText())
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            XCTAssertEqual(received, expected.replacingOccurrences(of: "ん", with: ""), "the document gets what was composed")
+            let composed = expected.replacingOccurrences(of: "ん", with: "")
+            TestWait.until("what was composed in the document", lastSeen: received) { received == composed }
             textView.insertText("ん", replacementRange: NSRange(location: NSNotFound, length: 0))
             XCTAssertEqual(textView.string, expected)
             XCTAssertEqual(received, expected)

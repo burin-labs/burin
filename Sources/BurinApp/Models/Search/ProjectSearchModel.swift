@@ -189,11 +189,15 @@ private enum ProjectFileSearch {
     }
 
     private static func gitFiles(_ root: String) -> [String]? {
-        guard let executable = WorkspaceGit.executable() else { return nil }
+        guard let launch = ProjectGit.launch(
+            ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            at: root, trusted: false
+        ) else { return nil }
         let process = Process()
         let pipe = Pipe()
-        process.executableURL = executable
-        process.arguments = ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"]
+        process.executableURL = URL(fileURLWithPath: launch.executable)
+        process.arguments = launch.arguments
+        process.environment = launch.environment
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         do {

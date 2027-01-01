@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import Foundation
 import SwiftUI
@@ -79,9 +80,9 @@ final class WorkbenchColumnLayoutTests: XCTestCase {
         let hosting = NSHostingView(rootView: columns(sizes, open: Set(Pane.allCases)))
         hosting.frame = CGRect(x: 0, y: 0, width: Self.minimumWindowWidth, height: 400)
         func settle() {
-            for _ in 0..<10 {
+            TestWait.steady("the panes", turns: 20) {
                 hosting.layoutSubtreeIfNeeded()
-                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                return sizes.collapsed
             }
         }
         settle()

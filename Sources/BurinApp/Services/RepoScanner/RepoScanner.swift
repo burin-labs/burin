@@ -32,6 +32,7 @@ class RepoScanner: ObservableObject {
     private var projectRoot: String = ""
     private let scanProvider: ScanProvider
     private let cacheLoader: CacheLoader
+    private let mayScan: (String) -> Bool
     private var scanTask: Task<Void, Never>?
     private var scheduledScanTask: Task<Void, Never>?
     /// Reads the last saved scan. Decoding it and listing the project's files
@@ -43,8 +44,10 @@ class RepoScanner: ObservableObject {
         startupScanDelayNanoseconds: UInt64 = defaultScannerStartupDelayNanos,
         scanProvider: @escaping ScanProvider = RepoScanner.defaultScanProvider,
         // The most recent saved scan, even one that needs a refresh.
-        cacheLoader: @escaping CacheLoader = { ScanResultCache.loadLastKnown(projectRoot: $0) }
+        cacheLoader: @escaping CacheLoader = { ScanResultCache.loadLastKnown(projectRoot: $0) },
+        mayScan: @escaping (String) -> Bool = { WorkspaceTrustStore.shared.allowsProjectPrograms(in: $0) }
     ) {
+        self.mayScan = mayScan
         self.startupScanDelayNanoseconds = startupScanDelayNanoseconds
         self.scanProvider = scanProvider
         self.cacheLoader = cacheLoader
@@ -78,8 +81,10 @@ class RepoScanner: ObservableObject {
         return scanResult
     }
 
+    /// Does nothing, and shows nothing, until the folder is trusted. Giving
+    /// trust configures the project's services again, which starts the scan.
     func scan() {
-        guard !projectRoot.isEmpty else { return }
+        guard !projectRoot.isEmpty, mayScan(projectRoot) else { return }
 
         scanTask?.cancel()
         scheduledScanTask?.cancel()

@@ -102,7 +102,12 @@ enum WorktreeLifecycleRunner {
         sourceRoot: String? = nil
     ) async -> WorktreeLifecycleRunResult {
         await Task.detached(priority: .utility) {
-            runBlocking(phase: phase, projectRoot: projectRoot, sourceRoot: sourceRoot)
+            guard WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot) else {
+                return WorktreeLifecycleRunResult(
+                    phase: phase, receipts: [], validationErrors: [ProjectPrograms.needsTrustMessage]
+                )
+            }
+            return runBlocking(phase: phase, projectRoot: projectRoot, sourceRoot: sourceRoot)
         }.value
     }
 

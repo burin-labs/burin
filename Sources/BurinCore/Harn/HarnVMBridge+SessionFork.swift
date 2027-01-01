@@ -51,7 +51,7 @@ extension HarnVMBridge {
         return .object(result)
     }
 
-    /// Every load opts into workspace checkpoints. Each native turn runs in a
+    /// Every load in a trusted folder opts into workspace checkpoints. Each native turn runs in a
     /// new session, so Harn resumes the boundaries an earlier one recorded.
     private func loadSession(
         _ sessionId: String, cwd: String, environmentPolicy: HarnSessionEnvironmentPolicy
@@ -60,7 +60,7 @@ extension HarnVMBridge {
             "sessionId": .string(sessionId),
             "cwd": .string(cwd),
             "environmentPolicy": environmentPolicy.acpValue,
-            "workspaceCheckpoint": .bool(true)
+            "workspaceCheckpoint": .bool(Self.mayTrackCheckpoints(in: cwd))
         ]
         if let receipt = serialQueue.sync(execute: {
             closedSessionContinuation.flatMap { $0.sessionId == sessionId ? $0.receipt : nil }

@@ -1,4 +1,5 @@
 #if DEBUG // uses applyTestState, which release builds leave out
+import AcceptanceSupport
 import AppKit
 import SwiftUI
 import ViewInspector
@@ -72,7 +73,7 @@ final class ProjectSidebarNavigationTests: XCTestCase {
         files.rootPath = project.path
         let services = EditorServices()
         services.paneSizes.fileTree = 260
-        // Widths are saved for every test process; a wide panel leaves room for one tab only.
+        // A wide panel leaves room for one tab only.
         services.paneSizes.assistant = 320
         let hosting = NSHostingView(rootView: EditorView(
             initialProjectPath: nil, launchOptions: FirstRunLaunchOptions(arguments: []),
@@ -82,31 +83,28 @@ final class ProjectSidebarNavigationTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = hosting
         defer { window.contentView = nil }
-        settle(1)
         func shows(_ label: String) -> Bool { !AccessibilityProbe.elements(label, in: hosting).isEmpty }
-        func post(_ name: Notification.Name) {
-            NotificationCenter.default.post(name: name, object: nil)
-            settle(0.6)
-        }
+        func post(_ name: Notification.Name) { NotificationCenter.default.post(name: name, object: nil) }
         func hideSidebar() {
-            XCTAssertTrue(shows("Files"))
+            TestWait.until("the sidebar") { shows("Files") }
             post(.toggleFileSidebar)
-            XCTAssertFalse(shows("Files"))
+            TestWait.until("the sidebar hidden") { !shows("Files") }
         }
 
-        // The last hidden state is saved, so start from a sidebar that is showing.
-        if !shows("Files") { post(.toggleFileSidebar) }
+        // A window takes commands only once it has appeared, some turns after its first layout.
+        TestWait.until("the sidebar") { shows("Files") }
+        TestWait.steady("the window's opening", turns: 30) { shows("Files") }
         hideSidebar()
         post(.openWorkflowNotification)
-        XCTAssertTrue(shows("Refresh Inbox"), "A system notification must open the Inbox.")
+        TestWait.until("the Inbox after a system notification") { shows("Refresh Inbox") }
 
         hideSidebar()
         post(.openTrustRecords)
-        XCTAssertTrue(shows("Refresh Trust"))
+        TestWait.until("the trust records") { shows("Refresh Trust") }
 
         hideSidebar()
         post(.toggleFileSidebar)
-        XCTAssertTrue(shows("Refresh Trust"), "Hiding the sidebar lost the page.")
+        TestWait.until("the page that was open when the sidebar was hidden") { shows("Refresh Trust") }
     }
 
     private func sidebar(
@@ -128,10 +126,6 @@ final class ProjectSidebarNavigationTests: XCTestCase {
             id: "run:\(number)", kind: .completed, title: "Finished \(number)", detail: nil, workflowID: nil,
             triggerID: nil, eventID: nil, transcriptID: nil, resourceURL: nil, requiredAction: nil, occurredAt: nil,
             allowsReplay: false, allowsDrop: false)
-    }
-
-    private func settle(_ seconds: TimeInterval) {
-        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 }
 #endif

@@ -50,6 +50,7 @@ extension L10n {
     }
 
     enum FileTree {
+        static let codeIntelligenceNeedsTrust = String(localized: "Code intelligence is off until you trust it.")
         static let openFolder = String(localized: "Open folder")
         static let openFolderToBegin = String(localized: "Open a folder to begin")
         static let openFolderHint = String(localized: "Choose a project folder to start browsing files")

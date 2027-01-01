@@ -1,3 +1,6 @@
+"Trust this folder to use Git here." = "Autorizza questa cartella per usare Git qui.";
+"Trust this folder to run its code." = "Autorizza questa cartella per eseguirne il codice.";
+"Code intelligence is off until you trust it." = "L'assistenza al codice è disattivata finché non la autorizzi.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Le domande degli agenti, le approvazioni e le sessioni di workflow completate, fallite o mancate appariranno qui.";
 "Back to Workflows" = "Torna ai workflow";
 "Burin could not save your key. Try again." = "Burin non ha potuto salvare la tua chiave. Riprova.";

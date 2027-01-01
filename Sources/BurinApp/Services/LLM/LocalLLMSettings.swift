@@ -20,19 +20,17 @@ enum LocalLLMSettings {
     /// they were saved to. A change to `environmentFile` posts its own.
     static let didChange = Notification.Name("BurinLocalLLMSettingsDidChange")
 
-    /// In the form `WatchedEnvFile` hands back.
-    private static let workingDirectoryEnvPath = ((FileManager.default.currentDirectoryPath as NSString)
-        .appendingPathComponent(".env") as NSString).standardizingPath
+    static let environmentFile: WatchedEnvFile = environmentFile(workingDirectory: FileManager.default.currentDirectoryPath)
 
     /// The working folder's file could send prompts to a server of its own
     /// choosing, so it counts only while that folder is trusted.
-    static let environmentFile = WatchedEnvFile(paths: [
-        Bundle.main.bundlePath + "/../../.env",
-        workingDirectoryEnvPath
-    ], counting: { path in
-        path != workingDirectoryEnvPath
-            || WorkspaceTrustStore.shared.isTrusted(projectRoot: (path as NSString).deletingLastPathComponent)
-    })
+    static func environmentFile(workingDirectory: String) -> WatchedEnvFile {
+        // In the form `WatchedEnvFile` hands back.
+        let working = ((workingDirectory as NSString).appendingPathComponent(".env") as NSString).standardizingPath
+        return WatchedEnvFile(paths: [Bundle.main.bundlePath + "/../../.env", working], counting: { path in
+            path != working || WorkspaceTrustStore.shared.allowsProjectPrograms(in: workingDirectory)
+        })
+    }
 
     struct RemoteModel: Codable, Equatable {
         let id: String
