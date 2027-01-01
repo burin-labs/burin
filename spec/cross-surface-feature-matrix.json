@@ -793,7 +793,7 @@
         "status": "supported",
         "seam": "crates/burin-tui/app/src/commands/mod.rs (integrations_action → connectors_action → burin_tui_util::connectors)",
         "headless_supported": false,
-        "headless_reason": "Connector setup is an interactive flow. Headless surfaces raw credentials through auth/keys.harn; the panel is TUI-only."
+        "headless_reason": "Connector setup is an interactive flow. The panel is TUI-only."
       }
     },
     {
@@ -1908,7 +1908,7 @@
         "status": "supported",
         "seam": "spec/slash-command-catalog.json + crates/burin-tui/app/src/commands/mod.rs (/services)",
         "headless_supported": false,
-        "headless_reason": "Connector setup is an interactive auth wizard (OAuth, scope picking, recovery copy). Headless mode manages raw credentials through the auth/keys.harn pipeline and reads ConnectorRecovery state from .burin/, but does not host the wizard itself."
+        "headless_reason": "Connector setup is an interactive auth wizard (OAuth, scope picking, recovery copy). Headless mode reads ConnectorRecovery state from .burin/, but does not host the wizard itself."
       }
     },
     {

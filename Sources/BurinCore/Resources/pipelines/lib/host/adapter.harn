@@ -16,7 +16,7 @@ pub import {
   load_scan_result,
   resolved_project_topology,
 } from "./project-facts"
-import { host_hook_stats, host_pipeline_input, host_record_run, host_run_root } from "./runtime"
+import { host_hook_stats, host_record_run, host_run_root } from "./runtime"
 
 /**
  * Harn skill registries are intentionally keyed by independently authored
@@ -588,101 +588,6 @@ pub fn record_run_metadata(raw_run: unknown, workflow_name: string) -> bool {
 }
 
 @complexity(allow)
-/**
- * Build context sections from project state for the system prompt.
- * The output_role parameter controls repo-map inclusion: test-only output
- * roles suppress the full repo map to save context budget.
- */
-pub fn base_project_sections(
-  env: HarnessEnv,
-  project_state: unknown,
-  output_role: string = "",
-) -> list<BurinArtifact> {
-  const typed_project_state = project_state_from_value(project_state)
-  let sections: list<BurinArtifact> = []
-  const scan = typed_project_state.scan
-  const topology = typed_project_state.topology
-  const projects = topology.projects
-  const commands = typed_project_state.test_commands
-  const build_commands = typed_project_state.build_commands
-  const agent_instructions = typed_project_state.agent_instructions
-  const lessons = typed_project_state.lessons
-  const pipeline_input = host_pipeline_input(env) ?? {}
-  const repo_agent = pipeline_input?.repo_agent ?? {}
-  if len(projects) > 0 {
-    let lines: list = []
-    if !topology.is_monorepo && len(projects) == 1 {
-      const marker = projects[0]?.project_marker ?? ""
-      let summary: string = "Single project root with no sub-projects detected."
-      if marker && marker != "workspace" {
-        summary = "${summary} Marker: `${marker}`."
-      }
-      lines = lines + [summary]
-    } else if topology.is_monorepo {
-      lines = lines
-        + [
-          "- This repository contains multiple project roots. Resolve commands and imports from the nearest relevant project root.",
-        ]
-      for project in projects {
-        const path = project.path
-        const name = project.name
-        const language = project.marker_language
-        const marker = project.project_marker
-        const parent_path = project.parent_path
-        let line: string = "- `${path}`"
-        if name && name != path && name != "." {
-          line = "${line} — ${name}"
-        }
-        if language {
-          line = "${line} [language: ${language}]"
-        }
-        if marker && marker != "workspace" {
-          line = "${line} [marker: ${marker}]"
-        }
-        if parent_path {
-          line = "${line} [parent: ${parent_path}]"
-        }
-        lines = lines + [line]
-      }
-    }
-    sections = sections + [section("topology", join(lines, "\n"), {priority: 95})]
-  }
-  if scan.repo_map && output_role != "test" {
-    let content: string = "${scan.overview}\n"
-    if scan.lang_summary {
-      content = "${content}Languages: ${scan.lang_summary}\n\n"
-    }
-    content = "${content}--- Repo map (key symbols by importance) ---\n${scan.repo_map}\n--- End repo map ---"
-    sections = sections + [section("repo_map", content, {priority: 80})]
-  }
-  if len(keys(commands)) > 0 || len(keys(build_commands)) > 0 {
-    sections = sections
-      + [
-        section(
-          "commands",
-          "Available test commands:\n${json_stringify(commands)}\n\nAvailable build commands:\n${json_stringify(build_commands)}",
-          {priority: 70},
-        ),
-      ]
-  }
-  if agent_instructions {
-    sections = sections
-      + [section("agent_instructions", agent_instructions, {priority: 85})]
-  }
-  if repo_agent?.instructions {
-    const {path: source_path = "", scope_root = ""} = repo_agent ?? {}
-    const header =
-      "Repo agent: ${repo_agent?.name ?? "Unnamed"}\nDefinition: `${source_path}`\nScope: `${scope_root}`\nThe user's instructions take precedence over this definition."
-    sections = sections
-      + [section("repo_agent", "${header}\n\n${repo_agent?.instructions}", {priority: 93})]
-  }
-  if lessons {
-    sections = sections
-      + [section("lessons", "Known gotchas from prior sessions:\n${lessons}", {priority: 88})]
-  }
-  return sections
-}
-
 /** Read workspace files by path and return normalized context artifacts. */
 pub fn host_context_artifacts(harness: Harness, paths: list) -> list<BurinArtifact> {
   let artifacts: list<BurinArtifact> = []

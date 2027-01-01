@@ -2,7 +2,6 @@
 //
 // Burin-owned wrapper surface for host-provided context and discovery capabilities.
 // Pipelines should call these functions instead of naming host operations directly.
-import { is_test_file_path } from "../lang/runtime"
 import { as_dict } from "../types/coerce"
 import { EnrichmentTargets, enrichment_targets } from "./enrichment-strategy"
 
@@ -213,44 +212,6 @@ pub fn host_project_file_index() -> list<ProjectFileIndexEntry> {
     []
   }
   return normalize_project_file_index(index_result)
-}
-
-/** Find files whose basename or stem matches `name`. */
-pub fn host_find_file_name(
-  harness: Harness,
-  name: string,
-  include_tests: bool = true,
-) -> list<string> {
-  const normalized_name = basename((name ?? "").trim()).lower()
-  guard normalized_name else {
-    return []
-  }
-  const query_ext = extname(normalized_name)
-  const normalized_stem = if query_ext {
-    normalized_name.replace(query_ext, "")
-  } else {
-    normalized_name
-  }
-  let matches: list<string> = []
-  for entry in host_project_file_index() {
-    const path = entry.path
-    if !path {
-      continue
-    }
-    if !include_tests && is_test_file_path(harness, path) {
-      continue
-    }
-    const file_name = basename(path).lower()
-    const file_stem = file_name.replace(extname(file_name), "")
-    if file_name == normalized_name
-      || (!query_ext && normalized_stem && file_stem == normalized_stem) {
-      matches = matches + [path]
-      if len(matches) >= 12 {
-        return matches
-      }
-    }
-  }
-  return matches
 }
 
 /** Find files whose stem matches a given name, excluding test files. */

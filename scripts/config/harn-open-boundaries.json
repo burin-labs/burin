@@ -322,22 +322,6 @@
       "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_auto_mode_entry.harn"
     },
     {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/host/workflow.harn#WorkflowInspectResult.json:field",
-      "kind": "opaque_payload",
-      "returnType": "unknown",
-      "owner": "lib/host/workflow.harn",
-      "reason": "Workflow inspection transports the independently versioned Harn workflow preview document; Burin owns the stable validity and text envelope but does not redefine Harn's JSON schema.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/host/workflow.harn#WorkflowPatchResult.json:field",
-      "kind": "opaque_payload",
-      "returnType": "unknown",
-      "owner": "lib/host/workflow.harn",
-      "reason": "Workflow patch preview and validation reports are independently versioned Harn documents; Burin owns the stable action envelope and preserves the Harn payload verbatim.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
       "id": "Sources/BurinCore/Resources/pipelines/lib/index/code_bundle.harn#CodeBundleManifest.metadata:field",
       "kind": "opaque_payload",
       "returnType": "unknown",

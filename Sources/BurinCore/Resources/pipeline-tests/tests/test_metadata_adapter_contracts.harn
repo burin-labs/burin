@@ -11,9 +11,7 @@ import {
   host_metadata_namespace_contract,
 } from "../../pipelines/lib/host/metadata"
 import {
-  ProjectStateSnapshot,
   ScanProjectFacts,
-  project_state_from_value,
   project_topology_from_value,
   scan_result_from_value,
 } from "../../pipelines/lib/types/host-adapter"
@@ -178,7 +176,7 @@ pipeline test_metadata_contracts_fail_closed_for_crossed_host_fields(harness: Ha
   )
 }
 
-pipeline test_scan_topology_and_snapshot_normalizers_reject_or_project_raw_payloads() {
+pipeline test_scan_and_topology_normalizers_reject_or_project_raw_payloads() {
   const scan = scan_result_from_value(
     {
       project: {
@@ -223,22 +221,4 @@ pipeline test_scan_topology_and_snapshot_normalizers_reject_or_project_raw_paylo
     topology.projects[0]?.marker_language == "typescript",
     "topology marker language normalizes once",
   )
-  const snapshot: ProjectStateSnapshot = project_state_from_value(
-    {
-      project_root: "/workspace",
-      scan: {repoMap: "lib/example.harn", langSummary: "Harn", overview: "3 files"},
-      topology: {projects: [{path: ".", marker_language: "harn"}]},
-      test_commands: {unit: "pnpm test"},
-    },
-  )
-  assert(
-    snapshot.scan.repo_map == "lib/example.harn",
-    "snapshot consumers receive direct scan fields",
-  )
-  assert(
-    snapshot.topology.projects[0]?.path == ".",
-    "snapshot consumers receive direct topology fields",
-  )
-  assert(snapshot.test_commands["unit"] == "pnpm test", "snapshot test_commands stay keyed")
-  assert(len(keys(snapshot.build_commands)) == 0, "snapshot build_commands normalize once")
 }
