@@ -127,6 +127,7 @@ final class FolderTrustTakenAwayTests: XCTestCase {
         }
     }
 
+    /// Set once `setUp` has made sure that nothing real can be changed.
     private var scratch: URL!
     private var replies: [Reply] = []
     private let record = URL(fileURLWithPath: WorkspaceTrustStore.shared.path)
@@ -147,6 +148,8 @@ final class FolderTrustTakenAwayTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        // Also called when `setUp` refused. Then nothing here is the test's own.
+        guard let scratch else { return }
         for reply in replies { await reply.end() }
         replies = []
         try? FileManager.default.removeItem(at: record)
