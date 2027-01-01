@@ -105,8 +105,12 @@ final class TranscriptScrollFollower: ObservableObject {
         lastOffset = now.offset
         if now.end - now.offset <= Self.tolerance {
             if !isFollowing { isFollowing = true }
-        } else if movedUp, isFollowing, isReaderScrolling || !isResizing {
-            isFollowing = false
+        } else if isReaderScrolling || !isResizing {
+            if movedUp, isFollowing { isFollowing = false }
+        } else {
+            // SwiftUI moved it, not the reader. Put it back before this frame is
+            // drawn: on a busy Mac the queued pin can come several frames later.
+            pinIfFollowing()
         }
     }
 

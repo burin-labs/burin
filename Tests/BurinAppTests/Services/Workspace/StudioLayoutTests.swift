@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import BurinCore
 import Foundation
@@ -126,9 +127,9 @@ final class StudioLayoutTests: XCTestCase {
             hosting.frame = CGRect(x: 0, y: 0, width: width, height: Self.height)
             let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             window.contentView = hosting
-            for _ in 0..<20 {
-                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            TestWait.steady("the layout of \(name)", turns: 30) {
                 hosting.layoutSubtreeIfNeeded()
+                return hosting.fittingSize
             }
             let rep = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
             hosting.cacheDisplay(in: hosting.bounds, to: rep)
