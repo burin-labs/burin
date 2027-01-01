@@ -29,6 +29,7 @@ final class ProjectSwitchTests: XCTestCase {
 
     /// Two projects with saved tabs, and a window with neither open.
     private func openWindow() throws {
+        AccessibilityProbe.enable()
         folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("ProjectSwitch-\(UUID().uuidString)").resolvingSymlinksInPath()
         for project in ["first", "second"] {
@@ -76,6 +77,7 @@ final class ProjectSwitchTests: XCTestCase {
         open("second")
         gate.letGo(path("first"))
         window.settle(0.5)
+        XCTAssertTrue(saysItIsOpening(), "the first project ended the opening of the second")
         choose("second", "c.txt")
         letASaveFinish()
         XCTAssertEqual(savedTabs(inFileOf: "second"), savedTabs("second"), "saved before its tabs were back")
@@ -116,6 +118,12 @@ final class ProjectSwitchTests: XCTestCase {
     private func choose(_ project: String, _ name: String) {
         window.services.selection.path = path(project, name)
         TestWait.until("the chosen file") { isOpen(project, name) }
+    }
+
+    private func saysItIsOpening() -> Bool {
+        let hosting = window.hosting
+        guard let frame = hosting.window?.convertToScreen(hosting.convert(hosting.bounds, to: nil)) else { return false }
+        return AccessibilityProbe.texts(in: hosting, inside: frame).contains(L10n.ProjectLanding.opening)
     }
 
     /// Tabs are saved one second after they change.
