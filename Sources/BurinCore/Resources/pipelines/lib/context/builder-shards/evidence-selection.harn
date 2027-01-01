@@ -2,32 +2,11 @@ import { host_metadata_get, host_metadata_inspect } from "../../host/metadata"
 import { host_list_entries } from "../../host/workspace"
 import { is_test_file_path } from "../../lang/runtime"
 import { path_blurb_purpose } from "../path-blurbs"
-import { evidence_candidate_dirs } from "../primitives/mod"
 import {
   repo_hud_lookup_path_fact,
   repo_hud_path_fact_kind,
   repo_hud_path_fact_strings,
 } from "../repo-hud/path-facts"
-
-/**
- * lib/context/builder/evidence-selection.harn
- *
- * Evidence selection, metadata directory resolution, exemplar rendering, and
- * test-style path ranking helpers for the context builder.
- * Find the first evidence candidate directory that has metadata in the given namespace.
- */
-pub fn builder_first_metadata_dir(
-  harness: {clock: HarnessClock, project: HarnessProject},
-  evidence: list,
-  namespace: string,
-) -> string {
-  for dir in evidence_candidate_dirs(harness.clock, evidence) {
-    if host_metadata_get(harness.project, dir, namespace) {
-      return dir
-    }
-  }
-  return ""
-}
 
 fn builder_repo_hud_allows_stored_facts(level: string) -> bool {
   return level == "stored_facts" || level == "path_scoped"

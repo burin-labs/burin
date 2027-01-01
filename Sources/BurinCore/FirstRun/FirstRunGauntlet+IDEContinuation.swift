@@ -27,10 +27,7 @@ extension FirstRunGauntlet {
             try? FileManager.default.removeItem(atPath: editPath)
         }
 
-        let pinnedHarn = ProcessInfo.processInfo.environment["BURIN_HARN_BINARY"]
-        unsetenv("BURIN_HARN_BINARY")
-        defer { if let pinnedHarn { setenv("BURIN_HARN_BINARY", pinnedHarn, 1) } }
-        guard let launcher = HarnVMBridge.findRuntimeLauncher(config: HarnVMConfig()), launcher.kind == .burin,
+        guard let launcher = HarnVMBridge.findRuntimeLauncher(),
               let pipeline = HarnVMBridge.resolvePipeline(
                 named: "mode/auto", projectRoot: projectRoot, workspaceTrust: .trusted
               ) else {

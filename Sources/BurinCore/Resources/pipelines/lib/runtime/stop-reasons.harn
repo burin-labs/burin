@@ -83,25 +83,6 @@ pub fn no_progress_hard_stop_reasons() -> list<string> {
   ]
 }
 
-/**
- * True when `stop_reason` names a no-progress or thrash stop.
- *
- * The `agent_terminal_` prefix is stripped first. Harn emits the terminal kind
- * both bare and prefixed depending on the surface that recorded it, and the
- * Rust sentence writer strips it for the same reason; a predicate that did not
- * would recognize `thrash_hard_stop` and miss `agent_terminal_thrash_hard_stop`,
- * which is the same run written down by a different writer.
- */
-pub fn is_no_progress_hard_stop_reason(stop_reason: any) -> bool {
-  const normalized = normalized_stop_reason(stop_reason)
-  const bare = if normalized.starts_with("agent_terminal_") {
-    substring(normalized, len("agent_terminal_"), len(normalized))
-  } else {
-    normalized
-  }
-  return no_progress_hard_stop_reasons().contains(bare)
-}
-
 /** Normalize a raw wire `stop_reason` for membership tests (trimmed, lowercased). */
 pub fn normalized_stop_reason(stop_reason: any) -> string {
   return to_string(stop_reason ?? "").trim().lower()

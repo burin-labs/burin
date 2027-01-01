@@ -28,7 +28,6 @@ import Glibc
 
 enum DaemonSocket {
 
-    static let defaultBacklog: Int32 = 64
     static let maxRequestBytes = 16 * 1024 * 1024
 
     enum ReadOutcome {
@@ -66,55 +65,6 @@ enum DaemonSocket {
             return nil
         }
         return fd
-    }
-
-    /// Create + bind + listen an AF_UNIX/SOCK_STREAM server socket at `path`.
-    /// Removes any stale socket file first. The socket file is created
-    /// owner-only (mode 0600) so other local users cannot connect to it.
-    static func openUnixServerSocket(path: String, backlog: Int32 = defaultBacklog) -> Int32? {
-        unlink(path)
-        let fd = makeStreamSocket()
-        guard fd >= 0 else { return nil }
-        disableSigPipe(fd: fd)
-
-        // An AF_UNIX socket inherits the process umask at bind time. The default
-        // 0022 umask would create it world-connectable (0755) in a shared /tmp,
-        // letting any local user drive the daemon's RPC surface. Tighten umask
-        // across the bind so the file is created 0600 atomically (no exposure
-        // window), restore it, then chmod as a belt-and-suspenders in case a
-        // looser umask was somehow already in effect.
-        let previousMask = umask(0o177)
-        let didBind = bindUnixSocket(fd: fd, path: path)
-        umask(previousMask)
-        guard didBind else {
-            close(fd)
-            return nil
-        }
-        chmod(path, 0o600)
-
-        guard listen(fd, backlog) == 0 else {
-            close(fd)
-            return nil
-        }
-        return fd
-    }
-
-    /// Accept the next pending client. Returns nil when the listener was closed
-    /// (normal shutdown) or when `accept` returned a recoverable error.
-    static func acceptClient(listenerFD: Int32) -> Int32? {
-        let clientFD = accept(listenerFD, nil, nil)
-        guard clientFD >= 0 else { return nil }
-        disableSigPipe(fd: clientFD)
-        return clientFD
-    }
-
-    /// Close a listener fd, issuing `shutdown(SHUT_RDWR)` first so pending
-    /// accepts wake up. The inout parameter is reset to -1 on success.
-    static func closeListener(fd: inout Int32) {
-        guard fd >= 0 else { return }
-        _ = shutdown(fd, Int32(SHUT_RDWR))
-        close(fd)
-        fd = -1
     }
 
     /// Apply `SO_RCVTIMEO` so reads fail with EAGAIN after `seconds`. Callers
@@ -233,15 +183,6 @@ enum DaemonSocket {
                 body(sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-    }
-
-    private static func bindUnixSocket(fd: Int32, path: String) -> Bool {
-        guard let result = withSockaddrUn(path: path, { sockPtr, length in
-            bind(fd, sockPtr, length)
-        }) else {
-            return false
-        }
-        return result == 0
     }
 
     private static func connectUnixSocket(fd: Int32, path: String) -> Bool {

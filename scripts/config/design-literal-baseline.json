@@ -8,7 +8,7 @@
     "Sources/BurinApp/Views/AuditTrail/AuditTrailPanel.swift#font size literal": 12,
     "Sources/BurinApp/Views/AuditTrail/AuditTrailPanel.swift#system background color": 1,
     "Sources/BurinApp/Views/Canvas/CanvasBezelFrame.swift#radius literal": 3,
-    "Sources/BurinApp/Views/Canvas/CanvasNSView+TextEditing.swift#font size literal": 2,
+    "Sources/BurinApp/Views/Canvas/CanvasNSView+TextEditing.swift#font size literal": 1,
     "Sources/BurinApp/Views/CatalogModelPicker.swift#font size literal": 3,
     "Sources/BurinApp/Views/Chat/DispatcherView.swift#animation literal": 1,
     "Sources/BurinApp/Views/Chat/SessionDrawer.swift#system background color": 1,
@@ -233,8 +233,7 @@
     "Sources/BurinApp/Views/Support/Modifiers/PlainButtonHoverModifier.swift#animation literal": 1,
     "Sources/BurinApp/Views/Support/Tooltips/HoverTooltipNSView+Sections.swift#system background color": 1,
     "Sources/BurinApp/Views/Support/Tooltips/HoverTooltipView+Content.swift#font size literal": 11,
-    "Sources/BurinApp/Views/Transcript/ReminderChipView.swift#font size literal": 10,
-    "Sources/BurinApp/Views/WorkflowPreview/HarnWorkflowPreviewView.swift#radius literal": 1
+    "Sources/BurinApp/Views/Transcript/ReminderChipView.swift#font size literal": 10
   },
   "schemaVersion": 1
 }

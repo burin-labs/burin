@@ -41,12 +41,7 @@
 "%@ (%@) — %@" = "%1$@ (%2$@) — %3$@";
 "%@ (%@), %@" = "%1$@ (%2$@), %3$@";
 "%@ (%@), %@, %@ token context" = "%1$@ (%2$@), %3$@, %4$@ token context";
-"%@ (installed)" = "%1$@ (installed)";
-"%@ (installed, failed verification)" = "%1$@ (installed, failed verification)";
-"%@ (installed, verified)" = "%1$@ (installed, verified)";
 "%@ (need %@)" = "%1$@ (need %2$@)";
-"%@ (not installed)" = "%1$@ (not installed)";
-"%@ (not installed, gated)" = "%1$@ (not installed, gated)";
 "%@ (⌘⇧T)" = "%1$@ (⌘⇧T)";
 "%@ - %lld matches" = "%1$@ - %2$lld matches";
 "%@ -> %@" = "%1$@ -> %2$@";
@@ -256,7 +251,6 @@
 "A set time" = "A set time";
 "A turn fails" = "A turn fails";
 "A turn finishes" = "A turn finishes";
-"A verified neural model is installed but not selected as the active preference. Local ML uses the built-in heuristic classifier with Spotlight framing until you choose an installed verified model as Active." = "A verified neural model is installed but not selected as the active preference. Local ML uses the built-in heuristic classifier with Spotlight framing until you choose an installed verified model as Active.";
 "A2A hop" = "A2A hop";
 "AGENTS.md" = "AGENTS.md";
 "AI" = "AI";
@@ -273,7 +267,6 @@
 "About" = "About";
 "About Burin Code" = "About Burin Code";
 "Accept" = "Accept";
-"Accept %@ and Install" = "Accept %1$@ and Install";
 "Accept & save to .burin/context-packs" = "Accept & save to .burin/context-packs";
 "Accept & save to repo" = "Accept & save to repo";
 "Accept A" = "Accept A";
@@ -311,7 +304,6 @@
 "Active" = "Active";
 "Active (%lld)" = "Active (%1$lld)";
 "Active / cap" = "Active / cap";
-"Active model" = "Active model";
 "Active session" = "Active session";
 "Activity" = "Activity";
 "Activity only" = "Activity only";
@@ -774,12 +766,14 @@
 "Commit" = "Commit";
 "Commit & Push" = "Commit & Push";
 "Commit Changes" = "Commit Changes";
+"Commit failed" = "Commit failed";
 "Commit message" = "Commit message";
 "Commit message..." = "Commit message...";
 "Commit..." = "Commit...";
 "Commits" = "Commits";
 "Commits: %lld" = "Commits: %1$lld";
 "Committed to " = "Committed to ";
+"Committed, but the push failed" = "Committed, but the push failed";
 "Compact transcript before switching" = "Compact transcript before switching";
 "Compare" = "Compare";
 "Compare conflict" = "Compare conflict";
@@ -1184,7 +1178,7 @@
 "Event" = "Event";
 "Event %@" = "Event %1$@";
 "Events" = "Events";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection - the built-in heuristic by default, or a neural model you download with `harn guard install`. A flagged score also gates injection->write attacks." = "Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection - the built-in heuristic by default, or a neural model you download with `harn guard install`. A flagged score also gates injection->write attacks.";
+"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing.";
 "Evidence" = "Evidence";
 "Evidence gap, %@" = "Evidence gap, %1$@";
@@ -1492,6 +1486,9 @@
 "Import community theme JSON files or share your own. Imported themes are stored under ~/.burin/themes/ and persist across launches." = "Import community theme JSON files or share your own. Imported themes are stored under ~/.burin/themes/ and persist across launches.";
 "Import context pack…" = "Import context pack…";
 "Import failed" = "Import failed";
+"Pack imported" = "Pack imported";
+"The steps in this pack were not run." = "The steps in this pack were not run.";
+"Steps in this pack:" = "Steps in this pack:";
 "Import or export this chat, create a task from it, or clear it" = "Import or export this chat, create a task from it, or clear it";
 "Import session bundle..." = "Import session bundle...";
 "Import theme..." = "Import theme...";
@@ -1542,7 +1539,6 @@
 "Install extension “%@”?" = "Install extension “%1$@”?";
 "Install failed: %@" = "Install failed: %1$@";
 "Install for repo" = "Install for repo";
-"Install guard model?" = "Install guard model?";
 "Install third-party extension?" = "Install third-party extension?";
 "Installed" = "Installed";
 "Installed %@ successfully." = "Installed %1$@ successfully.";
@@ -1692,7 +1688,7 @@
 "Manage Worktrees" = "Manage Worktrees";
 "Manage Worktrees..." = "Manage Worktrees...";
 "Manage personas..." = "Manage personas...";
-"Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML.";
+"Chats don't use these models yet, so none can be installed here." = "Chats don't use these models yet, so none can be installed here.";
 "Manifest" = "Manifest";
 "Manifest default (%@)" = "Manifest default (%1$@)";
 "Manifest file" = "Manifest file";
@@ -1805,16 +1801,13 @@
 "Needs review" = "Needs review";
 "Needs setup" = "Needs setup";
 "Needs setup." = "Needs setup.";
-"Neural guard model is active for Local ML scoring; Spotlight framing still applies." = "Neural guard model is active for Local ML scoring; Spotlight framing still applies.";
-"Model checking is ready" = "Model checking is ready";
-"Neural runtime companion is not bundled. Local ML uses the built-in heuristic classifier with Spotlight framing until a verified model and neural companion are available." = "Neural runtime companion is not bundled. Local ML uses the built-in heuristic classifier with Spotlight framing until a verified model and neural companion are available.";
-"Model checking is turned off" = "Model checking is turned off";
-"Neural runtime is disabled. Local ML uses the built-in heuristic classifier with Spotlight framing until the neural runtime flag is enabled and a verified model is installed." = "Neural runtime is disabled. Local ML uses the built-in heuristic classifier with Spotlight framing until the neural runtime flag is enabled and a verified model is installed.";
-"Model checking isn't included in this build" = "Model checking isn't included in this build";
 "Never" = "Never";
 "Never refreshed" = "Never refreshed";
 "New" = "New";
 "New Canvas" = "New Canvas";
+"New commits arrived. Check that your line comments are still on the right lines." = "New commits arrived. Check that your line comments are still on the right lines.";
+"Files not shown by GitHub: %lld. You can comment or request changes, but not approve." = "Files not shown by GitHub: %1$lld. You can comment or request changes, but not approve.";
+"The chat is busy. Try again when it has finished." = "The chat is busy. Try again when it has finished.";
 "New File" = "New File";
 "New File..." = "New File...";
 "New Folder" = "New Folder";
@@ -1877,6 +1870,7 @@
 "No crystallization bundles" = "No crystallization bundles";
 "No custom themes imported yet." = "No custom themes imported yet.";
 "No debug session" = "No debug session";
+"No definition found" = "No definition found";
 "No delegated tasks" = "No delegated tasks";
 "No diagnostics" = "No diagnostics";
 "No directory context drift" = "No directory context drift";
@@ -1900,6 +1894,7 @@
 "No harn.toml found in this workspace." = "No harn.toml found in this workspace.";
 "No hypothesis selected" = "No hypothesis selected";
 "No importable settings found for this editor." = "No importable settings found for this editor.";
+"No information" = "No information";
 "No inline diff summary" = "No inline diff summary";
 "No inline preview available — this repair will be requested from the server." = "No inline preview available — this repair will be requested from the server.";
 "No install recipe for %@ on this OS." = "No install recipe for %1$@ on this OS.";
@@ -1944,6 +1939,7 @@
 "No recorded model calls in this run." = "No recorded model calls in this run.";
 "No recorded retry attempts." = "No recorded retry attempts.";
 "No recorded runs" = "No recorded runs";
+"No references found" = "No references found";
 "No registered local triggers." = "No registered local triggers.";
 "No remembered rules at this layer yet." = "No remembered rules at this layer yet.";
 "No repair workers dispatched for this repo this sweep." = "No repair workers dispatched for this repo this sweep.";
@@ -1978,7 +1974,6 @@
 "No usable installed model was found. Install a model or choose another provider." = "No usable installed model was found. Install a model or choose another provider.";
 "No variables" = "No variables";
 "No variables in this conversation" = "No variables in this conversation";
-"No verified installed neural model is available. Local ML uses the built-in heuristic classifier with Spotlight framing until you install and verify a model." = "No verified installed neural model is available. Local ML uses the built-in heuristic classifier with Spotlight framing until you install and verify a model.";
 "No widget runtimes" = "No widget runtimes";
 "No worker queues have pending local jobs." = "No worker queues have pending local jobs.";
 "No workflow notifications" = "No workflow notifications";
@@ -2284,7 +2279,6 @@
 "Port" = "Port";
 "Pre-flight" = "Pre-flight";
 "Predicate" = "Predicate";
-"Preferred model after installation" = "Preferred model after installation";
 "Preparing dictation" = "Preparing dictation";
 "Preparing the on-device model… titles use the cloud until it's ready." = "Preparing the on-device model… titles use the cloud until it's ready.";
 "Prerequisites" = "Prerequisites";
@@ -2351,12 +2345,14 @@
 "Publisher: %@" = "Publisher: %1$@";
 "Publisher: %@ (first-party)" = "Publisher: %1$@ (first-party)";
 "Pull" = "Pull";
+"Pull failed" = "Pull failed";
 "Pull request created." = "Pull request created.";
 "Pull requests" = "Pull requests";
 "Pull requests panel" = "Pull requests panel";
 "Purge all" = "Purge all";
 "Purge all selected DLQ entries?" = "Purge all selected DLQ entries?";
 "Push" = "Push";
+"Push failed" = "Push failed";
 "Pushed" = "Pushed";
 "Queries" = "Queries";
 "Question" = "Question";
@@ -2448,7 +2444,6 @@
 "Rejected (%lld)" = "Rejected (%1$lld)";
 "Rejection reasons" = "Rejection reasons";
 "Relaunch" = "Relaunch";
-"Release %@" = "Release %1$@";
 "Release tag" = "Release tag";
 "Reload" = "Reload";
 "Reload changed files and branch status" = "Reload changed files and branch status";
@@ -3013,6 +3008,7 @@
 "Stage All" = "Stage All";
 "Stage Changes" = "Stage Changes";
 "Stage every unstaged file" = "Stage every unstaged file";
+"Stage failed" = "Stage failed";
 "Stage file" = "Stage file";
 "Staged edits to the prompt files. The recorded run is unchanged until you keep them." = "Staged edits to the prompt files. The recorded run is unchanged until you keep them.";
 "Staged files: %lld" = "Staged files: %1$lld";
@@ -3360,6 +3356,7 @@
 "Unsafe checkpoint path: %@" = "Unsafe checkpoint path: %1$@";
 "Unstage" = "Unstage";
 "Unstage All" = "Unstage All";
+"Unstage failed" = "Unstage failed";
 "Unstage file" = "Unstage file";
 "Unsupported handoff envelope kind: %@." = "Unsupported handoff envelope kind: %1$@.";
 "Until %@" = "Until %1$@";

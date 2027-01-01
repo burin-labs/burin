@@ -119,21 +119,6 @@ public struct SkillStateSnapshot: Identifiable, Equatable, Hashable, Sendable {
         )
     }
 
-    public func withLoaded(iteration: Int?, reason: String?, allowedTools: [String]) -> SkillStateSnapshot {
-        SkillStateSnapshot(
-            name: name,
-            state: .loaded,
-            eligible: true,
-            shown: shown,
-            omitted: omitted,
-            loaded: true,
-            reason: self.reason ?? reason,
-            omissionReason: omissionReason,
-            allowedTools: allowedTools.isEmpty ? self.allowedTools : allowedTools,
-            iteration: iteration ?? self.iteration
-        )
-    }
-
     private static func derivedState(
         loaded: Bool,
         shown: Bool,

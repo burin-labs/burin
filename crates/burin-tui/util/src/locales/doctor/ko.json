@@ -1,0 +1,23 @@
+{
+  "Engine check": "엔진 확인",
+  "Engine: answers": "엔진: 응답함",
+  "Engine: checking": "엔진: 확인 중",
+  "Engine: no answer after 10 seconds. Run /restart-harn.": "엔진: 10초가 지나도 응답이 없습니다. /restart-harn을 실행하세요.",
+  "Engine: not checked until the session starts": "엔진: 세션이 시작되기 전에는 확인하지 않습니다",
+  "Engine: stopped. Run /restart-harn.": "엔진: 중지되었습니다. /restart-harn을 실행하세요.",
+  "Folder: read-only. Run /trust to let Burin make changes.": "폴더: 읽기 전용입니다. Burin이 변경할 수 있게 하려면 /trust를 실행하세요.",
+  "Folder: trusted": "폴더: 신뢰함",
+  "Saving conversations: failed. {reason}": "대화 저장: 실패했습니다. {reason}",
+  "Saving conversations: works": "대화 저장: 정상",
+  "Sign-in: checking {provider}": "로그인: {provider} 확인 중",
+  "Sign-in: could not reach {provider}. Check that you are online and the address is right.": "로그인: {provider}에 연결할 수 없습니다. 온라인 상태인지, 주소가 올바른지 확인하세요.",
+  "Sign-in: no key for {provider}. Run /keys set {id} to add one.": "로그인: {provider} 키가 없습니다. 추가하려면 /keys set {id}을(를) 실행하세요.",
+  "Sign-in: not checked, because your privacy setting blocks {provider}. Run /setup privacy to change it.": "로그인: 개인정보 설정이 {provider}을(를) 차단하므로 확인하지 않았습니다. 변경하려면 /setup privacy를 실행하세요.",
+  "Sign-in: the saved keys could not be read.": "로그인: 저장된 키를 읽을 수 없습니다.",
+  "Sign-in: {provider} accepts your key.": "로그인: {provider}이(가) 키를 승인했습니다.",
+  "Sign-in: {provider} answered with status {status}. Try again later, or check your key.": "로그인: {provider}이(가) 상태 {status}(으)로 응답했습니다. 나중에 다시 시도하거나 키를 확인하세요.",
+  "Sign-in: {provider} answers, but does not say whether your key works.": "로그인: {provider}이(가) 응답하지만 키가 작동하는지는 알려 주지 않습니다.",
+  "Sign-in: {provider} answers.": "로그인: {provider}이(가) 응답합니다.",
+  "Sign-in: {provider} cannot be checked from here. Send a message to test it.": "로그인: {provider}은(는) 여기에서 확인할 수 없습니다. 메시지를 보내 테스트하세요.",
+  "Sign-in: {provider} refused your key (status {status}). Run /keys set {id} to replace it.": "로그인: {provider}이(가) 키를 거부했습니다(상태 {status}). 교체하려면 /keys set {id}을(를) 실행하세요."
+}

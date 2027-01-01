@@ -17,12 +17,3 @@ fn recognized_context_tier(value: string) -> ContextTier? {
 pub fn context_tier_or_default(value: string) -> ContextTier {
   return recognized_context_tier(value) ?? DEFAULT_CONTEXT_TIER
 }
-
-/** Reject unfaithful recorded labels during meter ingest. */
-pub fn require_context_tier(value: string) -> ContextTier {
-  const tier = recognized_context_tier(value)
-  if tier != nil {
-    return tier
-  }
-  throw "unknown context tier: " + value + " (expected cold, scanned, enriched, or learned)"
-}

@@ -1,0 +1,8 @@
+{
+  "Burin could not tell whether the goal was met.": "Burin не смог определить, достигнута ли цель.",
+  "Goal met.": "Цель достигнута.",
+  "Goal not met.": "Цель не достигнута.",
+  "Goal not met: {met} of {required} requirements.": "Цель не достигнута: выполнено требований {met} из {required}.",
+  "Goal partly met.": "Цель достигнута частично.",
+  "Goal partly met: {met} of {required} requirements.": "Цель достигнута частично: выполнено требований {met} из {required}."
+}

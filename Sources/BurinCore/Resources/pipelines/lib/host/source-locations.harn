@@ -68,15 +68,3 @@ pub fn source_location_from_line(line: string) -> SourceLocation? {
   }
   return nil
 }
-
-/** Ordered editable source pointers printed by a command body. */
-pub fn source_locations_from_body(body: string) -> list<SourceLocation> {
-  let locations: list<SourceLocation> = []
-  for raw_line in to_string(body ?? "").split("\n") {
-    const location = source_location_from_line(raw_line)
-    if location != nil {
-      locations = locations + [location]
-    }
-  }
-  return locations
-}

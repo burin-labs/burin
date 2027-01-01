@@ -45,18 +45,6 @@ public final class PersonaManager: @unchecked Sendable {
         catalog.loadLocalSnapshot(workspaceTrust: workspaceTrust)
     }
 
-    /// Install with sensible scope defaulting: repo when a project is open,
-    /// workspace otherwise. The UI surfaces both options explicitly anyway,
-    /// but CLI / hotkey paths benefit from a sane default.
-    @discardableResult
-    public func installWithDefaultScope(
-        _ template: PersonaManifest,
-        overrides: PersonaInstallOverrides = PersonaInstallOverrides()
-    ) throws -> (path: String, manifest: PersonaManifest) {
-        let scope: PersonaInstallScope = (projectRootProvider()?.isEmpty == false) ? .repo : .workspace
-        return try installer.install(template, scope: scope, overrides: overrides)
-    }
-
     /// Run a named fixture against a persona, returning the structured result
     /// the UI uses to render transcript + handoffs + receipt + cost.
     public func runFixture(

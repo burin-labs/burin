@@ -46,12 +46,4 @@ class FontManager {
             ?? NSFont(name: "Menlo", size: size)
             ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
     }
-
-    /// Returns the bold Nerd Font variant if available, otherwise falls back.
-    func terminalBoldFont(size: CGFloat) -> NSFont {
-        registerBundledFonts()
-        return NSFont(name: Self.nerdFontBoldName, size: size)
-            ?? NSFont(name: "Menlo-Bold", size: size)
-            ?? NSFont.monospacedSystemFont(ofSize: size, weight: .bold)
-    }
 }

@@ -52,48 +52,6 @@ public enum ToolSummarizer {
         return summarizeInput(name: name, input: acpInput, kind: kind)
     }
 
-    // MARK: - Output summary
-
-    /// One-line summary of a tool call's output for the rolled-up transcript
-    /// row (e.g. `"12 matches"`, `"exit 0 · 124ms"`, `"lines 12–34"`).
-    /// Conservative: never dumps raw JSON. Returns `""` when the output carries
-    /// no summarisable information.
-    public static func summarizeOutput(
-        rawOutput: ACPValue?,
-        kind: ACPToolKind,
-        name: String = "",
-        durationMs: UInt64? = nil
-    ) -> String {
-        guard let output = rawOutput else { return "" }
-        let args = output.objectValue ?? [:]
-        switch kind {
-        case .execute:
-            return summarizeExecuteOutput(output: output, args: args, durationMs: durationMs)
-        case .search:
-            return summarizeSearchOutput(output: output, args: args)
-        case .read:
-            return summarizeReadOutput(output: output, args: args)
-        case .edit:
-            return summarizeEditOutput(args: args, name: name)
-        case .fetch:
-            return summarizeFetchOutput(output: output, args: args)
-        case .think, .delete, .move, .other:
-            return summarizeDefaultOutput(output: output)
-        }
-    }
-
-    // MARK: - Error summary
-
-    /// One-line summary of a categorized tool failure, leading with the
-    /// `error_category` so renderers can triage at a glance.
-    public static func summarizeError(_ error: ToolCallError) -> String {
-        let category = error.category.displayLabel
-        let message = error.message.trimmingCharacters(in: .whitespacesAndNewlines)
-        let short = String(message.prefix(60))
-        let ellipsis = message.count > 60 ? "…" : ""
-        return "[\(category)] \(short)\(ellipsis)"
-    }
-
     // MARK: - Name-specific rules
 
     private static func nameRule(_ name: String, args: [String: ACPValue]) -> String? {
@@ -319,85 +277,6 @@ public enum ToolSummarizer {
         }
     }
 
-    // MARK: - Output detail helpers
-
-    private static func summarizeExecuteOutput(
-        output: ACPValue,
-        args: [String: ACPValue],
-        durationMs: UInt64?
-    ) -> String {
-        if let exitCode = args["exit_code"]?.intValue {
-            let suffix = durationMs.map { ", \(formatMs($0))" } ?? ""
-            return "exit \(exitCode)\(suffix)"
-        }
-        let content = output.stringValue ?? args["output"]?.stringValue ?? ""
-        if let range = content.range(of: #"exit (\d+)"#, options: .regularExpression) {
-            return String(content[range])
-        }
-        return summarizeDefaultOutput(output: output)
-    }
-
-    private static func summarizeSearchOutput(output: ACPValue, args: [String: ACPValue]) -> String {
-        if let count = args["count"]?.intValue ?? args["matches_count"]?.intValue {
-            return count == 1 ? "1 match" : "\(count) matches"
-        }
-        if let summary = args["summary"]?.objectValue,
-           let count = summary["matches"]?.intValue {
-            return count == 1 ? "1 match" : "\(count) matches"
-        }
-        if let matches = args["matches"]?.arrayValue {
-            let n = matches.count
-            return n == 1 ? "1 match" : "\(n) matches"
-        }
-        return summarizeDefaultOutput(output: output)
-    }
-
-    private static func summarizeReadOutput(output: ACPValue, args: [String: ACPValue]) -> String {
-        if let path = args["path"]?.stringValue {
-            if let start = args["start_line"]?.intValue, let end = args["end_line"]?.intValue {
-                return "\(path), lines \(start)–\(end)"
-            }
-            return path
-        }
-        return summarizeDefaultOutput(output: output)
-    }
-
-    private static func summarizeEditOutput(args: [String: ACPValue], name: String) -> String {
-        if name == "run_codemod", let summary = args["summary"]?.objectValue {
-            let dryRun = args["dry_run"]?.boolValue ?? false
-            if dryRun, let changed = summary["changed"]?.intValue {
-                return changed == 1 ? "would change 1 file" : "would change \(changed) files"
-            }
-            if let applied = summary["applied"]?.intValue {
-                return applied == 1 ? "rewrote 1 file" : "rewrote \(applied) files"
-            }
-        }
-        if let changedLines = args["changed_lines"]?.intValue {
-            return changedLines == 1
-                ? "changed 1 line"
-                : "changed \(changedLines) lines"
-        }
-        if let count = args["files_written"]?.intValue {
-            return count == 1 ? "wrote 1 file" : "wrote \(count) files"
-        }
-        return ""
-    }
-
-    private static func summarizeFetchOutput(output: ACPValue, args: [String: ACPValue]) -> String {
-        if let urlString = args["url"]?.stringValue,
-           let host = URL(string: urlString)?.host {
-            return host
-        }
-        return summarizeDefaultOutput(output: output)
-    }
-
-    private static func summarizeDefaultOutput(output: ACPValue) -> String {
-        guard let text = output.stringValue, !text.isEmpty else { return "" }
-        let firstLine = text.split(separator: "\n", maxSplits: 1)
-            .first.map(String.init) ?? text
-        return String(firstLine.prefix(80))
-    }
-
     // MARK: - Command text
 
     /// The command a `run`-shaped call will execute, as one shell-readable line.
@@ -449,14 +328,6 @@ public enum ToolSummarizer {
     private static func cap(_ s: String) -> String {
         guard s.count > 80 else { return s }
         return String(s.prefix(79)) + "…"
-    }
-
-    private static func formatMs(_ ms: UInt64) -> String {
-        if ms < 1_000 { return "\(ms)ms" }
-        let seconds = Double(ms) / 1_000
-        return seconds < 10
-            ? String(format: "%.1fs", seconds)
-            : "\(Int(seconds))s"
     }
 }
 

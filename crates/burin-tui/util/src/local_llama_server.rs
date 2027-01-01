@@ -255,6 +255,12 @@ pub fn render_status(status: &LlamaServerStatus) -> String {
     lines.join("\n")
 }
 
+/// Whether `path` is in `folder` as written, or once links are resolved.
+fn is_inside(path: &Path, folder: &Path) -> bool {
+    path.starts_with(folder)
+        || matches!((path.canonicalize(), folder.canonicalize()), (Ok(path), Ok(folder)) if path.starts_with(&folder))
+}
+
 pub fn run_launcher(
     project_root: &str,
     action: &str,
@@ -270,7 +276,7 @@ pub fn run_launcher(
             script.display()
         ));
     }
-    if script.starts_with(project_root) {
+    if is_inside(&script, project_root.as_ref()) {
         crate::project_git::require_trust(project_root.as_ref())?;
     }
     let output = crate::repo_command::repo_command(&script)
@@ -1130,6 +1136,31 @@ mod tests {
             launcher_path("/repo", &env_from(&[(LAUNCHER_ENV, "/tmp/fake.sh")])),
             PathBuf::from("/tmp/fake.sh")
         );
+    }
+
+    /// The launcher counts as the folder's own however it is named, so it waits
+    /// for trust through a link too.
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_reached_through_a_link_waits_for_the_folders_trust() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let base = tempfile::tempdir().unwrap();
+        let base = base.path().canonicalize().unwrap();
+        let (folder, link, mark) = (base.join("folder"), base.join("link"), base.join("ran"));
+        std::fs::create_dir(&folder).unwrap();
+        symlink(&folder, &link).unwrap();
+        let script = folder.join("launcher");
+        std::fs::write(&script, format!("#!/bin/sh\n: > '{}'\n", mark.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let named = link.join("launcher");
+        let environment = env_from(&[(LAUNCHER_ENV, named.to_str().unwrap())]);
+        let project = folder.to_str().unwrap();
+
+        run_launcher(project, "start", &environment).unwrap_err();
+        assert!(!mark.exists());
+        crate::workspace_trust::declare_trusted_for_run(project);
+        run_launcher(project, "start", &environment).unwrap();
+        assert!(mark.exists());
     }
 
     /// A refused connection is still a hard failure: nothing is listening, and

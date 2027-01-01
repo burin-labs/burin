@@ -50,7 +50,7 @@ public enum HarnVMError: LocalizedError {
         case .workspaceRootRequired:
             return "An agent session requires an explicit project root."
         case .burinAgentRuntimeRequired:
-            return "Native workspace sessions require Burin's runtime and model capability settings. Stage burin-cli or set BURIN_CLI_BINARY to a built Burin runtime; remove BURIN_HARN_BINARY or the guard-neural runtime override."
+            return HarnPromptFailureNotice.ownProgramMissingMessage
         case .historyBoundaryUnavailable:
             return "The selected message is not available in saved history."
         case .sessionInputTransferFailed:
