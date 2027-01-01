@@ -819,7 +819,13 @@ mod tests {
         let held = burin_tui_util::test_gate::BlockedWork::new();
         let holder = std::thread::spawn({
             let (held, path) = (std::sync::Arc::clone(&held), path.clone());
-            move || with_file_transaction(&path, || Ok(held.enter_and_block())).unwrap()
+            move || {
+                with_file_transaction(&path, || {
+                    held.enter_and_block();
+                    Ok(())
+                })
+                .unwrap()
+            }
         });
         held.await_entry();
         let saver = std::thread::spawn({
