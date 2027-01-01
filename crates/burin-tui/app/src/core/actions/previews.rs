@@ -484,6 +484,10 @@ fn tool_argument_summary(tool_name: &str, input: &Value) -> Option<String> {
     if tool_name == "find_flights" {
         return flight_search_input_summary(input);
     }
+    if tool_name == "ask_user" {
+        let question = input.get("question").and_then(Value::as_str)?;
+        return Some(truncate_chars(question.trim(), 100));
+    }
     if matches!(
         tool_name,
         "book_test_flight" | "change_calendar" | "change_email"
@@ -674,6 +678,9 @@ fn tool_output_summary(
         }
     }
     if let Some(text) = output.as_str() {
+        if tool_name == "ask_user" && text == crate::core::question::NO_ANSWER {
+            return burin_tui_util::localization::translate("No answer").to_string();
+        }
         return compact_truncated_text(text);
     }
     for key in [
@@ -1255,6 +1262,24 @@ mod assistant_tool_tests {
             tool_argument_summary("bundle", &input).as_deref(),
             Some("3 Looks, 1 Glob")
         );
+    }
+
+    #[test]
+    fn a_question_row_shows_the_question_and_what_the_person_did() {
+        let input = json!({"question": "Which folder?", "options": ["src", "docs"]});
+        assert_eq!(
+            tool_argument_summary("ask_user", &input).as_deref(),
+            Some("Which folder?")
+        );
+        for (answer, shown) in [
+            ("docs", "docs"),
+            (crate::core::question::NO_ANSWER, "No answer"),
+        ] {
+            assert_eq!(
+                tool_output_summary("ask_user", Some(&input), None, &json!(answer)),
+                shown
+            );
+        }
     }
 
     #[test]
