@@ -7,9 +7,11 @@ import XCTest
 final class RunConfigurationManagerTests: XCTestCase {
     private var tempDir: String!
     private var runConfigDir: String!
+    private var savedChoices: [String: Any]?
 
     override func setUp() async throws {
         try await super.setUp()
+        savedChoices = UserDefaults.standard.dictionary(forKey: "burin_runChoices")
         tempDir = (NSTemporaryDirectory() as NSString).appendingPathComponent("BurinRunConfigTests-\(UUID().uuidString)")
         runConfigDir = (NSTemporaryDirectory() as NSString).appendingPathComponent("BurinRunConfigStore-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(atPath: tempDir, withIntermediateDirectories: true)
@@ -19,6 +21,7 @@ final class RunConfigurationManagerTests: XCTestCase {
     override func tearDown() async throws {
         try? FileManager.default.removeItem(atPath: tempDir)
         try? FileManager.default.removeItem(atPath: runConfigDir)
+        UserDefaults.standard.set(savedChoices, forKey: "burin_runChoices")
         try await super.tearDown()
     }
 
@@ -138,9 +141,6 @@ final class RunConfigurationManagerTests: XCTestCase {
     }
 
     func testAChosenCommandIsStillChosenWhenTheProjectOpensAgain() async throws {
-        let key = "burin_selectedRunConfig"
-        let before = UserDefaults.standard.string(forKey: key)
-        defer { UserDefaults.standard.set(before, forKey: key) }
         try #"{"scripts": {"dev": "vite", "build": "tsc", "lint": "eslint ."}}"#.write(
             toFile: (tempDir as NSString).appendingPathComponent("package.json"), atomically: true, encoding: .utf8
         )
@@ -160,6 +160,30 @@ final class RunConfigurationManagerTests: XCTestCase {
         let third = RunConfigurationManager(configDirectory: runConfigDir)
         await third.loadForProject(tempDir)
         XCTAssertEqual(third.selectedConfig?.name, "Mine")
+    }
+
+    func testEachProjectKeepsItsOwnChoice() async throws {
+        let folders = ["one", "two"].map { (tempDir as NSString).appendingPathComponent($0) }
+        for folder in folders {
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            try #"{"scripts": {"dev": "vite", "build": "tsc", "lint": "eslint ."}}"#.write(
+                toFile: (folder as NSString).appendingPathComponent("package.json"), atomically: true, encoding: .utf8
+            )
+        }
+        let manager = RunConfigurationManager(configDirectory: runConfigDir)
+        var chosen: [String] = []
+        for (folder, place) in zip(folders, [1, 2]) {
+            await manager.loadForProject(folder)
+            manager.selectConfiguration(id: manager.configurations[place].id)
+            chosen.append(manager.configurations[place].name)
+        }
+        XCTAssertNotEqual(chosen[0], chosen[1])
+
+        for (folder, name) in zip(folders, chosen) {
+            let reopened = RunConfigurationManager(configDirectory: runConfigDir)
+            await reopened.loadForProject(folder)
+            XCTAssertEqual(reopened.selectedConfig?.name, name)
+        }
     }
 
     func testTheMenuMarksTheConfigurationThatRuns() throws {

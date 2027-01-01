@@ -119,6 +119,9 @@ class RunConfigurationManager: ObservableObject {
         configurations.first { $0.id == selectedConfigId }
     }
 
+    /// The chosen entry's id for each project's path.
+    private static let choicesKey = "burin_runChoices"
+
     private var projectPath: String?
     private let configDirectoryOverride: String?
     /// A test can hold it, and with it the opening of a project.
@@ -160,7 +163,7 @@ class RunConfigurationManager: ObservableObject {
         }
         // Restore the choice. Someone may have added the chosen entry's command
         // as their own since, which then stands in for it.
-        let saved = UserDefaults.standard.string(forKey: "burin_selectedRunConfig").flatMap(UUID.init(uuidString:))
+        let saved = Self.choices[standardizedPath].flatMap(UUID.init(uuidString:))
         let chosen = configurations.first { $0.id == saved }
             ?? configurations.first { $0.foundId(projectRoot: standardizedPath) == saved }
             ?? configurations.first
@@ -189,7 +192,12 @@ class RunConfigurationManager: ObservableObject {
 
     func selectConfiguration(id: UUID) {
         selectedConfigId = id
-        UserDefaults.standard.set(id.uuidString, forKey: "burin_selectedRunConfig")
+        guard let projectPath else { return }
+        UserDefaults.standard.set(Self.choices.merging([projectPath: id.uuidString]) { $1 }, forKey: Self.choicesKey)
+    }
+
+    private static var choices: [String: String] {
+        UserDefaults.standard.dictionary(forKey: choicesKey) as? [String: String] ?? [:]
     }
 
     // MARK: - Selection
