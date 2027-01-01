@@ -48,29 +48,6 @@ pub fn workspace_outline_decision_schema() -> string {
   return "burin.workspace_outline_decision.v1"
 }
 
-/** Normalize the event shape once at the producer-owned schema boundary. */
-pub fn normalize_workspace_outline_decision(value: dict) -> WorkspaceOutlineDecision? {
-  guard to_string(value?.schema ?? "") == workspace_outline_decision_schema()
-    && to_string(value?.receipt_kind ?? "")
-      == "workspace_outline_decision" else {
-    return nil
-  }
-  return WorkspaceOutlineDecision {
-    schema: workspace_outline_decision_schema(),
-    receipt_kind: "workspace_outline_decision",
-    session_id: to_string(value?.session_id ?? ""),
-    entry_count: to_int(value?.entry_count) ?? 0,
-    omitted_count: to_int(value?.omitted_count) ?? 0,
-    estimated_tokens: to_int(value?.estimated_tokens) ?? 0,
-    token_ceiling: to_int(value?.token_ceiling) ?? 0,
-    truncated: value?.truncated == true,
-    inventory_source: to_string(value?.inventory_source ?? "walk_no_git"),
-    inventory_failure: to_string(value?.inventory_failure ?? ""),
-    inventory_degraded: value?.inventory_degraded == true,
-    inventory_dropped: normalize_inventory_drops(value?.inventory_dropped),
-  }
-}
-
 /** Build the receipt for one outline result without emitting it. */
 pub fn workspace_outline_decision(
   session_id: string,

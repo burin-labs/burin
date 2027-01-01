@@ -12,8 +12,8 @@
 //! makes `headless_agent_b_pivots_to_worktree_when_peer_overlaps` pivot. A genuine
 //! RESPONDER thread plays A's side of the A2A handshake: it polls the agents dir
 //! for any inbound `intent_query`, learns the querier's session id FROM THE QUERY
-//! ITSELF (the `from` field — no out-of-band id sharing, just like the real
-//! `respond_to_intent_queries`), and replies with an `intent_verdict: release`
+//! ITSELF (the `from` field — no out-of-band id sharing, just like the
+//! presence keeper), and replies with an `intent_verdict: release`
 //! addressed back to the querier. Agent B then runs a real `burin headless` agent
 //! with the flag armed, targeting the same `src/foo.txt`.
 //!
@@ -124,7 +124,7 @@ fn sibling_worktrees(root: &Path) -> Vec<PathBuf> {
 /// Agent A's responder: poll the agents dir for any inbound `intent_query`,
 /// learn the querier's session id from the query's `from` field, and reply with
 /// an `intent_verdict: release` (A has finished with the contended paths). This
-/// is exactly what `respond_to_intent_queries` does, written here as a tiny
+/// is what the presence keeper does, written here as a tiny
 /// out-of-process responder so the demo is a genuine two-party handshake — A
 /// never learns B's session id out of band; it reads it off the query.
 fn spawn_release_responder(
