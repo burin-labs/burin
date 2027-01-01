@@ -5,8 +5,8 @@ import { llm_text, with_llm_script, with_scenario } from "std/testing"
 import {
   classify_task_intent,
   task_intent_confident,
+  task_intent_forbids_file_changes,
   task_intent_memo_key,
-  task_intent_requests_read_only_agent,
   task_intent_requires_workspace_write,
 } from "../../pipelines/lib/runtime/task-intent"
 import { task_intent_fixture } from "./task_intent_test_helpers"
@@ -213,7 +213,7 @@ pipeline test_low_confidence_is_unclassified_for_both_policy_consumers(harness: 
           "a measured uncertain answer is distinct from a confident ambiguity verdict",
         )
         assert(
-          !task_intent_requests_read_only_agent(intent),
+          !task_intent_forbids_file_changes(intent),
           "uncertainty cannot force a read-only lane",
         )
         assert(
@@ -285,7 +285,7 @@ pipeline test_disabled_empty_and_explicit_unclassified_never_assert_policy(harne
           "non-classifications remain explicit even if an override supplies high confidence",
         )
         assert(
-          !task_intent_requests_read_only_agent(intent)
+          !task_intent_forbids_file_changes(intent)
             && !task_intent_requires_workspace_write(intent),
           "both policy consumers retain their conservative default",
         )

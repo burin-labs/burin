@@ -30,6 +30,7 @@ installed, the Node tools that lint the documentation. Then:
 | Build and test the Swift package (macOS) | `make swift-build`, `make swift-test` |
 | Run every Swift test before a merge, including those CI cannot run | `make swift-test-all` |
 | Run the Harn pipeline regressions | `pnpm run test:harn` |
+| Move to another Harn release | `scripts/update-harn.sh vX.Y.Z` |
 
 The Rust and Swift commands run at most two builds or test runs at once on one
 machine. A third waits and shows which ones are running. Set

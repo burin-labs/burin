@@ -5178,6 +5178,16 @@ public func automaticRoutingDisclosure() -> String  {
     )
 })
 }
+/**
+ * The version this library was built as, and so the app's that links it.
+ */
+public func burinVersion() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_burin_host_core_ffi_fn_func_burin_version(uniffiCallStatus
+    )
+})
+}
 public func captureApprovalDecision(requestJson: String, allow: Bool)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypePermissionError_lift) {
         uniffiCallStatus in
@@ -5234,21 +5244,6 @@ public func prepareDefaultHarnStateDirectory(projectRoot: String) -> String  {
         uniffiCallStatus in
     uniffi_burin_host_core_ffi_fn_func_prepare_default_harn_state_directory(
         FfiConverterString.lower(projectRoot),uniffiCallStatus
-    )
-})
-}
-public func sessionShortIdLength() -> UInt64  {
-    return try!  FfiConverterUInt64.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_burin_host_core_ffi_fn_func_session_short_id_length(uniffiCallStatus
-    )
-})
-}
-public func shortSessionId(canonical: String) -> String  {
-    return try!  FfiConverterString.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_burin_host_core_ffi_fn_func_short_session_id(
-        FfiConverterString.lower(canonical),uniffiCallStatus
     )
 })
 }
@@ -5425,6 +5420,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_burin_host_core_ffi_checksum_func_automatic_routing_disclosure() != 15090) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_burin_host_core_ffi_checksum_func_burin_version() != 40176) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_burin_host_core_ffi_checksum_func_capture_approval_decision() != 24221) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -5441,12 +5439,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_burin_host_core_ffi_checksum_func_prepare_default_harn_state_directory() != 55466) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_burin_host_core_ffi_checksum_func_session_short_id_length() != 65097) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_burin_host_core_ffi_checksum_func_short_session_id() != 14683) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_burin_host_core_ffi_checksum_func_suggested_model_disclosure() != 39423) {

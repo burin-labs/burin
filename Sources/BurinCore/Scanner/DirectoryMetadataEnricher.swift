@@ -156,6 +156,8 @@ public class DirectoryMetadataEnricher {
             resultSettlement.capture(.dict(args))
             return .bool(true)
         }
+        let input = PermissionPolicyStore(projectRoot: projectRoot).addingPathRules(to: nil)
+        hostCallbacks.register("host.runtime.pipeline_input") { _ in input }
         ctx.hostCallbacks = hostCallbacks
         let hostServer = HarnHostServer(
             context: ctx,

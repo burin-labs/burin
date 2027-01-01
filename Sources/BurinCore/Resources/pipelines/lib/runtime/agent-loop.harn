@@ -89,6 +89,7 @@ import {
   assistant_unavailable_service_lines,
   private_workspace_mode_lines_for_input,
 } from "./assistant"
+import { begin_change_consent_turn } from "./change-consent"
 import { unified_loop_auto_compact_policy } from "./compaction-policy"
 import { completion_message_guidance } from "./completion-guidance"
 import { render_agent_loop_dry_run } from "./dry-run-render"
@@ -115,7 +116,7 @@ import { ensure_session_id } from "./run-session"
 import { emit_runtime_preflight_receipt } from "./runtime-preflight"
 import { preview_served_system } from "./served-system-preview"
 import { stall_diagnostics_config } from "./stall-diagnostics"
-import { active_task_intent, task_intent_skill_ids } from "./task-intent"
+import { active_task_intent, begin_task_intent_turn, task_intent_skill_ids } from "./task-intent"
 import { terminal_wrapup_loop_options } from "./terminal-wrapup"
 import { tool_contract_options_for_input } from "./tool-contract-options"
 import {
@@ -897,7 +898,7 @@ fn dry_run_turn_preview_from_bootstrap(
   guard provider_surface != nil else {
     throw "Provider tool surface was not resolved for this preview"
   }
-  const goal_context = session_goal_context(harness.fs, input?.session_goal, true)
+  const goal_context = session_goal_context(harness.fs, input?.session_goal, true, message)
   const text = render_agent_loop_dry_run(
     {
       mode: normalized_mode,
@@ -1088,6 +1089,8 @@ pub fn run_turn(
       // The goal turn opens before the input or pin reads the goal, so a dropped
       // predecessor's goal is retired first; Harn closes the mark at the run's end.
       begin_session_goal_turn(harness.agent, session_id, input)
+      begin_task_intent_turn(harness, session_id)
+      begin_change_consent_turn(harness, session_id, message)
       return run_session_turn(
         harness,
         message,

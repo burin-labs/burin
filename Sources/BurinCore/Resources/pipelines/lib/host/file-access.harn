@@ -1,0 +1,416 @@
+/**
+ * lib/host/file-access.harn: may this file's contents leave through a tool?
+ *
+ * Harn checks the paths a call names. A search, a diff or a symbol lookup also
+ * opens files the call never named, and a link opens a file under another name.
+ * Both ask here before text from such a file goes into a result.
+ */
+import { is_absolute } from "std/path"
+import { dict_without_key } from "../runtime/dict-utils"
+import { tool_annotations_registry } from "../tools/annotations"
+import { host_pipeline_input, host_runtime_paths } from "./runtime"
+import { host_project_root, host_read_text } from "./workspace"
+
+/**
+ * The files one result must leave out, and the sentence that says so.
+ *
+ * `unchecked` means that the rules couldn't be judged, so every file is left out.
+ */
+pub type FileSelection = {withheld: list<string>, note: string, unchecked: bool}
+
+/**
+ * The run's path rules. A run without delivered rules keeps Harn's own
+ * defaults, such as the list of files that usually hold secrets.
+ */
+fn path_policy(env: HarnessEnv) -> dict {
+  const policy = host_pipeline_input(env)?.approval_policy
+  return type_of(policy) == "dict" ? policy : {}
+}
+
+/** The facts about a tool that rules read. Its display title is not one. */
+fn rule_annotations(tool_name: string) -> dict {
+  const entry = tool_annotations_registry()[tool_name]
+  return type_of(entry) == "dict" ? dict_without_key(entry, "title") : {}
+}
+
+pub const UNCHECKED: string = "unchecked"
+
+/** What one run's rules need to judge calls of one tool. */
+type ToolRules = {tool_name: string, policy: dict, annotations: dict, root: string}
+
+fn tool_rules(harness: Harness, tool_name: string) -> ToolRules {
+  const root = host_project_root(harness)
+  return {
+    tool_name: tool_name,
+    policy: path_policy(harness.env),
+    annotations: rule_annotations(tool_name),
+    root: root == "" ? "." : root,
+  }
+}
+
+fn rule_action(runtime: HarnessRuntime, rules: ToolRules, arguments: dict) -> string {
+  return try {
+    to_string(
+      runtime.evaluate_approval_policy(
+        rules.policy,
+        {
+          tool_name: rules.tool_name,
+          arguments: arguments,
+          tool_annotations: rules.annotations,
+          workspace_boundary: {root: rules.root},
+        },
+      ).action,
+    )
+  } catch {
+    UNCHECKED
+  }
+}
+
+/**
+ * What the rules say about this exact call: "allow", "ask" or "deny".
+ *
+ * `UNCHECKED` means that they couldn't be judged. It permits nothing.
+ */
+pub fn path_rule_action(harness: Harness, tool_name: string, arguments: dict) -> string {
+  return rule_action(harness.runtime, tool_rules(harness, tool_name), arguments)
+}
+
+/** A project path as written, without links followed. Nil means outside the project. */
+pub fn written_path(harness: Harness, path: string) -> string? {
+  const info = try {
+    harness.fs.workspace_info(path, host_project_root(harness))
+  } catch {
+    {}
+  }
+  return info?.workspace_path
+}
+
+/**
+ * The project path a file is really stored under, with links followed.
+ *
+ * Nil means that the path leads out of the project. A file that doesn't exist
+ * yet takes its nearest existing folder's real path.
+ */
+pub fn stored_path(harness: Harness, path: string) -> string? {
+  const root = host_project_root(harness)
+  if root == "" {
+    return path
+  }
+  let existing = path
+  let rest: list<string> = []
+  while true {
+    const resolved = try {
+      harness.fs.workspace_canonicalize_existing(existing, root)
+    }
+    if is_err(resolved) {
+      return nil
+    }
+    const found = unwrap(resolved)
+    if found != nil {
+      return join([found] + rest, "/")
+    }
+    if harness.fs.exists(is_absolute(existing) ? existing : path_join(root, existing)) {
+      return nil
+    }
+    const parent = dirname(existing)
+    if parent == existing || parent == "" || parent == "." {
+      return path
+    }
+    rest = [basename(existing)] + rest
+    existing = parent
+  }
+}
+
+/**
+ * What Burin keeps under `.burin` that can hold text of any file of the project:
+ * chats, tool results and their diffs, unsaved and deleted files, and answers
+ * of a model. Every name is one of `burin-artifact-catalog.json`.
+ *
+ * Folders the assistant is told to open, such as pasted text, are not here.
+ */
+pub const BURIN_COPIES: list<string> = [
+  "completions",
+  "conversations",
+  "experience-bank",
+  "index",
+  "logs",
+  "oracle-cache.json",
+  "recovery",
+  "tool-diffs",
+  "tool-results",
+  "trash",
+  "unsaved",
+  "cache/llm.sqlite",
+]
+
+/**
+ * The same in Harn's state folder: its event log, chats, run logs, the copies
+ * for rewinding, and what workers sent and got.
+ */
+const HARN_COPIES: list<string> = [
+  "active-runs",
+  "cache",
+  "checkpoints",
+  "events",
+  "events.sqlite",
+  "logs",
+  "receipts",
+  "session-store.sqlite",
+  "state",
+  "store.json",
+  "workers",
+]
+
+/** One folder and the names in it that hold copies. No names means all of it. */
+type CopyStore = {folder: string, names: list<string>}
+
+/** Whether `inner`, a path inside the store's folder, belongs to a copy. */
+fn is_copy(store: CopyStore, inner: string) -> bool {
+  return len(store.names) == 0
+    || store.names.any(
+      { name ->
+        // A database has files beside it that carry its newest text.
+        inner == name || inner.starts_with(name + "/")
+          || (name.ends_with(".sqlite") && inner.starts_with(name + "-"))
+      },
+    )
+}
+
+/** Where `path` really lies inside `folder`, or nil when it lies elsewhere. */
+fn place_inside(fs: HarnessFs, path: string, folder: string) -> string? {
+  let existing = path
+  let rest: list<string> = []
+  while true {
+    const found = try {
+      fs.workspace_canonicalize_existing(existing, folder)
+    } catch {
+      nil
+    }
+    if found != nil {
+      const inner = join((found == "." ? [] : [found]) + rest, "/")
+      return inner == "" ? "." : inner
+    }
+    const parent = dirname(existing)
+    if fs.exists(existing) || parent == existing || parent == "" {
+      return nil
+    }
+    rest = [basename(existing)] + rest
+    existing = parent
+  }
+}
+
+/** The folders of this run that hold copies. Harn says where its own are. */
+fn copy_stores(harness: Harness) -> list<CopyStore> {
+  const root = host_project_root(harness)
+  if root == "" {
+    return []
+  }
+  const at = { path -> is_absolute(path) ? path : path_join(root, path) }
+  const runtime = host_runtime_paths(harness.fs)
+  const stores: list<CopyStore> = [
+    // The last context a chat was given isn't in the catalog yet.
+    {folder: at(".burin"), names: BURIN_COPIES + ["last-context.json"]},
+    // Copies for rewinding always stay in the project, and older records do
+    // when Harn's folders are moved.
+    {folder: at(".harn"), names: HARN_COPIES},
+    {folder: at(".harn-runs"), names: []},
+    {folder: at(runtime.state_root), names: HARN_COPIES},
+    {folder: at(runtime.run_root), names: []},
+  ]
+  // A project that lies in such a folder itself, as in a test run, stays usable.
+  return stores.filter(
+    { store ->
+      const own = place_inside(harness.fs, root, store.folder)
+      return harness.fs.exists(store.folder) && (own == nil || !is_copy(store, own))
+    },
+  )
+    .to_list()
+}
+
+fn in_copy_store(harness: Harness, stores: list<CopyStore>, path: string) -> bool {
+  const root = host_project_root(harness)
+  for name in [path, written_path(harness, path) ?? path].unique() {
+    const full = is_absolute(name) ? name : path_join(root, name)
+    for store in stores {
+      const inner = place_inside(harness.fs, full, store.folder)
+      if inner != nil && is_copy(store, inner) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * The first of `paths` where Burin or Harn keeps copies of files and results.
+ *
+ * A copy has another name than its file, so no path rule can protect it. The
+ * place decides, not the spelling: links are followed first.
+ */
+pub fn kept_copy_path(harness: Harness, paths: list<string>) -> string? {
+  const stores = copy_stores(harness)
+  for path in paths {
+    if in_copy_store(harness, stores, path) {
+      return path
+    }
+  }
+  return nil
+}
+
+/** Whether a folder holds a place with such copies, so deleting it would take them along. */
+pub fn holds_kept_copies(harness: Harness, path: string) -> bool {
+  const full = is_absolute(path) ? path : path_join(host_project_root(harness), path)
+  for store in copy_stores(harness) {
+    for name in len(store.names) == 0 ? ["."] : store.names {
+      const place = path_join(store.folder, name)
+      if harness.fs.exists(place) && place_inside(harness.fs, place, full) != nil {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * The files in `paths` that the rules protect, as if each were opened with `look`.
+ *
+ * A file whose own rule asks is held back like a refused one: a result that
+ * spans many files has no place to put the question, and opening the file by
+ * name asks it. A setting that asks about every read says nothing about one
+ * file, and the person has already answered it for this call.
+ */
+pub fn select_files_to_show(harness: Harness, paths: list<string>) -> FileSelection {
+  const rules = tool_rules(harness, "look")
+  const asks_for_every_read = rule_action(harness.runtime, rules, {}) == "ask"
+  const stores = copy_stores(harness)
+  let unchecked = false
+  let seen: dict<string, bool> = {}
+  let withheld: list<string> = []
+  let names: list<string> = []
+  for path in paths {
+    if seen[path] != nil {
+      continue
+    }
+    seen[path] = true
+    // Evaluation follows links itself, so the file's own name is covered too.
+    const action = rule_action(harness.runtime, rules, {file: path})
+    if (action == "allow" || (action == "ask" && asks_for_every_read))
+      && !in_copy_store(harness, stores, path) {
+      continue
+    }
+    unchecked = unchecked || action == UNCHECKED
+    withheld = withheld + [path]
+    names = names + [written_path(harness, path) ?? path]
+  }
+  if unchecked {
+    // Some callers have no place for a note, so the run's log always says it.
+    harness.obs.log_warn("PATH_RULES: couldn't be checked, files held back: ${len(withheld)}")
+  }
+  return {withheld: withheld, note: withheld_files_note(names, unchecked), unchecked: unchecked}
+}
+
+/** Whether text of this one file may reach a model that did not ask for it. */
+pub fn may_show_file(harness: Harness, path: string) -> bool {
+  return len(select_files_to_show(harness, [path]).withheld) == 0
+}
+
+/**
+ * A file's text for a prompt that Burin fills by itself, or "" for a protected file.
+ *
+ * Everything that puts a file it chose into a prompt reads it here.
+ */
+pub fn text_to_show(harness: Harness, path: string) -> string {
+  if path == "" || !may_show_file(harness, path) {
+    return ""
+  }
+  return try {
+    to_string(host_read_text(harness, path) ?? "")
+  } catch {
+    ""
+  }
+}
+
+/** A diff for a prompt, without the lines of protected files. Their names stay. */
+pub fn diff_to_show(harness: Harness, diff: string) -> string {
+  let sections: list<list<string>> = []
+  let current: list<string> = []
+  for line in diff.split("\n") {
+    if line.starts_with("diff --git ") && len(current) > 0 {
+      sections = sections + [current]
+      current = []
+    }
+    current = current + [line]
+  }
+  sections = sections + [current]
+  let names: list<string> = []
+  for lines in sections {
+    names = names + diff_section_paths(lines)
+  }
+  const selection = select_files_to_show(harness, names)
+  let shown: list<string> = []
+  for lines in sections {
+    const paths = diff_section_paths(lines)
+    const header = lines[0] ?? ""
+    if !header.starts_with("diff --git ") {
+      // Text in front of the first file can't be assigned to one.
+      if join(lines, "").trim() != "" {
+        shown = shown + ["(Not shown, because this part of the diff names no file.)"]
+      }
+    } else if len(paths) == 0 {
+      shown = shown + [header, "(Not shown, because the file's name can't be checked.)"]
+    } else if paths.any({ path -> selection.withheld.contains(path) }) {
+      const why =
+        selection.unchecked ? "the path rules couldn't be checked" : "a path rule protects this file"
+      shown = shown + [header, "(Not shown, because ${why}.)"]
+    } else {
+      shown = shown + lines
+    }
+  }
+  return join(shown, "\n")
+}
+
+/**
+ * Both names of one file in a diff. Its `---` and `+++` lines end a name clearly.
+ *
+ * Empty when a name can't be read. Git puts quotes around a name with a tab or
+ * a quote in it, and the path rules don't know that spelling.
+ */
+fn diff_section_paths(lines: list<string>) -> list<string> {
+  let paths: list<string> = []
+  for line in lines {
+    if line.starts_with("@@") {
+      break
+    }
+    if line.starts_with("--- \"") || line.starts_with("+++ \"") {
+      return []
+    }
+    for mark in ["--- a/", "+++ b/", "rename from ", "rename to ", "copy from ", "copy to "] {
+      if line.starts_with(mark) {
+        const field = line.slice(len(mark)).split("\t")[0] ?? ""
+        if field.starts_with("\"") {
+          return []
+        }
+        paths = paths + [field]
+      }
+    }
+  }
+  if len(paths) > 0 {
+    return paths
+  }
+  // A binary or empty file has only its header, which names it twice.
+  const names = (lines[0] ?? "").replace("diff --git a/", "")
+  const size = (len(names) - len(" b/")) / 2
+  const name = size > 0 ? names.slice(0, size) : ""
+  return name != "" && names == "${name} b/${name}" ? [name] : []
+}
+
+/** Name the held-back files, never their contents. Empty when there are none. */
+fn withheld_files_note(names: list<string>, unchecked: bool) -> string {
+  if len(names) == 0 {
+    return ""
+  }
+  const named = join(names[0:min(10, len(names))], ", ")
+  const more = len(names) > 10 ? " and ${to_string(len(names) - 10)} more" : ""
+  const why = unchecked ? "the path rules couldn't be checked" : "a path rule protects them"
+  return "Not shown, because ${why}: ${named}${more}."
+}

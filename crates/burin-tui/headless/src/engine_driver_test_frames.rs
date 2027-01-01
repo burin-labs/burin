@@ -10,9 +10,6 @@ use tokio::sync::mpsc;
 
 pub(crate) use burin_tui_util::test_env::EnvGuard;
 
-/// A `session/update` heartbeat frame (an unmodeled discriminator) — stands
-/// in for any progress event the agent loop emits between tool calls. The
-/// liveness loop only needs *a frame* to re-arm its clock.
 /// Ledger totals with no unpriced call.
 pub(crate) fn priced_totals(
     input: u64,
@@ -31,17 +28,22 @@ pub(crate) fn priced_totals(
     }
 }
 
+/// A typed `progress` update: one step of work, which restarts the limit.
 pub(crate) fn heartbeat_frame(session_id: &str, iteration: usize) -> String {
+    session_update_frame(
+        session_id,
+        json!({
+            "sessionUpdate": "progress",
+            "_meta": { "harn": { "phase": "step", "message": format!("step {iteration}") } },
+        }),
+    )
+}
+
+pub(crate) fn session_update_frame(session_id: &str, update: Value) -> String {
     json!({
         "jsonrpc": "2.0",
         "method": "session/update",
-        "params": {
-            "sessionId": session_id,
-            "update": {
-                "sessionUpdate": "iteration_end",
-                "iteration": iteration,
-            },
-        },
+        "params": { "sessionId": session_id, "update": update },
     })
     .to_string()
 }

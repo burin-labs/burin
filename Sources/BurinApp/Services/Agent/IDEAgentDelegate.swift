@@ -487,7 +487,7 @@ final class IDEAgentDelegate: AgentDelegate {
 
     func agentDidFail(_ failure: HarnTurnFailure) {
         let entry = ChatEntry.turnOutcomeNotice(
-            "Error: \(failure.message)", level: .error, opensKeySettings: failure.opensKeySettings
+            "Error: \(failure.message)", level: .error, remedy: failure.remedy
         )
         enqueueUpdate { [weak self] in
             self?.releaseCardApprovalsAtTurnEnd()
@@ -532,6 +532,9 @@ final class IDEAgentDelegate: AgentDelegate {
         guard ownsTurn, let manager else { return nil }
         return await manager.requestPlannerQuestion(question.question, type: question.type, options: question.options, multiple: question.multiple)
     }
+
+    @MainActor
+    func agentCanAskQuestion() async -> Bool { ownsTurn && manager != nil }
 
     // MARK: - Tool approval
 
@@ -820,7 +823,8 @@ extension IDEAgentDelegate {
         if let guidance = event.guidanceResolution {
             if guidanceNoticeTracker.claim() {
                 let noun = guidance.loaded == 1 ? "file" : "files"
-                let summary = "Workspace guidance: \(guidance.loaded) \(noun) loaded, \(guidance.omitted) omitted."
+                let counts = "Workspace guidance: \(guidance.loaded) \(noun) loaded, \(guidance.omitted) omitted."
+                let summary = ([counts] + guidance.files.compactMap(\.protectionNotice)).joined(separator: "\n")
                 let files = guidance.files.map { file in
                     let status = !file.delivered ? "omitted" : file.truncated ? "partly loaded" : "loaded"
                     return "- \(file.path) (\(file.scope), \(status))"

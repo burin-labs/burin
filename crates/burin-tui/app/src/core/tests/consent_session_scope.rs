@@ -33,6 +33,7 @@ fn deliver_consent(
     })
     .to_string();
     handle_frame(app, transport, &responder, true, &frame, &mut |_| Ok(())).expect("consent frame");
+    app.keys_ignored_since = None; // the card's first half second is over
 }
 
 fn allow_for_this_session(app: &mut App, transport: &ChannelTransport) {
@@ -71,6 +72,7 @@ fn deliver_card(app: &mut App, transport: &ChannelTransport, id: u64, command: &
     })
     .to_string();
     handle_frame(app, transport, &responder, true, &frame, &mut |_| Ok(())).expect("card frame");
+    app.keys_ignored_since = None; // the card's first half second is over
 }
 
 #[test]

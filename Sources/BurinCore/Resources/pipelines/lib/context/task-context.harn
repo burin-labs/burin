@@ -1,19 +1,5 @@
 import { BurinArtifact } from "../types/artifact"
-import {
-  builder_build_task_artifacts_from_base_ctx,
-  builder_completion_contract,
-} from "builder-shards/mod"
-
-/** Render the completion and verification contract for a task. */
-pub fn completion_contract(
-  harness: Harness,
-  task_type: string,
-  task: string,
-  paths: list,
-  evidence: list,
-) -> string {
-  return builder_completion_contract(harness, task_type, task, paths, evidence)
-}
+import { builder_build_task_artifacts_from_base_ctx } from "builder-shards/mod"
 
 /**
  * Build grounded execution artifacts from the resolved base context.

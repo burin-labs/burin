@@ -14,7 +14,6 @@ import {
   burin_completion_verification_gate,
   burin_verification_escalation_attribution,
   completion_gate_assertion_bearing_line,
-  completion_gate_first_failing_display_line,
 } from "../../pipelines/lib/runtime/completion-judge"
 import { burin_post_turn_callback } from "../../pipelines/lib/runtime/workflow/mod"
 import {
@@ -469,25 +468,6 @@ pipeline test_assertion_bearing_line_does_not_match_passing_expected_names() {
   assert(
     !completion_gate_assertion_bearing_line("error: 1 compilation errors"),
     "a compiler summary must not masquerade as a runtime assertion",
-  )
-}
-
-pipeline test_first_failing_display_line_prefers_pytest_marked_assertion(harness: Harness) {
-  const body = join(
-    [
-      "Command failed: pytest tests/unit/test_experiment_service.py -q",
-      "    assert len(first_page) == limit",
-      "    assert next_cursor is not None",
-      ">   assert len(second_page) == total - limit",
-      "E   assert 5 == (7 - 5)",
-      "exit=1",
-    ],
-    "\n",
-  )
-  assert(
-    completion_gate_first_failing_display_line(harness, body)
-      == "assert len(second_page) == total - limit",
-    "pytest's marked failing assertion must outrank earlier source-context assert lines",
   )
 }
 

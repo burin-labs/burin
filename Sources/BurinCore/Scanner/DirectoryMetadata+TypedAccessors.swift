@@ -147,10 +147,6 @@ extension DirectoryMetadata {
         get { get(MetadataNamespace.enrichment, "errorHandling")?.stringValue }
         set { setTyped(MetadataNamespace.enrichment, "errorHandling", newValue) }
     }
-    public var apiEndpoints: [String]? {
-        get { get(MetadataNamespace.enrichment, "apiEndpoints")?.stringList }
-        set { setTypedList(MetadataNamespace.enrichment, "apiEndpoints", newValue) }
-    }
 
     // -- codebase namespace --
     public var codePatterns: [String]? {

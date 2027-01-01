@@ -65,7 +65,6 @@ import {
 import { review_diff_progress } from "./review-diff-progress"
 import { REVIEW_EVIDENCE_NONE } from "./review-evidence-kind"
 pub import {
-  REVIEW_VERIFICATIONS,
   ReviewFinding,
   ReviewFindingAttribution,
   ReviewFindingInstance,

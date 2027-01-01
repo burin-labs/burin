@@ -127,25 +127,3 @@ struct ScanProgressBar: View {
         .frame(minWidth: 120, maxWidth: 200)
     }
 }
-
-// MARK: - Status bar integration
-
-/// A compact, single-line scan status for embedding in the editor status bar.
-struct ScanStatusBadge: View {
-    @ObservedObject var scanner: RepoScanner
-
-    var body: some View {
-        if scanner.isScanning {
-            HStack(spacing: 4) {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.6)
-                Text(scanner.progress.phase.rawValue)
-                    .font(.burin(BurinFontSize.caption))
-                    .foregroundColor(.secondary)
-            }
-            .help(scanner.progress.displayMessage)
-            .accessibilityLabel(scanner.progress.displayMessage)
-        }
-    }
-}

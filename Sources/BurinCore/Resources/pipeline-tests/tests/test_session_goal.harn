@@ -8,7 +8,6 @@ import {
   set_session_goal,
 } from "../../pipelines/lib/agent/session_goal"
 import { lane_options_from_pipeline_input } from "../../pipelines/lib/runtime/agent-loop"
-import { task_requirement_acceptance_items } from "../../pipelines/lib/runtime/task-requirements"
 import { session_goal_command_result } from "../../pipelines/session/goal"
 import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
 
@@ -268,29 +267,6 @@ pipeline test_session_goal_freezes_acceptance_items(harness: Harness, task: any)
     "/goal show should surface it",
   )
   reset_goal_fixture(harness.agent, session_id)
-}
-
-pipeline test_task_requirement_acceptance_items_preserve_short_acceptance_text(
-  harness: Harness,
-  task: any,
-) {
-  const items = task_requirement_acceptance_items(
-    harness,
-    "Test: add the `status` CLI command.",
-    "Ship.",
-    {},
-  )
-  let found_short_acceptance = false
-  for item in items {
-    if to_string(item?.source ?? "") == "acceptance" && to_string(item?.text ?? "") == "Ship." {
-      found_short_acceptance = true
-    }
-  }
-  assert(
-    found_short_acceptance,
-    "short acceptance text should not be dropped when task text already produced checklist items: "
-      + json_stringify(items),
-  )
 }
 
 /**

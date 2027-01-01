@@ -25,7 +25,8 @@ final class HarnAgentsSSEParserTests: XCTestCase {
     }
 
     func testParserIgnoresCommentsAndCarriesLastEventID() {
-        let events = HarnAgentsSSEParser().parse("""
+        var parser = StatefulHarnAgentsSSEParser()
+        var events = parser.append("""
         : keepalive
         id: first
 
@@ -34,6 +35,7 @@ final class HarnAgentsSSEParserTests: XCTestCase {
         data: {"type":"status","status":{"state":"completed"}}
 
         """)
+        if let last = parser.finish() { events.append(last) }
 
         XCTAssertEqual(events.count, 2)
         XCTAssertEqual(events[0].id, "first")

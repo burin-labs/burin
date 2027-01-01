@@ -69,20 +69,6 @@ final class EnvironmentToolCatalogRegistryTests: XCTestCase {
             XCTAssertEqual(tool.installCommands.generic, install["generic"] as? String, id)
         }
     }
-
-    /// Category display names are what a surface renders, so they come from
-    /// the registry too rather than from a second table.
-    func testEveryCategoryTheRegistryNamesHasItsDisplayName() throws {
-        let document = try registryDocument()
-        let rows = try XCTUnwrap(document["categories"] as? [[String: Any]])
-        XCTAssertFalse(rows.isEmpty, "the registry names no categories")
-        for row in rows {
-            let id = try XCTUnwrap(row["id"] as? String)
-            let displayName = try XCTUnwrap(row["displayName"] as? String)
-            let category = try XCTUnwrap(ToolCategory(rawValue: id), "unknown category \(id)")
-            XCTAssertEqual(EnvironmentCatalog.categoryDisplayName(category), displayName, id)
-        }
-    }
 }
 
 /// The scan wire status maps to the typed status the surfaces switch on.

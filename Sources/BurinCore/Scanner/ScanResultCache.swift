@@ -100,6 +100,7 @@ public enum ScanResultCache {
     // MARK: - Internal helpers
 
     private static func loadRaw(projectRoot: String) -> ScanResult? {
+        _ = ShardedMetadataStorage.savedTextRules(projectRoot: projectRoot)
         guard let data = FileManager.default.contents(atPath: persistedPath(projectRoot: projectRoot)) else {
             return nil
         }

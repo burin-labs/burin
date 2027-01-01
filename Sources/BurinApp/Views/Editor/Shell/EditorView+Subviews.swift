@@ -104,8 +104,6 @@ struct EditorView: View {
     /// built artifact path (Rust/Go/C/C++/Swift).
     @State var pendingLaunchEditorConfig: DAPLanguageConfig?
     @State var showPRPanel = false
-    @State var selectedPR: GitHubPR?
-    @StateObject var gitHubService = GitHubService.shared
     @State var mergeConflictSessions: [String: MergeConflictSession] = [:]
 
     // Multibuffer state
@@ -164,10 +162,10 @@ struct EditorView: View {
         self.initialProjectPath = initialProjectPath
         self.launchOptions = launchOptions
         let shouldShowFirstRunWizard = launchOptions.demoRequested
-            || FirstRunWizardStore.standard.shouldPresentOnLaunch
+            || launchOptions.welcomesNewUsers && FirstRunWizardStore.standard.shouldPresentOnLaunch
         self._showFirstRunWizard = State(initialValue: shouldShowFirstRunWizard)
         self._showOnboarding = State(
-            initialValue: !shouldShowFirstRunWizard
+            initialValue: !shouldShowFirstRunWizard && launchOptions.welcomesNewUsers
                 && !UserDefaults.standard.bool(forKey: "burin_hasCompletedOnboarding")
         )
     }

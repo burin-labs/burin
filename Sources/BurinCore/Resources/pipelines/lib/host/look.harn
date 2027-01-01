@@ -12,6 +12,7 @@ import {
 } from "../types/tool-handler-result"
 import { host_ast_extract_symbol } from "./ast"
 import { host_codeindex_read_range } from "./codeindex"
+import { select_files_to_show } from "./file-access"
 pub import { format_callers, format_diagnostics } from "./look-inspection-format"
 pub import {
   look_dedup_decision,
@@ -953,6 +954,11 @@ fn look_dispatch(
   // If query looks like a file path, redirect to file mode
   if query && !file && (query.contains("/") || query.contains(".")) {
     if host_file_exists(harness, query) {
+      // The rules saw a query, not a file, so this file is checked here.
+      const protected = select_files_to_show(harness, [query])
+      if protected.note != "" {
+        throw tool_handler_rejection(protected.note, "permission_denied")
+      }
       // Pass the intent through unchanged: a bare file-shaped query stays a
       // bare look, so the small-file content-on-first-look path (#2115) and
       // the dedup seam apply exactly as if the model had passed `file:`.
@@ -1153,7 +1159,10 @@ fn look_symbol_query_dispatch(
         ]
     }
   }
-  const ranked = sort_scored(scored)
+  // A match carries its declaration's text, so it is shown by the file's rule.
+  const held = select_files_to_show(harness, scored.map({ item -> item.file_path }).to_list())
+    .withheld
+  const ranked = sort_scored(scored.filter({ item -> !held.contains(item.file_path) }).to_list())
   // Cap results
   const top_results = if len(ranked) > 10 {
     ranked[0:10]

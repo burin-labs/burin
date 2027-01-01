@@ -119,7 +119,6 @@ fn prompt_group(relative: &str) -> (&'static str, u8) {
     match (segments.next(), segments.next()) {
         (Some("mode"), _) => ("mode", 0),
         (Some("oneshot"), _) => ("oneshot", 1),
-        (Some("partials"), Some("lang")) => ("partials/lang", 3),
         (Some("partials"), _) => ("partials", 2),
         (Some("evaluator"), _) => ("evaluator", 4),
         _ => ("other", 5),

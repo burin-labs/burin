@@ -43,6 +43,9 @@ pub(in crate::core) fn confirm_modal(
     app: &mut App,
     transport: &dyn AcpClientTransport,
 ) -> Result<()> {
+    if app.approval.as_ref().is_some_and(|open| open.is_question()) {
+        return app.answer_question(transport);
+    }
     if let Some(pending) = app.take_pending_approval() {
         if pending.request.request_id
             == crate::core::app::project_permissions::PROJECT_PERMISSIONS_REQUEST
@@ -260,6 +263,9 @@ pub(in crate::core) fn confirm_modal(
                             permission_response(&pending.request, &id)
                                 .expect("highlighted option id exists in the request")
                         }
+                        ApprovalReplyKind::Question { .. } => {
+                            json!(crate::core::question::NO_ANSWER)
+                        }
                     };
                     transport.respond_to_host(
                         pending.wire_id,
@@ -418,6 +424,9 @@ pub(in crate::core) fn confirm_modal(
                         }
                         ApprovalReplyKind::AcpPermission => {
                             burin_tui_render::permission_cancelled()
+                        }
+                        ApprovalReplyKind::Question { .. } => {
+                            json!(crate::core::question::NO_ANSWER)
                         }
                     };
                     transport.respond_to_host(
@@ -671,9 +680,10 @@ pub(in crate::core) fn dismiss_modal(
         }
         // Dismiss = deny. The shared helper answers on the right channel
         // (wire or program-runner) so the engine's blocked waiter unblocks.
-        let tool_name = pending.request.tool_name.clone();
+        let notice = (!pending.is_question())
+            .then(|| format!("Dismissed {} approval.", pending.request.tool_name));
         app.answer_pending_approval_cancelled(transport)?;
-        app.set_ui_notice(Some(format!("Dismissed {tool_name} approval.")));
+        app.set_ui_notice(notice);
         if app.is_turn_active() {
             app.runtime.set_status(AgentStatus::Running);
         }
@@ -779,6 +789,14 @@ fn handle_workspace_trust_choice(app: &mut App, granted: bool, answered: bool) {
     }
     let read_only = burin_tui_permissions::workspace_is_untrusted_read_only(&app.project_root);
     app.announce_workspace_trust_state(read_only);
+    if !was_trusted {
+        let notice = burin_tui_util::lifecycle_hooks::not_run_here_notice_after_trust(
+            app.project_root.as_ref(),
+        );
+        if let Some(notice) = notice {
+            app.timeline.push_notice(notice);
+        }
+    }
     app.follow_workspace_trust(was_trusted);
 }
 

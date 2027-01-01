@@ -332,7 +332,11 @@ pub fn apply_observation(
     for path in write.paths {
       next.tool_write_positions[to_string(path)] = position
     }
-    return apply_write(next, write, position, rules)
+    next = apply_write(next, write, position, rules)
+    // A check that changed files still reports its own failure, never its pass.
+    guard observation.command?.tool == "verify" && observation.command?.result == "failed" else {
+      return next
+    }
   }
   if observation.goal_satisfied {
     next.evidence.saw_idempotent_goal_state = true

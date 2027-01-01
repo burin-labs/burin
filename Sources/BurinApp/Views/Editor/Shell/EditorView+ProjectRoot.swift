@@ -50,16 +50,10 @@ extension EditorView {
         }
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()
-
-        CoverageService.shared.configure(projectRoot: root)
         recentProjects.recordProject(
             path: root,
             name: workspace.primary.displayName
         )
-        if secrets.hasGitHubToken {
-            gitHubService.configure(token: secrets.githubToken)
-            Task { await gitHubService.detectRepo(projectRoot: root) }
-        }
 
         // Detect worktree context and propagate to agent
         Task {
@@ -85,17 +79,17 @@ extension EditorView {
 
     @ViewBuilder
     var prPanelContent: some View {
-        if let pr = selectedPR {
+        if let review = gitHubService.review {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    Button(action: { selectedPR = nil }, label: {
+                    Button(action: { gitHubService.open(nil) }, label: {
                         Image(systemName: "chevron.left")
                             .font(.burin(BurinFontSize.label))
                             .foregroundColor(.secondary)
                     })
                     .buttonStyle(.plain)
 
-                    Text("PR #\(pr.number)")
+                    Text("PR #\(review.pullRequest.number)")
                         .font(.burin(BurinFontSize.body, weight: .medium))
                         .foregroundColor(.primary)
                     Spacer()
@@ -104,12 +98,18 @@ extension EditorView {
                 .padding(.vertical, 6)
                 Divider()
 
-                GitHubPRDetailView(pr: pr, gitHubService: gitHubService)
+                GitHubPRDetailView(
+                    review: review, gitHubService: gitHubService,
+                    conversation: conversation, sessionReadiness: services.sessionReadiness
+                ) { pullRequest in
+                    if conversation.startReviewWithAITurn(of: pullRequest) { showPRPanel = false }
+                }
+                .id(ObjectIdentifier(review))
             }
         } else {
             GitHubPRListView(
                 gitHubService: gitHubService,
-                selectedPR: $selectedPR
+                projectRoot: fileSystem.rootPath
             )
         }
     }

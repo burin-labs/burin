@@ -19,7 +19,6 @@ had reported as unreachable. Paths in the first column are relative to
 
 | Module | Executable caller |
 | --- | --- |
-| `infra/repo-hud-path-facts.harn` | Its standalone `main` entry; no native UI caller was found |
 | `lib/hooks/host-delegates.harn` | Root `lib.harn` exports the delegates named by `harn.toml` hooks |
 | `lib/runtime/issue-ask-headings.harn` | `scripts/generate-issue-ask-headings.harn` |
 | `lib/tool-contracts/catalog.harn` | `scripts/generate-agent-tool-catalog.harn` |

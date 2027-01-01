@@ -133,7 +133,6 @@
     "session.preread_get": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
     "session.preread_put": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
     "session.preread_read_many": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
-    "workspace.append_jsonl": "Deterministic filesystem writes are served by harn-hostlib.",
     "workspace.create_directory": "Deterministic filesystem writes are served by harn-hostlib.",
     "workspace.delete": "Deterministic filesystem writes are served by harn-hostlib.",
     "workspace.invalidate_caches": "The headless host has no IDE cache service.",

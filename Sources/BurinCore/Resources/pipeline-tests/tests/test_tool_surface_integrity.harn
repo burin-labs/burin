@@ -494,7 +494,7 @@ pipeline test_look_search_intent_routes_to_text_search(harness: Harness, task: a
         capability: "workspace",
         method: "search",
         unregistered_ok: true,
-        result: "src/foo.py:2:Needle",
+        result: {matches: [{path: "src/foo.py", line: 2, text: "Needle"}], backend: "native"},
       },
     ],
     { _ ->
@@ -606,7 +606,7 @@ pipeline test_search_forwards_path_scope(harness: Harness, task: any) {
         capability: "workspace",
         method: "search",
         unregistered_ok: true,
-        result: "subdir/foo.go:1:foo",
+        result: {matches: [{path: "subdir/foo.go", line: 1, text: "foo"}], backend: "native"},
       },
     ],
     { _ ->
@@ -637,7 +637,7 @@ pipeline test_search_forwards_folder_alias_as_path(harness: Harness, task: any) 
         capability: "workspace",
         method: "search",
         unregistered_ok: true,
-        result: "subdir/foo.go:1:foo",
+        result: {matches: [{path: "subdir/foo.go", line: 1, text: "foo"}], backend: "native"},
       },
     ],
     { _ ->
@@ -664,7 +664,14 @@ pipeline test_search_forwards_folder_alias_as_path(harness: Harness, task: any) 
 pipeline test_search_without_scope_forwards_no_path(harness: Harness, task: any) {
   with_capability_fixtures(
     harness.testing,
-    [{capability: "workspace", method: "search", unregistered_ok: true, result: "a/b.go:1:foo"}],
+    [
+      {
+        capability: "workspace",
+        method: "search",
+        unregistered_ok: true,
+        result: {matches: [{path: "a/b.go", line: 1, text: "foo"}], backend: "native"},
+      },
+    ],
     { _ ->
       const _ = agent_search(harness, {pattern: "foo"})
       const calls = harness.testing.calls()
@@ -703,30 +710,6 @@ pipeline test_search_zero_match_renders_explicit_empty_line(harness: Harness, ta
       assert(metadata?.query == needle, "zero-match metadata must preserve the pattern")
       assert(metadata?.regex_status == "valid", "ordinary regex no-match must record a valid regex")
       return nil
-    },
-  )
-}
-
-/** A host that reports zero matches as an empty string gets the same explicit line. */
-pipeline test_search_zero_match_empty_host_string_renders_explicit_line(
-  harness: Harness,
-  task: any,
-) {
-  with_capability_fixtures(
-    harness.testing,
-    [{capability: "workspace", method: "search", unregistered_ok: true, result: ""}],
-    { _ ->
-      const result = agent_search(harness, {pattern: "zzq_host_empty_probe", path: "subdir"})
-      assert(
-        result.trim().starts_with("No matches found for 'zzq_host_empty_probe'"),
-        "an empty host search body must normalize to the explicit empty state; got: '${result}'",
-      )
-      const metadata = search_result_metadata(result) ?? {}
-      assert(metadata?.status == "no_matches", "empty host body must carry no_matches metadata")
-      assert(
-        metadata?.query == "zzq_host_empty_probe",
-        "empty host metadata must preserve the pattern",
-      )
     },
   )
 }

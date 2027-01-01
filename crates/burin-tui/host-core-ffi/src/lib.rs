@@ -2,14 +2,10 @@
 
 use std::sync::Arc;
 
+/// The version this library was built as, and so the app's that links it.
 #[uniffi::export]
-pub fn short_session_id(canonical: String) -> String {
-    burin_tui_util::session_identity::short_id(&canonical)
-}
-
-#[uniffi::export]
-pub fn session_short_id_length() -> u64 {
-    burin_tui_util::session_identity::SHORT_ID_LEN as u64
+pub fn burin_version() -> String {
+    burin_tui_util::product_info::version().to_string()
 }
 
 #[uniffi::export]
