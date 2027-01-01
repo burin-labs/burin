@@ -1,5 +1,6 @@
 "Trust this folder to use Git here." = "ここで Git を使うには、このフォルダを信頼してください。";
 "Trust this folder to run its code." = "コードを実行するには、このフォルダを信頼してください。";
+"Burin stopped this reply because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの返信を停止しました。";
 "Code intelligence is off until you trust it." = "信頼するまでコード支援はオフです。";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "エージェントからの質問、承認、および完了、失敗、未実施のワークフローセッションがここに表示されます。";
 "Back to Workflows" = "ワークフローに戻る";

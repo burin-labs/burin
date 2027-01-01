@@ -568,6 +568,7 @@ class ConversationManager: ObservableObject {
 
     private var treeCancellable: AnyCancellable?
     private var canonicalHydrationCancellable: AnyCancellable?
+    private var trustCancellable: AnyCancellable?
     // The observer tokens below are `nonisolated(unsafe)`: they are written
     // only on the main actor and also read in `deinit`, which has exclusive
     // access to the dying instance.
@@ -642,6 +643,10 @@ class ConversationManager: ObservableObject {
         }
         canonicalHydrationCancellable = ChatHistoryService.shared.canonicalTimelineHydrations.sink { [weak self] context in
             self?.applyCanonicalHydration(context)
+        }
+
+        trustCancellable = FolderTrustWatcher.shared.changes.sink { [weak self] in
+            self?.stopIfTrustWasTakenAway()
         }
 
         startObservingWorkerControlIntents()

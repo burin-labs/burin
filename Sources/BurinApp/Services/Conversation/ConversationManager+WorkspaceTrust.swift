@@ -56,6 +56,7 @@ extension ConversationManager {
     func stopIfTrustWasTakenAway() {
         if isProcessing || admittingTurn, activeVMBridge?.outlivesFolderTrust == true {
             cancelCurrentOperation()
+            appendConversationSystemEntry(Self.stoppedWithoutTrust)
         }
         if !WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot) { workspaceRuntime.retire() }
     }
@@ -64,5 +65,6 @@ extension ConversationManager {
         WorkspaceTrustStore.normalizedProjectRoot(lhs) == WorkspaceTrustStore.normalizedProjectRoot(rhs)
     }
 
+    static let stoppedWithoutTrust = String(localized: "Burin stopped this reply because the folder is no longer trusted.")
     static let trustedNowRetry = String(localized: "This folder is trusted now. Make the same call again.")
 }
