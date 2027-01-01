@@ -45,6 +45,25 @@ final class FrontWindowCommandTests: XCTestCase {
         XCTAssertEqual(try pushed(), ["third", "second"], "Push also sent the project of a closed window")
     }
 
+    /// The project behind was replaced too, and its unsaved text went with it.
+    func testARecentProjectOpensInFrontAndLeavesUnsavedTextBehindAlone() throws {
+        let one = try openProject("one")
+        one.open("one.txt")
+        let document = try XCTUnwrap(one.services.documents.all[one.path("one.txt")])
+        document.change(to: "not saved", basedOn: document.content)
+        defer { document.discardEdits() }
+        let two = try openProject("two")
+        let next = remotes.appendingPathComponent("next")
+        try FileManager.default.createDirectory(at: next, withIntermediateDirectories: true)
+
+        two.bringToFront()
+        NotificationCenter.default.post(name: .openRecentProject, object: nil, userInfo: ["path": next.path])
+        XCTAssertTrue(two.wait(60) { two.services.conversation.projectRoot == next.path }, "the project never opened")
+        two.settle(1)
+        XCTAssertEqual(one.fileSystem.rootPath, one.directory.path, "the project behind was replaced")
+        XCTAssertEqual(one.services.documents.all[one.path("one.txt")]?.content, "not saved", "unsaved text was lost")
+    }
+
     /// Explain and Edit with Assistant ask the editors for their selection.
     func testOnlyTheEditorInFrontAnswersForItsSelection() throws {
         for name in ["one", "two"] {
