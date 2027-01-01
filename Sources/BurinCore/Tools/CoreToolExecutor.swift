@@ -316,9 +316,16 @@ open class CoreToolExecutor {
         return Self.validateResolvedPath(resolved, roots: allRoots)
     }
 
-    static func validateResolvedPath(_ resolved: String, roots: [String]) -> String? {
+    static func validateResolvedPath(
+        _ resolved: String,
+        roots: [String],
+        ownFolders: [String] = [BurinPlatformPaths.burinDirectory, BurinPlatformPaths.userConfigDirectory]
+    ) -> String? {
         guard !roots.isEmpty else {
             return "Path '\(resolved)' cannot be validated because no project root is configured."
+        }
+        if ownFolders.contains(where: { linksInto($0, path: resolved, project: roots[0]) }) {
+            return "Path '\(resolved)' leads into Burin's own folder, which is closed to the assistant."
         }
         for root in roots where pathIsContained(resolved, inRoot: root) {
             return nil // safe
@@ -327,6 +334,22 @@ open class CoreToolExecutor {
             return "Path '\(resolved)' is outside all project directories. File operations are restricted to: \(roots.joined(separator: ", "))."
         }
         return "Path '\(resolved)' is outside the project directory. File operations are restricted to the project root (\(roots[0]))."
+    }
+
+    /// Whether `path` lies in one of Burin's folders under a name that doesn't say so.
+    ///
+    /// What may be read under its own name is decided in `lib/host/file-access.harn`,
+    /// which can't follow every link this process can.
+    private static func linksInto(_ folder: String, path: String, project: String) -> Bool {
+        let inside = { (path: String, folder: String) in
+            (path.lowercased() + "/").hasPrefix(folder.lowercased() + "/")
+        }
+        let place = canonicalPathForContainment(folder)
+        let written = (path as NSString).standardizingPath
+        guard inside(canonicalPathForContainment(path), place),
+              !inside(written, (folder as NSString).standardizingPath), !inside(written, place) else { return false }
+        // An opened project that Burin keeps in its folder stays open under any name.
+        return !(inside(canonicalPathForContainment(project), place) && pathIsContained(path, inRoot: project))
     }
 
     public static func pathIsContained(_ path: String, inRoot root: String) -> Bool {

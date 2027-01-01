@@ -62,6 +62,44 @@ final class MultiRootTests: XCTestCase {
         XCTAssertNotNil(executor.validatePathInProject(filePath))
     }
 
+    func testNoLinkLeadsIntoBurinsOwnFolder() throws {
+        let home = tempDir + "/home"
+        let own = home + "/.burin"
+        let settings = home + "/.config/burin"
+        let worker = own + "/workers/app/one"
+        for folder in [home + "/project", home + "/beside", own + "/skills", settings, worker] {
+            try fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        }
+        for (link, target) in [
+            ("/project/file", own + "/config.json"), ("/beside/folder", own), ("/beside/settings", settings),
+            ("/beside/later", own + "/later.json"), ("/beside/twice", home + "/beside/folder"),
+            ("/beside/ordinary", home + "/project"), ("/worker", worker)
+        ] {
+            try fm.createSymbolicLink(atPath: home + link, withDestinationPath: target)
+        }
+        let refusal = { (path: String, project: String) in
+            CoreToolExecutor.validateResolvedPath(
+                home + path, roots: [home + project, home], ownFolders: [own, settings]
+            )
+        }
+        for path in [
+            "/project/file", "/beside/folder/config.json", "/beside/folder/skills/new.md",
+            "/beside/settings/credentials.json", "/beside/later", "/beside/twice/new.json", "/worker/file.txt"
+        ] {
+            XCTAssertTrue(refusal(path, "/project")?.contains("Burin's own folder") == true, path)
+        }
+        // Written names are left to the pipeline's rule, ordinary links stay usable.
+        for path in ["/.burin/skills/a/SKILL.md", "/beside/ordinary/new.txt", "/project/new/file.txt", "/beside/a.txt"] {
+            XCTAssertNil(refusal(path, "/project"), path)
+        }
+        // A project that Burin keeps in its folder, opened by either name.
+        for project in ["/worker", "/.burin/workers/app/one"] {
+            XCTAssertNil(refusal("/worker/file.txt", project))
+            XCTAssertNil(refusal("/.burin/workers/app/one/file.txt", project))
+            XCTAssertNotNil(refusal("/beside/folder/config.json", project))
+        }
+    }
+
     func testPathRestrictionRootNarrowsValidationAndRelativeResolution() throws {
         let packageRoot = (tempDir as NSString).appendingPathComponent("packages/auth")
         try fm.createDirectory(atPath: packageRoot, withIntermediateDirectories: true)
