@@ -1,0 +1,1 @@
+- When the sandbox blocks a Python environment linked from outside the project, Burin names its folder and the command that allows it.

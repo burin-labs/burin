@@ -1,6 +1,7 @@
 import {
   ProcessEgressPosture,
   network_failure_is_ssh,
+  os_permission_refusal_resource,
   sandbox_denial_side_channel,
 } from "../tools/run-dispatch-result"
 import { as_dict } from "../types/coerce"
@@ -33,10 +34,22 @@ pub fn explain_sandbox_refusal(
     || sandbox_denial_side_channel(as_dict(denial)) != "" {
     return dispatch
   }
+  // Harn names no path for an inferred refusal, but the command's error often
+  // does. The record keeps Harn's fact; the person gets the path to act on.
+  const reported = if refusal.mechanism == "local_socket" {
+    ""
+  } else {
+    denial.resource ?? os_permission_refusal_resource(dispatch.text) ?? ""
+  }
   const note = fs.render_prompt(
     "prompts/sandbox-file-access.harn.prompt",
     {
-      resource: denial.resource ?? "",
+      resource: reported,
+      environment: if reported.ends_with("/pyvenv.cfg") {
+        dirname(reported)
+      } else {
+        ""
+      },
       inferred: refusal.observability == "inferred",
       mechanism: refusal.mechanism,
     },

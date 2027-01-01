@@ -63,7 +63,8 @@ pipeline test_background_settlement_explains_the_typed_sandbox_denial(
             result.text,
           )
           assert(result.text.contains("/permissions add-read-root <folder>"))
-          assert(result.text.contains("did not report the exact blocked path"))
+          assert(result.text.contains("access block to `"), result.text)
+          assert(result.text.contains("outside.txt`. The command started"), result.text)
         },
       )
     },
@@ -124,6 +125,23 @@ pipeline test_process_retains_sandbox_refusal_before_rendering(harness: Harness)
   assert(dispatch.text.contains("read access only and applies to all projects"))
   assert(dispatch.text.contains("did not report the exact blocked path"))
   assert(dispatch.text.contains("Fatal Python error"), "keep the original diagnostic")
+}
+
+/** A linked `.venv` fails as a Python crash. The note must say what to allow. */
+pipeline test_linked_python_environment_names_its_folder_and_the_setting(harness: Harness) {
+  const result = normalize_process_result(
+    {
+      exit_code: 1,
+      stderr: "Fatal Python error: init_import_site: Failed to import the site module\n"
+        + "PermissionError: [Errno 1] Operation not permitted: '/out side/env/pyvenv.cfg'\n",
+      denial: refusal(),
+    },
+  )
+  const dispatch = formatted(harness, result, ".venv/bin/python -m pytest")
+  assert(dispatch.text.contains("access block to `/out side/env/pyvenv.cfg`"), dispatch.text)
+  assert(dispatch.text.contains("`/permissions add-read-root /out side/env`"), dispatch.text)
+  assert(!dispatch.text.contains("did not report"), dispatch.text)
+  assert_eq(dispatch.denial?.resource, nil, "the record keeps Harn's own fact")
 }
 
 pipeline test_malformed_sandbox_refusal_fails_at_process_boundary() {
