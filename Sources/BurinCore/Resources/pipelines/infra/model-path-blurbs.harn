@@ -7,6 +7,7 @@ import {
 } from "../lib/context/path-blurbs"
 import { git_inventory } from "../lib/context/workspace-inventory"
 import { text_to_show } from "../lib/host/file-access"
+import { host_folder_trusted } from "../lib/host/process"
 import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
 import { host_project_root, host_resolve_workspace_path } from "../lib/host/workspace"
 import { AutoModelRoute, resolve_auto_model_route_live } from "../lib/runtime/auto-model-ladder"
@@ -626,15 +627,6 @@ fn clean_model_blurb(raw: string) -> string {
   return blurb
 }
 
-/** The host's answer now, not the one from the start of the pass. */
-fn folder_trusted(root: string) -> bool {
-  return try {
-    host_call("session.workspace_trusted", {root: root}) == true
-  } catch {
-    false
-  }
-}
-
 /**
  * Ask for one caption, again when the answer is no caption. Trust can end at any
  * time, so each request asks for it first; the call itself repeats nothing.
@@ -655,7 +647,7 @@ fn invoke_file_blurb(
     cost_usd: 0.0,
     accounting_complete: true,
   }
-  while !result.ok && result.requests < 3 && folder_trusted(root) {
+  while !result.ok && result.requests < 3 && host_folder_trusted(root) {
     const envelope = try {
       cached_structured_call(
         harness,
@@ -788,7 +780,7 @@ pub fn fill_model_path_blurbs_with_route(
   const root = host_project_root(harness)
   const settings = input?.settings ?? {}
   const repository_above = input?.repository_above
-  const may_send = settings?.enabled == true && folder_trusted(root)
+  const may_send = settings?.enabled == true && host_folder_trusted(root)
     && ignore_rules_known(harness, root, repository_above)
   const policy = file_blurb_policy(input + {settings: settings + {enabled: may_send}})
   const max_paths = max(1, min(to_int(input?.max_paths) ?? 128, 128))
