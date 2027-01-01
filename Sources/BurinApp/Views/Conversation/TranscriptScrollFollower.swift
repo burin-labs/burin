@@ -70,6 +70,9 @@ final class TranscriptScrollFollower: ObservableObject {
     /// SwiftUI scrolls to a far row by guessing the heights between, then measures
     /// the rows it reached, which moves the list again. So ask until it stays still.
     func jump(to row: String) {
+        let way = ProcessInfo.processInfo.environment["BURIN_JUMP"] // SCRATCH
+        if way == "old" { scrollToRow?(row); return }
+        if way == "once" { isFollowing = false; scrollToRow?(row); return }
         if isFollowing { isFollowing = false }
         jump = (row, Self.stillTurns, ProcessInfo.processInfo.systemUptime)
         keepJumping()
