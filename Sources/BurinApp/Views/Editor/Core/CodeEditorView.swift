@@ -42,9 +42,6 @@ struct CodeEditorView: View {
     @State var showBlame = false
     @State var enableGhostText = UserDefaults.standard.bool(forKey: "enableGhostText")
     @StateObject var gutterData = GutterData()
-    /// One highlighter per open document: the editor and its minimap share its
-    /// incrementally edited parse tree.
-    @State var highlighter = MultiLanguageHighlighter()
     /// Line starts of the open text, maintained by the editor's coordinator.
     @State var lineIndex = EditorLineIndex()
     @ObservedObject var pendingEditsManager = PendingEditsManager.shared
@@ -274,7 +271,7 @@ struct CodeEditorView: View {
                             selections: editorSelections,
                             themeColors: colors,
                             language: language,
-                            highlighter: highlighter,
+                            syntax: document.syntax,
                             totalLines: lineCount,
                             onScrollToLine: { line in
                                 NotificationCenter.default.post(
@@ -392,7 +389,7 @@ private struct EditorMinimapSidebar: View {
     let selections: [EditorSelection]
     let themeColors: ThemeColors
     let language: String
-    let highlighter: MultiLanguageHighlighter
+    let syntax: DocumentSyntax
     let totalLines: Int
     let onScrollToLine: (Int) -> Void
 
@@ -403,7 +400,7 @@ private struct EditorMinimapSidebar: View {
             selections: selections,
             themeColors: themeColors,
             language: language,
-            highlighter: highlighter,
+            syntax: syntax,
             visibleLineRange: viewportState.visibleLineRange,
             totalLines: totalLines,
             onScrollToLine: onScrollToLine

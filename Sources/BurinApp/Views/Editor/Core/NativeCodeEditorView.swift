@@ -62,15 +62,16 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var onBreakpointCommand: ((Int) -> Void)?
     var onEditorAction: ((EditorAction) -> Void)?
     var gutterData: GutterData
-    /// The document's highlighter, shared with its minimap so one parse tree
-    /// serves both.
-    var highlighter = MultiLanguageHighlighter()
+    /// The document's syntax colors, shared with its other panes and its minimap.
+    var syntax = DocumentSyntax()
     /// Line starts of the open text. The coordinator maintains it; the views
     /// around the editor read it.
     var lineIndex = EditorLineIndex()
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text, gutterData: gutterData, highlighter: highlighter, lineIndex: lineIndex)
+        // By the time the view is on screen a small file is parsed.
+        syntax.prepare(text, language: language)
+        return Coordinator(text: $text, gutterData: gutterData, syntax: syntax, lineIndex: lineIndex)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
@@ -78,6 +79,18 @@ struct NativeCodeEditorView: NSViewRepresentable {
             width: proposal.width ?? nsView.frame.width,
             height: proposal.height ?? nsView.frame.height
         )
+    }
+
+    /// Freeing the text and layout of a large file takes several milliseconds,
+    /// which would hold up drawing the next one. So they are let go a little
+    /// later, when the view is gone, and not on the main thread. A text storage
+    /// keeps its layout manager.
+    static func dismantleNSView(_: NSScrollView, coordinator: Coordinator) {
+        guard let storage = coordinator.textView?.textStorage else { return }
+        storage.delegate = nil
+        storage.layoutManagers.forEach { $0.delegate = nil }
+        nonisolated(unsafe) let text = storage
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) { withExtendedLifetime(text) {} }
     }
 
     // swiftlint:disable:next function_body_length
@@ -764,9 +777,20 @@ final class NativeEditorDocumentView: NSView {
     }
 
     private func scheduleLayoutSlice() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.004) { [weak self] in
-            self?.layOutSlice()
+        let slice: @MainActor @Sendable () -> Void = { [weak self] in self?.layOutSlice() }
+        if isReaderActive {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.004, execute: slice)
+        } else {
+            // No timer: macOS can hold those back in an app that is not in front.
+            DispatchQueue.main.async(execute: slice)
         }
+    }
+
+    /// Whether someone typed, scrolled or moved the mouse here a moment ago.
+    /// Then slices stay short and leave time between them.
+    private var isReaderActive: Bool {
+        guard let event = NSApp.currentEvent else { return false }
+        return ProcessInfo.processInfo.systemUptime - event.timestamp < 0.3
     }
 
     private func layOutSlice() {
@@ -778,7 +802,7 @@ final class NativeEditorDocumentView: NSView {
         }
         var isAdvancing = false
         placeText {
-            isAdvancing = layOutText(within: 0.003)
+            isAdvancing = layOutText(within: isReaderActive ? 0.003 : 0.006)
             putHeldLineAtTop()
         }
         if isAdvancing, hasTextWithoutLayout {

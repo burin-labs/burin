@@ -16,13 +16,13 @@ final class EditorLargeFileHarness {
     private let nsContent: NSString
     private let lineStarts: [Int]
 
-    init(content: String, language: String = "harn") {
+    init(content: String, language: String = "harn", syntax: DocumentSyntax = DocumentSyntax()) {
         self.content = content
         self.nsContent = content as NSString
         self.lineStarts = NativeEditorSelectionEngine.lineStarts(in: content as NSString)
 
         let gutterData = GutterData()
-        coordinator = NativeCodeEditorView.Coordinator(text: .constant(content), gutterData: gutterData)
+        coordinator = NativeCodeEditorView.Coordinator(text: .constant(content), gutterData: gutterData, syntax: syntax)
         coordinator.viewportRecoveryScheduler = { _, work in work() }
 
         scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 1280, height: 900))

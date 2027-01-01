@@ -138,7 +138,8 @@ extension NativeCodeEditorView {
         var lastAppliedFoldedLines: Set<Int> = []
         var editorActionHandler: ((EditorAction) -> Void)?
         var breakpointCommandHandler: ((Int) -> Void)?
-        let highlighter: MultiLanguageHighlighter
+        let syntax: DocumentSyntax
+        private var syntaxUpdates: AnyCancellable?
         var isHighlighting = false
         var highlightScheduleToken = UUID()
         var isViewportHighlightScheduled = false
@@ -202,13 +203,18 @@ extension NativeCodeEditorView {
         init(
             text: Binding<String>,
             gutterData: GutterData,
-            highlighter: MultiLanguageHighlighter = MultiLanguageHighlighter(),
+            syntax: DocumentSyntax = DocumentSyntax(),
             lineIndex: EditorLineIndex = EditorLineIndex()
         ) {
             self._text = text
             self.gutterData = gutterData
-            self.highlighter = highlighter
+            self.syntax = syntax
             self.lineIndex = lineIndex
+            super.init()
+            syntaxUpdates = syntax.didCatchUp.sink { [weak self] in
+                self?.invalidateHighlighting()
+                self?.applyHighlighting()
+            }
         }
 
         var effectiveIndent: String {

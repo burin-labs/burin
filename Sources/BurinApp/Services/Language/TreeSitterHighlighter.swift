@@ -113,7 +113,7 @@ final class TreeSitterHighlightSession {
     private var resolved = IndexSet()
 
     private func update(_ newSource: String) {
-        if hasParsed, newSource == source { return }
+        if hasParsed, newSource.isSameText(as: source) { return }
         let newText = newSource as NSString
         let edit: InputEdit
         if hasParsed {
@@ -125,6 +125,7 @@ final class TreeSitterHighlightSession {
             )
         }
         let oldText = text
+        let isFull = !hasParsed
         source = newSource
         text = newText
         hasParsed = true
@@ -132,7 +133,7 @@ final class TreeSitterHighlightSession {
         // Injections resolve per queried window in `spans`; resolving them for
         // the whole edit reparses every injected range of a language at once
         // (all of a Markdown file's inline text, for one keystroke).
-        let changed = recordParseTime(language: languageName, byteCount: newText.length * 2) {
+        let changed = recordParseTime(language: languageName, byteCount: newText.length * 2, isFull: isFull) {
             layer.didChangeContent(content, using: edit, resolveSublayers: false)
         }
         invalidate(edit: edit, oldText: oldText, newText: newText, changed: changed)

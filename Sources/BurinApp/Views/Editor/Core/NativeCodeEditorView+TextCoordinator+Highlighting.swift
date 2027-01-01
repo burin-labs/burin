@@ -81,7 +81,7 @@ extension NativeCodeEditorView.Coordinator {
         isHighlighting = true
         defer { isHighlighting = false }
 
-        clearTemporaryAttributes(layoutManager: layoutManager, range: workRange)
+        clearMarks(layoutManager: layoutManager, range: workRange)
         let hiddenRanges = hiddenCharacterRanges(in: nsText)
         let lineStarts = currentLineStarts
         applySyntaxColoring(
@@ -287,29 +287,29 @@ extension NativeCodeEditorView.Coordinator {
         return min(offset, nsString.length)
     }
 
-    private func clearTemporaryAttributes(layoutManager: NSLayoutManager, range: NSRange) {
-        layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: range)
+    private func clearMarks(layoutManager: NSLayoutManager, range: NSRange) {
         layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: range)
         layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: range)
         layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: range)
         layoutManager.removeTemporaryAttribute(.toolTip, forCharacterRange: range)
     }
 
-    /// Colors only the work range. The highlight session reparses just the
-    /// edited region and queries just this window, so a keystroke in a large
-    /// file costs about the same as one in a small file.
+    /// Colors only the work range, so a keystroke in a large file costs about
+    /// the same as one in a small file. While the new colors take too long the
+    /// old ones stay, which move with their text.
     private func applySyntaxColoring(
         fullText: String,
         workRange: NSRange,
         hiddenRanges: [NSRange],
         layoutManager: NSLayoutManager
     ) {
-        guard let colors = themeColors else { return }
-        for span in highlighter.spans(for: fullText, language: language, in: workRange)
-        where !intersectsHiddenFold(span.range, hiddenRanges: hiddenRanges) {
+        guard let colors = themeColors,
+              let spans = syntax.spans(for: fullText, language: language, in: workRange, viewer: self) else { return }
+        layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: workRange)
+        for span in spans where !intersectsHiddenFold(span.range, hiddenRanges: hiddenRanges) {
             layoutManager.addTemporaryAttribute(
                 .foregroundColor,
-                value: highlighter.colorForTokenType(span.token, colors: colors),
+                value: span.token.color(in: colors),
                 forCharacterRange: span.range
             )
         }

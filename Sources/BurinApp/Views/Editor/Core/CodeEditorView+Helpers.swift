@@ -69,7 +69,7 @@ extension CodeEditorView {
             },
             onEditorAction: handleEditorAction,
             gutterData: gutterData,
-            highlighter: highlighter,
+            syntax: document.syntax,
             lineIndex: lineIndex
         )
     }

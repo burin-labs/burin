@@ -232,6 +232,9 @@ class DocumentModel: ObservableObject {
     /// wait to be redrawn: a covered window may not be for a long time.
     let didChange = PassthroughSubject<Void, Never>()
 
+    /// The syntax colors of `content`, shared by everything that shows it.
+    let syntax = DocumentSyntax()
+
     /// Every change to `content`, as steps to take back.
     var undoManager: UndoManager { history.undoManager }
     private let history = DocumentHistory()
