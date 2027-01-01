@@ -206,11 +206,12 @@ pub fn project_mcp_config_path(project_root: &str) -> PathBuf {
 }
 
 /// The project layer every READER consults, or `None` for a data-only
-/// workspace. Each server listed there is a command Harn starts, so a
-/// checkout that is only evidence contributes none.
+/// workspace or a folder that is not trusted. Each server listed there is a
+/// command Harn starts when a turn begins.
 pub(crate) fn readable_project_mcp_config_path(project_root: &str) -> Option<PathBuf> {
-    crate::workspace_authority::project_config_readable()
-        .then(|| project_mcp_config_path(project_root))
+    (crate::workspace_authority::project_config_readable()
+        && crate::workspace_trust::allows_project_programs(project_root.as_ref()))
+    .then(|| project_mcp_config_path(project_root))
 }
 
 pub fn load_catalog_request(project_root: &str) -> Result<Value, String> {
@@ -777,6 +778,7 @@ mod tests {
         .unwrap();
         let project_dir = dir.path().join("project");
         std::fs::create_dir_all(project_dir.join(".burin")).unwrap();
+        crate::workspace_trust::declare_trusted_for_run(&project_dir.to_string_lossy());
         std::fs::write(
             project_dir.join(".burin").join("mcp.json"),
             r#"{
@@ -848,6 +850,7 @@ mod tests {
         .unwrap();
         let project = dir.path().join("project");
         std::fs::create_dir_all(project.join(".burin")).unwrap();
+        crate::workspace_trust::declare_trusted_for_run(&project.to_string_lossy());
         std::fs::write(
             project.join(".burin").join("mcp.json"),
             r#"{"mcpServers":{"docs":{"transport":"http","url":"https://project.example/mcp"}}}"#,
@@ -874,6 +877,7 @@ mod tests {
         .unwrap();
         let project = dir.path().join("project");
         std::fs::create_dir_all(project.join(".burin")).unwrap();
+        crate::workspace_trust::declare_trusted_for_run(&project.to_string_lossy());
         std::fs::write(
             project.join(".burin").join("mcp.json"),
             r#"{"mcpServers":{"docs":{"transport":"http","url":"https://project.example/mcp","auth":{"client_id":"project-client","client_secret_id":"mcp/project-secret","scopes":"read:docs"}}}}"#,
@@ -918,6 +922,7 @@ mod tests {
         .unwrap();
         let project = dir.path().join("project");
         std::fs::create_dir_all(project.join(".burin")).unwrap();
+        crate::workspace_trust::declare_trusted_for_run(&project.to_string_lossy());
         std::fs::write(
             project.join(".burin").join("mcp.json"),
             r#"{
@@ -976,6 +981,7 @@ mod tests {
         let _env = EnvGuard::new(&["HOME", "USERPROFILE", "BURIN_TUI_CONFIG_DIR"]);
         let project = dir.path().join("project");
         std::fs::create_dir_all(project.join(".burin")).unwrap();
+        crate::workspace_trust::declare_trusted_for_run(&project.to_string_lossy());
         std::fs::write(
             project.join(".burin").join("mcp.json"),
             r#"{

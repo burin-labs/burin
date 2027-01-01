@@ -257,6 +257,49 @@ final class AgentModeComposerSteeringTests: XCTestCase {
         _ = await vm.waitForExit()
     }
 
+    /// A reply started with full access stops when the folder loses trust. One
+    /// that only ever read the folder carries on.
+    func testLosingFolderTrustStopsOnlyAReplyThatHadIt() async throws {
+        for trusted in [true, false] {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("burin-app-trust-\(UUID().uuidString)", isDirectory: true)
+            let pipeline = directory.appendingPathComponent("test.harn")
+            let script = directory.appendingPathComponent("fake-harn.py")
+            let log = directory.appendingPathComponent("stdin.jsonl")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let store = WorkspaceTrustStore.shared
+            defer {
+                store.forget(projectRoot: directory.path)
+                try? FileManager.default.removeItem(at: directory)
+            }
+            try "pipeline test() { }\n".write(to: pipeline, atomically: true, encoding: .utf8)
+            try steerFakeHarnScript().write(to: script, atomically: true, encoding: .utf8)
+            store.setTrustLevel(trusted ? .trusted : .untrusted, forProjectRoot: directory.path)
+
+            let vm = steerFakeHarnBridge(script: script, log: log)
+            let manager = ConversationManager()
+            manager.isProcessing = true
+            manager.activeVMBridge = vm
+            let prompt = Task { try await vm.start(pipelinePath: pipeline.path, task: "test", projectRoot: directory.path) }
+            let pending = await steerEventually { vm.isPromptRequestPending }
+            XCTAssertTrue(pending)
+            manager.stopIfTrustWasTakenAway()
+            XCTAssertTrue(manager.isProcessing, "Nothing has changed yet.")
+
+            store.setTrustLevel(.untrusted, forProjectRoot: directory.path)
+            manager.stopIfTrustWasTakenAway()
+            XCTAssertEqual(manager.isProcessing, !trusted)
+            if trusted {
+                let cancelled = await steerEventually { steerJSONRPCNotification(in: log, method: "session/cancel") != nil }
+                XCTAssertTrue(cancelled, "the running reply was not told to stop")
+            }
+            vm.cancel()
+            _ = await vm.waitForExit()
+            prompt.cancel()
+            _ = try? await prompt.value
+        }
+    }
+
     /// The inverse on the same seam: the Stop control's action does cancel, so
     /// the assertions above are about where cancel lives rather than a cancel
     /// that stopped working.

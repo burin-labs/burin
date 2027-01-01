@@ -92,7 +92,7 @@ extension SettingsView {
                 help: SettingsRow.mcpServers.help,
                 anchor: .row(.mcpServers)
             ) {
-                Button(SettingsL10n.MCP.connectAll) { Task { await mcpConnections.connectAll() } }
+                Button(SettingsL10n.MCP.connectAll) { Task { await mcpConnections.connectAll(projectRoot: conversation.projectRoot) } }
                     .disabled(!hasConnectableMCPServers)
                     .help(SettingsL10n.MCP.connectAllHelp)
                 Button(SettingsL10n.MCP.addStdioServer) {
@@ -101,7 +101,7 @@ extension SettingsView {
                 }
             }
             .task(id: conversation.projectRoot) {
-                mcpStore.loadFromConfigFile(projectRoot: conversation.projectRoot)
+                mcpStore.showServers(of: conversation.projectRoot)
                 await mcpStore.loadPreconfiguredServers(projectRoot: conversation.projectRoot)
                 await mcpConnections.refreshCatalog(projectRoot: conversation.projectRoot)
             }
@@ -109,12 +109,9 @@ extension SettingsView {
                 if let server = editingMCPServer {
                     MCPServerEditorView(
                         config: server,
+                        projectRoot: conversation.projectRoot,
                         onSave: { updated in
-                            if mcpStore.servers.contains(where: { $0.id == updated.id }) {
-                                mcpStore.updateServer(updated)
-                            } else {
-                                mcpStore.addServer(updated)
-                            }
+                            mcpStore.saveUserServer(updated, projectRoot: conversation.projectRoot)
                             showMCPEditor = false
                         },
                         onCancel: { showMCPEditor = false }
@@ -299,7 +296,7 @@ extension SettingsView {
                 SettingsSectionHeader(SettingsL10n.MCP.connectorHealth) {
                     Button(SettingsL10n.MCP.refresh) {
                         Task {
-                            await mcpConnections.refreshConnectorRecovery(projectRoot: ProjectStateManager.shared.projectRoot)
+                            await mcpConnections.refreshConnectorRecovery(projectRoot: conversation.projectRoot)
                         }
                     }
                 }
@@ -343,7 +340,7 @@ extension SettingsView {
                         _ = await mcpConnections.beginConnectorSetup(
                             connector: row.id,
                             serviceName: row.name,
-                            projectRoot: ProjectStateManager.shared.projectRoot
+                            projectRoot: conversation.projectRoot
                         )
                     }
                 }
@@ -371,7 +368,7 @@ extension SettingsView {
                             _ = await mcpConnections.submitConnectorCredential(
                                 connector: row.id,
                                 value: credential,
-                                projectRoot: ProjectStateManager.shared.projectRoot
+                                projectRoot: conversation.projectRoot
                             )
                         }
                     }
@@ -432,7 +429,7 @@ extension SettingsView {
                 HStack(spacing: 6) {
                     if state == .connected || state == .needsAuth || state == .error {
                         Button(action: {
-                            Task { await mcpConnections.connect(server) }
+                            Task { await mcpConnections.connect(server, projectRoot: conversation.projectRoot) }
                         }, label: {
                             HStack(spacing: 4) {
                                 Image(systemName: state == .connected ? "arrow.clockwise" : "link")
@@ -448,7 +445,7 @@ extension SettingsView {
                         .plainButtonHover()
                     } else {
                         Button(action: {
-                            Task { await mcpConnections.connect(server) }
+                            Task { await mcpConnections.connect(server, projectRoot: conversation.projectRoot) }
                         }, label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "link").font(.burin(BurinFontSize.label))
@@ -466,7 +463,7 @@ extension SettingsView {
 
                     if let configured, configured.connectionState != .disconnected {
                         Button(action: {
-                            Task { await mcpConnections.disconnect(configured) }
+                            Task { await mcpConnections.disconnect(configured, projectRoot: conversation.projectRoot) }
                         }, label: {
                             Text(SettingsL10n.MCP.disconnect)
                                 .font(.burin(BurinFontSize.body, weight: .medium))
@@ -524,7 +521,7 @@ extension SettingsView {
                 }).buttonStyle(.plain)
                   .plainButtonHover()
             } else {
-                Button(action: { Task { await mcpConnections.connect(server) } }, label: {
+                Button(action: { Task { await mcpConnections.connect(server, projectRoot: conversation.projectRoot) } }, label: {
                     Image(systemName: server.connectionState == .connected ? "arrow.clockwise" : "link")
                         .font(.burin(BurinFontSize.label))
                         .foregroundColor(BurinColors.accent)
@@ -533,7 +530,7 @@ extension SettingsView {
             }
 
             if server.transport == .http {
-                Button(action: { Task { await mcpConnections.disconnect(server) } }, label: {
+                Button(action: { Task { await mcpConnections.disconnect(server, projectRoot: conversation.projectRoot) } }, label: {
                     Image(systemName: "power").font(.burin(BurinFontSize.label)).foregroundColor(BurinColors.warning)
                 }).buttonStyle(.plain)
                   .plainButtonHover()

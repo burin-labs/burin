@@ -65,7 +65,9 @@ impl App {
             &self.project_root,
             &transport.session_environment_policy(),
         );
-        if self.workspace_checkpoint_on_new {
+        if self.workspace_checkpoint_on_new
+            && burin_tui_util::workspace_trust::allows_project_programs(self.project_root.as_ref())
+        {
             params["workspaceCheckpoint"] = Value::Bool(true);
         }
         let request_id = transport

@@ -645,7 +645,8 @@
           "name": "preread_read_many"
         },
         {
-          "name": "workspace_trusted"
+          "name": "workspace_trusted",
+          "headless": { "supported": true }
         }
       ]
     },

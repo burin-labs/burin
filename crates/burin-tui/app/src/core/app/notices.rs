@@ -190,6 +190,24 @@ impl App {
         self.refresh_project_permissions();
     }
 
+    /// Follow a change in the folder's trust. The engine starts with Git limits
+    /// and without file checkpoints in a folder that is not trusted, so it
+    /// starts again. A turn that is running when trust is given carries on and
+    /// asks for itself; one that is running when trust is taken away stops.
+    pub fn follow_workspace_trust(&mut self, was_trusted: bool) {
+        let trusted = self.project_programs_allowed();
+        if trusted == was_trusted || !self.restart_harn_supported || self.session_id.is_none() {
+            return;
+        }
+        if !trusted || !self.is_turn_active() {
+            self.restart_harn_requested = true;
+        }
+    }
+
+    pub fn project_programs_allowed(&self) -> bool {
+        burin_tui_util::workspace_trust::allows_project_programs(self.project_root.as_ref())
+    }
+
     /// Set a **sticky** status-bar notice — for errors, warnings, and blocking
     /// states that must persist until replaced or dismissed. Also writes a
     /// durable timeline row, mirroring [`App::set_ui_notice`].

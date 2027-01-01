@@ -109,15 +109,18 @@ public enum ScanResultCache {
     }
 
     private static func quickFileList(root: String) -> [String] {
-        guard let gitPath = GitExecutableResolver.resolve() else {
+        guard let launch = ProjectGit.launch(
+            ["ls-files", "--cached", "--others", "--exclude-standard"],
+            at: root, trusted: false
+        ) else {
             return manualQuickFileList(root: root)
         }
         do {
             let result = try SubprocessDrain.run(
-                executable: gitPath,
-                arguments: ["ls-files", "--cached", "--others", "--exclude-standard"],
+                executable: launch.executable,
+                arguments: launch.arguments,
                 currentDirectory: root,
-                environment: nil,
+                environment: launch.environment,
                 timeout: nil,
                 standardInput: .inherit,
                 outputMode: .discardStderr

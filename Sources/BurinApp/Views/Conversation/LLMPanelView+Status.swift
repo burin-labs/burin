@@ -173,6 +173,7 @@ extension LLMPanelView {
         let repoRoot = conversation.projectRoot
         guard !repoRoot.isEmpty else { return nil }
         return BannerAction(title: L10n.LLMPanelExt.startLocalServer) {
+            guard ProjectPrograms.mayRun(in: repoRoot) else { return }
             llamacppStartInProgress = true
             llamacppStartProblem = nil
             let baseURL = ProcessInfo.processInfo.environment["LLAMACPP_BASE_URL"]

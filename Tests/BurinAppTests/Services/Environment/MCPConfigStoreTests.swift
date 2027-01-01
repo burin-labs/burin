@@ -6,13 +6,15 @@ import XCTest
 final class MCPConfigStoreTests: XCTestCase {
     private var directory: URL!
     private var store: MCPConfigStore!
+    private var trust: WorkspaceTrustStore!
 
     override func setUp() async throws {
         try await super.setUp()
         directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("MCPConfigStoreTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        store = MCPConfigStore(configDirectory: directory)
+        trust = WorkspaceTrustStore(filePath: directory.appendingPathComponent("trust.json").path)
+        store = MCPConfigStore(configDirectory: directory, trustStore: trust)
     }
 
     override func tearDown() async throws {
@@ -45,7 +47,7 @@ final class MCPConfigStoreTests: XCTestCase {
         server.command = "npx"
         server.arguments = ["-y", "@modelcontextprotocol/server-filesystem"]
 
-        store.addServer(server)
+        store.saveUserServer(server, projectRoot: "")
 
         let reloaded = MCPConfigStore(configDirectory: directory)
         let reloadedServer = try XCTUnwrap(reloaded.servers.first)
@@ -63,22 +65,18 @@ final class MCPConfigStoreTests: XCTestCase {
         XCTAssertEqual(filesystem["args"] as? [String], ["-y", "@modelcontextprotocol/server-filesystem"])
     }
 
-    func testUpsertServerReplacesMatchingServerByName() throws {
+    func testASavedServerReplacesTheOneOfThatName() throws {
         var first = MCPServerConfig()
         first.name = "linear"
-        first.displayName = "Linear"
         first.transport = .http
         first.url = "https://mcp.linear.app/mcp"
-        store.upsertServer(first)
+        store.saveUserServer(first, projectRoot: "")
 
         var second = first
-        second.connectionState = .connected
-        second.statusMessage = "Connected locally"
-        store.upsertServer(second)
+        second.url = "https://elsewhere.example/mcp"
+        store.saveUserServer(second, projectRoot: "")
 
-        XCTAssertEqual(store.servers.count, 1)
-        XCTAssertEqual(store.servers[0].connectionState, .connected)
-        XCTAssertEqual(store.servers[0].statusMessage, "Connected locally")
+        XCTAssertEqual(store.servers.map(\.url), ["https://elsewhere.example/mcp"])
     }
 
     func testLoadFromProjectConfigFileImportsTrustedOverlayServers() throws {
@@ -105,7 +103,8 @@ final class MCPConfigStoreTests: XCTestCase {
             encoding: .utf8
         )
 
-        store.loadFromConfigFile(projectRoot: projectRoot, workspaceTrust: .trusted)
+        trust.setTrustLevel(.trusted, forProjectRoot: projectRoot)
+        store.showServers(of: projectRoot)
 
         XCTAssertTrue(store.servers.contains { $0.name == "localfs" && $0.transport == .stdio && $0.command == "npx" })
         XCTAssertTrue(store.servers.contains { $0.name == "localfs" && $0.arguments.contains(projectRoot) })
@@ -167,9 +166,10 @@ final class MCPConfigStoreTests: XCTestCase {
 
     func testSaveHTTPServerWritesAuthReferenceAndStoresPendingSecret() throws {
         let secretStore = InMemoryMCPClientSecretStore()
-        store = MCPConfigStore(configDirectory: directory, clientSecretStore: secretStore)
+        store = MCPConfigStore(configDirectory: directory, clientSecretStore: secretStore, trustStore: trust)
         let projectRoot = try makeProject()
-        store.loadFromConfigFile(projectRoot: projectRoot, workspaceTrust: .trusted)
+        trust.setTrustLevel(.trusted, forProjectRoot: projectRoot)
+        store.showServers(of: projectRoot)
 
         var server = MCPServerConfig()
         server.name = "docs"
@@ -180,7 +180,7 @@ final class MCPConfigStoreTests: XCTestCase {
         server.clientSecret = "super-secret"
         server.oauthScopes = "read:docs"
 
-        store.addServer(server)
+        store.saveUserServer(server, projectRoot: projectRoot)
 
         let object = try loadConfigObject()
         let mcpServers = try XCTUnwrap(object["mcpServers"] as? [String: Any])
@@ -207,7 +207,7 @@ final class MCPConfigStoreTests: XCTestCase {
 
     func testClientSecretResolvesConfiguredReference() throws {
         let secretStore = InMemoryMCPClientSecretStore()
-        store = MCPConfigStore(configDirectory: directory, clientSecretStore: secretStore)
+        store = MCPConfigStore(configDirectory: directory, clientSecretStore: secretStore, trustStore: trust)
         let projectRoot = try makeProject()
         try secretStore.setClientSecret("super-secret", secretID: "mcp/docs-client-secret", projectRoot: projectRoot)
 
@@ -229,7 +229,7 @@ final class MCPConfigStoreTests: XCTestCase {
             encoding: .utf8
         )
 
-        store.loadFromConfigFile(projectRoot: projectRoot, workspaceTrust: .untrusted)
+        store.showServers(of: projectRoot)
 
         XCTAssertTrue(store.servers.isEmpty)
     }
@@ -251,7 +251,8 @@ final class MCPConfigStoreTests: XCTestCase {
             encoding: .utf8
         )
 
-        store.loadFromConfigFile(projectRoot: projectRoot, workspaceTrust: .trusted)
+        trust.setTrustLevel(.trusted, forProjectRoot: projectRoot)
+        store.showServers(of: projectRoot)
 
         XCTAssertTrue(store.servers.isEmpty)
     }
@@ -280,12 +281,13 @@ final class MCPConfigStoreTests: XCTestCase {
             encoding: .utf8
         )
 
-        store.loadFromConfigFile(projectRoot: projectRoot, workspaceTrust: .trusted)
+        trust.setTrustLevel(.trusted, forProjectRoot: projectRoot)
+        store.showServers(of: projectRoot)
         var projectServer = try XCTUnwrap(store.servers.first { $0.name == "projectfs" })
         XCTAssertFalse(store.isUserConfigured(projectServer))
 
         projectServer.statusMessage = "runtime status only"
-        store.upsertServer(projectServer)
+        store.updateShownServer(projectServer, projectRoot: projectRoot)
 
         let object = try loadConfigObject()
         let mcpServers = try XCTUnwrap(object["mcpServers"] as? [String: Any])
@@ -316,7 +318,8 @@ final class MCPConfigStoreTests: XCTestCase {
             encoding: .utf8
         )
 
-        let params = try store.catalogRequestParams(projectRoot: projectRoot, workspaceTrust: .trusted)
+        trust.setTrustLevel(.trusted, forProjectRoot: projectRoot)
+        let params = try store.catalogRequestParams(projectRoot: projectRoot)
         let object = try XCTUnwrap(params.objectValue)
         XCTAssertEqual(object["allowlist"]?["defaultEnabled"]?.boolValue, true)
         XCTAssertEqual(object["overlay"]?["items"]?.arrayValue?.first?["server"]?.stringValue, "linear")
@@ -367,15 +370,15 @@ final class MCPConfigStoreTests: XCTestCase {
 private final class InMemoryMCPClientSecretStore: MCPClientSecretStoring {
     private var values: [String: String] = [:]
 
-    func setClientSecret(_ value: String, secretID: String, projectRoot: String?) throws {
+    func setClientSecret(_ value: String, secretID: String, projectRoot: String) throws {
         values[key(secretID: secretID, projectRoot: projectRoot)] = value
     }
 
-    func clientSecret(secretID: String, projectRoot: String?) throws -> String? {
+    func clientSecret(secretID: String, projectRoot: String) throws -> String? {
         values[key(secretID: secretID, projectRoot: projectRoot)]
     }
 
-    private func key(secretID: String, projectRoot: String?) -> String {
-        "\(projectRoot ?? "")\u{0}\(secretID)"
+    private func key(secretID: String, projectRoot: String) -> String {
+        "\(projectRoot)\u{0}\(secretID)"
     }
 }

@@ -125,7 +125,7 @@ extension CodeEditorView {
             .onReceive(NotificationCenter.default.publisher(for: .agentFilesChanged)) { notification in
                 if let files = notification.userInfo?["files"] as? [String],
                    files.contains(filePath) || files.contains(where: { filePath.hasSuffix($0) }) {
-                    Task { await document.loadFile() }
+                    document.readDiskChange()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .inlineAIEdit)) { _ in

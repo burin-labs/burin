@@ -10,6 +10,7 @@
 //
 
 import AppKit
+import LSPClient
 import SwiftUI
 
 extension NativeCodeEditorView.Coordinator {
@@ -38,12 +39,95 @@ extension NativeCodeEditorView.Coordinator {
         return lineIndex.starts
     }
 
-    func textDidChange(_ notification: Notification) {
+    /// Another window, an agent, a rename or a formatter changed the document.
+    func documentDidChange() {
+        guard !isUpdatingFromTextView, let document else { return }
+        takeDocumentText(document.content)
+    }
+
+    /// Not now: this editor is in the middle of an edit of its own.
+    func catchUpSoon() {
+        RunLoop.main.cancelPerform(#selector(catchUp), target: self, argument: nil)
+        RunLoop.main.perform(#selector(catchUp), target: self, argument: nil, order: 0, modes: [.common])
+    }
+
+    @objc private func catchUp() {
+        guard let textView, let document, !textView.hasMarkedText() else { return }
+        if !currentText.isSameText(as: documentText) { sendTextToDocument() }
+        takeDocumentText(document.content)
+    }
+
+    func takeDocumentText(_ newText: String) {
+        // Text being composed is left alone. When it is committed it is merged.
+        guard let textView, !isUpdatingFromTextView, !textView.hasMarkedText(),
+              !documentText.isSameText(as: newText) else { return }
+        guard currentText.isSameText(as: documentText) else { return catchUpSoon() }
+        var firstChange: NSRange?
+        if let documentView {
+            documentView.keepingPlace { firstChange = takeOutsideChange(newText) }
+        } else {
+            firstChange = takeOutsideChange(newText)
+        }
+        if let firstChange, isGoingThroughHistory {
+            // Show what it did. Other panes stay put.
+            textView.setSelectedRange(NSRange(location: NSMaxRange(firstChange), length: 0))
+            textView.scrollRangeToVisible(firstChange)
+        }
+        invalidateHighlighting()
+        if !foldedLines.isEmpty {
+            applyFoldVisuals()
+            lastAppliedFoldedLines = foldedLines
+        }
+        // Not now: this can run while SwiftUI is updating its views.
+        DispatchQueue.main.async { [weak self] in
+            self?.documentView?.syncLayoutToViewport()
+            self?.applyHighlighting()
+            self?.gutterView?.needsDisplay = true
+        }
+    }
+
+    /// Makes the text view show `newText`, which came from outside: a reload, an
+    /// agent, a rename, the other pane, undo. Only what differs is replaced.
+    /// Returns where the first change now is.
+    @discardableResult
+    func takeOutsideChange(_ newText: String) -> NSRange? {
+        guard let textView else { return nil }
+        documentText = newText
+        let changes = TextMerge.replacements(from: currentText, to: newText)
+        guard let first = changes.first else { return nil }
+        // Last first, so that each change's place still counts from the old text.
+        let selections = textView.burinSelectedRanges.map { changes.reversed().reduce($0) { $0.moved(by: $1) } }
+        isTakingOutsideChange = true
+        textView.breakUndoCoalescing()
+        if textView.shouldChangeText(inRanges: changes.map { NSValue(range: $0.range) }, replacementStrings: changes.map(\.text)) {
+            textView.textStorage?.beginEditing()
+            for change in changes.reversed() { textView.replaceCharacters(in: change.range, with: change.text) }
+            textView.textStorage?.endEditing()
+            textView.didChangeText()
+        } else {
+            textView.string = newText
+        }
+        textView.breakUndoCoalescing()
+        textView.setBurinSelectedRanges(selections)
+        isTakingOutsideChange = false
+        return NSRange(location: first.range.location, length: first.text.utf16.count)
+    }
+
+    private func sendTextToDocument() {
         guard textView != nil else { return }
         let content = currentText
+        let base = documentText
+        documentText = content
         isUpdatingFromTextView = true
-        text = content
+        if let document { document.change(to: content, basedOn: base, by: self) } else { text = content }
         isUpdatingFromTextView = false
+        if let document, !document.content.isSameText(as: content) { catchUpSoon() }
+    }
+
+    func textDidChange(_ notification: Notification) {
+        guard textView != nil, !isTakingOutsideChange else { return }
+        sendTextToDocument()
+        let content = documentText
         detectFileIndentation(content)
         invalidateHighlighting()
         lastAppliedFoldedLines = []
@@ -119,6 +203,7 @@ extension NativeCodeEditorView.Coordinator {
         shouldChangeTextIn affectedCharRange: NSRange,
         replacementString: String?
     ) -> Bool {
+        guard !isTakingOutsideChange else { return true }
         captureNextEditSeed(
             affectedCharRange: affectedCharRange,
             replacementString: replacementString,
@@ -421,5 +506,19 @@ extension NativeCodeEditorView.Coordinator {
         )
 
         installAgentCursorObservers()
+    }
+}
+
+private extension NSRange {
+    /// Where the same text is once `change` has been made.
+    func moved(by change: (range: NSRange, text: String)) -> NSRange {
+        let added = change.text.utf16.count
+        func moved(_ position: Int) -> Int {
+            if position <= change.range.location { return position }
+            if position >= NSMaxRange(change.range) { return position + added - change.range.length }
+            return min(position, change.range.location + added)
+        }
+        let start = moved(location)
+        return NSRange(location: start, length: max(0, moved(NSMaxRange(self)) - start))
     }
 }

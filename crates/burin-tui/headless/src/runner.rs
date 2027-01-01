@@ -92,6 +92,10 @@ pub fn run(cli: Cli) -> i32 {
         cli.trust_workspace.then_some(TrustLevel::Trusted)
     };
 
+    if explicit_trust == Some(TrustLevel::Trusted) {
+        burin_tui_util::workspace_trust::declare_trusted_for_run(&project_root);
+    }
+
     // `serve`/`attach` own their stdout/stderr and return an exit code directly
     // (`serve` prints a banner / metadata after the child is listening; `attach`
     // runs an async HTTP flow then prints its summary), so they bypass the

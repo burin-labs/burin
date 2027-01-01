@@ -47,6 +47,7 @@ pub(super) fn init_repo() -> TestRepo {
     std::fs::write(dir.path().join("tracked.txt"), "base\n").unwrap();
     git(dir.path(), &["add", "."]);
     git(dir.path(), &["commit", "-q", "-m", "seed"]);
+    crate::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
     TestRepo { _git, dir }
 }
 

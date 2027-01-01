@@ -1,3 +1,6 @@
+"Trust this folder to use Git here." = "여기서 Git을 사용하려면 이 폴더를 신뢰하세요.";
+"Trust this folder to run its code." = "코드를 실행하려면 이 폴더를 신뢰하세요.";
+"Code intelligence is off until you trust it." = "신뢰할 때까지 코드 지원이 꺼져 있습니다.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "에이전트 질문, 승인, 완료되거나 실패하거나 놓친 워크플로 세션이 여기에 표시됩니다.";
 "Back to Workflows" = "워크플로로 돌아가기";
 "Burin could not save your key. Try again." = "Burin이 키를 저장하지 못했습니다. 다시 시도하세요.";

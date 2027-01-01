@@ -67,6 +67,9 @@
       "set_resolved_flags",
       "set_result"
     ],
+    "session": [
+      "workspace_trusted"
+    ],
     "session_inputs": [
       "list",
       "remove",
@@ -98,7 +101,6 @@
     "merge_captain": "Merge-captain service control is not hosted by the coding headless responder.",
     "process": "Process and shell control is Harn-owned on the headless surface; the responder serves no process operations.",
     "secret": "Versioned IDE keychain secrets are Swift-host-owned; Rust headless exposes the separate cross-surface credentials store.",
-    "session": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
     "workflow": "Workflow inspection callbacks are optional and wrappers return typed empty results."
   },
   "unsupportedOperations": {
@@ -125,6 +127,12 @@
     "runtime.reminder_rules": "Optional product reminder rules are absent unless injected by an embedding host.",
     "runtime.run_pipeline": "Nested pipeline execution is Harn-owned on the headless surface.",
     "runtime.set_tool_guard": "Tool guard policy is Harn-owned on the headless surface.",
+    "session.active_roots": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
+    "session.changed_paths": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
+    "session.load_skill": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
+    "session.preread_get": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
+    "session.preread_put": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
+    "session.preread_read_many": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
     "workspace.append_jsonl": "Deterministic filesystem writes are served by harn-hostlib.",
     "workspace.create_directory": "Deterministic filesystem writes are served by harn-hostlib.",
     "workspace.delete": "Deterministic filesystem writes are served by harn-hostlib.",
