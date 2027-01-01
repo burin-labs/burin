@@ -157,15 +157,33 @@ extension NativeCodeEditorView.Coordinator {
         if selectedRanges.count > 1 || primarySelection.length > 0 || primarySelection.location != ghostTextInsertionLocation {
             dismissGhostText()
         }
+        closeCompletionsAwayFromTheirWord()
         validateNextEditSelection(selectedRanges)
 
         updateEditorStateProvider(from: textView, selections: selectedRanges)
+        postCaret(hasMoved: true)
+    }
 
-        let cursor = textView.lspPosition(at: primarySelection.location)
+    /// Not now: SwiftUI may still be putting the editor on screen.
+    func takeKeyboardSoon() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let textView, let window = textView.window,
+                  let request = selection?.takeKeyboardRequest(for: filePath) else { return }
+            if !request.isFromClosingField, let field = window.firstResponder as? NSTextView,
+               !(field is NativeEditorTextView), field.isEditable, !field.string.isEmpty { return }
+            textView.takeKeyboard()
+        }
+    }
+
+    /// An editor that has just come on screen has a caret too, or the status
+    /// bar would keep the last file's.
+    func postCaret(hasMoved: Bool) {
+        guard let textView, let window = textView.window else { return }
+        let cursor = textView.lspPosition(at: (textView.burinSelectedRanges.first ?? textView.selectedRange()).location)
         NotificationCenter.default.post(
             name: .editorCursorMoved,
-            object: textView.window,
-            userInfo: ["line": cursor.line + 1, "column": cursor.character + 1, "filePath": filePath ?? ""]
+            object: window,
+            userInfo: ["line": cursor.line + 1, "column": cursor.character + 1, "filePath": filePath ?? "", "hasMoved": hasMoved]
         )
     }
 
@@ -456,6 +474,7 @@ extension NativeCodeEditorView.Coordinator {
                           let currentWindow = self.textView?.window,
                           ObjectIdentifier(currentWindow) == windowID
                     else { return }
+                    self.closeFloatingViews()
                     self.documentView?.clampScrollOffsetToDocumentBounds()
                     DispatchQueue.main.async { [weak self] in
                         MainActor.assumeIsolated {

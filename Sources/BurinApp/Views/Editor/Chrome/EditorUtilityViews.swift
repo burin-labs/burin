@@ -199,22 +199,26 @@ struct TabDropDelegate: DropDelegate {
         guard let item = info.itemProviders(for: [.text]).first else { return false }
         item.loadObject(ofClass: NSString.self) { reading, _ in
             guard let draggedPath = reading as? String else { return }
-            DispatchQueue.main.async {
-                guard let fromIndex = openTabPaths.firstIndex(of: draggedPath),
-                      let toIndex = openTabPaths.firstIndex(of: targetPath),
-                      fromIndex != toIndex else { return }
-
-                // Prevent dragging pinned tabs into unpinned zone and vice versa
-                let draggedIsPinned = pinnedTabPaths.contains(draggedPath)
-                let targetIsPinned = pinnedTabPaths.contains(targetPath)
-                guard draggedIsPinned == targetIsPinned else { return }
-
-                withAnimation(BurinMotion.standard) {
-                    openTabPaths.move(fromOffsets: IndexSet(integer: fromIndex), toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex)
-                }
-            }
+            DispatchQueue.main.async { move(draggedPath) }
         }
         return true
+    }
+
+    /// A tab someone puts in its place is there to stay, so it stops being a preview.
+    func move(_ draggedPath: String) {
+        guard let fromIndex = openTabPaths.firstIndex(of: draggedPath),
+              let toIndex = openTabPaths.firstIndex(of: targetPath),
+              fromIndex != toIndex else { return }
+
+        // Prevent dragging pinned tabs into unpinned zone and vice versa
+        let draggedIsPinned = pinnedTabPaths.contains(draggedPath)
+        let targetIsPinned = pinnedTabPaths.contains(targetPath)
+        guard draggedIsPinned == targetIsPinned else { return }
+
+        withAnimation(BurinMotion.standard) {
+            openTabPaths.move(fromOffsets: IndexSet(integer: fromIndex), toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex)
+        }
+        NotificationCenter.default.post(name: .previewTabPromote, object: nil, userInfo: ["filePath": draggedPath])
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {

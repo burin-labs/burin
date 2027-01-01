@@ -298,6 +298,45 @@ final class LSPManagerRoutingTests: XCTestCase {
         XCTAssertFalse(manager.activeServers.values.contains(true))
     }
 
+    /// A project's last tabs can be back before its servers are set up, and the
+    /// server of the project left may still be starting then.
+    func testTheNextProjectsOpenFileGetsItsServer() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-lsp-next-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (first, second) = (root.appendingPathComponent("first"), root.appendingPathComponent("second"))
+        let server = try installFixtureServer(in: second)
+        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
+        let slow = first.appendingPathComponent("slow")
+        try "#!/bin/sh\n: > \"$0.launched\"\nsleep 1\nexit 1\n".write(to: slow, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: slow.path)
+        let executables = [first.path: slow.path, second.path: server.path]
+        let manager = LSPManager(projectRegistry: { project in
+            LSPServerRegistry(configs: [LSPLanguageConfig(languageId: "vendor", serverName: "vendor",
+                candidates: executables[project].map { [.init($0)] } ?? [], arguments: [], fileExtensions: ["vendor"])])
+        })
+        defer { manager.stopAll() }
+
+        manager.configure(projectRoot: first.path)
+        let left = Task { await manager.openDocument(path: first.appendingPathComponent("a.vendor").path, content: "left") }
+        for _ in 0..<250 where !FileManager.default.fileExists(atPath: slow.path + ".launched") {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: slow.path + ".launched"))
+        await manager.closeDocument(path: first.appendingPathComponent("a.vendor").path)
+        let restored = Task { await manager.openDocument(path: second.appendingPathComponent("b.vendor").path, content: "restored") }
+        try await Task.sleep(for: .milliseconds(100))
+
+        manager.configure(projectRoot: second.path)
+        for _ in 0..<250 where !FileManager.default.fileExists(atPath: server.path + ".opened") {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(try? String(contentsOfFile: server.path + ".opened", encoding: .utf8), "restored", fixtureEvidence(server.path))
+        _ = await (left.value, restored.value)
+        try await Task.sleep(for: .seconds(1.5))
+        XCTAssertEqual(manager.activeServers, ["vendor": true])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: server.path + ".stopped"), fixtureEvidence(server.path))
+    }
+
     /// The outline asks once, soon after a file opens. A file restored at
     /// launch asks while its server is still starting.
     func testSymbolsAskedForWhileTheServerStartsWaitForIt() async throws {

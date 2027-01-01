@@ -169,36 +169,6 @@ final class FeedbackServiceTests: XCTestCase {
     func testMissingLogFileLoadsEmpty() throws {
         let service = FeedbackService(logPath: try temporaryLogPath("does-not-exist.jsonl"))
         XCTAssertTrue(service.feedbackLog.isEmpty)
-        XCTAssertEqual(service.satisfactionRate, 0)
-    }
-
-    // MARK: - Statistics
-
-    func testSatisfactionRate() throws {
-        let service = FeedbackService(logPath: try temporaryLogPath())
-        XCTAssertEqual(service.satisfactionRate, 0, "An empty log has no satisfaction rate")
-
-        service.record(makeFeedbackInput(rating: .good, conversationId: "conv-1"))
-        service.record(makeFeedbackInput(rating: .good, conversationId: "conv-2"))
-        service.record(makeFeedbackInput(rating: .good, conversationId: "conv-3"))
-        service.record(makeFeedbackInput(rating: .bad, conversationId: "conv-4"))
-
-        XCTAssertEqual(service.goodCount, 3)
-        XCTAssertEqual(service.badCount, 1)
-        XCTAssertEqual(service.satisfactionRate, 75, accuracy: 0.001)
-    }
-
-    // MARK: - Recent Summary
-
-    func testRecentSummaryFormat() throws {
-        let service = FeedbackService(logPath: try temporaryLogPath())
-        service.record(makeFeedbackInput(rating: .good, conversationId: "conv-summary"))
-
-        let summary = service.recentSummary()
-        XCTAssertTrue(summary.contains("Feedback log"))
-        XCTAssertTrue(summary.contains("satisfaction"))
-        XCTAssertTrue(summary.contains("1 total"))
-        XCTAssertTrue(summary.contains("100% satisfaction"))
     }
 
     // MARK: - JSONL Format

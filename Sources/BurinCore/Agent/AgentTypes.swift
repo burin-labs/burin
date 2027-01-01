@@ -122,39 +122,6 @@ public struct AgentProgress: Sendable {
     }
 }
 
-// MARK: - Pipeline Status (structured progress from Harn pipelines)
-
-/// Rich status update from a Harn pipeline phase, rendered by the IDE as
-/// progress bars, phase cards, and file-level indicators.
-public struct PipelineStatus {
-    public let phase: String
-    public let description: String
-    public var file: String?
-    public var step: Int?
-    public var total: Int?
-    public var model: String?
-    public var detail: String?
-    public var result: String?
-    public var metadata: [String: String]?
-
-    public init(
-        phase: String, description: String,
-        file: String? = nil, step: Int? = nil, total: Int? = nil,
-        model: String? = nil, detail: String? = nil, result: String? = nil,
-        metadata: [String: String]? = nil
-    ) {
-        self.phase = phase
-        self.description = description
-        self.file = file
-        self.step = step
-        self.total = total
-        self.model = model
-        self.detail = detail
-        self.result = result
-        self.metadata = metadata
-    }
-}
-
 // MARK: - Changed File
 
 public struct ChangedFile {

@@ -28,11 +28,6 @@ public enum EnvironmentCatalog {
     /// silently treated as a host that knows no tools.
     public static let tools: [ToolDefinition] = loadTools()
 
-    /// The registry's display name for a category, as both surfaces render it.
-    public static func categoryDisplayName(_ category: ToolCategory) -> String {
-        categoryDisplayNames[category.rawValue] ?? category.displayName
-    }
-
     public static func definition(id: String) -> ToolDefinition? {
         tools.first { $0.id == id }
     }
@@ -45,12 +40,6 @@ public enum EnvironmentCatalog {
 
     /// The decoded registry, or `nil` when the resource is missing or unreadable.
     private static let document: EnvironmentToolCatalogDocument? = loadDocument()
-
-    private static let categoryDisplayNames: [String: String] = {
-        var names: [String: String] = [:]
-        for row in document?.categories ?? [] { names[row.id] = row.displayName }
-        return names
-    }()
 
     private static func loadDocument() -> EnvironmentToolCatalogDocument? {
         guard let url = BurinCoreResources.bundle.url(
@@ -97,11 +86,6 @@ public enum EnvironmentCatalog {
 /// here, so a field added to one reader and not the other fails the parity
 /// test rather than going quiet.
 struct EnvironmentToolCatalogDocument: Decodable {
-    struct Category: Decodable {
-        let id: String
-        let displayName: String
-    }
-
     struct Tool: Decodable {
         let id: String
         let displayName: String
@@ -115,6 +99,5 @@ struct EnvironmentToolCatalogDocument: Decodable {
     }
 
     let schemaVersion: Int
-    let categories: [Category]
     let tools: [Tool]
 }

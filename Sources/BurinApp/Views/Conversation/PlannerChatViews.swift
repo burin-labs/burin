@@ -343,7 +343,7 @@ struct PlannerPlanCardView: View {
         NotificationCenter.default.post(
             name: .openFileInEditor,
             object: nil,
-            userInfo: ["filePath": resolved]
+            userInfo: ["filePath": resolved, Notification.isFromPerson: true]
         )
     }
 

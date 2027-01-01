@@ -8,11 +8,6 @@
 
 import Foundation
 
-public enum SupervisionBridge {
-    public static let schemaVersion: Int = 1
-    public static let updateMethod = "persona/update"
-}
-
 /// Discriminator that lets every surface render the same payload
 /// shapes across captain kinds. Adding a new variant is a v1 spec
 /// change — the renderer falls back to `.other` for unknown values so
