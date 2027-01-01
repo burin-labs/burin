@@ -120,7 +120,7 @@ final class ProjectHousekeepingAppTests: XCTestCase {
         let result = WorktreeRemovalArtifactCleaner.cleanDisposableArtifacts(at: project.path)
 
         try assertOtherIsUntouched()
-        XCTAssertTrue(result.removed.contains("node_modules"), "the link itself goes")
+        XCTAssertTrue(result.removedPaths.contains("node_modules"), "the link itself goes")
         XCTAssertNotNil(result.failures["ios/sub"])
     }
 }
