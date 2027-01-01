@@ -56,12 +56,12 @@ public enum HarnpackImporter {
     /// in `burinApp.swift`'s `burin://` URL handler) can drive the
     /// flow with a pre-resolved path.
     public static func runImport(bundlePath: String, projectRoot: String?) {
-        let resolvedProjectRoot = projectRoot ?? BurinPlatformPaths.homeDirectory
+        if let projectRoot, !ProjectPrograms.mayRun(in: projectRoot) { return }
         Task.detached(priority: .userInitiated) {
             let result = Result<HarnpackImportOutcome, Error> {
                 try HarnpackImportFlow.execute(
                     bundlePath: bundlePath,
-                    projectRoot: resolvedProjectRoot,
+                    projectRoot: projectRoot,
                     trustStore: HarnpackTrustStore(),
                     askForTrust: { request in
                         // Hop back to the main thread for the modal,
@@ -193,26 +193,29 @@ public enum HarnpackImportFlow {
         _ receiptOutPath: String
     ) throws -> HarnWorkflowRunReceiptResult
 
+    /// The open folder must be trusted as well as the pack: Harn runs the pack
+    /// in that folder. With no folder open only the pack is asked about.
     public static func execute(
         bundlePath: String,
-        projectRoot: String,
+        projectRoot openFolder: String?,
         trustStore: HarnpackTrustStore,
-        previewProvider: PreviewProvider = { bundle, root in
-            // The person picked this pack; the question is about the pack, not the folder.
-            try HarnWorkflowPreviewRunner(requireTrust: { _ in }).previewBundle(at: bundle, projectRoot: root)
-        },
-        runProvider: RunProvider = { bundle, root, receiptOut in
-            try HarnWorkflowRunReceiptRunner(requireTrust: { _ in }).runBundle(
-                at: bundle,
-                projectRoot: root,
-                options: HarnWorkflowRunReceiptOptions(
-                    receiptOutPath: receiptOut,
-                    timeoutSeconds: 60
-                )
-            )
-        },
+        previewProvider: PreviewProvider? = nil,
+        runProvider: RunProvider? = nil,
         askForTrust: (HarnpackTrustRequest) -> HarnpackTrustDecision
     ) throws -> HarnpackImportOutcome {
+        let projectRoot = openFolder ?? BurinPlatformPaths.homeDirectory
+        let requireTrust: @Sendable (String) throws -> Void = openFolder == nil
+            ? { _ in } : WorkspaceTrustStore.shared.requireProjectPrograms(in:)
+        let previewProvider = previewProvider ?? { bundle, root in
+            try HarnWorkflowPreviewRunner(requireTrust: requireTrust).previewBundle(at: bundle, projectRoot: root)
+        }
+        let runProvider = runProvider ?? { bundle, root, receiptOut in
+            try HarnWorkflowRunReceiptRunner(requireTrust: requireTrust).runBundle(
+                at: bundle,
+                projectRoot: root,
+                options: HarnWorkflowRunReceiptOptions(receiptOutPath: receiptOut, timeoutSeconds: 60)
+            )
+        }
         let preview: HarnWorkflowPreview
         do {
             preview = try previewProvider(bundlePath, projectRoot)

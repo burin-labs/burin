@@ -44,9 +44,8 @@ public final class HarnHostlibScanner {
             let currentDirectory = projectRoot.isEmpty ? FileManager.default.currentDirectoryPath : projectRoot
             var environment = HarnVMBridge.harnProcessEnvironment(extra: vmConfig.extraEnvironment)
             environment["PWD"] = currentDirectory
-            // Stage under <projectRoot>/.burin/ipc so Harn's workspace sandbox
-            // can load the invocation input. `runArguments` owns whether the
-            // run is confined, and only a caller with no root is not.
+            // Staged under <projectRoot>/.burin/ipc, so the project is the
+            // folder Harn confines this run to, and the scan can read it.
             let arguments = files.runArguments()
             let processResult = try SubprocessDrain.run(
                 executable: binaryPath,

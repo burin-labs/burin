@@ -525,13 +525,16 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
                 "orchestrator", "serve",
                 "--config", configPath,
                 "--state-dir", stateDir,
-                "--bind", "127.0.0.1:0"
+                "--bind", "127.0.0.1:0",
+                // Less than the wait before Burin ends it, so it can stop its own programs first.
+                "--shutdown-timeout", "4"
             ]
             process.currentDirectoryURL = URL(fileURLWithPath: projectRoot)
             process.environment = environmentProvider(projectRoot)
             process.standardOutput = logHandle
             process.standardError = logHandle
             try ChildProcessLaunch.launch(process)
+            ProcessSignalSupport.isolateInOwnProcessGroup(pid: process.processIdentifier)
 
             startedOrchestrator = (process, projectRoot)
             runtimeState = .starting

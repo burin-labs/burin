@@ -9,6 +9,7 @@
 
 import BurinCore
 import Foundation
+import LSPClient
 
 extension HarnOrchestratorSidebarStore {
     /// Why there is no Harn to run in this folder.
@@ -17,16 +18,12 @@ extension HarnOrchestratorSidebarStore {
             ? String(localized: "No Harn binary found.") : ProjectPrograms.needsTrustMessage
     }
 
-    /// Stops the orchestrator this window started once its folder is not
-    /// trusted. It gets a moment to finish what it is doing.
+    /// Stops the orchestrator this window started, and the programs it runs,
+    /// once its folder is not trusted. It gets a moment to finish.
     func stopIfTrustWasTakenAway(grace: TimeInterval = 5) {
         guard let (process, root) = startedOrchestrator, !trustsFolder(root) else { return }
         startedOrchestrator = nil
-        guard process.isRunning else { return }
-        process.terminate()
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + grace) {
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        }
+        ChildProcessLaunch.stop(process, grace: grace)
     }
 
     func refreshTrust() async {

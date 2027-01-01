@@ -321,28 +321,48 @@ final class HarnOrchestratorSidebarStoreTests: XCTestCase {
         XCTAssertTrue(store.triggers.isEmpty)
     }
 
-    func testLosingFolderTrustStopsTheOrchestratorBurinStarted() async throws {
-        let trusted = TrustAnswer()
+    func testLosingFolderTrustStopsTheOrchestratorAndItsPrograms() async throws {
         let projectRoot = try makeProjectRoot()
+        let root = projectRoot.path
+        defer { try? FileManager.default.removeItem(at: projectRoot) }
+        // Stands in for Harn: starts a program that ignores a polite stop, then waits.
+        let started = projectRoot.appendingPathComponent("started")
+        let orchestrator = projectRoot.appendingPathComponent("orchestrator")
+        try """
+        #!/bin/sh
+        /bin/sh -c 'trap "" TERM; while :; do /bin/sleep 1; done' &
+        echo $! > "\(started.path)"
+        wait
+        """.write(to: orchestrator, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: orchestrator.path)
+        let trust = WorkspaceTrustStore.shared
+        trust.setTrustLevel(.trusted, forProjectRoot: root)
         let store = makeStore(
-            projectRoot: projectRoot, cli: makeJSONModeCLI(), isHealthy: true, trustsFolder: { _ in trusted.value }
+            projectRoot: projectRoot, cli: makeJSONModeCLI(), isHealthy: true,
+            trustsFolder: { trust.allowsProjectPrograms(in: $0) }, binary: orchestrator.path
         )
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
-        process.arguments = ["60"]
-        try process.run()
-        defer { process.terminate() }
-        store.startedOrchestrator = (process, projectRoot.path)
+        store.projectRoot = root
+        Task { await store.startOrchestrator() }
+        var program: Int32?
+        for _ in 0..<200 where program == nil {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            program = (try? String(contentsOf: started, encoding: .utf8))
+                .flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        }
+        let child = try XCTUnwrap(program)
+        let process = try XCTUnwrap(store.startedOrchestrator?.process)
 
-        trusted.value = true
-        store.stopIfTrustWasTakenAway()
-        XCTAssertNotNil(store.startedOrchestrator)
+        store.stopIfTrustWasTakenAway(grace: 0.5)
         XCTAssertTrue(process.isRunning)
+        XCTAssertEqual(kill(child, 0), 0)
 
-        trusted.value = false
-        store.stopIfTrustWasTakenAway()
-        for _ in 0..<100 where process.isRunning { try await Task.sleep(nanoseconds: 50_000_000) }
+        trust.setTrustLevel(.untrusted, forProjectRoot: root)
+        store.stopIfTrustWasTakenAway(grace: 0.5)
+        for _ in 0..<100 where process.isRunning || kill(child, 0) == 0 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
         XCTAssertFalse(process.isRunning)
+        XCTAssertNotEqual(kill(child, 0), 0, "the programs it started stop too")
         XCTAssertNil(store.startedOrchestrator)
     }
 
@@ -596,10 +616,11 @@ final class HarnOrchestratorSidebarStoreTests: XCTestCase {
         cli: MockHarnCLI,
         isHealthy: Bool,
         trustsFolder: @escaping @Sendable (String) -> Bool = { _ in true },
-        sqliteBinaryResolver: @escaping HarnOrchestratorSidebarStore.SQLiteBinaryResolver = { "/usr/bin/sqlite3" }
+        sqliteBinaryResolver: @escaping HarnOrchestratorSidebarStore.SQLiteBinaryResolver = { "/usr/bin/sqlite3" },
+        binary: String = "/tmp/mock-harn"
     ) -> HarnOrchestratorSidebarStore {
         HarnOrchestratorSidebarStore(
-            binaryResolver: { _ in "/tmp/mock-harn" },
+            binaryResolver: { _ in binary },
             trustsFolder: trustsFolder,
             environmentProvider: { _ in [:] },
             fileExists: { FileManager.default.fileExists(atPath: $0) },
