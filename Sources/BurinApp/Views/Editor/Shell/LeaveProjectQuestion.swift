@@ -83,8 +83,16 @@ enum LeaveProjectQuestion {
     private static func showSavePanel(_ document: DocumentModel) -> URL? {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = document.fileName
-        panel.directoryURL = URL(fileURLWithPath: document.filePath).deletingLastPathComponent()
+        panel.directoryURL = startFolder(for: document.filePath)
         return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    /// Without a project an untitled file is in the temporary folder, which
+    /// macOS empties. Nil lets macOS choose: Documents, or the one used last.
+    static func startFolder(for untitled: String) -> URL? {
+        let folder = URL(fileURLWithPath: untitled).deletingLastPathComponent()
+        let temporary = FileManager.default.temporaryDirectory
+        return folder.resolvingSymlinksInPath().path == temporary.resolvingSymlinksInPath().path ? nil : folder
     }
 
     /// Names the files, or the first ones and how many more.

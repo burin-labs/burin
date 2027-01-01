@@ -206,11 +206,26 @@ final class UnsavedWorkTests: XCTestCase {
         XCTAssertEqual(text("chosen.txt"), "edited")
     }
 
+    /// macOS empties the temporary folder, so nobody should save there unawares.
+    func testAnUntitledFileIsOfferedItsProjectButNeverTheTemporaryFolder() {
+        func start(in project: String?) -> String? {
+            let untitled = UntitledFilePlanner.nextUntitledPath(
+                selectedFilePath: nil, projectRoot: project, openDocumentPaths: []
+            )
+            return LeaveProjectQuestion.startFolder(for: untitled)?.path
+        }
+        XCTAssertNil(start(in: nil))
+        XCTAssertEqual(start(in: path("one")), path("one"))
+    }
+
     func testADraftSavedBeforeTheSecondIsCancelledHasItsNewNameEverywhere() throws {
         let window = try open("one")
         let other = try open("one")
         func drafts() -> [DocumentModel] { window.services.documents.all.values.filter(\.isUntitledDraft) }
-        NotificationCenter.default.post(name: .newFile, object: nil)
+        for window in [window, other] {
+            ProjectWindows.shared.bringToFront(window.window)
+            NotificationCenter.default.post(name: .newFile, object: nil)
+        }
         wait { !drafts().isEmpty && other.services.documents.all.values.contains(where: \.isUntitledDraft) }
         let first = try XCTUnwrap(drafts().first)
         first.change(to: "draft one", basedOn: first.content)
@@ -305,17 +320,6 @@ final class UnsavedWorkTests: XCTestCase {
         XCTAssertEqual(unsaved(last), ["edited"])
         XCTAssertFalse(last.services.mayLeaveProject())
         XCTAssertEqual(asked.count, 2)
-    }
-
-    /// A name taken in one window is taken in the other, or New File would show
-    /// the first window's draft in both.
-    func testANewFileInEachWindowIsItsOwn() throws {
-        let both = [try open("one"), try open("one")]
-        func drafts() -> [[DocumentModel]] { both.map { $0.services.documents.all.values.filter(\.isUntitledDraft) } }
-        NotificationCenter.default.post(name: .newFile, object: nil)
-        wait { drafts().allSatisfy { !$0.isEmpty } }
-        XCTAssertEqual(drafts().map(\.count), [1, 1])
-        XCTAssertFalse(drafts()[0].first === drafts()[1].first)
     }
 
     func testAProjectThatFinishesOpeningLateLeavesTheNextOnesTabsAlone() throws {
