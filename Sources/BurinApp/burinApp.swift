@@ -26,7 +26,7 @@ struct BurinCodeApp: App {
         // macOS 14 — they wait for state restoration or an explicit open.
         // After `pkill -KILL` (no graceful save), restoration silently no-ops
         // and the app sits in its run loop with no window or Dock icon.
-        WindowGroup(for: String?.self) { $projectPath in
+        WindowGroup(id: ProjectWindows.sceneID, for: String?.self) { $projectPath in
             EditorView(initialProjectPath: projectPath ?? nil, launchOptions: launchOptions)
                 // (`projectPath ?? nil` is intentional — the binding is
                 // `String??`, the outer optional comes from the binding
@@ -55,7 +55,7 @@ struct BurinCodeApp: App {
 
         .commands {
             // File menu
-            CommandGroup(after: .newItem) {
+            CommandGroup(replacing: .newItem) {
                 FileMenuItems()
             }
 
@@ -198,12 +198,14 @@ func commandItem(_ title: String, notification name: Notification.Name) -> Comma
     CommandMenuItem(title: title, name: name, defaultKey: nil)
 }
 
-/// Burin's part of the File menu, below New Window.
+/// The File menu down to Import. The system's New Window would take Command-N.
 struct FileMenuItems: View {
     @ObservedObject private var recentProjects = RecentProjectsManager.shared
     @ObservedObject private var windows = ProjectWindows.shared
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        Button(L10n.Menu.newWindow) { openWindow(id: ProjectWindows.sceneID) }
         menuItem(notification: .openFolder, shortcut: "o")
         commandItem(L10n.Worktrees.addWorkspaceRoot, notification: .addRootToWorkspace)
         commandItem(L10n.Worktrees.reanchorWorkspace, notification: .reanchorWorkspace)

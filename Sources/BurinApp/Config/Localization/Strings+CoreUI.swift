@@ -30,6 +30,7 @@ extension L10n {
     /// `spec/keybinding-catalog.json` and read through `CommandLabel` instead
     /// (#6365). Adding a command's name back here forks it.
     enum Menu {
+        static let newWindow = String(localized: "New Window")
         static let checkForUpdates = String(localized: "Check for Updates\u{2026}")
         static let openRepoWithHandoff = String(localized: "Open Repo in New Window with Handoff...")
         static let recentProjects = String(localized: "Recent Projects")
