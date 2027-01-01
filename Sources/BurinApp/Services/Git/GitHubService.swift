@@ -33,6 +33,9 @@ final class GitHubService: ObservableObject {
     private let session: URLSession
     private var tokenChanges: AnyCancellable?
 
+    /// GitHub lists no more files than this.
+    private static let mostFiles = 3000
+
     private let baseURL = "https://api.github.com"
 
     private lazy var decoder: JSONDecoder = {
@@ -126,7 +129,7 @@ final class GitHubService: ObservableObject {
         isLoading = false
     }
 
-    /// Gets the newest version of the pull request and its files for `review`.
+    /// Gets the newest version of the pull request and all its files for `review`.
     func load(_ review: PullRequestReview) async {
         let mine = UUID()
         (review.loading, review.loadingError) = (mine, nil)
@@ -135,9 +138,17 @@ final class GitHubService: ObservableObject {
         do {
             var newest: GitHubPR = try await get(path: path)
             while true {
-                let files: [GitHubPRFile] = try await get(
-                    path: path + "/files", queryItems: [URLQueryItem(name: "per_page", value: "100")]
-                )
+                guard let count = newest.changedFiles else { throw GitHubError.invalidResponse }
+                var files: [GitHubPRFile] = []
+                var page = 1
+                while true {
+                    let more: [GitHubPRFile] = try await get(path: path + "/files", queryItems: [
+                        URLQueryItem(name: "per_page", value: "100"), URLQueryItem(name: "page", value: String(page))
+                    ])
+                    files += more
+                    page += 1
+                    if more.isEmpty || files.count >= min(count, Self.mostFiles) { break }
+                }
                 // GitHub doesn't say which commit the files are of.
                 let asked = newest
                 newest = try await get(path: path)
@@ -184,10 +195,9 @@ final class GitHubService: ObservableObject {
 
     // MARK: - Review actions
 
-    /// Empties the review once GitHub has it. Nothing is sent for files that
-    /// aren't on screen, or while the last thing sent is on its way.
+    /// Empties the review once GitHub has it.
     func submit(_ review: PullRequestReview, as event: ReviewEvent) async -> Bool {
-        guard review.canSubmit else { return false }
+        guard review.canSubmit(event) else { return false }
         let payload: [String: Any] = [
             // Otherwise GitHub takes the newest commit, which nobody may have read.
             "commit_id": review.pullRequest.headSha,
@@ -286,6 +296,8 @@ final class PullRequestReview: ObservableObject {
 
     @Published var body = ""
     @Published var comments: [DraftReviewComment] = []
+    /// The line comment being written, not yet one of `comments`.
+    @Published var unfinishedComment: DraftReviewComment?
     /// By the comment they answer.
     @Published var replies: [Int: String] = [:]
     @Published var replyingTo: Int?
@@ -293,8 +305,14 @@ final class PullRequestReview: ObservableObject {
     @Published fileprivate(set) var isSending = false
     @Published fileprivate(set) var sendingError: String?
 
+    /// How many changed files GitHub didn't list.
+    var missingFiles: Int { files.map { max(0, (pullRequest.changedFiles ?? 0) - $0.count) } ?? 0 }
     var canSubmit: Bool { files != nil && !isSending }
-    var hasText: Bool { !body.isEmpty || !comments.isEmpty || replies.contains { !$0.value.isEmpty } }
+    /// Approving takes every file on screen.
+    func canSubmit(_ event: ReviewEvent) -> Bool { canSubmit && (event != .approve || missingFiles == 0) }
+    var hasText: Bool {
+        !body.isEmpty || !comments.isEmpty || unfinishedComment?.body.isEmpty == false || replies.contains { !$0.value.isEmpty }
+    }
     /// Somebody pushed since they were written.
     var commentsMayHaveMoved: Bool { comments.contains { $0.commit != pullRequest.headSha } }
 

@@ -248,6 +248,11 @@ extension L10n {
         static let retry = String(localized: "Retry")
         static let empty = String(localized: "No pull requests")
         static let commentsMayHaveMoved = String(localized: "New commits arrived. Check that your line comments are still on the right lines.")
+        static let chatIsBusy = String(localized: "The chat is busy. Try again when it has finished.")
+        static let chooseModel = String(localized: "Choose a model to continue.")
+        static func filesMissing(_ count: Int) -> String {
+            String(localized: "Files not shown by GitHub: \(count). You can comment or request changes, but not approve.")
+        }
         static let draft = String(localized: "Draft")
         static func emptyForState(_ state: String) -> String {
             String(localized: "No \(state) PRs found")

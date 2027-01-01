@@ -1833,6 +1833,8 @@
 "New" = "Neu";
 "New Canvas" = "Neue Canvas";
 "New commits arrived. Check that your line comments are still on the right lines." = "Es gibt neue Commits. Prüfe, ob deine Zeilenkommentare noch an den richtigen Zeilen stehen.";
+"Files not shown by GitHub: %lld. You can comment or request changes, but not approve." = "Von GitHub nicht angezeigte Dateien: %1$lld. Du kannst kommentieren oder Änderungen anfordern, aber nicht genehmigen.";
+"The chat is busy. Try again when it has finished." = "Der Chat ist beschäftigt. Versuche es erneut, wenn er fertig ist.";
 "New File" = "Neue Datei";
 "New File..." = "Neue Datei...";
 "New Folder" = "Neuer Ordner";

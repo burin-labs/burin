@@ -13,6 +13,7 @@ final class EditorServices: ObservableObject {
     let conversation = ConversationManager()
     let gitService = GitService()
     let gitHubService: GitHubService
+    let sessionReadiness: BurinSessionReadiness
     let terminalTabManager = TerminalTabManager()
     let ambientAdvisor = AmbientAdvisorController()
     let splitState = EditorSplitState()
@@ -34,7 +35,9 @@ final class EditorServices: ObservableObject {
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
 
-    init(gitHubService: GitHubService = GitHubService()) { self.gitHubService = gitHubService }
+    init(gitHubService: GitHubService = GitHubService(), sessionReadiness: BurinSessionReadiness = .shared) {
+        (self.gitHubService, self.sessionReadiness) = (gitHubService, sessionReadiness)
+    }
 }
 
 extension EditorView {

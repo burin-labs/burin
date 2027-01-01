@@ -148,6 +148,48 @@ final class GitHubServiceTests: XCTestCase {
         XCTAssertEqual(FakeGitHub.requests.count, 0)
     }
 
+    func testEveryPageOfFilesIsLoadedBeforeApproving() async throws {
+        try await openPullRequest(in: service, of: "first")
+        let review = try XCTUnwrap(service.review)
+        let loading = Task { await service.load(review) }
+        try await nextRequest().answer(200, pullRequest(7, "example/first", head: "abc", files: 150))
+        for (page, count) in [("1", 100), ("2", 50)] {
+            let request = try await nextRequest()
+            XCTAssertEqual(request.request.url?.query, "per_page=100&page=\(page)")
+            request.answer(200, files(count, "page\(page)"))
+        }
+        try await nextRequest().answer(200, pullRequest(7, "example/first", head: "abc", files: 150))
+        await loading.value
+        XCTAssertEqual(review.files?.count, 150)
+        XCTAssertEqual(review.missingFiles, 0)
+        XCTAssertTrue(review.canSubmit(.approve))
+    }
+
+    /// GitHub lists 3000 files at most.
+    func testAPullRequestWithMissingFilesCanOnlyBeCommentedOn() async throws {
+        try await openPullRequest(in: service, of: "first")
+        let review = try XCTUnwrap(service.review)
+        let loading = Task { await service.load(review) }
+        try await nextRequest().answer(200, pullRequest(7, "example/first", head: "abc", files: 3012))
+        for page in 1...30 { try await nextRequest().answer(200, files(100, "page\(page)")) }
+        let detail = try await nextRequest()
+        XCTAssertEqual(detail.request.url?.path, "/repos/example/first/pulls/7")
+        detail.answer(200, pullRequest(7, "example/first", head: "abc", files: 3012))
+        await loading.value
+        XCTAssertEqual(review.missingFiles, 12)
+
+        let isApproved = await service.submit(review, as: .approve)
+        XCTAssertFalse(isApproved)
+        XCTAssertEqual(FakeGitHub.requests.count, 0)
+        for event in [ReviewEvent.comment, .requestChanges] {
+            let sending = Task { await service.submit(review, as: event) }
+            let sent = try await expectWrite("https://api.github.com/repos/example/first/pulls/7/reviews")
+            XCTAssertEqual(sent["event"] as? String, event.rawValue)
+            let isSent = await sending.value
+            XCTAssertTrue(isSent)
+        }
+    }
+
     func testADraftWaitsForItsPullRequest() async throws {
         try await openPullRequest(in: service, of: "first")
         let pullRequests = service.pullRequests
@@ -155,6 +197,7 @@ final class GitHubServiceTests: XCTestCase {
         review.body = "Half a review"
         review.comments = [comment(on: "abc")]
         review.replies = [42: "Half a reply"]
+        review.unfinishedComment = DraftReviewComment(path: "main.go", line: 5, body: "Half a comm", side: "RIGHT", commit: "abc")
 
         service.open(pullRequests[1])
         XCTAssertEqual(service.review?.pullRequest.number, 8)
@@ -169,6 +212,7 @@ final class GitHubServiceTests: XCTestCase {
         XCTAssertEqual(back.body, "Half a review")
         XCTAssertEqual(back.comments.map(\.body), ["Why?"])
         XCTAssertEqual(back.replies, [42: "Half a reply"])
+        XCTAssertEqual(back.unfinishedComment?.body, "Half a comm")
         XCTAssertFalse(back.commentsMayHaveMoved)
 
         service.open(nil)
@@ -250,9 +294,15 @@ final class GitHubServiceTests: XCTestCase {
         "[" + [7, 8].map { pullRequest($0, repository, head: "abc") }.joined(separator: ",") + "]"
     }
 
-    private func pullRequest(_ number: Int, _ repository: String, head: String) -> String {
+    private func files(_ count: Int, _ name: String) -> String {
+        "[" + (1...count).map {
+            #"{"sha": "1", "filename": "\#(name)-\#($0).go", "status": "modified", "additions": 1, "deletions": 0}"#
+        }.joined(separator: ",") + "]"
+    }
+
+    private func pullRequest(_ number: Int, _ repository: String, head: String, files: Int = 1) -> String {
         """
-        {"id": \(number), "number": \(number), "title": "A change", "state": "open", "user": {"id": 1, "login": "someone", "avatar_url": ""},
+        {"id": \(number), "number": \(number), "changed_files": \(files), "title": "A change", "state": "open", "user": {"id": 1, "login": "someone", "avatar_url": ""},
          "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
          "head": {"ref": "change", "sha": "\(head)"}, "base": {"ref": "main", "sha": "def", "repo": {"full_name": "\(repository)"}}}
         """

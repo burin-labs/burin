@@ -19,7 +19,9 @@ final class PullRequestPanelTests: XCTestCase {
         var asked: [[String]] = [[], []]
         for (index, repository) in ["example/first", "example/second"].enumerated() {
             let service = GitHubService(session: .stubbed, token: Just("not-a-token").eraseToAnyPublisher())
-            let window = try MountedEditorWindow(files: ["main.go": "package main\n"], services: EditorServices(gitHubService: service))
+            let window = try MountedEditorWindow(files: ["main.go": "package main\n"], services: EditorServices(
+                gitHubService: service, sessionReadiness: BurinSessionReadiness(readiness: SessionReadiness(checks: []))
+            ))
             windows.append(window)
             let conversation = window.services.conversation
             TestWait.until("the project") { conversation.projectRoot == window.directory.path && conversation.openingWorkspace == nil }
@@ -30,6 +32,11 @@ final class PullRequestPanelTests: XCTestCase {
             service.open(try pullRequest(of: repository))
         }
 
+        let button = { self.buttons("Review with AI", in: self.windows[0]).first }
+        windows[0].services.conversation.isProcessing = true
+        TestWait.until("the button off while the chat works") { button()?.isAccessibilityEnabled() == false }
+        windows[0].services.conversation.isProcessing = false
+        TestWait.until("the button on again") { button()?.isAccessibilityEnabled() == true }
         press("Review with AI", in: windows[0])
         TestWait.until("the question in the chat") { asked != [[], []] }
         windows[1].settle(0.5)
@@ -37,6 +44,23 @@ final class PullRequestPanelTests: XCTestCase {
         XCTAssertTrue(asked[0].first?.contains("gh pr diff 7 --repo example/first") == true, "\(asked)")
         TestWait.until("the chat in place of the pull request") { self.buttons("Review with AI", in: self.windows[0]).isEmpty }
         XCTAssertFalse(buttons("Review with AI", in: windows[1]).isEmpty)
+    }
+
+    func testReviewWithAISaysWhyItCannotStart() throws {
+        let conversation = ConversationManager()
+        conversation.provider = nil
+        XCTAssertEqual(conversation.reviewWithAIObstacle(.ready), L10n.PullRequests.chooseModel)
+        conversation.provider = LLMProviderInfo(providerName: "stub", modelId: "stub-model")
+        XCTAssertNil(conversation.reviewWithAIObstacle(.ready))
+        let blocked = ReadinessReport(findings: [
+            ReadinessFinding(check: .modelAccess, outcome: .blocked(ReadinessConcern(cause: .modelSupplyUnavailable, summary: "No model", remedy: "Connect one")))
+        ])
+        XCTAssertEqual(conversation.reviewWithAIObstacle(blocked), blocked.blockingMessage)
+        XCTAssertNotNil(blocked.blockingMessage)
+
+        conversation.isProcessing = true
+        XCTAssertEqual(conversation.reviewWithAIObstacle(.ready), L10n.PullRequests.chatIsBusy)
+        XCTAssertFalse(conversation.startReviewWithAITurn(of: try pullRequest(of: "example/first")))
     }
 
     private func press(_ label: String, in window: MountedEditorWindow) {

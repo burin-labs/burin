@@ -250,7 +250,7 @@ struct DraftReviewComment: Identifiable {
     let id = UUID()
     let path: String
     let line: Int
-    let body: String
+    var body: String
     let side: String
     /// The commit whose line this is.
     let commit: String

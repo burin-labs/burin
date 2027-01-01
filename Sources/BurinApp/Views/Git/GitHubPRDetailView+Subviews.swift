@@ -10,6 +10,9 @@ import SwiftUI
 struct GitHubPRDetailView: View {
     @ObservedObject var review: PullRequestReview
     @ObservedObject var gitHubService: GitHubService
+    /// The chat of the same window.
+    let conversation: ConversationManager
+    let sessionReadiness: BurinSessionReadiness
     let onReviewWithAI: (GitHubPR) -> Void
 
     @State var selectedTab: PRDetailTab = .files
@@ -19,12 +22,7 @@ struct GitHubPRDetailView: View {
     @State var isMonitoringPR = false
     @State var monitorStatus: String?
 
-    // Inline comment draft
     @State var showingCommentDraft = false
-    @State var draftCommentPath: String = ""
-    @State var draftCommentLine: Int = 0
-    @State var draftCommentBody: String = ""
-    @State var draftCommentSide: String = "RIGHT"
 
     var pr: GitHubPR { review.pullRequest }
 
@@ -48,6 +46,7 @@ struct GitHubPRDetailView: View {
             Divider()
             reviewBar
         }
+        .onAppear { showingCommentDraft = review.unfinishedComment != nil }
         .task { await loadDetail() }
     }
 
@@ -269,10 +268,9 @@ struct GitHubPRDetailView: View {
                             file: file,
                             draftComments: review.comments.filter { $0.path == file.filename },
                             onAddComment: { line, side in
-                                draftCommentPath = file.filename
-                                draftCommentLine = line
-                                draftCommentSide = side
-                                draftCommentBody = ""
+                                review.unfinishedComment = DraftReviewComment(
+                                    path: file.filename, line: line, body: "", side: side, commit: pr.headSha
+                                )
                                 showingCommentDraft = true
                             }
                         )
