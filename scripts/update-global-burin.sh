@@ -6,7 +6,6 @@ cd "$ROOT"
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
     echo "Usage: burin update"
-    echo "       pnpm run update:burin"
     echo
     echo "Fast-forward main, rebuild the Rust burin binary,"
     echo "and install a repo-local wrapper into ~/.local/bin."

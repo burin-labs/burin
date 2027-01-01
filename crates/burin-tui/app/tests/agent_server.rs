@@ -70,7 +70,7 @@ impl Drop for ServerProcess {
 /// Run `burin headless --project <p> --print-json <args...>`, returning
 /// (stdout JSON, exit code).
 fn run_headless(project: &Path, args: &[&str], env: &[(&str, &str)]) -> (Value, i32) {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut cmd = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     cmd.arg("headless")
         .arg("--project")
         .arg(project)
@@ -94,7 +94,7 @@ fn run_headless(project: &Path, args: &[&str], env: &[(&str, &str)]) -> (Value, 
 /// stdout/stderr/exit so a bind failure can be asserted without requiring
 /// success-shaped JSON on stdout.
 fn run_headless_raw(project: &Path, args: &[&str], env: &[(&str, &str)]) -> (String, String, i32) {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut cmd = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     cmd.arg("headless")
         .arg("--project")
         .arg(project)
@@ -221,7 +221,7 @@ while True:
             .unwrap()
             .to_string();
         let url = format!("http://{bind}");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_burin"));
+        let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
         command
             .args(["headless", "--project"])
             .arg(&project)
@@ -669,9 +669,8 @@ fn main(harness: Harness) {
     };
     let expected_base_url = format!("http://{bind}");
 
-    let bin = env!("CARGO_BIN_EXE_burin");
     let mut child = ServerProcess(
-        Command::new(bin)
+        burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"))
             .arg("headless")
             .arg("--project")
             .arg(&project)
@@ -886,9 +885,8 @@ fn serve_sigterm_reaps_the_harn_child_and_frees_the_port() {
         format!("127.0.0.1:{port}")
     };
 
-    let bin = env!("CARGO_BIN_EXE_burin");
     let mut wrapper = ServerProcess(
-        Command::new(bin)
+        burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"))
             .arg("headless")
             .arg("--project")
             .arg(&project)
@@ -1255,7 +1253,7 @@ fn attach_without_url_or_handle_is_usage_error() {
     // No --url and no discovery handle -> usage error (exit 2). attach prints the
     // error to stderr (not a JSON envelope), so capture stderr directly rather
     // than parsing stdout as JSON.
-    let output = Command::new(env!("CARGO_BIN_EXE_burin"))
+    let output = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"))
         .arg("headless")
         .arg("--project")
         .arg(&project)
@@ -1299,7 +1297,7 @@ fn serve_help_emits_usage() {
     // exits 0 before our handler runs); assert that surface rather than the
     // handler's custom help string.
     let project = tempdir();
-    let output = Command::new(env!("CARGO_BIN_EXE_burin"))
+    let output = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"))
         .arg("headless")
         .arg("--project")
         .arg(&project)

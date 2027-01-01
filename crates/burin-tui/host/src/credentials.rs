@@ -60,6 +60,7 @@ pub(crate) use access_policy::system_credential_access_for;
 pub(crate) use access_policy::{
     credential_store_override_for, keychain_disabled, SystemCredentialAccess,
 };
+pub use burin_tui_util::process_identity::declare_burin_process;
 
 use keyring_store::KeyringStore;
 #[cfg(not(target_os = "macos"))]

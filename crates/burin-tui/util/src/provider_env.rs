@@ -317,6 +317,7 @@ fn first_dotenv_values(
     }
     dotenv_candidates(project_root)
         .into_iter()
+        .filter(|path| crate::process_identity::may_read_key_file(path))
         .find_map(|path| {
             let contents = std::fs::read_to_string(&path).ok()?;
             let values = parse_dotenv_contents(&contents, keys);
@@ -476,15 +477,17 @@ mod tests {
 
         let child = catalog_child_environment(dir.path().to_str().unwrap(), &catalog);
 
-        assert_eq!(
+        crate::test_env::assert_key(
             child.get("BURIN_CHILD_TEST_API_KEY").map(String::as_str),
-            Some("child-only")
+            Some("child-only"),
+            "the key files",
         );
         assert!(!child.contains_key("UNRELATED_SECRET"));
         assert!(std::env::var_os("BURIN_CHILD_TEST_API_KEY").is_none());
-        assert_eq!(
+        crate::test_env::assert_key(
             child.get("BURIN_CHILD_TEST_SDK_TOKEN").map(String::as_str),
-            Some("sdk-token")
+            Some("sdk-token"),
+            "the key files",
         );
         assert_eq!(
             child
@@ -513,13 +516,15 @@ BAD_NEWLINE="bad\nsecret"
             &keys,
         );
 
-        assert_eq!(
+        crate::test_env::assert_key(
             parsed.get("OPENROUTER_API_KEY").map(String::as_str),
-            Some("sk-test")
+            Some("sk-test"),
+            "the key files",
         );
-        assert_eq!(
+        crate::test_env::assert_key(
             parsed.get("OPENROUTER_BASE_URL").map(String::as_str),
-            Some("https://openrouter.ai/api/v1")
+            Some("https://openrouter.ai/api/v1"),
+            "the key files",
         );
         assert!(!parsed.contains_key("BAD_NEWLINE"));
         assert!(!parsed.contains_key("UNRELATED_API_KEY"));
@@ -564,9 +569,10 @@ BAD_NEWLINE="bad\nsecret"
             Some(canonical_dir.path().join("canonical.env"))
         );
         assert_eq!(report.loaded, vec!["MOONSHOT_API_KEY".to_string()]);
-        assert_eq!(
+        crate::test_env::assert_key(
             std::env::var("MOONSHOT_API_KEY").as_deref(),
-            Ok("from-canonical")
+            Ok("from-canonical"),
+            "the key files",
         );
     }
 
@@ -630,12 +636,13 @@ BAD_NEWLINE="bad\nsecret"
             ],
         );
 
-        assert_eq!(
+        crate::test_env::assert_key(
             resolved,
             Some((
                 "SECOND_CONNECTOR_KEY".to_string(),
                 "from-canonical-second".to_string(),
-            ))
+            )),
+            "the key files",
         );
     }
 
@@ -674,12 +681,13 @@ BAD_NEWLINE="bad\nsecret"
         crate::workspace_trust::declare_trusted_for_run(&launch_project.path().to_string_lossy());
         let resolved = resolve();
 
-        assert_eq!(
+        crate::test_env::assert_key(
             resolved,
             Some((
                 "BURIN_TEST_ASSISTANT_REACH_KEY".to_string(),
                 "from-launch-project".to_string(),
-            ))
+            )),
+            "the key files",
         );
     }
 
@@ -713,12 +721,13 @@ BAD_NEWLINE="bad\nsecret"
             &["BURIN_TEST_ROOT_PRECEDENCE_KEY".to_string()],
         );
 
-        assert_eq!(
+        crate::test_env::assert_key(
             resolved,
             Some((
                 "BURIN_TEST_ROOT_PRECEDENCE_KEY".to_string(),
                 "from-caller-root".to_string(),
-            ))
+            )),
+            "the key files",
         );
     }
 
@@ -753,12 +762,13 @@ BAD_NEWLINE="bad\nsecret"
             &["BURIN_TEST_POINTER_WINS_KEY".to_string()],
         );
 
-        assert_eq!(
+        crate::test_env::assert_key(
             resolved,
             Some((
                 "BURIN_TEST_POINTER_WINS_KEY".to_string(),
                 "from-canonical".to_string(),
-            ))
+            )),
+            "the key files",
         );
     }
 }
