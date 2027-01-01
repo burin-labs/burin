@@ -411,7 +411,8 @@ public final class HooksEngine: Sendable {
             cwd: projectRoot.isEmpty ? (request.payload["cwd"] as? String ?? BurinPlatformPaths.homeDirectory) : projectRoot,
             timeoutSeconds: max(1, hook.command.timeoutSeconds ?? 60),
             stdinJSON: stdinJSON,
-            environment: environmentForHook(hook: hook, request: request)
+            environment: environmentForHook(hook: hook, request: request),
+            isWanted: request.isWanted
         )
     }
 
@@ -593,15 +594,21 @@ public final class HooksEngine: Sendable {
         }
     }
 
+    // swiftlint:disable:next function_parameter_count
     private static func runShellCommand(
         _ command: String,
         cwd: String,
         timeoutSeconds: Int,
         stdinJSON: Data,
-        environment: [String: String]
+        environment: [String: String],
+        isWanted: (@Sendable () -> Bool)?
     ) async -> HookProcessResult {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
+                if isWanted?() == false {
+                    continuation.resume(returning: HookProcessResult(stdout: "", stderr: HostRequest.stopped, exitCode: 1))
+                    return
+                }
                 let invocation = ShellPathResolver.invocation(for: command)
                 do {
                     let result = try SubprocessDrain.run(
