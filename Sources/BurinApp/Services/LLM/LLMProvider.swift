@@ -8,6 +8,7 @@
 //  BurinCore.ProviderRegistry, backed by Harn's generated provider catalog.
 //
 
+import Combine
 import Foundation
 import BurinCore
 
@@ -125,7 +126,20 @@ class ModelRegistry: ObservableObject {
 
     /// Models loaded from BurinCore.ProviderRegistry. Single source of truth
     /// for the IDE model catalog.
-    @Published private(set) var builtInModels: [LLMModel]
+    @Published private(set) var builtInModels: [LLMModel] {
+        didSet { cachedModels = nil }
+    }
+
+    /// The catalog plus the local server's models. Views ask for the selected
+    /// model several times per redraw, and building this decodes settings.
+    private var cachedModels: [LLMModel]?
+    /// Where the selected model would run from each project, and the model that
+    /// was worked out for. A project's own `.env` can hold the deciding key.
+    private var cachedRoutes: [String?: (model: LLMModel, route: HarnLLMEnvironment.Route)] = [:]
+    private var projectFiles: [String: (file: WatchedEnvFile, changes: AnyCancellable)] = [:]
+    private var settingsObservers: Set<AnyCancellable> = []
+    /// Can hold the key that decides the route.
+    private let credentialFile: WatchedEnvFile?
 
     static func loadModelsFromConfig(registry: ProviderRegistry = .shared) -> [LLMModel] {
         registry.llmModels()
@@ -182,7 +196,18 @@ class ModelRegistry: ObservableObject {
         self.selectionPersistenceError = nil
         let backendRaw = defaults.string(forKey: "burin_openWeightBackend") ?? "OpenRouter"
         self.openWeightBackend = LLMProviderType(rawValue: backendRaw) ?? .openrouter
+        // Only the app's own registry follows the app's own files.
+        self.credentialFile = defaults === UserDefaults.standard
+            ? WatchedEnvFile(paths: CredentialPrecedence.defaultDotEnvCandidates(
+                environment: ProcessInfo.processInfo.environment,
+                projectRoots: CredentialPrecedence.projectRoots(
+                    explicit: nil, environment: ProcessInfo.processInfo.environment
+                ),
+                extraCandidates: [Bundle.main.bundlePath + "/../../.env"]
+            ))
+            : nil
         if selectionPreference == .user { repairSelectionIfNeeded() }
+        observeSettings()
         catalogObserver = NotificationCenter.default.addObserver(
             forName: ProviderRegistry.catalogDidChange, object: providerRegistry, queue: .main
         ) { [weak self] _ in
@@ -190,10 +215,35 @@ class ModelRegistry: ObservableObject {
                 guard let self else { return }
                 self.installedLocalModel = nil
                 self.selectedLocalModelStatus = nil
+                self.forgetRoutes()
                 self.scheduleSelection()
             }
         }
         scheduleSelection()
+    }
+
+    /// Clears what was worked out from settings, and redraws what shows it.
+    private func observeSettings() {
+        let center = NotificationCenter.default
+        // A save must be visible to the caller's next line, so no scheduler.
+        center.publisher(for: LocalLLMSettings.didChange, object: userDefaults)
+            .merge(with: center.publisher(for: WatchedEnvFile.didChange, object: LocalLLMSettings.environmentFile))
+            .sink { [weak self] _ in
+                self?.cachedModels = nil
+                self?.forgetRoutes()
+            }
+            .store(in: &settingsObservers)
+        let keys = SecretsManager.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher()
+        let files = credentialFile.map {
+            center.publisher(for: WatchedEnvFile.didChange, object: $0).map { _ in () }.eraseToAnyPublisher()
+        } ?? Empty().eraseToAnyPublisher()
+        // Keys publish before they change, and one field at a time.
+        keys.merge(with: files)
+            .debounce(for: .milliseconds(20), scheduler: DispatchQueue.main)
+            .sink { [weak self] in
+                self?.forgetRoutes()
+            }
+            .store(in: &settingsObservers)
     }
 
     /// Open-weight models filtered to the selected backend (+ HuggingFace).
@@ -203,12 +253,14 @@ class ModelRegistry: ObservableObject {
     }
 
     var allModels: [LLMModel] {
+        if let cachedModels { return cachedModels }
         var seen = Set<LLMModel>()
         var models: [LLMModel] = []
         for model in builtInModels + localModels where !seen.contains(model) {
             seen.insert(model)
             models.append(model)
         }
+        cachedModels = models
         return models
     }
 
@@ -608,6 +660,31 @@ class ModelRegistry: ObservableObject {
     func createProviderInfo() -> LLMProviderInfo {
         let model = selectedModel
         return LLMProviderInfo(providerName: model.provider.rawValue, modelId: model.id)
+    }
+}
+
+extension ModelRegistry {
+    private func forgetRoutes() {
+        cachedRoutes = [:]
+        objectWillChange.send()
+    }
+
+    /// Where the selected model would run for a turn in `projectRoot`. For
+    /// display: a turn resolves its own.
+    func selectedRoute(in projectRoot: String?) -> HarnLLMEnvironment.Route {
+        let model = selectedModel
+        if let cached = cachedRoutes[projectRoot], cached.model == model { return cached.route }
+        if let projectRoot, projectFiles[projectRoot] == nil {
+            let file = WatchedEnvFile(paths: [(projectRoot as NSString).appendingPathComponent(".env")])
+            let changes = NotificationCenter.default.publisher(for: WatchedEnvFile.didChange, object: file)
+                .sink { [weak self] _ in self?.forgetRoutes() }
+            projectFiles[projectRoot] = (file, changes)
+        }
+        let route = HarnLLMEnvironment.route(
+            providerName: model.provider.harnName, modelName: model.id, projectRoot: projectRoot
+        )
+        cachedRoutes[projectRoot] = (model, route)
+        return route
     }
 }
 

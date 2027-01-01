@@ -944,11 +944,11 @@ extension NativeNotebookAcceptanceTests {
         }
         UserDefaults.standard.setVolatileDomain(["burin_approvalMode": ApprovalMode.fullAuto.rawValue, "burin_cmdAllowedCommands": [String]()], forName: UserDefaults.argumentDomain)
         _ = WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: project.path)
-        await ChatHistoryService.shared.configure(projectRoot: project.path)
-        _ = ChatHistoryService.shared.createConversation(title: "Native drawing acceptance")
         let defaults = try XCTUnwrap(TestUserDefaults.suite("NativeNotebookAcceptance-\(UUID())"))
         let manager = ConversationManager(defaults: defaults)
         manager.configure(apiKey: "", projectRoot: project.path)
+        await manager.chatHistory.load()
+        manager.chatHistory.createConversation(title: "Native drawing acceptance")
         addTeardownBlock { await MainActor.run { manager.workspaceRuntime.retire() } }
         try await NotebookProbe.selectOpenAIModel("gpt-6-luna", for: manager)
         return manager

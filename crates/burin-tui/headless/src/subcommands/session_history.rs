@@ -39,13 +39,16 @@ pub(super) fn run_sweep(project_root: &str) -> Result<Value> {
     Ok(receipt_value(receipt))
 }
 
-/// `sessions clear --yes`: remove every saved session, spooled tool result,
-/// diff, and prompt history for the project. Refuses without `--yes`.
+/// `sessions clear --yes`: remove the project's whole local history. Refuses
+/// without `--yes`, and then names what would go.
 pub(super) fn run_clear(project_root: &str, args: &SessionsArgs) -> Result<Value> {
     if !args.yes {
-        return Err(usage_err(
-            "sessions clear removes every saved session, spooled tool result, diff, and prompt history for this project and cannot be undone. Re-run with --yes to confirm.",
-        ));
+        return Err(usage_err(&burin_tui_util::localized_format!(
+            "sessions clear removes every saved session in this project, along with {}. It cannot be undone. {} {} Re-run with --yes to confirm.",
+            history_retention::cleared_with_sessions(),
+            history_retention::clear_reaches_open_conversations(),
+            history_retention::clear_keeps_checkpoints()
+        )));
     }
     let receipt = history_retention::clear_project(project_root, None, SystemTime::now());
     Ok(receipt_value(receipt))
@@ -80,7 +83,16 @@ mod tests {
             },
         )
         .expect_err("clear without --yes must refuse");
-        assert!(err.to_string().contains("--yes"), "{err}");
+        for named in [
+            "--yes",
+            "/feedback",
+            "pasted text",
+            "refused edits",
+            "Checkpoints stay",
+            "open in another window",
+        ] {
+            assert!(err.to_string().contains(named), "{named}: {err}");
+        }
         assert!(spooled.exists(), "a refused clear must not remove anything");
 
         let value = run_sessions(

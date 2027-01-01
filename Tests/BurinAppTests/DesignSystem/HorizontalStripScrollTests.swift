@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import SwiftUI
 import XCTest
@@ -84,9 +85,10 @@ private final class HostedStrip {
     }
 
     static func settle(_ view: NSView) {
-        for _ in 0..<5 {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        TestWait.steady("the strip's size and position") {
             view.layoutSubtreeIfNeeded()
+            let scroll = findScrollView(in: view)
+            return [scroll?.documentView?.frame, scroll?.contentView.bounds]
         }
     }
 

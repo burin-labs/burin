@@ -7,11 +7,25 @@ final class WorkbenchPaneSizes: ObservableObject {
     @Published var fileTree: CGFloat
     @Published var assistant: CGFloat
     @Published var terminal: CGFloat
+    /// The pane the person last asked for. In a narrow window the others make room.
+    @Published var askedFor: WorkbenchColumnLayout.Pane?
+    /// Open panes the window has no room for.
+    fileprivate(set) var collapsed: Set<WorkbenchColumnLayout.Pane> = []
 
     init(_ layout: LayoutPreference) {
         fileTree = layout.fileTreeWidth
         assistant = layout.llmPanelWidth
         terminal = layout.terminalHeight
+    }
+
+    /// Opens or closes a pane. One that is open but has no room is not on
+    /// screen, so asking for it brings it up.
+    func toggle(_ pane: WorkbenchColumnLayout.Pane, _ isOpen: inout Bool) {
+        if isOpen, collapsed.contains(pane) {
+            askedFor = pane
+        } else {
+            isOpen.toggle()
+        }
     }
 }
 
@@ -48,7 +62,7 @@ struct WorkbenchColumns<FileTree: View, Assistant: View, Center: View, DebugSide
 
     var body: some View {
         GeometryReader { geometry in
-            let columns = WorkbenchColumnLayout.resolve(containerWidth: geometry.size.width, requested: requested)
+            let columns = WorkbenchColumnLayout.resolve(containerWidth: geometry.size.width, requested: requested, askedFor: sizes.askedFor)
             HStack(alignment: .top, spacing: 0) {
                 if fileTreeOnLeft, let width = columns.width(of: .fileTree) {
                     fileTree.frame(width: width)
@@ -89,6 +103,14 @@ struct WorkbenchColumns<FileTree: View, Assistant: View, Center: View, DebugSide
             // screen instead of sliding under the title bar.
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
             .clipped()
+            .onChange(of: columns.collapsedPanes, initial: true) { sizes.collapsed = columns.collapsedPanes }
+        }
+        .onChange(of: openPanes) { before, now in
+            if let opened = now.subtracting(before).max() {
+                sizes.askedFor = opened
+            } else if let asked = sizes.askedFor, !now.contains(asked) {
+                sizes.askedFor = nil
+            }
         }
     }
 

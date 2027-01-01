@@ -73,7 +73,20 @@ fn clear_preview(app: &App) -> String {
     } else {
         burin_tui_util::localization::translate("every saved session")
     };
-    burin_tui_util::localized_format!("This removes {scope}, plus the spooled tool results, diffs, and prompt history under this project's .burin folder. It cannot be undone. Run /retention clear confirm to proceed.", scope = scope)
+    let question = burin_tui_util::localized_format!(
+        "This removes {scope} in this project, along with {}. It cannot be undone. {} {} Run /retention clear confirm to proceed.",
+        history_retention::cleared_with_sessions(),
+        history_retention::clear_reaches_open_conversations(),
+        history_retention::clear_keeps_checkpoints(),
+        scope = scope
+    );
+    if app.session_id.is_none() {
+        return question;
+    }
+    let kept = burin_tui_util::localization::translate(
+        "The current conversation keeps its files. A file whose name does not say which conversation it belongs to stays if it changed since the current one began.",
+    );
+    format!("{question} {kept}")
 }
 
 fn with_errors(summary: String, errors: &[String]) -> String {
@@ -97,9 +110,21 @@ mod tests {
     fn preview_names_the_live_session_exemption_when_there_is_one() {
         let mut app = App::new();
         app.session_id = None;
-        assert!(clear_preview(&app).starts_with("This removes every saved session, plus"));
+        let preview = clear_preview(&app);
+        assert!(preview.starts_with("This removes every saved session in this project, along"));
+        for named in [
+            "/feedback",
+            "pasted text",
+            "refused edits",
+            "Checkpoints stay",
+        ] {
+            assert!(preview.contains(named), "{named}: {preview}");
+        }
+        assert!(!preview.contains("current"), "{preview}");
         app.session_id = Some("live".to_string());
-        assert!(clear_preview(&app).contains("except the current one"));
+        let preview = clear_preview(&app);
+        assert!(preview.contains("except the current one"), "{preview}");
+        assert!(preview.contains("keeps its files"), "{preview}");
     }
 
     #[test]
@@ -129,6 +154,10 @@ mod tests {
         let spool = project.path().join(".burin/tool-results/old.txt");
         std::fs::create_dir_all(spool.parent().unwrap()).expect("spool directory");
         std::fs::write(&spool, "old output").expect("spool output");
+        // From before the current conversation began.
+        std::fs::File::open(&spool)
+            .and_then(|file| file.set_modified(SystemTime::UNIX_EPOCH))
+            .expect("age the spool");
 
         let mut app = App::new();
         app.project_root = root.clone();

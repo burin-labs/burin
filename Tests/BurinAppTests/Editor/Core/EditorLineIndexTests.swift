@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import SwiftUI
 import XCTest
@@ -59,6 +60,49 @@ final class EditorLineIndexTests: XCTestCase {
         }
     }
 
+    /// Replacing the whole text behind the undo manager left earlier steps
+    /// pointing at the wrong place, so an undo could garble the file.
+    func testAnOutsideChangeIsOneUndoStepBetweenTheOthers() {
+        open("one\n👍 two\nthree\n")
+        // Each edit is an event of its own in the app.
+        undoHost.manager.groupsByEvent = false
+        undoHost.manager.beginUndoGrouping()
+        replace(NSRange(location: 14, length: 0), with: "typed ")
+        undoHost.manager.endUndoGrouping()
+        let typed = textView.string
+        let changed = "a new first line\n" + typed.replacingOccurrences(of: "👍", with: "👎")
+        received = ""
+        undoHost.manager.beginUndoGrouping()
+        coordinator.takeOutsideChange(changed)
+        undoHost.manager.endUndoGrouping()
+        XCTAssertEqual(textView.string, changed)
+        XCTAssertEqual(received, "", "the document already has it")
+        XCTAssertEqual(coordinator.lineIndex.starts, rebuilt())
+
+        undoHost.manager.undo()
+        XCTAssertEqual(textView.string, typed)
+        XCTAssertEqual(received, typed)
+        undoHost.manager.undo()
+        XCTAssertEqual(textView.string, "one\n👍 two\nthree\n")
+        undoHost.manager.redo()
+        undoHost.manager.redo()
+        XCTAssertEqual(textView.string, changed)
+    }
+
+    /// Also in the middle of a drag, when the selection grows with every event.
+    func testAnOutsideChangeKeepsTheSameTextSelected() {
+        open("one\ntwo\nthree\n")
+        for (changed, expected) in [
+            ("a new line\none\ntwo\nthree\n", "two\nth"),
+            ("a new line\none\ntwo\nthree\nmore\n", "two\nth"),
+            ("a new line\none\ntwo more\nthree\nmore\n", "two more\nth")
+        ] {
+            if textView.selectedRange().length == 0 { textView.setSelectedRange(NSRange(location: 4, length: 6)) }
+            coordinator.takeOutsideChange(changed)
+            XCTAssertEqual((textView.string as NSString).substring(with: textView.selectedRange()), expected)
+        }
+    }
+
     func testIndexFollowsSeveralEditsInOneTransaction() {
         open("one\ntwo\nthree\nfour\n")
         textView.textStorage?.beginEditing()
@@ -68,6 +112,153 @@ final class EditorLineIndexTests: XCTestCase {
         XCTAssertEqual(coordinator.currentLineStarts, rebuilt())
         textView.textStorage?.endEditing()
         XCTAssertEqual(coordinator.lineIndex.starts, rebuilt())
+    }
+
+    /// The copy is what gets saved, so it must equal a full conversion after
+    /// every kind of edit, in any order.
+    func testTextCopyMatchesAFullConversionAfterThousandsOfEdits() throws {
+        var random = SeededRandom(state: 20_261_231)
+        let pieces = ["x", "\n", "\r\n", "é", "e\u{301}", "👍", "👩‍👩‍👧", "p\nq\r\n\nr", "日本語\n", "\t}", "\u{FEFF}", "🇫🇷"]
+            + [String(utf16CodeUnits: [0xD83D], count: 1), String(utf16CodeUnits: [0xDC4D], count: 1)]
+        open(String(repeating: "let é = \"👍\"\r\nplain ascii line\n", count: 40))
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        let canPaste = pasteboard.setString("x", forType: .string)
+        XCTAssertTrue(canPaste, "This login has no clipboard, as over ssh. Pasting was not tested; every other edit was.")
+        var counts: [String: Int] = [:]
+        var readsWhileTyping = 0
+        for step in 0..<5_000 {
+            let length = (textView.string as NSString).length
+            let at = Int.random(in: 0...length, using: &random)
+            let span = NSRange(location: at, length: min(length - at, Int.random(in: 0...6, using: &random)))
+            let piece = try XCTUnwrap(pieces.randomElement(using: &random))
+            let reads = coordinator.lineIndex.fullReads
+            let kind: String
+            switch Int.random(in: 0..<100, using: &random) {
+            case ..<50:
+                kind = "type"
+                textView.setSelectedRange(NSRange(location: at, length: 0))
+                textView.insertText("a", replacementRange: NSRange(location: NSNotFound, length: 0))
+            case ..<65:
+                kind = "replace"
+                replace(span, with: piece)
+            case ..<72:
+                kind = "undo"
+                undoHost.manager.undo()
+            case ..<78:
+                kind = "redo"
+                undoHost.manager.redo()
+            case ..<84:
+                kind = "delete"
+                textView.setSelectedRange(span)
+                textView.deleteBackward(nil)
+            case ..<90:
+                kind = "cursors"
+                let spots = Set((0..<4).map { _ in Int.random(in: 0...length, using: &random) }).sorted()
+                textView.setBurinSelectedRanges(spots.map { NSRange(location: $0, length: 0) })
+                textView.insertText(piece, replacementRange: NSRange(location: NSNotFound, length: 0))
+            case ..<94:
+                kind = "paste"
+                guard canPaste else { break }
+                pasteboard.clearContents()
+                pasteboard.setString(piece + "pasted\n" + piece, forType: .string)
+                textView.setSelectedRange(span)
+                XCTAssertTrue(textView.readSelection(from: pasteboard), "the paste was refused")
+            case ..<98:
+                kind = "compose"
+                textView.setSelectedRange(NSRange(location: at, length: 0))
+                let whole = NSRange(location: NSNotFound, length: 0)
+                textView.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: whole)
+                assertCopyIsExact("composing at step \(step)")
+                textView.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0), replacementRange: whole)
+                assertCopyIsExact("composing at step \(step)")
+                textView.insertText("日本", replacementRange: whole)
+            default:
+                kind = "replace all"
+                let all = textView.string.replacingOccurrences(of: "a", with: piece)
+                replace(NSRange(location: 0, length: length), with: String(all.prefix(4_000)))
+            }
+            counts[kind, default: 0] += 1
+            assertCopyIsExact("\(kind) at step \(step)")
+            if kind == "type" { readsWhileTyping += coordinator.lineIndex.fullReads - reads }
+        }
+        XCTAssertEqual(counts.count, 9, "\(counts)")
+        // Only a letter typed inside an emoji needs the text read again.
+        XCTAssertLessThan(readsWhileTyping, (counts["type"] ?? 0) / 10)
+        XCTAssertNil(coordinator.lineIndex.correction(of: received))
+    }
+
+    func testTypingNeverReadsTheWholeTextAgain() {
+        for sample in ["one\ntwo\nthree", "é\n👍 two\nthree"] {
+            open(sample)
+            let reads = coordinator.lineIndex.fullReads
+            for _ in 0..<50 {
+                textView.setSelectedRange(NSRange(location: (textView.string as NSString).length - 2, length: 0))
+                textView.insertText("x\n", replacementRange: NSRange(location: NSNotFound, length: 0))
+                assertCopyIsExact(sample)
+            }
+            XCTAssertEqual(coordinator.lineIndex.fullReads, reads)
+        }
+    }
+
+    /// If the copy ever drifts, the text on screen is what gets saved.
+    func testSavingWritesTheTextOnScreenWhenTheCopyHasDrifted() {
+        open("one\ntwo\n")
+        replace(NSRange(location: 0, length: 0), with: "x")
+        driftSilently(to: "ONE")
+        XCTAssertEqual(coordinator.currentText, "xone\ntwo\n")
+        XCTAssertEqual(coordinator.lineIndex.correction(of: received), "ONEe\ntwo\n")
+        XCTAssertNil(coordinator.lineIndex.correction(of: coordinator.currentText))
+        // A change of length shows up at the next read, without a save.
+        textView.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 3), with: "")
+        XCTAssertEqual(coordinator.currentText, "e\ntwo\n")
+    }
+
+    /// Two panes can show one file. A pane that has drifted must not save its
+    /// text over what was typed in the other.
+    func testOnlyThePaneTheTextCameFromMayCorrectIt() {
+        open("one\ntwo\n")
+        replace(NSRange(location: 0, length: 0), with: "x")
+        driftSilently(to: "ONE")
+        // The other pane has moved the document on; this one is behind.
+        XCTAssertNil(coordinator.lineIndex.correction(of: "xone\ntwo\nnewer"))
+        // Same text again: the document knows which pane it came from.
+        let document = DocumentModel(filePath: "/nonexistent/panes.txt")
+        let otherPane = EditorLineIndex()
+        document.change(to: "a", basedOn: document.content, by: coordinator.lineIndex)
+        XCTAssertTrue(document.textSource === coordinator.lineIndex)
+        document.change(to: "a", basedOn: document.content, by: otherPane)
+        XCTAssertTrue(document.textSource === otherPane)
+        document.change(to: "from an agent", basedOn: document.content)
+        XCTAssertNil(document.textSource)
+    }
+
+    /// The outline moves its symbols by this until the server answers again.
+    func testReportsWhichLineAnEditTouchedAndHowManyItAdded() throws {
+        open("one\ntwo\nthree\nfour\n")
+        _ = coordinator.lineIndex.takeLineChange()
+        for (range, text, line, delta) in [
+            (NSRange(location: 5, length: 0), "x", 1, 0),
+            (NSRange(location: 5, length: 0), "\n\n", 1, 2),
+            (NSRange(location: 0, length: 8), "", 0, -3)
+        ] {
+            replace(range, with: text)
+            let change = try XCTUnwrap(coordinator.lineIndex.takeLineChange())
+            XCTAssertEqual(change.line, line)
+            XCTAssertEqual(change.delta, delta)
+            XCTAssertNil(coordinator.lineIndex.takeLineChange())
+        }
+        replace(NSRange(location: 0, length: 0), with: "a")
+        replace(NSRange(location: 0, length: 0), with: "b")
+        XCTAssertNil(coordinator.lineIndex.takeLineChange(), "two edits have no one line")
+    }
+
+    /// An edit the index never hears about, of the same length.
+    private func driftSilently(to text: String) {
+        textView.delegate = nil
+        textView.textStorage?.delegate = nil
+        textView.textStorage?.replaceCharacters(in: NSRange(location: 0, length: (text as NSString).length), with: text)
     }
 
     func testIndexFollowsTextSetFromTheDocument() {
@@ -138,6 +329,16 @@ final class EditorLineIndexTests: XCTestCase {
         textView.delegate = coordinator
         undoHost.addSubview(textView)
         coordinator.textView = textView
+        coordinator.documentText = content
+        // Read once, so the next edit is applied to the copy already held.
+        XCTAssertEqual(coordinator.currentText, content)
+    }
+
+    private func assertCopyIsExact(_ edit: String, line: UInt = #line) {
+        // String(decoding:) is the reference; the editor has its own conversion.
+        let actual = String(decoding: Array(textView.string.utf16), as: UTF16.self)
+        guard Array(coordinator.currentText.utf8) != Array(actual.utf8) else { return }
+        XCTFail("the copy differs after \(edit)", line: line)
     }
 
     private func replace(_ range: NSRange, with text: String) {
@@ -156,6 +357,18 @@ final class EditorLineIndexTests: XCTestCase {
         XCTAssertEqual(coordinator.lineIndex.starts, rebuilt(), edit, line: line)
         XCTAssertEqual(coordinator.lineIndex.length, (textView.string as NSString).length, edit, line: line)
         XCTAssertEqual(Array(received.utf16), Array(textView.string.utf16), edit, line: line)
+    }
+}
+
+/// The same edits on every run, so a failure can be repeated.
+private struct SeededRandom: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
 }
 

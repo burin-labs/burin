@@ -279,7 +279,7 @@ class GutterView: NSView {
         lastPostedVisibleFilePath = filePath
         NotificationCenter.default.post(
             name: .editorVisibleRangeChanged,
-            object: nil,
+            object: (gutterTextView?.delegate as? NativeCodeEditorView.Coordinator)?.lineIndex,
             userInfo: [
                 "firstLine": first,
                 "lastLine": last,
