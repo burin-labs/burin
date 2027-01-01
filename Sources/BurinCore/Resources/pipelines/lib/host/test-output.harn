@@ -422,7 +422,7 @@ pub fn credited_test_result(
   set_by_person: bool,
 ) -> TestOutputResult? {
   const parsed = parse_test_output(harness, content, exit_code, command)
-  guard parsed?.status == "passed" && exit_code == 0 else {
+  guard parsed != nil && parsed.status == "passed" && exit_code == 0 else {
     return parsed
   }
   const has_summary = test_output_total_or_counts(parsed) > 0
@@ -458,7 +458,7 @@ pub fn printed_failures_outweigh_exit(
   command: string,
   outcome: TestOutputResult?,
 ) -> bool {
-  guard outcome?.status == "failed" && test_output_total_or_counts(outcome) > 0 else {
+  guard outcome != nil && outcome.status == "failed" && test_output_total_or_counts(outcome) > 0 else {
     return false
   }
   return test_credit_refusal(harness, command, true, false) != ""
