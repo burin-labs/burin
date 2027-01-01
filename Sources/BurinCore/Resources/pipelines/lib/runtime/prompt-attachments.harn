@@ -29,7 +29,8 @@ const BRIEFS = {
 /**
  * Places each media type's reading brief before the first attachment of that
  * type. Content with no known typed attachment passes through unchanged; nil
- * stays nil.
+ * stays nil. A message that is tried again arrives as it was stored, with the
+ * briefs of its first turn, so those are replaced rather than repeated.
  */
 pub fn expand_typed_attachments(fs: HarnessFs, content: list?) -> list? {
   if content == nil {
@@ -37,7 +38,8 @@ pub fn expand_typed_attachments(fs: HarnessFs, content: list?) -> list? {
   }
   let expanded = []
   let briefed = {}
-  for block in content {
+  const authored = content.filter({ block -> block?._meta?.burinAttachmentBrief != true })
+  for block in authored {
     const media_type = block?.media_type
     const brief_path = if media_type == nil {
       nil

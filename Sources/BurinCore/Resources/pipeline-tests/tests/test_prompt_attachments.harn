@@ -36,6 +36,14 @@ pipeline test_sketch_attachment_gets_the_reading_brief(harness: Harness) {
   assert_eq(result[1].type, "image", "page images keep their place")
 }
 
+/** A message that is tried again comes back with the brief it was stored with. */
+pipeline test_a_message_tried_again_keeps_one_brief(harness: Harness) {
+  const sketch = {type: "text", text: "{}", media_type: SKETCH_MEDIA_TYPE}
+  const first = expand_typed_attachments(harness.fs, [{type: "text", text: "look"}, sketch])
+  assert_eq(len(first), 3)
+  assert_eq(expand_typed_attachments(harness.fs, first), first)
+}
+
 /**
  * Each attachment kind gets its own brief, once, before its first block; a
  * second kind in the same prompt is not read with the first kind's brief.
