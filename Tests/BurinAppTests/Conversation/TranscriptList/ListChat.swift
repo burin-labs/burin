@@ -153,7 +153,10 @@ final class LateImage: ObservableObject {
     func load() {
         guard !isLoading else { return }
         isLoading = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.delay) { self.isLoaded = true }
+        // Not the main queue: some tests hold that one up.
+        RunLoop.main.add(Timer(timeInterval: Self.delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.isLoaded = true }
+        }, forMode: .common)
     }
 }
 

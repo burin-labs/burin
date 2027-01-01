@@ -184,7 +184,12 @@ final class TranscriptListView: NSScrollView {
                 .frame(width: width, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxHeight: .infinity, alignment: .top)
-                .environment(\.self, environment)
+                .transformEnvironment(\.self) { [environment] own in
+                    // Whether VoiceOver reads is for the host to say. Without that it gets no words.
+                    let isRead = own.accessibilityEnabled
+                    own = environment
+                    own.accessibilityEnabled = isRead
+                }
         )
         host.isDrawnAnew = true
         unmeasured.insert(host.id)
@@ -243,6 +248,7 @@ final class TranscriptListView: NSScrollView {
                 host.isKept = true
             }
             heights[host.id] = height
+            host.isInPlace = true
         }
         stackRows()
     }
@@ -283,6 +289,7 @@ final class TranscriptListView: NSScrollView {
                 continue
             }
             host.removeFromSuperview()
+            host.isInPlace = false
             unmeasured.remove(id)
             if !host.isKept { hosts[id] = nil }
         }
@@ -406,7 +413,7 @@ final class TranscriptListView: NSScrollView {
         // A row that comes in from above may have another height than it had.
         // Hold on to the first one drawn, so the text being read stays still.
         let visible = rows(from: offset, to: contentView.bounds.maxY)
-        let drawn = visible.filter { hosts[rows[$0].id]?.superview != nil && !unmeasured.contains(rows[$0].id) }
+        let drawn = visible.filter { hosts[rows[$0].id]?.isInPlace == true }
         // During a gesture upward, rows come in at the top and can still grow
         // there, such as an image that loads. Hold what was on screen before them.
         let lowest = readsUpward ? drawn.last { tops[$0] >= offset } : nil
@@ -521,6 +528,8 @@ private final class RowHost: NSHostingView<AnyView> {
     let id: String
     /// The list gave it new content or another width since it was last measured.
     var isDrawnAnew = false
+    /// Measured since it came into view, so the reader has seen it where it is.
+    var isInPlace = false
     /// Stays when it leaves the view.
     var isKept = false
     var onUse: (RowHost) -> Void = { _ in }

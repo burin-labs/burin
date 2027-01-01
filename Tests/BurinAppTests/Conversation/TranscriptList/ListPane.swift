@@ -70,11 +70,11 @@ final class ListPane {
 
     /// Until every image that is on its way is there and no row moves any more.
     func wait() {
-        TestWait.until("the images") {
+        TestWait.until("the images", limit: 10) {
             step()
             return !chat.isLoadingAnImage
         }
-        TestWait.steady("the rows") {
+        TestWait.steady("the rows", limit: 10) {
             draw()
             return shown()
         }
