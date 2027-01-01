@@ -145,7 +145,12 @@ async fn turn(answer: Vec<KeyCode>) -> (usize, String) {
                 if app.approval.is_some() {
                     if let Some(keys) = keys.take() {
                         questions += 1;
-                        answer.iter().for_each(|code| press(&keys, *code));
+                        let answer = answer.clone();
+                        // The card ignores keys for its first half second.
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(700)).await;
+                            answer.into_iter().for_each(|code| press(&keys, code));
+                        });
                     }
                 }
                 Ok(())

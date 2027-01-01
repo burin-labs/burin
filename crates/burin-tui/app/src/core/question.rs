@@ -65,6 +65,7 @@ impl App {
             question.push_str("\n\n");
             question.push_str(translate("Several answers are possible, for example 1, 3."));
         }
+        self.keys_ignored_since = Some(tokio::time::Instant::now());
         self.composer_menu = None;
         self.draft_behind_question = Some(std::mem::take(&mut self.composer));
         self.approval = Some(PendingApproval {
