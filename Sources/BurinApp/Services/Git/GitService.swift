@@ -5,6 +5,7 @@
 //  Git integration service using Process to run git commands
 //
 
+import BurinCore
 import Foundation
 import Combine
 import os
@@ -100,6 +101,7 @@ class GitService: ObservableObject {
     // `deinit`, which has exclusive access to the dying instance.
     private nonisolated(unsafe) var refreshTimer: Timer?
     private(set) var projectRoot: String?
+    nonisolated static let needsTrustMessage = String(localized: "Trust this folder to use Git here.")
 
     var hasUncommittedChanges: Bool {
         !changedFiles.isEmpty
@@ -256,10 +258,10 @@ class GitService: ObservableObject {
     }
 
     func runGitWithStatus(_ arguments: [String], at workingDirectory: String) async -> GitProcessResult {
-        guard let executable = await Task.detached(priority: .userInitiated, operation: { WorkspaceGit.executable() }).value else {
+        guard await Task.detached(priority: .userInitiated, operation: { ProjectGit.isAvailable }).value else {
             return GitProcessResult(stdout: "", stderr: WorkspaceGit.unavailableMessage, exitCode: -1)
         }
-        return await Self.runProcess(executable: executable.path, arguments: arguments, workingDirectory: workingDirectory)
+        return await Self.runGit(arguments, at: workingDirectory, openedFolder: projectRoot)
     }
 
     // Plain (nonisolated) deinit on purpose: an `isolated`-annotated deinit routes the final

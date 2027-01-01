@@ -2,10 +2,8 @@
 //  AutoSaveService.swift
 //  burin
 //
-//  Periodically caches unsaved document content to the recovery directory
-//  (~/.burin/unsaved/) so work is preserved if the app crashes or the system
-//  shuts down unexpectedly. Recovery files are written to a side directory —
-//  never to the original file — so user intent is respected.
+//  Decides when CrashCopies copies unsaved text: on a timer, when Burin stops
+//  being the active app, or both. It never writes to the file itself.
 //
 
 import Foundation

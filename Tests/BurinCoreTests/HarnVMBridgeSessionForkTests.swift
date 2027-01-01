@@ -67,6 +67,7 @@ final class HarnVMBridgeSessionForkTests: XCTestCase {
     func testCheckpointLoadOptsInAndAMissingConfirmationSendsNothingFurther() async throws {
         for tracking in [false, true] {
             let fixture = try fixture(checkpointTracking: tracking)
+            WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: fixture.root.path)
             let outcome = try await fixture.bridge.runWorkspaceCheckpoint(
                 .plan(boundaryId: "message-1"), sessionId: "parent-session",
                 pipelinePath: fixture.root.appendingPathComponent("fixture.harn").path,
@@ -173,6 +174,7 @@ final class HarnVMBridgeSessionForkTests: XCTestCase {
     func testLoadsParentBeforeForkAndDoesNotReplayItIntoChild() async throws {
         let fixture = try fixture()
         let bridge = fixture.bridge, root = fixture.root, log = fixture.log
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root.path)
         let notifications = MutexBox(initialState: [String]())
         // Record every notification that arrives, so a parent frame the
         // filter missed shows up here instead of being dropped unseen.

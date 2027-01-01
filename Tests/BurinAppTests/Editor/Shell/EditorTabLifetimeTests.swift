@@ -57,7 +57,7 @@ final class EditorTabLifetimeTests: XCTestCase {
             closedHighlighter = view.editorCoordinator?.highlighter
             let document = try XCTUnwrap(UnsavedChangesManager.shared.openDocuments.first { $0.key.hasSuffix("first.swift") }?.value)
             closedDocument = document
-            document.reloadFromDiskSync()
+            XCTAssertTrue(document.saveNow())
         }
         try open("second.swift")
         settle(3)
@@ -98,7 +98,7 @@ final class EditorTabLifetimeTests: XCTestCase {
         XCTExpectFailure("Each window still replaces the shared list of open files with its own.") {
             XCTAssertEqual(document.content, "let renamed = 1\n")
         }
-        document.reloadFromDiskSync()
+        document.undoManager.undo()
     }
 
     private func path(_ name: String) -> String { directory.appendingPathComponent(name).path }

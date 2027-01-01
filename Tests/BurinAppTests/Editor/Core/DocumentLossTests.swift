@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import BurinCore
 import XCTest
 @testable import BurinApp
 
@@ -203,6 +204,51 @@ final class DocumentLossTests: XCTestCase {
         XCTAssertEqual(editor.view.selectedRange().location, 26, "the caret stays after what was typed")
         XCTAssertTrue(document.hasUnsavedChanges)
         XCTAssertNil(document.conflict)
+    }
+
+    /// The formatter would be the project's own program.
+    func testFormattingOnSaveInAnUntrustedFolderOnlySaves() async throws {
+        let root = url.deletingPathExtension()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let script = root.appendingPathComponent("format.sh"), file = root.appendingPathComponent("file.swift")
+        try "#!/bin/sh\nsed 's/^two$/  two/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n"
+            .write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        try "one\n".write(to: file, atomically: true, encoding: .utf8)
+        document.stopWatching()
+        document = DocumentModel(filePath: file.path)
+
+        let formatter = FormatterService.shared, selection = WorkspaceSelection.shared
+        let before = (formatter.formatOnSave, formatter.formatterConfigs, formatter.trimTrailingWhitespace)
+        let workspace = selection.projectRoot.map { Workspace(primaryPath: $0) }
+        defer {
+            (formatter.formatOnSave, formatter.formatterConfigs, formatter.trimTrailingWhitespace) = before
+            selection.configure(workspace: workspace)
+            WorkspaceTrustStore.shared.forget(projectRoot: root.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        formatter.formatOnSave = true
+        formatter.trimTrailingWhitespace = false
+        formatter.formatterConfigs["swift"] = FormatterConfig(command: script.path)
+        selection.configure(workspace: Workspace(primaryPath: root.path))
+
+        write("one\ntwo\n")
+        let notes = NotificationManager.shared.notifications.count
+        await EditorView().saveWithFormatting(doc: document, path: file.path)
+        XCTAssertEqual(document.content, "one\ntwo\n")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "one\ntwo\n")
+        XCTAssertFalse(document.hasUnsavedChanges)
+        XCTAssertNil(document.lastError)
+        XCTAssertEqual(NotificationManager.shared.notifications.count, notes)
+        document.undoManager.undo()
+        XCTAssertEqual(document.content, "one\n", "the only step is what was typed")
+        XCTAssertFalse(document.undoManager.canUndo)
+        document.undoManager.redo()
+
+        // The same formatter does run once the folder is trusted.
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root.path)
+        await EditorView().saveWithFormatting(doc: document, path: file.path)
+        XCTAssertEqual(document.content, "one\n  two\n")
     }
 
     func testTypedTextWinsWhereTheFormatterChangedTheSamePlace() async throws {
