@@ -13,12 +13,18 @@ import LSPClient
 
 @MainActor
 final class DAPAdapterLaunchTests: XCTestCase {
+    private var folder = ""
+
     override func setUp() async throws {
-        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: "/tmp")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("debug-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        folder = url.path
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: folder)
     }
 
     override func tearDown() async throws {
-        WorkspaceTrustStore.shared.forget(projectRoot: "/tmp")
+        WorkspaceTrustStore.shared.forget(projectRoot: folder)
+        try? FileManager.default.removeItem(atPath: folder)
     }
 
     func testInvalidSavedPrivacyRefusesBeforeReplacingTheActiveDebugSession() async throws {
@@ -85,14 +91,14 @@ final class DAPAdapterLaunchTests: XCTestCase {
         """#
         for rejectedCommand in ["launch", "configurationDone"] {
             let manager = DebugManager.shared
-            let entry = HarnSessionEntry(kind: .debugLaunch, label: "rejected launch", projectRoot: "/tmp")
+            let entry = HarnSessionEntry(kind: .debugLaunch, label: "rejected launch", projectRoot: folder)
             HarnSessionRegistry.shared.register(entry)
             manager.activeDebugSessionId = entry.id
             defer { HarnSessionRegistry.shared.remove(id: entry.id) }
             await manager.startSession(
                 config: DebugAdapterConfig(adapterPath: "/usr/bin/python3", adapterArgs: ["-u", "-c", adapter, rejectedCommand], type: "test"),
-                projectRoot: "/tmp",
-                launchArgs: DebugLaunchConfig(program: "test", args: [], cwd: "/tmp", env: [:], stopOnEntry: false, type: "test")
+                projectRoot: folder,
+                launchArgs: DebugLaunchConfig(program: "test", args: [], cwd: folder, env: [:], stopOnEntry: false, type: "test")
             )
             let terminal = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 HarnSessionRegistry.shared.entry(id: entry.id)?.state == .failed
@@ -112,7 +118,7 @@ final class DAPAdapterLaunchTests: XCTestCase {
 
     func testFailedAdapterStartKeepsItsFailureAfterCleanup() async throws {
         let manager = DebugManager.shared
-        let entry = HarnSessionEntry(kind: .debugLaunch, label: "missing adapter", projectRoot: "/tmp")
+        let entry = HarnSessionEntry(kind: .debugLaunch, label: "missing adapter", projectRoot: folder)
         HarnSessionRegistry.shared.register(entry)
         manager.activeDebugSessionId = entry.id
         defer { HarnSessionRegistry.shared.remove(id: entry.id) }
@@ -120,8 +126,8 @@ final class DAPAdapterLaunchTests: XCTestCase {
         let missing = "/tmp/missing-debug-adapter-\(UUID().uuidString)"
         await manager.startSession(
             config: DebugAdapterConfig(adapterPath: missing, adapterArgs: [], type: "test"),
-            projectRoot: "/tmp",
-            launchArgs: DebugLaunchConfig(program: "test", args: [], cwd: "/tmp", env: [:], stopOnEntry: false, type: "test")
+            projectRoot: folder,
+            launchArgs: DebugLaunchConfig(program: "test", args: [], cwd: folder, env: [:], stopOnEntry: false, type: "test")
         )
 
         let failed = try XCTUnwrap(HarnSessionRegistry.shared.entry(id: entry.id))
@@ -137,7 +143,7 @@ final class DAPAdapterLaunchTests: XCTestCase {
         let manager = DebugManager.shared
         let result = await manager.startForLanguage(
             filePath: "/tmp/__definitely-does-not-exist__.py",
-            projectRoot: "/tmp"
+            projectRoot: folder
         )
         if case .fileUnreadable = result {
             // ok

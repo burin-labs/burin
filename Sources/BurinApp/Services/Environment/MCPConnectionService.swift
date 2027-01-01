@@ -31,10 +31,8 @@ private func runHarnCLI(
 }
 
 @MainActor
-func harnLaunchContext(projectRoot explicitProjectRoot: String? = nil) -> HarnLaunchContext {
-    let projectRoot = explicitProjectRoot.mcpNilIfBlank
-        ?? ProjectStateManager.shared.projectRoot.mcpNilIfBlank
-        ?? NSHomeDirectory()
+func harnLaunchContext(projectRoot requestedRoot: String) -> HarnLaunchContext {
+    let projectRoot = requestedRoot.mcpNilIfBlank ?? NSHomeDirectory()
     var environment = ProcessInfo.processInfo.environment
     for (key, value) in HarnVMBridge.runtimeEnvironment(projectRoot: projectRoot) {
         environment[key] = value
@@ -60,7 +58,7 @@ func harnLaunchContext(projectRoot explicitProjectRoot: String? = nil) -> HarnLa
 /// hardcoded fallback: any failure to find the binary, run it, or decode
 /// its output simply leaves the list empty.
 @MainActor
-func fetchMCPPresetCatalog(projectRoot: String? = nil) async -> [PreconfiguredMCPServer] {
+func fetchMCPPresetCatalog(projectRoot: String) async -> [PreconfiguredMCPServer] {
     let context = harnLaunchContext(projectRoot: projectRoot)
     guard !context.binaryPath.isEmpty else {
         mcpConnectionLogger.error("harn binary not found; preconfigured MCP server list will be empty.")
@@ -97,12 +95,14 @@ final class MCPConnectionService: ObservableObject {
     @Published private(set) var connectorRecoveryError: String?
     @Published private(set) var connectorSetupPresentations: [String: ConnectorSetupPresentation] = [:]
 
-    private let mcpStore = MCPConfigStore.shared
+    private let mcpStore: MCPConfigStore
     private var pendingAuthorizations: [String: PendingHarnAuthorization] = [:]
     private var pendingConnectorCredentialAccounts: [String: ConnectorCredentialAccount] = [:]
     private var activeConnectorSetups: Set<String> = []
 
-    private init() {}
+    init(mcpStore: MCPConfigStore = .shared) {
+        self.mcpStore = mcpStore
+    }
 
     func updateConnectorSetupPresentation(_ presentation: ConnectorSetupPresentation) {
         connectorSetupPresentations[presentation.connector] = presentation
@@ -155,14 +155,16 @@ final class MCPConnectionService: ObservableObject {
 
     var localRedirectURI: String { Self.localRedirectURI }
 
-    func refreshStatuses() async {
-        await migrateLegacyTokensIfNeeded()
-        for server in mcpStore.servers where server.transport == .http {
-            await refreshStatus(for: server)
+    func refreshStatuses(projectRoot: String) async {
+        await migrateLegacyTokensIfNeeded(projectRoot: projectRoot)
+        for server in mcpStore.servers(for: projectRoot) where server.transport == .http {
+            await refreshStatus(for: server, projectRoot: projectRoot)
         }
     }
 
-    func refreshCatalog(projectRoot: String?) async {
+    /// Reloads the tool list Settings shows, while it shows `projectRoot`.
+    func refreshCatalog(projectRoot: String) async {
+        guard mcpStore.shownProject == projectRoot else { return }
         catalogIsLoading = true
         catalogError = nil
         defer { catalogIsLoading = false }
@@ -179,8 +181,11 @@ final class MCPConnectionService: ObservableObject {
                 environment: context.environment
             )
             defer { client.close() }
-            catalog = try await client.catalog(params: params)
+            let loaded = try await client.catalog(params: params)
+            guard mcpStore.shownProject == projectRoot else { return }
+            catalog = loaded
         } catch {
+            guard mcpStore.shownProject == projectRoot else { return }
             catalog = .empty
             catalogError = error.localizedDescription
         }
@@ -191,7 +196,7 @@ final class MCPConnectionService: ObservableObject {
         kind: MCPItemKind,
         name: String,
         enabled: Bool,
-        projectRoot: String?
+        projectRoot: String
     ) async {
         do {
             try mcpStore.setUserItemEnabled(
@@ -203,7 +208,7 @@ final class MCPConnectionService: ObservableObject {
         }
     }
 
-    func discoverServer(url: String, projectRoot: String? = nil) async throws -> HarnMCPDiscoveryDescriptor {
+    func discoverServer(url: String, projectRoot: String) async throws -> HarnMCPDiscoveryDescriptor {
         guard let url = url.mcpNilIfBlank else {
             throw MCPConnectionError.invalidACPResponse(SettingsL10n.MCP.invalidServerURL)
         }
@@ -226,7 +231,7 @@ final class MCPConnectionService: ObservableObject {
         return descriptor
     }
 
-    func refreshConnectorRecovery(projectRoot: String?) async {
+    func refreshConnectorRecovery(projectRoot: String) async {
         let context = harnLaunchContext(projectRoot: projectRoot)
         let package: HarnConnectorRuntimePackage
         do {
@@ -276,7 +281,7 @@ final class MCPConnectionService: ObservableObject {
 
     func connectorSetupPlan(
         connector: String,
-        projectRoot: String?
+        projectRoot: String
     ) async throws -> HarnConnectorSetupPlan {
         let context = harnLaunchContext(projectRoot: projectRoot)
         guard !context.binaryPath.isEmpty else {
@@ -309,8 +314,9 @@ final class MCPConnectionService: ObservableObject {
 
 extension MCPConnectionService {
 
-    func connect(_ preconfigured: PreconfiguredMCPServer) async {
-        var server = mcpStore.server(named: preconfigured.id, transport: .http) ?? MCPServerConfig()
+    func connect(_ preconfigured: PreconfiguredMCPServer, projectRoot: String) async {
+        var server = mcpStore.server(named: preconfigured.id, transport: .http)
+            .flatMap { mcpStore.isUserConfigured($0) ? $0 : nil } ?? MCPServerConfig()
         server.name = preconfigured.id
         server.displayName = preconfigured.name
         server.transport = .http
@@ -318,17 +324,17 @@ extension MCPConnectionService {
         server.oauthScopes = preconfigured.scopes ?? server.oauthScopes
         server.clientId = preconfigured.clientId ?? server.clientId
         server.isPreconfigured = true
-        mcpStore.upsertServer(server, persistAsUser: true)
-        await connect(server)
+        mcpStore.saveUserServer(server, projectRoot: projectRoot)
+        await connect(server, projectRoot: projectRoot)
     }
 
-    func connect(_ server: MCPServerConfig) async {
+    func connect(_ server: MCPServerConfig, projectRoot: String) async {
         guard server.transport == .http else { return }
         guard let serverURL = server.url.mcpNilIfBlank else {
-            updateError(serverName: server.name, message: SettingsL10n.MCP.invalidServerURL)
+            updateError(serverName: server.name, projectRoot: projectRoot, message: SettingsL10n.MCP.invalidServerURL)
             return
         }
-        closePendingAuthorization(for: server.name)
+        closePendingAuthorization(for: server.name, projectRoot: projectRoot)
 
         var connecting = server
         connecting.url = serverURL
@@ -336,10 +342,10 @@ extension MCPConnectionService {
         connecting.statusMessage = SettingsL10n.MCP.openingBrowserAuthorization
         connecting.lastError = nil
         connecting.identityString = nil
-        mcpStore.upsertServer(connecting)
+        mcpStore.updateShownServer(connecting, projectRoot: projectRoot)
 
         do {
-            let context = harnLaunchContext()
+            let context = harnLaunchContext(projectRoot: projectRoot)
             guard !context.binaryPath.isEmpty else {
                 throw MCPConnectionError.harnBinaryNotFound
             }
@@ -348,7 +354,7 @@ extension MCPConnectionService {
                 projectRoot: context.projectRoot,
                 environment: context.environment
             )
-            let clientSecret = try mcpStore.clientSecret(for: connecting, projectRoot: context.projectRoot)
+            let clientSecret = try mcpStore.clientSecret(for: connecting, projectRoot: projectRoot)
             let authorization = try await client.authorize(
                 serverURL: serverURL,
                 redirectURI: localRedirectURI,
@@ -362,6 +368,7 @@ extension MCPConnectionService {
             }
             pendingAuthorizations[authorization.state] = PendingHarnAuthorization(
                 serverName: connecting.name,
+                projectRoot: projectRoot,
                 client: client
             )
             guard NSWorkspace.shared.open(authorizeURL) else {
@@ -369,12 +376,12 @@ extension MCPConnectionService {
                 client.close()
                 throw MCPConnectionError.processLaunchFailed("Failed to open the browser authorization URL.")
             }
-            updateServer(named: connecting.name) {
+            updateServer(named: connecting.name, projectRoot: projectRoot) {
                 $0.connectionState = .connecting
                 $0.statusMessage = SettingsL10n.MCP.waitingForBrowserAuthorization
             }
         } catch {
-            updateError(serverName: connecting.name, message: error.localizedDescription)
+            updateError(serverName: connecting.name, projectRoot: projectRoot, message: error.localizedDescription)
         }
     }
 
@@ -387,7 +394,8 @@ extension MCPConnectionService {
     /// avoid a popup storm, and every row updates live through the existing
     /// per-server `connectionState`. Returns the number of servers started.
     @discardableResult
-    func connectAll() async -> Int {
+    func connectAll(projectRoot: String) async -> Int {
+        guard mcpStore.shownProject == projectRoot else { return 0 }
         let pending = mcpStore.servers.filter { server in
             server.transport == .http
                 && server.url.mcpNilIfBlank != nil
@@ -395,20 +403,20 @@ extension MCPConnectionService {
                 && server.connectionState != .connecting
         }
         for server in pending {
-            await connect(server)
+            await connect(server, projectRoot: projectRoot)
         }
         return pending.count
     }
 
-    func disconnect(_ server: MCPServerConfig) async {
+    func disconnect(_ server: MCPServerConfig, projectRoot: String) async {
         if server.transport == .stdio {
             mcpStore.removeServer(id: server.id)
             return
         }
 
-        closePendingAuthorization(for: server.name)
+        closePendingAuthorization(for: server.name, projectRoot: projectRoot)
         if let url = server.url.mcpNilIfBlank {
-            let context = harnLaunchContext()
+            let context = harnLaunchContext(projectRoot: projectRoot)
             let result = await runHarnCLI(
                 arguments: ["mcp", "logout", "--url", url],
                 projectRoot: context.projectRoot,
@@ -430,7 +438,7 @@ extension MCPConnectionService {
         updated.negotiatedProtocolVersion = nil
         updated.tokenExpiresAt = nil
         updated.identityString = nil
-        mcpStore.upsertServer(updated)
+        mcpStore.updateShownServer(updated, projectRoot: projectRoot)
     }
 
     func handleOAuthCallback(url: URL) async -> Bool {
@@ -445,7 +453,7 @@ extension MCPConnectionService {
 
         if let error = components?.queryItems?.first(where: { $0.name == "error" })?.value {
             pending.client.close()
-            updateError(serverName: pending.serverName, message: error)
+            updateError(serverName: pending.serverName, projectRoot: pending.projectRoot, message: error)
             return true
         }
 
@@ -454,22 +462,21 @@ extension MCPConnectionService {
             pending.client.close()
             updateConnected(
                 serverName: pending.serverName,
+                projectRoot: pending.projectRoot,
                 expiresAt: completion.expiresAt,
                 identity: completion.displayIdentity
             )
         } catch {
             pending.client.close()
-            updateError(serverName: pending.serverName, message: error.localizedDescription)
+            updateError(serverName: pending.serverName, projectRoot: pending.projectRoot, message: error.localizedDescription)
         }
         return true
     }
 
-    func runtimeServerConfigs(projectRoot: String? = nil) async -> [RuntimeServerConfig] {
-        mcpStore.servers.compactMap { server -> RuntimeServerConfig? in
+    /// The servers a turn in `projectRoot` may use, read when it asks.
+    func runtimeServerConfigs(projectRoot: String) -> [RuntimeServerConfig] {
+        mcpStore.servers(for: projectRoot).compactMap { server -> RuntimeServerConfig? in
             if server.transport == .stdio {
-                let arguments = projectRoot.map {
-                    MCPFilesystemConfig.normalizedArguments(server.arguments, projectRoot: $0)
-                } ?? server.arguments
                 let configuredCommand = server.command.trimmingCharacters(in: .whitespacesAndNewlines)
                 let command: String
                 if configuredCommand == "harn" {
@@ -482,9 +489,9 @@ extension MCPConnectionService {
                     name: server.name,
                     transport: .stdio,
                     command: command,
-                    arguments: arguments,
+                    arguments: server.arguments,
                     environment: server.environmentVariables,
-                    workingDirectory: projectRoot?.mcpNilIfBlank,
+                    workingDirectory: projectRoot.mcpNilIfBlank,
                     eagerSchemas: server.eagerSchemas,
                     url: "",
                     protocolVersion: effectiveProtocolVersion(for: server)
@@ -506,12 +513,12 @@ extension MCPConnectionService {
         }
     }
 
-    private func refreshStatus(for server: MCPServerConfig) async {
+    private func refreshStatus(for server: MCPServerConfig, projectRoot: String) async {
         guard let url = server.url.mcpNilIfBlank else {
-            updateError(serverName: server.name, message: SettingsL10n.MCP.invalidServerURL)
+            updateError(serverName: server.name, projectRoot: projectRoot, message: SettingsL10n.MCP.invalidServerURL)
             return
         }
-        let context = harnLaunchContext()
+        let context = harnLaunchContext(projectRoot: projectRoot)
         let result = await runHarnCLI(
             arguments: ["mcp", "status", "--url", url, "--json"],
             projectRoot: context.projectRoot,
@@ -527,7 +534,7 @@ extension MCPConnectionService {
             updated.lastError = updated.statusMessage
             updated.tokenExpiresAt = nil
             updated.identityString = nil
-            mcpStore.upsertServer(updated)
+            mcpStore.updateShownServer(updated, projectRoot: projectRoot)
             return
         }
 
@@ -541,20 +548,23 @@ extension MCPConnectionService {
             updated.lastError = updated.statusMessage
             updated.tokenExpiresAt = nil
             updated.identityString = nil
-            mcpStore.upsertServer(updated)
+            mcpStore.updateShownServer(updated, projectRoot: projectRoot)
             return
         }
 
-        mcpStore.upsertServer(MCPConnectionStatusMapper.apply(status: status, to: updated))
+        mcpStore.updateShownServer(
+            MCPConnectionStatusMapper.apply(status: status, to: updated),
+            projectRoot: projectRoot
+        )
     }
 
-    private func migrateLegacyTokensIfNeeded() async {
-        for server in mcpStore.servers where server.transport == .http {
-            await migrateLegacyTokenIfNeeded(for: server)
+    private func migrateLegacyTokensIfNeeded(projectRoot: String) async {
+        for server in mcpStore.servers(for: projectRoot) where server.transport == .http {
+            await migrateLegacyTokenIfNeeded(for: server, projectRoot: projectRoot)
         }
     }
 
-    private func migrateLegacyTokenIfNeeded(for server: MCPServerConfig) async {
+    private func migrateLegacyTokenIfNeeded(for server: MCPServerConfig, projectRoot: String) async {
         let account = legacyLocalTokenAccount(for: server.name)
         guard let encoded = await BurinCredentialClient.shared.get(account),
               let data = encoded.data(using: .utf8) else {
@@ -564,17 +574,17 @@ extension MCPConnectionService {
         do {
             token = try JSONDecoder().decode(LegacyLocalOAuthToken.self, from: data)
         } catch {
-            updateError(serverName: server.name, message: "Failed to decode saved MCP token: \(error.localizedDescription)")
+            updateError(serverName: server.name, projectRoot: projectRoot, message: "Failed to decode saved MCP token: \(error.localizedDescription)")
             return
         }
         let serverURL = server.url.mcpNilIfBlank ?? token.resource
         guard serverURL.mcpNilIfBlank != nil else {
-            updateError(serverName: server.name, message: SettingsL10n.MCP.invalidServerURL)
+            updateError(serverName: server.name, projectRoot: projectRoot, message: SettingsL10n.MCP.invalidServerURL)
             return
         }
 
         do {
-            let context = harnLaunchContext()
+            let context = harnLaunchContext(projectRoot: projectRoot)
             guard !context.binaryPath.isEmpty else {
                 throw MCPConnectionError.harnBinaryNotFound
             }
@@ -588,11 +598,12 @@ extension MCPConnectionService {
             await BurinCredentialClient.shared.delete(account)
             updateConnected(
                 serverName: server.name,
+                projectRoot: projectRoot,
                 expiresAt: imported.expiresAt ?? token.expiresAt,
                 identity: imported.displayIdentity
             )
         } catch {
-            updateError(serverName: server.name, message: "Failed to migrate saved MCP token into Harn: \(error.localizedDescription)")
+            updateError(serverName: server.name, projectRoot: projectRoot, message: "Failed to migrate saved MCP token into Harn: \(error.localizedDescription)")
         }
     }
 
@@ -605,8 +616,13 @@ extension MCPConnectionService {
         return HarnProtocolConstants.mcpProtocolVersion
     }
 
-    private func updateConnected(serverName: String, expiresAt: Date?, identity: String? = nil) {
-        updateServer(named: serverName) {
+    private func updateConnected(
+        serverName: String,
+        projectRoot: String,
+        expiresAt: Date?,
+        identity: String? = nil
+    ) {
+        updateServer(named: serverName, projectRoot: projectRoot) {
             $0.isOAuthConnected = true
             $0.connectionState = .connected
             $0.statusMessage = SettingsL10n.MCP.connectedLocally
@@ -616,8 +632,8 @@ extension MCPConnectionService {
         }
     }
 
-    private func updateError(serverName: String, message: String) {
-        updateServer(named: serverName) {
+    private func updateError(serverName: String, projectRoot: String, message: String) {
+        updateServer(named: serverName, projectRoot: projectRoot) {
             $0.connectionState = .error
             $0.statusMessage = message
             $0.lastError = message
@@ -627,19 +643,23 @@ extension MCPConnectionService {
         }
     }
 
-    private func updateServer(named serverName: String, _ mutate: (inout MCPServerConfig) -> Void) {
+    private func updateServer(
+        named serverName: String,
+        projectRoot: String,
+        _ mutate: (inout MCPServerConfig) -> Void
+    ) {
         guard var server = mcpStore.server(named: serverName, transport: .http) else { return }
         mutate(&server)
-        mcpStore.upsertServer(server)
+        mcpStore.updateShownServer(server, projectRoot: projectRoot)
     }
 
     private func legacyLocalTokenAccount(for serverName: String) -> String {
         "\(legacyLocalTokenAccountPrefix)\(serverName)"
     }
 
-    private func closePendingAuthorization(for serverName: String) {
+    private func closePendingAuthorization(for serverName: String, projectRoot: String) {
         let states = pendingAuthorizations.compactMap { entry in
-            entry.value.serverName == serverName ? entry.key : nil
+            entry.value.serverName == serverName && entry.value.projectRoot == projectRoot ? entry.key : nil
         }
         for state in states {
             pendingAuthorizations.removeValue(forKey: state)?.client.close()
@@ -649,6 +669,7 @@ extension MCPConnectionService {
 
 private struct PendingHarnAuthorization {
     let serverName: String
+    let projectRoot: String
     let client: HarnMCPAuthACPClient
 }
 

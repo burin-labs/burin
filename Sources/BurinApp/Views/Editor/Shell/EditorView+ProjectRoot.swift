@@ -25,7 +25,6 @@ extension EditorView {
         if trustLevel.allowsProjectCapabilities {
             WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
         }
-        MCPConfigStore.shared.loadFromConfigFile(projectRoot: root, workspaceTrust: trustLevel)
         await ChatHistoryService.shared.configure(projectRoot: root)
         guard fileSystem.workspace?.primary.path == root,
               ChatHistoryService.shared.projectRoot == root else { return }
