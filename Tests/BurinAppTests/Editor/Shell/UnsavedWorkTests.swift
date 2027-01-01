@@ -455,10 +455,13 @@ final class UnsavedWorkTests: XCTestCase {
     }
 
     private func open(_ project: String) throws -> TestWindow {
+        // A window takes requests from outside once it has started. Wait for
+        // that: a slow one would do so after the next, and get its files.
+        SystemIntegrationActionHandler.shared.unregister()
         let window = TestWindow()
         windows.append(window)
-        wait { window.services.window != nil }
-        XCTAssertTrue(window.files.openFolder(at: path(project)))
+        wait { SystemIntegrationActionHandler.shared.handle(.openProject(path: self.path(project))) }
+        XCTAssertNotNil(window.services.window)
         wait { window.services.conversation.projectRoot == self.path(project) }
         XCTAssertEqual(window.services.conversation.projectRoot, path(project))
         settle(1)

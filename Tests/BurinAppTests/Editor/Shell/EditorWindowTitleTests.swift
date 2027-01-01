@@ -136,7 +136,7 @@ final class EditorWindowTitleTests: XCTestCase {
         let services = EditorServices()
         let window = openWindow(services)
         waitUntilOpened(project, services)
-        XCTAssertTrue(SystemIntegrationActionHandler.shared.handle(.openProject(path: other.path)))
+        ask(.openProject(path: other.path))
         waitUntilOpened(other, services)
         setAgentMode(false)
         expectTitle("\(other.lastPathComponent) \u{2014} four.txt", in: window, "the other project")
@@ -152,7 +152,7 @@ final class EditorWindowTitleTests: XCTestCase {
         let window = openWindow(services)
         waitUntilOpened(project, services)
         let file = other.appendingPathComponent("five.txt").path
-        XCTAssertTrue(SystemIntegrationActionHandler.shared.handle(.openFile(path: file, projectPath: other.path)))
+        ask(.openFile(path: file, projectPath: other.path))
         waitUntilOpened(other, services)
         expectTitle("\(other.lastPathComponent) \u{2014} five.txt", in: window, "the file asked for")
         XCTAssertEqual(openFiles(), ["five.txt", "four.txt"])
@@ -192,7 +192,14 @@ final class EditorWindowTitleTests: XCTestCase {
         opened[0].documents.all.keys.map { ($0 as NSString).lastPathComponent }.sorted()
     }
 
+    /// Asks the newest window, once it takes requests from outside.
+    private func ask(_ action: SystemIntegrationAction) {
+        XCTAssertTrue(wait(600) { SystemIntegrationActionHandler.shared.handle(action) })
+    }
+
     private func openWindow(_ services: EditorServices = EditorServices()) -> TitleWindow {
+        // Not the window of the test before.
+        SystemIntegrationActionHandler.shared.unregister()
         let hosting = NSHostingView(rootView: EditorView(
             initialProjectPath: project.path, launchOptions: FirstRunLaunchOptions(arguments: []), services: services
         ))
