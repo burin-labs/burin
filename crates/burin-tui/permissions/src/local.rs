@@ -498,11 +498,14 @@ pub fn run_trust(project_root: &str, args: &ActionArgs) -> Result<String> {
     Ok(trust_state_sentence(project_root, read_only))
 }
 
+/// What a folder that isn't trusted may and may not do. Both apps show this text.
+pub const READ_ONLY_UNTIL_TRUSTED: &str = "Until you trust it, Burin can read and search it, but doesn't map the project, run anything from it or take instructions from it. Its .env, model settings and skills are not used.";
+
 /// One sentence for "can the agent change anything here", used by `/trust` and
 /// by the session-open banner so both surfaces say the same thing.
 pub fn trust_state_sentence(project_root: &str, read_only: bool) -> String {
     if read_only {
-        format!("{project_root} is read-only. Until you trust it, Burin can read and search it, but doesn't map the project, run anything from it or take instructions from it. Its .env, model settings and skills are not used. Run /trust to change that.")
+        format!("{project_root} is read-only. {READ_ONLY_UNTIL_TRUSTED} Run /trust to change that.")
     } else {
         format!("{project_root} is trusted — the agent can edit files and run commands here.")
     }
