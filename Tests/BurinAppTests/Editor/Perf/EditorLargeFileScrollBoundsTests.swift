@@ -12,6 +12,9 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         let header = String(repeating: "// Copyright 2026 The Authors. Licensed under the Apache License 2.0.\r\n", count: 4)
         let body = (1...20_000).map { "export const v\($0) = {\r\n\tlabel: \"café 🚀\",\r\n};\r\n" }.joined()
         let harness = EditorLargeFileHarness(content: header + body, language: "typescript")
+        // Only an editor in a window tells where its caret is.
+        harness.installOffscreenWindow()
+        defer { harness.closeHostWindow() }
         let starts = NativeEditorSelectionEngine.lineStarts(in: harness.textView.string as NSString)
         XCTAssertEqual(harness.coordinator.effectiveIndent, "\t", "Tab inserts the file's own indent")
 
