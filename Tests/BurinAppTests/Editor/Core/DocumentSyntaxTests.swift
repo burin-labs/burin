@@ -76,6 +76,7 @@ final class DocumentSyntaxTests: XCTestCase {
         other.services.documents.close(window.path("only.c"))
         window.closeKeepingFiles()
         TestWait.until("the closed window's tree freed") { !hasTree(trees[0]) }
+        waitForHiddenTime(1)
         XCTAssertTrue(hasTree(trees[1]), "the other window lost its tree")
     }
 
@@ -301,20 +302,14 @@ final class DocumentSyntaxTests: XCTestCase {
         func show(in pane: NSObject) {
             XCTAssertNotNil(syntax.spans(for: code, language: "c", in: NSRange(location: 0, length: 5), viewer: pane))
         }
-        // Set after the syntax sets its own, so it ends later.
-        func waitForHiddenTime() {
-            var isOver = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { isOver = true }
-            TestWait.until("the hidden time over") { isOver }
-        }
         panes.forEach(show)
         syntax.removeViewer(panes[0])
-        waitForHiddenTime()
+        waitForHiddenTime(0.05)
         XCTAssertTrue(hasTree(syntax), "the other pane lost its colors' tree")
-        // Closed and shown again at once, as a split does.
+        // Closed and opened again at once. The new editor has asked for no colors yet.
         syntax.removeViewer(panes[1])
-        show(in: panes[0])
-        waitForHiddenTime()
+        syntax.prepare(code, language: "c", viewer: panes[0])
+        waitForHiddenTime(0.05)
         XCTAssertTrue(hasTree(syntax), "the file shown again lost its tree")
         XCTAssertEqual(fullParses(of: code), 1)
         syntax.removeViewer(panes[0])
@@ -350,6 +345,13 @@ final class DocumentSyntaxTests: XCTestCase {
     }
 
     // MARK: -
+
+    /// Set after the syntax sets its own timer, so it ends later.
+    private func waitForHiddenTime(_ time: TimeInterval) {
+        var isOver = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + time) { isOver = true }
+        TestWait.until("the hidden time over") { isOver }
+    }
 
     private func hasTree(_ syntax: DocumentSyntax) -> Bool {
         let answer = MutexBox<Bool?>(initialState: nil)

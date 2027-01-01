@@ -55,9 +55,10 @@ final class DocumentSyntax {
 
     deinit { worker.freeTree() }
 
-    /// Starts on a file that is about to be shown.
-    func prepare(_ text: String, language: String) {
+    /// Starts on a file that `viewer` is about to show.
+    func prepare(_ text: String, language: String, viewer: AnyObject) {
         guard MultiLanguageHighlighter.hasHighlighting(for: language) else { return }
+        viewers.add(viewer)
         hasTree = true
         worker.queue.async { [worker] in _ = worker.spans(for: text, language: language, in: NSRange(location: 0, length: 1)) }
     }

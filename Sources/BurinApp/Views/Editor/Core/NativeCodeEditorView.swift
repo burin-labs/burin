@@ -69,9 +69,10 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var lineIndex = EditorLineIndex()
 
     func makeCoordinator() -> Coordinator {
+        let coordinator = Coordinator(text: $text, gutterData: gutterData, syntax: syntax, lineIndex: lineIndex)
         // By the time the view is on screen a small file is parsed.
-        syntax.prepare(text, language: language)
-        return Coordinator(text: $text, gutterData: gutterData, syntax: syntax, lineIndex: lineIndex)
+        syntax.prepare(text, language: language, viewer: coordinator)
+        return coordinator
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
