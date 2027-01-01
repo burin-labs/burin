@@ -11,6 +11,9 @@ final class CommandFailureTests: XCTestCase {
     /// Keeps a sheet instead of showing it.
     private final class SheetWindow: NSWindow {
         var shownSheet: NSWindow?
+        /// SwiftUI opens a sheet only in a window that says it is visible.
+        var saysItIsVisible = false
+        override var isVisible: Bool { saysItIsVisible || super.isVisible }
         override func beginSheet(_ sheetWindow: NSWindow, completionHandler: ((NSApplication.ModalResponse) -> Void)?) {
             shownSheet = sheetWindow
         }
@@ -103,6 +106,53 @@ final class CommandFailureTests: XCTestCase {
         HoverTooltipWindow.showAnswer("No definition found", of: text)
         XCTAssertNotNil(HoverTooltipWindow.current)
         TestWait.until("the answer closed") { HoverTooltipWindow.current == nil }
+    }
+
+    func testAnAnswerFindsTheEditorWithoutTheKeyboard() {
+        let editor = NativeEditorTextView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        let field = NSTextField(frame: CGRect(x: 0, y: 200, width: 300, height: 20))
+        open(Color.clear)
+        let content = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 220))
+        content.addSubview(field)
+        window.contentView = content
+        XCTAssertNil(HoverTooltipWindow.editor(in: window))
+        content.addSubview(editor)
+        window.makeFirstResponder(field)
+        XCTAssertTrue(HoverTooltipWindow.editor(in: window) === editor)
+    }
+
+    /// Before, it only raised the number at the bell.
+    func testRunWithoutAConfigurationOpensTheWindowThatMakesOne() {
+        let environment = ["BURIN_UI_AUTOMATION": "1", "BURIN_UI_TEST_PROJECT_PATH": folder.path]
+        let saved = ProcessInfo.processInfo.environment
+        let manager = RunConfigurationManager.shared
+        let (configurations, selected) = (manager.configurations, manager.selectedConfigId)
+        for (key, value) in environment { setenv(key, value, 1) }
+        defer {
+            manager.configurations = configurations
+            manager.selectedConfigId = selected
+            for key in environment.keys {
+                if let value = saved[key] { setenv(key, value, 1) } else { unsetenv(key) }
+            }
+        }
+        let fileSystem = FileSystemModel()
+        open(EditorView(
+            initialProjectPath: folder.path, launchOptions: FirstRunLaunchOptions(arguments: [], welcomesNewUsers: false),
+            services: EditorServices(), fileSystem: fileSystem
+        ))
+        TestWait.until("the project open") { fileSystem.rootPath != nil }
+        TestWait.steady("the window's texts", turns: 30) { texts() }
+        manager.configurations = []
+        window.shownSheet = nil
+        window.saysItIsVisible = true
+
+        NotificationCenter.default.post(name: .runSelectedConfiguration, object: nil)
+
+        TestWait.until("the window with the run configurations") {
+            guard let content = window.shownSheet?.contentView else { return false }
+            content.layoutSubtreeIfNeeded()
+            return !AccessibilityProbe.elements(L10n.RunConfigurations.add, in: content).isEmpty
+        }
     }
 
     private func open(_ view: some View) {

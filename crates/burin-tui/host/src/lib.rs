@@ -1135,17 +1135,11 @@ impl BurinHostResponder {
                 {
                     (observer.0)(question);
                 }
-                // Model-facing guidance: ask_user has no interactive UI here, so
-                // it never blocks — it returns immediate best-effort guidance the
-                // agent treats as permission to proceed with a stated assumption.
-                // The two variants differ only in why no human answered; the
-                // interactive-present branch must NOT claim "no human is present".
-                let message = if self.config.interactive_user_present {
-                    "No interactive ask_user prompt UI is available in this TUI session. Proceed best-effort with a reasonable assumption, and mention that assumption if it affects the result."
-                } else {
+                // Nobody can answer here: the interactive app takes questions
+                // off the wire before they reach this responder.
+                HostResponse::Ok(json!(
                     "No human is present in this headless run. Proceed best-effort with a reasonable assumption, and mention that assumption if it affects the result."
-                };
-                HostResponse::Ok(json!(message))
+                ))
             }
             _ => unsupported_host_call(&format!("interaction.{op}")),
         }

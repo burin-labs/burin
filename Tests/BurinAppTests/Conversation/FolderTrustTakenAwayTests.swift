@@ -331,7 +331,7 @@ final class FolderTrustTakenAwayTests: XCTestCase {
         let folder = project("one")
         try "text".write(to: folder.appendingPathComponent("old.txt"), atomically: true, encoding: .utf8)
         let files = CoreToolExecutor(projectRoot: folder.path)
-        files.trashHandler = { try FileManager.default.removeItem(at: $0) }
+        files.trashHandler = { try FileManager.default.removeItem(at: $0); return nil }
         let reply = try await reply(in: "one", trusting: true, files: files)
         let before = try FileManager.default.subpathsOfDirectory(atPath: folder.path).sorted()
         let told = MutexBox(initialState: 0)

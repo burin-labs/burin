@@ -90,7 +90,13 @@ final class EditorKeyboardTests: XCTestCase {
         try chooseInSidebar("third.go")
         TestWait.until("the preview tab replaced") { self.frameOfTab("other.go") == nil }
 
-        try send([.leftMouseDown, .leftMouseUp], toTab: "third.go", clicks: 2)
+        for _ in 1...2 { try click("third.go") }
+        try chooseInSidebar("other.go")
+        TestWait.until("the tab replaced after two separate clicks") { self.frameOfTab("third.go") == nil }
+        try chooseInSidebar("third.go")
+        // A slow double click. System Settings decides how slow one may be, and
+        // the event says whether this is one.
+        try send([.leftMouseDown, .leftMouseUp], toTab: "third.go", clicks: 2, apart: 0.5)
         try chooseInSidebar("other.go")
         XCTAssertNotNil(frameOfTab("third.go"), "the double click did not keep the tab")
     }
@@ -315,9 +321,9 @@ final class EditorKeyboardTests: XCTestCase {
 
     private func click(_ tab: String) throws { try send([.leftMouseDown, .leftMouseUp], toTab: tab) }
 
-    /// Each drag event is 30 points further down, off the tab bar. The tab is
-    /// found once, before the first click: two clicks far apart are no double click.
-    private func send(_ types: [NSEvent.EventType], toTab name: String, clicks: Int = 1) throws {
+    /// Each drag event is 30 points further down, off the tab bar. The events go
+    /// through the app, as a real mouse's do, so that it knows the current one.
+    private func send(_ types: [NSEvent.EventType], toTab name: String, clicks: Int = 1, apart pause: TimeInterval = 0) throws {
         window.takePresses()
         let host = try XCTUnwrap(window.hosting.window)
         TestWait.until("the tab") { self.frameOfTab(name) != nil }
@@ -325,11 +331,14 @@ final class EditorKeyboardTests: XCTestCase {
         var place = host.convertPoint(fromScreen: CGPoint(x: tab.midX, y: tab.midY))
         for (click, type) in (1...clicks).flatMap({ click in types.map { (click, $0) } }) {
             if type == .leftMouseDragged { place.y -= 30 }
-            host.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+            if click > 1, type == .leftMouseDown { window.settle(pause) }
+            NSApp.postEvent(try XCTUnwrap(NSEvent.mouseEvent(
                 with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: click, pressure: 1
-            )))
-            window.settle(clicks == 1 ? 0.1 : 0.02)
+            )), atStart: false)
+            let mask = NSEvent.EventTypeMask(type: type)
+            NSApp.sendEvent(try XCTUnwrap(NSApp.nextEvent(matching: mask, until: .distantPast, inMode: .default, dequeue: true)))
+            window.settle(0.1)
         }
         window.settle(0.1)
     }

@@ -120,7 +120,7 @@ struct AgentMessageBubble: View {
                     .accessibilityLabel(
                         L10n.Chat.noticeAccessibility(String(NoticeLinkText.attributed(entry.text).characters))
                     )
-                NoticeKeySettingsButton(entry: entry)
+                NoticeActions(entry: entry)
             }
             .frame(maxWidth: 700, alignment: .leading)
 
@@ -131,16 +131,25 @@ struct AgentMessageBubble: View {
     }
 }
 
-/// The way to the key settings under a failed turn whose fix is there.
-struct NoticeKeySettingsButton: View {
+/// The next step under a failed turn: the setting that fixes it.
+struct NoticeActions: View {
     let entry: ChatEntry
 
     var body: some View {
-        if entry.notice?.opensKeySettings == true {
-            BurinActionButton(title: L10n.Settings.modelsAndKeys, isCompact: true) {
-                NotificationCenter.default.post(name: .openSettings, object: SettingsDestination.apiKeys)
-            }
-            .accessibilityHint("Open model and API key settings")
+        switch entry.notice?.remedy {
+        case .providerKeys:
+            settingsButton(L10n.Settings.modelsAndKeys, opens: .apiKeys)
+                .accessibilityHint("Open model and API key settings")
+        case .spendingLimit:
+            settingsButton(L10n.Settings.changeSpendingLimit, opens: .spendingLimit)
+        case nil:
+            EmptyView()
+        }
+    }
+
+    private func settingsButton(_ title: String, opens destination: SettingsDestination) -> some View {
+        BurinActionButton(title: title, isCompact: true) {
+            NotificationCenter.default.post(name: .openSettings, object: destination)
         }
     }
 }

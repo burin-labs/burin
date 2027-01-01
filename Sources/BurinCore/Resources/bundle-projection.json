@@ -438,21 +438,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/infra/repo-hud-path-fact.harn.prompt"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/infra/repo-hud-path-facts.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/infra/repo-hud-preview.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/infra/tui-smoke.harn"
     },
     {
@@ -599,11 +584,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/context/builder-shards/cross-cutting-helpers.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/evidence-selection.harn"
     },
     {
       "kind": "resource",
@@ -1353,6 +1333,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/test-credit/not-verified.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/host/prompts/workspace-glob/stopped-after-reaching-limit-there-may.harn.prompt"
     },
     {
@@ -1424,6 +1409,11 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/host/test-authority.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/test-credit.harn"
     },
     {
       "kind": "resource",

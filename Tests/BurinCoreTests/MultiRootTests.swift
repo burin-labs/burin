@@ -86,7 +86,7 @@ final class MultiRootTests: XCTestCase {
         for path in [
             "/project/file", "/beside/folder/config.json", "/beside/folder/skills/new.md",
             "/beside/settings/credentials.json", "/beside/later", "/beside/twice/new.json", "/worker/file.txt",
-            "/.burin/skills/other"
+            "/.burin/skills/other", "/project/../beside/folder/config.json"
         ] {
             XCTAssertTrue(refusal(path, "/project")?.contains("Burin's own folder") == true, path)
         }
@@ -103,6 +103,41 @@ final class MultiRootTests: XCTestCase {
             XCTAssertNil(refusal("/.burin/workers/app/one/file.txt", project))
             XCTAssertNotNil(refusal("/beside/folder/config.json", project))
         }
+    }
+
+    /// An allowed folder above Burin's, named by way of a link.
+    func testNoChangeReachesBurinsOwnFolderThroughAnAllowedFolder() throws {
+        let own = BurinPlatformPaths.burinDirectory
+        let file = own + "/made-up-\(UUID().uuidString)"
+        try fm.createDirectory(atPath: own, withIntermediateDirectories: true)
+        try "kept".write(toFile: file, atomically: true, encoding: .utf8)
+        defer { try? fm.removeItem(atPath: file) }
+        let above = (own as NSString).deletingLastPathComponent
+        let project = tempDir + "/project", link = tempDir + "/link"
+        try fm.createDirectory(atPath: project, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: above)
+        try "moved".write(toFile: project + "/a.txt", atomically: true, encoding: .utf8)
+        let executor = CoreToolExecutor(projectRoot: project)
+        executor.additionalRoots = [above]
+        executor.trashHandler = { _ in nil }
+        let path = link + file.dropFirst(above.count)
+        let hash = CoreToolExecutor.contentHashLabel(Data("kept".utf8))
+        let swap = executor.compareSwapText(["path": path, "content": "new", "expected_hash": hash])
+        for (message, failed) in [
+            executor.writeFile(["path": path, "content": "new", "overwrite": true]), (swap.message, swap.isError),
+            executor.deleteFile(["path": path]), executor.createDirectory(["path": path + "-folder"]),
+            executor.moveFile(["path": path, "new_path": "b.txt"]),
+            executor.moveFile(["path": "a.txt", "new_path": path + "-new"])
+        ] {
+            XCTAssertTrue(failed && message.contains("Burin's own folder"), message)
+        }
+        XCTAssertEqual(try String(contentsOfFile: file, encoding: .utf8), "kept")
+        XCTAssertFalse(executor.writeFile(["path": "c.txt", "content": "new"]).1)
+        XCTAssertNotNil(CoreToolExecutor.validateResolvedPath(project + "/a.txt", roots: []))
+        // Search without ripgrep doesn't follow a link either.
+        try fm.createSymbolicLink(atPath: project + "/leads-in", withDestinationPath: own)
+        let found = executor.workspaceSearch(["pattern": "kept|moved"], backend: .native)
+        XCTAssertEqual(found.matches.map(\.path), ["a.txt"])
     }
 
     func testPathRestrictionRootNarrowsValidationAndRelativeResolution() throws {

@@ -11,7 +11,9 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: public-ci-${{ github.ref }}
+  # Each merge gets its own run: GitHub keeps one waiting run per group, so merges
+  # in a row replaced each other and a broken main went unseen.
+  group: public-ci-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -199,6 +201,11 @@ jobs:
       - name: Check the documentation links and the menu and shortcut catalog
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: ./scripts/harnw run scripts/check-documentation-contracts.harn
+      - name: Check the tool names and parameters that prompts mention
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: |
+          node --no-warnings scripts/tests/test-check-tool-name-references.ts
+          node --no-warnings scripts/check-tool-name-references.ts
       - name: Run the pipeline regression tests
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         env:

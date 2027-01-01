@@ -153,8 +153,6 @@ public struct ProjectContextReadinessComponent: Codable, Equatable, Identifiable
 public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
     public let pendingCount: Int
     public let runningLane: String?
-    public let failedCount: Int
-    public let permanentlyFailedCount: Int
     public let lastRunAt: Date?
     public let documentationDriftCount: Int
     public let documentationDriftStaleCount: Int
@@ -163,8 +161,6 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
     public init(
         pendingCount: Int,
         runningLane: String?,
-        failedCount: Int,
-        permanentlyFailedCount: Int,
         lastRunAt: Date?,
         documentationDriftCount: Int = 0,
         documentationDriftStaleCount: Int = 0,
@@ -172,8 +168,6 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
     ) {
         self.pendingCount = pendingCount
         self.runningLane = runningLane
-        self.failedCount = failedCount
-        self.permanentlyFailedCount = permanentlyFailedCount
         self.lastRunAt = lastRunAt
         self.documentationDriftCount = documentationDriftCount
         self.documentationDriftStaleCount = documentationDriftStaleCount
@@ -183,8 +177,6 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
     public static let empty = ProjectContextReadinessMaintenance(
         pendingCount: 0,
         runningLane: nil,
-        failedCount: 0,
-        permanentlyFailedCount: 0,
         lastRunAt: nil
     )
 
@@ -192,12 +184,9 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
         guard let state = MaintenanceQueueStore.load(projectRoot: projectRoot) else {
             return .empty
         }
-        let permanent = state.failed.filter { $0.attempts >= MaintenanceQueueStore.maxAttempts }.count
         return ProjectContextReadinessMaintenance(
             pendingCount: state.pending.count,
             runningLane: state.runningLane,
-            failedCount: state.failed.count,
-            permanentlyFailedCount: permanent,
             lastRunAt: state.lastRunAt
         )
     }
@@ -208,8 +197,6 @@ public struct ProjectContextReadinessMaintenance: Codable, Equatable, Sendable {
         ProjectContextReadinessMaintenance(
             pendingCount: pendingCount,
             runningLane: runningLane,
-            failedCount: failedCount,
-            permanentlyFailedCount: permanentlyFailedCount,
             lastRunAt: lastRunAt,
             documentationDriftCount: inventory.driftCount,
             documentationDriftStaleCount: inventory.staleCount,
@@ -378,6 +365,7 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
         let normalizedRoot: String
         let scanResult: ScanResult?
         let metadataStore: DirectoryMetadataStore
+        let contextDigests: ContextDigestInventory
         let intake: ProjectIntakeStatus
     }
 
@@ -389,15 +377,18 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
         let normalizedRoot = (projectRoot as NSString).standardizingPath
         let effectiveScanResult = scanResult ?? ScanResultCache.loadLastKnown(projectRoot: normalizedRoot)
         let store = metadataStore ?? DirectoryMetadataStore.load(from: normalizedRoot) ?? DirectoryMetadataStore()
+        let contextDigests = ContextDigestInventory.capture(projectRoot: normalizedRoot, metadataStore: store)
         let intake = ProjectIntakeStatus.capture(
             projectRoot: normalizedRoot,
             scanResult: effectiveScanResult,
-            metadataStore: store
+            metadataStore: store,
+            contextDigests: contextDigests
         )
         return CaptureInputs(
             normalizedRoot: normalizedRoot,
             scanResult: effectiveScanResult,
             metadataStore: store,
+            contextDigests: contextDigests,
             intake: intake
         )
     }
@@ -437,7 +428,7 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
         components.append(
             contextDigestComponent(
                 projectRoot: inputs.normalizedRoot,
-                metadataStore: inputs.metadataStore,
+                inventory: inputs.contextDigests,
                 intake: inputs.intake,
                 drift: contextDigestDrift
             )
@@ -523,8 +514,6 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
             ),
             "ready": .bool(ready),
             "maintenance_pending_count": .int(maintenance.pendingCount),
-            "maintenance_failed_count": .int(maintenance.failedCount),
-            "maintenance_permanently_failed_count": .int(maintenance.permanentlyFailedCount),
             "maintenance_running_lane": .string(maintenance.runningLane ?? ""),
             "maintenance_documentation_drift_count": .int(maintenance.documentationDriftCount)
         ])

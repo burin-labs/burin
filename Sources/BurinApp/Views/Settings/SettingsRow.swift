@@ -49,6 +49,7 @@ enum SettingsRow: String, CaseIterable {
     case inlineSuggestionHistory = "agent.inline-suggestion-history"
     case defaultShell = "agent.default-shell"
     case maxAgentSteps = "agent.max-agent-steps"
+    case spendingLimit = "agent.spending-limit"
     case aiProjectCreation = "agent.ai-project-creation"
     case autoUpdateSkills = "agent.auto-update-skills"
     case proactiveEnvironmentSuggestions = "agent.proactive-environment-suggestions"
@@ -210,6 +211,9 @@ private extension SettingsRow {
         case .maxAgentSteps:
             return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.workingWithTheAgent, title: SettingsL10n.Agent.maxAgentSteps,
                                    help: SettingsL10n.Agent.maxAgentStepsHelp)
+        case .spendingLimit:
+            return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.workingWithTheAgent, title: SettingsL10n.Agent.spendingLimit,
+                                   help: SettingsL10n.Agent.spendingLimitHelp)
         case .aiProjectCreation:
             return SettingsRowCopy(category: .agent, section: projectAndCost, title: SettingsL10n.Agent.aiProjectCreation,
                                    help: SettingsL10n.Agent.aiProjectCreationHelp)

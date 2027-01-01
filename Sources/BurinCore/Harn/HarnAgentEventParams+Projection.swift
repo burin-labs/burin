@@ -49,13 +49,7 @@ extension HarnAgentEventParams {
         case .boundaryFailure(let body): return body.detail
         case .progressReported(let body): return body.message
         case .budgetExhausted(let body):
-            return TurnStopNotices.budgetCeilingSentence(
-                kind: body.limit ?? body.budgetKind,
-                maxIterations: body.maxIterations,
-                limitValue: body.limitValue,
-                spentUsd: body.sessionCostUsd ?? body.costUsd,
-                wallClockMs: body.wallClockMs
-            )
+            return TurnStopNotices.budgetCeilingSentence(kind: body.limit ?? body.budgetKind, stop: body)
         case .loopStuck:
             return fields["message"]?.stringValue ?? fields["reason"]?.stringValue
                 ?? fields["detail"]?.stringValue
