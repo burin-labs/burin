@@ -81,29 +81,6 @@ public struct PlatformInstallCommands: Sendable, Codable, Equatable {
         case .unknown: return generic
         }
     }
-
-    /// True when at least one platform has a command available.
-    public var hasAnyCommand: Bool {
-        macOS != nil || linuxApt != nil || linuxPacman != nil
-            || windowsWinget != nil || generic != nil
-    }
-
-    // MARK: Convenience builders
-    public static func brewOnly(_ formula: String) -> Self {
-        .init(macOS: "brew install \(formula)")
-    }
-
-    public static func brewAndApt(brew: String, apt: String) -> Self {
-        .init(macOS: "brew install \(brew)", linuxApt: "sudo apt install -y \(apt)")
-    }
-
-    public static func systemPkg(brew: String, apt: String, pacman: String? = nil) -> Self {
-        .init(
-            macOS: "brew install \(brew)",
-            linuxApt: "sudo apt install -y \(apt)",
-            linuxPacman: pacman.map { "sudo pacman -S --noconfirm \($0)" }
-        )
-    }
 }
 
 public struct DetectedTool: Identifiable, Codable, Sendable, Equatable {

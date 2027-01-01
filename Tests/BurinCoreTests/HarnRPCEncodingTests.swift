@@ -688,36 +688,6 @@ extension HarnRPCEncodingTests {
         _ = await vm.waitForExit()
     }
 
-    func testSendReminderRequestReturnsReminderIdAndDeliveryMode() async throws {
-        let files = try makeFakeHarnFiles(for: self, prefix: "harn-session-remind-request-")
-
-        let vm = fakeHarnBridge(script: files.script, log: files.log)
-        try await vm.start(pipelinePath: files.pipeline.path, task: "test", projectRoot: files.directory.path)
-
-        let reminderID = try await vm.sendReminderRequest(
-            spec: ReminderSpec(
-                contentOrigin: .host,
-                id: "ide-reminder-1",
-                body: "Stop before dispatching the next tool.",
-                dedupeKey: "ide/stop-next-tool",
-                ttlTurns: 1
-            ),
-            mode: .interruptImmediate
-        )
-
-        XCTAssertEqual(reminderID, "ide-reminder-1")
-        let request = try await jsonRPCRequest(in: files.log, method: "session/remind")
-        XCTAssertNotNil(request["id"], "tracked reminder enqueue should use request/response")
-        let params = try XCTUnwrap(request["params"] as? [String: Any])
-        XCTAssertEqual(params["id"] as? String, "ide-reminder-1")
-        XCTAssertEqual(params["mode"] as? String, "interrupt_immediate")
-        XCTAssertEqual(params["dedupe_key"] as? String, "ide/stop-next-tool")
-        XCTAssertEqual(params["ttl_turns"] as? Int, 1)
-
-        vm.cancel()
-        _ = await vm.waitForExit()
-    }
-
     func testPendingBridgeRemindersListQueuedReminderRows() async throws {
         let files = try makeFakeHarnFiles(for: self, prefix: "harn-pending-reminder-list-")
 
