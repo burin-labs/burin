@@ -206,6 +206,9 @@ jobs:
         run: |
           ./scripts/harnw test scripts/tests/test_check_pipeline_import_circles.harn
           ./scripts/harnw run scripts/check-pipeline-import-circles.harn
+      - name: Check the format of the pipelines and their tests
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: ./scripts/harnw fmt --check Sources/BurinCore/Resources/pipelines Sources/BurinCore/Resources/pipeline-tests
       - name: Check the types of the pipelines and their tests
         # `harn lint` is not run here: it exits 0 even for an undefined name.
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
