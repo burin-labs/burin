@@ -67,9 +67,11 @@ final class MountedAssistantPane {
     private(set) var replyID = UUID()
     private var jump: ((String) -> Void)?
 
-    init(messageCount: Int, size: CGSize = CGSize(width: 420, height: 760), dark: Bool = false) throws {
+    init(messageCount: Int, project: String = "", size: CGSize = CGSize(width: 420, height: 760), dark: Bool = false) throws {
         let defaults = try XCTUnwrap(TestUserDefaults.suite(suite))
         manager = ConversationManager(defaults: defaults, workspaceSideEffectsEnabled: false)
+        // Shows that project's chat list, without the folder being open here.
+        manager.openProject(project)
         delegate = IDEAgentDelegate(manager: manager)
         host = NSHostingView(rootView: AnyView(EmptyView()))
         host.frame = CGRect(origin: .zero, size: size)

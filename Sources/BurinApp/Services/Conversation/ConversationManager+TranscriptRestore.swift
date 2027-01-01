@@ -5,11 +5,9 @@ extension ConversationManager {
     /// Hydration can finish after the pane opens, including a later authority
     /// response. It may fill an idle projection, never overwrite a live turn or rewind.
     func applyCanonicalHydration(_ context: ChatHistoryService.BindingContext) {
-        let history = ChatHistoryService.shared
-        guard usesChatHistorySessionGoal,
-              projectRoot == context.projectRoot,
-              history.activeConversationId == context.conversationID,
-              history.projectRoot == context.projectRoot else { return }
+        let history = context.history
+        guard usesChatHistorySessionGoal, history === chatHistory, history.isFor(projectRoot),
+              history.activeConversationId == context.conversationID else { return }
         let restored = history.restoreEntries(for: context.conversationID)
         guard !restored.isEmpty else { return }
         if history.chatsToReadAgain.contains(context.conversationID) {
@@ -42,8 +40,8 @@ extension ConversationManager {
     /// The pane shows a turn that began before the chat's earlier messages
     /// arrived. When it ends, read the chat again and show all of it.
     private func readWholeChatAfterTurn(_ id: UUID) {
+        let history = chatHistory
         Task { [weak self] in
-            let history = ChatHistoryService.shared
             while let self, self.isProcessing || self.admittingTurn || history.hydratingChats.contains(id) {
                 try? await Task.sleep(for: .milliseconds(100))
             }
@@ -56,14 +54,14 @@ extension ConversationManager {
     /// writes one. A side chat belongs to none, whatever chat is selected.
     var savedChatID: UUID? {
         guard usesChatHistorySessionGoal else { return nil }
-        return savedConversationID ?? ChatHistoryService.shared.activeConversationId
+        return savedConversationID ?? chatHistory.activeConversationId
     }
 
     /// Give a message a saved chat to land in. Without one, neither the pane's
     /// save nor the runtime's session has a row, and the reply is lost.
     func ensureSavedConversation() {
-        let history = ChatHistoryService.shared
-        guard usesChatHistorySessionGoal, history.projectRoot == projectRoot else { return }
+        let history = chatHistory
+        guard usesChatHistorySessionGoal, history.isFor(projectRoot) else { return }
         if let selected = history.activeConversationId {
             savedConversationID = savedConversationID ?? selected
             if history.noteTurnBeganBeforeMessagesArrived(in: savedConversationID ?? selected) {
@@ -160,7 +158,7 @@ extension ConversationManager {
         guard let conversationID = savedChatID else {
             return nil
         }
-        return ChatHistoryService.shared
+        return chatHistory
             .conversation(id: conversationID)?
             .messages
             .first(where: { $0.id == entryID })?

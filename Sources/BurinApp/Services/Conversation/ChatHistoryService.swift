@@ -343,8 +343,6 @@ final class ChatHistoryService: ObservableObject {
     typealias CanonicalSessionLoader = @Sendable (HarnCanonicalSessionStore) throws -> [HarnCanonicalSession]
     typealias RetentionSweeper = @Sendable (String) async throws -> NativeHistoryRetentionReceipt
 
-    static let shared = ChatHistoryService()
-
     /// Replaceable so a test can hold or fail one read of the shared history.
     var canonicalSessionLoader: CanonicalSessionLoader
     let retentionSweeper: RetentionSweeper
@@ -379,12 +377,16 @@ final class ChatHistoryService: ObservableObject {
     /// Set when a resumable recent conversation is detected on project open
     @Published var resumableConversationId: UUID?
 
-    var projectRoot: String?
-    private var configurationTask: Task<Void, Never>?
-    private var retentionSweepProjectRoot: String?
-    private var retentionSweepTask: Task<Void, Never>?
+    /// The project these chats are stored in, for good: every read and write
+    /// goes there, whichever project another window has open.
+    let projectRoot: String?
+    private(set) var isLoaded = false
+    private var loading: Task<Void, Never>?
+    private var writes = 0
+    private var stopsServer = false
 
     init(
+        projectRoot: String?,
         canonicalSessionLoader: @escaping CanonicalSessionLoader = { store in
             try store.listSessions()
         },
@@ -392,49 +394,17 @@ final class ChatHistoryService: ObservableObject {
             try await NativeHistoryRetention.sweep(projectRoot: projectRoot)
         }
     ) {
+        self.projectRoot = projectRoot
         self.canonicalSessionLoader = canonicalSessionLoader
         self.retentionSweeper = retentionSweeper
     }
 
-    func configure(projectRoot: String) async {
-        if self.projectRoot == projectRoot, let configurationTask {
-            await configurationTask.value
-            return
-        }
-        configurationTask?.cancel()
-        if self.projectRoot != projectRoot {
-            // Another project's chats must not stay selectable while this loads.
-            conversations = []
-            activeConversationId = nil
-            unreadChats = [:]
-            chatsToReadAgain = []
-            hydratingChats = []
-            if let left = self.projectRoot { Task { await CompanionWorkspaces.stopServer(projectRoot: left) } }
-        }
-        self.projectRoot = projectRoot
-        let task = Task {
-            // Repeated view configuration shares this load; a new draft must not
-            // be replaced by another projection of the pre-turn session store.
-            await retentionSweep(for: projectRoot).value
-            guard !Task.isCancelled, self.projectRoot == projectRoot else { return }
-            await loadConversations()
-            guard !Task.isCancelled, self.projectRoot == projectRoot else { return }
-            SpotlightIndexingService.shared.reconcileConversations(
-                conversations,
-                projectRoot: projectRoot
-            )
-            detectResumableConversation()
-        }
-        configurationTask = task
-        await task.value
-    }
-
-    private func retentionSweep(for projectRoot: String) -> Task<Void, Never> {
-        if retentionSweepProjectRoot == projectRoot, let retentionSweepTask {
-            return retentionSweepTask
-        }
-
-        let retentionSweeper = self.retentionSweeper
+    /// Load the project's chats. Every window on the project shares one load: a
+    /// new draft must not be replaced by a projection from before its turn.
+    func load() async {
+        if let loading { return await loading.value }
+        guard let projectRoot else { return }
+        stopsServer = false
         let task = Task {
             do {
                 _ = try await retentionSweeper(projectRoot)
@@ -443,10 +413,50 @@ final class ChatHistoryService: ObservableObject {
                     "Local history retention could not run for \(projectRoot, privacy: .private(mask: .hash)): \(error.localizedDescription, privacy: .public)"
                 )
             }
+            await loadConversations()
+            SpotlightIndexingService.shared.reconcileConversations(conversations, projectRoot: projectRoot)
+            detectResumableConversation()
+            isLoaded = true
         }
-        retentionSweepProjectRoot = projectRoot
-        retentionSweepTask = task
-        return task
+        loading = task
+        await task.value
+    }
+
+    /// Whether a path names this chat list's project.
+    func isFor(_ path: String) -> Bool {
+        guard let projectRoot else { return path.isEmpty }
+        return path == projectRoot || (!path.isEmpty && ProjectServices.key(path) == ProjectServices.key(projectRoot))
+    }
+
+    // MARK: - Session server
+
+    /// Run a change to the stored chats. The project's server outlives its last
+    /// window until every change has an answer.
+    func write<Value>(_ change: (LocalAgentServerClient) async throws -> Value) async throws -> Value {
+        writes += 1
+        defer {
+            writes -= 1
+            stopUnusedServer()
+        }
+        return try await change(canonicalSessionClient())
+    }
+
+    func lastWindowClosed() {
+        // Other processes may change the store before a window opens again.
+        loading = nil
+        isLoaded = false
+        stopsServer = true
+        stopUnusedServer()
+    }
+
+    private func stopUnusedServer() {
+        guard stopsServer, let projectRoot else { return }
+        Task {
+            // Checked here, after a change made just before the window closed has started.
+            guard stopsServer, writes == 0,
+                  ProjectServices.existing(at: projectRoot)?.hasWindow != true else { return }
+            await CompanionWorkspaces.stopServer(projectRoot: projectRoot)
+        }
     }
 
     // MARK: - Conversation Management
@@ -479,8 +489,7 @@ final class ChatHistoryService: ObservableObject {
         if isCanonical, let canonicalSessionID = harnSessionID {
             Task { @MainActor in
                 do {
-                    let client = try await canonicalSessionClient()
-                    try await client.softDeleteCanonicalSession(sessionID: canonicalSessionID)
+                    try await write { try await $0.softDeleteCanonicalSession(sessionID: canonicalSessionID) }
                     await removeDeletedConversation(id: id)
                 } catch {
                     chatHistoryLogger.error(
@@ -516,24 +525,15 @@ final class ChatHistoryService: ObservableObject {
         guard let projectRoot = projectRoot?.trimmedNonEmpty else {
             throw NativeHistoryRetentionError.unexpectedProjectRoot
         }
-        guard projectRoot == expectedProjectRoot else {
+        guard isFor(expectedProjectRoot) else {
             throw NativeHistoryRetentionError.operationSuperseded
         }
         let receipt = try await NativeHistoryRetention.clear(projectRoot: projectRoot)
-        // Clear the project-scoped projection even if the person switched
-        // projects while the helper ran. The durable history for this exact
-        // root is already gone, so its searchable projection must follow it.
         SpotlightIndexingService.shared.removeAllConversations(projectRoot: projectRoot)
-        guard self.projectRoot == projectRoot else {
-            throw NativeHistoryRetentionError.operationSuperseded
-        }
         // A reload keeps chats the store does not list, and these were deleted.
         conversations = []
         activeConversationId = nil
         await loadConversations()
-        guard self.projectRoot == projectRoot else {
-            throw NativeHistoryRetentionError.operationSuperseded
-        }
         resumableConversationId = nil
         return receipt
     }
@@ -562,14 +562,15 @@ final class ChatHistoryService: ObservableObject {
                let sessionID = conversations[idx].history.harnSessionId {
                 Task {
                     do {
-                        let client = try await canonicalSessionClient()
-                        try await client.updateCanonicalSession(
-                            sessionID: sessionID,
-                            title: title,
-                            // A derived write names no pin intent at all, which
-                            // is what lets the store's rule prefer a pinned name.
-                            titlePinned: pinned ? true : nil
-                        )
+                        try await write {
+                            try await $0.updateCanonicalSession(
+                                sessionID: sessionID,
+                                title: title,
+                                // A derived write names no pin intent at all, which
+                                // is what lets the store's rule prefer a pinned name.
+                                titlePinned: pinned ? true : nil
+                            )
+                        }
                     } catch {
                         chatHistoryLogger.error(
                             "Harn rejected session rename for \(sessionID, privacy: .public): \(error.localizedDescription)"

@@ -78,7 +78,8 @@ struct LLMPanelView: View {
     @State var llamacppStartProblem: LocalRuntimeProblem?
     @FocusState var isInputFocused: Bool
 
-    @StateObject var chatHistory = ChatHistoryService.shared
+    /// Observed through `conversation`, which can move to another project.
+    var chatHistory: ChatHistoryService { conversation.chatHistory }
     @StateObject var sessionInspector = HarnSessionInspector.shared
     @State var attachedImages: [Data] = []   // images to send (PNG data)
     @State var isProcessingAttachment = false

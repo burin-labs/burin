@@ -26,11 +26,11 @@ extension EditorView {
             WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
         }
         MCPConfigStore.shared.loadFromConfigFile(projectRoot: root, workspaceTrust: trustLevel)
-        await ChatHistoryService.shared.configure(projectRoot: root)
+        await conversation.chatHistory.load()
         guard fileSystem.workspace?.primary.path == root,
-              ChatHistoryService.shared.projectRoot == root else { return }
-        if ChatHistoryService.shared.conversations.isEmpty {
-            ChatHistoryService.shared.createConversation()
+              conversation.chatHistory.isFor(root) else { return }
+        if conversation.chatHistory.conversations.isEmpty {
+            conversation.chatHistory.createConversation()
         }
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()

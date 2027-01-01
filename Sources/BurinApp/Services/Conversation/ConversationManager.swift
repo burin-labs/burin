@@ -441,42 +441,6 @@ class ConversationManager: ObservableObject {
     /// Onboarding questions generated for this project
     var pendingOnboardingQuestions: [OnboardingQuestion] = []
 
-    func configure(apiKey: String, projectRoot: String) {
-        guard !projectRoot.isEmpty else {
-            if !self.projectRoot.isEmpty { clearConversation() }
-            workspace = nil
-            self.projectRoot = ""
-            taskState.configure(projectRoot: "")
-            toolExecutor = nil
-            updateProviderInfo()
-            return
-        }
-        configure(apiKey: apiKey, workspace: Workspace(primaryPath: projectRoot))
-    }
-
-    func configure(apiKey _: String, workspace: Workspace) {
-        if projectRoot != workspace.primary.path { clearConversation() }
-        applyWorkspace(workspace, recreateToolExecutor: true)
-
-        if !workspace.primary.path.isEmpty {
-            // Check if onboarding questions should be shown (off main thread — git calls block)
-            let onboardingRoot = workspace.primary.path
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                let onboarding = CodebaseOnboarding(projectRoot: onboardingRoot)
-                let existingAnswers = onboarding.loadAnswers()
-                guard existingAnswers.isEmpty else { return }
-                let questions = onboarding.generateQuestions()
-                guard !questions.isEmpty else { return }
-                DispatchQueue.main.async {
-                    self?.pendingOnboardingQuestions = questions
-                    self?.showOnboardingBanner = true
-                }
-            }
-        }
-
-        updateProviderInfo()
-    }
-
     func updateProviderInfo() {
         let registry = ModelRegistry.shared
         let model = registry.selectedModel
@@ -569,7 +533,31 @@ class ConversationManager: ObservableObject {
     }
 
     private var treeCancellable: AnyCancellable?
-    private var canonicalHydrationCancellable: AnyCancellable?
+    /// The project this conversation belongs to, set when a project is opened
+    /// here. Working in another folder for a while does not change it.
+    private(set) var project = ProjectServices() {
+        didSet {
+            guard project !== oldValue else { return }
+            if isInWindow {
+                project.windowOpened(ObjectIdentifier(self))
+                oldValue.windowClosed(ObjectIdentifier(self))
+            }
+            followProject()
+        }
+    }
+    /// The saved chats of this conversation's project.
+    var chatHistory: ChatHistoryService { project.chatHistory }
+    /// Whether an editor window shows this conversation as its own.
+    var isInWindow = false {
+        didSet {
+            guard isInWindow != oldValue else { return }
+            let window = ObjectIdentifier(self)
+            guard isInWindow else { return project.windowClosed(window) }
+            project.windowOpened(window)
+            if let root = project.projectRoot { openProject(root) }
+        }
+    }
+    private var projectCancellables: Set<AnyCancellable> = []
     // The observer tokens below are `nonisolated(unsafe)`: they are written
     // only on the main actor and also read in `deinit`, which has exclusive
     // access to the dying instance.
@@ -642,9 +630,7 @@ class ConversationManager: ObservableObject {
         treeCancellable = tree.structureWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
-        canonicalHydrationCancellable = ChatHistoryService.shared.canonicalTimelineHydrations.sink { [weak self] context in
-            self?.applyCanonicalHydration(context)
-        }
+        followProject()
 
         startObservingWorkerControlIntents()
         startObservingSubagentLifecycleControlIntents()
@@ -699,5 +685,63 @@ class ConversationManager: ObservableObject {
         // it outlives deinit and drains the queue.
         let queue = approvalQueue
         Task { await queue.clearAll(reason: "Conversation closed") }
+    }
+}
+
+// MARK: - Opening a project
+
+extension ConversationManager {
+    func configure(apiKey: String, projectRoot: String) {
+        guard !projectRoot.isEmpty else {
+            if !self.projectRoot.isEmpty { clearConversation() }
+            openProject("")
+            workspace = nil
+            self.projectRoot = ""
+            taskState.configure(projectRoot: "")
+            toolExecutor = nil
+            updateProviderInfo()
+            return
+        }
+        configure(apiKey: apiKey, workspace: Workspace(primaryPath: projectRoot))
+    }
+
+    func configure(apiKey _: String, workspace: Workspace) {
+        if projectRoot != workspace.primary.path { clearConversation() }
+        openProject(workspace.primary.path)
+        applyWorkspace(workspace, recreateToolExecutor: true)
+
+        if !workspace.primary.path.isEmpty {
+            // Check if onboarding questions should be shown (off main thread — git calls block)
+            let onboardingRoot = workspace.primary.path
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let onboarding = CodebaseOnboarding(projectRoot: onboardingRoot)
+                let existingAnswers = onboarding.loadAnswers()
+                guard existingAnswers.isEmpty else { return }
+                let questions = onboarding.generateQuestions()
+                guard !questions.isEmpty else { return }
+                DispatchQueue.main.async {
+                    self?.pendingOnboardingQuestions = questions
+                    self?.showOnboardingBanner = true
+                }
+            }
+        }
+
+        updateProviderInfo()
+    }
+
+    /// Join the project at a folder. The conversation keeps it until it opens another.
+    func openProject(_ path: String) {
+        guard !chatHistory.isFor(path) || !project.isCurrent else { return }
+        project = path.isEmpty ? ProjectServices() : .at(path)
+    }
+
+    /// The assistant pane observes this object and reads the chat list through
+    /// it, so the list's changes are this object's changes.
+    private func followProject() {
+        objectWillChange.send()
+        projectCancellables = [
+            chatHistory.objectWillChange.sink { [weak self] in self?.objectWillChange.send() },
+            chatHistory.canonicalTimelineHydrations.sink { [weak self] in self?.applyCanonicalHydration($0) }
+        ]
     }
 }

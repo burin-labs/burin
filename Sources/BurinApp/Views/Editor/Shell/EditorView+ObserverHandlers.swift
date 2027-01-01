@@ -30,7 +30,7 @@ extension EditorView {
 
         if let oldWorkspace {
             workspaceManager.save(state: currentWorkspaceState(), for: oldWorkspace)
-            ChatHistoryService.shared.flushPendingSave()
+            conversation.chatHistory.flushPendingSave()
         }
 
         if oldRoot != nil {
@@ -127,11 +127,11 @@ extension EditorView {
         TestRunnerService.shared.detectTestRunner(projectRoot: root)
         UnsavedChangesManager.shared.projectRoot = root
         MCPConfigStore.shared.loadFromConfigFile(projectRoot: root, workspaceTrust: trustLevel)
-        await ChatHistoryService.shared.configure(projectRoot: root)
+        await conversation.chatHistory.load()
         guard fileSystem.workspace?.primary.path == root,
-              ChatHistoryService.shared.projectRoot == root else { return }
-        if ChatHistoryService.shared.conversations.isEmpty {
-            ChatHistoryService.shared.createConversation()
+              conversation.chatHistory.isFor(root) else { return }
+        if conversation.chatHistory.conversations.isEmpty {
+            conversation.chatHistory.createConversation()
         }
         // Evaluate the preconditions a turn depends on while the user is still
         // orienting. The runtime check stages a copy of the package projection

@@ -38,7 +38,7 @@ final class NativeRewindAcceptanceTests: XCTestCase {
         let turnA = try XCTUnwrap(users.first), turnB = try XCTUnwrap(users.last)
         let store = HarnCanonicalSessionStore(projectRoot: project)
         let original = try XCTUnwrap(store.userMessages(callerID: try XCTUnwrap(turnB.callerMessageId)).first).sessionID
-        let originalConversation = try XCTUnwrap(ChatHistoryService.shared.activeConversationId)
+        let originalConversation = try XCTUnwrap(manager.chatHistory.activeConversationId)
 
         // The session server the fork goes through starts when it is needed.
         await ProjectSessionServer.shared.stopAll()
@@ -60,9 +60,9 @@ final class NativeRewindAcceptanceTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: notes, encoding: .utf8), "after A")
         XCTAssertFalse(FileManager.default.fileExists(atPath: extra.path))
 
-        let fork = try XCTUnwrap(ChatHistoryService.shared.activeConversationId)
+        let fork = try XCTUnwrap(manager.chatHistory.activeConversationId)
         XCTAssertNotEqual(fork, originalConversation)
-        let forkSession = try XCTUnwrap(ChatHistoryService.shared.conversation(id: fork)?.history.harnSessionId)
+        let forkSession = try XCTUnwrap(manager.chatHistory.conversation(id: fork)?.history.harnSessionId)
         XCTAssertNotEqual(forkSession, original)
         XCTAssertEqual(manager.entries.filter { $0.kind == .userMessage }.map(\.text), [turnA.text])
         for turn in [turnA, turnB] {
@@ -168,11 +168,11 @@ final class NativeRewindAcceptanceTests: XCTestCase {
         }
         UserDefaults.standard.setVolatileDomain(["burin_approvalMode": ApprovalMode.fullAuto.rawValue], forName: UserDefaults.argumentDomain)
         _ = WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: project.path)
-        await ChatHistoryService.shared.configure(projectRoot: project.path)
-        _ = ChatHistoryService.shared.createConversation(title: "Native rewind acceptance")
         let defaults = try XCTUnwrap(TestUserDefaults.suite("NativeRewindAcceptance-\(UUID())"))
         let manager = ConversationManager(defaults: defaults)
         manager.configure(apiKey: "", projectRoot: project.path)
+        await manager.chatHistory.load()
+        manager.chatHistory.createConversation(title: "Native rewind acceptance")
         addTeardownBlock { await MainActor.run { manager.workspaceRuntime.retire() } }
         try await NotebookProbe.selectOpenAIModel("gpt-6-luna", for: manager)
         return manager

@@ -19,19 +19,20 @@ extension ChatHistoryService {
     struct BindingContext: Sendable {
         let conversationID: UUID
         let projectRoot: String
+        let history: ChatHistoryService
     }
 
     func activeBindingContext() -> BindingContext? {
         guard let projectRoot, let activeConversationId,
               conversations.contains(where: { $0.id == activeConversationId }) else { return nil }
-        return BindingContext(conversationID: activeConversationId, projectRoot: projectRoot)
+        return BindingContext(conversationID: activeConversationId, projectRoot: projectRoot, history: self)
     }
 
     /// A runtime acknowledgement adopts the draft row's canonical session.
     /// The next turn must not depend on a SwiftUI save callback or run-view
     /// export to discover the history the runtime has already committed.
     func bindCanonicalSession(_ sessionID: String, to context: BindingContext) throws {
-        guard !sessionID.isEmpty, projectRoot == context.projectRoot,
+        guard !sessionID.isEmpty, context.history === self,
               activeConversationId == context.conversationID,
               let index = conversations.firstIndex(where: { $0.id == context.conversationID }) else {
             throw HarnSessionForkError.unacknowledgedSelection
@@ -53,10 +54,12 @@ extension ChatHistoryService {
     ) async -> UUID? {
         guard let projectRoot else { return nil }
         do {
-            let client = try await canonicalSessionClient()
             if let title {
-                try await client.updateCanonicalSession(sessionID: childSessionID, title: title, titlePinned: false)
+                try await write {
+                    try await $0.updateCanonicalSession(sessionID: childSessionID, title: title, titlePinned: false)
+                }
             }
+            let client = try await canonicalSessionClient()
             let snapshot = try await client.fetchCanonicalSessionTimeline(sessionID: childSessionID)
             let history = try await client.fetchCanonicalHistoryBoundaries(sessionID: childSessionID)
             let store = HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: projectRoot, isDirectory: true))
@@ -64,8 +67,7 @@ extension ChatHistoryService {
             let child = try await Task.detached(priority: .userInitiated) {
                 try loader(store).first { $0.id == childSessionID }
             }.value
-            guard self.projectRoot == projectRoot,
-                  let currentIndex = conversations.firstIndex(where: { $0.id == sourceId }),
+            guard let currentIndex = conversations.firstIndex(where: { $0.id == sourceId }),
                   conversations[currentIndex].history.harnSessionId == parentID,
                   let child else { return nil }
             var fork = canonicalConversation(child, projectRoot: projectRoot)
@@ -100,7 +102,6 @@ extension ChatHistoryService {
         modelID: String,
         size: (messages: Int, tokens: Int)
     ) async throws -> Int {
-        let client = try await canonicalSessionClient()
         let conversation = conversations.first { $0.canonicalSessionID == sessionID }
         let comment = CredentialSecretValueRedactor.redactValues(in: comment)
         var payload: [String: ACPValue] = [
@@ -131,11 +132,13 @@ extension ChatHistoryService {
             ]),
             "feedback": .object(payload)
         ]
-        return try await client.appendCanonicalSessionEvent(
-            sessionID: sessionID,
-            customType: "burin.feedback.v1",
-            payload: annotationPayload
-        )
+        return try await write {
+            try await $0.appendCanonicalSessionEvent(
+                sessionID: sessionID,
+                customType: "burin.feedback.v1",
+                payload: annotationPayload
+            )
+        }
     }
 
     func activeCanonicalSessionID() -> String? {
@@ -160,7 +163,7 @@ extension ChatHistoryService {
             let prompts = await Task.detached(priority: .utility) {
                 (try? store.openingPromptsOfUntitledSessions()) ?? [:]
             }.value
-            guard let self, self.projectRoot == projectRoot, !prompts.isEmpty else { return }
+            guard let self, !prompts.isEmpty else { return }
             var rows = self.conversations
             for index in rows.indices where SessionTitleNaming.isPlaceholder(rows[index].title) {
                 guard let session = rows[index].canonicalSessionID,
@@ -209,7 +212,7 @@ extension ChatHistoryService {
                     self?.hydratingChats.remove(id)
                 }
             } catch {
-                guard let self, self.projectRoot == projectRoot else { return }
+                guard let self else { return }
                 for id in ordered { self.noteReadFailed(id) }
                 chatHistoryLogger.error("Could not read saved chats: \(error.localizedDescription)")
             }
@@ -223,7 +226,7 @@ extension ChatHistoryService {
     func hydrateCanonicalSessionTimelines(
         client: LocalAgentServerClient, projectRoot: String, only id: UUID? = nil
     ) async {
-        guard self.projectRoot == projectRoot else { return }
+        guard isFor(projectRoot) else { return }
         let targets = conversations.compactMap { conversation -> (UUID, String)? in
             guard id == nil || conversation.id == id,
                   conversation.history.source == .harnProjection,
@@ -243,7 +246,7 @@ extension ChatHistoryService {
             }
             do {
                 let snapshot = try await client.fetchCanonicalSessionTimeline(sessionID: sessionID)
-                let context = BindingContext(conversationID: conversationID, projectRoot: projectRoot)
+                let context = BindingContext(conversationID: conversationID, projectRoot: projectRoot, history: self)
                 // Display the fetched transcript before waiting for optional
                 // rewind authority. A boundary outage must not hide history.
                 guard applyCanonicalTimeline(snapshot, to: context, sessionID: sessionID,
@@ -275,7 +278,7 @@ extension ChatHistoryService {
         hydrationID: UUID,
         authority: CanonicalHistoryAuthority
     ) -> Bool {
-        guard !Task.isCancelled, projectRoot == context.projectRoot,
+        guard !Task.isCancelled,
               canonicalTimelineHydrationIDs[context.conversationID] == hydrationID,
               let index = conversations.firstIndex(where: { $0.id == context.conversationID }),
               conversations[index].history.harnSessionId == sessionID else { return false }

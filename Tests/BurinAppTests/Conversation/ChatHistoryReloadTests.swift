@@ -13,7 +13,8 @@ import XCTest
 final class ChatHistoryReloadTests: XCTestCase {
     private enum Moment: CaseIterable { case before, during, after }
 
-    private let history = ChatHistoryService.shared
+    private var services: ProjectServices!
+    private var history: ChatHistoryService { services.chatHistory }
     private var root: URL!
     private var project: URL!
     private var suite = ""
@@ -29,9 +30,7 @@ final class ChatHistoryReloadTests: XCTestCase {
 
     override func tearDown() async throws {
         close()
-        history.canonicalSessionLoader = { try $0.listSessions() }
-        history.sessionServer = CompanionWorkspaces.canonicalClient
-        history.projectRoot = nil
+        services = nil
         await ProjectSessionServer.shared.stopAll()
         try? FileManager.default.removeItem(at: root)
         try await super.tearDown()
@@ -173,8 +172,7 @@ final class ChatHistoryReloadTests: XCTestCase {
         }
         await ProjectSessionServer.shared.stopAll()
 
-        let relaunched = ChatHistoryService()
-        relaunched.projectRoot = project.path
+        let relaunched = ChatHistoryService(projectRoot: project.path)
         await relaunched.loadConversations()
         XCTAssertEqual(Set(relaunched.conversations.compactMap(\.history.harnSessionId)), [main, sideSession])
         // The side chat is newer, but the main pane was showing the other one.
@@ -264,14 +262,11 @@ final class ChatHistoryReloadTests: XCTestCase {
         server: @escaping @MainActor (String) async throws -> LocalAgentServerClient = CompanionWorkspaces.canonicalClient
     ) async throws {
         await ProjectSessionServer.shared.stopAll()
-        let root = project!
         close()
-        history.projectRoot = nil
-        history.conversations = []
-        history.activeConversationId = nil
-        history.unreadChats = [:]
+        services = nil
+        XCTAssertNil(ProjectServices.existing(at: project.path), "a closed project is read again when it opens")
+        services = .at(project.path)
         history.sessionServer = server
-        history.projectRoot = root.path
         try await mount()
         await history.loadConversations()
         await settle()
@@ -359,23 +354,6 @@ final class ChatHistoryReloadTests: XCTestCase {
         XCTAssertEqual(service.conversations.map(\.id), [draft])
     }
 
-    func testAProjectChangeClearsTheListAndIgnoresTheOldLoad() async throws {
-        let store = HeldStore([Self.session("old")])
-        let service = store.service(root: "/tmp/reload-a")
-        await service.loadConversations()
-        service.createConversation(title: "Draft")
-        store.hold()
-        let late = Task { await service.loadConversations() }
-        try await store.waitForHeldRead()
-        store.sessions = []
-        await service.configure(projectRoot: "/tmp/reload-b")
-        XCTAssertTrue(service.conversations.isEmpty)
-        store.release()
-        await late.value
-        XCTAssertTrue(service.conversations.isEmpty)
-        XCTAssertNil(service.activeConversationId)
-    }
-
     func testAFailedReloadKeepsTheListAndSaysSo() async throws {
         let store = HeldStore([Self.session("keep")])
         let service = store.service(root: "/tmp/reload-a")
@@ -458,8 +436,7 @@ final class ChatHistoryReloadTests: XCTestCase {
         await history.loadConversations()
         XCTAssertEqual(rows(of: session, prompt: prompt, in: history), 1, label, line: line)
         XCTAssertEqual(history.activeConversationId, selected, label, line: line)
-        let relaunched = ChatHistoryService()
-        relaunched.projectRoot = project.path
+        let relaunched = ChatHistoryService(projectRoot: project.path)
         await relaunched.loadConversations()
         XCTAssertEqual(rows(of: session, prompt: prompt, in: relaunched), 1, "\(label): relaunch", line: line)
     }
@@ -492,8 +469,8 @@ final class ChatHistoryReloadTests: XCTestCase {
 
         """.write(to: fixture, atomically: true, encoding: .utf8)
         _ = WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: project.path)
-        history.canonicalSessionLoader = { try $0.listSessions() }
-        await history.configure(projectRoot: project.path)
+        services = .at(project.path)
+        await history.load()
         XCTAssertTrue(history.conversations.isEmpty)
         try await mount()
     }
@@ -505,6 +482,7 @@ final class ChatHistoryReloadTests: XCTestCase {
             defaults: try XCTUnwrap(TestUserDefaults.suite(suite)), workspaceSideEffectsEnabled: false
         )
         manager.configure(apiKey: "", projectRoot: project.path)
+        manager.isInWindow = true
         let settings = TestbenchRunSettingsStore.shared
         settings.configure(projectRoot: project.path)
         settings.setMockFixturePath(fixture.path)
@@ -524,6 +502,7 @@ final class ChatHistoryReloadTests: XCTestCase {
         window?.contentView = nil
         window?.close()
         window = nil
+        manager?.isInWindow = false
         manager?.cancelCurrentOperation()
         manager?.workspaceRuntime.retire()
         manager = nil
@@ -655,7 +634,7 @@ extension ChatHistoryReloadTests {
         }
         let sessions = try JSONDecoder().decode([String].self, from: data)
         project = shared
-        history.projectRoot = shared.path
+        services = .at(shared.path)
         try await mount()
         let launched = Date()
         await history.loadConversations()
@@ -707,7 +686,7 @@ private final class HeldStore: @unchecked Sendable {
     }
 
     @MainActor func service(root: String) -> ChatHistoryService {
-        let service = ChatHistoryService(canonicalSessionLoader: { [self] _ in
+        let service = ChatHistoryService(projectRoot: root, canonicalSessionLoader: { [self] _ in
             let (answer, holds) = state.withLock { state in
                 let holds = state.holds
                 state.holds = false
@@ -718,7 +697,6 @@ private final class HeldStore: @unchecked Sendable {
             if answer.fails { throw CocoaError(.fileReadCorruptFile) }
             return answer.sessions
         }, retentionSweeper: { _ in throw CocoaError(.featureUnsupported) })
-        service.projectRoot = root
         return service
     }
 }

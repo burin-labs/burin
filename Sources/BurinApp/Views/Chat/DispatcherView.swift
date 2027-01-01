@@ -9,7 +9,7 @@ import BurinCore
 struct DispatcherView: View {
     @ObservedObject var conversation: ConversationManager
     @ObservedObject var harnSidebarStore: HarnOrchestratorSidebarStore
-    @StateObject private var chatHistory = ChatHistoryService.shared
+    private var chatHistory: ChatHistoryService { conversation.chatHistory }
     @State private var showsSessionDrawer = false
 
     let openHitlInbox: () -> Void

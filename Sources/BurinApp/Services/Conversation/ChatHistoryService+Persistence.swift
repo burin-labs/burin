@@ -106,9 +106,9 @@ extension ChatHistoryService {
                 try canonicalSessionLoader(store)
             }.value
         } catch {
-            guard !Task.isCancelled, reload == historyReloads, self.projectRoot == projectRoot else { return }
+            guard !Task.isCancelled, reload == historyReloads else { return }
             // Keep this project's chats; a failed read says nothing about them.
-            replaceConversations(conversations.filter { $0.history.workspaceRoot == projectRoot })
+            replaceConversations(conversations)
             NotificationManager.shared.addNotification(.warning(
                 String(localized: "Could not refresh your chats"),
                 detail: String(localized: "Some chats may be missing or out of date. The chat you have open is not affected.")
@@ -118,12 +118,10 @@ extension ChatHistoryService {
             )
             return
         }
-        // The user may have opened another project while the query ran; those
-        // sessions belong to a workspace this service no longer represents.
-        // A newer reload may also have started, and it knows about deletions
-        // this answer predates.
-        guard !Task.isCancelled, reload == historyReloads, self.projectRoot == projectRoot else { return }
-        let current = conversations.filter { $0.history.workspaceRoot == projectRoot }
+        // A newer reload may have started, and it knows about deletions this
+        // answer predates.
+        guard !Task.isCancelled, reload == historyReloads else { return }
+        let current = conversations
         let known = current.reduce(into: [String: SavedConversation]()) { rows, row in
             guard let sessionID = row.canonicalSessionID else { return }
             if rows[sessionID] == nil || row.id == activeConversationId { rows[sessionID] = row }

@@ -232,7 +232,7 @@ extension ConversationManager {
     // MARK: - Feedback
 
     func recordFeedback(rating: FeedbackRating, comment: String, service: FeedbackService = .shared) {
-        let history = ChatHistoryService.shared
+        let history = chatHistory
         // The session behind this transcript. A chat with none yet is rated
         // without being attached to any chat.
         let sessionID = representedSessionID

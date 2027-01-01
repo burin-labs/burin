@@ -86,7 +86,7 @@ final class CompanionWorkspaces {
         let timeline = try await client.fetchCanonicalSessionTimeline(sessionID: id)
         let history = try? await client.fetchCanonicalHistoryBoundaries(sessionID: id)
         guard let manager = newConversation(projectID: root) else { return nil }
-        let entries = ChatHistoryService.shared.restoreEntries(from: ChatHistoryService.shared.savedMessages(from: timeline.nodes, history: history))
+        let entries = manager.chatHistory.restoreEntries(from: manager.chatHistory.savedMessages(from: timeline.nodes, history: history))
         manager.entries = entries
         manager.restoreCanonicalTranscript(entries, sessionID: id)
         manager.rebuildMessageHistory()
