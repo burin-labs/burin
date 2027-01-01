@@ -802,7 +802,12 @@ impl App {
                     stage,
                     reason: reason.clone(),
                 };
-                self.set_app_notice(format!("This project can't save conversations: {reason}"));
+                // The startup notice already names a linked folder.
+                if burin_tui_util::burin_dir::linked_folder(&self.project_root, "conversations")
+                    .is_none()
+                {
+                    self.set_app_notice(format!("This project can't save conversations: {reason}"));
+                }
             }
         }
     }

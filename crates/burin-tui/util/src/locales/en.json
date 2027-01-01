@@ -735,7 +735,7 @@
   "Loading Harn session timeline...": "Loading Harn session timeline...",
   "Loading session {label}.": "Loading session {label}.",
   "Local .harnpack bundle path": "Local .harnpack bundle path",
-  "Local session history for this project is kept for {} days, then removed at the next session start.": "Local session history for this project is kept for {0} days, then removed at the next session start.",
+  "Chats in this project are kept for {} days after their last use, then removed at the next session start.": "Chats in this project are kept for {0} days after their last use, then removed at the next session start.",
   "Log a free-form feedback note for the session.": "Log a free-form feedback note for the session.",
   "MCP catalog": "MCP catalog",
   "MCP: ": "MCP: ",
@@ -1738,8 +1738,8 @@
   "git commands": "git commands",
   "history cleanup could not start; project history was left unchanged": "history cleanup could not start; project history was left unchanged",
   "history retention is off (retentionDays = 0)": "history retention is off (retentionDays = 0)",
-  "history retention: nothing older than {} days to remove": "history retention: nothing older than {0} days to remove",
-  "history retention: removed {} session(s), {} tool result file(s), {} diff file(s), and {} conversation log(s) older than {} days": "history retention: removed {0} session(s), {1} tool result file(s), {2} diff file(s), and {3} conversation log(s) older than {4} days",
+  "history retention: nothing unused for {} days to remove": "history retention: nothing unused for {0} days to remove",
+  "history retention: removed {} session(s), {} tool result file(s), {} diff file(s), and {} conversation log(s) not used for {} days": "history retention: removed {0} session(s), {1} tool result file(s), {2} diff file(s), and {3} conversation log(s) not used for {4} days",
   "idle": "idle",
   "indexed files: {files}": "indexed files: {files}",
   "input:\n{input}": "input:\n{input}",
@@ -2083,5 +2083,7 @@
   "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.",
   "{summary}. Not removed: {}": "{summary}. Not removed: {0}",
   "{} is a link; replace it with a real folder": "{0} is a link; replace it with a real folder",
-  "{} has files Burin did not write": "{0} has files Burin did not write"
+  "{} has files Burin did not write": "{0} has files Burin did not write",
+  "Burin stopped this reply because the folder is no longer trusted.": "Burin stopped this reply because the folder is no longer trusted.",
+  "A server it started in the background may still be running.": "A server it started in the background may still be running."
 }

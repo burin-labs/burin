@@ -30,13 +30,14 @@ fn credentials_round_trip_through_file_store() {
         host_call(&responder, "credentials.list", json!({})),
         json!(["anthropic", "openai"])
     );
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         host_call(
             &responder,
             "credentials.get",
             json!({ "account": "openai" }),
         ),
-        json!({ "account": "openai", "value": "sk-openai" })
+        json!({ "account": "openai", "value": "sk-openai" }),
+        "credentials.get",
     );
     assert_eq!(
         host_call(
@@ -46,13 +47,14 @@ fn credentials_round_trip_through_file_store() {
         ),
         json!({ "account": "openai", "deleted": true })
     );
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         host_call(
             &responder,
             "credentials.get",
             json!({ "account": "openai" }),
         ),
-        json!({ "account": "openai", "value": null })
+        json!({ "account": "openai", "value": null }),
+        "credentials.get",
     );
 }
 
@@ -70,13 +72,14 @@ fn credentials_use_process_file_override_when_host_config_is_unspecified() {
     let responder =
         BurinHostResponder::with_config(dir.path().to_path_buf(), HostConfig::default());
 
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         host_call(
             &responder,
             "credentials.get",
             json!({ "account": "duffel/test-access-token" }),
         ),
-        json!({ "account": "duffel/test-access-token", "value": "test-token" })
+        json!({ "account": "duffel/test-access-token", "value": "test-token" }),
+        "credentials.get",
     );
 }
 
@@ -96,7 +99,7 @@ fn credentials_use_declared_process_environment_before_the_durable_store() {
     };
     let responder = BurinHostResponder::with_config(dir.path().to_path_buf(), config);
 
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         host_call(
             &responder,
             "credentials.get",
@@ -109,7 +112,8 @@ fn credentials_use_declared_process_environment_before_the_durable_store() {
             "account": "example/access-token",
             "source": "environment:BURIN_TEST_CONNECTED_SERVICE_TOKEN",
             "value": "process-token",
-        })
+        }),
+        "credentials.get",
     );
 }
 
@@ -143,7 +147,7 @@ fn credentials_use_canonical_dotenv_before_the_durable_store() {
         },
     );
 
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         host_call(
             &responder,
             "credentials.get",
@@ -156,7 +160,8 @@ fn credentials_use_canonical_dotenv_before_the_durable_store() {
             "account": "example/access-token",
             "source": "dotenv:BURIN_TEST_CONNECTED_SERVICE_TOKEN",
             "value": "dotenv-token",
-        })
+        }),
+        "credentials.get",
     );
 }
 
@@ -188,9 +193,10 @@ fn credentials_validate_args_like_swift_host() {
     };
     let responder = BurinHostResponder::with_config(dir.path().to_path_buf(), config);
 
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         host_call(&responder, "credentials.get", json!({})),
-        json!({ "error": "credentials.get requires { account }" })
+        json!({ "error": "credentials.get requires { account }" }),
+        "credentials.get",
     );
     assert_eq!(
         host_call(

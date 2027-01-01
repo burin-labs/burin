@@ -90,20 +90,9 @@ fn git(dir: &Path, args: &[&str]) {
 
 impl Fixture {
     fn new() -> Self {
-        let anchor = std::env::var_os("BURIN_TEST_CREDENTIAL_FIXTURE_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                let cargo_home = std::env::var_os("CARGO_HOME")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| {
-                        PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".cargo")
-                    });
-                cargo_home.join("build/burin-tui-credential-fixtures")
-            });
-        std::fs::create_dir_all(&anchor).expect("private fixture root");
         let root = tempfile::Builder::new()
             .prefix("burin-12352-")
-            .tempdir_in(&anchor)
+            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
             .expect("fixture root outside writable temp roots");
         let base = root.path().canonicalize().expect("canonical root");
         assert!(
@@ -151,7 +140,7 @@ impl Fixture {
             _root: root,
             home: tempfile::Builder::new()
                 .prefix(".burin-12352-home-")
-                .tempdir_in(&anchor)
+                .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
                 .expect("home"),
         };
         let plant = |name: &str, path: &Path| {

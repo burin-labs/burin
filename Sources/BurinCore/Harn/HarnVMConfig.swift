@@ -31,6 +31,9 @@ public struct HarnVMConfig: Sendable, Equatable {
     /// can restore it. The snapshot costs seconds on a large project, so only
     /// agent turns opt in; utility runs never rewind.
     public var tracksWorkspaceCheckpoints: Bool
+    /// Whether the folder was trusted when the reply started, so that every part
+    /// of it goes by the same answer. Nil asks when the process starts.
+    public var folderIsTrusted: Bool?
 
     public init(
         binaryPath: String? = nil,
@@ -43,7 +46,8 @@ public struct HarnVMConfig: Sendable, Equatable {
         spendingLimits: AgentSettings.SpendingLimits = .init(),
         privacyProfilePath: String = PrivacyProfile.configPath(),
         extraWriteRoots: [String] = [],
-        tracksWorkspaceCheckpoints: Bool = false
+        tracksWorkspaceCheckpoints: Bool = false,
+        folderIsTrusted: Bool? = nil
     ) {
         self.binaryPath = binaryPath
         self.searchPATH = searchPATH
@@ -56,6 +60,7 @@ public struct HarnVMConfig: Sendable, Equatable {
         self.privacyProfilePath = privacyProfilePath
         self.extraWriteRoots = extraWriteRoots
         self.tracksWorkspaceCheckpoints = tracksWorkspaceCheckpoints
+        self.folderIsTrusted = folderIsTrusted
     }
 }
 
