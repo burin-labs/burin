@@ -302,9 +302,9 @@ struct ChatEntry: Identifiable {
         case "achieved":
             text = L10n.Chat.goalMet
         case "partially_achieved":
-            text = required > 0 ? L10n.Chat.goalPartlyMet(met, of: required) : L10n.Chat.goalPartlyMet
+            text = required > 0 ? L10n.Chat.goalPartlyMetCount(met, of: required) : L10n.Chat.goalPartlyMet
         case "not_achieved":
-            text = required > 0 ? L10n.Chat.goalNotMet(met, of: required) : L10n.Chat.goalNotMet
+            text = required > 0 ? L10n.Chat.goalNotMetCount(met, of: required) : L10n.Chat.goalNotMet
         case "unknown":
             let reason = outcome?["reason"]?.stringValue ?? ""
             guard !["", "unassessed", "no_declared_requirements"].contains(reason) else { return nil }

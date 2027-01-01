@@ -192,11 +192,11 @@ extension L10n {
         }
         static let goalMet = String(localized: "Goal met.")
         static let goalPartlyMet = String(localized: "Goal partly met.")
-        static func goalPartlyMet(_ met: Int, of required: Int) -> String {
+        static func goalPartlyMetCount(_ met: Int, of required: Int) -> String {
             String(localized: "Goal partly met: \(met) of \(required) requirements.")
         }
         static let goalNotMet = String(localized: "Goal not met.")
-        static func goalNotMet(_ met: Int, of required: Int) -> String {
+        static func goalNotMetCount(_ met: Int, of required: Int) -> String {
             String(localized: "Goal not met: \(met) of \(required) requirements.")
         }
         static let goalUnclear = String(localized: "Burin could not tell whether the goal was met.")
