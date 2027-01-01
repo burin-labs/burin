@@ -120,6 +120,7 @@ pub fn create_checkpoint(
     project_root: impl AsRef<Path>,
     source: &str,
 ) -> Result<GitCheckpoint, String> {
+    crate::project_git::require_trust(project_root.as_ref())?;
     let repo_root = git_repo_root(project_root.as_ref())?;
     let _lock = CheckpointLock::acquire(&repo_root)?;
     let checkpoint = create_checkpoint_locked(&repo_root, source)?;
@@ -195,15 +196,16 @@ pub fn list_checkpoints(project_root: impl AsRef<Path>) -> Result<GitCheckpointL
     list_checkpoints_without_retention(&repo_root)
 }
 
-/// Whether checkpoints are available here at all. A workspace outside Git has
+/// Whether checkpoints are available here at all. A folder that is not trusted
+/// yet is read-only, a workspace outside Git has
 /// nowhere to store one, and a repository with no commit yet has no base to
 /// take one from; callers treat both as an ordinary state rather than a failure.
 #[must_use]
 pub fn checkpoints_available(project_root: impl AsRef<Path>) -> bool {
     let root = project_root.as_ref();
-    is_git_worktree(root)
-        && crate::repo_command::repo_command("git")
-            .current_dir(root)
+    crate::workspace_trust::allows_project_programs(root)
+        && is_git_worktree(root)
+        && crate::project_git::project_git(root)
             .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
             .output()
             .is_ok_and(|output| output.status.success())
@@ -211,8 +213,7 @@ pub fn checkpoints_available(project_root: impl AsRef<Path>) -> bool {
 
 #[must_use]
 pub fn is_git_worktree(project_root: impl AsRef<Path>) -> bool {
-    crate::repo_command::repo_command("git")
-        .current_dir(project_root.as_ref())
+    crate::project_git::project_git(project_root.as_ref())
         .args(["rev-parse", "--is-inside-work-tree"])
         .output()
         .is_ok_and(|output| {
@@ -325,6 +326,7 @@ pub fn plan_revert(
     project_root: impl AsRef<Path>,
     checkpoint_id: &str,
 ) -> Result<RevertPlan, String> {
+    crate::project_git::require_trust(project_root.as_ref())?;
     let repo_root = git_repo_root(project_root.as_ref())?;
     let _lock = CheckpointLock::acquire(&repo_root)?;
     plan_revert_locked(&repo_root, checkpoint_id)
@@ -621,8 +623,7 @@ fn ensure_checkpoint_store(repo_root: &Path) -> Result<PathBuf, String> {
     if !store.join("HEAD").exists() {
         let object_format_arg = format!("--object-format={object_format}");
         command_stdout(
-            crate::repo_command::repo_command("git")
-                .current_dir(repo_root)
+            crate::project_git::project_git(repo_root)
                 .args(["init", "--bare", "--quiet", &object_format_arg])
                 .arg(&store),
             "git init --bare checkpoint store",
@@ -814,9 +815,8 @@ fn delete_user_checkpoint_refs(repo_root: &Path) -> Result<(), String> {
     if refs.is_empty() {
         return Ok(());
     }
-    let mut command = crate::repo_command::repo_command("git");
+    let mut command = crate::project_git::project_git(repo_root);
     command
-        .current_dir(repo_root)
         .args(["update-ref", "--stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -868,9 +868,8 @@ fn delete_orphan_store_refs(repo_root: &Path, valid_refs: &HashSet<&str>) -> Res
         return Ok(false);
     }
 
-    let mut command = crate::repo_command::repo_command("git");
+    let mut command = crate::project_git::project_git(repo_root);
     command
-        .current_dir(repo_root)
         .arg("--git-dir")
         .arg(&store)
         .args(["update-ref", "--stdin"])
@@ -949,8 +948,7 @@ fn copy_checkpoint_objects_to_store(
     checkpoint: &GitCheckpoint,
     store: &Path,
 ) -> Result<String, String> {
-    let mut pack = crate::repo_command::repo_command("git")
-        .current_dir(&checkpoint.repo_root)
+    let mut pack = crate::project_git::project_git(&checkpoint.repo_root)
         .args(["pack-objects", "--revs", "--stdout"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -961,8 +959,7 @@ fn copy_checkpoint_objects_to_store(
         .stdout
         .take()
         .ok_or_else(|| "could not read Git checkpoint migration pack".to_string())?;
-    let index = crate::repo_command::repo_command("git")
-        .current_dir(&checkpoint.repo_root)
+    let index = crate::project_git::project_git(&checkpoint.repo_root)
         .arg("--git-dir")
         .arg(store)
         .args(["index-pack", "--keep=burin-checkpoint-migration", "--stdin"])
@@ -1133,9 +1130,8 @@ fn checkpoint_snapshot_git_stdout_with_env(
     env: &[(&str, &str)],
 ) -> Result<String, String> {
     let user_objects = user_git_object_directory(root)?;
-    let mut command = crate::repo_command::repo_command("git");
+    let mut command = crate::project_git::project_git(root);
     command
-        .current_dir(root)
         .args(content_filter_bypass_args(root))
         .args(args)
         .env("GIT_OBJECT_DIRECTORY", store.join("objects"))
@@ -1216,9 +1212,8 @@ fn checkpoint_git_stdout_with_env(
     index: Option<&Path>,
     env: &[(&str, &str)],
 ) -> Result<String, String> {
-    let mut command = crate::repo_command::repo_command("git");
+    let mut command = crate::project_git::project_git(root);
     command
-        .current_dir(root)
         .arg("--git-dir")
         .arg(store)
         .arg("--work-tree")
@@ -1255,9 +1250,8 @@ fn checkpoint_snapshot_git_bytes(
 ) -> Result<Vec<u8>, String> {
     let user_objects = user_git_object_directory(root)?;
     let label = format!("git {}", args.join(" "));
-    let mut command = crate::repo_command::repo_command("git");
+    let mut command = crate::project_git::project_git(root);
     command
-        .current_dir(root)
         .args(content_filter_bypass_args(root))
         .args(args)
         .env("GIT_OBJECT_DIRECTORY", store.join("objects"))
@@ -1284,9 +1278,8 @@ fn user_git_with_checkpoint_objects_pathspec(
     paths: &[String],
 ) -> Result<String, String> {
     let label = format!("git {}", args.join(" "));
-    let mut command = crate::repo_command::repo_command("git");
+    let mut command = crate::project_git::project_git(root);
     command
-        .current_dir(root)
         .args(content_filter_bypass_args(root))
         .args(args)
         .stdin(Stdio::piped())
@@ -1327,8 +1320,8 @@ fn git_stdout_with_env(
     index: Option<&Path>,
     env: &[(&str, &str)],
 ) -> Result<String, String> {
-    let mut command = crate::repo_command::repo_command("git");
-    command.current_dir(root).args(args);
+    let mut command = crate::project_git::project_git(root);
+    command.args(args);
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }

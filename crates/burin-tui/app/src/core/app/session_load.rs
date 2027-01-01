@@ -147,7 +147,9 @@ impl App {
             &transport.session_environment_policy(),
         );
         // Keep file checkpoints on a loaded or forked conversation, as on a new one.
-        params["workspaceCheckpoint"] = serde_json::Value::Bool(true);
+        if burin_tui_util::workspace_trust::allows_project_programs(self.project_root.as_ref()) {
+            params["workspaceCheckpoint"] = serde_json::Value::Bool(true);
+        }
         let response = transport.request(burin_tui_protocol::method::SESSION_LOAD, params);
         match response {
             Ok(id) => {

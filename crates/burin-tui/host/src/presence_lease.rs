@@ -524,9 +524,8 @@ fn create_sibling_worktree(project_root: &Path, session_id: &str) -> std::io::Re
         return Ok(target);
     }
 
-    let output = burin_tui_util::repo_command::repo_command("git")
-        .arg("-C")
-        .arg(project_root)
+    let output = burin_tui_util::project_git::project_git_change(project_root)
+        .map_err(std::io::Error::other)?
         .arg("worktree")
         .arg("add")
         .arg("-b")

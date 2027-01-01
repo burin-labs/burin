@@ -1,0 +1,1 @@
+- Folders are read-only until you trust them, in the terminal app and in headless runs. Burin still shows their Git state, but runs none of their own programs to do it. Their tool servers, checkpoints and background workers wait for trust. Headless runs can use `--trust-workspace`.

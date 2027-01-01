@@ -478,18 +478,28 @@ impl WorkerPool {
         std::fs::create_dir_all(&logs)
             .map_err(|error| format!("create {}: {error}", logs.display()))?;
         let branch = format!("burin-worker/{}", plan.id);
-        git(
-            &repo,
-            &[
-                "worktree",
-                "add",
-                "--quiet",
-                "-b",
-                &branch,
-                &worktree.to_string_lossy(),
-                &base_sha,
-            ],
-        )?;
+        // The person's answer about the folder that admits the repository
+        // covers it here, as it does for the worker's own trust.
+        let admitted_by = plan
+            .target
+            .consented_folder
+            .clone()
+            .unwrap_or_else(|| repo.clone());
+        let change = |args: &[&str]| {
+            run_git(
+                burin_tui_util::project_git::project_git_change_within(&repo, &admitted_by)?,
+                args,
+            )
+        };
+        change(&[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            &branch,
+            &worktree.to_string_lossy(),
+            &base_sha,
+        ])?;
         let worktree = std::fs::canonicalize(&worktree).unwrap_or(worktree);
         let checkout = Checkout {
             worktree: worktree.clone(),
@@ -502,11 +512,8 @@ impl WorkerPool {
         if spawned.is_err() {
             // Leave nothing behind a failed start, so the same id can be
             // retried and no orphan branch accumulates.
-            let _ = git(
-                &repo,
-                &["worktree", "remove", "--force", &worktree.to_string_lossy()],
-            );
-            let _ = git(&repo, &["branch", "-D", &branch]);
+            let _ = change(&["worktree", "remove", "--force", &worktree.to_string_lossy()]);
+            let _ = change(&["branch", "-D", &branch]);
         }
         spawned
     }
@@ -1150,10 +1157,11 @@ fn socket_path() -> Result<PathBuf, String> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    // `git worktree add` runs the repository's own checkout hooks.
-    let output = burin_tui_util::repo_command::repo_command("git")
-        .arg("-C")
-        .arg(dir)
+    run_git(burin_tui_util::project_git::project_git(dir), args)
+}
+
+fn run_git(mut command: std::process::Command, args: &[&str]) -> Result<String, String> {
+    let output = command
         .args(args)
         .stdin(Stdio::null())
         .output()

@@ -50,6 +50,7 @@ fn init_repo() -> TempDir {
     std::fs::write(root.join("src/foo.txt"), "ORIGINAL\n").unwrap();
     git(root, &["add", "."]);
     git(root, &["commit", "-q", "-m", "seed"]);
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&root.to_string_lossy());
     dir
 }
 
