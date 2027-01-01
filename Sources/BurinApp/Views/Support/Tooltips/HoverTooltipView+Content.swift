@@ -2,317 +2,122 @@
 //  HoverTooltipView+Content.swift
 //  burin
 //
-// Tooltip content views: diagnostic rendering, documentation display
+//  The box the editor shows beside the pointer, and how a type and its
+//  documentation read in it.
 //
 
-import SwiftUI
 import AppKit
 import BurinCore
 
-// MARK: - NSView-based Hover Tooltip
+// MARK: - Text
 
-class HoverTooltipNSView: NSView {
-    let content: HoverTooltipContent
-    private let maxWidth: CGFloat = 450
-    private let padding: CGFloat = 10
-
-    /// Callback when a link is clicked (symbol name to navigate to)
-    var onLinkClick: ((String) -> Void)?
-
-    init(content: HoverTooltipContent) {
-        self.content = content
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        applyTooltipChrome()
-        buildContent()
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private func buildContent() {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 6
-        stack.edgeInsets = NSEdgeInsets(top: padding, left: padding, bottom: padding, right: padding)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        let contentWidth = maxWidth - padding * 2
-
-        // Deprecation warning banner (if deprecated)
-        if content.isDeprecated {
-            let depBanner = makeDeprecationBanner()
-            stack.addArrangedSubview(depBanner)
-            NSLayoutConstraint.activate([
-                depBanner.widthAnchor.constraint(equalToConstant: contentWidth)
-            ])
-        }
-
-        // Symbol name header
-        if !content.symbolName.isEmpty {
-            let nameAttr = NSMutableAttributedString(
-                string: content.symbolName,
-                attributes: [
-                    .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .bold),
-                    .foregroundColor: HoverTooltipPalette.primaryText
-                ]
+extension HoverTooltipContent {
+    /// Everything in one text, so that it is laid out, scrolled and read aloud as one.
+    @MainActor
+    func text(isDark: Bool) -> NSAttributedString {
+        let text = NSMutableAttributedString()
+        func add(_ part: NSAttributedString, indent: CGFloat = 0, gap: CGFloat = 6) {
+            if text.length > 0 { text.append(NSAttributedString(string: "\n")) }
+            let start = text.length
+            text.append(part)
+            let paragraph = NSMutableParagraphStyle()
+            (paragraph.firstLineHeadIndent, paragraph.headIndent, paragraph.lineSpacing) = (indent, indent, 2)
+            let whole = NSRange(location: start, length: text.length - start)
+            text.addAttribute(.paragraphStyle, value: paragraph, range: whole)
+            let first = paragraph.mutableCopy() as? NSMutableParagraphStyle ?? paragraph
+            first.paragraphSpacingBefore = start == 0 ? 0 : gap
+            text.addAttribute(
+                .paragraphStyle, value: first,
+                range: NSIntersectionRange((text.string as NSString).paragraphRange(for: NSRange(location: start, length: 0)), whole)
             )
-            if content.isDeprecated {
-                nameAttr.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue,
-                                      range: NSRange(location: 0, length: nameAttr.length))
-                nameAttr.addAttribute(.strikethroughColor, value: NSColor.systemOrange,
-                                      range: NSRange(location: 0, length: nameAttr.length))
-            }
-            let nameLabel = NSTextField(labelWithAttributedString: nameAttr)
-            nameLabel.maximumNumberOfLines = 1
-            nameLabel.lineBreakMode = .byTruncatingTail
-            stack.addArrangedSubview(nameLabel)
         }
-
-        for section in content.sections {
-            addSectionView(section, to: stack, contentWidth: contentWidth)
-        }
-
-        addSubview(stack)
-
-        let bottomConstraint = stack.bottomAnchor.constraint(equalTo: bottomAnchor)
-        bottomConstraint.priority = .defaultHigh
-
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-            bottomConstraint,
-            stack.widthAnchor.constraint(lessThanOrEqualToConstant: maxWidth)
-        ])
-    }
-
-    // MARK: - Section builders
-
-    func makeSectionHeader(_ title: String) -> NSTextField {
-        let header = NSTextField(labelWithString: title)
-        header.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
-        header.textColor = HoverTooltipPalette.secondaryText
-        return header
-    }
-
-    private func makeDeprecationBanner() -> NSView {
-        let container = NSView()
-        container.wantsLayer = true
-        container.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.12).cgColor
-        container.layer?.cornerRadius = 4
-
-        let icon = NSTextField(labelWithString: "Deprecated")
-        icon.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
-        icon.textColor = .systemOrange
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(icon)
-
-        container.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 6),
-            icon.topAnchor.constraint(equalTo: container.topAnchor, constant: 3),
-            icon.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -3),
-            icon.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -6),
-            container.heightAnchor.constraint(greaterThanOrEqualToConstant: 20)
-        ])
-
-        return container
-    }
-
-    func makeParameterListView(_ params: [HoverTooltipContent.ParameterDoc], width: CGFloat) -> NSView {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 3
-
-        let header = makeSectionHeader("Parameters")
-        stack.addArrangedSubview(header)
-
-        for param in params {
-            let paramStr = NSMutableAttributedString()
-
-            // Parameter name in bold monospace
-            paramStr.append(NSAttributedString(string: param.name, attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .bold),
-                .foregroundColor: HoverTooltipPalette.primaryText
-            ]))
-
-            // Type in dimmed monospace
-            if let type = param.type {
-                paramStr.append(NSAttributedString(string: ": ", attributes: [
-                    .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-                    .foregroundColor: HoverTooltipPalette.secondaryText
-                ]))
-                paramStr.append(NSAttributedString(string: type, attributes: [
-                    .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-                    .foregroundColor: HoverTooltipPalette.accent
-                ]))
-            }
-
-            // Description
-            if !param.description.isEmpty {
-                paramStr.append(NSAttributedString(string: " — " + param.description, attributes: [
-                    .font: NSFont.systemFont(ofSize: 11),
-                    .foregroundColor: HoverTooltipPalette.secondaryText
-                ]))
-            }
-
-            let field = NSTextField(labelWithAttributedString: paramStr)
-            field.maximumNumberOfLines = 0
-            field.preferredMaxLayoutWidth = width - 12
-            field.translatesAutoresizingMaskIntoConstraints = false
-
-            // Indent parameters slightly
-            let wrapper = NSView()
-            wrapper.translatesAutoresizingMaskIntoConstraints = false
-            wrapper.addSubview(field)
-            NSLayoutConstraint.activate([
-                field.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 12),
-                field.topAnchor.constraint(equalTo: wrapper.topAnchor),
-                field.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
-                field.trailingAnchor.constraint(lessThanOrEqualTo: wrapper.trailingAnchor)
+        func plain(
+            _ string: String, _ color: NSColor = HoverTooltipPalette.primaryText,
+            weight: NSFont.Weight = .regular, isCode: Bool = false, size: CGFloat = BurinFontSize.label
+        ) -> NSMutableAttributedString {
+            NSMutableAttributedString(string: string, attributes: [
+                .font: isCode ? NSFont.monospacedSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight),
+                .foregroundColor: color
             ])
-            stack.addArrangedSubview(wrapper)
+        }
+        func addHeader(_ title: String) {
+            add(plain(title, HoverTooltipPalette.secondaryText, weight: .semibold, size: BurinFontSize.caption))
+        }
+        func addProse(_ markdown: String, _ color: NSColor? = nil, indent: CGFloat = 0) {
+            let prose = NSMutableAttributedString(
+                attributedString: HoverMarkdownParser.attributedString(from: markdown, fontSize: BurinFontSize.label))
+            if let color { prose.addAttribute(.foregroundColor, value: color, range: NSRange(location: 0, length: prose.length)) }
+            add(prose, indent: indent)
+        }
+        func addCode(_ code: String, _ language: String?) {
+            add(MultiLanguageHighlighter().getAttributedString(
+                for: code, language: Self.fullName(ofLanguage: language ?? ""),
+                colors: ThemeManager.shared.builtInColors(for: isDark ? .dark : .light), fontSize: BurinFontSize.label
+            ))
+        }
+        /// `name: type — description`, with whichever of them there are.
+        func addEntry(name: String?, type: String?, description: String) {
+            let entry = plain(name ?? "", weight: .bold, isCode: true)
+            if let type {
+                if name != nil { entry.append(plain(": ", HoverTooltipPalette.secondaryText, isCode: true)) }
+                entry.append(plain(type, HoverTooltipPalette.accent, isCode: true))
+            }
+            if !description.isEmpty {
+                entry.append(plain((entry.length > 0 ? " — " : "") + description, HoverTooltipPalette.secondaryText))
+            }
+            add(entry, indent: 12, gap: 3)
         }
 
-        return stack
-    }
-
-    func makeReturnTypeView(type: String?, description: String, width: CGFloat) -> NSView {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 2
-
-        let header = makeSectionHeader("Returns")
-        stack.addArrangedSubview(header)
-
-        let returnStr = NSMutableAttributedString()
-        if let type = type {
-            returnStr.append(NSAttributedString(string: type, attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-                .foregroundColor: HoverTooltipPalette.accent
-            ]))
-            if !description.isEmpty {
-                returnStr.append(NSAttributedString(string: " — ", attributes: [
-                    .font: NSFont.systemFont(ofSize: 11),
-                    .foregroundColor: HoverTooltipPalette.secondaryText
-                ]))
+        if isDeprecated { add(plain("Deprecated", .systemOrange, weight: .semibold, size: BurinFontSize.caption)) }
+        if !symbolName.isEmpty {
+            let name = plain(symbolName, weight: .bold, isCode: true, size: BurinFontSize.body)
+            if isDeprecated {
+                name.addAttributes(
+                    [.strikethroughStyle: NSUnderlineStyle.single.rawValue, .strikethroughColor: NSColor.systemOrange],
+                    range: NSRange(location: 0, length: name.length)
+                )
+            }
+            add(name)
+        }
+        for section in sections {
+            switch section {
+            case .codeSignature(let code): addCode(code, sourceLanguage)
+            case .codeBlock(let language, let code): addCode(code, language)
+            case .documentation(let prose): addProse(prose)
+            case .separator: break
+            case .parameterList(let parameters):
+                addHeader("Parameters")
+                for one in parameters { addEntry(name: one.name, type: one.type, description: one.description) }
+            case .returnType(let type, let description):
+                addHeader("Returns")
+                addEntry(name: nil, type: type, description: description)
+            case .example(let code):
+                addHeader("Example")
+                addCode(code, sourceLanguage)
+            case .deprecation(let message):
+                if message != "This symbol is deprecated." { addProse(message, .systemOrange) }
+            case .seeAlso(let names):
+                addHeader("See also")
+                for name in names { add(plain(name, isCode: true), indent: 12, gap: 3) }
+            case .throwsDoc(let description):
+                addHeader("Throws")
+                addProse(description, indent: 12)
             }
         }
-        if !description.isEmpty {
-            returnStr.append(NSAttributedString(string: description, attributes: [
-                .font: NSFont.systemFont(ofSize: 11),
-                .foregroundColor: HoverTooltipPalette.secondaryText
-            ]))
-        }
-
-        let field = NSTextField(labelWithAttributedString: returnStr)
-        field.maximumNumberOfLines = 0
-        field.preferredMaxLayoutWidth = width - 12
-
-        let wrapper = NSView()
-        wrapper.translatesAutoresizingMaskIntoConstraints = false
-        field.translatesAutoresizingMaskIntoConstraints = false
-        wrapper.addSubview(field)
-        NSLayoutConstraint.activate([
-            field.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 12),
-            field.topAnchor.constraint(equalTo: wrapper.topAnchor),
-            field.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
-            field.trailingAnchor.constraint(lessThanOrEqualTo: wrapper.trailingAnchor)
-        ])
-        stack.addArrangedSubview(wrapper)
-        return stack
+        return text
     }
 
-    func makeThrowsView(_ description: String, width: CGFloat) -> NSView {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 2
-
-        let header = makeSectionHeader("Throws")
-        stack.addArrangedSubview(header)
-
-        let field = NSTextField(labelWithAttributedString:
-            HoverMarkdownParser.attributedString(from: description, fontSize: 11, isCode: false))
-        field.maximumNumberOfLines = 0
-        field.preferredMaxLayoutWidth = width - 12
-
-        let wrapper = NSView()
-        wrapper.translatesAutoresizingMaskIntoConstraints = false
-        field.translatesAutoresizingMaskIntoConstraints = false
-        wrapper.addSubview(field)
-        NSLayoutConstraint.activate([
-            field.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 12),
-            field.topAnchor.constraint(equalTo: wrapper.topAnchor),
-            field.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
-            field.trailingAnchor.constraint(lessThanOrEqualTo: wrapper.trailingAnchor)
-        ])
-        stack.addArrangedSubview(wrapper)
-        return stack
-    }
-
-    func makeLinkField(_ ref: String, width: CGFloat) -> NSView {
-        let linkStr = NSMutableAttributedString(string: ref, attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-            .foregroundColor: NSColor.linkColor,
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-            .cursor: NSCursor.pointingHand
-        ])
-
-        let field = NSTextField(labelWithAttributedString: linkStr)
-        field.maximumNumberOfLines = 1
-        field.allowsEditingTextAttributes = true
-        field.isSelectable = true
-
-        let wrapper = NSView()
-        wrapper.translatesAutoresizingMaskIntoConstraints = false
-        field.translatesAutoresizingMaskIntoConstraints = false
-        wrapper.addSubview(field)
-        NSLayoutConstraint.activate([
-            field.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 12),
-            field.topAnchor.constraint(equalTo: wrapper.topAnchor),
-            field.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
-            field.trailingAnchor.constraint(lessThanOrEqualTo: wrapper.trailingAnchor)
-        ])
-        return wrapper
-    }
-
-    override var intrinsicContentSize: NSSize {
-        layoutSubtreeIfNeeded()
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-        for sub in subviews {
-            let s = sub.frame.size
-            width = max(width, s.width)
-            height += s.height
-        }
-        return NSSize(
-            width: min(max(width, 100), maxWidth),
-            height: min(max(height, 30), 350)
-        )
+    private static func fullName(ofLanguage language: String) -> String {
+        let name = language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let short = [
+            "": "text", "ts": "typescript", "js": "javascript", "py": "python", "rb": "ruby",
+            "sh": "bash", "shell": "bash", "zsh": "bash", "objc": "objective-c"
+        ]
+        return short[name] ?? name
     }
 }
 
-private extension NSView {
-    func applyTooltipChrome() {
-        wantsLayer = true
-        layer?.cornerRadius = 6
-        layer?.borderWidth = 1
-        layer?.borderColor = HoverTooltipPalette.border.cgColor
-        layer?.backgroundColor = HoverTooltipPalette.background.cgColor
-        shadow = NSShadow()
-        shadow?.shadowColor = HoverTooltipPalette.shadow
-        shadow?.shadowBlurRadius = 8
-        shadow?.shadowOffset = NSSize(width: 0, height: -2)
-    }
-}
-
-// MARK: - Hover Tooltip Window
+// MARK: - Window
 
 /// The one box the editor shows beside the pointer: a type and its
 /// documentation, or a variable's value while a program is paused.
@@ -322,10 +127,14 @@ class HoverTooltipWindow: NSPanel {
     private(set) var isAtCaret = false
     let showsValue: Bool
 
-    private init(_ document: NSView, showsValue: Bool) {
+    /// As large as `text` up to `largest`, where it scrolls. Opens above
+    /// `anchor`, which is on screen, or below it where the screen ends.
+    private init(
+        _ text: NSAttributedString, largest: NSSize, showsValue: Bool, beside anchor: NSRect, in parentWindow: NSWindow
+    ) {
         self.showsValue = showsValue
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 450, height: 200),
+            contentRect: NSRect(origin: anchor.origin, size: largest),
             styleMask: [.nonactivatingPanel],
             backing: .buffered,
             defer: true
@@ -340,48 +149,34 @@ class HoverTooltipWindow: NSPanel {
         acceptsMouseMovedEvents = true
         becomesKeyOnlyIfNeeded = true
 
+        let view = Self.textView(text, largest: largest)
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
         scrollView.drawsBackground = false
-
-        scrollView.documentView = document
-        if showsValue {
-            scrollView.scrollerStyle = .overlay
-            scrollView.applyTooltipChrome()
-            scrollView.layer?.masksToBounds = true
-        }
-
+        scrollView.documentView = view
+        scrollView.wantsLayer = true
+        scrollView.layer?.cornerRadius = BurinCornerRadius.base
+        scrollView.layer?.masksToBounds = true
+        scrollView.layer?.borderWidth = 1
+        scrollView.layer?.borderColor = HoverTooltipPalette.border.cgColor
+        scrollView.layer?.backgroundColor = HoverTooltipPalette.background.cgColor
         contentView = scrollView
-    }
 
-    /// Opens above `anchor`, or below it where the screen ends.
-    private func open(_ size: NSSize, beside anchor: NSRect, in parentWindow: NSWindow) {
-        setFrame(NSRect(origin: NSPoint(x: anchor.minX, y: anchor.maxY), size: size), display: true)
-
-        // Ensure window stays on screen
-        if let screen = parentWindow.screen {
-            var frame = self.frame
-            if frame.maxX > screen.visibleFrame.maxX {
-                frame.origin.x = screen.visibleFrame.maxX - frame.width
-            }
-            if frame.maxY > screen.visibleFrame.maxY {
-                frame.origin.y = anchor.minY - frame.height
-            }
-            if frame.minX < screen.visibleFrame.minX {
-                frame.origin.x = screen.visibleFrame.minX
-            }
-            setFrame(frame, display: true)
+        var frame = NSRect(origin: NSPoint(x: anchor.minX, y: anchor.maxY), size: view.minSize)
+        if let visible = parentWindow.screen?.visibleFrame {
+            if frame.maxY > visible.maxY { frame.origin.y = anchor.minY - frame.height }
+            frame.origin.x = max(min(frame.minX, visible.maxX - frame.width), visible.minX)
         }
+        setFrame(frame, display: true)
 
         parentWindow.addChildWindow(self, ordered: .above)
         orderFront(nil)
-        Self.current = self
     }
 
-    /// So that a selected value can be copied.
-    override var canBecomeKey: Bool { showsValue }
+    /// So that selected text can be copied.
+    override var canBecomeKey: Bool { true }
 
     func containsScreenPoint(_ point: NSPoint, margin: CGFloat = 0) -> Bool {
         frame.insetBy(dx: -margin, dy: -margin).contains(point)
@@ -396,34 +191,31 @@ class HoverTooltipWindow: NSPanel {
     private static func show(_ content: HoverTooltipContent, at point: NSPoint, in parentWindow: NSWindow) {
         dismiss()
         guard !content.sections.isEmpty else { return }
-        let view = HoverTooltipNSView(content: content)
-        // The view can be measured only once it is in its window.
-        let window = HoverTooltipWindow(view, showsValue: false)
-        let fitting = view.intrinsicContentSize
-        window.open(
-            NSSize(width: min(fitting.width + 16, 450), height: min(fitting.height + 16, 350)),
+        let isDark = parentWindow.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        current = HoverTooltipWindow(
+            content.text(isDark: isDark), largest: NSSize(width: 450, height: 350), showsValue: false,
             beside: NSRect(x: point.x, y: point.y - 4, width: 0, height: 8), in: parentWindow
         )
     }
 
-    /// As large as `value` up to `largest`, where it scrolls. `word` is on screen.
     static func show(value: NSAttributedString, largest: NSSize, beside word: NSRect, in parentWindow: NSWindow) {
         dismiss()
+        current = HoverTooltipWindow(value, largest: largest, showsValue: true, beside: word, in: parentWindow)
+    }
+
+    private static func textView(_ text: NSAttributedString, largest: NSSize) -> NSTextView {
         let inset = NSSize(width: 10, height: 8)
-        let text = NSTextView(usingTextLayoutManager: false)
-        text.isEditable = false
-        text.drawsBackground = false
-        text.textContainerInset = inset
-        text.textContainer?.lineFragmentPadding = 0
-        text.textStorage?.setAttributedString(value)
-        // A large value is laid out only as far as it is seen.
-        text.layoutManager?.allowsNonContiguousLayout = true
         let room = NSRect(x: 0, y: 0, width: largest.width - inset.width * 2, height: largest.height)
-        text.textContainer?.widthTracksTextView = false
-        text.textContainer?.size = NSSize(width: room.width, height: .greatestFiniteMagnitude)
-        guard let layout = text.layoutManager, let container = text.textContainer else { return }
-        layout.ensureLayout(forBoundingRect: room, in: container)
+        let view = NSTextView(usingTextLayoutManager: false)
+        guard let layout = view.layoutManager, let container = view.textContainer else { return view }
+        view.textStorage?.setAttributedString(text)
+        container.widthTracksTextView = false
+        container.lineFragmentPadding = 0
+        container.size = NSSize(width: room.width, height: .greatestFiniteMagnitude)
+        // A large value is laid out only as far as it is seen.
+        layout.allowsNonContiguousLayout = true
         // `usedRect(for:)` is as wide as the container with this kind of layout.
+        layout.ensureLayout(forBoundingRect: room, in: container)
         var used = NSRect.zero
         layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(forBoundingRect: room, in: container)) { _, line, _, _, _ in
             used = used.union(line)
@@ -432,13 +224,16 @@ class HoverTooltipWindow: NSPanel {
             width: min(ceil(used.maxX) + inset.width * 2, largest.width),
             height: min(ceil(used.maxY) + inset.height * 2, largest.height)
         )
-        text.minSize = size
-        text.maxSize = NSSize(width: size.width, height: .greatestFiniteMagnitude)
-        text.isVerticallyResizable = true
-        text.isHorizontallyResizable = false
-        text.setFrameSize(size)
-        text.sizeToFit()
-        HoverTooltipWindow(text, showsValue: true).open(size, beside: word, in: parentWindow)
+        view.isEditable = false
+        view.drawsBackground = false
+        view.textContainerInset = inset
+        view.minSize = size
+        view.maxSize = NSSize(width: size.width, height: .greatestFiniteMagnitude)
+        view.isVerticallyResizable = true
+        view.isHorizontallyResizable = false
+        view.setFrameSize(size)
+        view.sizeToFit()
+        return view
     }
 
     /// What a command found out, at the caret of the editor in use.
