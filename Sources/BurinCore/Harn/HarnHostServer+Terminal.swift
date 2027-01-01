@@ -71,12 +71,16 @@ extension HarnHostServer {
         proc.standardError = errPipe
 
         do {
-            try ChildProcessLaunch.launch(proc)
-            ProcessSignalSupport.isolateInOwnProcessGroup(pid: proc.processIdentifier)
-            let termId = "term-\(proc.processIdentifier)"
-            guard startedTerminals.withLock({ $0?[termId] = proc; return $0 != nil }) else {
-                StartedPrograms.end(proc)
-                return .object(["error": .string("the reply was stopped"), "is_error": .bool(true)])
+            let launched: String? = try startedTerminals.withLock { terminals in
+                guard terminals != nil, HostRequest.refusal == nil else { return nil }
+                try ChildProcessLaunch.launch(proc)
+                ProcessSignalSupport.isolateInOwnProcessGroup(pid: proc.processIdentifier)
+                let termId = "term-\(proc.processIdentifier)"
+                terminals?[termId] = proc
+                return termId
+            }
+            guard let termId = launched else {
+                return .object(["error": .string(HostRequest.stopped), "is_error": .bool(true)])
             }
             Self.terminalsLock.lock()
             Self.terminals[termId] = proc

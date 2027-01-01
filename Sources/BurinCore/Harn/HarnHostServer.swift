@@ -146,7 +146,8 @@ public final class HarnHostServer: Sendable {
         rebindProjectScopedRegistrations(projectRoot: environment.projectRoot)
 
         vmBridge.onRequest = { [weak self] request in
-            guard let self else { throw HarnVMError.cancelled }
+            // Without the question, a call could go on after the stop.
+            guard let self, HostRequest.isWanted != nil else { throw HarnVMError.cancelled }
             return try await self.handleRequest(request)
         }
 

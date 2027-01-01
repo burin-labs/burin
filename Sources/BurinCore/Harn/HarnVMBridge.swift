@@ -844,7 +844,7 @@ extension HarnVMBridge {
                     )
                     return
                 }
-                let result = try await handler(request)
+                let result = try await carryOut(request, turnID: turnID, handler: handler)
                 sendResponse(id: request.id, result: result)
             } catch {
                 sendErrorResponse(

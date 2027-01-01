@@ -30,6 +30,14 @@ final class FolderTrustTakenAwayTests: XCTestCase {
         /// How much the command has written. It writes all the time.
         var output: Int { (try? Data(contentsOf: folder.appendingPathComponent("output.txt")).count) ?? 0 }
 
+        /// Makes it ask for one more thing, and say when the answer came.
+        func ask(_ method: String, _ params: [String: Any]) throws {
+            try JSONSerialization.data(withJSONObject: ["method": method, "params": params])
+                .write(to: folder.appendingPathComponent("ask.json"), options: .atomic)
+        }
+        var hasAsked: Bool { !read("asked.txt").isEmpty }
+        var hasAnswer: Bool { !read("answered.txt").isEmpty }
+
         func endPrograms() { programs.forEach { kill($0, SIGKILL) } }
 
         private func read(_ name: String) -> [String] {
@@ -63,11 +71,22 @@ final class FolderTrustTakenAwayTests: XCTestCase {
                 number += 1
                 send({"id": number, "method": "host/call", "params": {
                     "sessionId": "test-session", "promptCorrelation": {"messageId": correlation}, "name": "next_call"}})
+                ask = os.path.join(folder, "ask.json")
+                if os.path.exists(ask):
+                    with open(ask) as file:
+                        request = json.load(file)
+                    os.remove(ask)
+                    request["params"].update({
+                        "sessionId": "test-session", "promptCorrelation": {"messageId": correlation}})
+                    send({"id": 1, **request})
+                    note("asked.txt", 1)
                 time.sleep(0.1)
 
         for line in sys.stdin:
             message = json.loads(line)
             method = message.get("method")
+            if method is None and message.get("id") == 1:
+                note("answered.txt", 1)
             if method is None or "id" not in message:
                 continue
             note("requests.txt", method)
@@ -93,8 +112,10 @@ final class FolderTrustTakenAwayTests: XCTestCase {
         let standIn: StandIn
         private(set) var calls = 0
         private var prompt: Task<Void, Error>?
+        private var host: HarnHostServer?
 
-        init(in project: URL, scratch: URL) throws {
+        /// With `files`, what the program asks for is done as in a real reply.
+        init(in project: URL, scratch: URL, files: CoreToolExecutor? = nil) throws {
             standIn = try StandIn(in: scratch)
             let pipeline = standIn.folder.appendingPathComponent("test.harn")
             try "pipeline test() { }\n".write(to: pipeline, atomically: true, encoding: .utf8)
@@ -103,9 +124,21 @@ final class FolderTrustTakenAwayTests: XCTestCase {
                 config: HarnVMConfig(timeoutSeconds: 120, launchArgumentsPrefix: [standIn.script.path]),
                 keepsRuntimeAlive: true
             ).bridge
-            bridge.onRequest = { [weak self] _ in
-                self?.count()
-                return .object([:])
+            if let files {
+                let host = HarnHostServer(
+                    context: AgentContext(projectRoot: project.path, task: "test"),
+                    environment: IDEAgentEnvironment(projectRoot: project.path, toolExecutor: files, provider: nil),
+                    delegate: MinimalAgentDelegate(), pipelineBridge: HarnPipelineBridge(agentDelegate: nil)
+                )
+                host.attach(to: bridge)
+                manager.runtimeState.activeTranscriptHost = host
+                self.host = host
+            }
+            // As in the app, nothing but a host that needs it waits for the main thread.
+            nonisolated(unsafe) let real = bridge.onRequest
+            bridge.onRequest = { @Sendable [weak self] request in
+                if let real, request.params?.objectValue?["name"]?.stringValue != "next_call" { return try await real(request) }
+                return try await self?.answer() ?? .null
             }
             manager.isProcessing = true
             manager.activeVMBridge = bridge
@@ -114,7 +147,12 @@ final class FolderTrustTakenAwayTests: XCTestCase {
             }
         }
 
-        private func count() { calls += 1 }
+        /// Like a real host, it asks again when it gets to the call.
+        private func answer() throws -> ACPValue {
+            guard HostRequest.refusal == nil else { throw HarnVMError.cancelled }
+            calls += 1
+            return .object([:])
+        }
 
         var output: Int { standIn.output }
         var toldWhy: Bool { manager.isToldWhy }
@@ -126,6 +164,23 @@ final class FolderTrustTakenAwayTests: XCTestCase {
             _ = try? await prompt?.value
             standIn.endPrograms()
         }
+    }
+
+    /// Another change of a file, which takes its time.
+    private final class SlowWrite: Sendable {
+        private let (begun, goOn) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
+
+        init() {
+            DispatchQueue.global().async { [begun, goOn] in
+                CoreToolExecutor.fileMutationLock.withLock { _ in
+                    begun.signal()
+                    _ = goOn.wait(timeout: .now() + 60)
+                }
+            }
+            begun.wait()
+        }
+
+        func finish() { goOn.signal() }
     }
 
     /// Set once `setUp` has made sure that nothing real can be changed.
@@ -249,7 +304,94 @@ final class FolderTrustTakenAwayTests: XCTestCase {
         XCTAssertEqual(standIn.requests, [], "a program ran for a reply that was stopped")
     }
 
+    /// The program asked before the stop, and its turn comes after it.
+    func testAChangeThatWaitedIsNotMadeAfterTheStop() async throws {
+        let calls: [(String, [String: Any])] = [
+            ("fs/write_text_file", ["path": "sub/new.txt", "content": "text"]),
+            ("host/call", ["name": "workspace.write_text", "args": ["path": "old.txt", "content": "changed"]]),
+            ("host/call", ["name": "workspace.delete", "args": ["path": "old.txt"]]),
+            ("host/call", ["name": "workspace.move", "args": ["path": "old.txt", "new_path": "new.txt"]]),
+            ("host/call", ["name": "workspace.create_directory", "args": ["path": "sub"]])
+        ]
+        for (method, params) in calls {
+            try await expectNoChange(after: method, params) { reply in
+                self.terminal.setTrustLevel(.untrusted, forProjectRoot: self.project("one").path)
+                await self.expect("the reply stops") { !reply.manager.isProcessing }
+            }
+        }
+        // The Stop button, which another reply and a closing window use as well.
+        for (method, params) in calls {
+            try await expectNoChange(after: method, params) { $0.manager.cancelCurrentOperation() }
+        }
+    }
+
+    private func expectNoChange(
+        after method: String, _ params: [String: Any], when stop: @MainActor (Reply) async -> Void
+    ) async throws {
+        let folder = project("one")
+        try "text".write(to: folder.appendingPathComponent("old.txt"), atomically: true, encoding: .utf8)
+        let files = CoreToolExecutor(projectRoot: folder.path)
+        files.trashHandler = { try FileManager.default.removeItem(at: $0) }
+        let reply = try await reply(in: "one", trusting: true, files: files)
+        let before = try FileManager.default.subpathsOfDirectory(atPath: folder.path).sorted()
+        let told = MutexBox(initialState: 0)
+        let observer = NotificationCenter.default.addObserver(forName: .agentFilesChanged, object: nil, queue: nil) { _ in
+            told.withLock { $0 += 1 }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let other = SlowWrite()
+        try reply.standIn.ask(method, params)
+        await expect("the call comes") { reply.standIn.hasAsked }
+        try await Task.sleep(for: .milliseconds(300))
+        await stop(reply)
+        let said = reply.manager.entries.map(\.text)
+        other.finish()
+        await expect("the call is answered: \(method)") { reply.standIn.hasAnswer || !reply.bridge.isRunning }
+
+        let what = "\(method) \(params) after the stop"
+        XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: folder.path).sorted(), before, what)
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("old.txt"), encoding: .utf8), "text", what)
+        XCTAssertEqual(files.changedFiles.map(\.path), [], what)
+        XCTAssertEqual(told.withLock { $0 }, 0, "the app was told of a change: \(what)")
+        XCTAssertEqual(reply.manager.entries.map(\.text), said, what)
+        await reply.end()
+    }
+
+    /// A hook is started from the main thread, which may be busy when the call comes.
+    func testACallThatWaitedForTheMainThreadStartsNoCommand() async throws {
+        let ran = project("one").appendingPathComponent("ran")
+        let settings = project("one").appendingPathComponent(".burin/settings.json")
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try """
+        {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "touch '\(ran.path)'"}]}]}}
+        """.write(to: settings, atomically: true, encoding: .utf8)
+        HooksService.shared.loadHooks(projectRoot: project("one").path, workspaceTrust: .trusted)
+        addTeardownBlock { @MainActor in HooksService.shared.loadHooks(projectRoot: "", workspaceTrust: .untrusted) }
+        let call: [String: Any] = ["name": "runtime.execute_hook", "args": ["event": "PreToolUse", "tool_name": "run"]]
+
+        let first = try await reply(in: "one", files: CoreToolExecutor(projectRoot: project("one").path))
+        try first.standIn.ask("host/call", call)
+        await expect("the hook runs in a reply") { FileManager.default.fileExists(atPath: ran.path) }
+        try FileManager.default.removeItem(at: ran)
+
+        let second = try await reply(in: "one", files: CoreToolExecutor(projectRoot: project("one").path))
+        try second.standIn.ask("host/call", call)
+        keepMainThreadBusy(for: 1) { second.standIn.hasAsked }
+        terminal.setTrustLevel(.untrusted, forProjectRoot: project("one").path)
+        XCTAssertTrue(second.manager.stopIfTrustWasTakenAway())
+        await expect("the call is answered") { second.standIn.hasAnswer || !second.bridge.isRunning }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ran.path), "a command was started after the stop")
+    }
+
     // MARK: - Helpers
+
+    private func keepMainThreadBusy(for seconds: TimeInterval, after isTrue: () -> Bool) {
+        let end = Date().addingTimeInterval(30)
+        while !isTrue(), Date() < end { Thread.sleep(forTimeInterval: 0.01) }
+        Thread.sleep(forTimeInterval: seconds)
+    }
 
     /// A conversation whose replies run in a stand-in instead of Burin's own
     /// program, with no model behind it.
@@ -292,9 +434,9 @@ final class FolderTrustTakenAwayTests: XCTestCase {
 
     private func project(_ name: String) -> URL { scratch.appendingPathComponent(name) }
 
-    private func reply(in name: String, trusting: Bool = false) async throws -> Reply {
+    private func reply(in name: String, trusting: Bool = false, files: CoreToolExecutor? = nil) async throws -> Reply {
         if trusting { terminal.setTrustLevel(.trusted, forProjectRoot: project(name).path) }
-        let reply = try Reply(in: project(name), scratch: scratch)
+        let reply = try Reply(in: project(name), scratch: scratch, files: files)
         replies.append(reply)
         await expect("the reply runs a command and asks for calls") { reply.calls > 1 && reply.output > 1 }
         return reply
