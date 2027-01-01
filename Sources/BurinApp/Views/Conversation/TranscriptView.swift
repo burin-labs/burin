@@ -159,6 +159,7 @@ struct TranscriptView<
                 .padding(contentPadding)
                 .background(TranscriptScrollProbe(follower: follower))
             }
+            .onAppear { follower.scrollToRow = { proxy.scrollTo($0) } }
             .overlay(alignment: .bottom) {
                 JumpToLatestButton(follower: follower)
             }
@@ -181,7 +182,7 @@ struct TranscriptView<
                         Text(item.label),
                         id: item.id,
                         in: accessibilityRotorNamespace,
-                        prepare: { proxy.scrollTo(item.id) }
+                        prepare: { follower.jump(to: item.id) }
                     )
                 }
             }
