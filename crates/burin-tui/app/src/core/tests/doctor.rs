@@ -90,6 +90,8 @@ fn doctor_tests_the_sign_in_and_never_shows_the_key() {
 
     privacy_profile::update_at_path(&config, |profile| {
         profile.inference_reach = InferenceReach::AnyHosted;
+        // DeepSeek trains on what it receives, which needs its own consent.
+        profile.allow_training_discounts = true;
     })
     .expect("allow online models");
     for (key, address, expected) in [
