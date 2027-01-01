@@ -502,7 +502,7 @@ pub fn run_trust(project_root: &str, args: &ActionArgs) -> Result<String> {
 /// by the session-open banner so both surfaces say the same thing.
 pub fn trust_state_sentence(project_root: &str, read_only: bool) -> String {
     if read_only {
-        format!("{project_root} is read-only — the agent can look but not edit. Run /trust to allow changes.")
+        format!("{project_root} is read-only — the agent can look but not edit, and its .env, model settings and skills are not used. Run /trust to change that.")
     } else {
         format!("{project_root} is trusted — the agent can edit files and run commands here.")
     }

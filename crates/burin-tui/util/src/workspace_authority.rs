@@ -230,4 +230,63 @@ mod tests {
             "a misspelled posture fails closed to data-only"
         );
     }
+
+    /// The person's own servers, keys and skills never depend on the folder.
+    #[test]
+    fn a_persons_own_settings_work_in_a_folder_that_is_not_trusted() {
+        let guard = EnvGuard::new(&[
+            WORKSPACE_AUTHORITY_ENV,
+            "HOME",
+            "BURIN_HOME",
+            "BURIN_TUI_CONFIG_DIR",
+            "BURIN_EVAL_ENV_FILE",
+            "BURIN_EVAL_DOTENV_PATH",
+            "HARN_PROJECT_ROOT",
+            "OWN_FIXTURE_KEY",
+            "OWN_FIXTURE_EXPORTED_KEY",
+        ]);
+        let home = tempfile::TempDir::new().unwrap();
+        let own = home.path().join(".burin");
+        write(&own, ".env", "OWN_FIXTURE_KEY=own\n");
+        write(
+            &own,
+            "mcp.json",
+            r#"{"mcpServers":{"own-server":{"command":"/bin/true"}}}"#,
+        );
+        write(
+            &own,
+            "skills/own-skill/SKILL.md",
+            "---\nname: own-skill\ndescription: the person's\n---\nbody\n",
+        );
+        guard.set("HOME", home.path());
+        guard.set("BURIN_HOME", &own);
+        guard.set("BURIN_TUI_CONFIG_DIR", &own);
+        guard.set("OWN_FIXTURE_EXPORTED_KEY", "exported");
+
+        let folder = tempfile::TempDir::new().unwrap();
+        write(folder.path(), ".env", "OWN_FIXTURE_KEY=folder\n");
+        let project = folder.path().to_string_lossy().into_owned();
+        let key = |name: &str| {
+            crate::provider_env::resolve_credential(&project, "fixture", &[name.to_owned()], None)
+                .unwrap()
+                .map(|(_, value)| value)
+        };
+        assert_eq!(key("OWN_FIXTURE_KEY").as_deref(), Some("own"));
+        assert_eq!(key("OWN_FIXTURE_EXPORTED_KEY").as_deref(), Some("exported"));
+        assert!(crate::mcp_config::runtime_server_configs(&project)
+            .unwrap()
+            .iter()
+            .any(|server| server["name"] == "own-server"));
+        assert!(crate::skill_catalog::skill_catalog_metadata(&project)
+            .entries
+            .iter()
+            .any(|entry| entry.name == "own-skill"));
+
+        crate::workspace_trust::declare_trusted_for_run(&project);
+        assert_eq!(
+            key("OWN_FIXTURE_KEY").as_deref(),
+            Some("folder"),
+            "a trusted folder's .env comes first, in the same process"
+        );
+    }
 }

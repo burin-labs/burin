@@ -197,6 +197,15 @@ impl App {
     /// running when trust is taken away stops.
     pub fn follow_workspace_trust(&mut self, was_trusted: bool) {
         let trusted = self.project_programs_allowed();
+        if trusted != was_trusted
+            && burin_tui_util::paths::providers_config_needs_restart(&self.project_root)
+        {
+            self.timeline.push_notice(if trusted {
+                "Restart Burin to use this folder's provider settings."
+            } else {
+                "Restart Burin to stop using this folder's provider settings."
+            });
+        }
         if trusted == was_trusted || !self.restart_harn_supported || self.session_id.is_none() {
             return;
         }

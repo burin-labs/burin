@@ -614,6 +614,9 @@ fn each_project_sdk_snapshot_keeps_export_precedence_without_global_writes() {
     let _home = EnvRestore::set("BURIN_HOME", home.path().to_str().unwrap());
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
+    for root in [&a, &b] {
+        burin_tui_util::workspace_trust::declare_trusted_for_run(&root.path().to_string_lossy());
+    }
     std::fs::write(
         a.path().join(".env"),
         "AWS_PROFILE=synthetic-a\nAWS_ACCESS_KEY_ID=project-a\n",

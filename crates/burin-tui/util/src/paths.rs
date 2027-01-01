@@ -834,6 +834,10 @@ pub fn resolve_providers_config_path(project_root: &str) -> PathBuf {
     if let Some(path) = non_empty_env_path("HARN_HOST_PROVIDERS_CONFIG") {
         return path;
     }
+    choose_providers_config_path(project_root)
+}
+
+fn choose_providers_config_path(project_root: &str) -> PathBuf {
     if let Some(path) = non_empty_env_path("BURIN_PROVIDERS_CONFIG") {
         return path;
     }
@@ -858,6 +862,19 @@ pub fn resolve_providers_config_path(project_root: &str) -> PathBuf {
     project_relative
 }
 
+/// The provider settings this process started with, when Burin chose them.
+static CHOSEN_PROVIDERS_CONFIG: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Whether the folder's trust has changed which provider settings apply. Harn
+/// reads them once per process, so only a new start of Burin follows.
+pub fn providers_config_needs_restart(project_root: &str) -> bool {
+    CHOSEN_PROVIDERS_CONFIG
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|chosen| *chosen != choose_providers_config_path(project_root))
+}
+
 /// Install `HARN_HOST_PROVIDERS_CONFIG` from the bundled Burin overlay when the
 /// host has not already chosen one. Harn layers the user's provider config above
 /// this file and owns validation; Burin only points the embedded runtime at the
@@ -870,6 +887,9 @@ pub fn ensure_harn_providers_config(project_root: &str) {
         return;
     }
     let path = resolve_providers_config_path(project_root);
+    *CHOSEN_PROVIDERS_CONFIG
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(path.clone());
     if path.is_file() {
         // SAFETY: callers invoke this during single-threaded process setup,
         // before spawning the embedded Harn engine.

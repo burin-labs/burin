@@ -226,6 +226,7 @@ fn sdk_precedence_uses_the_captured_exports_instead_of_later_ambient_values() {
         "BURIN_EVAL_DOTENV_PATH",
     ]);
     let workspace = tempfile::tempdir().unwrap();
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&workspace.path().to_string_lossy());
     std::fs::write(
         workspace.path().join(".env"),
         "AWS_PROFILE=project-profile\n",

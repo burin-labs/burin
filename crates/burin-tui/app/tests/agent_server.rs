@@ -915,7 +915,15 @@ fn serve_sigterm_reaps_the_harn_child_and_frees_the_port() {
     let banner = banner_rx
         .recv_timeout(Duration::from_secs(15))
         .expect("success banner");
-    let value: Value = serde_json::from_str(banner.trim()).expect("banner is JSON");
+    let value: Value = serde_json::from_str(banner.trim()).unwrap_or_else(|error| {
+        // Without a banner the wrapper has ended, so its errors are complete.
+        let mut errors = String::new();
+        if banner.is_empty() {
+            let mut stderr = wrapper.stderr.take().expect("serve stderr");
+            stderr.read_to_string(&mut errors).expect("read stderr");
+        }
+        panic!("no start line ({error}): {banner:?}; the server said: {errors}")
+    });
     let child_pid = value["pid"]
         .as_u64()
         .or_else(|| {

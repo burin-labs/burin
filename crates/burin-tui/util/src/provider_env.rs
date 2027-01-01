@@ -324,6 +324,15 @@ fn first_dotenv_values(
         })
 }
 
+/// Whether `project_root` has a `.env` that waits for the folder to be trusted.
+/// Looks only at whether the file exists.
+pub fn dotenv_awaits_trust(project_root: &str) -> bool {
+    let root = std::path::Path::new(project_root);
+    crate::workspace_authority::WorkspaceAuthority::current().reads_project_config()
+        && !crate::workspace_trust::allows_project_programs(root)
+        && root.join(".env").is_file()
+}
+
 /// Canonical explicit `.env` pointer, shared with the eval tooling
 /// (`scripts/harnw`, `scripts/run-eval.sh`, `scripts/provider-key-preflight.mjs`).
 /// When set it is the single source of truth for provider credentials, so the
@@ -429,6 +438,7 @@ mod tests {
     #[test]
     fn child_environment_is_catalog_bounded_and_not_made_ambient() {
         let dir = tempfile::tempdir().unwrap();
+        crate::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
         let _env = EnvGuard::new(&[
             "BURIN_EVAL_ENV_FILE",
             "BURIN_EVAL_DOTENV_PATH",
@@ -563,6 +573,7 @@ BAD_NEWLINE="bad\nsecret"
     #[test]
     fn loader_preserves_existing_env_and_loads_missing_keys() {
         let dir = tempfile::tempdir().unwrap();
+        crate::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
         let _env = EnvGuard::new(&["BURIN_TEST_EXISTING", "BURIN_TEST_MISSING"]);
         std::env::set_var("BURIN_TEST_EXISTING", "from-process");
         std::fs::write(
@@ -649,10 +660,19 @@ BAD_NEWLINE="bad\nsecret"
         ]);
         std::env::set_var("HARN_PROJECT_ROOT", launch_project.path());
 
-        let resolved = dotenv_value_for_names(
-            assistant_workspace.path().to_str().unwrap(),
-            &["BURIN_TEST_ASSISTANT_REACH_KEY".to_string()],
+        let resolve = || {
+            dotenv_value_for_names(
+                assistant_workspace.path().to_str().unwrap(),
+                &["BURIN_TEST_ASSISTANT_REACH_KEY".to_string()],
+            )
+        };
+        assert_eq!(
+            resolve(),
+            None,
+            "each folder's .env waits for its own trust"
         );
+        crate::workspace_trust::declare_trusted_for_run(&launch_project.path().to_string_lossy());
+        let resolved = resolve();
 
         assert_eq!(
             resolved,
@@ -668,7 +688,9 @@ BAD_NEWLINE="bad\nsecret"
     #[test]
     fn caller_root_dotenv_outranks_the_launch_project_dotenv() {
         let caller_root = tempfile::tempdir().unwrap();
+        crate::workspace_trust::declare_trusted_for_run(&caller_root.path().to_string_lossy());
         let launch_project = tempfile::tempdir().unwrap();
+        crate::workspace_trust::declare_trusted_for_run(&launch_project.path().to_string_lossy());
         std::fs::write(
             caller_root.path().join(".env"),
             "BURIN_TEST_ROOT_PRECEDENCE_KEY=from-caller-root\n",
