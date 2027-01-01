@@ -56,9 +56,9 @@ const SCRATCH_PREFIXES: &[&str] = &[];
 /// raise it, which is a visible, arguable line in a diff rather than a quiet
 /// addition to a list nobody reads. Raised to 35 for `sandbox` (bc#7534),
 /// whose only delta is the Harn toolchain cache every confined child gets.
-/// Raised to 36 for `memory`, measured like `learn` and `repo-hud`: even
-/// `memory list` leaves Harn runtime bootstrap under `.harn/`.
-const EXEMPT_BASELINE: usize = 36;
+/// Raised to 36 for `memory`, measured like `learn`: even `memory list` leaves
+/// Harn runtime bootstrap under `.harn/`. Back to 35 without `repo-hud`.
+const EXEMPT_BASELINE: usize = 35;
 
 /// The ledger filename, from `burin_tui_util::mutation_receipt`. Matched by
 /// name anywhere under the sandbox rather than at one predicted location, so a
