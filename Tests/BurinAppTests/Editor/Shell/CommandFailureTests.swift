@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import SwiftUI
 import XCTest
 @testable import BurinApp
@@ -8,9 +9,9 @@ import XCTest
 final class CommandFailureTests: XCTestCase {
     /// Keeps a sheet instead of showing it.
     private final class SheetWindow: NSWindow {
-        var sheet: NSWindow?
+        var shownSheet: NSWindow?
         override func beginSheet(_ sheetWindow: NSWindow, completionHandler: ((NSApplication.ModalResponse) -> Void)?) {
-            sheet = sheetWindow
+            shownSheet = sheetWindow
         }
     }
 
@@ -35,15 +36,16 @@ final class CommandFailureTests: XCTestCase {
         open(EditorView(
             initialProjectPath: nil, launchOptions: FirstRunLaunchOptions(arguments: []), services: services
         ))
+        TestWait.steady("the window's texts", turns: 30) { texts() }
         // Not a repository, so Git refuses.
         services.gitService.startMonitoring(projectRoot: folder.path)
         let notices = NotificationManager.shared.notifications.count
 
         for (command, title) in [(Notification.Name.gitPush, "Push failed"), (.gitPull, "Pull failed")] {
-            window.sheet = nil
+            window.shownSheet = nil
             NotificationCenter.default.post(name: command, object: nil)
-            XCTAssertTrue(wait { self.window.sheet != nil }, "\(title): nothing appeared on the window")
-            let shown = window.sheet?.contentView.map(labels) ?? []
+            TestWait.until("\(title) on the window") { window.shownSheet != nil }
+            let shown = window.shownSheet?.contentView.map(labels) ?? []
             XCTAssertTrue(shown.contains(title), "\(shown)")
             XCTAssertTrue(shown.contains { $0.contains("not a git repository") }, "\(shown)")
         }
@@ -67,12 +69,12 @@ final class CommandFailureTests: XCTestCase {
         try Data().write(to: lock)
 
         open(GitCommitView(gitService: git, commitMessage: "First"))
-        press("Commit")
-        XCTAssertTrue(wait { self.shows("Commit failed") && self.shows("index.lock") }, "\(texts())")
+        await press("Commit")
+        await TestWait.until("why the commit failed", lastSeen: "\(texts())") { shows("Commit failed") && shows("index.lock") }
 
         try FileManager.default.removeItem(at: lock)
-        press("Commit & Push")
-        XCTAssertTrue(wait { self.shows("Committed, but the push failed") }, "\(texts())")
+        await press("Commit & Push")
+        await TestWait.until("that only the push failed", lastSeen: "\(texts())") { shows("Committed, but the push failed") }
         XCTAssertFalse(shows("Commit failed"))
     }
 
@@ -83,7 +85,7 @@ final class CommandFailureTests: XCTestCase {
         window.contentView = text
         HoverTooltipWindow.showAnswer("No definition found", of: text)
         XCTAssertNotNil(HoverTooltipWindow.current)
-        XCTAssertTrue(wait { HoverTooltipWindow.current == nil })
+        TestWait.until("the answer closed") { HoverTooltipWindow.current == nil }
     }
 
     private func open(_ view: some View) {
@@ -91,35 +93,27 @@ final class CommandFailureTests: XCTestCase {
         window = SheetWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: view)
-        _ = wait(1) { false }
     }
 
-    private func press(_ label: String, line: UInt = #line) {
+    private func press(_ label: String, line: UInt = #line) async {
         var button: NSAccessibilityProtocol?
-        XCTAssertTrue(wait {
-            button = AccessibilityProbe.elements(label, in: self.window.contentView!)
+        await TestWait.until("the button \(label)", line: line, lastSeen: "\(texts())") {
+            window.contentView!.layoutSubtreeIfNeeded()
+            button = AccessibilityProbe.elements(label, in: window.contentView!)
                 .first { $0.accessibilityRole() == .button && $0.isAccessibilityEnabled() }
             return button != nil
-        }, "no button \(label): \(texts())", line: line)
+        }
         _ = button?.accessibilityPerformPress()
     }
 
     private func texts() -> [String] {
-        AccessibilityProbe.texts(in: window.contentView!, inside: .infinite)
+        window.contentView!.layoutSubtreeIfNeeded()
+        return AccessibilityProbe.texts(in: window.contentView!, inside: .infinite)
     }
 
     private func shows(_ text: String) -> Bool { texts().contains { $0.contains(text) } }
 
     private func labels(in view: NSView) -> [String] {
         ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(labels)
-    }
-
-    private func wait(_ seconds: TimeInterval = 20, until isDone: () -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while !isDone(), Date() < end {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-            window.contentView?.layoutSubtreeIfNeeded()
-        }
-        return isDone()
     }
 }
