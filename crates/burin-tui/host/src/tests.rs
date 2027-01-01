@@ -67,6 +67,7 @@ fn capabilities_advertise_only_host_owned_ops() {
             "file_index",
             "mcp_config",
             "metadata_get",
+            "metadata_save",
             "metadata_set",
             "peer_message",
             "peer_presence",

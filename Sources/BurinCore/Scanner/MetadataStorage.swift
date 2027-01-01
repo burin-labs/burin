@@ -16,6 +16,17 @@ public protocol MetadataStorageBackend {
     func invalidate(directory: String, in projectRoot: String)
 }
 
+/// What a person, an agent or a pipeline is told when a save failed for good.
+struct MetadataNotSaved: LocalizedError {
+    let cause: Error
+
+    var errorDescription: String? {
+        ShardedMetadataStorage.isInUse(cause)
+            ? "What Burin learned about this project wasn't saved because another program kept the files in use. Try again."
+            : "What Burin learned about this project wasn't saved: \(cause.localizedDescription)"
+    }
+}
+
 /// Central metadata storage coordinator with in-memory cache.
 ///
 /// `shared` is a process-wide singleton reached concurrently from the scanner,
@@ -49,12 +60,35 @@ public final class MetadataStorage: @unchecked Sendable {
         }
     }
 
-    public func save(_ store: DirectoryMetadataStore, to projectRoot: String) throws {
+    private let openSaves = DispatchGroup()
+
+    /// Tries again for up to `seconds` while another program uses the files. Between tries the lock is free, so
+    /// readers don't wait for a save.
+    public func save(
+        _ store: DirectoryMetadataStore, to projectRoot: String, tryingFor seconds: TimeInterval = 3
+    ) throws {
         let projectRoot = WorkspaceTrustStore.normalizedProjectRoot(projectRoot)
-        try state.withLock { state in
-            try state.backend.save(store, to: projectRoot)
-            state.cache[projectRoot] = (store, Date())
+        let deadline = Date().addingTimeInterval(seconds)
+        openSaves.enter() // For `waitForOpenSaves`.
+        defer { openSaves.leave() }
+        while true {
+            do {
+                try state.withLock { state in
+                    try state.backend.save(store, to: projectRoot)
+                    // The files can hold more than `store`, so the next reader takes them from disk.
+                    state.cache.removeValue(forKey: projectRoot)
+                }
+                return
+            } catch let error where ShardedMetadataStorage.isInUse(error) && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.005)
+            }
         }
+    }
+
+    /// For quitting: returns once no save is open, or after `seconds`.
+    @discardableResult
+    public func waitForOpenSaves(upTo seconds: TimeInterval) -> Bool {
+        openSaves.wait(timeout: .now() + seconds) == .success
     }
 
     public func invalidateCache(for projectRoot: String) {

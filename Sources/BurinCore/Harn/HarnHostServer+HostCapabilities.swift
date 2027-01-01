@@ -644,7 +644,7 @@ extension HarnHostServer {
             "metadata_get": { params in self.handleProjectMetadataGet(params: params) },
             "metadata_inspect": { params in self.handleProjectMetadataInspect(params: params) },
             "metadata_set": { params in self.handleProjectMetadataSet(params: params) },
-            "metadata_save": { _ in self.handleProjectMetadataSave() },
+            "metadata_save": { _ in try self.handleProjectMetadataSave() },
             "metadata_stale": { _ in self.handleProjectMetadataStale() },
             "metadata_refresh_hashes": { _ in self.handleProjectMetadataRefreshHashes() },
             "compute_content_hash": { params in

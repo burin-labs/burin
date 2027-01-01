@@ -219,7 +219,7 @@ public final class MetadataManager: Sendable {
             }
         }
 
-        let snapshot = state.withLock { st -> DirectoryMetadataStore in
+        state.withLock { st in
             for dir in removals {
                 st.store.entries.removeValue(forKey: dir)
                 let descendantPrefix = dir == "." || dir.isEmpty ? "" : dir + "/"
@@ -235,9 +235,9 @@ public final class MetadataManager: Sendable {
                 meta.contentHash = hashes.content
                 st.store.entries[dir] = meta
             }
-            return st.store
         }
-        try? snapshot.save(to: projectRoot)
+        // A failed save is part of the next one, and the hashes can be computed again.
+        try? save()
         MetadataStorage.shared.invalidate(projectRoot: projectRoot)
     }
 
@@ -288,10 +288,12 @@ public final class MetadataManager: Sendable {
         }
     }
 
-    /// Save current state to disk.
-    public func save() throws {
+    /// Save what changed here since the last save. After an error the changes are still unsaved, so the next
+    /// save includes them.
+    public func save(tryingFor seconds: TimeInterval = 3) throws {
         let snapshot = state.withLock { $0.store }
-        try snapshot.save(to: projectRoot)
+        try snapshot.save(to: projectRoot, tryingFor: seconds)
+        state.withLock { $0.store.markSaved(snapshot.entries) }
     }
 
     /// Get the underlying store (for consumers that need direct access).

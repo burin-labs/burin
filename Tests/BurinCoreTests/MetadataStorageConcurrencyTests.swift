@@ -18,7 +18,7 @@ final class MetadataStorageConcurrencyTests: XCTestCase {
             metadata.set("facts", "writer", .string("swift"))
             var store = DirectoryMetadataStore()
             store.entries["Sources/Swift/\(index)"] = metadata
-            try ShardedMetadataStorage().save(store, to: root)
+            try store.save(to: root)
             try Data().write(to: URL(fileURLWithPath: "\(ready)-done-\(index)"))
         }
     }
