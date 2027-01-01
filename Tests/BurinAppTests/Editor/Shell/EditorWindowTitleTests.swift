@@ -187,7 +187,8 @@ final class EditorWindowTitleTests: XCTestCase {
     }
 
     private func openFiles() -> [String] {
-        UnsavedChangesManager.shared.openDocuments.keys.map { ($0 as NSString).lastPathComponent }.sorted()
+        // Unsaved edits of an earlier test's window count as open too.
+        UnsavedChangesManager.shared.openDocuments.keys.filter { $0.hasPrefix(project.path) }.map { ($0 as NSString).lastPathComponent }.sorted()
     }
 
     private func openWindow(_ services: EditorServices = EditorServices()) -> TitleWindow {

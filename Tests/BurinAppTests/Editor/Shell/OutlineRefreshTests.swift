@@ -51,10 +51,22 @@ final class OutlineRefreshTests: XCTestCase {
             WorkspaceStateManager.shared.load(for: workspace)?.selectedFilePath == self.window.path("main.go")
         }
 
+        let manager = RunConfigurationManager.shared
+        let detect = manager.detectConfigurations
+        let isChosen = DispatchSemaphore(value: 0)
+        manager.detectConfigurations = { _ in isChosen.wait(); return [] }
+        defer {
+            manager.detectConfigurations = detect
+            isChosen.signal()
+        }
         let second = try MountedEditorWindow(beside: window)
         secondWindow = second
         let (selection, documents) = (second.services.selection, second.services.documents)
+        TestWait.until("the project opening") { second.services.conversation.projectRoot == second.directory.path }
         selection.path = second.path("other.go")
+        TestWait.until("the chosen file") { documents[second.path("other.go")] != nil }
+        XCTAssertNil(documents[second.path("main.go")], "the project had finished opening")
+        isChosen.signal()
         TestWait.until("the last time's file, in a tab") { documents[second.path("main.go")] != nil }
 
         XCTAssertEqual(selection.path, second.path("other.go"))
