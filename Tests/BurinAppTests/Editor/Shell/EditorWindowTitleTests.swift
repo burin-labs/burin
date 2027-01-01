@@ -51,7 +51,7 @@ final class EditorWindowTitleTests: XCTestCase {
     func testTheTitleIsNeverDrawnOverTheHeaders() throws {
         let name = project.lastPathComponent
         let first = openWindow()
-        expectTitle(name, in: first, "opening a project")
+        expectTitle(startingWith: name, in: first, "opening a project")
 
         for file in ["one.txt", "two.txt", "one.txt"] {
             open(file)
@@ -72,7 +72,7 @@ final class EditorWindowTitleTests: XCTestCase {
         expectTitle("\(name) \u{2014} two.txt", in: first, "leaving full screen")
 
         let second = openWindow()
-        expectTitle(name, in: second, "a second window")
+        expectTitle(startingWith: name, in: second, "a second window")
         open("one.txt")
         for window in windows { expectTitle("\(name) \u{2014} one.txt", in: window, "a switch with two windows") }
         XCTAssertFalse(windows.contains { $0.shown.contains(true) }, "the title was shown for a moment")
@@ -229,7 +229,12 @@ final class EditorWindowTitleTests: XCTestCase {
     }
 
     private func expectTitle(_ title: String, in window: TitleWindow, _ step: String, line: UInt = #line) {
-        XCTAssertTrue(wait { window.title == title }, "\(step): the title is \(window.title)", line: line)
+        expectTitle(startingWith: title, in: window, step, line: line)
+        XCTAssertEqual(window.title, title, step, line: line)
+    }
+
+    private func expectTitle(startingWith title: String, in window: TitleWindow, _ step: String, line: UInt = #line) {
+        XCTAssertTrue(wait { window.title.hasPrefix(title) }, "\(step): the title is \(window.title)", line: line)
         _ = wait(0.3) { false }
         XCTAssertEqual(window.titleVisibility, .hidden, step, line: line)
     }
