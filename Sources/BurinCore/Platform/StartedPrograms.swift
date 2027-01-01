@@ -63,7 +63,9 @@ enum StartedPrograms {
         var seen: Set<Program> = [root]
         var next = [root]
         var paused: [Program] = []
-        while let program = next.popLast(), program.isRunning {
+        while let program = next.popLast() {
+            // One that ended on its own must not keep the others from being looked at.
+            guard program.isRunning else { continue }
             var related = pids(UInt32(PROC_PPID_ONLY), program.pid).compactMap(Program.init)
                 .filter { $0.parent == program.pid }
             if program.group == program.pid {
