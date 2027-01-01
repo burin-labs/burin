@@ -50,6 +50,7 @@ final class UnsavedWorkTests: XCTestCase {
     }
 
     private var windows: [TestWindow] = []
+    private var held: [ProjectServices] = []
     private var directory: URL!
     private var asked: [(files: [String], stopsReply: Bool)] = []
     private var answer = LeaveProjectQuestion.Answer.cancel
@@ -79,6 +80,7 @@ final class UnsavedWorkTests: XCTestCase {
             window.services.documents.closeAll()
         }
         windows = []
+        held = []
         UserDefaults.standard.set(false, forKey: SettingsRegistry.agentModeEnabled.key)
         try? FileManager.default.removeItem(at: directory)
     }
@@ -136,12 +138,7 @@ final class UnsavedWorkTests: XCTestCase {
         UnsavedChangesManager.shared.updateCrashCopies()
         XCTAssertEqual(CrashCopies.files(in: directory), ["notes.txt"])
 
-        let (gate, slow) = (Gate(), ProjectServices.at(path("two")))
-        let sweep = slow.chatHistory.retentionSweeper
-        slow.chatHistory.retentionSweeper = { root in
-            await gate.pass()
-            return try await sweep(root)
-        }
+        let gate = holdOpening(of: "two")
         answer = .discard
         XCTAssertTrue(window.files.openFolder(at: path("two")))
         wait { gate.isWaiting }
@@ -350,13 +347,7 @@ final class UnsavedWorkTests: XCTestCase {
         }
         let window = try open("one")
         // Kept here, so that the window opens this one.
-        let (gate, slow) = (Gate(), ProjectServices.at(path("two")))
-        defer { withExtendedLifetime(slow) {} }
-        let sweep = slow.chatHistory.retentionSweeper
-        slow.chatHistory.retentionSweeper = { root in
-            await gate.pass()
-            return try await sweep(root)
-        }
+        let gate = holdOpening(of: "two")
         XCTAssertTrue(window.files.openFolder(at: path("two")))
         wait { gate.isWaiting }
         XCTAssertTrue(window.files.openFolder(at: path("three")))
@@ -376,12 +367,7 @@ final class UnsavedWorkTests: XCTestCase {
     /// The second project once took over the place where the first loads its
     /// chats. The first then stayed "opening" for good, with every file asked of it.
     func testAProjectFinishesOpeningWhileAnotherWindowOpensItsOwn() throws {
-        let (gate, slow) = (Gate(), ProjectServices.at(path("one")))
-        let sweep = slow.chatHistory.retentionSweeper
-        slow.chatHistory.retentionSweeper = { root in
-            await gate.pass()
-            return try await sweep(root)
-        }
+        let gate = holdOpening(of: "one")
         let first = try open("one")
         wait { gate.isWaiting }
         let request = ask(for: "one/more.txt", in: "one")
@@ -416,12 +402,7 @@ final class UnsavedWorkTests: XCTestCase {
         let patience = SystemIntegrationActionHandler.patience
         SystemIntegrationActionHandler.patience = .milliseconds(200)
         defer { SystemIntegrationActionHandler.patience = patience }
-        let (gate, slow) = (Gate(), ProjectServices.at(path("one")))
-        let sweep = slow.chatHistory.retentionSweeper
-        slow.chatHistory.retentionSweeper = { root in
-            await gate.pass()
-            return try await sweep(root)
-        }
+        let gate = holdOpening(of: "one")
         let window = try open("one")
         let request = ask(for: "one/more.txt", in: "one")
         func isSaid() -> Bool {
@@ -543,6 +524,18 @@ final class UnsavedWorkTests: XCTestCase {
     private func text(_ name: String) -> String? { try? String(contentsOfFile: path(name), encoding: .utf8) }
     private func unsaved(_ window: TestWindow) -> [String] {
         window.services.documents.all.values.filter(\.hasUnsavedChanges).map(\.content)
+    }
+
+    /// The project stays "opening" until the gate lets it go on.
+    private func holdOpening(of project: String) -> Gate {
+        let (gate, services) = (Gate(), ProjectServices.at(path(project)))
+        held.append(services)
+        let sweep = services.chatHistory.retentionSweeper
+        services.chatHistory.retentionSweeper = { root in
+            await gate.pass()
+            return try await sweep(root)
+        }
+        return gate
     }
 
     private func open(_ project: String) throws -> TestWindow {
