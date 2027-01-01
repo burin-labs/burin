@@ -99,6 +99,11 @@
       "ex",
       "exs"
     ],
+    "nonTestCommands": [
+      "mix compile",
+      "mix format",
+      "mix credo"
+    ],
     "testCommands": {
       "mix": "mix test"
     },

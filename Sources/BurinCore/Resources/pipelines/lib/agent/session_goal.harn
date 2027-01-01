@@ -258,6 +258,24 @@ pub fn session_verify_command_from_input(
   return session_verification_command_from_input(agent, input, session_id).command
 }
 
+fn project_check_at_chat_start_key(session_id: string) -> string {
+  return "burin.project_check_at_chat_start." + session_id
+}
+
+/** The check the project declared when this chat first worked on it, or nil when not yet read. */
+pub fn project_check_at_chat_start(runtime: HarnessRuntime, session_id: string) -> string? {
+  const stored = runtime.store_get(project_check_at_chat_start_key(session_id))
+  return stored == nil ? nil : to_string(stored)
+}
+
+pub fn remember_project_check_at_chat_start(
+  runtime: HarnessRuntime,
+  session_id: string,
+  command: string,
+) -> nil {
+  runtime.store_set(project_check_at_chat_start_key(session_id), command)
+}
+
 pub type SessionVerificationCommand = {
   command: string,
   source: string,

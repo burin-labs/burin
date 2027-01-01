@@ -93,6 +93,10 @@
     "resolveExtensions": [
       "java"
     ],
+    "nonTestCommands": [
+      "mvn compile",
+      "google-java-format"
+    ],
     "testCommands": {
       "maven": "mvn test",
       "gradle": "gradle cleanTest test --rerun-tasks"

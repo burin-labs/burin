@@ -1,0 +1,188 @@
+// Whose words a test summary is. A command can chain several programs into one
+// output, and any of them can print "1 passed". A summary counts only when no
+// other part of the command could have printed it.
+import { language_catalog } from "../lang/catalog"
+import { lookup_test_framework_for_command } from "../lang/test-command-catalog"
+import { ShellCommandPart, command_policy_shell_parts } from "../tools/shell-segments"
+
+/**
+ * Why a command's test summary does not count: "" when it does, the exit status
+ * says nothing about the tests, a part runs in the background, or another part
+ * can print text of its own.
+ */
+pub type TestCreditRefusal = "" | "exit_status" | "background" | "other_output"
+
+/** Shell words that change state and print nothing of their own. */
+const SILENT_WORDS: list<string> = [
+  "cd",
+  "export",
+  "set",
+  "unset",
+  "true",
+  ":",
+  "test",
+  "[",
+  "[[",
+  "mkdir",
+  "rm",
+  "cp",
+  "mv",
+  "touch",
+  "sleep",
+  "wait",
+]
+
+/** Words that print the text or file they are given, so they are never the test. */
+const TEXT_PRINTERS: list<string> = ["echo", "printf", "cat"]
+
+/** Words that decide at run time whether, or with which status, another part ends. */
+const CONTROL_WORDS: list<string> = [
+  "if",
+  "then",
+  "else",
+  "elif",
+  "fi",
+  "for",
+  "while",
+  "until",
+  "do",
+  "done",
+  "case",
+  "esac",
+  "!",
+  "{",
+  "trap",
+  "eval",
+  "exit",
+]
+
+fn part_words(part: string) -> list<string> {
+  let words = regex_replace(r"^[({\s]+|[)}\s]+$", "", part).split(" ").filter(
+    { word -> word != "" },
+  )
+    .to_list()
+  while len(words) > 0 && regex_match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0] ?? "") {
+    words = words[1:]
+  }
+  return words
+}
+
+/** A filter reading only its pipe: every other argument could name an older log. */
+fn filters_its_pipe(words: list<string>, piped: bool) -> bool {
+  guard piped else {
+    return false
+  }
+  const plain = words[1:].filter(
+    { word -> !word.starts_with("-") && !word.contains(">") && !regex_match(r"^\d+$", word) },
+  )
+  const program = words[0] ?? ""
+  return (["tail", "head"].contains(program) && len(plain) == 0)
+    || (["grep", "egrep"].contains(program) && len(plain) == 1)
+    || program == "tee"
+}
+
+/** A part that cannot print a test summary. */
+fn part_is_harmless(harness: Harness, part: string, piped: bool) -> bool {
+  const words = part_words(part)
+  const program = words[0] ?? ""
+  if part.contains("$(") || part.contains("`") || part.contains("<") {
+    return false
+  }
+  if program == "" || SILENT_WORDS.contains(program) || filters_its_pipe(words, piped) {
+    return true
+  }
+  if program == "echo" {
+    return !regex_match(r"[0-9$\\]", part)
+  }
+  const text = join(words, " ") + " "
+  return language_catalog(harness).any(
+    { entry -> (entry?.non_test_commands ?? []).any({ known -> text.starts_with(known + " ") }) },
+  )
+}
+
+fn part_runs_tests(harness: Harness, part: string) -> bool {
+  const words = part_words(part)
+  if TEXT_PRINTERS.contains(words[0] ?? "") {
+    return false
+  }
+  // `.venv/bin/pytest` is pytest; `./gradlew` keeps the name the catalog lists.
+  const program = words[0] ?? ""
+  const text = join(
+    [program.starts_with("./gradlew") ? program : basename(program)] + words[1:],
+    " ",
+  )
+  return lookup_test_framework_for_command(harness, text) != nil
+    || language_catalog(harness).any(
+      { entry ->
+        (entry?.workspace_test_commands ?? []).any(
+          { pattern -> regex_match("^(?:" + pattern + ")", text) != nil },
+        )
+      },
+    )
+}
+
+/** Whether a zero exit of the whole command proves that the part at `index` exited zero. */
+fn exit_status_covers(command: string, parts: list<ShellCommandPart>, index: int) -> bool {
+  if parts.any({ part -> CONTROL_WORDS.contains(part.command.split(" ")[0] ?? "") }) {
+    return false
+  }
+  for earlier in parts[0:index].reversed() {
+    if earlier.separator == "||" {
+      return false
+    }
+    if earlier.separator == ";" || earlier.separator == "\n" {
+      break
+    }
+  }
+  const pipefail = regex_match(r"(^|[;&\n]\s*)set\s+-[a-z]*o\s+pipefail\b", command) != nil
+  const last = len(parts) - 1
+  for {index: at, value: part} in parts.enumerate() {
+    if at < index || part.separator == "&&" || (at == last && part.separator != "&") {
+      continue
+    }
+    if part.separator != "|" || !pipefail {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Judge who could have printed this command's test summary. A command with one
+ * part is its own author, as before.
+ */
+pub fn test_credit_refusal(
+  harness: Harness,
+  command: string,
+  set_by_person: bool,
+) -> TestCreditRefusal {
+  const parts = command_policy_shell_parts(command)
+  if len(parts) < 2 && !parts.any({ part -> part.separator == "&" }) {
+    return ""
+  }
+  let printers: list<string> = []
+  let tests = 0
+  for {index, value: part} in parts.enumerate() {
+    const runs_tests = part_runs_tests(harness, part.command)
+    if runs_tests {
+      tests = tests + 1
+      if set_by_person && !exit_status_covers(command, parts, index) {
+        return "exit_status"
+      }
+    }
+    const piped = index > 0 && parts[index - 1]?.separator == "|"
+    if runs_tests || !part_is_harmless(harness, part.command, piped) {
+      printers = printers + [part.command]
+    }
+  }
+  if parts.any({ part -> part.separator == "&" }) {
+    return "background"
+  }
+  const only_text = printers.any({ part -> TEXT_PRINTERS.contains(part_words(part)[0] ?? "") })
+  return only_text || (len(printers) > 1 && tests < len(printers)) ? "other_output" : ""
+}
+
+/** What to do about a summary that does not count, for the agent and the person. */
+pub fn test_credit_advice(fs: HarnessFs, refusal: TestCreditRefusal) -> string {
+  return fs.render_prompt("prompts/test-credit/not-verified.harn.prompt", {reason: refusal}).trim()
+}

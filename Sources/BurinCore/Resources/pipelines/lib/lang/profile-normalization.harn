@@ -63,6 +63,7 @@ pub fn normalized_language_entry(entry: dict) -> dict {
     {snake: "build_integration", camel: "buildIntegration"},
     {snake: "test_directory_names", camel: "testDirectoryNames"},
     {snake: "generated_directory_names", camel: "generatedDirectoryNames"},
+    {snake: "non_test_commands", camel: "nonTestCommands"},
     {snake: "test_scoping_hint", camel: "testScopingHint"},
     {snake: "namespace_roots", camel: "namespaceRoots"},
     {snake: "forbidden_import_rules", camel: "forbiddenImportRules"},

@@ -107,6 +107,11 @@
     "resolveExtensions": [
       "swift"
     ],
+    "nonTestCommands": [
+      "swift build",
+      "swiftformat",
+      "swiftlint"
+    ],
     "testCommands": {
       "swift": "swift test"
     },

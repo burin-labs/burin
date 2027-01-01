@@ -184,6 +184,20 @@
     "resolveExtensions": [
       "py"
     ],
+    "nonTestCommands": [
+      "ruff",
+      "black",
+      "isort",
+      "mypy",
+      "flake8",
+      "python -m ruff",
+      "python -m black",
+      "python -m isort",
+      "python -m mypy",
+      "python -m py_compile",
+      "pip install",
+      "python -m pip install"
+    ],
     "testCommands": {
       "pytest": "python -m pytest",
       "unittest": "python -m unittest discover"

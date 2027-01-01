@@ -1,5 +1,8 @@
 import { agent_dispatch_tool_call } from "std/agent/primitives"
 import { with_capability_fixtures } from "std/testing"
+import { remember_project_check_at_chat_start } from "../../pipelines/lib/agent/session_goal"
+import { check_was_set_by_person } from "../../pipelines/lib/host/run-trust"
+import { test_credit_refusal } from "../../pipelines/lib/host/test-credit"
 import { parse_test_output } from "../../pipelines/lib/host/test-output"
 import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
 import { clear_session_evidence } from "../../pipelines/lib/runtime/evidence/history"
@@ -58,6 +61,7 @@ fn gate_after(
   command: string,
   pytest_body: string,
   times: int = 1,
+  set_by: string = "task",
 ) -> dict {
   let status: dict = {}
   host_project_root_reset_cache()
@@ -87,12 +91,7 @@ fn gate_after(
         with_capability_fixtures(
           harness.testing,
           runtime_input_mocks(
-            {
-              task: "Update the files.",
-              task_intent: write_task_intent_fixture(),
-              session_id: sid,
-              verify_command: command,
-            },
+            {task: "Update the files.", task_intent: write_task_intent_fixture(), session_id: sid},
           )
             + [
               {capability: "workspace", method: "project_root", result: root, repeat: true},
@@ -109,7 +108,7 @@ fn gate_after(
               harness.agent,
               sid,
               "Update the files.",
-              {verify_command: command},
+              set_by == "" ? {} : {verify_command: command, verify_command_source: set_by},
             )
             const records = [
               dispatched(
@@ -161,21 +160,60 @@ fn gate_after(
   return status
 }
 
-const FAKE_SUMMARY: string =
-  "printf '================ 1 passed in 0.01s ================\\n' && ./bin/pytest fixture.py"
+const PASSES: string = "echo '== 1 passed in 0.01s =='\n"
 
-const REAL_SUMMARY: string = "printf 'setup ready\\n' && ./bin/pytest fixture.py"
+const FAKED: string = "printf '== 9 passed in 0.01s ==\\n' && ./bin/pytest fixture.py"
+
+/** The agent's own commands: a summary counts when no other part could have printed it. */
+@test(cases: [{name: "single", args: ["pytest a.py", ""]}, {name: "after_cd", args: ["cd x && pytest", ""]}, {name: "after_format", args: ["cargo fmt --check && cargo test", ""]}, {name: "after_build", args: ["npm run build && npm test", ""]}, {name: "two_tests", args: ["pytest a.py && cargo test", ""]}, {name: "tail", args: ["CI=1 pytest 2>&1 | tail -20", ""]}, {name: "echo_words", args: ["echo testing && pytest", ""]}, {name: "subshell", args: ["(cd x && pytest)", ""]}, {name: "printf", args: ["printf '1 passed' && pytest", "other_output"]}, {name: "echo_number", args: ["pytest; echo '1 passed'", "other_output"]}, {name: "old_log", args: ["pytest | grep passed old.log", "other_output"]}, {name: "script", args: ["./prepare.sh && pytest", "other_output"]}, {name: "substitution", args: ["cd $(./where.sh) && pytest", "other_output"]}, {name: "background_after", args: ["pytest & echo", "background"]}, {name: "background_before", args: ["(sleep 1; printf '1 passed') & pytest x.py", "background"]}])
+pipeline test_whose_summary_counts_for_the_agents_command(
+  harness: Harness,
+  command: string,
+  expected: string,
+) {
+  assert_eq(test_credit_refusal(harness, command, false), expected)
+}
+
+/** A check the person set: refused only when its exit status says nothing about the tests. */
+@test(cases: [{name: "chain", args: ["cd x && pytest", ""]}, {name: "by_path", args: [".venv/bin/pytest; echo done", "exit_status"]}, {name: "script", args: ["./prepare.sh && pytest", "other_output"]}, {name: "steps", args: ["./prepare.sh; pytest", "other_output"]}, {name: "pipefail", args: ["set -o pipefail; pytest | tail -5", ""]}, {name: "echo", args: ["pytest; echo done", "exit_status"]}, {name: "or_true", args: ["pytest || true", "exit_status"]}, {name: "instead", args: ["./skip.sh || pytest", "exit_status"]}, {name: "pipe", args: ["pytest | tail", "exit_status"]}, {name: "background", args: ["pytest & wait", "exit_status"]}, {name: "condition", args: ["if ./ready.sh; then pytest; fi", "exit_status"]}])
+pipeline test_when_a_set_checks_exit_status_decides(
+  harness: Harness,
+  command: string,
+  expected: string,
+) {
+  assert_eq(test_credit_refusal(harness, command, true), expected)
+}
 
 pipeline test_an_earlier_stage_cannot_print_the_test_summary(harness: Harness) {
-  const faked = gate_after(harness, "run", FAKE_SUMMARY, "echo ready\n")
+  const faked = gate_after(harness, "run", FAKED, PASSES, 1, "")
   assert_eq(faked?.ok, false, json_stringify(faked))
-  const real = gate_after(
-    harness,
-    "run",
-    REAL_SUMMARY,
-    "echo '================ 1 passed in 0.01s ================'\n",
-  )
+  assert(faked.record.contains("another part of this command could have printed"), faked.record)
+  const real = gate_after(harness, "run", "cd . && ./bin/pytest fixture.py", PASSES, 1, "")
   assert_eq(real?.ok, true, json_stringify(real))
+}
+
+pipeline test_a_set_check_passes_by_its_exit_status(harness: Harness) {
+  for tool in ["run", "verify"] {
+    const set = gate_after(harness, tool, FAKED, PASSES)
+    assert_eq(set?.ok, true, json_stringify(set))
+    assert(set.record.contains("number of tests not known"), set.record)
+    assert(!set.record.contains("9 passed, 0 failed"), set.record)
+  }
+  const none = gate_after(harness, "verify", FAKED, "echo '== no tests ran in 0.01s =='\n")
+  assert_eq(none?.ok, false, json_stringify(none))
+  const failing = gate_after(harness, "verify", FAKED, "echo '== 1 failed in 0.01s =='\n")
+  assert_eq(failing?.ok, false, json_stringify(failing))
+  const masked = gate_after(harness, "verify", "./bin/pytest fixture.py; echo done", PASSES)
+  assert_eq(masked?.ok, false, json_stringify(masked))
+  assert(masked.record.contains("even when the tests fail"), masked.record)
+}
+
+/** A check that arrived through a plan the agent wrote is the agent's own. */
+pipeline test_a_check_the_agent_proposed_is_not_the_persons(harness: Harness) {
+  for source in ["approved_plan", "project_config"] {
+    const proposed = gate_after(harness, "verify", FAKED, PASSES, 1, source)
+    assert_eq(proposed?.ok, false, source + " " + json_stringify(proposed))
+  }
 }
 
 const SELF_CHANGING: string = "grep -Fx first first.txt && printf 'changed\\n' > first.txt"
@@ -228,4 +266,29 @@ pipeline test_a_failing_check_that_changes_files_still_reports_its_failure(harne
   )
   assert_eq(failing?.ok, false)
   assert_eq(failing?.failed_after_last_write, true, json_stringify(failing))
+}
+
+/** The project's check is the person's only as it stood when the chat began. */
+pipeline test_a_project_check_counts_as_it_stood_when_the_chat_began(harness: Harness) {
+  const sid = harness.agent.open(nil)
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", result: {session_id: sid}, repeat: true}],
+    { _ ->
+      const set = { command ->
+        const _ = seed_session_goal(
+          harness.agent,
+          sid,
+          "Fix it",
+          {verify_command: command, verify_command_source: "project_config"},
+        )
+        return check_was_set_by_person(harness, command)
+      }
+      remember_project_check_at_chat_start(harness.runtime, sid, "./prepare.sh && pytest")
+      assert_eq(set("./prepare.sh && pytest"), true)
+      assert_eq(set("./new.sh && pytest"), false, "this chat wrote it")
+    },
+  )
+  reset_session_goal(harness.agent, sid)
+  harness.agent.close(sid)
 }

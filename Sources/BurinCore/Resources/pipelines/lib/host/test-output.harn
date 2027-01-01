@@ -9,6 +9,7 @@ import {
   test_output_has_explicit_zero_marker,
   test_output_has_zero_tests,
 } from "./test-authority"
+import { TestCreditRefusal, test_credit_advice } from "./test-credit"
 import { preferred_framework_output, scoped_framework_output } from "./test-framework-output"
 import { strip_ansi } from "./text"
 
@@ -405,4 +406,42 @@ pub fn parse_test_output(
     return catalog
   }
   return junit_zero ?? catalog
+}
+
+/**
+ * A passing summary nobody can vouch for, as what it still proves. For a check
+ * the person set, its zero exit proves a pass with no known number of tests,
+ * unless a runner said it ran none. Otherwise it proves nothing.
+ */
+pub fn credited_test_result(
+  fs: HarnessFs,
+  parsed: TestOutputResult?,
+  content: string,
+  exit_code: int,
+  refusal: TestCreditRefusal,
+  set_by_person: bool,
+) -> TestOutputResult? {
+  guard parsed != nil && exit_code == 0 && refusal != "" && parsed.execution == "executed" else {
+    return parsed
+  }
+  if parsed.status == "failed" {
+    // Whoever printed the failure, a zero exit does not outweigh it here.
+    return parsed + {execution: "unproven"}
+  }
+  if set_by_person && refusal != "exit_status" {
+    // Go names every package without tests on a healthy run.
+    const ran_none = test_output_has_explicit_zero_marker(content.replace("[no test files]", ""))
+    return ran_none ? zero_test_result() : exit_code_proof_result()
+  }
+  const advice = test_credit_advice(fs, refusal)
+  return result_dict(
+    0,
+    0,
+    0,
+    0,
+    1,
+    "",
+    [{name: "test-summary-not-credited", classname: "", message: advice}],
+    "unproven",
+  )
 }

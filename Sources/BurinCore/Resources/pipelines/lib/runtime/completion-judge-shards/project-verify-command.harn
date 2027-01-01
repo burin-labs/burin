@@ -17,7 +17,9 @@ import {
 import { host_project_verifier_run } from "../../host/project-verifier"
 import { host_pipeline_input } from "../../host/runtime"
 import { command_chain_members } from "../../host/shell-command-shape"
-import { parse_test_output } from "../../host/test-output"
+import { check_was_set_by_person } from "../../host/run-trust"
+import { test_credit_refusal } from "../../host/test-credit"
+import { credited_test_result, parse_test_output } from "../../host/test-output"
 import {
   HostVerifyFailedClause,
   host_verify_failed_clauses_from_body,
@@ -283,7 +285,17 @@ pub fn host_run_verify_command_once(
   // An empty combined stream is not the output: the diagnostic can be inline only.
   const combined = to_string(result?.combined ?? "").trim()
   const output = combined ? combined : to_string(result?.inline_output ?? "").trim()
-  const test_outcome = parse_test_output(harness, output, exit_code, command)
+  const set_by_person = check_was_set_by_person(harness, command)
+  const refusal = test_credit_refusal(harness, command, set_by_person)
+  const test_outcome = credited_test_result(
+    harness.fs,
+    parse_test_output(harness, output, exit_code, command),
+    output,
+    exit_code,
+    refusal,
+    set_by_person,
+  )
+  const uncredited = refusal != "" && test_outcome?.execution == "unproven"
   const zero_tests = test_outcome?.execution == "zero"
   // Resolve zero-test authority through the session-goal owner. The host
   // completion oracle marks its inferred command unavailable, while an exact
@@ -313,7 +325,7 @@ pub fn host_run_verify_command_once(
     missing
   }
   return {
-    ok: success && !zero_tests && !shadowed,
+    ok: success && !zero_tests && !shadowed && !uncredited,
     process_status: status,
     verifier_shadowed: shadowed,
     exit_code: exit_code,
@@ -326,6 +338,8 @@ pub fn host_run_verify_command_once(
       verifier_zero_tests_unavailable_text(command)
     } else if missing {
       verifier_unavailable_text(missing, command, status)
+    } else if uncredited {
+      to_string(test_outcome?.failures?.[0]?.message ?? "") + "\n" + output
     } else {
       format_command_result(harness, result, hardened_command, {include_command_header: true})
     },

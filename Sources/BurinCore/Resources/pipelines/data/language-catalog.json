@@ -542,6 +542,11 @@
     "resolveExtensions": [
       "cs"
     ],
+    "nonTestCommands": [
+      "dotnet build",
+      "dotnet format",
+      "dotnet restore"
+    ],
     "testCommands": {
       "dotnet": "dotnet test"
     },
@@ -653,6 +658,12 @@
     ],
     "resolveExtensions": [
       "dart"
+    ],
+    "nonTestCommands": [
+      "dart analyze",
+      "dart format",
+      "flutter analyze",
+      "flutter build"
     ],
     "testCommands": {
       "flutter": "flutter test",
@@ -793,6 +804,11 @@
     "resolveExtensions": [
       "ex",
       "exs"
+    ],
+    "nonTestCommands": [
+      "mix compile",
+      "mix format",
+      "mix credo"
     ],
     "testCommands": {
       "mix": "mix test"
@@ -974,6 +990,13 @@
     ],
     "resolveExtensions": [
       "go"
+    ],
+    "nonTestCommands": [
+      "go build",
+      "go vet",
+      "go fmt",
+      "gofmt",
+      "golangci-lint"
     ],
     "testCommands": {
       "go": "go test -json ./..."
@@ -1267,6 +1290,10 @@
     ],
     "resolveExtensions": [
       "java"
+    ],
+    "nonTestCommands": [
+      "mvn compile",
+      "google-java-format"
     ],
     "testCommands": {
       "maven": "mvn test",
@@ -1586,6 +1613,31 @@
       "jsx",
       "mjs",
       "cjs"
+    ],
+    "nonTestCommands": [
+      "npm install",
+      "npm run build",
+      "npm run lint",
+      "npm run typecheck",
+      "pnpm install",
+      "pnpm run build",
+      "pnpm run lint",
+      "pnpm run typecheck",
+      "yarn install",
+      "yarn run build",
+      "yarn run lint",
+      "yarn run typecheck",
+      "npm ci",
+      "yarn build",
+      "yarn lint",
+      "pnpm build",
+      "pnpm lint",
+      "tsc",
+      "npx tsc",
+      "eslint",
+      "npx eslint",
+      "prettier",
+      "npx prettier"
     ],
     "testCommands": {
       "vitest": "npx vitest run",
@@ -2061,6 +2113,12 @@
     "resolveExtensions": [
       "php"
     ],
+    "nonTestCommands": [
+      "composer install",
+      "php -l",
+      "phpcs",
+      "./vendor/bin/phpcs"
+    ],
     "testCommands": {
       "phpunit": "./vendor/bin/phpunit",
       "pest": "./vendor/bin/pest"
@@ -2326,6 +2384,20 @@
     ],
     "resolveExtensions": [
       "py"
+    ],
+    "nonTestCommands": [
+      "ruff",
+      "black",
+      "isort",
+      "mypy",
+      "flake8",
+      "python -m ruff",
+      "python -m black",
+      "python -m isort",
+      "python -m mypy",
+      "python -m py_compile",
+      "pip install",
+      "python -m pip install"
     ],
     "testCommands": {
       "pytest": "python -m pytest",
@@ -2717,6 +2789,11 @@
     "resolveExtensions": [
       "rb"
     ],
+    "nonTestCommands": [
+      "bundle install",
+      "bundle exec rubocop",
+      "rubocop"
+    ],
     "testCommands": {
       "rspec": "bundle exec rspec",
       "minitest": "bundle exec ruby -Itest"
@@ -2925,6 +3002,13 @@
     ],
     "resolveExtensions": [
       "rs"
+    ],
+    "nonTestCommands": [
+      "cargo fmt",
+      "cargo clippy",
+      "cargo build",
+      "cargo check",
+      "rustfmt"
     ],
     "testCommands": {
       "cargo": "cargo test"
@@ -3469,6 +3553,11 @@
     "resolveExtensions": [
       "swift"
     ],
+    "nonTestCommands": [
+      "swift build",
+      "swiftformat",
+      "swiftlint"
+    ],
     "testCommands": {
       "swift": "swift test"
     },
@@ -3874,6 +3963,9 @@
     "testHelperNames": [],
     "resolveExtensions": [
       "zig"
+    ],
+    "nonTestCommands": [
+      "zig fmt"
     ],
     "testCommands": {
       "zig": "zig build test --summary all"

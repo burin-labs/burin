@@ -138,6 +138,13 @@
     "resolveExtensions": [
       "rs"
     ],
+    "nonTestCommands": [
+      "cargo fmt",
+      "cargo clippy",
+      "cargo build",
+      "cargo check",
+      "rustfmt"
+    ],
     "testCommands": {
       "cargo": "cargo test"
     },
