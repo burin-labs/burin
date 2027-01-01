@@ -9,7 +9,7 @@ use anyhow::Result;
 use burin_tui_engine::AcpClientTransport;
 use burin_tui_render::{ApprovalRequest, ApprovalState};
 use burin_tui_session_core::TurnAccumulator;
-use burin_tui_state::{AgentStatus, MessageRole};
+use burin_tui_state::MessageRole;
 use burin_tui_util::skill_state::{
     merge_loaded_skill_state, merge_skill_states, SkillStateSnapshot,
 };

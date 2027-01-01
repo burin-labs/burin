@@ -21,6 +21,8 @@ pub(crate) enum WaitingApproval {
     /// Read again when its turn comes, so "allow for this session" on the
     /// card before it, or a file changed since, counts.
     Request {
+        session: Option<String>,
+        prompt: Option<u64>,
         id: Value,
         method: String,
         params: Value,

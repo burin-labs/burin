@@ -7,7 +7,7 @@ use anyhow::Result;
 use burin_tui_engine::{AcpClientTransport, HostResponse};
 use burin_tui_state::{AgentStatus, StatusNotice, ToolStatus};
 use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::app::{App, ApprovalReplyKind, PendingApproval, WaitingApproval};
@@ -119,6 +119,27 @@ pub struct InterruptOutcome {
     pub discarded_deferred_command: Option<String>,
 }
 
+impl WaitingApproval {
+    pub(in crate::core) fn refuse(self, transport: &dyn AcpClientTransport) -> Result<()> {
+        match self {
+            Self::Card(card) => {
+                if let Some(reply) = card.program_reply {
+                    let _ = reply
+                        .send(crate::commands::run_program::ProgramApprovalDecision::Cancelled);
+                }
+            }
+            Self::Request {
+                id, method, params, ..
+            } => {
+                if let Some(reply) = super::runtime::stopped_turn_consent_reply(&method, &params) {
+                    transport.respond_to_host(id, HostResponse::Ok(reply))?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl App {
     /// An idle turn may still own background commands from an earlier turn.
     pub fn stop_idle_background_commands(&self, transport: &dyn AcpClientTransport) -> Result<()> {
@@ -150,6 +171,7 @@ impl App {
     /// (stop, workspace trust) never opened a wait, so the close is a no-op.
     pub(in crate::core) fn take_pending_approval(&mut self) -> Option<PendingApproval> {
         let pending = self.approval.take()?;
+        self.approval_answered_at = Some(tokio::time::Instant::now());
         self.timeline.end_tool_approval_waits();
         Some(pending)
     }
@@ -158,35 +180,63 @@ impl App {
     /// replaced another would leave the first request without an answer.
     pub(in crate::core) fn show_or_queue_approval(&mut self, card: PendingApproval) {
         if self.approval.is_some() {
-            self.waiting_approvals
-                .push_back(WaitingApproval::Card(Box::new(card)));
+            self.queue_approval(WaitingApproval::Card(Box::new(card)));
             return;
         }
         self.approval = Some(card);
         self.runtime.set_status(AgentStatus::AwaitingApproval);
     }
 
-    /// Stopping the work also refuses the requests the person never saw.
+    /// Queue a host request if a card is open. Returns whether it waits.
+    pub(in crate::core) fn request_waits(
+        &mut self,
+        id: &Value,
+        method: &str,
+        params: &Value,
+    ) -> bool {
+        let waits = self.approval.is_some();
+        if waits {
+            self.queue_approval(WaitingApproval::Request {
+                session: self.session_id.clone(),
+                prompt: self.active_prompt_id,
+                id: id.clone(),
+                method: method.to_string(),
+                params: params.clone(),
+            });
+        }
+        waits
+    }
+
+    fn queue_approval(&mut self, waiting: WaitingApproval) {
+        self.waiting_approvals.push_back(waiting);
+        self.count_waiting_approvals();
+    }
+
+    pub(in crate::core) fn count_waiting_approvals(&mut self) {
+        if let Some(open) = self.approval.as_mut() {
+            open.state.waiting = self.waiting_approvals.len();
+        }
+    }
+
+    /// Whether a key pressed now was meant for the request just answered, not
+    /// for the one that took its place.
+    pub(in crate::core) fn approval_ignores_keys(&self) -> bool {
+        const PAUSE: Duration = Duration::from_millis(500);
+        self.approval
+            .as_ref()
+            .is_some_and(|open| open.program_reply.is_some() || !open.wire_id.is_null())
+            && self
+                .approval_answered_at
+                .is_some_and(|at| at.elapsed() < PAUSE)
+    }
+
+    /// Refuse every request the person never saw.
     pub(in crate::core) fn refuse_waiting_approvals(
         &mut self,
         transport: &dyn AcpClientTransport,
     ) -> Result<()> {
         while let Some(waiting) = self.waiting_approvals.pop_front() {
-            match waiting {
-                WaitingApproval::Card(card) => {
-                    if let Some(reply) = card.program_reply {
-                        let _ = reply
-                            .send(crate::commands::run_program::ProgramApprovalDecision::Cancelled);
-                    }
-                }
-                WaitingApproval::Request { id, method, params } => {
-                    if let Some(reply) =
-                        super::runtime::stopped_turn_consent_reply(&method, &params)
-                    {
-                        transport.respond_to_host(id, HostResponse::Ok(reply))?;
-                    }
-                }
-            }
+            waiting.refuse(transport)?;
         }
         Ok(())
     }

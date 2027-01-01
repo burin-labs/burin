@@ -153,8 +153,8 @@ fn two_requests(app: &mut App, transport: &ChannelTransport) {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn a_second_request_waits_until_the_first_card_is_answered() {
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_second_request_waits_for_the_first_answer_and_ignores_its_repeated_key() {
     use crate::core::runtime::{run_core, AppInput};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use tokio::sync::mpsc::unbounded_channel;
@@ -167,8 +167,8 @@ async fn a_second_request_waits_until_the_first_card_is_answered() {
     let (frames, mut frame_rx) = unbounded_channel::<String>();
     let mut frames = Some(frames);
     let mut shown = Vec::new();
-    let press = |code| {
-        let _ = keys.send(AppInput::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+    let press = |code, modifiers| {
+        let _ = keys.send(AppInput::Key(KeyEvent::new(code, modifiers)));
     };
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -182,13 +182,14 @@ async fn a_second_request_waits_until_the_first_card_is_answered() {
             |app| {
                 match app.approval.as_ref().map(|card| card.wire_id.clone()) {
                     Some(id) if shown.last() != Some(&id) => {
-                        // Allow the first, refuse the second.
-                        press(if shown.is_empty() {
-                            KeyCode::Char('y')
-                        } else {
-                            KeyCode::Esc
-                        });
                         shown.push(id);
+                        // Allow, twice in one burst and again on the next card.
+                        press(KeyCode::Char('y'), KeyModifiers::CONTROL);
+                        press(KeyCode::Char('y'), KeyModifiers::CONTROL);
+                        press(KeyCode::Char('y'), KeyModifiers::NONE);
+                        if shown.len() == 2 {
+                            press(KeyCode::Esc, KeyModifiers::NONE);
+                        }
                     }
                     Some(_) => {}
                     None => drop(frames.take()),
@@ -202,12 +203,55 @@ async fn a_second_request_waits_until_the_first_card_is_answered() {
     .expect("run core");
 
     assert_eq!(shown, [json!(21), json!(22)], "each request gets its card");
-    let first = replies.try_recv().expect("first answer");
-    assert_eq!(first["id"], json!(21));
-    assert_eq!(first["result"]["outcome"]["outcome"], json!("selected"));
-    let second = replies.try_recv().expect("second answer");
-    assert_eq!(second["id"], json!(22));
-    assert_eq!(second["result"]["outcome"]["outcome"], json!("cancelled"));
+    for (id, outcome) in [(21, "selected"), (22, "cancelled")] {
+        let reply = replies.try_recv().expect("every request is answered");
+        assert_eq!(reply["id"], json!(id));
+        assert_eq!(reply["result"]["outcome"]["outcome"], json!(outcome));
+    }
+    assert!(
+        app.composer.is_empty(),
+        "a repeated key is not kept as text"
+    );
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_waiting_request_is_refused_once_its_turn_or_chat_is_gone() {
+    use crate::core::runtime::{run_core, AppInput};
+    for chat_changed in [false, true] {
+        let (transport, mut replies) = ChannelTransport::for_test();
+        let mut app = App::new();
+        two_requests(&mut app, &transport);
+        if chat_changed {
+            app.adopt_loaded_session_snapshot("s2", &json!({}));
+        } else {
+            app.approval = None;
+            app.active_prompt_id = None;
+        }
+
+        let (_keys, key_rx) = tokio::sync::mpsc::unbounded_channel::<AppInput>();
+        let (frames, mut frame_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        drop(frames);
+        let mut asked = false;
+        run_core(
+            &mut app,
+            &transport,
+            key_rx,
+            &mut frame_rx,
+            &burin_tui_input::KeyMap::defaults(),
+            &burin_tui_engine::LocalHostResponder::new(),
+            |app| {
+                asked |= app.approval.is_some();
+                Ok(())
+            },
+        )
+        .await
+        .expect("run core");
+
+        assert!(!asked, "no card for work that is over");
+        let reply = replies.try_recv().expect("the waiting request is answered");
+        assert_eq!(reply["id"], json!(22));
+        assert_eq!(reply["result"]["outcome"]["outcome"], json!("cancelled"));
+    }
 }
 
 #[test]

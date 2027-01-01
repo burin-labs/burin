@@ -328,6 +328,7 @@ pub struct App {
     pub approval: Option<PendingApproval>,
     /// Cards that arrived while another was open, oldest first.
     pub(crate) waiting_approvals: std::collections::VecDeque<WaitingApproval>,
+    pub(crate) approval_answered_at: Option<tokio::time::Instant>,
     /// Session-scoped approval rung used by the interactive permission path.
     ///
     /// A rung, not a bare `ApprovalMode`, because the mode alone cannot
@@ -868,6 +869,7 @@ impl App {
             mouse_available: false,
             approval: None,
             waiting_approvals: Default::default(),
+            approval_answered_at: None,
             workspace_trust_prompted: false,
             github_login_can_be_offered: false,
             first_run_hosted_credential: false,

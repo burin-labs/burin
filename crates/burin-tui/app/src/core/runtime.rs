@@ -418,6 +418,7 @@ where
                         frame_repaint |= scheduler.accept(request);
                         frame_repaint |= app.take_settle_repaint();
                     }
+                    frame_repaint |= show_waiting_approval(app, transport, responder.as_ref())?;
                     Ok(())
                 })?;
                 if input_repaint || frame_repaint {
@@ -544,12 +545,25 @@ where
         changed = true;
         match waiting {
             WaitingApproval::Card(card) => app.show_or_queue_approval(*card),
-            WaitingApproval::Request { id, method, params } => {
+            // Its turn is over or another chat is open: nobody should be asked.
+            WaitingApproval::Request {
+                ref session,
+                prompt,
+                ..
+            } if *session != app.session_id
+                || (prompt.is_some() && prompt != app.active_prompt_id) =>
+            {
+                waiting.refuse(transport)?;
+            }
+            WaitingApproval::Request {
+                id, method, params, ..
+            } => {
                 let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
                 handle_frame_render_request(app, transport, responder, true, &frame.to_string())?;
             }
         }
     }
+    app.count_waiting_approvals();
     Ok(changed)
 }
 
@@ -698,12 +712,7 @@ where
             } else {
                 ApprovalState::new()
             };
-            if app.approval.is_some() {
-                app.waiting_approvals.push_back(WaitingApproval::Request {
-                    id: id.clone(),
-                    method: method.clone(),
-                    params: params.clone(),
-                });
+            if app.request_waits(id, method, params) {
                 return Ok(RenderRequest::None);
             }
             app.approval = Some(PendingApproval {
@@ -876,12 +885,7 @@ where
                     }
                     SessionApprovalDecision::Prompt { trust } => trust,
                 };
-                if app.approval.is_some() {
-                    app.waiting_approvals.push_back(WaitingApproval::Request {
-                        id: id.clone(),
-                        method: method.clone(),
-                        params: params.clone(),
-                    });
+                if app.request_waits(id, method, params) {
                     return Ok(RenderRequest::None);
                 }
                 app.approval = Some(PendingApproval {

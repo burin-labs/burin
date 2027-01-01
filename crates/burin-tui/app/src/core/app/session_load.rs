@@ -450,7 +450,6 @@ impl App {
         self.stopped_tool_calls.clear();
         self.discard_deferred_conversation_command();
         self.approval = None;
-        self.waiting_approvals.clear();
         self.clear_session_scoped_product_state();
         self.timeline.clear();
         self.follow_up_suggestions.clear();
