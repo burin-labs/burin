@@ -735,7 +735,7 @@
   "Loading Harn session timeline...": "Harn セッションのタイムラインを読み込み中...",
   "Loading session {label}.": "セッション {label} を読み込んでいます。",
   "Local .harnpack bundle path": "ローカルの .harnpack バンドルのパス",
-  "Local session history for this project is kept for {} days, then removed at the next session start.": "このプロジェクトのローカルセッション履歴は {0} 日間保持され、その後次回のセッション開始時に削除されます。",
+  "Chats in this project are kept for {} days after their last use, then removed at the next session start.": "このプロジェクトのチャットは最後に使用してから {0} 日間保持され、その後次回のセッション開始時に削除されます。",
   "Log a free-form feedback note for the session.": "セッションの自由形式のフィードバックメモを記録します。",
   "MCP catalog": "MCP カタログ",
   "MCP: ": "MCP: ",
@@ -1738,8 +1738,8 @@
   "git commands": "git コマンド",
   "history cleanup could not start; project history was left unchanged": "履歴のクリーンアップを開始できませんでした; プロジェクト履歴は変更されていません",
   "history retention is off (retentionDays = 0)": "履歴保持はオフです (retentionDays = 0)",
-  "history retention: nothing older than {} days to remove": "履歴保持: 削除対象の {0} 日より古いものはありません",
-  "history retention: removed {} session(s), {} tool result file(s), {} diff file(s), and {} conversation log(s) older than {} days": "履歴保持: {4} 日より古いセッション {0} 件、ツール結果ファイル {1} 件、差分ファイル {2} 件、および会話ログ {3} 件を削除しました",
+  "history retention: nothing unused for {} days to remove": "履歴保持: {0} 日間使用されていない削除対象はありません",
+  "history retention: removed {} session(s), {} tool result file(s), {} diff file(s), and {} conversation log(s) not used for {} days": "履歴保持: {4} 日間使用されていないセッション {0} 件、ツール結果ファイル {1} 件、差分ファイル {2} 件、および会話ログ {3} 件を削除しました",
   "idle": "アイドル",
   "indexed files: {files}": "インデックス済みファイル: {files}",
   "input:\n{input}": "入力:\n{input}",
@@ -2083,5 +2083,7 @@
   "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "アップデートはインストールされませんでした。ダウンロードしてインストールした場合は、https://github.com/burin-labs/burin-releases/releases から最新リリースを入手し、お使いのプラットフォーム用のアーカイブを展開して、インストール済みのパッケージ全体を置き換えてください。パッケージマネージャーで burin をインストールした場合は、同じパッケージマネージャーで更新してください。",
   "{summary}. Not removed: {}": "{summary}。削除していないもの: {0}",
   "{} is a link; replace it with a real folder": "{0} はリンクです。実際のフォルダーに置き換えてください",
-  "{} has files Burin did not write": "{0} には Burin が書き込んでいないファイルがあります"
+  "{} has files Burin did not write": "{0} には Burin が書き込んでいないファイルがあります",
+  "Burin stopped this reply because the folder is no longer trusted.": "フォルダーが信頼されなくなったため、Burin はこの応答を停止しました。",
+  "A server it started in the background may still be running.": "バックグラウンドで起動したサーバーがまだ動作している可能性があります。"
 }

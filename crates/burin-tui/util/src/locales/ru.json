@@ -737,7 +737,7 @@
   "Loading Harn session timeline...": "Загрузка временной шкалы сеанса Harn...",
   "Loading session {label}.": "Загрузка сеанса {label}.",
   "Local .harnpack bundle path": "Локальный путь к бандлу .harnpack",
-  "Local session history for this project is kept for {} days, then removed at the next session start.": "Локальная история сеансов для этого проекта хранится {0} дней, затем удаляется при следующем запуске сеанса.",
+  "Chats in this project are kept for {} days after their last use, then removed at the next session start.": "Чаты этого проекта хранятся {0} дней после последнего использования, затем удаляются при следующем запуске сеанса.",
   "Log a free-form feedback note for the session.": "Записать произвольную заметку с отзывом о сеансе.",
   "MCP catalog": "Каталог MCP",
   "MCP: ": "MCP: ",
@@ -1740,8 +1740,8 @@
   "git commands": "git-команды",
   "history cleanup could not start; project history was left unchanged": "очистка истории не смогла начаться; история проекта осталась без изменений",
   "history retention is off (retentionDays = 0)": "сохранение истории выключено (retentionDays = 0)",
-  "history retention: nothing older than {} days to remove": "сохранение истории: нет ничего старше {0} дней для удаления",
-  "history retention: removed {} session(s), {} tool result file(s), {} diff file(s), and {} conversation log(s) older than {} days": "сохранение истории: удалены элементы старше {4} дней — сессии: {0}, файлы результатов инструментов: {1}, файлы diff: {2}, журналы разговоров: {3}",
+  "history retention: nothing unused for {} days to remove": "сохранение истории: нет ничего, что не использовалось {0} дней, для удаления",
+  "history retention: removed {} session(s), {} tool result file(s), {} diff file(s), and {} conversation log(s) not used for {} days": "сохранение истории: удалены элементы, не использовавшиеся {4} дней — сессии: {0}, файлы результатов инструментов: {1}, файлы diff: {2}, журналы разговоров: {3}",
   "idle": "бездействие",
   "indexed files: {files}": "проиндексированные файлы: {files}",
   "input:\n{input}": "ввод:\n{input}",
@@ -2083,5 +2083,7 @@
   "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "Обновление не установлено. Если вы устанавливали скачанный пакет, возьмите последний выпуск на https://github.com/burin-labs/burin-releases/releases, распакуйте архив для своей платформы и замените весь установленный пакет. Если burin установлен менеджером пакетов, обновите его тем же менеджером пакетов.",
   "{summary}. Not removed: {}": "{summary}. Не удалено: {0}",
   "{} is a link; replace it with a real folder": "{0} является ссылкой; замените её обычной папкой",
-  "{} has files Burin did not write": "{0} содержит файлы, созданные не Burin"
+  "{} has files Burin did not write": "{0} содержит файлы, созданные не Burin",
+  "Burin stopped this reply because the folder is no longer trusted.": "Burin остановил этот ответ, потому что папка больше не является доверенной.",
+  "A server it started in the background may still be running.": "Сервер, запущенный в фоновом режиме, возможно, ещё работает."
 }

@@ -735,7 +735,7 @@
   "Loading Harn session timeline...": "Caricamento della cronologia della sessione Harn...",
   "Loading session {label}.": "Caricamento della sessione {label}.",
   "Local .harnpack bundle path": "Percorso del bundle .harnpack locale",
-  "Local session history for this project is kept for {} days, then removed at the next session start.": "La cronologia locale delle sessioni per questo progetto viene conservata per {0} giorni, poi rimossa all'avvio della sessione successiva.",
+  "Chats in this project are kept for {} days after their last use, then removed at the next session start.": "Le chat di questo progetto vengono conservate per {0} giorni dopo l'ultimo utilizzo, poi rimosse all'avvio della sessione successiva.",
   "Log a free-form feedback note for the session.": "Registra una nota di feedback libera per la sessione.",
   "MCP catalog": "Catalogo MCP",
   "MCP: ": "MCP: ",
@@ -1738,8 +1738,8 @@
   "git commands": "comandi git",
   "history cleanup could not start; project history was left unchanged": "la pulizia della cronologia non ha potuto avviarsi; la cronologia del progetto è rimasta invariata",
   "history retention is off (retentionDays = 0)": "la conservazione della cronologia è disattivata (retentionDays = 0)",
-  "history retention: nothing older than {} days to remove": "conservazione della cronologia: niente di più vecchio di {0} giorni da rimuovere",
-  "history retention: removed {} session(s), {} tool result file(s), {} diff file(s), and {} conversation log(s) older than {} days": "conservazione della cronologia: rimossi {0} sessione/i, {1} file di risultati degli strumenti, {2} file diff e {3} log di conversazione più vecchi di {4} giorni",
+  "history retention: nothing unused for {} days to remove": "conservazione della cronologia: niente di inutilizzato da {0} giorni da rimuovere",
+  "history retention: removed {} session(s), {} tool result file(s), {} diff file(s), and {} conversation log(s) not used for {} days": "conservazione della cronologia: rimossi {0} sessione/i, {1} file di risultati degli strumenti, {2} file diff e {3} log di conversazione non utilizzati da {4} giorni",
   "idle": "inattivo",
   "indexed files: {files}": "file indicizzati: {files}",
   "input:\n{input}": "input:\n{input}",
@@ -2083,5 +2083,7 @@
   "No update was installed. For a downloaded install, get the latest release from https://github.com/burin-labs/burin-releases/releases, extract the archive for your platform, and replace the complete installed package. If a package manager installed burin, update it with that same package manager.": "Nessun aggiornamento installato. Per un'installazione scaricata, ottieni l'ultima versione da https://github.com/burin-labs/burin-releases/releases, estrai l'archivio per la tua piattaforma e sostituisci l'intero pacchetto installato. Se burin è stato installato da un gestore di pacchetti, aggiornalo con lo stesso gestore di pacchetti.",
   "{summary}. Not removed: {}": "{summary}. Non rimosso: {0}",
   "{} is a link; replace it with a real folder": "{0} è un collegamento; sostituirlo con una cartella reale",
-  "{} has files Burin did not write": "{0} contiene file non scritti da Burin"
+  "{} has files Burin did not write": "{0} contiene file non scritti da Burin",
+  "Burin stopped this reply because the folder is no longer trusted.": "Burin ha interrotto questa risposta perché la cartella non è più attendibile.",
+  "A server it started in the background may still be running.": "Un server avviato in background potrebbe essere ancora in esecuzione."
 }

@@ -93,6 +93,10 @@ run_with() {
   done
 }
 
+# Only the tests run without the person's keys; compiling keeps the usual home.
+wrapper=()
+case "${1:-}" in */without-real-keys.sh) wrapper=("$1"); shift ;; esac
+
 runs_tests=
 if [ "${1:-} ${2:-}" = "cargo test" ]; then
   runs_tests=1
@@ -105,7 +109,8 @@ if [ "${1:-} ${2:-}" = "cargo test" ]; then
 fi
 
 if [ -z "$runs_tests" ]; then
-  run_with slot "$slots" "$@"
+  run_with slot "$slots" ${wrapper[@]+"${wrapper[@]}"} "$@"
 else
-  run_with slot "$slots" cargo test --no-run "${@:3}" && run_with test "$test_runs" "$@"
+  run_with slot "$slots" cargo test --no-run "${@:3}" &&
+    run_with test "$test_runs" ${wrapper[@]+"${wrapper[@]}"} "$@"
 fi
