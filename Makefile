@@ -1,4 +1,4 @@
-.PHONY: setup build run check test lint fmt host-core tui-binary swift-packages swift-build swift-test
+.PHONY: setup build run check test lint fmt host-core bindings tui-binary swift-packages swift-build swift-test
 
 # Plain commands for the Rust TUI and headless app, and for the Swift package.
 # Pass focused arguments with ARGS, for example:
@@ -58,6 +58,19 @@ host-core:
 	cargo build --locked --target-dir $(HOST_CORE_TARGET) -p burin-host-core-ffi
 	mkdir -p $(HOST_CORE)
 	bash ./scripts/host-core/publish-library.sh $(HOST_CORE_TARGET)/debug/libburin_host_core_ffi.dylib $(HOST_CORE)/libburin_host_core_ffi.dylib
+
+# Swift calls the host core through code generated from the built library. Run
+# this after changing crates/burin-tui/host-core-ffi, and commit the result.
+BINDINGS := $(CURDIR)/.build/host-core/bindings
+
+bindings: host-core
+	cd $(TUI) && cargo build --locked --target-dir $(HOST_CORE_TARGET) -p burin-host-core-bindgen
+	rm -rf $(BINDINGS)
+	cd $(TUI) && $(HOST_CORE_TARGET)/debug/burin-host-core-bindgen generate $(HOST_CORE)/libburin_host_core_ffi.dylib \
+		--language swift --config $(CURDIR)/scripts/host-core/uniffi.toml --out-dir $(BINDINGS) --no-format
+	cp $(BINDINGS)/BurinHostCoreBindings.swift Sources/BurinHostCoreBindings/
+	cp $(BINDINGS)/BurinHostCoreFFI.h Sources/BurinHostCoreFFI/
+	cp $(BINDINGS)/BurinHostCoreFFI.modulemap Sources/BurinHostCoreFFI/module.modulemap
 
 swift-packages:
 	swift package resolve
