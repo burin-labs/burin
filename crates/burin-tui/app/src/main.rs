@@ -176,6 +176,7 @@ fn invoked_as_harn() -> bool {
 }
 
 fn main() -> Result<()> {
+    burin_tui_host::declare_burin_process();
     // The private startup handshake must precede normal bootstrap diagnostics.
     if burin_tui_engine::run_process_guardian_if_requested() {
         unreachable!("Harn process guardian execution does not return");
