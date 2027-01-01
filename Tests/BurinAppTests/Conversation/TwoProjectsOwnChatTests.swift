@@ -115,17 +115,11 @@ extension TwoProjectsTests {
         func color(_ x: CGFloat, _ y: CGFloat) throws -> NSColor {
             try XCTUnwrap(image.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.deviceRGB))
         }
-        /// SwiftUI gives a text's words as its value.
-        func frames(of title: String, in node: Any) -> [CGRect] {
-            guard let node = node as? NSObject, node.responds(to: #selector(NSView.accessibilityChildren)) else { return [] }
-            let element = unsafeBitCast(node, to: NSAccessibilityProtocol.self)
-            let frame = view.convert(pane.window.convertFromScreen(element.accessibilityFrame()), from: nil)
-            let fromTop = view.isFlipped ? frame : frame.offsetBy(dx: 0, dy: view.bounds.height - frame.maxY - frame.minY)
-            let own = element.accessibilityValue() as? String == title ? [fromTop] : []
-            return own + (element.accessibilityChildren() ?? []).flatMap { frames(of: title, in: $0) }
-        }
         return try titles.filter { title in
-            let frames = frames(of: title, in: view)
+            let frames = AccessibilityProbe.elements(title, asValue: true, in: view).map { element in
+                let frame = view.convert(pane.window.convertFromScreen(element.accessibilityFrame()), from: nil)
+                return view.isFlipped ? frame : frame.offsetBy(dx: 0, dy: view.bounds.height - frame.maxY - frame.minY)
+            }
             let tab = try XCTUnwrap(frames.first { $0.width > 0 && $0.maxY < 50 }, "no tab for \(title) in \(frames)")
             // Left of the title, inside the tab and then above it.
             return try color(tab.minX - 4, tab.midY) != color(tab.minX - 4, 1)
