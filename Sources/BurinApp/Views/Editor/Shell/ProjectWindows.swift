@@ -28,6 +28,13 @@ final class ProjectWindows {
         return windows.last { !$0.isMiniaturized } ?? windows.last
     }
 
+    /// The folder of the project in front; nil without a project window.
+    var frontProjectRoot: String? {
+        guard let front, let services = open.last(where: { $0.window === front }) else { return nil }
+        let root = services.conversation.projectRoot
+        return root.isEmpty ? nil : root
+    }
+
     func add(_ window: NSWindow, _ services: EditorServices) {
         // A window opened behind the one in use does not take its commands.
         let isBehind = NSApp.keyWindow.map { $0 !== window && $0.isProjectWindow } ?? false

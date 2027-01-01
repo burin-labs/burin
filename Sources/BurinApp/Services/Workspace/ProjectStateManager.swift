@@ -45,21 +45,10 @@ class ProjectStateManager: ObservableObject {
         self.projectRoot = projectRoot
         load()
         persistDirtyBuffers()
-        // F5: keep the burin://assistive URL handler's project-scope cache
-        // in sync so it can refuse open-file URLs that escape the project.
-        AssistiveCommandRouterProjectRoot.shared.set(projectRoot)
     }
 
     func configure(workspace: Workspace) {
         configure(projectRoot: workspace.primary.path)
-    }
-
-    func tearDown() {
-        guard projectRoot != nil else { return }
-        dirtyPaths.removeAll()
-        persistDirtyBuffers()
-        // F5: clear assistive-router scope when the workspace closes.
-        AssistiveCommandRouterProjectRoot.shared.set(nil)
     }
 
     // MARK: - IDE dirty buffer markers
