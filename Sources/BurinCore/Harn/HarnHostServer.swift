@@ -34,8 +34,6 @@ public final class HarnHostServer: Sendable {
     private let traceBuiltins = ProcessInfo.processInfo.environment["BURIN_TRACE_HARN_BUILTINS"] == "1"
     let traceACP = ProcessInfo.processInfo.environment["BURIN_TRACE_ACP"] == "1"
     private let agentToolBridge: HarnAgentToolBridge
-    /// The commands this reply started here; nil once they were ended.
-    let startedTerminals = MutexBox<[String: Process]?>(initialState: [:])
     let protectedProfileReauthenticator: @Sendable (String) async -> Bool
 
     // MARK: - Mutual exclusion
@@ -73,6 +71,7 @@ public final class HarnHostServer: Sendable {
         var lazyLibrarianRegistry: LibrarianRegistry?
         var librarianRegistryFactory: (@Sendable () async -> LibrarianRegistry)?
         var completionReceipt: HarnCompletionReceiptVerdict?
+        var budgetStop: HarnAgentEventBudgetExhausted?
         var pipelineInputKeys: [String]?
     }
 
@@ -119,6 +118,15 @@ public final class HarnHostServer: Sendable {
     /// published on the agent stream. `nil` when the gate never decided.
     public var latestCompletionReceipt: HarnCompletionReceiptVerdict? {
         state.withLock { $0.completionReceipt }
+    }
+
+    /// The numbers behind the session limit this attempt reached.
+    public var latestBudgetStop: HarnAgentEventBudgetExhausted? {
+        state.withLock { $0.budgetStop }
+    }
+
+    func recordBudgetStop(_ stop: HarnAgentEventBudgetExhausted) {
+        state.withLock { $0.budgetStop = stop }
     }
 
     public var latestPipelineInputKeys: [String]? {
@@ -205,16 +213,6 @@ public final class HarnHostServer: Sendable {
             return handleFSWriteFile(params: request.params)
         case "fs/list_directory":
             return handleFSListDirectory(params: request.params)
-        case ACPClientMethod.terminalCreate.rawValue:
-            return handleTerminalCreate(params: request.params)
-        case "terminal/wait_for_exit":
-            return await handleTerminalWaitForExit(params: request.params)
-        case ACPClientMethod.terminalKill.rawValue:
-            return handleTerminalKill(params: request.params)
-        case ACPAgentNotification.terminalOutput.rawValue:
-            return handleTerminalOutput(params: request.params)
-        case "terminal/release":
-            return handleTerminalRelease(params: request.params)
         case "session/list":
             return .object(["sessions": .array([])])
         case "skill/match":

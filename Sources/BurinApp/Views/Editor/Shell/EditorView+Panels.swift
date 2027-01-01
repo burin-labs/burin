@@ -18,12 +18,13 @@ extension EditorView {
             themeManager: themeManager,
             openDocuments: openDocuments,
             activeFilePath: selectedFilePath,
+            selection: services.selection,
             onNavigate: { navPath, navLine in
                 DispatchQueue.main.async {
                     if let current = selectedFilePath {
                         navigationHistory.push(NavigationLocation(filePath: current, line: caret.line))
                     }
-                    selectedFilePath = navPath
+                    openToType(navPath)
                     navigationHistory.push(NavigationLocation(filePath: navPath, line: navLine))
                 }
                 if let line = navLine {
@@ -93,6 +94,10 @@ extension EditorView {
     }
 
     private var llmPanel: some View {
+        Observing(gitHubService) { _ in llmPanelContent }
+    }
+
+    private var llmPanelContent: some View {
         VStack(spacing: 0) {
             // Panel mode toggle
             if gitHubService.isAuthenticated {
@@ -109,15 +114,7 @@ extension EditorView {
                         title: L10n.LLMPanel.pullRequests,
                         icon: "arrow.triangle.pull",
                         isSelected: showPRPanel,
-                        action: {
-                            showPRPanel = true
-                            if gitHubService.pullRequests.isEmpty, let root = fileSystem.rootPath {
-                                Task {
-                                    await gitHubService.detectRepo(projectRoot: root)
-                                    await gitHubService.fetchPRs()
-                                }
-                            }
-                        }
+                        action: { showPRPanel = true }
                     )
                     .help(L10n.LLMPanelExt.pullRequestsPanel)
 
@@ -176,7 +173,7 @@ extension EditorView {
                     fileTree: fileTreePanel,
                     assistant: llmPanel,
                     center: centerColumn.background(colors.editorBackground),
-                    debugSidebar: DebugSidebarView(debugManager: debugManager, selectedFilePath: selectedFileBinding)
+                    debugSidebar: DebugSidebarView(debugManager: debugManager, selectedFilePath: chosenFile())
                         .background(colors.panelBackground),
                     sessions: AgentSessionsPane().background(colors.panelBackground)
                 )
@@ -228,7 +225,7 @@ extension EditorView {
                         isPresented: $showCommandPalette,
                         mode: $commandPaletteMode,
                         fileSystem: fileSystem,
-                        selectedFilePath: selectedFileBinding,
+                        selectedFilePath: chosenFile(isFromClosingField: true),
                         extensionCommands: extensionRegistry.commands,
                         agentManifests: conversation.availablePersonas,
                         onExtensionCommand: { cmd in
@@ -255,7 +252,7 @@ extension EditorView {
             if showSymbolSearch {
                 SymbolSearchView(
                     isPresented: $showSymbolSearch,
-                    selectedFilePath: selectedFileBinding
+                    selectedFilePath: chosenFile(isFromClosingField: true)
                 )
             }
 
@@ -286,7 +283,7 @@ extension EditorView {
                 ambientAdvisorLayer
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .togglePerformanceOverlay)) { _ in
+        .onWindowCommand(.togglePerformanceOverlay) { _ in
             setPerformanceOverlay(!showPerformanceOverlay)
         }
         .onReceive(NotificationCenter.default.publisher(for: .ambientAdvisorSettingsDidChange)) { _ in

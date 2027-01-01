@@ -8,7 +8,7 @@ use serde_json::json;
 use super::*;
 use crate::paths::find_repo_file;
 
-const ARTIFACT_REL: &str = SELECTOR_ROUTES_REL;
+const ARTIFACT_REL: &str = "Sources/BurinCore/Resources/selector-routes.generated.json";
 
 fn catalog_path() -> PathBuf {
     find_repo_file("Sources/BurinCore/Resources/provider-catalog/provider-catalog.json")

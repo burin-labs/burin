@@ -66,7 +66,7 @@ pub fn local_fallback_model() -> string {
  * The model a grounded-facts extraction pipeline runs on: an explicit
  * `args.model`, then the `HARN_LLM_MODEL` / `BENCH_MODEL` environment overrides,
  * then the grounded-facts default (owned by `model-defaults`). Single accessor so
- * repo-hud, churn, and any future facts pipeline resolve the same model.
+ * churn and any future facts pipeline resolve the same model.
  */
 pub fn grounded_facts_model(env: HarnessEnv, args: dict) -> string {
   return args?.model ?? env.get("HARN_LLM_MODEL") ?? env.get("BENCH_MODEL")

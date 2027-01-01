@@ -1,0 +1,1 @@
+- When the sandbox blocks a file a command names in its own error, such as a linked Python environment, Burin says which file.

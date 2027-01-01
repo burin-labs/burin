@@ -201,7 +201,7 @@ impl App {
                     self.runtime.clear_context_token_breakdown();
                     self.runtime.clear_inference_speed();
                     self.reset_harn_timeline_for_active_session();
-                    self.refresh_session_control_identity();
+                    self.active_session_changed();
                     self.initialize_session_persistence();
                     self.sync_session_inputs(transport).map_err(|error| {
                         format!("Could not prepare the new conversation: {error}")

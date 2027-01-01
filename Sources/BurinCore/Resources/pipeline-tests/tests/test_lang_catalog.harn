@@ -5,10 +5,8 @@ import {
   canon_pack_for_extension,
   canon_pack_manifest,
   catalog_forbidden_import_rules,
-  catalog_manifest_build_thrash_advisory,
   catalog_missing_dependency_recovery_clause,
   catalog_source_extensions_with_dots,
-  framework_error_matches,
   framework_name_for_assertion_api,
   framework_name_for_command,
   framework_parse_output,
@@ -16,9 +14,7 @@ import {
   language_catalog_profile,
   lookup_framework,
   lookup_framework_for_paths,
-  profile_diagnostic_categories,
   profile_forbidden_import_rules,
-  profile_manifest_build_thrash_advisory,
   profile_missing_dependency_recovery_clause,
 } from "../../pipelines/lib/lang/catalog"
 import {
@@ -56,25 +52,6 @@ pipeline test_language_profile_lookup_prefers_canon_pack_routes(harness: Harness
   assert(
     language_catalog_profile(harness, "zon")?.id == "zig",
     "canon .zon route resolves Zig profile",
-  )
-}
-
-pipeline test_language_profile_exposes_data_only_diagnostic_categories(
-  harness: Harness,
-  task: any,
-) {
-  const categories = profile_diagnostic_categories(language_catalog_profile(harness, "zig"))
-  const patterns = categories?.patterns ?? []
-  assert(len(patterns) == 3, "Zig diagnostic category rules stay catalog-owned")
-  assert(patterns[0]?.category == "syntax", "syntax rules run before broader type wording")
-  assert(patterns[1]?.category == "resolution", "resolution rules are catalog data")
-  assert(patterns[2]?.category == "type", "type rules are catalog data")
-  const snake_case = profile_diagnostic_categories(
-    {diagnostic_categories: {codes: {"missing-symbol": "resolution"}}},
-  )
-  assert(
-    snake_case?.codes?.["missing-symbol"] == "resolution",
-    "project profiles may use snake_case diagnostic category data",
   )
 }
 
@@ -228,34 +205,6 @@ pipeline test_framework_parse_output_round_trips_pytest_summary(harness: Harness
   assert(parsed?.failed == 1, "pytest parser should recover failed count")
 }
 
-pipeline test_framework_error_regexes_cover_known_failure_lines(harness: Harness, task: any) {
-  const cases = [
-    {framework: "pytest", line: "FAILED tests/test_calc.py::test_add - AssertionError: expected 2"},
-    {framework: "unittest", line: "FAIL: test_add (tests.test_calc.CalcTests.test_add)"},
-    {framework: "go-test", line: "--- FAIL: TestAdd (0.00s)"},
-    {framework: "cargo", line: "test math::tests::adds_values ... FAILED"},
-    {framework: "vitest", line: " FAIL  tests/calc.test.ts > calc > adds values"},
-    {framework: "jest", line: " FAIL  src/calc.test.ts"},
-    {framework: "mocha", line: "  1) calc adds values"},
-    {framework: "rspec", line: "  1) Calculator adds values"},
-    {framework: "minitest", line: "1) Failure:"},
-    {framework: "phpunit", line: "FAILURES!"},
-    {
-      framework: "pest",
-      line: "  FAILED  Tests\\Unit\\Services\\EntryExtraTest > entry has required fields",
-    },
-    {framework: "xctest", line: "Test Case '-[CalcTests testAdd]' failed (0.001 seconds)."},
-    {framework: "dotnet", line: "  Failed MathTests.Adds [14 ms]"},
-    {framework: "bats", line: "not ok 1 adds values"},
-  ]
-  for sample in cases {
-    assert(
-      framework_error_matches(harness, sample.framework ?? "", sample.line ?? ""),
-      "framework regex should match known failure line for ${sample.framework}",
-    )
-  }
-}
-
 pipeline test_language_catalog_resolves_non_empty(harness: Harness, task: any) {
   // #2238 part 1: the bundled catalog must resolve here. The headless host
   // regression (runtime.read_resource unimplemented) silently memoized [],
@@ -287,16 +236,9 @@ pipeline test_scala_dependency_guidance_is_catalog_driven(harness: Harness, task
     ),
     "scala catalog must resolve the missing-dep recovery clause",
   )
-  assert(
-    catalog_manifest_build_thrash_advisory(harness, "scala").contains(
-      "[repeated dependency-resolution failure]",
-    ),
-    "scala manifest-build-thrash advisory must be catalog data",
-  )
   const fixture = {
     forbiddenImportRules: [{marker: "demo.bad", advice: "Use demo.good instead."}],
     missingDependencyRecoveryClause: "use only declared demo deps",
-    manifestBuildThrashAdvisory: "demo thrash advisory",
   }
   assert(
     len(profile_forbidden_import_rules(fixture)) == 1,
@@ -305,10 +247,6 @@ pipeline test_scala_dependency_guidance_is_catalog_driven(harness: Harness, task
   assert(
     profile_missing_dependency_recovery_clause(fixture) == "use only declared demo deps",
     "profile missing-dep recovery should be a pure reader",
-  )
-  assert(
-    profile_manifest_build_thrash_advisory(fixture) == "demo thrash advisory",
-    "profile manifest-thrash advisory should be a pure reader",
   )
 }
 

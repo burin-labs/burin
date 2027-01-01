@@ -208,9 +208,9 @@ public final class LightweightPipelineRunner {
             resultSettlement.capture(.string(text))
             return .bool(true)
         }
-        if let input {
-            registry.register("host.runtime.pipeline_input") { _ in input }
-        }
+        let pipelineInput = PermissionPolicyStore(projectRoot: projectRoot, workspaceTrust: workspaceTrust)
+            .addingPathRules(to: input)
+        registry.register("host.runtime.pipeline_input") { _ in pipelineInput }
         for (name, handler) in callbacks {
             registry.register(name, handler)
         }

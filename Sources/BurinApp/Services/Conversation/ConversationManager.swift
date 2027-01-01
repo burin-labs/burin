@@ -584,9 +584,8 @@ class ConversationManager: ObservableObject {
     nonisolated(unsafe) var markdownPlanHandoffObserverToken: NSObjectProtocol?
     /// Observer token for edits to an active markdown plan.
     nonisolated(unsafe) var markdownPlanEditObserverToken: NSObjectProtocol?
-    /// Observer token for `.reviewWithAI` posted by the GitHub PR detail
-    /// view's "Review with AI" button.
-    nonisolated(unsafe) var reviewWithAIObserverToken: NSObjectProtocol?
+    /// The window this conversation is in, for the commands it sends itself.
+    weak var windowServices: EditorServices?
     /// The latest Day Plan handed to this conversation. Kept after the run
     /// completes so reopening the sheet shows the final statuses.
     var activeDayPlan: DayPlan?
@@ -646,7 +645,6 @@ class ConversationManager: ObservableObject {
         startObservingDayPlanEdits()
         startObservingMarkdownPlanHandoff()
         startObservingMarkdownPlanEdits()
-        startObservingReviewWithAI()
         needsInputNotifier.install()
     }
 
@@ -680,9 +678,6 @@ class ConversationManager: ObservableObject {
             NotificationCenter.default.removeObserver(token)
         }
         if let token = markdownPlanEditObserverToken {
-            NotificationCenter.default.removeObserver(token)
-        }
-        if let token = reviewWithAIObserverToken {
             NotificationCenter.default.removeObserver(token)
         }
         // Release any approval continuation still parked when this manager is

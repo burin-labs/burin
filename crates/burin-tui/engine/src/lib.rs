@@ -97,6 +97,7 @@ mod sandbox_probe;
 mod sandbox_refusal;
 mod session_close;
 mod session_projection;
+mod sign_in_check;
 mod startup_observation;
 pub use burin_monitor as signal_dispatch;
 mod transport;
@@ -152,6 +153,7 @@ pub use sandbox_probe::{
 pub use sandbox_refusal::SandboxRefusalCause;
 pub use session_close::SessionCloseOutcome;
 pub use session_projection::{install_process_session_store_backend, SessionRunRecordProjection};
+pub use sign_in_check::{check_sign_in, provider_runs_here, SignInCheck};
 pub use startup_observation::WorkspaceIndexPreparation;
 pub use transport::{
     await_response, run_acp_stdio_server, CapturedRuntimeRoots, ChannelTransport, EngineNotifier,
@@ -191,7 +193,7 @@ pub use bring_up::{
 /// declare a session's environment without linking `harn-serve` themselves.
 /// Harn owns the schema; Burin only fills it in.
 pub use harn_serve::adapters::acp::AcpSessionEnvironmentConfig;
-pub use permission_policy::evaluate_permission_policy;
+pub use permission_policy::{evaluate_permission_policy, protected_paths};
 
 #[cfg(test)]
 mod external_read_roots_tests;

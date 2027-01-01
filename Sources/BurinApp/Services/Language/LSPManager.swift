@@ -68,16 +68,18 @@ class LSPManager: ObservableObject {
     }
 
     func configure(projectRoot: String) {
-        if self.projectRoot != projectRoot { stopAll() }
+        let isAnotherProject = self.projectRoot != projectRoot
+        if isAnotherProject { stopAll() }
         self.projectRoot = projectRoot
         RuleEngineSettingsStore.shared.load(projectRoot: projectRoot)
         guard projectDiscoveryEnabled else { return }
         let hadServers = !registry.supportedExtensions.isEmpty
         registry = projectRegistry(projectRoot)
-        // Trust was taken away, or given while files were already open.
+        // Trust was taken away, or given while files were already open. Another
+        // project's files can be open too: its tabs come back before this.
         if registry.supportedExtensions.isEmpty {
             stopAll()
-        } else if !hadServers {
+        } else if isAnotherProject || !hadServers {
             for path in openDocuments.keys {
                 Task {
                     await ensureServer(forExtension: fileExtension(path), sourcePath: path)
@@ -174,12 +176,11 @@ class LSPManager: ObservableObject {
                 trackedLSPPids[serverId, default: []].insert(pid)
             }
             lspLog.info("[LSP] \(serverName) started successfully")
-            NotificationManager.shared.addNotification(
-                .success("LSP server started: \(serverName)")
-            )
             return true
         } catch {
             await client.stop()
+            // Stopped for another project, whose server may have the name by now.
+            guard servers[serverId] === client else { return true }
             servers.removeValue(forKey: serverId)
             serverStatus[serverId] = false
             lspLog.error("[LSP] \(serverName) failed to start: \(error.localizedDescription)")
@@ -222,6 +223,7 @@ class LSPManager: ObservableObject {
             await reopenDocuments { fileExtension($0) != "harn" }
             lspLog.info("[LSP] Harn rule engine started successfully")
         } catch {
+            guard servers[ruleEngineServerId] === client else { return }
             servers.removeValue(forKey: ruleEngineServerId)
             serverStatus[ruleEngineServerId] = false
             lspLog.error("[LSP] Harn rule engine failed to start: \(error.localizedDescription)")

@@ -12,6 +12,9 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         let header = String(repeating: "// Copyright 2026 The Authors. Licensed under the Apache License 2.0.\r\n", count: 4)
         let body = (1...20_000).map { "export const v\($0) = {\r\n\tlabel: \"café 🚀\",\r\n};\r\n" }.joined()
         let harness = EditorLargeFileHarness(content: header + body, language: "typescript")
+        // Only an editor in a window tells where its caret is.
+        harness.installOffscreenWindow(scrollers: .overlay)
+        defer { harness.closeHostWindow() }
         let starts = NativeEditorSelectionEngine.lineStarts(in: harness.textView.string as NSString)
         XCTAssertEqual(harness.coordinator.effectiveIndent, "\t", "Tab inserts the file's own indent")
 
@@ -258,6 +261,37 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         harness.finishLayout()
         XCTAssertEqual(harness.visibleLines.upperBound, count)
         XCTAssertLessThanOrEqual(harness.lastLineGapToVisibleBottom, 48)
+    }
+
+    /// A jump scrolls to where TextKit guesses the text is. Laying out the
+    /// screen there can move the last lines up and leave empty space below.
+    func testAJumpToTheEndLeavesNoEmptySpaceBelowTheText() {
+        let words = ["let", "value", "= configuration", "// a longer remark about this line", "}"]
+        let mixed = (1...3_500).map { line in
+            String(repeating: " ", count: line % 9) + words[0..<(line % words.count + 1)].joined(separator: " ")
+        }
+        let shortThenLong = (1...3_500).map { $0 < 900 ? "}" : "let value\($0) = configuration.value(at: \($0))" }
+        let longThenShort = (1...3_500).map { $0 < 900 ? "let value\($0) = configuration.value(at: \($0))" : "}" }
+        let wide = "// " + String(repeating: "wrapped words ", count: 20)
+        let wrapped = (1...3_500).map { $0 > 3_400 && $0 % 9 == 0 ? wide : "let value\($0) = \($0)" }
+        for (name, lines) in [
+            ("mixed", mixed),
+            ("short, then long", shortThenLong),
+            ("long, then short", longThenShort),
+            ("wrapped near the end", wrapped)
+        ] {
+            for end in ["", "\n"] {
+                let harness = EditorLargeFileHarness(content: lines.joined(separator: "\n") + end)
+                harness.renderFirstScreen()
+                XCTAssertNotNil(harness.unlaidCharacter, "the jump must reach text without layout")
+                harness.scrollDown(lines: .max)
+                let message = "\(name), \(end.isEmpty ? "no " : "")newline at the end"
+                XCTAssertLessThanOrEqual(harness.lastLineGapToVisibleBottom, 48, message)
+                XCTAssertTrue(harness.isOnScreen(harness.textView.string.utf16.count - 1), message)
+                harness.finishLayout()
+                XCTAssertLessThanOrEqual(harness.lastLineGapToVisibleBottom, 48, "later, \(message)")
+            }
+        }
     }
 
     /// Folding lays the whole file out at once, which moves the text on screen

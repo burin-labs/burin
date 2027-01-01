@@ -69,7 +69,8 @@ extension EditorView {
         mainContent
         .onChange(of: selectedFilePath) { _, newPath in
             if let path = newPath {
-                openFile(at: path)
+                // Not `openFile`, which would keep a preview tab for good.
+                ensureDocumentLoaded(for: path)
                 splitState.selectFile(path)
             }
             conversation.activeFilePath = newPath
@@ -86,10 +87,10 @@ extension EditorView {
             saveWorkspaceState()
             publishAutomationSnapshot()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .splitEditorRight)) { _ in
+        .onWindowCommand(.splitEditorRight) { _ in
             splitState.split(direction: .horizontal)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .splitEditorDown)) { _ in
+        .onWindowCommand(.splitEditorDown) { _ in
             splitState.split(direction: .vertical)
         }
     }
@@ -267,7 +268,7 @@ extension EditorView {
                     onOpenFile: { path, _ in
                         showProjectDiff = false
                         openFile(at: path)
-                        selectedFilePath = path
+                        openToType(path)
                     }
                 )
             }
@@ -306,7 +307,7 @@ extension EditorView {
             if recoverableFiles.isEmpty { showRecoveryPrompt = false }
         }
         .modifier(DiffReviewSheetModifier(reviewState: conversation.reviewState))
-        .onReceive(NotificationCenter.default.publisher(for: .openAgentReview)) { _ in
+        .onWindowCommand(.openAgentReview) { _ in
             conversation.reviewState.showDiffReview = true
         }
     }

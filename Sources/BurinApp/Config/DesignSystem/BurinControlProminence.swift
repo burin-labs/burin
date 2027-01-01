@@ -33,16 +33,6 @@ enum BurinControlProminence: String, CaseIterable, Sendable {
         }
     }
 
-    /// Whether this role uses bordered chrome rather than compact toolbar chrome.
-    var ownsButtonChrome: Bool {
-        switch self {
-        case .primary, .standard, .destructive:
-            return true
-        case .compact:
-            return false
-        }
-    }
-
     /// Stable suffix used by visual fixture accessibility identifiers.
     var accessibilityIdentifierSuffix: String { rawValue }
 }

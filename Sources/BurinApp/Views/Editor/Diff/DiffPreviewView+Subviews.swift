@@ -43,6 +43,7 @@ class PendingEditsManager: ObservableObject {
         oldContent: String,
         newContent: String,
         toolName: String,
+        writer: ProjectFile.Writer,
         existedBefore: Bool = true
     ) {
         var edit = PendingEdit(
@@ -50,6 +51,7 @@ class PendingEditsManager: ObservableObject {
             oldContent: oldContent,
             newContent: newContent,
             toolName: toolName,
+            writer: writer,
             existedBefore: existedBefore
         )
         edit.initializeHunkStatuses()
@@ -65,6 +67,7 @@ class PendingEditsManager: ObservableObject {
         oldContent: String,
         newContent: String,
         toolName: String,
+        writer: ProjectFile.Writer,
         existedBefore: Bool = true
     ) {
         var edit = PendingEdit(
@@ -72,6 +75,7 @@ class PendingEditsManager: ObservableObject {
             oldContent: oldContent,
             newContent: newContent,
             toolName: toolName,
+            writer: writer,
             existedBefore: existedBefore
         )
         edit.initializeHunkStatuses()
@@ -162,7 +166,8 @@ class PendingEditsManager: ObservableObject {
         let applied = enforceDiskState(
             filePath: edit.filePath,
             desired: result,
-            removeWhenEmpty: removeWhenEmpty
+            removeWhenEmpty: removeWhenEmpty,
+            writer: edit.writer
         )
         pendingEdits[editIdx].status = (decision == .rejected || !applied) ? .rejected : .accepted
 
@@ -188,23 +193,24 @@ class PendingEditsManager: ObservableObject {
     /// mtime churn / watcher noise when an accepted edit already matches the
     /// applied bytes.
     @discardableResult
-    private func enforceDiskState(filePath: String, desired: String, removeWhenEmpty: Bool) -> Bool {
-        let fm = FileManager.default
-        if desired.isEmpty && removeWhenEmpty {
-            guard fm.fileExists(atPath: filePath) else { return true }
-            do {
-                try fm.removeItem(atPath: filePath)
-                return true
-            } catch {
-                return false
-            }
-        }
-        let current = try? String(contentsOfFile: filePath, encoding: .utf8)
-        if current == desired { return true }
+    private func enforceDiskState(
+        filePath: String, desired: String, removeWhenEmpty: Bool, writer: ProjectFile.Writer
+    ) -> Bool {
+        let isRemoval = desired.isEmpty && removeWhenEmpty
         do {
-            let dir = (filePath as NSString).deletingLastPathComponent
-            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
-            try desired.write(toFile: filePath, atomically: true, encoding: .utf8)
+            if case .assistant(let roots) = writer {
+                let place = try ToolPath(filePath, roots: roots)
+                if isRemoval {
+                    if try place.exists { try place.remove() }
+                } else if try place.read() != Data(desired.utf8) {
+                    try place.write(Data(desired.utf8))
+                }
+            } else if isRemoval {
+                guard FileManager.default.fileExists(atPath: filePath) else { return true }
+                try FileManager.default.removeItem(atPath: filePath)
+            } else if (try? String(contentsOfFile: filePath, encoding: .utf8)) != desired {
+                try ProjectFile.write(desired, to: filePath, by: writer)
+            }
             return true
         } catch {
             return false

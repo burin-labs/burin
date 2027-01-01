@@ -162,7 +162,6 @@ extension SettingsL10n {
         static let disconnected = String(localized: "Disconnected")
         static let notConnected = String(localized: "Not connected")
         static let connectedLocally = String(localized: "Connected locally")
-        static let authorizationExpired = String(localized: "Authorization expired")
         static let authorizationRequired = String(localized: "Authorization required")
         static let openingBrowserAuthorization = String(localized: "Opening browser authorization...")
         static let waitingForBrowserAuthorization = String(localized: "Waiting for browser authorization...")

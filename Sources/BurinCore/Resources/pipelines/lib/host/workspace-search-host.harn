@@ -3,6 +3,7 @@ import {
   tool_handler_completed,
   tool_handler_rejected,
 } from "../types/tool-handler-result"
+import { select_files_to_show } from "./file-access"
 import { host_project_root } from "./workspace"
 // lib/host/workspace-search-host.harn
 //
@@ -80,29 +81,52 @@ pub fn host_search_hostlib_request(request: WorkspaceSearchRequest) -> HostlibSe
   return workspace_search_hostlib_request(request)
 }
 
+type ShownMatches = {matches: list<HostSearchMatch>, note: string}
+
+/** Drop matches from files a path rule protects, before they become text. */
+fn shown_matches(harness: Harness, matches: list<HostSearchMatch>) -> ShownMatches {
+  const selection = select_files_to_show(harness, matches.map({ item -> item.path }).to_list())
+  if len(selection.withheld) == 0 {
+    return {matches: matches, note: ""}
+  }
+  return {
+    matches: matches.filter({ item -> !selection.withheld.contains(item.path) }).to_list(),
+    note: selection.note,
+  }
+}
+
+/** "No matches" would be wrong when every match was held back, so the note stands alone. */
+fn with_withheld_note(text: string, note: string) -> string {
+  if note == "" {
+    return text
+  }
+  return text.starts_with("No matches found") ? note : "${text}\n${note}"
+}
+
 /** Search workspace files for a pattern. */
 pub fn host_search_result(harness: Harness, params: dict) -> ToolHandlerDispatchResult {
   const request = host_search_request(harness, params ?? {})
-  const legacy_result = try {
+  const host_answer = try {
     harness.workspace.search(params ?? {})
   } catch {
     nil
-  }
-  if legacy_result != nil && type_of(legacy_result) == "string" {
-    return tool_handler_completed(legacy_result)
   }
   // A host that returns the structured result answers directly. The dict is
   // the contract; the prose below is rendered from it, so a host search and a
   // hostlib search describe themselves the same way rather than each
   // inventing its own wording.
-  if type_of(legacy_result) == "dict" || type_of(legacy_result) == "struct" {
-    const host_result = workspace_search_result_from_value(legacy_result)
+  if type_of(host_answer) == "dict" || type_of(host_answer) == "struct" {
+    const host_result = workspace_search_result_from_value(host_answer)
+    const host_shown = shown_matches(harness, host_result.matches)
     return tool_handler_completed(
-      workspace_search_render(
-        host_project_root(harness),
-        host_result.matches,
-        false,
-        host_result.files_searched,
+      with_withheld_note(
+        workspace_search_render(
+          host_project_root(harness),
+          host_shown.matches,
+          false,
+          host_result.files_searched,
+        ),
+        host_shown.note,
       ),
     )
   }
@@ -112,12 +136,16 @@ pub fn host_search_result(harness: Harness, params: dict) -> ToolHandlerDispatch
   const hostlib_outcome = workspace_search_run(pick(harness, ["fs", "tools"]), request)
   const hostlib_result = hostlib_outcome.result
   if hostlib_result != nil {
+    const shown = shown_matches(harness, hostlib_result.matches)
     return tool_handler_completed(
-      workspace_search_render(
-        host_project_root(harness),
-        hostlib_result.matches,
-        hostlib_result.truncated,
-        hostlib_result.files_searched,
+      with_withheld_note(
+        workspace_search_render(
+          host_project_root(harness),
+          shown.matches,
+          hostlib_result.truncated,
+          hostlib_result.files_searched,
+        ),
+        shown.note,
       ),
     )
   }
@@ -215,7 +243,8 @@ pub fn host_search_ranked_result(harness: Harness, params: dict) -> ToolHandlerD
     }
     return tool_handler_rejected("Error: search not available.")
   }
-  const matches = result.matches
+  const shown = shown_matches(harness, result.matches)
+  const matches = shown.matches
   const rank_query = if base_request.rank_query {
     base_request.rank_query
   } else {
@@ -229,15 +258,14 @@ pub fn host_search_ranked_result(harness: Harness, params: dict) -> ToolHandlerD
   )
   const was_truncated = result.truncated || len(matches) > len(ranked_matches)
   return tool_handler_completed(
-    workspace_search_render(
-      host_project_root(harness),
-      ranked_matches,
-      was_truncated,
-      result.files_searched,
+    with_withheld_note(
+      workspace_search_render(
+        host_project_root(harness),
+        ranked_matches,
+        was_truncated,
+        result.files_searched,
+      ),
+      shown.note,
     ),
   )
-}
-
-pub fn host_search_ranked(harness: Harness, params: dict) -> string {
-  return host_search_ranked_result(harness, params).text
 }

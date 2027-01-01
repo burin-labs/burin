@@ -31,5 +31,8 @@
   "Permissions saved. Reconnecting to apply them.": "Разрешения сохранены. Переподключаемся, чтобы применить их.",
   "Project permissions": "Разрешения проекта",
   "Project permissions were not saved. Reopen this folder to review its access.": "Разрешения проекта не сохранены. Откройте эту папку заново, чтобы проверить доступ.",
-  "The project permissions file changed. Review it again before allowing it.": "Файл разрешений проекта изменился. Проверьте его ещё раз, прежде чем разрешать доступ."
+  "The project permissions file changed. Review it again before allowing it.": "Файл разрешений проекта изменился. Проверьте его ещё раз, прежде чем разрешать доступ.",
+  "{path} leads to a file outside the project and wasn't read.": "{path} ведёт к файлу вне проекта и не был прочитан.",
+  "{path} wasn't read, because a path rule protects it or a file it imports.": "{path} не был прочитан, потому что правило пути защищает этот файл или импортируемый им файл.",
+  "{path} wasn't read, because the path rules couldn't be checked.": "{path} не был прочитан, потому что не удалось проверить правила путей."
 }

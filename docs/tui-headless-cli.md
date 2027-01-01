@@ -369,8 +369,8 @@ results, diffs, conversation logs, pasted text and images, refused edits, notes
 typed with `/feedback`, and prompt history. It refuses without `--yes`.
 Checkpoints stay, so files can still be restored. Files Burin did not write also
 stay, and the result names their folder. A conversation that is open in another
-window or in the Mac app goes too; while a reply is running there, nothing is
-removed.
+terminal window stays; one that is open in the Mac app goes too. While a reply
+is running anywhere in the project, nothing is removed.
 
 The interactive TUI exposes the same actions as `/retention [keep
 <days|forever> | sweep | clear confirm]`, where `clear` leaves the conversation

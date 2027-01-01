@@ -71,7 +71,8 @@ fn retired_catalog_row_is_refused_at_config_time() {
                 }
             ],
             "aliases": [
-                { "name": "l4o", "model_id": "legacy-4o", "provider": "openai" }
+                { "name": "l4o", "model_id": "legacy-4o", "provider": "openai" },
+                { "name": "mini", "model_id": "successor-mini", "provider": "openai" }
             ]
         })
         .to_string(),
@@ -96,6 +97,25 @@ fn retired_catalog_row_is_refused_at_config_time() {
     assert!(
         rendered.contains("retired") && rendered.contains("successor-mini"),
         "refusal must name the successor: {rendered}",
+    );
+
+    // The model list offers only what can be chosen, except that the model in
+    // use stays visible and says that it is retired.
+    let readiness = PickerHostReadiness {
+        configured_providers: ["openai".into()].into_iter().collect(),
+    };
+    let listed = |current| {
+        catalog
+            .picker_entries_with_readiness(&readiness, current)
+            .into_iter()
+            .map(|entry| (entry.selector, entry.badge))
+            .collect::<Vec<_>>()
+    };
+    let successor = || ("mini".to_string(), "direct key".to_string());
+    assert_eq!(listed(None), [successor()]);
+    assert_eq!(
+        listed(Some("openai:legacy-4o")),
+        [("l4o".to_string(), "retired".to_string()), successor()]
     );
 
     // An alias onto a retired row is refused too, and still names the

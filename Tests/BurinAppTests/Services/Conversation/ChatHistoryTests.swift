@@ -81,9 +81,7 @@ final class ChatHistoryTests: XCTestCase {
             ["session-native"]
         )
 
-        project = .at(projectRoot.path)
-        let service = project.chatHistory
-        await service.load()
+        let service = await loadChatsAnsweredOnlyByTheTest(at: projectRoot)
 
         let conversation = try XCTUnwrap(service.conversations.first)
         XCTAssertEqual(conversation.history.harnSessionId, "session-native")
@@ -397,9 +395,7 @@ extension ChatHistoryTests {
         let database = try openCanonicalSessionDatabase(at: projectRoot)
         defer { sqlite3_close(database) }
         let timestamp = try seedCanonicalSessionDatabase(database, projectRoot: projectRoot)
-        project = .at(projectRoot.path)
-        let service = project.chatHistory
-        await service.load()
+        let service = await loadChatsAnsweredOnlyByTheTest(at: projectRoot)
         let sourceId = try XCTUnwrap(service.activeConversationId)
         XCTAssertEqual(service.activeCanonicalSessionID(), "session-native")
         try execute(database, """

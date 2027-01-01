@@ -64,6 +64,29 @@ final class ProjectFileEditorTests: XCTestCase {
         XCTAssertEqual(try disk(path), "from elsewhere\n")
     }
 
+    func testAClosedFileIsWrittenThroughItsLink() throws {
+        let path = try file("old\n")
+        let link = path + "-link"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: path)
+        rename(link, line: 0, from: 0)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link), path)
+        XCTAssertEqual(try disk(path), "new\n")
+    }
+
+    /// A rename can reach many files, and must not ask about each of them.
+    func testAReadOnlyTabIsChangedButNotSavedAndNothingIsAsked() throws {
+        let mayReplace = DocumentModel.mayReplaceReadOnly
+        defer { DocumentModel.mayReplaceReadOnly = mayReplace }
+        DocumentModel.mayReplaceReadOnly = { _ in XCTFail("asked"); return true }
+        let path = try file("old\n")
+        let document = try open(path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: path)
+        rename(path, line: 0, from: 0)
+        XCTAssertEqual(document.content, "new\n")
+        XCTAssertTrue(document.hasUnsavedChanges)
+        XCTAssertEqual(try disk(path), "old\n")
+    }
+
     /// An agent's change used to replace the tab's text, unsaved edits and all.
     func testAFileAnAgentChangedNeverReplacesUnsavedEdits() throws {
         let path = try file("old\n")

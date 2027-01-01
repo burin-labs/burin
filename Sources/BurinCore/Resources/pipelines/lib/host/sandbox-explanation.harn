@@ -1,11 +1,13 @@
 import {
   ProcessEgressPosture,
+  blocked_local_endpoint,
   network_failure_is_ssh,
+  os_permission_refusal_resource,
   sandbox_denial_side_channel,
 } from "../tools/run-dispatch-result"
 import { as_dict } from "../types/coerce"
-import { ProcessSandboxRefusal } from "../types/process-sandbox"
-import { RunDispatchResult } from "../types/run-dispatch"
+import { ProcessSandboxRefusal, SandboxNetworkGrants } from "../types/process-sandbox"
+import { RunDispatchResult, run_command_status_is_terminal_failure } from "../types/run-dispatch"
 
 /**
  * Keep policy facts intact while making an environment block understandable.
@@ -18,8 +20,18 @@ pub fn explain_sandbox_refusal(
   dispatch: RunDispatchResult,
   refusal: ProcessSandboxRefusal?,
   egress: ProcessEgressPosture = "unknown",
+  network: SandboxNetworkGrants? = nil,
 ) -> RunDispatchResult {
   const denial = dispatch.denial
+  const local = if run_command_status_is_terminal_failure(dispatch.run_outcome.command_status) {
+    blocked_local_endpoint(dispatch.text, network)
+  } else {
+    nil
+  }
+  if local != nil {
+    const note = fs.render_prompt("prompts/sandbox-local-connection.harn.prompt", {endpoint: local})
+    return dispatch + {text: "${note.trim()}\n\n${dispatch.text}"}
+  }
   if denial != nil && denial.gate == "sandbox_denial" && denial.risk_class == "network_denied"
     && egress == "proxied" {
     const note = fs.render_prompt(
@@ -33,10 +45,23 @@ pub fn explain_sandbox_refusal(
     || sandbox_denial_side_channel(as_dict(denial)) != "" {
     return dispatch
   }
+  // Harn names no path for an inferred refusal, but the command's error often
+  // does. Any program can print any path, so the note names it and never puts
+  // it in a command. The startup notice has that, for a link the host resolved.
+  const reported = if refusal.mechanism == "local_socket" {
+    ""
+  } else {
+    denial.resource ?? os_permission_refusal_resource(dispatch.text) ?? ""
+  }
+  const printable = !regex_match(r"[`\p{C}]", reported)
   const note = fs.render_prompt(
     "prompts/sandbox-file-access.harn.prompt",
     {
-      resource: denial.resource ?? "",
+      resource: if printable {
+        reported
+      } else {
+        ""
+      },
       inferred: refusal.observability == "inferred",
       mechanism: refusal.mechanism,
     },

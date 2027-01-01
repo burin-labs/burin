@@ -29,6 +29,7 @@ struct WorkspaceState: Codable, Sendable {
     var showMinimap: Bool
     var splitPanes: [SplitPaneState]?
     var pinnedTabPaths: [String]?
+    var previewTabPath: String?
     var tabStates: [TabState]?
     var openCanvasIds: [String]?
     var activeCanvasId: String?
@@ -72,6 +73,39 @@ struct WorkspaceState: Codable, Sendable {
     }
 }
 
+struct CapturedState: Sendable {
+    let number: Int
+    let project: UUID
+    let state: WorkspaceState
+    let file: URL
+}
+
+/// Writes states off the main thread, one after another. A state taken before
+/// the one on disk is dropped, however late it arrives.
+final class WorkspaceStateWriter: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.burin.workspace-state", qos: .utility)
+    /// Used on `queue` only.
+    private var written: [UUID: Int] = [:]
+
+    func write(_ captured: CapturedState) {
+        queue.async { [self] in
+            guard captured.number > written[captured.project, default: 0] else { return }
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            encoder.outputFormatting = .prettyPrinted
+            do {
+                try encoder.encode(captured.state).write(to: captured.file, options: .atomic)
+                written[captured.project] = captured.number
+            } catch {
+                workspaceStateLog.error("Failed to save workspace state to \(captured.file.path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Returns when everything handed over so far is written.
+    func finish() { queue.sync {} }
+}
+
 // MARK: - Workspace State Manager
 
 @MainActor
@@ -79,7 +113,9 @@ class WorkspaceStateManager {
     static let shared = WorkspaceStateManager()
 
     private let baseDirectory: URL
-    private var saveDebounceTimers: [UUID: Timer] = [:]
+    private var waiting: [UUID: (timer: Timer, state: CapturedState)] = [:]
+    private var captures = 0
+    private let writer = WorkspaceStateWriter()
 
     private init() {
         baseDirectory = URL(fileURLWithPath: BurinPlatformPaths.burinFile("workspaces"), isDirectory: true)
@@ -93,49 +129,43 @@ class WorkspaceStateManager {
     // MARK: - Save
 
     func save(state: WorkspaceState, for workspace: Workspace) {
-        saveDebounceTimers[workspace.id]?.invalidate()
-        saveDebounceTimers[workspace.id] = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: false) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.saveDebounceTimers[workspace.id] = nil
-                self?.performSave(state: state, for: workspace)
+        waiting[workspace.id]?.timer.invalidate()
+        let captured = capture(state, of: workspace)
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.waiting[workspace.id]?.state.number == captured.number else { return }
+                self.waiting[workspace.id] = nil
+                self.writer.write(captured)
             }
         }
+        waiting[workspace.id] = (timer, captured)
     }
 
     func saveImmediately(state: WorkspaceState, for workspace: Workspace) {
-        // An older state still waiting would otherwise be written over this one.
-        saveDebounceTimers.removeValue(forKey: workspace.id)?.invalidate()
-        performSave(state: state, for: workspace, async: false)
+        waiting.removeValue(forKey: workspace.id)?.timer.invalidate()
+        writer.write(capture(state, of: workspace))
+        writer.finish()
     }
 
-    private func performSave(state: WorkspaceState, for workspace: Workspace, async: Bool = true) {
-        var mutableState = state
-        mutableState.workspaceID = workspace.id
-        mutableState.primaryPath = workspace.primary.path
-        mutableState.lastSaved = Date()
-        // Immutable snapshot so the @Sendable write closure captures a `let`
-        // (a captured mutable `var` cannot cross into concurrent execution).
-        let stateToWrite = mutableState
-        let fileURL = stateFileURL(for: workspace)
-        let primaryPath = workspace.primary.path
-
-        let writeBlock: @Sendable () -> Void = {
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            encoder.outputFormatting = .prettyPrinted
-            do {
-                let data = try encoder.encode(stateToWrite)
-                try data.write(to: fileURL, options: .atomic)
-            } catch {
-                workspaceStateLog.error("Failed to save workspace state for \(primaryPath, privacy: .private(mask: .hash)) to \(fileURL.path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-            }
+    /// For quitting: what is still waiting is on disk when this returns.
+    func finishSaving() {
+        for (timer, state) in waiting.values {
+            timer.invalidate()
+            writer.write(state)
         }
+        waiting = [:]
+        writer.finish()
+    }
 
-        if async {
-            Task.detached(priority: .background) { writeBlock() }
-        } else {
-            writeBlock()
-        }
+    /// Numbered in the order the states were taken, so that the newest one wins
+    /// whenever each is written.
+    func capture(_ state: WorkspaceState, of workspace: Workspace) -> CapturedState {
+        captures += 1
+        var state = state
+        state.workspaceID = workspace.id
+        state.primaryPath = workspace.primary.path
+        state.lastSaved = Date()
+        return CapturedState(number: captures, project: workspace.id, state: state, file: stateFileURL(for: workspace))
     }
 
     // MARK: - Load
@@ -172,8 +202,8 @@ class WorkspaceStateManager {
     // MARK: - Clear
 
     func clear(for workspace: Workspace) {
-        saveDebounceTimers[workspace.id]?.invalidate()
-        saveDebounceTimers[workspace.id] = nil
+        waiting.removeValue(forKey: workspace.id)?.timer.invalidate()
+        writer.finish()
         let fileURL = stateFileURL(for: workspace)
         do {
             try FileManager.default.removeItem(at: fileURL)

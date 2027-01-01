@@ -209,7 +209,8 @@ final class HarnpackImportFlowTests: XCTestCase {
         let release = Self.makeReceipt(bundleId: "receipt-bundle", workflowId: "workflow-fixture")
         let receiptPath = "/tmp/r.json"
         let body = HarnpackReleaseAlert.renderBody(release: release, savedTo: receiptPath)
-        XCTAssertTrue(body.contains(release.status))
+        XCTAssertTrue(body.contains(String(localized: "The steps in this pack were not run.")))
+        XCTAssertFalse(body.contains(release.status), "the receipt says completed, but no step ran")
         XCTAssertTrue(body.contains(release.bundleId))
         XCTAssertTrue(body.contains(release.workflowId))
         XCTAssertTrue(body.contains(release.graphDigest))

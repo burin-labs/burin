@@ -272,12 +272,12 @@ struct ChatEntry: Identifiable {
     /// a failed turn left only the collapsed trace card and no reason
     /// (bc#9981). The notice keeps it from counting as the model's reply.
     static func turnOutcomeNotice(
-        _ text: String, level: TranscriptNoticeLevel, opensKeySettings: Bool = false
+        _ text: String, level: TranscriptNoticeLevel, remedy: TurnRemedySetting? = nil
     ) -> ChatEntry {
         var entry = ChatEntry(kind: .assistantText, text: text)
         entry.origin = .system
         entry.stream = .conversation
-        entry.notice = TranscriptNotice(text: text, level: level, opensKeySettings: opensKeySettings)
+        entry.notice = TranscriptNotice(text: text, level: level, remedy: remedy)
         return entry
     }
 

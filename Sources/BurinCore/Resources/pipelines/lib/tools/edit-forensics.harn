@@ -21,11 +21,6 @@ import { edit_rejected_envelope } from "./edit-error-messages"
 /** Project-relative directory rejected-edit records are written to. */
 const REJECTED_EDIT_DIR: string = ".burin/rejected-edits"
 
-/** Public accessor so tests pin the directory without duplicating the literal. */
-pub fn rejected_edit_dir() -> string {
-  return REJECTED_EDIT_DIR
-}
-
 // Bound each persisted record (a pathological generator can emit megabytes;
 // the forensic question only needs the real file-sized content) and the
 // record COUNT per directory (a rejection loop must not fill the disk).

@@ -36,8 +36,11 @@ import { host_read_text_best_effort, host_session_edited_paths } from "../host/w
 import { dict_without_key } from "../runtime/dict-utils"
 import { start_worker_args_with_declared_check } from "../runtime/worker-check-default"
 import { as_list } from "../types/coerce"
+import { planned_change_arguments, tool_plans_its_files } from "./checked-change"
 import { with_edit_target_mistake_counter } from "./edit-target-mistake-counter"
 import { with_missing_dep_diagnostic } from "./missing-dep-diagnostic"
+import { with_no_change_instruction } from "./no-change-guard"
+import { checked_path_arguments } from "./path-arguments"
 import { outline_contains_symbol } from "./result-format"
 import { argv_command_from_value, shell_command_from_value } from "./run-command-normalize"
 import { annotate_run_outcome } from "./run-outcome-middleware"
@@ -1073,6 +1076,47 @@ pub fn canonical_burin_tool_call(harness: Harness, call: dict) -> dict {
     + {tool_name: tool_name, name: tool_name, tool_args: next_args, arguments: next_args}
 }
 
+type CheckedToolCall = {call: dict, refusal: string}
+
+/** Give the path rules the values the handler will open. */
+fn checked_burin_tool_call(harness: Harness, call: dict) -> CheckedToolCall {
+  const tool_name = to_string(call?.tool_name ?? call?.name ?? "")
+  const args = burin_tool_args(call)
+  const checked = checked_path_arguments(harness, tool_name, args)
+  if checked.refusal != "" {
+    return {call: call, refusal: checked.refusal}
+  }
+  const next_args = tool_plans_its_files(tool_name) ? planned_change_arguments(
+    harness,
+    tool_name,
+    checked.args,
+  ) : checked.args
+  if next_args == args {
+    return {call: call, refusal: ""}
+  }
+  return {call: call + {tool_args: next_args, arguments: next_args}, refusal: ""}
+}
+
+fn refused_path_result(call: dict, message: string) -> dict {
+  const tool_name = to_string(call?.tool_name ?? call?.name ?? "")
+  return {
+    ok: false,
+    status: "blocked",
+    tool_name: tool_name,
+    tool_call_id: call?.call_id,
+    arguments: burin_tool_args(call),
+    result: message,
+    rendered_result: message,
+    observation: "[result of ${tool_name}]\n${message}\n[end of ${tool_name} result]\n",
+    error: message,
+    error_category: "permission_denied",
+    audit: {
+      summary: "refused before the path rules",
+      layers: [{name: "with_burin_tool_name_aliases", status: "refused"}],
+    },
+  }
+}
+
 fn attach_tool_name_alias_audit(result: dict, from_name: string, to_name: string) -> dict {
   const audit = if type_of(result?.audit) == "dict" {
     result.audit
@@ -1092,7 +1136,12 @@ fn attach_tool_name_alias_audit(result: dict, from_name: string, to_name: string
 
 fn with_burin_tool_name_aliases(harness: Harness) {
   return { call, next ->
-    const normalized = canonical_burin_tool_call(harness, call)
+    const canonical = canonical_burin_tool_call(harness, call)
+    const checked = checked_burin_tool_call(harness, canonical)
+    if checked.refusal != "" {
+      return refused_path_result(canonical, checked.refusal)
+    }
+    const normalized = checked.call
     const result = next(normalized)
     if to_string(normalized?.tool_name ?? "") == to_string(call?.tool_name ?? call?.name ?? "") {
       return result
@@ -1263,6 +1312,7 @@ fn with_run_outcome_annotation() {
 fn burin_tool_caller_layers(harness: Harness, opts: dict) -> list {
   let layers: list = []
   layers = layers + [with_burin_tool_name_aliases(harness)]
+  layers = layers + [with_no_change_instruction(harness)]
   // Typed run/verify envelope. Immediately inside the alias layer so
   // `call.tool_name` is already canonical, and outside every advisory/redaction
   // layer so the annotation survives onto the recorded result.

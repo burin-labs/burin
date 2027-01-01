@@ -207,7 +207,7 @@ struct AssistantTextView: View {
         NotificationCenter.default.post(
             name: .openFileInEditor,
             object: nil,
-            userInfo: ["filePath": filePath]
+            userInfo: ["filePath": filePath, Notification.isFromPerson: true]
         )
     }
 }
@@ -268,7 +268,7 @@ struct ToolCallView: View {
                                 NotificationCenter.default.post(
                                     name: .openFileInEditor,
                                     object: nil,
-                                    userInfo: ["filePath": filePath]
+                                    userInfo: ["filePath": filePath, Notification.isFromPerson: true]
                                 )
                             }
                         }

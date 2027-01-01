@@ -30,21 +30,12 @@ pub fn write_list(runtime: HarnessRuntime, session_id: string, kind: string, val
   return nil
 }
 
-pub fn read_bool(runtime: HarnessRuntime, session_id: string, kind: string) -> bool {
-  return runtime.store_get(loop_key(session_id, kind)) ?? false
-}
-
 pub fn read_int(runtime: HarnessRuntime, session_id: string, kind: string) -> int {
   return to_int(runtime.store_get(loop_key(session_id, kind))) ?? 0
 }
 
 pub fn read_string(runtime: HarnessRuntime, session_id: string, kind: string) -> string {
   return to_string(runtime.store_get(loop_key(session_id, kind)) ?? "")
-}
-
-pub fn write_bool(runtime: HarnessRuntime, session_id: string, kind: string, value: bool) -> nil {
-  runtime.store_set(loop_key(session_id, kind), value)
-  return nil
 }
 
 pub fn write_int(runtime: HarnessRuntime, session_id: string, kind: string, value: int) -> nil {

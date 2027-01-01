@@ -32,18 +32,23 @@ public struct ContextDigestInventory: Codable, Equatable, Sendable {
 
         guard let metadataStore, !metadataStore.entries.isEmpty else {
             let artifactFiles = manifest.artifacts.map(\.file)
+            let folders = ContextDigestFolders(projectRoot: projectRoot)
             if manifest.version == ContextDigestManifest.currentVersion
                 && Set(manifest.files) == Set(names)
                 && artifactFiles.count == names.count
                 && Set(artifactFiles).count == artifactFiles.count
                 && Set(artifactFiles) == Set(names)
-                && manifest.artifacts.allSatisfy({ $0.freshness == "fresh" || $0.freshness == "ready" }) {
+                && manifest.artifacts.allSatisfy({ $0.isFresh(in: folders) }) {
                 return ContextDigestInventory(names: names, freshNames: names, staleNames: [])
             }
             return ContextDigestInventory(names: names, freshNames: [], staleNames: names)
         }
 
-        let freshNames = manifest.currentArtifactFiles(for: metadataStore, digestNames: names)
+        let freshNames = manifest.currentArtifactFiles(
+            for: metadataStore,
+            digestNames: names,
+            projectRoot: projectRoot
+        )
         let freshSet = Set(freshNames)
         let staleNames = names.filter { !freshSet.contains($0) }
         return ContextDigestInventory(names: names, freshNames: freshNames, staleNames: staleNames)
@@ -167,13 +172,14 @@ public struct ProjectIntakeStatus: Codable, Equatable, Sendable {
     public static func capture(
         projectRoot: String,
         scanResult: ScanResult?,
-        metadataStore: DirectoryMetadataStore? = nil
+        metadataStore: DirectoryMetadataStore? = nil,
+        contextDigests knownDigests: ContextDigestInventory? = nil
     ) -> ProjectIntakeStatus {
         let store = metadataStore ?? DirectoryMetadataStore.load(from: projectRoot) ?? DirectoryMetadataStore()
         let templateLibrary = TemplateLibrary.load(from: projectRoot)
 
         let metadataReadyState = store.effectiveReadyState()
-        let contextDigests = ContextDigestInventory.capture(
+        let contextDigests = knownDigests ?? ContextDigestInventory.capture(
             projectRoot: projectRoot,
             metadataStore: store
         )
@@ -208,16 +214,6 @@ public struct ProjectIntakeStatus: Codable, Equatable, Sendable {
             templateVersion: templateLibrary.manifest.version,
             templatesReady: templatesAreReady(templateLibrary)
         )
-    }
-
-    public static func generatedContextDigestCount(projectRoot: String) -> Int {
-        let store = DirectoryMetadataStore.load(from: projectRoot)
-        return ContextDigestInventory.capture(projectRoot: projectRoot, metadataStore: store).freshCount
-    }
-
-    public static func staleGeneratedContextDigestCount(projectRoot: String) -> Int {
-        let store = DirectoryMetadataStore.load(from: projectRoot)
-        return ContextDigestInventory.capture(projectRoot: projectRoot, metadataStore: store).staleCount
     }
 
     public static func contextDigestsAreReady(

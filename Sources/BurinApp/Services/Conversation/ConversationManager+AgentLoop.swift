@@ -151,13 +151,6 @@ extension ConversationManager {
         // agent.stop_policy=escalate_single). The smart* config fields remain an
         // explicit-override passthrough only.
         let securityMode = Self.resolvedSecurityMode()
-        // Resolve against the conversation project root (same inventory Settings
-        // installs into), not persona scopeRoot, so UI and execution share one
-        // effective-model projection.
-        let securityGuardModel = await Self.resolvedSecurityGuardModel(
-            securityMode: securityMode,
-            projectRoot: projectRoot
-        )
         guard ownsTurn() else { return }
         var llmEnvironment = modelRoute.environment
         let runtimeProvider = modelRoute.route.runtimeProvider
@@ -169,7 +162,6 @@ extension ConversationManager {
             approvalMode: ApprovalMode.current.permissionApprovalMode,
             approvalResolver: ApprovalMode.current.approvalResolver,
             securityMode: securityMode,
-            securityGuardModel: securityGuardModel,
             conversationLanguage: conversationLanguage
         )
         let context = AgentContext(
@@ -215,18 +207,11 @@ extension ConversationManager {
             executionPlan: executionPlan
         )
         vmConfig.folderIsTrusted = trust.isTrusted
-        // Resolve the runtime and its ACP spelling together. Burin's own
-        // runtime wins here, because `harn serve acp` takes no confinement
-        // input at all and left the IDE as the one surface that selected no
-        // sandbox profile (bc#8381).
-        guard let runtimeLauncher = HarnVMBridge.findRuntimeLauncher(
-            config: vmConfig,
-            preferGuardNeural: config.shouldPreferGuardNeuralRuntime()
-        ) else {
+        guard let runtimeLauncher = HarnVMBridge.findRuntimeLauncher() else {
             // Same condition the bridge reports mid-turn, so it says the same
             // thing: one translator, not a preflight sentence that names a
             // script only a source checkout has (#6669).
-            delegate.agentDidFail(error: HarnPromptFailureNotice.runtimeMissingMessage)
+            delegate.agentDidFail(error: HarnPromptFailureNotice.ownProgramMissingMessage)
             agentProgress = nil
             return
         }
@@ -622,7 +607,8 @@ extension ConversationManager {
                 HarnPromptFailureNotice.failure(
                     for: $0,
                     lastProviderError: bridge.trace.lastProviderFailureMessage,
-                    keyRejection: bridge.trace.lastKeyRejection
+                    keyRejection: bridge.trace.lastKeyRejection,
+                    budgetStop: hostServer.latestBudgetStop
                 )
             } ?? HarnTurnFailure(message: pipelineFailureMessage(for: vmBridge, exitCode: exitCode))
             HarnSessionRegistry.shared.updateState(id: harnSessionId, state: .failed, failureReason: failure.message)
@@ -872,59 +858,5 @@ extension ConversationManager {
         }
         let raw = UserDefaults.standard.string(forKey: SecurityDetectionMode.defaultsKey)
         return raw.flatMap(SecurityDetectionMode.init(rawValue:)) ?? .spotlight
-    }
-
-    /// Effective neural guard model for Local ML, or `nil` when none can run.
-    /// Preference alone never claims an unavailable model.
-    static func resolvedSecurityGuardModel(
-        securityMode: SecurityDetectionMode?,
-        projectRoot: String?,
-        featureFlags: FeatureFlags = .shared,
-        companionPresent: Bool? = nil,
-        models: [HarnGuardModelInfo]? = nil
-    ) async -> String? {
-        guard securityMode == .localMl else { return nil }
-
-        let neuralRuntimeFeatureEnabled = featureFlags
-            .variant("security.guard_neural_runtime", fallback: "off")
-            .isOn
-        let neuralCompanionPresent = companionPresent ?? (HarnVMBridge.findGuardNeuralCompanion() != nil)
-        let preferredModelID = HarnGuardModelAvailability.preferredModelID()
-
-        // Cheap path: runtime unusable ⇒ no effective neural model.
-        if !neuralRuntimeFeatureEnabled || !neuralCompanionPresent {
-            return HarnGuardModelAvailability.resolvedSecurityGuardModel(
-                securityMode: securityMode,
-                preferredModelID: preferredModelID,
-                models: models ?? [],
-                neuralRuntimeFeatureEnabled: neuralRuntimeFeatureEnabled,
-                neuralCompanionPresent: neuralCompanionPresent
-            )
-        }
-
-        // Always refresh inventory for agent config. A short-lived process cache
-        // can claim a model that was removed or failed verification outside the
-        // Settings panel; execution must not push a stale guard_model id.
-        let resolvedModels: [HarnGuardModelInfo]
-        if let models {
-            resolvedModels = models
-        } else {
-            do {
-                let snapshot = try await HarnGuardModelManager().snapshot(projectRoot: projectRoot)
-                HarnGuardModelSnapshotCache.store(snapshot, projectRoot: projectRoot)
-                resolvedModels = snapshot.models
-            } catch {
-                // Without an inventory we cannot honestly claim a neural model.
-                return nil
-            }
-        }
-
-        return HarnGuardModelAvailability.resolvedSecurityGuardModel(
-            securityMode: securityMode,
-            preferredModelID: preferredModelID,
-            models: resolvedModels,
-            neuralRuntimeFeatureEnabled: neuralRuntimeFeatureEnabled,
-            neuralCompanionPresent: neuralCompanionPresent
-        )
     }
 }

@@ -9,7 +9,7 @@ use anyhow::Result;
 use burin_tui_engine::AcpClientTransport;
 use burin_tui_render::{ApprovalRequest, ApprovalState};
 use burin_tui_session_core::TurnAccumulator;
-use burin_tui_state::{AgentStatus, MessageRole};
+use burin_tui_state::MessageRole;
 use burin_tui_util::skill_state::{
     merge_loaded_skill_state, merge_skill_states, SkillStateSnapshot,
 };
@@ -374,6 +374,7 @@ impl App {
         let echo_id = self.ensure_prompt_echo(text, echoed_message_id.as_deref());
         let prompt_identity = self.prompt_identity(&echo_id);
         self.begin_turn_state(text, Some(prompt_identity.clone()));
+        self.warn_if_shown_chat_was_deleted();
         let mut params = burin_tui_protocol::session_prompt_content_params(&session_id, blocks);
         params["messageId"] = serde_json::json!(prompt_identity);
         let id = transport.request(burin_tui_protocol::method::SESSION_PROMPT, params)?;
@@ -538,19 +539,13 @@ impl App {
         self.session_denied_tools.contains(tool_name)
     }
 
-    /// Park a program-runner approval on the existing modal. If a modal is
-    /// already up (the main engine or another runner is mid-approval), deny the
-    /// new request immediately rather than dropping the in-flight one — the
-    /// modal holds exactly one decision at a time.
+    /// Park a program-runner approval on the existing modal, behind any card
+    /// that is already open.
     pub(super) fn park_program_approval(
         &mut self,
         request: ApprovalRequest,
         reply: std::sync::mpsc::Sender<crate::commands::run_program::ProgramApprovalDecision>,
     ) {
-        if self.approval.is_some() {
-            let _ = reply.send(crate::commands::run_program::ProgramApprovalDecision::Cancelled);
-            return;
-        }
         if self.is_tool_session_denied(&request.tool_name) {
             let decision = burin_tui_render::permission_reject_option_id(&request)
                 .map(|id| {
@@ -572,7 +567,7 @@ impl App {
             return;
         }
         self.runtime.set_running_tool(&request.tool_name);
-        self.approval = Some(PendingApproval {
+        self.show_or_queue_approval(PendingApproval {
             request,
             state: ApprovalState::new(),
             wire_id: Value::Null,
@@ -582,7 +577,6 @@ impl App {
             session_command: None,
             tool_call_id: None,
         });
-        self.runtime.set_status(AgentStatus::AwaitingApproval);
     }
 
     pub fn record_feedback(&mut self, kind: &str, text: &str) -> Result<String, String> {

@@ -32,6 +32,16 @@ enum SystemIntegrationAction: Equatable {
         return path.map { ($0 as NSString).standardizingPath }
     }
 
+    /// What was asked for, in a message.
+    var subject: String {
+        switch self {
+        case .openProject(let path), .openFile(let path, _): (path as NSString).lastPathComponent
+        case .runAgentTask: "Your task"
+        case .openConversation, .openCanonicalSession: "The conversation"
+        case .startDemo: "The demo"
+        }
+    }
+
     var opensSpecificFile: Bool {
         if case .openFile = self { return true }
         return false
@@ -68,6 +78,8 @@ final class SystemIntegrationActionQueue {
 @MainActor
 final class SystemIntegrationActionHandler {
     static let shared = SystemIntegrationActionHandler()
+    /// How long a project may take to open before someone is told.
+    static var patience = Duration.seconds(20)
 
     private var handler: ((SystemIntegrationAction) -> Void)?
 

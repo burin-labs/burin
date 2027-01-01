@@ -61,7 +61,12 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var onBreakpointToggle: ((Int) -> Void)?
     var onBreakpointCommand: ((Int) -> Void)?
     var onEditorAction: ((EditorAction) -> Void)?
+    /// Whether this is the editor its window last used, which takes its commands.
+    var isFocusedPane = true
+    var onFocus: (() -> Void)?
     var gutterData: GutterData
+    /// Set for the pane that files open in.
+    var selection: SelectedFile?
     /// The document's highlighter, shared with its minimap so one parse tree
     /// serves both.
     var highlighter = MultiLanguageHighlighter()
@@ -132,7 +137,9 @@ struct NativeCodeEditorView: NSViewRepresentable {
         textView.layoutManager?.delegate = context.coordinator
         textView.string = text
         // Setting the text leaves the caret after its last character.
-        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        let length = (text as NSString).length
+        let start = min(document?.lastSelection?.location ?? 0, length)
+        textView.setSelectedRange(NSRange(location: start, length: min(document?.lastSelection?.length ?? 0, length - start)))
         textView.setAccessibilityLabel(editorAccessibilityLabel)
         textView.setAccessibilityHelp(String(localized: "Edit source code. Multi-cursor selections are announced as they change."))
 
@@ -163,6 +170,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.diagnostics = diagnostics
         context.coordinator.diffHighlightLines = diffHighlightLines
         context.coordinator.editorActionHandler = onEditorAction
+        context.coordinator.isFocusedPane = isFocusedPane
+        context.coordinator.onFocus = onFocus
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
         context.coordinator.applyGutterState(GutterStateParams(
@@ -183,11 +192,13 @@ struct NativeCodeEditorView: NSViewRepresentable {
             onRunTest: onRunTest,
             onBreakpointToggle: onBreakpointToggle
         ))
+        context.coordinator.selection = selection
         context.coordinator.installObservers()
         context.coordinator.setupEventMonitors()
 
         DispatchQueue.main.async {
             documentView.syncLayoutToViewport()
+            if start > 0 { textView.scrollRangeToVisible(textView.selectedRange()) }
             context.coordinator.applyHighlighting()
             gutterView.needsDisplay = true
         }
@@ -218,6 +229,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.diagnostics = diagnostics
         context.coordinator.diffHighlightLines = diffHighlightLines
         context.coordinator.editorActionHandler = onEditorAction
+        context.coordinator.isFocusedPane = isFocusedPane
+        context.coordinator.onFocus = onFocus
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
 
@@ -266,6 +279,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
             context.coordinator.lastAppliedFoldedLines = foldedLines
         }
 
+        context.coordinator.selection = selection
         context.coordinator.document = document
         context.coordinator.takeDocumentText(document?.content ?? text)
 
@@ -291,6 +305,13 @@ struct NativeCodeEditorView: NSViewRepresentable {
             }
             context.coordinator.gutterView?.needsDisplay = true
         }
+    }
+
+    /// Every way of closing or changing a file ends here. The coordinator is
+    /// gone by the time the text view leaves the window.
+    static func dismantleNSView(_: NSScrollView, coordinator: Coordinator) {
+        coordinator.closeFloatingViews()
+        if let textView = coordinator.textView { coordinator.document?.lastSelection = textView.selectedRange() }
     }
 
     private var editorAccessibilityLabel: String {
@@ -349,6 +370,10 @@ final class NativeEditorTextView: NSTextView {
         preserveVisibleOriginForResponderTransition {
             didChangeResponder = super.becomeFirstResponder()
         }
+        if didChangeResponder {
+            editorCoordinator?.onFocus?()
+            editorCoordinator?.postCaret(hasMoved: false)
+        }
         return didChangeResponder
     }
 
@@ -357,7 +382,22 @@ final class NativeEditorTextView: NSTextView {
         preserveVisibleOriginForResponderTransition {
             didChangeResponder = super.resignFirstResponder()
         }
+        if didChangeResponder { editorCoordinator?.closeFloatingViews() }
         return didChangeResponder
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // Not now: SwiftUI is still putting the window together.
+        guard window != nil else { return }
+        DispatchQueue.main.async { [weak self] in self?.editorCoordinator?.postCaret(hasMoved: false) }
+        editorCoordinator?.takeKeyboardSoon()
+    }
+
+    func takeKeyboard() {
+        guard let window, window.firstResponder !== self, window.makeFirstResponder(self) else { return }
+        // A jump that follows must be able to scroll.
+        advanceResponderTransition(restoring: false)
     }
 
     /// The click that focuses the editor also places the caret, so the
@@ -714,6 +754,9 @@ final class NativeEditorDocumentView: NSView {
         let availableTextWidth = resolveTextWidth(requestedTextWidth)
         let provisionalHeight = max(textView.frame.height, clipBounds.height)
         let isNewWidth = abs(textView.frame.width - availableTextWidth) > 0.5
+        // AppKit shrinks the view to its text otherwise, and a click below a
+        // short text misses it.
+        textView.minSize.height = clipBounds.height
         if isNewWidth, wasLaidOut { heldLine = topVisibleLine() }
 
         // Resolve the text width before TextKit lays out wrapped lines so
@@ -879,7 +922,25 @@ final class NativeEditorDocumentView: NSView {
         isPlacingText = true
         scroll()
         isPlacingText = wasPlacingText
-        if hasTextWithoutLayout { heldLine = topVisibleLine() }
+        if hasTextWithoutLayout {
+            closeGapBelowText()
+            heldLine = topVisibleLine()
+        }
+    }
+
+    /// Laying out the screen can show that the text ends higher than TextKit
+    /// guessed when it scrolled there.
+    private func closeGapBelowText() {
+        guard let clipView = scrollView?.contentView else { return }
+        placeText {
+            for _ in 0..<Self.maxCorrections {
+                layOutVisibleText()
+                let textEnd = ceil(textBottom() + textView.textContainerInset.height + 8)
+                let lowest = max(0, textEnd - clipView.bounds.height)
+                guard clipView.bounds.origin.y > lowest else { return }
+                clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: lowest))
+            }
+        }
     }
 
     /// Puts the held line back after something else moved the view. Returns
@@ -1165,18 +1226,31 @@ final class NativeEditorDocumentView: NSView {
     }
 
     private func measuredTextContentHeight() -> CGFloat {
-        guard let layoutManager = textView.layoutManager,
-              let textContainer = textView.textContainer
-        else {
-            return 400
-        }
+        guard let layoutManager = textView.layoutManager else { return 400 }
 
-        let nsText = textView.string as NSString
-        guard nsText.length > 0 else {
+        guard textLength > 0 else {
             let lineHeight = textView.font?.ascender.magnitude ?? 14
             return ceil(lineHeight + (textView.textContainerInset.height * 2) + 8)
         }
 
+        var contentBottom = textBottom()
+        if hasTextWithoutLayout, let coordinator = textView.editorCoordinator {
+            // TextKit's guess can be a third of the real height, which would
+            // stop scrolling there. No line outside a fold is shorter than this.
+            let rows = coordinator.foldedLineRanges.row(ofLine: coordinator.currentLineStarts.count)
+            contentBottom = max(contentBottom, CGFloat(rows) * defaultLineHeight(in: layoutManager))
+        }
+        return ceil(contentBottom + textView.textContainerInset.height + 8)
+    }
+
+    /// Where the last line ends. Without layout above it, that is a guess.
+    private func textBottom() -> CGFloat {
+        guard let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer,
+              textLength > 0
+        else { return 0 }
+
+        let nsText = textView.string as NSString
         let tailRange = nsText.lineRange(for: NSRange(location: max(0, nsText.length - 1), length: 0))
         layoutManager.ensureLayout(forCharacterRange: tailRange)
 
@@ -1195,12 +1269,6 @@ final class NativeEditorDocumentView: NSView {
             )
             contentBottom = max(contentBottom, extraLineBottom)
         }
-        if hasTextWithoutLayout, let coordinator = textView.editorCoordinator {
-            // TextKit's guess can be a third of the real height, which would
-            // stop scrolling there. No line outside a fold is shorter than this.
-            let rows = coordinator.foldedLineRanges.row(ofLine: coordinator.currentLineStarts.count)
-            contentBottom = max(contentBottom, CGFloat(rows) * lineHeight)
-        }
-        return ceil(contentBottom + textView.textContainerInset.height + 8)
+        return contentBottom
     }
 }

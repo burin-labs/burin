@@ -67,6 +67,7 @@ struct EditorView: View {
     // Directory metadata enrichment
     @State var enrichmentEstimate: DirectoryMetadataEnricher.CostEstimate?
     @State var enrichmentReadinessStatus: ProjectContextReadinessStatus = .hidden
+    @State var enrichmentCheckTask: Task<Void, Never>?
     @State var isEnriching = false
     @State var enrichmentPhase: String = "Analyzing conventions..."
 
@@ -79,6 +80,7 @@ struct EditorView: View {
     @State var showLLMPanel: Bool = EditorView.initialLayout.showLLMPanel
     @State var showMarkdownPreview = false
     @State var ambientAdvisorQuietRefreshTask: Task<Void, Never>?
+    @State var ambientAdvisorRefreshTask: Task<Void, Never>?
     @State var showNotifications = false
     @State var showGitCommit = false
     @State var showDiffView = false
@@ -104,8 +106,6 @@ struct EditorView: View {
     /// built artifact path (Rust/Go/C/C++/Swift).
     @State var pendingLaunchEditorConfig: DAPLanguageConfig?
     @State var showPRPanel = false
-    @State var selectedPR: GitHubPR?
-    @StateObject var gitHubService = GitHubService.shared
     @State var mergeConflictSessions: [String: MergeConflictSession] = [:]
 
     // Multibuffer state
@@ -164,10 +164,10 @@ struct EditorView: View {
         self.initialProjectPath = initialProjectPath
         self.launchOptions = launchOptions
         let shouldShowFirstRunWizard = launchOptions.demoRequested
-            || FirstRunWizardStore.standard.shouldPresentOnLaunch
+            || launchOptions.welcomesNewUsers && FirstRunWizardStore.standard.shouldPresentOnLaunch
         self._showFirstRunWizard = State(initialValue: shouldShowFirstRunWizard)
         self._showOnboarding = State(
-            initialValue: !shouldShowFirstRunWizard
+            initialValue: !shouldShowFirstRunWizard && launchOptions.welcomesNewUsers
                 && !UserDefaults.standard.bool(forKey: "burin_hasCompletedOnboarding")
         )
     }
@@ -235,6 +235,7 @@ struct EditorView: View {
                 Text("Burin can analyze \(dirDesc) to learn your project's conventions, patterns, and file templates.\n\nEstimated usage: ~\(total) tokens ($\(String(format: "%.3f", cost)))")
             }
         }
+        .environment(\.projectWindowServices, services)
     }
 
     private var editorModeContainer: some View {
@@ -250,15 +251,23 @@ struct EditorView: View {
             documents: openDocuments,
             buttonSpace: services.windowButtonSpace,
             conversation: conversation,
-            didMove: { [weak services] window in services?.window = window }
+            didMove: { [weak services] in services?.window = $0 },
+            mayClose: { [weak services] in services?.mayCloseWindow() ?? true },
+            willClose: { [weak services] in services?.windowWillClose() }
         ))
+        .onAppear {
+            fileSystem.mayLeaveProject = { [weak services = self.services] in
+                services?.mayLeaveProject(keepsReply: $0) ?? true
+            }
+        }
+        .onReceive(openDocuments.renames) { followRename(from: $0.from, to: $0.to) }
         .onReceive(NotificationCenter.default.publisher(for: .settingsDidClose)) { _ in
             checkEnrichmentNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: .layoutPreferenceDidSave)) { _ in
             adoptPanePositions()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .showAbout)) { _ in
+        .onWindowCommand(.showAbout) { _ in
             showAbout = true
         }
     }
@@ -292,7 +301,7 @@ struct EditorView: View {
         .onReceive(NotificationCenter.default.publisher(for: .zoomReset)) { _ in
             themeManager.resetAllFontScales()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openRepoWithHandoff)) { _ in
+        .onWindowCommand(.openRepoWithHandoff) { _ in
             handleOpenHandoffCommandSelection()
         }
     }

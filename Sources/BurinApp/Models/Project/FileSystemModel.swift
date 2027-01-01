@@ -142,16 +142,23 @@ class FileSystemModel: ObservableObject {
         if recorded != workspaceTrustLevel { workspaceTrustLevel = recorded }
     }
 
+    /// Asked before another project replaces this one, with whether a reply
+    /// being written goes on there.
+    var mayLeaveProject: (_ keepsReply: Bool) -> Bool = { _ in true }
+
     func openFolderDialog() {
+        if let url = Self.chooseFolder() { openFolder(at: url) }
+    }
+
+    /// Asks for a folder. Tests replace it.
+    static var chooseFolder: () -> URL? = {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.message = "Choose a project folder"
 
-        if panel.runModal() == .OK, let url = panel.url {
-            openFolder(at: url)
-        }
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     @discardableResult
@@ -182,6 +189,10 @@ class FileSystemModel: ObservableObject {
         let workspace = Workspace(primaryPath: grant.url.path)
         let root = workspace.primary.path
         guard let trustLevel = resolveWorkspaceTrust(for: root) else { return false }
+        if let rootPath, rootPath != root, !mayLeaveProject(false) {
+            pendingFirstRunSetup = nil
+            return false
+        }
 
         expandedDirectoryPaths = []
         workspaceTrustLevel = trustLevel
@@ -825,7 +836,7 @@ extension FileSystemModel {
     }
 
     @discardableResult
-    func reanchorWorkspace(to path: String) -> WorkspaceReanchorChange {
+    func reanchorWorkspace(to path: String, keepsReply: Bool) -> WorkspaceReanchorChange {
         guard var workspace else { return .missingWorkspace }
         let standardizedPath = (path as NSString).standardizingPath
         guard !standardizedPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -857,6 +868,10 @@ extension FileSystemModel {
         guard change.didChange else {
             pendingFirstRunSetup = nil
             return change
+        }
+        guard mayLeaveProject(keepsReply) else {
+            pendingFirstRunSetup = nil
+            return .cancelled
         }
 
         expandedDirectoryPaths = []
@@ -925,7 +940,7 @@ extension FileSystemModel {
         if (Self.isRunningUnderXCTest || EditorAutomationSettings.isEnabled) && usesDefaultWorkspaceTrustPrompt {
             if let known { return known }
             if EditorAutomationSettings.isEnabled,
-               EditorAutomationSettings.prompt != nil || StudioReplayAutomation.recordsRun {
+               EditorAutomationSettings.prompt != nil {
                 // Recorded, so the agent's policy reads the same trust the window shows.
                 workspaceTrustStore.setTrustLevel(.trusted, forProjectRoot: root)
                 return .trusted

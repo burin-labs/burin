@@ -127,10 +127,60 @@ fn native_branch_projects_the_declared_verifier_binding_before_validation() {
     assert_ne!(workspace(&branch), workspace(&baseline));
     assert_eq!(branch["studio"]["branch"]["served_calls"], 0, "{branch}");
     assert!(branch["studio"]["branch"]["live_calls"].as_u64().unwrap() > 0);
+
+    // Taking the first model call from the recording must also bring back the
+    // random id drawn right after it.
+    let served_recording = artifacts.path().join("served");
+    let (stdout, code) = common::run_headless_with_env(
+        project.path(),
+        &[
+            "agent",
+            "--print-json",
+            "--trust-workspace",
+            "--branch-from",
+            recording.to_str().unwrap(),
+            "--live-after",
+            "1",
+            "--record-tape",
+            served_recording.to_str().unwrap(),
+            "--timeout",
+            common::AGENT_TEST_TIMEOUT_SECONDS,
+        ],
+        None,
+        &environment,
+    );
+    let served: Value = serde_json::from_str(&stdout).unwrap();
+    let report = &served["studio"]["branch"];
+    assert!(report.is_object(), "{served}");
+    assert!(report["divergence"].is_null(), "{served}");
+    assert_eq!(report["served_calls"], 1, "{served}");
+    assert!(report["live_calls"].as_u64().unwrap() > 0, "{served}");
+    assert_eq!(
+        random_id_after_first_call(&served_recording),
+        random_id_after_first_call(&recording)
+    );
+    assert_executed(&served, code);
     assert_eq!(
         common::file_inventory(workspace(&baseline).parent().unwrap()),
         original_storage
     );
+}
+
+fn random_id_after_first_call(recording: &Path) -> String {
+    std::fs::read_to_string(recording.join("run.tape"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| {
+            record["kind"]["after_calls"] == 1
+                && record["kind"]["key"]
+                    .as_str()
+                    .is_some_and(|key| key.starts_with("Random.uuid:"))
+        })
+        .expect("the run reads a random id after its first model call")["kind"]["value"]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 fn json(path: &Path) -> Value {

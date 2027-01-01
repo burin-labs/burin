@@ -1,3 +1,4 @@
+import BurinHostCoreBindings
 import Foundation
 
 /// Burin owns mode and profile defaults; bare Harn needs explicit workspace
@@ -27,7 +28,7 @@ public struct HarnRuntimeLauncher: Sendable, Equatable {
     ) -> [String] {
         switch kind {
         case .burin:
-            var arguments = ["acp-serve"]
+            var arguments = ["acp-serve", "--app-version", burinVersion()]
             if let mode, !mode.trimmingCharacters(in: .whitespaces).isEmpty {
                 arguments.append(contentsOf: ["--mode", mode])
             }

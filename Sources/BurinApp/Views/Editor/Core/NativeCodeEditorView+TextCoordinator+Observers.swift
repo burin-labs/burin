@@ -157,15 +157,33 @@ extension NativeCodeEditorView.Coordinator {
         if selectedRanges.count > 1 || primarySelection.length > 0 || primarySelection.location != ghostTextInsertionLocation {
             dismissGhostText()
         }
+        closeCompletionsAwayFromTheirWord()
         validateNextEditSelection(selectedRanges)
 
         updateEditorStateProvider(from: textView, selections: selectedRanges)
+        postCaret(hasMoved: true)
+    }
 
-        let cursor = textView.lspPosition(at: primarySelection.location)
+    /// Not now: SwiftUI may still be putting the editor on screen.
+    func takeKeyboardSoon() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let textView, let window = textView.window,
+                  let request = selection?.takeKeyboardRequest(for: filePath) else { return }
+            if !request.isFromClosingField, let field = window.firstResponder as? NSTextView,
+               !(field is NativeEditorTextView), field.isEditable, !field.string.isEmpty { return }
+            textView.takeKeyboard()
+        }
+    }
+
+    /// An editor that has just come on screen has a caret too, or the status
+    /// bar would keep the last file's.
+    func postCaret(hasMoved: Bool) {
+        guard let textView, let window = textView.window else { return }
+        let cursor = textView.lspPosition(at: (textView.burinSelectedRanges.first ?? textView.selectedRange()).location)
         NotificationCenter.default.post(
             name: .editorCursorMoved,
-            object: textView.window,
-            userInfo: ["line": cursor.line + 1, "column": cursor.character + 1, "filePath": filePath ?? ""]
+            object: window,
+            userInfo: ["line": cursor.line + 1, "column": cursor.character + 1, "filePath": filePath ?? "", "hasMoved": hasMoved]
         )
     }
 
@@ -178,7 +196,7 @@ extension NativeCodeEditorView.Coordinator {
               primary.length > 0,
               NSMaxRange(primary) <= nsText.length else {
             MainActor.assumeIsolated {
-                guard textView.window?.isBehindAnotherProject != true else { return }
+                guard !isBehindAnotherProject else { return }
                 EditorStateProvider.shared.selections = editorSelections
                 EditorStateProvider.shared.selectedText = ""
             }
@@ -187,7 +205,7 @@ extension NativeCodeEditorView.Coordinator {
         }
         selectedText = nsText.substring(with: primary)
         MainActor.assumeIsolated {
-            guard textView.window?.isBehindAnotherProject != true else { return }
+            guard !isBehindAnotherProject else { return }
             EditorStateProvider.shared.selections = editorSelections
             EditorStateProvider.shared.selectedText = selectedText
         }
@@ -220,6 +238,13 @@ extension NativeCodeEditorView.Coordinator {
         return true
     }
 
+    /// Whether a command meant for the editor in use is not for this one.
+    private var isBehindAnotherProject: Bool { textView?.window?.isBehindAnotherProject == true }
+
+    /// Whether code from a reply goes here, and a question is about what is
+    /// selected here: only in the editor last used.
+    private var takesCommands: Bool { isFocusedPane && !isBehindAnotherProject }
+
     // swiftlint:disable:next function_body_length cyclomatic_complexity
     func installNotificationObservers() {
         notificationObservers.forEach(NotificationCenter.default.removeObserver(_:))
@@ -239,7 +264,10 @@ extension NativeCodeEditorView.Coordinator {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.requestCompletions() }
+                MainActor.assumeIsolated {
+                    guard self?.isBehindAnotherProject == false else { return }
+                    self?.requestCompletions()
+                }
             }
         )
 
@@ -288,7 +316,7 @@ extension NativeCodeEditorView.Coordinator {
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, let textView = self.textView else { return }
+                    guard let self, let textView = self.textView, self.takesCommands else { return }
                     let selectedRange = textView.selectedRange()
                     guard selectedRange.length > 0 else { return }
                     let selection = (textView.string as NSString).substring(with: selectedRange)
@@ -313,7 +341,7 @@ extension NativeCodeEditorView.Coordinator {
             ) { [weak self] notification in
                 let targetPath = notification.userInfo?["filePath"] as? String
                 MainActor.assumeIsolated {
-                    guard let self, let textView = self.textView else { return }
+                    guard let self, let textView = self.textView, self.takesCommands else { return }
                     if let targetPath, targetPath != self.filePath { return }
                     let selectedRange = textView.selectedRange()
                     guard selectedRange.length > 0 else { return }
@@ -350,7 +378,7 @@ extension NativeCodeEditorView.Coordinator {
             ) { [weak self] notification in
                 let code = notification.userInfo?["code"] as? String
                 MainActor.assumeIsolated {
-                    guard let textView = self?.textView, let code else { return }
+                    guard let self, let textView = self.textView, let code, self.takesCommands else { return }
                     let selectedRange = textView.selectedRange()
                     guard selectedRange.length > 0 else { return }
                     if textView.shouldChangeText(in: selectedRange, replacementString: code) {
@@ -369,7 +397,7 @@ extension NativeCodeEditorView.Coordinator {
             ) { [weak self] notification in
                 let code = notification.userInfo?["code"] as? String
                 MainActor.assumeIsolated {
-                    guard let textView = self?.textView, let code else { return }
+                    guard let self, let textView = self.textView, let code, self.takesCommands else { return }
                     let insertionPoint = NSRange(location: textView.selectedRange().location, length: 0)
                     if textView.shouldChangeText(in: insertionPoint, replacementString: code) {
                         textView.replaceCharacters(in: insertionPoint, with: code)
@@ -456,6 +484,7 @@ extension NativeCodeEditorView.Coordinator {
                           let currentWindow = self.textView?.window,
                           ObjectIdentifier(currentWindow) == windowID
                     else { return }
+                    self.closeFloatingViews()
                     self.documentView?.clampScrollOffsetToDocumentBounds()
                     DispatchQueue.main.async { [weak self] in
                         MainActor.assumeIsolated {
