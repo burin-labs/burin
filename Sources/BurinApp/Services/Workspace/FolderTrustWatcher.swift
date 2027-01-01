@@ -5,8 +5,8 @@ import Foundation
 /// Notices when Burin's record of trusted folders changes. The terminal app
 /// writes it too, so a folder can lose its trust while a reply is running here.
 ///
-/// It says only that something changed. What a folder may do is for
-/// `WorkspaceTrustStore` to decide.
+/// It ends the programs that came from a folder without trust, and says that
+/// something changed. What a folder may do is for `WorkspaceTrustStore` to decide.
 final class FolderTrustWatcher: @unchecked Sendable {
     static let shared = FolderTrustWatcher(file: URL(fileURLWithPath: WorkspaceTrustStore.shared.path))
 
@@ -14,14 +14,16 @@ final class FolderTrustWatcher: @unchecked Sendable {
     let changes = PassthroughSubject<Void, Never>()
 
     private let file: URL
+    private let programs: RunningProjectPrograms
     private let queue = DispatchQueue(label: "burin.folder-trust", qos: .userInitiated)
     // Everything below is used only on `queue`.
     private var sources: [DispatchSourceFileSystemObject] = []
     private var last: Data?
     private var isLookPlanned = false
 
-    init(file: URL) {
+    init(file: URL, programs: RunningProjectPrograms = .shared) {
         self.file = file
+        self.programs = programs
         queue.sync {
             watch()
             last = try? Data(contentsOf: file)
@@ -70,6 +72,7 @@ final class FolderTrustWatcher: @unchecked Sendable {
         }
         guard now != last else { return }
         last = now
+        programs.endWhereTrustIsGone()
         DispatchQueue.main.async { [changes] in changes.send() }
     }
 

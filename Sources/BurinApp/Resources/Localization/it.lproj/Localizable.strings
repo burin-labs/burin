@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "Autorizza questa cartella per usare Git qui.";
 "Trust this folder to run its code." = "Autorizza questa cartella per eseguirne il codice.";
+"Burin stopped debugging because the folder is no longer trusted." = "Burin ha interrotto il debug perché la cartella non è più attendibile.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin ha interrotto questa risposta perché la cartella non è più attendibile.";
+"The model returned no code for %@. Nothing was changed." = "Il modello non ha restituito codice per %@. Non è stato modificato nulla.";
+"Burin could not edit %@. Nothing was changed." = "Burin non è riuscito a modificare %@. Non è stato modificato nulla.";
+"Burin stopped this edit because the folder is no longer trusted." = "Burin ha interrotto questa modifica perché la cartella non è più attendibile.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Il codice in %@ è cambiato mentre Burin lavorava. Non è stato sostituito nulla.";
 "Open %@ to accept this edit. Nothing was replaced." = "Apri %@ per accettare questa modifica. Non è stato sostituito nulla.";
 "A server it started in the background may still be running." = "Un server avviato in background potrebbe essere ancora in esecuzione.";

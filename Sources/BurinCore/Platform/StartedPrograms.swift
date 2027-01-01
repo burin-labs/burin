@@ -91,6 +91,22 @@ enum StartedPrograms {
         return Array(pids.prefix(Int(max(filled, 0)) / size))
     }
     #endif
+
+    /// Ends a child of this program, and everything below it. The number is
+    /// looked up now, so a later program with the same one is left alone.
+    static func endingChild(_ pid: Int32) -> @Sendable () -> Void {
+        #if canImport(Darwin)
+        guard let program = Program(pid), program.parent == getpid() else { return {} }
+        return {
+            end(startedBy: program)
+            end(program)
+        }
+        #elseif os(Windows)
+        return {}
+        #else
+        return { kill(pid, SIGTERM) }
+        #endif
+    }
 }
 
 #if canImport(Darwin)
