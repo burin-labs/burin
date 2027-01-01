@@ -394,9 +394,18 @@ impl PreparedReplace {
 
     /// Publish using the same parent admitted by `prepare`.
     pub fn bytes(&self, bytes: &[u8]) -> Result<(), Error> {
+        self.stage(bytes)?.publish()?.sync()
+    }
+
+    /// Write `bytes` beside the destination and wait until the disk has them,
+    /// without touching the destination.
+    ///
+    /// For a caller that holds a lock while it replaces the file: staging and
+    /// [`PublishedReplace::sync`] wait for the disk, so they belong outside the
+    /// lock; only [`StagedReplace::publish`] belongs inside.
+    pub fn stage(&self, bytes: &[u8]) -> Result<StagedReplace<'_>, Error> {
         let directory = &self.directory;
         let destination = &self.destination;
-        let parent = directory.path();
 
         // From here on the staging file — path and open handle both — is the
         // guard's problem: every early return below closes and removes it, so
@@ -429,45 +438,9 @@ impl PreparedReplace {
         staged
             .flush()
             .map_err(|error| Error::from_io(Stage::FlushTemp, staged.path(), error))?;
-
-        if self.fault == Fault::Replace {
-            return Err(Error::new(
-                Stage::Replace,
-                &self.path,
-                "injected replace failure",
-            ));
-        }
-        self.refuse_link(Stage::Replace)?;
-        directory
-            .replace(staged.name(), destination, staged.file())
-            .map_err(|failure| {
-                let mut error = Error::from_io(Stage::Replace, &self.path, failure.source);
-                error.publication = failure.publication;
-                error
-            })?;
-        staged.mark_replaced();
-
-        if self.fault == Fault::FlushDirectory {
-            return Err(Error::new(
-                Stage::FlushDirectory,
-                parent,
-                "injected directory flush failure",
-            )
-            .after_publication());
-        }
-
-        #[cfg(windows)]
-        staged.flush().map_err(|error| {
-            Error::from_io(Stage::FlushDirectory, parent, error).after_publication()
-        })?;
-
-        // Without this the rename itself can be lost and the old contents
-        // reappear after a crash.
-        directory.sync().map_err(|error| {
-            Error::from_io(Stage::FlushDirectory, parent, error).after_publication()
-        })?;
-        directory.validate_current().map_err(|error| {
-            Error::from_io(Stage::FlushDirectory, parent, error).after_publication()
+        Ok(StagedReplace {
+            owner: self,
+            staged,
         })
     }
 
@@ -516,6 +489,81 @@ impl PreparedReplace {
             &self.path,
             "could not allocate a unique staging file",
         ))
+    }
+}
+
+/// New contents that are on the disk beside the destination, which is still
+/// untouched. Dropping this removes them.
+#[must_use = "the destination changes only when this is published"]
+pub struct StagedReplace<'p> {
+    owner: &'p PreparedReplace,
+    staged: StagingFile<'p>,
+}
+
+impl<'p> StagedReplace<'p> {
+    /// Rename the staged contents over the destination. Other programs see them
+    /// from now on; only [`PublishedReplace::sync`] makes them survive a crash.
+    pub fn publish(mut self) -> Result<PublishedReplace<'p>, Error> {
+        let owner = self.owner;
+        if owner.fault == Fault::Replace {
+            return Err(Error::new(
+                Stage::Replace,
+                &owner.path,
+                "injected replace failure",
+            ));
+        }
+        owner.refuse_link(Stage::Replace)?;
+        owner
+            .directory
+            .replace(self.staged.name(), &owner.destination, self.staged.file())
+            .map_err(|failure| {
+                let mut error = Error::from_io(Stage::Replace, &owner.path, failure.source);
+                error.publication = failure.publication;
+                error
+            })?;
+        self.staged.mark_replaced();
+        Ok(PublishedReplace {
+            owner,
+            staged: self.staged,
+        })
+    }
+}
+
+/// A replacement that other programs already see.
+#[must_use = "a crash can still bring the old contents back until this is synced"]
+pub struct PublishedReplace<'p> {
+    owner: &'p PreparedReplace,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    staged: StagingFile<'p>,
+}
+
+impl PublishedReplace<'_> {
+    /// Wait until the disk has the rename too.
+    pub fn sync(self) -> Result<(), Error> {
+        let directory = &self.owner.directory;
+        let parent = directory.path();
+        if self.owner.fault == Fault::FlushDirectory {
+            return Err(Error::new(
+                Stage::FlushDirectory,
+                parent,
+                "injected directory flush failure",
+            )
+            .after_publication());
+        }
+
+        #[cfg(windows)]
+        self.staged.flush().map_err(|error| {
+            Error::from_io(Stage::FlushDirectory, parent, error).after_publication()
+        })?;
+
+        // Without this the rename itself can be lost and the old contents
+        // reappear after a crash.
+        directory.sync().map_err(|error| {
+            Error::from_io(Stage::FlushDirectory, parent, error).after_publication()
+        })?;
+        directory.validate_current().map_err(|error| {
+            Error::from_io(Stage::FlushDirectory, parent, error).after_publication()
+        })
     }
 }
 

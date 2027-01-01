@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -36,6 +36,9 @@ static WRITE_LOCK: Mutex<()> = Mutex::new(());
 /// admission at 12 ms rather than importing the private credential store's
 /// 120-second custody wait.
 const TRANSACTION_WAIT: Duration = Duration::from_millis(12);
+/// How long one save keeps trying while other programs hold or change the file.
+const SAVE_WAIT: Duration = Duration::from_secs(3);
+const SAVE_PAUSE: Duration = Duration::from_millis(5);
 
 #[derive(Debug)]
 enum MetadataError {
@@ -134,6 +137,7 @@ fn unix_timestamp() -> GeneratedAt {
 #[derive(Debug, Clone)]
 pub(crate) struct MetadataStore {
     state_root: PathBuf,
+    save_wait: Duration,
 }
 
 impl MetadataStore {
@@ -147,6 +151,7 @@ impl MetadataStore {
     pub(crate) fn at_state_dir(state_root: impl Into<PathBuf>) -> Self {
         Self {
             state_root: state_root.into(),
+            save_wait: SAVE_WAIT,
         }
     }
 
@@ -224,29 +229,108 @@ fn load_shard(
     namespace: &str,
 ) -> Result<Option<NamespaceShard>, MetadataError> {
     let path = store.shard_path(namespace);
-    let Some(value) = read_json(&path)? else {
-        return Ok(None);
-    };
+    read_bytes(&path)?
+        .map(|bytes| parse_shard(&bytes, &path, namespace))
+        .transpose()
+}
+
+fn parse_shard(
+    bytes: &[u8],
+    path: &Path,
+    namespace: &str,
+) -> Result<NamespaceShard, MetadataError> {
     let shard: NamespaceShard =
-        serde_json::from_value(value).map_err(|source| MetadataError::InvalidJson {
-            path: path.clone(),
+        serde_json::from_slice(bytes).map_err(|source| MetadataError::InvalidJson {
+            path: path.to_path_buf(),
             source,
         })?;
     if shard.namespace != namespace {
         return Err(MetadataError::InvalidShape {
-            path,
+            path: path.to_path_buf(),
             detail: "directory name and namespace field disagree",
         });
     }
-    Ok(Some(shard))
+    Ok(shard)
 }
 
-fn save_shard(store: &MetadataStore, shard: &NamespaceShard) -> Result<(), MetadataError> {
-    let path = store.shard_path(&shard.namespace);
-    burin_tui_durable_file::replace_json(&path, shard).map_err(|source| MetadataError::Io {
-        path,
+fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, MetadataError> {
+    match burin_tui_durable_file::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(MetadataError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Merge `change` into one namespace's file.
+///
+/// Waiting for the disk can take longer than another program waits for the
+/// lock, so both waits happen without it. Inside the lock the save only checks
+/// that the file is still the one it merged into, and renames the new one over
+/// it. If the file changed meanwhile, it merges again.
+fn update_shard(
+    store: &MetadataStore,
+    namespace: &str,
+    change: impl Fn(&mut NamespaceShard),
+) -> Result<(), MetadataError> {
+    let path = store.shard_path(namespace);
+    let file_error = |source: burin_tui_durable_file::Error| MetadataError::Io {
+        path: path.clone(),
         source: std::io::Error::from(source),
-    })
+    };
+    let writer = burin_tui_durable_file::Replace::new(&path)
+        .prepare()
+        .map_err(file_error)?;
+    let deadline = Instant::now() + store.save_wait;
+    loop {
+        let before = read_bytes(&path)?;
+        let mut shard = match &before {
+            Some(bytes) => parse_shard(bytes, &path, namespace)?,
+            None => NamespaceShard::empty(namespace),
+        };
+        change(&mut shard);
+        shard.generated_at = unix_timestamp();
+        let mut body =
+            serde_json::to_vec_pretty(&shard).map_err(|source| MetadataError::InvalidJson {
+                path: path.clone(),
+                source,
+            })?;
+        body.push(b'\n');
+
+        let mut prepared = Some(writer.stage(&body).map_err(file_error)?);
+        let published = loop {
+            let attempt = with_file_transaction(&path, || {
+                if read_bytes(&path)? != before {
+                    return Ok(None);
+                }
+                let prepared = prepared.take().expect("a prepared file is published once");
+                prepared.publish().map(Some).map_err(file_error)
+            });
+            match attempt {
+                Err(MetadataError::Io { source, .. })
+                    if admission_expired(&source).is_some() && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(SAVE_PAUSE);
+                }
+                outcome => break outcome?,
+            }
+        };
+        match published {
+            Some(published) => return published.sync().map_err(file_error),
+            None if Instant::now() < deadline => {}
+            None => {
+                return Err(MetadataError::Io {
+                    path: path.clone(),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "other programs kept changing the file",
+                    ),
+                })
+            }
+        }
+    }
 }
 
 fn with_file_transaction<T>(
@@ -393,15 +477,13 @@ fn migrate_legacy(store: &MetadataStore) -> Result<(), MetadataError> {
             return Ok(());
         };
         for (namespace, entries) in legacy_namespaces(value, &path)? {
-            let shard_file = store.shard_path(&namespace);
-            with_file_transaction(&shard_file, || {
-                let mut shard = load_shard(store, &namespace)?
-                    .unwrap_or_else(|| NamespaceShard::empty(&namespace));
-                for (directory, fields) in entries {
-                    shard.entries.entry(directory).or_insert(fields);
+            update_shard(store, &namespace, |shard| {
+                for (directory, fields) in &entries {
+                    shard
+                        .entries
+                        .entry(directory.clone())
+                        .or_insert_with(|| fields.clone());
                 }
-                shard.generated_at = unix_timestamp();
-                save_shard(store, &shard)
             })?;
         }
         std::fs::remove_file(&path).map_err(|source| MetadataError::Io {
@@ -446,23 +528,18 @@ fn set(
     let _write_guard = WRITE_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let path = store.shard_path(namespace);
-    with_file_transaction(&path, || {
-        let mut shard =
-            load_shard(store, namespace)?.unwrap_or_else(|| NamespaceShard::empty(namespace));
+    update_shard(store, namespace, |shard| {
         let entry = shard.entries.entry(dir.to_string()).or_default();
-        for (key, value) in fields {
+        for (key, value) in &fields {
             if value.is_null() {
-                entry.remove(&key);
+                entry.remove(key);
             } else {
-                entry.insert(key, value);
+                entry.insert(key.clone(), value.clone());
             }
         }
         if entry.is_empty() {
             shard.entries.remove(dir);
         }
-        shard.generated_at = unix_timestamp();
-        save_shard(store, &shard)
     })
 }
 
@@ -526,8 +603,8 @@ fn error_response(operation: &str, error: MetadataError) -> HostResponse {
         _ => None,
     };
     let message = match contention {
-        Some(bound) => format!(
-            "project metadata {operation} failed: another writer held the shard past the {bound:?} admission bound"
+        Some(_) => format!(
+            "project metadata {operation} failed: another program kept the file in use; try again"
         ),
         None => format!("project metadata {operation} failed: {error}"),
     };
@@ -685,7 +762,8 @@ mod tests {
     /// so the contended error now names the bound and the test reads it.
     #[test]
     fn contended_host_write_never_inherits_the_private_store_wait() {
-        let (_temp, store) = isolated_store();
+        let (_temp, mut store) = isolated_store();
+        store.save_wait = Duration::from_millis(50);
         let path = store.shard_path("facts");
         let holder_transaction = FileTransaction::ordinary(&path, Duration::from_secs(1));
         let held = burin_tui_util::test_gate::BlockedWork::new();
@@ -732,6 +810,64 @@ mod tests {
             "metadata host write inherited a foreign custody wait instead of its own admission bound"
         );
         assert!(matches!(response, HostResponse::Err { code: -32603, .. }));
+    }
+
+    #[test]
+    fn a_save_waits_for_a_program_that_lets_go_of_the_file() {
+        let (_temp, store) = isolated_store();
+        let path = store.shard_path("facts");
+        let held = burin_tui_util::test_gate::BlockedWork::new();
+        let holder = std::thread::spawn({
+            let (held, path) = (std::sync::Arc::clone(&held), path.clone());
+            move || with_file_transaction(&path, || Ok(held.enter_and_block())).unwrap()
+        });
+        held.await_entry();
+        let saver = std::thread::spawn({
+            let store = store.clone();
+            move || set(&store, "src", "facts", &json!({"writer": "waited"}))
+        });
+        // Longer than one try waits, so the save needs a second one.
+        std::thread::sleep(TRANSACTION_WAIT * 4);
+        assert!(!path.exists());
+        held.release();
+        holder.join().unwrap();
+
+        saver.join().unwrap().unwrap();
+        assert_eq!(
+            get(&store, "src", "facts").unwrap(),
+            Some(json!({"writer": "waited"}))
+        );
+    }
+
+    /// The file changes after this save read it and before it replaces it.
+    #[test]
+    fn a_save_merges_again_when_the_file_changed_meanwhile() {
+        let (_temp, store) = isolated_store();
+        set(&store, "src", "facts", &json!({"first": 1})).unwrap();
+        let other = store.clone();
+        let merges = std::cell::Cell::new(0);
+        update_shard(&store, "facts", |shard| {
+            merges.set(merges.get() + 1);
+            if merges.get() == 1 {
+                // WRITE_LOCK isn't held here, so this is another program's save.
+                set(&other, "src", "facts", &json!({"other": 2})).unwrap();
+            }
+            let fields = shard.entries.entry("src".to_string()).or_default();
+            fields.insert("mine".to_string(), json!(3));
+        })
+        .unwrap();
+
+        assert_eq!(merges.get(), 2);
+        assert_eq!(
+            get(&store, "src", "facts").unwrap(),
+            Some(json!({"first": 1, "other": 2, "mine": 3}))
+        );
+        let left: Vec<_> = std::fs::read_dir(store.shard_path("facts").parent().unwrap())
+            .unwrap()
+            .map(|item| item.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains(".tmp-"))
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
     }
 
     #[test]
