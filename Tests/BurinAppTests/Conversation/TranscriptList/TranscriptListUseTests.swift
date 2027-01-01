@@ -115,7 +115,9 @@ final class TranscriptListUseTests: XCTestCase {
         pane.jump(to: pane.id(200))
         pane.wait()
         let closed = pane.shown()[pane.id(200)]?.height ?? 0
-        chat.opens.send()
+        // As VoiceOver does it: no click and no key reaches the row.
+        let button = try XCTUnwrap(AccessibilityProbe.elements("Details", in: pane.scrollView).first)
+        XCTAssertTrue(button.accessibilityPerformPress())
         pane.wait()
         let opened = pane.shown()[pane.id(200)]?.height ?? 0
         XCTAssertGreaterThan(opened, closed + 50)
@@ -125,9 +127,48 @@ final class TranscriptListUseTests: XCTestCase {
             mostRows = max(mostRows, pane.rowViews())
         }
         XCTAssertLessThan(mostRows, 40)
+        XCTAssertLessThan(pane.scrollView.hostCount, 40)
         pane.jump(to: pane.id(200))
         pane.wait()
         XCTAssertEqual(pane.shown()[pane.id(200)]?.height ?? 0, opened, accuracy: 1)
+        pane.close()
+    }
+
+    /// A reply that grew, and a row that got another width, hold nothing the person did.
+    func testRowsThatOnlyGrewAreLetGo() {
+        let pane = ListPane(ListChat(count: 10))
+        for _ in 0..<100 {
+            let reply = pane.chat.beginReply()
+            for chunk in AssistantPaneFixture.chunks(of: String(AssistantPaneFixture.longReply().prefix(600)), count: 5) {
+                pane.chat.stream(chunk, to: reply)
+                pane.step()
+            }
+            pane.chat.finish(reply)
+            pane.step()
+        }
+        XCTAssertEqual(pane.chat.entries.count, 110)
+        XCTAssertLessThan(pane.scrollView.hostCount, 20)
+        for width in [300, 700, 420] { pane.resize(to: CGFloat(width)) }
+        pane.jump(to: pane.id(0))
+        pane.wait()
+        XCTAssertLessThan(pane.scrollView.hostCount, 20, "after three widths")
+        pane.close()
+    }
+
+    func testARowThatNeverSettlesDoesNotKeepTheListBusy() {
+        let chat = ListChat(count: 120)
+        chat.restlessRow = chat.entries[118].id
+        let pane = ListPane(chat)
+        let asked = RestlessRow.questions
+        XCTAssertGreaterThan(asked, 0, "the row must be drawn")
+        for _ in 0..<50 { pane.step() }
+        XCTAssertLessThan(RestlessRow.questions - asked, 10)
+        pane.jump(to: pane.id(40))
+        pane.wait()
+        XCTAssertNotNil(pane.shown()[pane.id(40)], pane.state())
+        pane.scrollView.follow()
+        pane.wait()
+        XCTAssertLessThan(abs(pane.distanceFromEnd), 1)
         pane.close()
     }
 

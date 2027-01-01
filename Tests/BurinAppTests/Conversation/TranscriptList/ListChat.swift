@@ -1,6 +1,5 @@
 import AppKit
 import BurinCore
-import Combine
 import SwiftUI
 import XCTest
 @testable import BurinApp
@@ -13,11 +12,10 @@ final class ListChat: ObservableObject {
     let tree = ConversationTree()
     @Published private(set) var store = TranscriptStore()
     let expansion = ToolCallExpansionStore()
-    /// Opens the field's row.
-    let opens = PassthroughSubject<Void, Never>()
     private var images: [UUID: LateImage] = [:]
     /// The row that holds a text field, as the planner's questions do.
     var fieldRow: UUID?
+    var restlessRow: UUID?
     private static let start = Date(timeIntervalSince1970: 1_000_000)
 
     init(count: Int) { entries = (0..<count).map(add) }
@@ -72,7 +70,7 @@ final class ListChat: ObservableObject {
     // MARK: A streaming reply
 
     func beginReply() -> UUID {
-        for entry in entries { tree.append(entry: entry, parentId: nil) }
+        for entry in entries where tree.nodes[entry.id] == nil { tree.append(entry: entry, parentId: nil) }
         var entry = ChatEntry(kind: .assistantText, text: "", stream: .conversation, isStreaming: true)
         entry.timestamp = Self.start.addingTimeInterval(1_000_000)
         tree.append(entry: entry, parentId: nil)
@@ -86,6 +84,11 @@ final class ListChat: ObservableObject {
         if isFirst { entries = tree.activePath().map(\.entry) }
     }
 
+    func finish(_ id: UUID) {
+        tree.updateEntry(id: id) { $0.isStreaming = false }
+        entries = tree.activePath().map(\.entry)
+    }
+
     // MARK: Rows
 
     @ViewBuilder
@@ -93,7 +96,9 @@ final class ListChat: ObservableObject {
         Group {
             let words = entry.text.split(separator: " ")
             if entry.id == fieldRow {
-                FieldRow(opens: opens)
+                FieldRow()
+            } else if entry.id == restlessRow {
+                RestlessRow()
             } else if words.first == "PLAIN", let height = Double(words[2]) {
                 Text("Row \(words[1]).").frame(maxWidth: .infinity).frame(height: height).background(Color.blue.opacity(0.2))
             } else if words.first == "IMAGE" {
@@ -113,16 +118,27 @@ final class ListChat: ObservableObject {
 }
 
 struct FieldRow: View {
-    let opens: PassthroughSubject<Void, Never>
     @State private var text = ""
     @State private var isOpen = false
 
     var body: some View {
         VStack {
             TextField("Your answer", text: $text).textFieldStyle(.plain).frame(height: 30)
+            Button("Details") { isOpen.toggle() }
             if isOpen { Color.orange.frame(height: 100) }
         }
-        .onReceive(opens) { isOpen = true }
+    }
+}
+
+/// Answers every question about its height differently.
+struct RestlessRow: NSViewRepresentable {
+    static var questions = 0
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) {}
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
+        Self.questions += 1
+        return CGSize(width: 100, height: CGFloat(40 + Self.questions % 50))
     }
 }
 

@@ -41,6 +41,8 @@ struct TranscriptList: NSViewRepresentable {
 final class TranscriptListView: NSScrollView {
     struct Row {
         let id: String
+        /// Its text is still arriving.
+        let isStreaming: Bool
         /// What VoiceOver says for a row that is not drawn.
         let label: () -> String
         let content: () -> AnyView
@@ -66,6 +68,7 @@ final class TranscriptListView: NSScrollView {
     private var tops: [CGFloat] = [0]
     /// The rows in view, and those out of view that hold something the reader did.
     private var hosts: [String: RowHost] = [:]
+    var hostCount: Int { hosts.count }
     private var stands: [String: RowStand] = [:]
     private var unmeasured: Set<String> = []
     /// New rows of the chat on screen, which fade in.
@@ -183,12 +186,15 @@ final class TranscriptListView: NSScrollView {
                 .frame(maxHeight: .infinity, alignment: .top)
                 .environment(\.self, environment)
         )
+        host.isDrawnAnew = true
         unmeasured.insert(host.id)
     }
 
     /// Hosts also ask for a layout when the list itself moves them.
     private func heightChanged(of host: RowHost) {
         guard !isMoving, host.superview != nil else { return }
+        // What the person types is in the row, also once the focus has left it.
+        if hasFocus(host) { host.isKept = true }
         unmeasured.insert(host.id)
         needsLayout = true
     }
@@ -199,7 +205,8 @@ final class TranscriptListView: NSScrollView {
     }
 
     /// Measures the rows that are in view and new or changed, and puts the list
-    /// back where it was, until nothing changes any more.
+    /// back where it was, until no new row comes in. Each row is measured once a
+    /// turn, so one that answers differently every time cannot keep it busy.
     private func catchUp() {
         guard !isCatchingUp, contentView.bounds.width > 0 else { return }
         isCatchingUp = true
@@ -228,9 +235,13 @@ final class TranscriptListView: NSScrollView {
         unmeasured = []
         for host in pending.compactMap({ hosts[$0] }) {
             let height = max(1, host.measuredHeight())
-            // A row that changed may hold what the reader opened or typed.
-            if host.isMeasured, heights[host.id] != height { host.isKept = true }
-            host.isMeasured = true
+            let isOwnChange = !host.isDrawnAnew && heights[host.id] != height
+            host.isDrawnAnew = false
+            if isOwnChange, let index = indexes[host.id], !rows[index].isStreaming {
+                // Nothing new arrived, so the person opened something in it, by
+                // mouse, by key or through VoiceOver.
+                host.isKept = true
+            }
             heights[host.id] = height
         }
         stackRows()
@@ -291,7 +302,10 @@ final class TranscriptListView: NSScrollView {
     private func newHost(_ id: String) -> RowHost {
         let host = RowHost(id: id)
         host.onChange = { [weak self] in self?.heightChanged(of: $0) }
-        host.onUse = { [weak self] in self?.hold($0) }
+        host.onUse = { [weak self] host in
+            host.isKept = true
+            self?.hold(host.id)
+        }
         return host
     }
 
@@ -412,7 +426,7 @@ extension TranscriptListView: @preconcurrency NSAccessibilityCustomRotorItemSear
             if let host = hosts[row.id], host.superview != nil { return host }
             let stand = stands[row.id] ?? RowStand(list: list) { [weak self] in self?.reveal(row.id) }
             stands[row.id] = stand
-            stand.setAccessibilityLabel(row.label())
+            stand.label = { row.label() }
             // AppKit would take a frame in the list's own space for one from the bottom.
             let frame = NSRect(x: 0, y: tops[index], width: width, height: tops[index + 1] - tops[index])
             stand.setAccessibilityFrame(window?.convertToScreen(list.convert(frame, to: nil)) ?? .zero)
@@ -469,6 +483,8 @@ private final class RowsView: NSView {
 /// Stands in for a row that is not drawn.
 private final class RowStand: NSAccessibilityElement {
     private let reveal: @MainActor () -> Void
+    /// Made from the row's whole text, so only when VoiceOver reads it.
+    var label: @MainActor () -> String = { "" }
 
     @MainActor
     init(list: NSView, reveal: @escaping @MainActor () -> Void) {
@@ -476,6 +492,11 @@ private final class RowStand: NSAccessibilityElement {
         super.init()
         setAccessibilityRole(.group)
         setAccessibilityParent(list)
+    }
+
+    override func accessibilityLabel() -> String? {
+        let label = label
+        return MainActor.assumeIsolated { label() }
     }
 
     override func setAccessibilityFocused(_ isFocused: Bool) {
@@ -498,10 +519,11 @@ private final class RowStand: NSAccessibilityElement {
 @MainActor
 private final class RowHost: NSHostingView<AnyView> {
     let id: String
-    var isMeasured = false
+    /// The list gave it new content or another width since it was last measured.
+    var isDrawnAnew = false
     /// Stays when it leaves the view.
     var isKept = false
-    var onUse: (String) -> Void = { _ in }
+    var onUse: (RowHost) -> Void = { _ in }
     var onChange: (RowHost) -> Void = { _ in }
     private var isMeasuring = false
 
@@ -524,12 +546,12 @@ private final class RowHost: NSHostingView<AnyView> {
     }
 
     override func mouseDown(with event: NSEvent) {
-        onUse(id)
+        onUse(self)
         super.mouseDown(with: event)
     }
 
     override func keyDown(with event: NSEvent) {
-        onUse(id)
+        onUse(self)
         super.keyDown(with: event)
     }
 

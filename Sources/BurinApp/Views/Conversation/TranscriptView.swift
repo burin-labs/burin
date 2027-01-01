@@ -164,6 +164,7 @@ struct TranscriptView<
             row(
                 item.id,
                 top: index == 0 ? contentPadding.top : gap(after: items[index - 1], before: item),
+                isStreaming: item.isStreaming,
                 label: accessibilityLabel(for: item)
             ) { itemView(item) }
         }
@@ -173,11 +174,12 @@ struct TranscriptView<
     private func row(
         _ id: String,
         top: CGFloat,
+        isStreaming: Bool = false,
         label: @escaping @autoclosure () -> String,
         @ViewBuilder content: @escaping () -> some View
     ) -> TranscriptListView.Row {
         let padding = EdgeInsets(top: top, leading: contentPadding.leading, bottom: 0, trailing: contentPadding.trailing)
-        return TranscriptListView.Row(id: id, label: label) {
+        return TranscriptListView.Row(id: id, isStreaming: isStreaming, label: label) {
             AnyView(VStack(alignment: .leading, spacing: 0) { content().padding(padding) })
         }
     }
@@ -555,6 +557,11 @@ private struct TranscriptDisplayItem: Identifiable {
     let id: String
     let timestamp: Date
     let kind: Kind
+
+    var isStreaming: Bool {
+        if case .entry(let entry) = kind { return entry.isStreaming }
+        return false
+    }
 }
 
 private extension ChatEntry {
