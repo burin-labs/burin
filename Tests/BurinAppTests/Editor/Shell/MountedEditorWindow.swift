@@ -12,7 +12,7 @@ final class MountedEditorWindow {
     let fileSystem: FileSystemModel
     let hosting: NSHostingView<EditorView>
     let directory: URL
-    private let window: NSWindow
+    private let window: FrontWindow
     private var savedEnvironment: [String: String?] = [:]
     private let ownsDirectory: Bool
 
@@ -43,7 +43,6 @@ final class MountedEditorWindow {
         ))
         window = FrontWindow(
             contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800),
-            // Made now, though never shown: a click is sent to a window by its number.
             styleMask: [.titled, .resizable], backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
@@ -52,15 +51,21 @@ final class MountedEditorWindow {
     }
 
     /// Closes the window and leaves its folder, for a test that reads it after.
-    func closeKeepingFiles() { window.contentView = nil }
+    func closeKeepingFiles() {
+        window.orderOut(nil)
+        window.contentView = nil
+    }
 
     func close() {
-        window.contentView = nil
+        closeKeepingFiles()
         for (key, value) in savedEnvironment {
             if let value { setenv(key, value, 1) } else { unsetenv(key) }
         }
         if ownsDirectory { try? FileManager.default.removeItem(at: directory) }
     }
+
+    /// Call this before sending the mouse's events to the window.
+    func takePresses() { window.takePresses() }
 
     func path(_ name: String) -> String { directory.appendingPathComponent(name).path }
 
@@ -100,6 +105,18 @@ final class MountedEditorWindow {
 /// A window that isn't in front takes a first click for itself.
 final class FrontWindow: NSWindow {
     override var isKeyWindow: Bool { true }
+
+    /// SwiftUI ignores presses in a window that was never shown. This one is
+    /// shown without a trace: beside every screen, and transparent.
+    func takePresses() {
+        guard !isVisible else { return }
+        alphaValue = 0
+        setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        orderFrontRegardless()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    }
+
+    override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
 }
 
 extension DocumentModel {

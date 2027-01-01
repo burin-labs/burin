@@ -238,6 +238,7 @@ final class EditorKeyboardTests: XCTestCase {
 
     /// Each drag event is 30 points further down, off the tab bar.
     private func send(_ types: [NSEvent.EventType], toTab name: String, clickCount: Int = 1) throws {
+        window.takePresses()
         let host = try XCTUnwrap(window.hosting.window)
         TestWait.until("the tab") { self.frameOfTab(name) != nil }
         let tab = try XCTUnwrap(frameOfTab(name))
