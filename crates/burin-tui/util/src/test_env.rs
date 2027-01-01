@@ -304,6 +304,19 @@ pub fn first_run(
     guard
 }
 
+/// A `burin` started by a test, which may not open saved credentials.
+///
+/// `burin` is the product wherever it runs, so unlike the test binary it would
+/// otherwise open the developer's own store. `burin_launch_audit` in the app
+/// crate fails on a test that starts it any other way.
+pub fn burin_command(executable: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(executable);
+    command
+        .env("BURIN_SKIP_KEYCHAIN", "1")
+        .env_remove("BURIN_TEST_KEYCHAIN");
+    command
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

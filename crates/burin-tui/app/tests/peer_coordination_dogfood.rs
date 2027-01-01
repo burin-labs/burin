@@ -193,7 +193,7 @@ fn run_agent_b_with_inactivity(
     task: &str,
 ) -> (String, i32) {
     let process_lane = common::acquire_headless_process_lane();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     command
         .arg("headless")
         .arg("--project")
@@ -553,7 +553,7 @@ fn the_isolation_worktree_is_trusted_so_the_relocated_agent_can_work() {
     // What that buys, read off the merged policy the destination actually gets.
     // Harn evaluates this same document, so a rule absent here is absent for it
     // too — asserting the ledger alone would only prove a file was written.
-    let mut command = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     command
         .arg("headless")
         .arg("--project")

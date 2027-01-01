@@ -15,13 +15,13 @@ struct ContextDigestFileSyncer {
         _ digests: [ContextDigest],
         metadataStore: DirectoryMetadataStore?
     ) {
+        guard ProjectHousekeeping.link(on: ".burin/context-digests", in: projectRoot) == nil else { return }
         let expectedNames = digests.map { "\($0.id).md" }.sorted()
         let expectedNameSet = Set(expectedNames)
 
         if let existing = try? FileManager.default.contentsOfDirectory(atPath: digestsDir) {
             for name in existing where name.hasSuffix(".md") && !expectedNameSet.contains(name) {
-                let path = (digestsDir as NSString).appendingPathComponent(name)
-                try? FileManager.default.removeItem(atPath: path)
+                try? ProjectHousekeeping.removeFile(".burin/context-digests/\(name)", in: projectRoot)
             }
         }
 

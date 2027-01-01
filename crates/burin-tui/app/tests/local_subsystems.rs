@@ -13,7 +13,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use burin_tui_util::test_dir::TestDir;
 use harn_session_store::{
@@ -28,7 +27,7 @@ fn run_headless(project: &Path, args: &[&str]) -> (Value, i32) {
 
 /// As [`run_headless`], with extra env vars (e.g. `BURIN_HARN_BINARY`).
 fn run_headless_env(project: &Path, args: &[&str], env: &[(&str, &Path)]) -> (Value, i32) {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut cmd = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     cmd.arg("headless")
         .arg("--project")
         .arg(project)

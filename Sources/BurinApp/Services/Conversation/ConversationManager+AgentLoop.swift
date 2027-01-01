@@ -40,8 +40,7 @@ extension ConversationManager {
         let userContent = userEntry?.userTurnContent
         var promptMessageId = userEntry?.id.uuidString
         var sessionStart = localAgentSessionStart()
-        let candidateContext = usesChatHistorySessionGoal ? ChatHistoryService.shared.activeBindingContext() : nil
-        let historyContext = candidateContext?.projectRoot == ownerRoot ? candidateContext : nil
+        let historyContext = usesChatHistorySessionGoal && chatHistory.isFor(ownerRoot) ? chatHistory.activeBindingContext() : nil
         let modelRegistry = ModelRegistry.shared
         let resolvedModel = await modelRegistry.beginTurnResolution()
         guard ownsTurn() else { return }

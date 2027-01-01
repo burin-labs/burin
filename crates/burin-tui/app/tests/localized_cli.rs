@@ -2,11 +2,11 @@
 
 mod common;
 
-use std::process::{Command, Output};
+use std::process::Output;
 
 fn run(locale: &str, args: &[&str]) -> Output {
     let project = tempfile::tempdir().unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_burin"));
+    let mut command = burin_tui_util::test_env::burin_command(env!("CARGO_BIN_EXE_burin"));
     command
         .args(args)
         .current_dir(project.path())

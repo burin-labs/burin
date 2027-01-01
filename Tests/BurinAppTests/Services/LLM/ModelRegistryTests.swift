@@ -626,7 +626,7 @@ extension ModelRegistryTests {
         try XCTSkipIf(registry.selectedRoute(in: project).supply != .unavailable, "this machine has a key for the provider")
 
         let changed = expectation(forNotification: WatchedEnvFile.didChange, object: nil) { _ in
-            registry.selectedRoute(in: project).supply == .direct
+            MainActor.assumeIsolated { registry.selectedRoute(in: project).supply == .direct }
         }
         // A reference, because tests turn the system's key store off.
         try "\(key)=\(HarnProviderCredentialBroker.referencePrefix)fixture\n"

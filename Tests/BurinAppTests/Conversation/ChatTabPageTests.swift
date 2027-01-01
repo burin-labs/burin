@@ -27,12 +27,11 @@ final class ChatTabPageTests: XCTestCase {
     /// The tab strip sits in the assistant's header, so its cost is part of
     /// every redraw of the assistant.
     func testTheAssistantBuildsOnePageOfTabsHoweverManyChatsThereAre() throws {
-        let service = ChatHistoryService.shared
-        let (chats, active) = (service.conversations, service.activeConversationId)
-        defer { (service.conversations, service.activeConversationId) = (chats, active) }
-        service.conversations = (0..<500).map { SavedConversation(title: "Chat \($0)") }
         let pane = try MountedAssistantPane(messageCount: 2)
         defer { pane.close() }
+        let service = pane.manager.chatHistory
+        service.conversations = (0..<500).map { SavedConversation(title: "Chat \($0)") }
+        pane.settle()
         let before = BodyCounts.counts["ChatTabView", default: 0]
         service.activeConversationId = try XCTUnwrap(service.conversations.last?.id)
         pane.settle()
