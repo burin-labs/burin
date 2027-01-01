@@ -359,18 +359,18 @@ final class UnsavedWorkTests: XCTestCase {
         answer = .cancel
         button.performClick(nil)
         settle(0.5)
-        XCTAssertFalse(window.services.isWindowClosed)
+        XCTAssertTrue(window.services.documents.isInWindow)
         // Command-W and the Close menu item.
         window.window.performClose(nil)
         settle(0.5)
-        XCTAssertFalse(window.services.isWindowClosed)
+        XCTAssertTrue(window.services.documents.isInWindow)
         XCTAssertEqual(asked.count, 2)
         XCTAssertEqual(unsaved(window), ["edited"])
 
         answer = .discard
         button.performClick(nil)
         settle(0.5)
-        XCTAssertTrue(window.services.isWindowClosed)
+        XCTAssertFalse(window.services.documents.isInWindow)
         XCTAssertEqual(asked.count, 3)
         XCTAssertFalse(UnsavedChangesManager.shared.hasUnsavedChanges, "quitting would ask again")
         XCTAssertEqual(text("one/notes.txt"), "saved")
