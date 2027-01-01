@@ -176,8 +176,10 @@ extension EditorView {
                     fileTree: fileTreePanel,
                     assistant: llmPanel,
                     center: centerColumn.background(colors.editorBackground),
-                    debugSidebar: DebugSidebarView(debugManager: debugManager, selectedFilePath: chosenFile())
-                        .background(colors.panelBackground),
+                    debugSidebar: ChoosingFile(selection: services.selection) {
+                        DebugSidebarView(debugManager: debugManager, selectedFilePath: $0)
+                    }
+                    .background(colors.panelBackground),
                     sessions: AgentSessionsPane().background(colors.panelBackground)
                 )
 
@@ -224,39 +226,43 @@ extension EditorView {
 
             if showCommandPalette {
                 Observing(conversation) { conversation in
-                    CommandPaletteView(
-                        isPresented: $showCommandPalette,
-                        mode: $commandPaletteMode,
-                        fileSystem: fileSystem,
-                        selectedFilePath: chosenFile(isFromClosingField: true),
-                        extensionCommands: extensionRegistry.commands,
-                        agentManifests: conversation.availablePersonas,
-                        onExtensionCommand: { cmd in
-                            Task {
-                                let output = await extensionRegistry.runCommand(cmd, projectRoot: fileSystem.rootPath)
-                                if !output.isEmpty {
-                                    NotificationManager.shared.addNotification(.info(output.prefix(200).description))
+                    ChoosingFile(selection: services.selection, isFromClosingField: true) { file in
+                        CommandPaletteView(
+                            isPresented: $showCommandPalette,
+                            mode: $commandPaletteMode,
+                            fileSystem: fileSystem,
+                            selectedFilePath: file,
+                            extensionCommands: extensionRegistry.commands,
+                            agentManifests: conversation.availablePersonas,
+                            onExtensionCommand: { cmd in
+                                Task {
+                                    let output = await extensionRegistry.runCommand(cmd, projectRoot: fileSystem.rootPath)
+                                    if !output.isEmpty {
+                                        NotificationManager.shared.addNotification(.info(output.prefix(200).description))
+                                    }
                                 }
+                            },
+                            onAgentManifest: { manifest in
+                                if !conversation.entries.isEmpty {
+                                    ChatHistoryService.shared.createConversation()
+                                    conversation.clearConversation()
+                                    conversation.currentRunRecordPath = nil
+                                    conversation.taskState.clear()
+                                }
+                                conversation.invokePersona(manifest)
                             }
-                        },
-                        onAgentManifest: { manifest in
-                            if !conversation.entries.isEmpty {
-                                ChatHistoryService.shared.createConversation()
-                                conversation.clearConversation()
-                                conversation.currentRunRecordPath = nil
-                                conversation.taskState.clear()
-                            }
-                            conversation.invokePersona(manifest)
-                        }
-                    )
+                        )
+                    }
                 }
             }
 
             if showSymbolSearch {
-                SymbolSearchView(
-                    isPresented: $showSymbolSearch,
-                    selectedFilePath: chosenFile(isFromClosingField: true)
-                )
+                ChoosingFile(selection: services.selection, isFromClosingField: true) {
+                    SymbolSearchView(
+                        isPresented: $showSymbolSearch,
+                        selectedFilePath: $0
+                    )
+                }
             }
 
             if showLoadSkillPicker, let root = fileSystem.rootPath {

@@ -70,6 +70,18 @@ struct FollowingFile<Content: View>: View {
     var body: some View { content(selection.path) }
 }
 
+/// For a view the person chooses a file in. Making a binding reads its value, so
+/// one made in the window's body would redraw the window for every file.
+struct ChoosingFile<Content: View>: View {
+    let selection: SelectedFile
+    var isFromClosingField = false
+    @ViewBuilder let content: (Binding<String?>) -> Content
+
+    var body: some View {
+        content(Binding { selection.path } set: { selection.open($0, isFromClosingField: isFromClosingField) })
+    }
+}
+
 extension View {
     /// `onChange(of:)` for the file the window shows, without redrawing the caller.
     func onFileChange(in selection: SelectedFile, perform action: @escaping (String?, String?) -> Void) -> some View {

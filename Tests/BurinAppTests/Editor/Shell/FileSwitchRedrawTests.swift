@@ -39,9 +39,11 @@ final class FileSwitchRedrawTests: XCTestCase {
 
     func testSwitchingFilesLeavesTheOtherPanesAlone() throws {
         try openWindow()
+        let windowBodies = EditorView.bodyEvaluations
         let redraws = redraws {
             for step in 0..<6 { window.open(step.isMultiple(of: 2) ? "one.txt" : "two.txt") }
         }
+        XCTAssertEqual(EditorView.bodyEvaluations, windowBodies, "the whole window redrew while switching files")
         for view in Self.quietPanes {
             XCTAssertGreaterThan(BodyCounts.counts[view, default: 0], 0, "\(view) was never on screen")
             XCTAssertEqual(redraws[view], 0, "\(view) redrew while switching files")

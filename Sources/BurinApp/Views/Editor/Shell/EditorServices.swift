@@ -53,11 +53,6 @@ extension EditorView {
         get { services.selection.path }
         nonmutating set { services.selection.path = newValue }
     }
-    /// For lists the person chooses a file from.
-    func chosenFile(isFromClosingField: Bool = false) -> Binding<String?> {
-        let selection = services.selection
-        return Binding { selection.path } set: { selection.open($0, isFromClosingField: isFromClosingField) }
-    }
     func openToType(_ path: String?) { services.selection.open(path) }
     var paneSizes: WorkbenchPaneSizes { services.paneSizes }
 

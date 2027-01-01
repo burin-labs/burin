@@ -17,20 +17,22 @@ extension EditorView {
             PanelBoundaryDivider()
 
             if showProjectSearch, let root = fileSystem.rootPath {
-                ProjectSearchView(
-                    isPresented: $showProjectSearch,
-                    selectedFilePath: chosenFile(),
-                    projectRoot: root,
-                    onEditAll: { results, query in
-                        if let doc = MultibufferService.shared.createFromSearchResults(results, query: query) {
-                            openMultibuffers.append(doc)
-                            activeMultibufferId = doc.id
-                            selectedFilePath = nil
-                            isHomeTabActive = false
-                            showProjectSearch = false
+                ChoosingFile(selection: services.selection) { file in
+                    ProjectSearchView(
+                        isPresented: $showProjectSearch,
+                        selectedFilePath: file,
+                        projectRoot: root,
+                        onEditAll: { results, query in
+                            if let doc = MultibufferService.shared.createFromSearchResults(results, query: query) {
+                                openMultibuffers.append(doc)
+                                activeMultibufferId = doc.id
+                                selectedFilePath = nil
+                                isHomeTabActive = false
+                                showProjectSearch = false
+                            }
                         }
-                    }
-                )
+                    )
+                }
                 Divider()
             }
 
@@ -287,7 +289,9 @@ extension EditorView {
                         tabManager: terminalTabManager
                     )
                 case .problems:
-                    ProblemPanelView(diagnosticsManager: diagnosticsManager, selectedFilePath: chosenFile())
+                    ChoosingFile(selection: services.selection) {
+                        ProblemPanelView(diagnosticsManager: diagnosticsManager, selectedFilePath: $0)
+                    }
                 case .output:
                     HarnLogsView()
                 }

@@ -98,7 +98,7 @@ final class EditorWindowRedrawTests: XCTestCase {
         NotificationCenter.default.post(name: .previewTabPromote, object: nil, userInfo: ["filePath": other.path])
         XCTAssertEqual(Set(services.documents.all.keys), Set(files))
 
-        let text = CGRect(x: 300, y: 100, width: 280, height: 100)
+        let text = CGRect(x: 0, y: 70, width: 280, height: 100)
         for region in [tabBar, text] {
             try expect(bodies: 0, changing: region) { services.selection.path = files[$0 % 2] }
             services.selection.path = other.path
