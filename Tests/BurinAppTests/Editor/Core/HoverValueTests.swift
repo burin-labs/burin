@@ -94,6 +94,29 @@ final class HoverValueTests: XCTestCase {
         XCTAssertTrue(HoverTooltipWindow.current === box)
     }
 
+    func testATypeInAnotherWindowReplacesTheValue() throws {
+        _ = try show("5")
+        let other = NSWindow(contentRect: window.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+        other.isReleasedWhenClosed = false
+        defer { other.close() }
+        showType(in: other)
+        XCTAssertEqual(HoverTooltipWindow.current?.showsValue, false)
+    }
+
+    func testTypingClosesTheValueAndDropsALateOne() throws {
+        let box = try show("5")
+        let storage = try XCTUnwrap(textView.textStorage)
+        storage.addAttribute(.foregroundColor, value: NSColor.red, range: NSRange(location: 0, length: 3))
+        XCTAssertTrue(HoverTooltipWindow.current === box, "colouring the text closed the value")
+        textView.insertText("x", replacementRange: NSRange(location: 20, length: 0))
+        XCTAssertNil(HoverTooltipWindow.current)
+
+        try ask(about: "apples")
+        textView.insertText("x", replacementRange: NSRange(location: 20, length: 0))
+        reply("5")
+        XCTAssertNil(HoverTooltipWindow.current, "the answer was about the word before it changed")
+    }
+
     /// The space at the end of line 2 belongs to no word, nor does the rest of
     /// the line, where the value of the last word once stayed.
     func testTheValueClosesBesideItsWord() throws {
@@ -134,7 +157,8 @@ final class HoverValueTests: XCTestCase {
         for _ in 0..<20 { TestWait.oneTurn() }
     }
 
-    private func showType() {
+    private func showType(in other: NSWindow? = nil) {
+        let window = other ?? self.window!
         HoverTooltipWindow.show(markdown: "```harn\nlet pears: int\n```", at: window.frame.origin, in: window)
     }
 

@@ -41,7 +41,7 @@ final class HoverEvalController: NSResponder {
         super.init()
         installTrackingArea()
         // A step or a resume makes the value that is showing out of date.
-        pauses = DebugManager.shared.$isPaused.dropFirst().sink { [weak self] _ in self?.cancel() }
+        pauses = DebugManager.shared.$isPaused.dropFirst().sink { [weak self] _ in self?.close() }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -72,7 +72,7 @@ final class HoverEvalController: NSResponder {
 
     override func mouseMoved(with event: NSEvent) {
         guard DebugManager.shared.isPaused, let textView else {
-            cancel()
+            close()
             return
         }
         pointerMoved(to: textView.convert(event.locationInWindow, from: nil))
@@ -82,25 +82,28 @@ final class HoverEvalController: NSResponder {
     /// scroll or copy it. The editor then closes it once the pointer leaves.
     override func mouseExited(with _: NSEvent) {
         if isShowing, tooltip?.containsScreenPoint(NSEvent.mouseLocation) == true { return }
-        cancel()
+        close()
     }
 
     private var isShowing: Bool { tooltip != nil && tooltip === HoverTooltipWindow.current }
 
     func pointerMoved(to location: NSPoint) {
         guard let textView, let word = word(at: location, in: textView) else {
-            cancel()
+            close()
             return
         }
         if word == hovered, isShowing || lookup != nil { return }
-        cancel()
+        close()
         hovered = word
+        closeWhenThePlaceChanges()
         debounceTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.look(up: word) }
         }
     }
 
-    @objc private func cancel() {
+    /// Takes the value away, or the question about it.
+    @objc func close() {
+        guard hovered != nil else { return }
         debounceTimer?.invalidate()
         debounceTimer = nil
         lookup?.cancel()
@@ -110,8 +113,26 @@ final class HoverEvalController: NSResponder {
         if isShowing { HoverTooltipWindow.dismiss() }
     }
 
+    /// The value belongs to one word, in one place on screen.
+    private func closeWhenThePlaceChanges() {
+        let changes: [(Selector, Notification.Name, AnyObject?)] = [
+            (#selector(textChanged), NSTextStorage.didProcessEditingNotification, textView?.textStorage),
+            (#selector(close), NSView.boundsDidChangeNotification, textView?.enclosingScrollView?.contentView),
+            (#selector(close), NSWindow.willCloseNotification, textView?.window)
+        ]
+        for case let (selector, name, object?) in changes {
+            NotificationCenter.default.addObserver(self, selector: selector, name: name, object: object)
+        }
+    }
+
+    /// Colouring the text is no change to it.
+    @objc private func textChanged(_ notification: Notification) {
+        guard (notification.object as? NSTextStorage)?.editedMask.contains(.editedCharacters) == true else { return }
+        close()
+    }
+
     private func look(up word: NSRange) {
-        guard let textView, word.upperBound <= (textView.string as NSString).length else { return }
+        guard let textView else { return }
         let identifier = (textView.string as NSString).substring(with: word)
         lookup = Task { [weak self, evaluate] in
             // Prefer the already-fetched local: DAP `evaluate` on Harn
@@ -174,8 +195,7 @@ final class HoverEvalController: NSResponder {
 
     private func present(_ identifier: String, type: String?, value: String, at word: NSRange) {
         guard let textView, let window = textView.window,
-              let layoutManager = textView.layoutManager, let container = textView.textContainer,
-              word.upperBound <= (textView.string as NSString).length else { return }
+              let layoutManager = textView.layoutManager, let container = textView.textContainer else { return }
         // The editor's size, so that the value follows its zoom.
         let size = textView.font?.pointSize ?? NSFont.systemFontSize
         let text = NSMutableAttributedString(string: identifier, attributes: [
@@ -204,10 +224,5 @@ final class HoverEvalController: NSResponder {
             beside: window.convertToScreen(rect), in: window
         )
         tooltip = HoverTooltipWindow.current
-        if let clip = textView.enclosingScrollView?.contentView {
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(cancel), name: NSView.boundsDidChangeNotification, object: clip
-            )
-        }
     }
 }

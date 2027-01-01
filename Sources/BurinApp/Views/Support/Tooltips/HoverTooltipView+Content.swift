@@ -389,7 +389,7 @@ class HoverTooltipWindow: NSPanel {
 
     static func show(markdown: String, at point: NSPoint, in parentWindow: NSWindow, language: String? = nil) {
         // Whichever answer comes first, a value is what the reader wants.
-        guard current?.showsValue != true else { return }
+        if let current, current.showsValue, current.isVisible, current.parent === parentWindow { return }
         show(HoverMarkdownParser.parse(markdown, language: language), at: point, in: parentWindow)
     }
 
