@@ -9,6 +9,7 @@ import {
   FormatterDeclaration,
   LanguageFormatterContract,
   formatter_contract_from_value,
+  formatter_declaration_files,
   language_formatter_contracts,
 } from "../lang/formatter-contract"
 import { resolve_catalog_command } from "../lang/runtime"
@@ -108,11 +109,10 @@ let _known_clean: dict = {}
 /** The `unavailable` cause of a formatter this host does not have. */
 const FORMATTER_NOT_INSTALLED: string = "is not installed or not runnable here"
 
-// Names of the language's known formatters this host does not have. They are
-// optional and nobody is told about them, so they are started once per run
-// rather than around every edit. A formatter the project declares is not kept
-// here: it may come from the project's own install, which can happen during the
-// run. One that timed out or was declined is not kept either.
+// Names of the formatters this host does not have, so that each is started once
+// per run rather than around every edit. One that timed out or was declined is
+// not kept here, and neither is one that lives in the project's own folder: the
+// project's install can add it during the run.
 let _not_installed: dict = {}
 
 /** The lower-cased file extension (no leading dot), e.g. "harn" for foo.harn. */
@@ -288,6 +288,16 @@ fn declaring_dir(
         return dir
       }
     }
+    for file_match in declaration.file_matches {
+      const text = try {
+        harness.fs.read_text(path_join(dir, file_match.file))
+      } catch {
+        ""
+      }
+      if regex_match(file_match.pattern, text) != nil {
+        return dir
+      }
+    }
   }
   return ""
 }
@@ -401,9 +411,7 @@ fn clean_fingerprint(
   let parts: list<string> = [sha256(text)]
   const declaration = formatter.declared_by
   if declaration != nil {
-    const names = declaration.files
-      + declaration.manifest_keys.map({ key -> key.manifest }).to_list()
-    for name in names {
+    for name in formatter_declaration_files(declaration) {
       const config = path_join(cwd, name)
       if fs.exists(config) {
         const bytes = try {
@@ -433,7 +441,8 @@ fn remember_clean(
 }
 
 fn remember_not_installed(formatter: LanguageFormatterContract, cause: string) -> nil {
-  if cause == FORMATTER_NOT_INSTALLED && formatter.declared_by == nil {
+  const in_project = to_string(formatter.check.split(" ")[0] ?? "").contains("/")
+  if cause == FORMATTER_NOT_INSTALLED && !in_project {
     _not_installed = _not_installed + {[formatter.name]: true}
   }
   return nil

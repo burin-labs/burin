@@ -407,8 +407,8 @@ pipeline test_missing_formatter_reports_unavailable(harness: Harness) {
 }
 
 /**
- * A Python file's formatters run with the interpreter this host has, and one
- * that is not installed is started once, not again around every edit.
+ * A Python project that asks for a formatter gets it with the interpreter this
+ * host has. One that is not installed is started once, not around every edit.
  */
 pipeline test_python_formatters_use_the_python_this_host_has(harness: Harness) {
   with_capability_fixtures(
@@ -422,15 +422,19 @@ pipeline test_python_formatters_use_the_python_this_host_has(harness: Harness) {
         pick(harness, ["fs", "random"]),
         "post-edit-python3",
         { dir ->
+          const root = repo_root(harness.fs)
+          harness.fs.write_text(
+            path_join(root, dir, "pyproject.toml"),
+            "[tool.black]\nline-length = 100\n\n[tool.isort]\nprofile = \"black\"\n",
+          )
           logical_command_resolver_install_test_doubles(harness.runtime, {python: "python3"})
           const path = path_join(dir, "widget.py")
           for content in ["answer = 42\n", "answer = 43\n", "answer = 44\n"] {
-            harness.fs.write_text(path_join(repo_root(harness.fs), path), content)
+            harness.fs.write_text(path_join(root, path), content)
             const baseline = capture_post_edit_format_baseline(harness, path)
             const result = auto_format_edited_file(harness, path)
             assert_eq(baseline.reason, "formatter_unavailable")
             assert_eq(result.reason, "formatter_unavailable")
-            assert_eq(result.note, "", "an optional formatter stays quiet")
           }
           logical_command_resolver_install_test_doubles(harness.runtime, nil)
           assert_eq(
@@ -441,6 +445,70 @@ pipeline test_python_formatters_use_the_python_this_host_has(harness: Harness) {
             ["python3 -m black", "python3 -m isort"],
           )
         },
+      )
+    },
+  )
+}
+
+/**
+ * Python's formatters are a project's choice, and a host can ship one: Apple's
+ * Python comes with black. Without a setting nothing starts and nothing is
+ * said, for a new file as for an existing one. A file that only mentions a
+ * formatter does not ask for it.
+ */
+pipeline test_python_project_without_settings_starts_no_formatter(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("", 0)],
+    { _ ->
+      with_pipeline_test_temp_dir(
+        pick(harness, ["fs", "random"]),
+        "post-edit-plain-python",
+        { dir ->
+          const root = repo_root(harness.fs)
+          harness.fs.write_text(
+            path_join(root, dir, "pyproject.toml"),
+            "[project]\nname = \"widget\"\ndependencies = [\"black\", \"isort\"]\n# [tool.black]\n",
+          )
+          harness.fs.write_text(path_join(root, dir, "setup.cfg"), "[metadata]\nname = widget\n")
+          harness.fs.write_text(
+            path_join(root, dir, ".pre-commit-config.yaml"),
+            "repos:\n  - repo: local\n    hooks:\n      - id: blacklist\n      # - id: black\n",
+          )
+          harness.fs.write_text(path_join(root, dir, "widget.py"), "answer = 42\n")
+          for name in ["widget.py", "created.py"] {
+            const path = path_join(dir, name)
+            assert_eq(capture_post_edit_format_baseline(harness, path).reason, "not_declared")
+            assert_eq(auto_format_edited_file(harness, path).note, "")
+          }
+          assert_eq(len(exec_calls(harness.testing)), 0)
+        },
+      )
+    },
+  )
+}
+
+/** Each place a Python project can ask, and which formatter it asks for. */
+@test(cases: [{name: "pyproject_black", args: ["pyproject.toml", "[tool.black]\n", true, false]}, {name: "pyproject_isort", args: ["pyproject.toml", "[tool.isort]\n", false, true]}, {name: "isort_cfg", args: [".isort.cfg", "", false, true]}, {name: "setup_cfg", args: ["setup.cfg", "[metadata]\n\n[isort]\n", false, true]}, {name: "setup_cfg_tool", args: ["setup.cfg", "[tool:isort]\n", false, true]}, {name: "tox_ini", args: ["tox.ini", "[isort]\n", false, true]}, {name: "pre_commit_black", args: [".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - id: black\n", true, false]}, {name: "pre_commit_isort", args: [".pre-commit-config.yaml", "repos:\n  - repo: x\n    hooks:\n      - name: sort\n        id: isort # imports\n", false, true]}])
+pipeline test_python_project_asks_for_a_formatter(
+  harness: Harness,
+  file: string,
+  text: string,
+  black: bool,
+  isort: bool,
+) {
+  with_pipeline_test_temp_dir(
+    pick(harness, ["fs", "random"]),
+    "post-edit-python-setting",
+    { dir ->
+      const root = repo_root(harness.fs)
+      harness.fs.write_text(path_join(root, dir, file), text)
+      harness.fs.mkdir(path_join(root, dir, "pkg"))
+      // A new file in a subfolder: the decision alone, nothing is started.
+      const baseline = capture_post_edit_format_baseline(harness, path_join(dir, "pkg", "new.py"))
+      assert_eq(
+        baseline.formatters.map({ entry -> [entry.name, entry.reason == "new_file"] }).to_list(),
+        [["black", black], ["isort", isort]],
       )
     },
   )
@@ -470,6 +538,10 @@ pipeline test_a_slow_formatter_is_asked_again(harness: Harness) {
         { dir ->
           logical_command_resolver_install_test_doubles(harness.runtime, {python: "python3"})
           const path = path_join(dir, "widget.py")
+          harness.fs.write_text(
+            path_join(repo_root(harness.fs), dir, "pyproject.toml"),
+            "[tool.black]\n[tool.isort]\n",
+          )
           harness.fs.write_text(path_join(repo_root(harness.fs), path), "answer = 42\n")
           const first = capture_post_edit_format_baseline(harness, path)
           const second = capture_post_edit_format_baseline(harness, path)
