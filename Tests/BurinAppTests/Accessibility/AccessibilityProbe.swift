@@ -20,4 +20,16 @@ enum AccessibilityProbe {
         }
         return search(root)
     }
+
+    /// The labels and text values of every element that touches `frame`, in screen coordinates.
+    static func texts(in root: NSView, inside frame: CGRect) -> [String] {
+        func search(_ node: Any) -> [String] {
+            guard let node = node as? NSObject, node.responds(to: #selector(NSView.accessibilityChildren)) else { return [] }
+            let element = unsafeBitCast(node, to: NSAccessibilityProtocol.self)
+            let own = element.accessibilityFrame().intersects(frame)
+                ? [element.accessibilityLabel(), element.accessibilityValue() as? String].compactMap { $0 } : []
+            return own + (element.accessibilityChildren() ?? []).flatMap(search)
+        }
+        return search(root)
+    }
 }

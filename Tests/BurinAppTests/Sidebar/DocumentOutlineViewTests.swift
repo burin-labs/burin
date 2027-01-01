@@ -1,6 +1,7 @@
 #if DEBUG // uses hooks that release builds leave out
 import SwiftUI
 import XCTest
+import BurinCore
 @testable import BurinApp
 import LSPClient
 
@@ -138,13 +139,15 @@ final class DocumentOutlineViewTests: XCTestCase {
         XCTAssertEqual(inner.accessibilityRole(), .button)
         XCTAssertNil(action("Collapse symbol", of: inner), "Only a symbol with children can collapse")
 
-        var lines: [Int] = []
+        let lines = MutexBox<[Int]>(initialState: [])
         let token = NotificationCenter.default.addObserver(forName: .editorScrollToLine, object: nil, queue: nil) {
-            if $0.userInfo?["filePath"] as? String == "/outline.ts" { lines.append($0.userInfo?["line"] as? Int ?? 0) }
+            guard $0.userInfo?["filePath"] as? String == "/outline.ts" else { return }
+            let line = $0.userInfo?["line"] as? Int ?? 0
+            lines.withLock { $0.append(line) }
         }
         defer { NotificationCenter.default.removeObserver(token) }
         XCTAssertTrue(outer.accessibilityPerformPress())
-        XCTAssertEqual(lines, [5])
+        XCTAssertEqual(lines.withLock { $0 }, [5])
 
         XCTAssertEqual(try XCTUnwrap(action("Collapse symbol", of: outer)).handler?(), true)
         settle(window)
@@ -155,7 +158,7 @@ final class DocumentOutlineViewTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(action("Expand symbol", of: collapsed)).handler?(), true)
         settle(window)
         XCTAssertNotNil(element("Jump to symbol inner", in: window))
-        XCTAssertEqual(lines, [5], "Collapsing must not move the editor")
+        XCTAssertEqual(lines.withLock { $0 }, [5], "Collapsing must not move the editor")
     }
 
     @MainActor

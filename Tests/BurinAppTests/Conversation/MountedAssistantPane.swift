@@ -7,7 +7,6 @@
 
 import AppKit
 import SwiftUI
-import Vision
 import AcceptanceSupport
 import XCTest
 @testable import BurinApp
@@ -176,13 +175,12 @@ final class MountedAssistantPane {
         settle()
     }
 
-    /// The words drawn in the visible part of the transcript.
+    /// What the rows in the visible part of the transcript say, from what an
+    /// assistive client is told, so the screen's scale does not matter.
     func visibleWords() throws -> String {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(data: transcriptImage()).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+        let scrollView = try scrollView()
+        let screen = window.convertToScreen(scrollView.convert(scrollView.bounds, to: nil))
+        return AccessibilityProbe.texts(in: scrollView, inside: screen).joined(separator: "\n")
     }
 
     // MARK: Images

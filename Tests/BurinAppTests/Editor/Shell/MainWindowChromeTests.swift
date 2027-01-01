@@ -28,7 +28,7 @@ final class MainWindowChromeTests: XCTestCase {
         XCTAssertFalse(window.isDocumentEdited)
 
         document.change(to: "changed", basedOn: document.content)
-        settle(0.3)
+        wait { window.isDocumentEdited }
         XCTAssertTrue(window.isDocumentEdited)
 
         hosting.rootView = chrome("/missing/draft.txt", .blue, headersFillTitleBar: false)
@@ -48,12 +48,12 @@ final class MainWindowChromeTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: chrome(nil, .red, space: space))
         window.layoutIfNeeded()
-        settle(0.2)
 
         let close = try XCTUnwrap(window.standardWindowButton(.closeButton))
         let zoom = try XCTUnwrap(window.standardWindowButton(.zoomButton))
-        let fromTop = window.frame.height - close.convert(close.bounds, to: nil).midY
-        XCTAssertEqual(fromTop, WorkbenchHeader.height / 2, accuracy: 1)
+        func fromTop() -> CGFloat { window.frame.height - close.convert(close.bounds, to: nil).midY }
+        wait { abs(fromTop() - WorkbenchHeader.height / 2) <= 1 }
+        XCTAssertEqual(fromTop(), WorkbenchHeader.height / 2, accuracy: 1)
         XCTAssertLessThan(zoom.convert(zoom.bounds, to: nil).maxX, space.leading)
 
         // AppKit drops every event in the process between "will" and "did", so post both.
@@ -158,6 +158,13 @@ final class MainWindowChromeTests: XCTestCase {
     }
 
     private let conversation = ConversationManager()
+
+    /// Runs the main loop until the change arrives. After five seconds it gives
+    /// up, and the caller's assertion fails.
+    private func wait(until arrived: () -> Bool) {
+        let end = Date().addingTimeInterval(5)
+        while !arrived(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    }
 
     private func settle(_ seconds: TimeInterval) {
         // One call returns early when the loop has nothing to wait on.
