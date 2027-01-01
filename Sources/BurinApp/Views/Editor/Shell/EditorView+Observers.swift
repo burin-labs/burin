@@ -69,7 +69,8 @@ extension EditorView {
         mainContent
         .onChange(of: selectedFilePath) { _, newPath in
             if let path = newPath {
-                openFile(at: path)
+                // Not `openFile`, which would keep a preview tab for good.
+                ensureDocumentLoaded(for: path)
                 splitState.selectFile(path)
             }
             conversation.activeFilePath = newPath
@@ -267,7 +268,7 @@ extension EditorView {
                     onOpenFile: { path, _ in
                         showProjectDiff = false
                         openFile(at: path)
-                        selectedFilePath = path
+                        openToType(path)
                     }
                 )
             }

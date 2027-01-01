@@ -31,7 +31,7 @@ extension EditorView {
         if isHomeTabActive {
             isHomeTabActive = false
             if let path = openTabPaths.last {
-                selectedFilePath = path
+                openToType(path)
             } else if let document = openMultibuffers.last {
                 activeMultibufferId = document.id
             } else if let canvas = openCanvases.last {

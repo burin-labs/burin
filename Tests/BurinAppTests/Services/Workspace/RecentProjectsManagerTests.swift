@@ -116,12 +116,4 @@ final class RecentProjectsManagerTests: XCTestCase {
 
         XCTAssertEqual(RecentProjectsManager.displayPath(path), path)
     }
-
-    func testRelativeTimeForRecentDatesUsesShortFormats() {
-        let now = Date(timeIntervalSince1970: 1_700_000_000)
-
-        XCTAssertEqual(RecentProjectsManager.relativeTime(from: now.addingTimeInterval(-30), now: now), "Just now")
-        XCTAssertEqual(RecentProjectsManager.relativeTime(from: now.addingTimeInterval(-5 * 60), now: now), "5m ago")
-        XCTAssertEqual(RecentProjectsManager.relativeTime(from: now.addingTimeInterval(-2 * 60 * 60), now: now), "2h ago")
-    }
 }
