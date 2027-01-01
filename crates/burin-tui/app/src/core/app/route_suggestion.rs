@@ -23,7 +23,7 @@ impl App {
 
     fn offer_github_login(&mut self) -> bool {
         if !self.github_login_can_be_offered
-            || self.approval.is_some()
+            || self.card_must_wait()
             || self.restart_harn_requested
             || burin_tui_permissions::workspace_is_untrusted_read_only(&self.project_root)
         {
@@ -51,7 +51,7 @@ impl App {
         else {
             return;
         };
-        if self.approval.is_some() || self.restart_harn_requested {
+        if self.card_must_wait() || self.restart_harn_requested {
             return;
         }
         let provider_ids = self.configured_hosted_provider_ids();
