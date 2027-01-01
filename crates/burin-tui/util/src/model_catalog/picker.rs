@@ -90,9 +90,10 @@ pub(super) fn entries(
         ));
     }
 
-    // List what can be chosen. The model in use stays, marked, once retired.
+    // A retired model cannot be chosen. Only the one in use stays, marked.
     entries.retain_mut(|entry| {
-        if super::resolve_from_catalog(catalog, &entry.served_route).is_ok() {
+        let chosen = super::resolve_from_catalog(catalog, &entry.served_route);
+        if !matches!(chosen, Err(super::ResolveError::RetiredModel { .. })) {
             return true;
         }
         entry.badge = crate::localization::translate("retired").to_string();
