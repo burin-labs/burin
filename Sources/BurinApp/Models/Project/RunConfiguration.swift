@@ -129,21 +129,24 @@ class RunConfigurationManager: ObservableObject {
         }
     }
 
-    /// Load saved configurations, then merge in whatever detection finds.
+    /// Show a project's saved configurations at once, then merge in whatever
+    /// detection finds. The task ends with the search.
     ///
     /// Detection recursively walks the project for build markers and reads the
     /// manifests it finds. On a large repo that is hundreds of filesystem calls,
-    /// so it runs off the main actor; the saved configurations land first so the
-    /// launcher is usable before detection returns (bc#6610).
-    func loadForProject(_ path: String) async {
+    /// so it runs off the main actor (bc#6610).
+    @discardableResult
+    func loadForProject(_ path: String) -> Task<Void, Never> {
         let standardizedPath = (path as NSString).standardizingPath
         projectPath = standardizedPath
         configurations = loadSaved(for: standardizedPath)
         restoreSelection()
         let detectConfigurations = self.detectConfigurations
-        let detected = await Task.detached(priority: .userInitiated) {
-            detectConfigurations(standardizedPath)
-        }.value
+        let search = Task.detached(priority: .userInitiated) { detectConfigurations(standardizedPath) }
+        return Task { merge(await search.value, for: standardizedPath) }
+    }
+
+    private func merge(_ detected: [RunConfiguration], for standardizedPath: String) {
         // A second project may have opened while detection was walking the
         // first one; its results are not ours to merge.
         guard projectPath == standardizedPath else { return }

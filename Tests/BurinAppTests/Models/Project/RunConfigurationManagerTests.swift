@@ -44,7 +44,7 @@ final class RunConfigurationManagerTests: XCTestCase {
         )
 
         let manager = RunConfigurationManager(configDirectory: runConfigDir)
-        await manager.loadForProject(tempDir)
+        await manager.loadForProject(tempDir).value
 
         XCTAssertTrue(manager.configurations.contains(where: { $0.name == "npm: start" && $0.type == .run }))
         XCTAssertTrue(manager.configurations.contains(where: { $0.name == "npm: test" && $0.type == .test }))
@@ -86,7 +86,7 @@ final class RunConfigurationManagerTests: XCTestCase {
         try "console.log('tui')\n".write(toFile: activeFile, atomically: true, encoding: .utf8)
 
         let manager = RunConfigurationManager(configDirectory: runConfigDir)
-        await manager.loadForProject(tempDir)
+        await manager.loadForProject(tempDir).value
 
         let tuiDev = manager.configurations.first {
             $0.name == "tui: npm: dev" && $0.command == "npm run dev"
@@ -114,7 +114,7 @@ final class RunConfigurationManagerTests: XCTestCase {
         ]).save(projectRoot: tempDir)
 
         let manager = RunConfigurationManager(configDirectory: runConfigDir)
-        await manager.loadForProject(tempDir)
+        await manager.loadForProject(tempDir).value
 
         XCTAssertEqual(manager.configurations.map(\.name).sorted(), ["npm: build", "npm: dev", "npx eslint ."])
         XCTAssertEqual(manager.configurations.first { $0.name == "npm: build" }?.type, .run)
@@ -125,14 +125,14 @@ final class RunConfigurationManagerTests: XCTestCase {
             toFile: (tempDir as NSString).appendingPathComponent("package.json"), atomically: true, encoding: .utf8
         )
         let saving = RunConfigurationManager(configDirectory: runConfigDir, detectConfigurations: { _ in [] })
-        await saving.loadForProject(tempDir)
+        await saving.loadForProject(tempDir).value
         saving.addConfiguration(RunConfiguration(name: "Build", command: "npm run build"))
         saving.addConfiguration(RunConfiguration(
             name: "Build for release", command: "npm run build", environmentVariables: ["NODE_ENV": "production"]
         ))
 
         let manager = RunConfigurationManager(configDirectory: runConfigDir)
-        await manager.loadForProject(tempDir)
+        await manager.loadForProject(tempDir).value
 
         XCTAssertEqual(manager.configurations.map(\.name), ["Build", "Build for release"])
     }
@@ -161,7 +161,7 @@ final class RunConfigurationManagerTests: XCTestCase {
 
     func testCustomConfigurationsPersistAcrossManagerInstances() async {
         let manager = RunConfigurationManager(configDirectory: runConfigDir)
-        await manager.loadForProject(tempDir)
+        await manager.loadForProject(tempDir).value
         let custom = RunConfiguration(
             name: "Custom Run",
             command: "swift run",
@@ -172,7 +172,7 @@ final class RunConfigurationManagerTests: XCTestCase {
         manager.addConfiguration(custom)
 
         let reloaded = RunConfigurationManager(configDirectory: runConfigDir)
-        await reloaded.loadForProject(tempDir)
+        await reloaded.loadForProject(tempDir).value
 
         XCTAssertTrue(reloaded.configurations.contains(where: { $0.name == "Custom Run" && !$0.isAutoDetected }))
 
@@ -184,7 +184,7 @@ final class RunConfigurationManagerTests: XCTestCase {
         let key = "burin_selectedRunConfig", saved = UserDefaults.standard.string(forKey: key)
         defer { UserDefaults.standard.set(saved, forKey: key) }
         let manager = RunConfigurationManager(configDirectory: runConfigDir, detectConfigurations: { _ in [] })
-        await manager.loadForProject(tempDir)
+        await manager.loadForProject(tempDir).value
         for name in ["one", "two"] { manager.addConfiguration(RunConfiguration(name: name, command: "true")) }
         manager.selectConfiguration(id: manager.configurations[1].id)
 
@@ -195,7 +195,8 @@ final class RunConfigurationManagerTests: XCTestCase {
             mayEnd.wait()
             return [RunConfiguration(name: "found", command: "false", isAutoDetected: true)]
         })
-        let opening = Task { await reopened.loadForProject(tempDir) }
+        let opening = reopened.loadForProject(tempDir)
+        XCTAssertEqual(reopened.selectedConfig?.name, "two", "at once")
         await fulfillment(of: [isSearching], timeout: 30)
         XCTAssertEqual(reopened.selectedConfig?.name, "two", "while it searches")
         mayEnd.signal()

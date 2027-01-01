@@ -94,6 +94,9 @@ final class OpeningWithoutChatsTests: XCTestCase {
     }
 
     func testAnAnswerForTheProjectLeftStaysOutOfTheNext() throws {
+        // Only the first chats are held. Each held search keeps one of the
+        // worker threads, and a Mac with three has none left for the second chats.
+        held.forEach { $0.letGo() }
         let chats = hold()
         try openWindow { _ in chats.pass(); return [Self.session("first")] }
         TestWait.until("the first project's chats asked for") { chats.isAsked }

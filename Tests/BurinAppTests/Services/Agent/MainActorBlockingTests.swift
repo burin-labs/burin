@@ -218,7 +218,7 @@ final class MainActorBlockingTests: XCTestCase {
         )
 
         await assertMainActorReleased(by: probe) {
-            await manager.loadForProject(self.tempDir)
+            await manager.loadForProject(self.tempDir).value
         }
 
         XCTAssertFalse(

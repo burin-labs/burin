@@ -774,7 +774,7 @@ extension EditorView {
         }
         // Nothing waits for these: the search walks the project and asks Harn,
         // which may not answer. Saved commands are there at once.
-        Task { await RunConfigurationManager.shared.loadForProject(root) }
+        RunConfigurationManager.shared.loadForProject(root)
     }
 
     func launchPreferredRunConfiguration() {
