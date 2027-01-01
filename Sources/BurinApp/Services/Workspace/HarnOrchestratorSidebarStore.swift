@@ -500,7 +500,7 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
     }
 
     func startOrchestrator() async {
-        guard let projectRoot else { return }
+        guard let projectRoot, ProjectPrograms.mayRun(in: projectRoot) else { return }
         guard let binaryPath = binaryResolver(projectRoot) else {
             runtimeState = .unavailable(message: String(localized: "No Harn binary found."))
             return

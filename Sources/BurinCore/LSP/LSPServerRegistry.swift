@@ -157,8 +157,9 @@ public class LSPServerRegistry {
         self.extensionMap = map
     }
 
-    /// One executable-selection policy for the IDE and BurinCore. Project files
-    /// and repository-local binaries are inert until the workspace is trusted.
+    /// One executable-selection policy for the IDE and BurinCore. A language
+    /// server can run a project's build scripts or load its plugins, so none is
+    /// offered until the workspace is trusted.
     public static func forProject(
         _ projectRoot: String,
         workspaceTrust: WorkspaceTrustLevel? = nil,
@@ -167,13 +168,14 @@ public class LSPServerRegistry {
         let trusted = WorkspaceTrustStore.effectiveTrustLevel(
             projectRoot: projectRoot, explicitTrust: workspaceTrust
         ).allowsProjectCapabilities
+        guard trusted else { return LSPServerRegistry(configGroups: []) }
         let root = WorkspaceTrustStore.normalizedProjectRoot(projectRoot)
-        let builtins = defaultConfigs().map { trusted ? withLocalCandidates($0, projectRoots: [root]) : $0 }
+        let builtins = defaultConfigs().map { withLocalCandidates($0, projectRoots: [root]) }
         let extensions = LSPExtensionConfigs.fromInstalled(
             installedExtensions ?? ExtensionStore().loadInstalled()
         )
-        let suggestions = trusted ? metadataConfigs(projectRoot: root, builtins: builtins) : []
-        let overrides = trusted ? projectConfigs(projectRoot: root) : []
+        let suggestions = metadataConfigs(projectRoot: root, builtins: builtins)
+        let overrides = projectConfigs(projectRoot: root)
         return LSPServerRegistry(configGroups: [builtins, extensions, suggestions, overrides])
     }
 

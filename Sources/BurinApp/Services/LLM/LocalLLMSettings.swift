@@ -129,9 +129,10 @@ enum LocalLLMSettings {
     }
 
     private static func loadDotEnv() -> [String: String] {
+        let working = FileManager.default.currentDirectoryPath
         let candidates = [
-            Bundle.main.bundlePath + "/../../.env",
-            FileManager.default.currentDirectoryPath + "/.env",
+            Bundle.main.bundlePath + "/../../.env"
+        ] + (WorkspaceTrustStore.shared.allowsProjectPrograms(in: working) ? [working + "/.env"] : []) + [
             NSHomeDirectory() + "/projects/burin-code/.env"
         ]
 

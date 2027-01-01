@@ -136,6 +136,23 @@ final class ConversationStreamingTests: XCTestCase {
         XCTAssertLessThan(try pane.distanceFromEnd(), 1)
     }
 
+    /// On a busy Mac the main queue can lag many frames behind, and a chat must be
+    /// at its end in all of them. An async test runs on that queue itself, so
+    /// nothing queued there can run before it ends.
+    func testAChatOpensAtItsEndWhileTheMainQueueIsHeldUp() async throws {
+        var queueRan = false
+        DispatchQueue.main.async { queueRan = true }
+        for shown in [0, 1, 4, 30] {
+            let pane = try MountedAssistantPane(messageCount: shown)
+            defer { pane.close() }
+            pane.manager.entries = AssistantPaneFixture.history(60)
+            pane.settle()
+            XCTAssertGreaterThan(try pane.offset(), 1_000, "the other chat must be on screen")
+            XCTAssertLessThan(abs(try pane.distanceFromEnd()), 1, "opened after a chat of \(shown) messages")
+        }
+        XCTAssertFalse(queueRan, "the queue was not held up, so this proves nothing")
+    }
+
     func testAReaderWhoScrolledUpIsNeverMoved() throws {
         let pane = try MountedAssistantPane(messageCount: 60)
         defer { pane.close() }

@@ -1,6 +1,7 @@
 import { agent_transcript_normalize } from "std/agent/transcript"
 import { host_process_run } from "../host/process"
 import { sandbox_denial_side_channel } from "../tools/run-dispatch-result"
+import { GIT_NO_HELPER_OPTIONS } from "../tools/run-policy-read-only"
 import {
   tool_result_policy_denial_from_record,
   tool_result_run_outcome_from_record,
@@ -289,7 +290,10 @@ pub fn review_tracked_operands(harness: Harness, commands: list<string>) -> list
     return []
   }
   const result = try {
-    host_process_run(harness, ["git", "ls-files", "--cached", "--"] + candidates)
+    host_process_run(
+      harness,
+      ["git"] + GIT_NO_HELPER_OPTIONS + ["ls-files", "--cached", "--"] + candidates,
+    )
   }
   if !is_ok(result) {
     return []

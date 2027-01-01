@@ -8,7 +8,11 @@ import { SchemaContract, schema_contract, schema_contract_check } from "std/sche
 import { validation_issue, validation_rule } from "std/schema"
 import { as_dict, as_list } from "../types/coerce"
 import { ProcessSandboxRefusal, SandboxNetworkGrants } from "../types/process-sandbox"
-import { host_process_environment_policy } from "./process-policy"
+import {
+  GIT_READ_ONLY_VARIABLE,
+  host_process_environment_policy,
+  without_git_read_only_limits,
+} from "./process-policy"
 import { host_project_root } from "./workspace"
 
 /** Policy and availability statuses emitted before a command can complete. */
@@ -414,7 +418,26 @@ pub fn host_process_command_shell(harness: ProcessHostContext) -> AnalyzableComm
   return nil
 }
 
-fn host_process_request(harness: ProcessHostContext, params: dict) -> dict {
+/** Lift the Git limits this runtime started with once the folder is trusted. */
+fn host_process_lift_git_limits(harness: ProcessHostContext, params: dict) -> dict {
+  const inherited_settings = harness.env.get(GIT_READ_ONLY_VARIABLE) ?? ""
+  if inherited_settings == "" {
+    return params
+  }
+  const trusted = try {
+    host_call("session.workspace_trusted", {root: host_process_default_cwd(harness)}) ?? false
+  } catch {
+    false
+  }
+  return if trusted == true {
+    without_git_read_only_limits(params, inherited_settings)
+  } else {
+    params
+  }
+}
+
+fn host_process_request(harness: ProcessHostContext, given: dict) -> dict {
+  const params = host_process_lift_git_limits(harness, given)
   const raw_cwd = params?.cwd ?? ""
   const cwd = if raw_cwd {
     host_process_resolve_cwd(harness, raw_cwd)

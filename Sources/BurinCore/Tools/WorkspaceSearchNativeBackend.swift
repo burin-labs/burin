@@ -104,15 +104,18 @@ struct WorkspaceSearchNativeBackend: WorkspaceSearchBackend {
     /// are dropped as local repository configuration. Outside a repository git
     /// fails and nothing is filtered, which is the contract's unfiltered case.
     private func gitIgnoredPaths(_ candidates: [String], root: String) -> Set<String> {
-        guard !candidates.isEmpty, let gitPath = GitExecutableResolver.resolve() else { return [] }
+        guard !candidates.isEmpty else { return [] }
         let payload = Data((candidates.joined(separator: "\0") + "\0").utf8)
         let arguments = [
             "-C", root,
             "-c", "core.excludesFile=/dev/null",
             "check-ignore", "--verbose", "-z", "--stdin"
         ]
-        guard let result = try? process.run(
-            executable: gitPath, arguments: arguments, standardInput: payload
+        guard let launch = ProjectGit.launch(
+            arguments, at: root, trusted: false
+        ), let result = try? process.run(
+            executable: launch.executable, arguments: launch.arguments,
+            environment: launch.environment, standardInput: payload
         ), result.exitCode == 0 || result.exitCode == 1 else {
             return []
         }

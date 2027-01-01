@@ -1,3 +1,6 @@
+"Trust this folder to use Git here." = "信任此文件夹后才能在此使用 Git。";
+"Trust this folder to run its code." = "信任此文件夹后才能运行其中的代码。";
+"Code intelligence is off until you trust it." = "信任此文件夹之前，代码智能处于关闭状态。";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "智能体的问题、审批以及已完成、失败或错过的工作流会话将显示在此处。";
 "Back to Workflows" = "返回工作流";
 "Burin could not save your key. Try again." = "Burin未能保存您的密钥。请重试。";
