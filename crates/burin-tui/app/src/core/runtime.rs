@@ -538,11 +538,12 @@ where
     H: HostResponder,
 {
     let mut changed = false;
-    while app.approval.is_none() {
+    while !app.card_must_wait() {
         let Some(waiting) = app.waiting_approvals.pop_front() else {
             break;
         };
         changed = true;
+        app.keys_ignored_since = Some(tokio::time::Instant::now());
         match waiting {
             WaitingApproval::Card(card) => app.show_or_queue_approval(*card),
             // Its turn is over or another chat is open: nobody should be asked.

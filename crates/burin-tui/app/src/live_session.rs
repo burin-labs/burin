@@ -440,7 +440,7 @@ fn raise_workspace_trust_question(app: &mut App, interactive: bool) {
     }
     // A mounted card would displace an approval already waiting on a reply, and
     // an unanswered waitpoint hangs the turn. The notice still lands.
-    if !interactive || app.workspace_trust_prompted || app.approval.is_some() {
+    if !interactive || app.workspace_trust_prompted || app.card_must_wait() {
         if trust_pending {
             app.announce_workspace_trust_state(true);
         }
