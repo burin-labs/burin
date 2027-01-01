@@ -159,10 +159,16 @@ final class DocumentOutlineViewTests: XCTestCase {
     }
 
     func testAnEmptyAnswerIsAskedForAgainOnItsOwnButNotForEver() {
-        let loading = outline([], emptyRetryInterval: .milliseconds(10))
-        wait(for: "a few more questions") { asked > 2 }
-        answer = [symbol("late", 0...1)]
+        // The fourth question is answered, however slowly this test is run.
+        let loading = DocumentOutline(openingDelay: .zero, emptyRetryInterval: .milliseconds(10)) { [self] _ in
+            asked += 1
+            return asked > 3 ? [symbol("late", 0...1)] : []
+        }
+        loading.listAppeared()
+        loading.show("/outline.ts")
         wait { !loading.rows.isEmpty }
+        XCTAssertEqual(loading.rows.map(\.name), ["late"])
+        XCTAssertEqual(asked, 4, "an answer ends the questions")
 
         asked = 0
         let plain = outline([], emptyRetryInterval: .milliseconds(1))

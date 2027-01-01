@@ -294,9 +294,11 @@ extension NativeCodeEditorView {
                 }
             }
 
+            // Not the scroll view's own frame: a scroll bar that takes up width
+            // leaves that alone and narrows only the part that shows text.
             frameObserver = NotificationCenter.default.addObserver(
                 forName: NSView.frameDidChangeNotification,
-                object: scrollView,
+                object: scrollView.contentView,
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {

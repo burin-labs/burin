@@ -695,6 +695,26 @@ fn retention_drops_old_refs_metadata_and_isolated_objects() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn retention_removes_nothing_behind_a_link() {
+    let dir = init_repo();
+    let mut expired = create_checkpoint(dir.path(), "expired").unwrap();
+    expired.created_at_epoch_ms = 1;
+    persist_checkpoint_metadata(&expired).unwrap();
+    let other = dir.path().join("other");
+    let checkpoints = dir.path().join(".burin/checkpoints");
+    std::fs::rename(&checkpoints, &other).unwrap();
+    std::os::unix::fs::symlink(&other, &checkpoints).unwrap();
+    let inside = std::fs::canonicalize(dir.path()).unwrap();
+    let target = std::fs::canonicalize(&expired.metadata_path).unwrap();
+    assert!(target.starts_with(inside));
+
+    enforce_retention_at(dir.path(), 101, CHECKPOINT_RETENTION_COUNT, 99).unwrap();
+
+    assert!(target.exists());
+}
+
 #[test]
 fn retention_expires_checkpoints_by_age_even_below_count_bound() {
     let dir = init_repo();
