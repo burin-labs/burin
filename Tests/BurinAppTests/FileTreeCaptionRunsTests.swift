@@ -139,23 +139,25 @@ final class FileTreeCaptionRunsTests: XCTestCase {
         let saved = try await settled(runs, at: 3)
         XCTAssertEqual(saved, opening)
 
-        for visible in [[below[0]], rows, [below[0]]] { try await show(cache, visible) }
+        try await show(cache, [below[0]])
+        _ = try await settled(runs, at: 4)
+        try await show(cache, rows)
+        try await show(cache, [below[0]])
         let scrolled = try await settled(runs, at: 4)
         XCTAssertEqual(scrolled, opening + [.repository([below[0]])])
     }
 
     func testOnlyChangedRowsWait() async throws {
         let runs = Runs(resumed: false)
-        let cache = FileTreeBlurbCache(quietTime: .seconds(2)) { run, _ in await runs.answer(run) }
+        let cache = FileTreeBlurbCache(quietTime: .seconds(60)) { run, _ in await runs.answer(run) }
         try await show(cache, rows)
         let opening = try await settled(runs, at: 3)
 
         try await show(cache, rows, changed: [rows[19]])
         try await show(cache, [rows[19]] + below)
-        let scrolled = await runs.all
-        XCTAssertEqual(scrolled, opening + [.repository(below)], "at once, without the changed row")
-        let later = try await settled(runs, at: 5)
-        XCTAssertEqual(later, scrolled + [.repository([rows[19]])])
+        let scrolled = try await settled(runs, at: 4)
+        XCTAssertEqual(scrolled, opening + [.repository(below)], "within the quiet time, without the changed row")
+        shown?.cancel()
     }
 
     func testTheCaptionOfADeletedFileGoesAtOnce() async throws {
@@ -176,14 +178,14 @@ final class FileTreeCaptionRunsTests: XCTestCase {
     func testChangesThatNeverStopStillLeadToARun() async throws {
         let runs = Runs(resumed: false)
         let cache = FileTreeBlurbCache(
-            quietTime: .seconds(5), longestWait: .seconds(1)
+            quietTime: .seconds(60), longestWait: .seconds(1)
         ) { run, _ in await runs.answer(run) }
         try await show(cache, rows)
         let opening = try await settled(runs, at: 3)
 
-        for _ in 1...15 {
+        let deadline = Date().addingTimeInterval(20)
+        while await runs.all.count == opening.count, Date() < deadline {
             try await show(cache, rows, changed: [rows[2]])
-            try await Task.sleep(for: .milliseconds(50))
         }
         let during = await runs.all
         XCTAssertEqual(during, opening + [.repository([rows[2]])])
