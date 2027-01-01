@@ -196,6 +196,11 @@ jobs:
         run: |
           ./scripts/harnw test scripts/tests/test_check_chrome_colors_harn.harn
           ./scripts/harnw run scripts/check-chrome-colors.harn -- --check
+      - name: Check that the IDE's texts are in all ten languages
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: |
+          ./scripts/harnw test scripts/tests/test_native_localizations.harn
+          ./scripts/harnw run scripts/check-native-localizations.harn
       - name: Check the documentation links and the menu and shortcut catalog
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: ./scripts/harnw run scripts/check-documentation-contracts.harn
