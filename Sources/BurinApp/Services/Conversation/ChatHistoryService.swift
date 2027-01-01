@@ -365,11 +365,11 @@ final class ChatHistoryService: ObservableObject {
     var canonicalTimelineHydrationIDs: [UUID: UUID] = [:]
     /// A deletion on its way, for every pane and window of the project.
     struct Deletion {
-        enum Stage: Equatable { case started, finished(wasOpen: Bool) }
         let chatID: UUID
         let sessionID: String?
-        let stage: Stage
+        let stage: DeletionStage
     }
+    enum DeletionStage: Equatable { case started, finished(wasOpen: Bool) }
     let deletions = PassthroughSubject<Deletion, Never>()
     enum UnreadState { case reading, failed }
 

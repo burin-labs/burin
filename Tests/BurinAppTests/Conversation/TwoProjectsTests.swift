@@ -52,6 +52,7 @@ final class TwoProjectsTests: XCTestCase {
     }
 
     func testEachWindowKeepsItsOwnChats() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         let alpha = try await open("alpha")
         let beta = try await open("beta")
         let betaChat = beta.history.createConversation(title: "New chat")
@@ -76,11 +77,27 @@ final class TwoProjectsTests: XCTestCase {
         XCTAssertNotEqual(try sessions(holding: "Alpha one", in: alpha), try sessions(holding: "Alpha two", in: alpha))
     }
 
+    func testEachWindowShowsAndStoresItsOwnChats() async throws {
+        let alpha = try await open("alpha")
+        let beta = try await open("beta")
+        let betaChat = try await chat("Beta one", in: beta)
+        XCTAssertTrue(alpha.history.conversations.isEmpty, "the second window's chats are not the first's")
+        try await chat("Alpha one", in: alpha)
+        alpha.panel.newChat()
+        await settle()
+        try await chat("Alpha two", in: alpha)
+        XCTAssertEqual(beta.questions, ["Beta one"])
+        XCTAssertEqual(beta.history.activeConversationId, betaChat, "a new chat in one window leaves the other's open")
+        XCTAssertEqual(beta.history.conversations.count, 1)
+        for text in ["Alpha one", "Alpha two"] { try assertStored(text, in: alpha, notIn: beta) }
+        try assertStored("Beta one", in: beta, notIn: alpha)
+    }
+
     func testAChatOfAnotherProjectIsRefused() async throws {
         let alpha = try await open("alpha")
         let beta = try await open("beta")
-        try await send("Alpha one", in: alpha)
-        try await send("Beta one", in: beta)
+        try await chat("Alpha one", in: alpha)
+        try await chat("Beta one", in: beta)
         let session = alpha.manager.representedSessionID
         let foreign = try XCTUnwrap(beta.history.activeConversationId)
 
@@ -91,9 +108,7 @@ final class TwoProjectsTests: XCTestCase {
         await settle(1)
         XCTAssertEqual(alpha.questions, ["Alpha one"])
         XCTAssertEqual(alpha.manager.representedSessionID, session)
-        try await send("Alpha two", in: alpha)
-        XCTAssertEqual(alpha.manager.representedSessionID, session)
-        try assertStored("Alpha two", in: alpha, notIn: beta)
+        try assertStored("Alpha one", in: alpha, notIn: beta)
         XCTAssertEqual(try stored(in: beta).map(\.id), [beta.manager.representedSessionID])
         XCTAssertNotEqual(try stored(in: beta).first?.title, "Wrong")
     }
@@ -101,8 +116,8 @@ final class TwoProjectsTests: XCTestCase {
     func testNamesRatingsAndDeletionStayInTheirProject() async throws {
         let alpha = try await open("alpha")
         let beta = try await open("beta")
-        try await send("Alpha one", in: alpha)
-        try await send("Beta one", in: beta)
+        try await chat("Alpha one", in: alpha)
+        try await chat("Beta one", in: beta)
         let session = try XCTUnwrap(alpha.manager.representedSessionID)
         let chat = try XCTUnwrap(alpha.manager.savedChatID)
 
@@ -127,7 +142,7 @@ final class TwoProjectsTests: XCTestCase {
     /// The change is still on its way when the window leaves the project.
     func testAChangeOnItsWayReachesTheProjectItWasMadeIn() async throws {
         let alpha = try await open("alpha")
-        try await send("Alpha one", in: alpha)
+        try await chat("Alpha one", in: alpha)
         let chat = try XCTUnwrap(alpha.manager.savedChatID)
         await ProjectSessionServer.shared.stopAll()
         let other = root.appendingPathComponent("beta")
@@ -144,7 +159,7 @@ final class TwoProjectsTests: XCTestCase {
 
     func testTheServerStopsWithTheLastWindowOnItsProject() async throws {
         let first = try await open("alpha")
-        try await send("Alpha one", in: first)
+        try await chat("Alpha one", in: first)
         let link = root.appendingPathComponent("link")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: first.folder)
         let second = try await open("link")
@@ -152,7 +167,7 @@ final class TwoProjectsTests: XCTestCase {
         XCTAssertEqual(second.history.conversations.count, 1)
         _ = try await first.history.canonicalSessionClient()
         let beta = try await open("beta")
-        try await send("Beta one", in: beta)
+        try await chat("Beta one", in: beta)
         _ = try await beta.history.canonicalSessionClient()
         await settle()
         var running = await serverCount()
@@ -177,7 +192,7 @@ final class TwoProjectsTests: XCTestCase {
     func testQuittingWithBothWindowsOpenKeepsBothChats() async throws {
         for name in ["alpha", "beta"] {
             let pane = try await open(name)
-            try await send("Kept in \(name)", in: pane)
+            try await chat("Kept in \(name)", in: pane)
         }
         let sessions = panes.map(\.manager.representedSessionID)
         for pane in panes { close(pane) }
@@ -201,7 +216,7 @@ final class TwoProjectsTests: XCTestCase {
         let alpha = try await open("alpha")
         // 0 is the setting's "Keep forever".
         _ = try await NativeHistoryRetention.setRetentionDays(0, projectRoot: alpha.manager.projectRoot)
-        try await send("A private question", in: alpha)
+        try await chat("A private question", in: alpha)
         XCTAssertEqual(try sessions(holding: "A private question", in: alpha).count, 1)
         alpha.panel.closeChat(try XCTUnwrap(alpha.manager.savedChatID))
         try await waitUntil("the chat to go") { alpha.history.conversations.isEmpty }
@@ -212,6 +227,7 @@ final class TwoProjectsTests: XCTestCase {
     }
 
     func testDeletingAChatDuringItsTurnLeavesNothingBehind() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         let alpha = try await open("alpha")
         try await send("First question", in: alpha)
         let chat = try XCTUnwrap(alpha.manager.savedChatID)
@@ -227,11 +243,9 @@ final class TwoProjectsTests: XCTestCase {
 
     func testASlowDeletionLeavesTheChatThePersonMovedToAlone() async throws {
         let alpha = try await open("alpha")
-        try await send("Delete me", in: alpha)
+        try await chat("Delete me", in: alpha)
         let old = try XCTUnwrap(alpha.manager.savedChatID)
-        alpha.panel.newChat()
-        await settle()
-        try await send("Keep me", in: alpha)
+        try await chat("Keep me", in: alpha)
         let kept = try XCTUnwrap(alpha.manager.savedChatID)
         alpha.panel.switchToChat(old)
         try await waitUntil("the old chat on screen") { alpha.questions == ["Delete me"] }
@@ -261,6 +275,7 @@ final class TwoProjectsTests: XCTestCase {
     }
 
     func testDeletingAChatStopsItsTurnInASidePane() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
         let alpha = try await open("alpha")
         try await send("Main question", in: alpha)
         let side = alpha.panel.makeBlankPane(index: 2).conversation
@@ -285,7 +300,7 @@ final class TwoProjectsTests: XCTestCase {
 
     func testAChangeTheStoreRefusesIsSaidAndUndone() async throws {
         let alpha = try await open("alpha")
-        try await send("Keep me", in: alpha)
+        try await chat("Keep me", in: alpha)
         let chat = try XCTUnwrap(alpha.manager.savedChatID)
         let title = try XCTUnwrap(alpha.history.conversation(id: chat)?.title)
         let server = alpha.history.sessionServer
@@ -314,7 +329,7 @@ final class TwoProjectsTests: XCTestCase {
     /// its way, and then closes. The old change still needs the server.
     func testReopeningAProjectDoesNotCutOffAnEarlierChange() async throws {
         let alpha = try await open("alpha")
-        try await send("Delete me", in: alpha)
+        try await chat("Delete me", in: alpha)
         let chat = try XCTUnwrap(alpha.manager.savedChatID)
         holdServer(of: alpha.history)
         let old = alpha.history
@@ -336,11 +351,9 @@ final class TwoProjectsTests: XCTestCase {
 
     func testAFolderOpenedThroughALinkRemembersItsChat() async throws {
         let alpha = try await open("alpha")
-        try await send("Older", in: alpha)
+        try await chat("Older", in: alpha)
         let older = try XCTUnwrap(alpha.manager.representedSessionID)
-        alpha.history.createConversation(title: "New chat")
-        await settle()
-        try await send("Newer", in: alpha)
+        try await chat("Newer", in: alpha)
         alpha.history.activeConversationId = alpha.history.conversations.first { $0.canonicalSessionID == older }?.id
         await settle()
         close(alpha)
@@ -352,7 +365,7 @@ final class TwoProjectsTests: XCTestCase {
 
     // MARK: - Windows
 
-    private func open(_ name: String) async throws -> Pane {
+    private func open(_ name: String, isDispatcher: Bool = false) async throws -> Pane {
         let folder = root.appendingPathComponent(name)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         _ = WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: folder.path)
@@ -364,9 +377,11 @@ final class TwoProjectsTests: XCTestCase {
         manager.isInWindow = true
         await manager.chatHistory.load()
         let composer = ComposerState()
-        let host = NSHostingView(rootView: LLMPanelView(
-            conversation: manager, harnSidebarStore: HarnOrchestratorSidebarStore(), composer: composer
-        ).frame(width: 420, height: 760))
+        let store = HarnOrchestratorSidebarStore()
+        let view = isDispatcher
+            ? AnyView(DispatcherView(conversation: manager, harnSidebarStore: store))
+            : AnyView(LLMPanelView(conversation: manager, harnSidebarStore: store, composer: composer))
+        let host = NSHostingView(rootView: view.frame(width: 420, height: 760))
         host.frame = CGRect(x: 0, y: 0, width: 420, height: 760)
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -397,6 +412,19 @@ final class TwoProjectsTests: XCTestCase {
         UserDefaults.standard.removePersistentDomain(forName: pane.suite)
     }
 
+    /// A stored chat, opened in the pane. No agent runs, so this works in CI.
+    @discardableResult
+    private func chat(_ question: String, in pane: Pane) async throws -> UUID {
+        let session = try await StoredChats.add(question, reply: Self.reply, to: pane.folder)
+        await pane.history.loadConversations()
+        let row = try XCTUnwrap(pane.history.conversations.first { $0.canonicalSessionID == session }?.id)
+        pane.panel.switchToChat(row)
+        try await waitUntil("\(question) on screen") { pane.questions == [question] }
+        XCTAssertEqual(pane.manager.representedSessionID, session)
+        return row
+    }
+
+    /// Sends a message that a real agent answers from a script.
     private func send(_ prompt: String, in pane: Pane) async throws {
         let settings = TestbenchRunSettingsStore.shared
         settings.configure(projectRoot: pane.manager.projectRoot)
@@ -460,5 +488,56 @@ final class TwoProjectsTests: XCTestCase {
         var ids: [String] = []
         while sqlite3_step(statement) == SQLITE_ROW { ids.append(String(cString: sqlite3_column_text(statement, 0))) }
         return ids
+    }
+}
+
+// MARK: - The dispatcher
+
+/// Its pane does not follow the selection, so what it shows after a deletion is
+/// its own path.
+extension TwoProjectsTests {
+    func testTheDispatcherShowsTheNextChatAfterADeletion() async throws {
+        let pane = try await open("alpha", isDispatcher: true)
+        let (_, other) = try await deleteTheOpenChat(in: pane)
+        try await waitUntil("the other chat") { pane.questions == ["Keep me"] }
+        XCTAssertEqual(pane.manager.savedChatID, other)
+        XCTAssertEqual(pane.manager.representedSessionID, pane.history.conversation(id: other)?.canonicalSessionID)
+
+        pane.history.deleteConversation(id: other)
+        try await waitUntil("the last chat to go") { pane.history.conversations.isEmpty }
+        await settle(1)
+        XCTAssertTrue(pane.manager.entries.isEmpty)
+        XCTAssertNil(pane.manager.representedSessionID)
+        XCTAssertTrue(try stored(in: pane).isEmpty)
+    }
+
+    func testTheDispatchersNextMessageAfterADeletionGoesToTheChatItShows() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
+        let pane = try await open("alpha", isDispatcher: true)
+        let (deleted, other) = try await deleteTheOpenChat(in: pane)
+        try await waitUntil("the other chat") { pane.questions == ["Keep me"] }
+        let session = try XCTUnwrap(pane.history.conversation(id: other)?.canonicalSessionID)
+        XCTAssertNotEqual(session, deleted)
+        try await send("And then", in: pane)
+        XCTAssertEqual(pane.questions, ["Keep me", "And then"])
+        XCTAssertEqual(try sessions(holding: "And then", in: pane), [session])
+    }
+
+    private func deleteTheOpenChat(in pane: Pane) async throws -> (deletedSession: String, other: UUID) {
+        let other = try await dispatcherChat("Keep me", in: pane)
+        let open = try await dispatcherChat("Delete me", in: pane)
+        let session = try XCTUnwrap(pane.manager.representedSessionID)
+        pane.history.deleteConversation(id: open)
+        try await waitUntil("the chat to go") { pane.history.conversation(id: open) == nil }
+        return (session, other)
+    }
+
+    private func dispatcherChat(_ question: String, in pane: Pane) async throws -> UUID {
+        let session = try await StoredChats.add(question, reply: Self.reply, to: pane.folder)
+        await pane.history.loadConversations()
+        let row = try XCTUnwrap(pane.history.conversations.first { $0.canonicalSessionID == session }?.id)
+        DispatcherConversationController.restore(conversation: pane.manager, chatHistory: pane.history, id: row)
+        try await waitUntil("\(question) on screen") { pane.questions == [question] }
+        return row
     }
 }
