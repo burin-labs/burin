@@ -71,6 +71,7 @@ public final class HarnHostServer: Sendable {
         var lazyLibrarianRegistry: LibrarianRegistry?
         var librarianRegistryFactory: (@Sendable () async -> LibrarianRegistry)?
         var completionReceipt: HarnCompletionReceiptVerdict?
+        var budgetStop: HarnAgentEventBudgetExhausted?
         var pipelineInputKeys: [String]?
     }
 
@@ -117,6 +118,15 @@ public final class HarnHostServer: Sendable {
     /// published on the agent stream. `nil` when the gate never decided.
     public var latestCompletionReceipt: HarnCompletionReceiptVerdict? {
         state.withLock { $0.completionReceipt }
+    }
+
+    /// The numbers behind the session limit this attempt reached.
+    public var latestBudgetStop: HarnAgentEventBudgetExhausted? {
+        state.withLock { $0.budgetStop }
+    }
+
+    func recordBudgetStop(_ stop: HarnAgentEventBudgetExhausted) {
+        state.withLock { $0.budgetStop = stop }
     }
 
     public var latestPipelineInputKeys: [String]? {

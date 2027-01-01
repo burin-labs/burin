@@ -120,6 +120,13 @@
     "resolveExtensions": [
       "go"
     ],
+    "nonTestCommands": [
+      "go build",
+      "go vet",
+      "go fmt",
+      "gofmt",
+      "golangci-lint"
+    ],
     "testCommands": {
       "go": "go test -json ./..."
     },
