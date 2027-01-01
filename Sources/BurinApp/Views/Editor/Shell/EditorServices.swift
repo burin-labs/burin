@@ -79,6 +79,7 @@ final class EditorServices: ObservableObject {
         if let window { ProjectWindows.shared.remove(window) }
         // Nobody can follow or stop a reply whose window is gone.
         if conversation.isProcessing { conversation.cancelCurrentOperation() }
+        terminalTabManager.endAll()
         // Quitting must not ask again about edits just given up, but has to
         // about those nobody was asked about.
         if didAnswerForEdits {
