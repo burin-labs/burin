@@ -174,14 +174,15 @@ fn find_harn_binary_with_environment(
     project_root: &str,
     lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Option<HarnBinary> {
-    // A data-only workspace must never supply the binary this process runs,
-    // so its root drops out of both walks below. `None` rather than an empty
+    // A folder that is not trusted must never supply the binary this process
+    // runs, so its root drops out of both walks below. `None` rather than an empty
     // root: an empty start walks relative paths, which resolve against the
     // working directory, which is that same workspace.
     let project_walk = |parts: &[&str]| {
-        crate::workspace_authority::project_config_readable()
-            .then(|| walk_up(project_root, parts))
-            .flatten()
+        (crate::workspace_authority::project_config_readable()
+            && crate::workspace_trust::allows_project_programs(project_root.as_ref()))
+        .then(|| walk_up(project_root, parts))
+        .flatten()
     };
     if let Some(path) = harn_binary_from_lookup(lookup) {
         return Some(HarnBinary::trusted(path));
@@ -550,6 +551,9 @@ mod tests {
             String::from_utf8(output.stdout).unwrap().trim().to_string()
         };
 
+        let before = find_harn_binary(project.path().to_str().unwrap());
+        assert!(before.is_none_or(|found| found.path() != harn.as_path()));
+        crate::workspace_trust::declare_trusted_for_run(&project.path().to_string_lossy());
         let found = find_harn_binary(project.path().to_str().unwrap()).expect("found");
         assert_eq!(found.path(), harn.as_path());
         assert!(!found.receives_provider_credentials());

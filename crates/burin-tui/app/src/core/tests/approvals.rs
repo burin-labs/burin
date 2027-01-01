@@ -1182,6 +1182,44 @@ fn trust_card_grant_records_the_workspace_and_lifts_the_read_only_guard() {
     );
 }
 
+/// The engine starts limited in a folder that is not trusted, so an answer that
+/// changes trust starts it again. A running turn is stopped only when trust is
+/// taken away.
+#[test]
+fn a_changed_trust_answer_starts_the_engine_again() {
+    let dir = crate::core::tests::canonical_tempdir().unwrap();
+    let env = EnvGuard::new(&["BURIN_TESTING", "BURIN_WORKSPACE_TRUST_PATH"]);
+    env.set("BURIN_TESTING", "1");
+    env.set(
+        "BURIN_WORKSPACE_TRUST_PATH",
+        dir.path().join("workspace-trust.json"),
+    );
+    let root = dir.path().to_string_lossy().into_owned();
+    let answer = |action: &str| {
+        let args = burin_tui_permissions::ActionArgs {
+            action: Some(action.to_string()),
+            ..Default::default()
+        };
+        burin_tui_permissions::run_trust(&root, &args).unwrap();
+    };
+    let restarts = |was_trusted: bool, turn_active: bool| {
+        let mut app = App::new_with_project_root(root.clone());
+        app.session_id = Some("session".to_string());
+        if turn_active {
+            app.active_prompt_id = Some(1);
+        }
+        app.follow_workspace_trust(was_trusted);
+        app.restart_harn_requested
+    };
+    answer("grant");
+    assert!(restarts(false, false), "granted between turns");
+    assert!(!restarts(false, true), "granted during a turn");
+    assert!(!restarts(true, false), "nothing changed");
+    answer("revoke");
+    assert!(restarts(true, true), "taken away during a turn");
+    assert!(!restarts(false, false), "read-only stays read-only");
+}
+
 /// An explicit read-only answer is recorded, as the IDE records it, so the
 /// shared first-run card does not ask again next session. Esc records nothing.
 #[test]

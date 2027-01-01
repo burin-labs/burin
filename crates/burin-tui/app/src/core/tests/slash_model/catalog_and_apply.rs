@@ -79,6 +79,10 @@ fn slash_llama_server_start_runs_configured_launcher() {
 
     let (transport, _req_rx) = ChannelTransport::for_test();
     let mut app = App::new_with_project_root(dir.path().to_string_lossy().into_owned());
+    run_command(&mut app, &transport, "/llama-server start")
+        .expect_err("a launcher in the folder waits for trust");
+    assert!(!capture.exists());
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&app.project_root);
     let notice = run_command(&mut app, &transport, "/llama-server start")
         .expect("llama-server start")
         .expect("notice");

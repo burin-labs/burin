@@ -67,6 +67,8 @@ fn preview_restore_and_undo_refuse_stale_preview_and_preserve_index() {
         ],
     );
     let project = root.path().to_str().unwrap();
+    assert!(run(project, CheckpointAction::Create).is_err());
+    burin_tui_util::workspace_trust::declare_trusted_for_run(project);
     let created = run(project, CheckpointAction::Create).unwrap();
     let id = created["checkpoint"]["id"].as_str().unwrap();
     std::fs::write(&source, "struct After;\n").unwrap();

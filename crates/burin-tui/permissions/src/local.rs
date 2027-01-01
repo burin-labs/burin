@@ -214,9 +214,7 @@ pub fn path_approval_is_remembered_from_paths(
 /// A non-Git workspace has no portable family and retains absolute approvals.
 fn worktree_family(project_root: &str) -> Option<String> {
     let root = std::fs::canonicalize(project_root).ok()?;
-    let output = burin_tui_util::repo_command::repo_command("git")
-        .arg("-C")
-        .arg(&root)
+    let output = burin_tui_util::project_git::project_git(&root)
         .args(["rev-parse", "--show-toplevel", "--git-common-dir"])
         .output()
         .ok()?;

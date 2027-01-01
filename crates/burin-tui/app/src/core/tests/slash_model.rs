@@ -55,6 +55,7 @@ pub(super) fn init_git_repo() -> tempfile::TempDir {
     std::fs::write(dir.path().join("tracked.txt"), "base\n").unwrap();
     git(dir.path(), &["add", "."]);
     git(dir.path(), &["commit", "-q", "-m", "seed"]);
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
     dir
 }
 
