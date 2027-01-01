@@ -40,6 +40,7 @@ final class OllamaCaptionSmokeTests: XCTestCase {
             settings.model = "auto"
             settings.dailySpendCapUSD = 0
         }
+        XCTAssertNotNil(WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root.path))
         let output = await FileBlurbGenerationService.run(projectRoot: root.path, visiblePaths: ["Router.swift"])
         let data = try XCTUnwrap(output?.data(using: .utf8), "native caption service must return its result")
         let report = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])

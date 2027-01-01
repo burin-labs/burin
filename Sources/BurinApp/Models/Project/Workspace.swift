@@ -187,6 +187,8 @@ enum WorkspaceReanchorChange: Equatable {
     case missingWorkspace
     case invalidPath
     case alreadyPrimary
+    /// The user kept the project that is open.
+    case cancelled
     case reanchored
 
     var didChange: Bool {

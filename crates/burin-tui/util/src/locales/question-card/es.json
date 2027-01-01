@@ -2,5 +2,7 @@
   "Question": "Pregunta",
   "Type an answer, Enter send, Esc no answer": "Escribe una respuesta, Enter enviar, Esc sin respuesta",
   "Choose with ↑/↓ or a number, or type an answer, Enter send, Esc no answer": "Elige con ↑/↓ o un número, o escribe una respuesta, Enter enviar, Esc sin respuesta",
-  "Several answers are possible, for example 1, 3.": "Puedes dar varias respuestas, por ejemplo 1, 3."
+  "Several answers are possible, for example 1, 3.": "Puedes dar varias respuestas, por ejemplo 1, 3.",
+  "Type your answer…": "Escribe tu respuesta…",
+  "No answer": "Sin respuesta"
 }

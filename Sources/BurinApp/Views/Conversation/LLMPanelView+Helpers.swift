@@ -200,6 +200,7 @@ extension LLMPanelView {
 
     private func makePaneConversation() -> ConversationManager {
         let paneConversation = ConversationManager(defaults: conversation.userDefaults)
+        paneConversation.windowServices = conversation.windowServices
         paneConversation.configure(apiKey: "", projectRoot: conversation.projectRoot)
         paneConversation.activeFilePath = conversation.activeFilePath
         paneConversation.worktreeInfo = paneWorkspace.isolationTier.usesIndependentWorkspace

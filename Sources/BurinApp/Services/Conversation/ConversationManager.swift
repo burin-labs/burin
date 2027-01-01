@@ -586,6 +586,8 @@ class ConversationManager: ObservableObject {
     nonisolated(unsafe) var markdownPlanHandoffObserverToken: NSObjectProtocol?
     /// Observer token for edits to an active markdown plan.
     nonisolated(unsafe) var markdownPlanEditObserverToken: NSObjectProtocol?
+    /// The window this conversation is in, for the commands it sends itself.
+    weak var windowServices: EditorServices?
     /// The latest Day Plan handed to this conversation. Kept after the run
     /// completes so reopening the sheet shows the final statuses.
     var activeDayPlan: DayPlan?

@@ -282,7 +282,7 @@ extension EditorView {
                 ambientAdvisorLayer
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .togglePerformanceOverlay)) { _ in
+        .onWindowCommand(.togglePerformanceOverlay) { _ in
             setPerformanceOverlay(!showPerformanceOverlay)
         }
         .onReceive(NotificationCenter.default.publisher(for: .ambientAdvisorSettingsDidChange)) { _ in

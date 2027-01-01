@@ -546,10 +546,18 @@ fn render_composer(
             .composer
             .render_masked(frame, area, &placeholder, config)
     } else {
+        let asks = model
+            .approval
+            .is_some_and(|open| open.request.request_id == approval::QUESTION_REQUEST);
+        let placeholder = if asks {
+            "Type your answer…"
+        } else {
+            COMPOSER_PLACEHOLDER
+        };
         model.composer.render(
             frame,
             area,
-            burin_tui_util::localization::translate(COMPOSER_PLACEHOLDER),
+            burin_tui_util::localization::translate(placeholder),
             model.slash_input_known,
             config,
         )

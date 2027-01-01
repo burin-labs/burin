@@ -1049,7 +1049,6 @@
 "Disabled" = "無効";
 "Disables prompt-injection defenses. Only safe for offline sessions with no untrusted inputs and no secrets present." = "プロンプトインジェクション防御を無効にします。未信頼の入力や秘密情報が存在しないオフラインセッションでのみ安全です。";
 "Discard" = "破棄";
-"Discard & Quit" = "破棄して終了";
 "Discard All" = "すべて破棄";
 "Discard Changes" = "変更を破棄";
 "Discard changes" = "変更を破棄";
@@ -1275,7 +1274,7 @@
 "Files: %lld" = "ファイル: %1$lld";
 "Files: %lld, +%lld / -%lld" = "ファイル: %1$lld、+%2$lld / -%3$lld";
 "Fill %lld/%lld" = "%1$lld/%2$lld を入力してください";
-"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day." = "リポジトリの説明の不足を埋めます。既定ではオフです。モデル呼び出しは、プロジェクトごとに 1 日あたり $0.25 までに制限されています。";
+"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model." = "リポジトリの説明の不足を埋めます。既定ではオフです。モデル呼び出しは、プロジェクトごとに 1 日あたり $0.25 までに制限されています。信頼済みのプロジェクトを開くと、ファイル名、パス、短い抜粋が選択したモデルに送られます。";
 "Filter" = "フィルタ";
 "Filter files..." = "ファイルをフィルタ...";
 "Filter locals" = "ローカルをフィルタ";
@@ -1812,6 +1811,7 @@
 "New Terminal Tab" = "新規ターミナルタブ";
 "New approval requests will appear here." = "新しい承認リクエストはここに表示されます。";
 "New chat" = "新しいチャット";
+"Outline" = "アウトライン";
 "Switch conversation" = "会話を切り替え";
 "New file" = "新規ファイル";
 "New name" = "新しい名前";
@@ -2012,7 +2012,6 @@
 "OAuth secret reference" = "OAuth シークレット参照";
 "OK" = "OK";
 "OTLP endpoint:" = "OTLP エンドポイント:";
-"OUTLINE" = "アウトライン";
 "OUTPUT" = "出力";
 "Objective" = "目的";
 "Occurrences" = "出現箇所";
@@ -2731,7 +2730,6 @@
 "Sandboxed" = "サンドボックス化済み";
 "Save" = "保存";
 "Save All" = "すべて保存";
-"Save All & Quit" = "すべて保存して終了";
 "Save File" = "ファイルを保存";
 "Save New File" = "新規ファイルを保存";
 "Save all" = "すべて保存";
@@ -3158,7 +3156,6 @@
 "The default. Reads and edits in this project go ahead on their own. A reviewer model approves routine commands and asks you about anything it will not approve. A project you have not trusted stays read-only." = "デフォルト。 このプロジェクトでの読み取りと編集は自動で進みます。レビュアーモデルが通常のコマンドを承認し、承認できないものについては確認を求めます。信頼していないプロジェクトは、読み取り専用のままです。";
 "The editor is showing detected project values until the saved profile is fixed." = "保存済みプロファイルが修正されるまで、エディタには検出されたプロジェクト値が表示されます。";
 "The editor is showing detected sync paths until the saved manifest is fixed." = "保存済みマニフェストが修正されるまで、エディタには検出された同期パスが表示されます。";
-"The following files have unsaved changes:\n\n%@\n\nDo you want to save them before quitting?" = "次のファイルには未保存の変更があります:\n\n%1$@\n\n終了する前に保存しますか?";
 "The function %@ will rewind to its entry point. Tool calls, file writes, or LLM round-trips already performed in this frame are not undone." = "関数 %1$@ は開始点まで巻き戻されます。このフレーム内で既に実行されたツール呼び出し、ファイル書き込み、または LLM の往復処理は元に戻りません。";
 "The handoff URL could not be created." = "ハンドオフURLを作成できませんでした。";
 "The handoff URL is missing its envelope query parameter." = "ハンドオフURLにenvelopeクエリパラメータがありません。";
@@ -3227,6 +3224,27 @@
 "This project requires the following tools:" = "このプロジェクトには次のツールが必要です:";
 "This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "このプロジェクトの履歴はまだ使用中のため、何も削除されませんでした。少し待ってからもう一度お試しください。";
 "This recording is empty." = "このrecordingは空です。";
+"This name is in use, so it opens under a new one." = "この名前は使用中のため、新しい名前で開きます。";
+"This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back." = "このファイルは別の未保存の変更がある状態で開いています。復元するとそれらは置き換えられますが、「元に戻す」で戻せます。";
+"The file has changed since this copy was made. Restoring replaces the newer text, and Undo brings it back." = "このコピーの作成後にファイルが変更されました。復元すると新しいテキストは置き換えられますが、「元に戻す」で戻せます。";
+"The file changed while saving." = "保存中にファイルが変更されました。";
+"The file changed after the language server read it." = "言語サーバーが読み込んだ後にファイルが変更されました。";
+"Some files were not changed. %@" = "一部のファイルは変更されませんでした。%@";
+"Replaced matches on %lld lines. The results listed %lld, because files have changed since the search." = "%1$lld 行の一致箇所を置換しました。検索後にファイルが変更されたため、検索結果の表示は %2$lld 行でした。";
+"Stop background command" = "バックグラウンドコマンドを停止";
+"You can also continue without a model to try a recorded sample." = "モデルなしで続行し、記録済みのサンプルを試すこともできます。";
+"Burin opens a copy of a small sample project. Your own files stay untouched." = "Burin は小さなサンプルプロジェクトのコピーを開きます。ご自身のファイルには変更を加えません。";
+"Burin will make a live AI request using your privacy choices." = "Burin はプライバシーの選択に従って、実際の AI リクエストを送信します。";
+"If it cannot connect, it will tell you what to do next." = "接続できない場合は、次に行うことをお知らせします。";
+"Burin has no way to reach %@ yet. Save your %@ API key below." = "Burin はまだ %1$@ に接続できません。以下に %2$@ APIキーを保存してください。";
+"(never saved)" = "（一度も保存されていません）";
+"Open Burin Home" = "Burin Home を開く";
+"Session %@" = "セッション %@";
+"Multiple prompt sources match some text. Select a file to inspect it; ambiguous text cannot be edited here." = "一部のテキストが複数のプロンプトのソースと一致します。ファイルを選択して確認してください。元を特定できないテキストはここでは編集できません。";
+"Copy edited text" = "編集したテキストをコピー";
+"Copy edited text (built-in prompts can't be kept yet)" = "編集したテキストをコピー（組み込みプロンプトはまだ保持できません）";
+"its default model" = "デフォルトモデル";
+"Calls after the first edit run live on the recording's model, %@, and are billed like any run, up to your run spending limit. A replay can run for up to 4 hours; you can stop it at any time. When it ends, Burin runs the recording's check command on it." = "最初の編集以降の呼び出しは記録時のモデル（%@）でライブ実行され、通常の実行と同様に、実行ごとの支出上限まで課金されます。再実行は最大4時間かかることがあり、いつでも停止できます。終了すると、Burin は記録のチェックコマンドをその結果に対して実行します。";
 "This recording kept only a fingerprint of the request, not the request itself." = "この記録には、リクエスト自体ではなくリクエストのフィンガープリントのみが保持されています。";
 "This recording's header is invalid." = "このrecordingのヘッダーが無効です。";
 "This removes the encrypted profile and its encryption key from this Mac." = "暗号化されたプロファイルとその暗号化キーをこの Mac から削除します。";
@@ -3810,7 +3828,6 @@
 "Ran live" = "ライブ実行";
 "Not reached" = "未到達";
 "Replay with edits?" = "編集を適用して再実行しますか？";
-"Calls after the first edit run live on your current default model and are billed like any run, with no spending limit. A replay can run for up to 4 hours; you can stop it at any time." = "最初の編集以降の呼び出しは現在のデフォルトモデルでライブ実行され、通常の実行と同様に課金されます（支出上限なし）。再実行は最大4時間かかることがあり、いつでも停止できます。";
 "The replay is saved as a recording that keeps your prompts, the model's replies and every file the agent reads, including any passwords or keys in them. It isn't redacted, so check it before you share it." = "再生は、プロンプト、モデルの応答、エージェントが読み取ったすべてのファイル（含まれるパスワードやキーも含む）を保持する記録として保存されます。墨消しされないため、共有する前に確認してください。";
 "The replay's report isn't available, so which calls came from the recording is unknown." = "再実行のレポートがないため、どの呼び出しが記録から来たかは不明です。";
 "Replay with edits" = "編集して再実行";
@@ -3921,7 +3938,7 @@
 "Live rule diagnostics" = "ルール診断をリアルタイム表示";
 "Run workspace rule packs as inline diagnostics and quick fixes." = "ワークスペースのルールパックを、インライン診断とクイックフィックスとして実行します。";
 "Fill gaps with a model" = "不足分をモデルで補う";
-"Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac." = "オンにするまではオフです。クラウドモデルにはファイルの短い抜粋が送られ、ローカルモデルはこの Mac 上で動作します。";
+"Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac." = "オンにするまではオフです。信頼済みのプロジェクトを開くと、ファイル名、パス、短い抜粋が選択したモデルに送られます。ローカルモデルはこの Mac 上で動作します。";
 "Keep for this project" = "このプロジェクトで保持";
 "Don’t keep" = "保持しない";
 "Not kept yet" = "まだ保持していません";
@@ -3973,3 +3990,8 @@
 "Use a real model" = "実際のモデルを使う";
 "No file with prepared answers is set." = "用意された回答のファイルが設定されていません。";
 "The file with prepared answers is missing." = "用意された回答のファイルが見つかりません。";
+"The assistant is still working" = "アシスタントはまだ作業中です";
+"The reply being written now will stop." = "作成中の返信は停止します。";
+"Stop Reply" = "返信を停止";
+"%@ is open with unsaved changes" = "%1$@ は未保存の変更がある状態で開いています";
+"Choose another name or folder, or cancel and save that file first." = "別の名前またはフォルダを選ぶか、キャンセルして先にそのファイルを保存してください。";

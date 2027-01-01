@@ -39,6 +39,9 @@ struct EditorView: View {
     @State var pendingAddRootRequest: WorkspaceRootMountRequest?
     @State var pendingReanchorRequest: WorkspaceReanchorRequest?
     @State var tabBarOverflows = false
+    /// Whether the run menu gives its "No configuration" text up for the tabs.
+    @State var isRunMenuCompact = false
+    @State var runMenuTextWidth: CGFloat = 0
     @State var projectLandingSuggestions: [String] = []
     /// True while a project open is still running its off-actor scans, so the
     /// landing screen can say so instead of the window looking hung (bc#6610).
@@ -235,6 +238,7 @@ struct EditorView: View {
                 Text("Burin can analyze \(dirDesc) to learn your project's conventions, patterns, and file templates.\n\nEstimated usage: ~\(total) tokens ($\(String(format: "%.3f", cost)))")
             }
         }
+        .environment(\.projectWindowServices, services)
     }
 
     private var editorModeContainer: some View {
@@ -250,15 +254,23 @@ struct EditorView: View {
             documents: openDocuments,
             buttonSpace: services.windowButtonSpace,
             conversation: conversation,
-            didMove: { [weak services] window in services?.window = window }
+            didMove: { [weak services] in services?.window = $0 },
+            mayClose: { [weak services] in services?.mayCloseWindow() ?? true },
+            willClose: { [weak services] in services?.windowWillClose() }
         ))
+        .onAppear {
+            fileSystem.mayLeaveProject = { [weak services = self.services] in
+                services?.mayLeaveProject(keepsReply: $0) ?? true
+            }
+        }
+        .onReceive(openDocuments.renames) { followRename(from: $0.from, to: $0.to) }
         .onReceive(NotificationCenter.default.publisher(for: .settingsDidClose)) { _ in
             checkEnrichmentNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: .layoutPreferenceDidSave)) { _ in
             adoptPanePositions()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .showAbout)) { _ in
+        .onWindowCommand(.showAbout) { _ in
             showAbout = true
         }
     }
@@ -292,7 +304,7 @@ struct EditorView: View {
         .onReceive(NotificationCenter.default.publisher(for: .zoomReset)) { _ in
             themeManager.resetAllFontScales()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openRepoWithHandoff)) { _ in
+        .onWindowCommand(.openRepoWithHandoff) { _ in
             handleOpenHandoffCommandSelection()
         }
     }

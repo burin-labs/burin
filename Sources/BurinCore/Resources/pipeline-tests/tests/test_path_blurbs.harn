@@ -16,6 +16,7 @@ import {
   allowed_path,
   current_path_blurb_hash,
   ignored_paths,
+  paths_to_send,
   refresh_repo_path_blurbs,
 } from "../../pipelines/infra/path-blurbs"
 import {
@@ -29,8 +30,19 @@ import {
   host_fs_cache_invalidate_all,
   host_project_root_reset_cache,
 } from "../../pipelines/lib/host/workspace"
-import { resolve_auto_model_route } from "../../pipelines/lib/runtime/auto-model-ladder"
+import {
+  AutoModelRoute,
+  resolve_auto_model_route,
+} from "../../pipelines/lib/runtime/auto-model-ladder"
 import { GIT_NO_HELPER_OPTIONS } from "../../pipelines/lib/tools/run-policy-read-only"
+
+const FOLDER_TRUSTED: CapabilityFixture = {
+  capability: "session",
+  method: "workspace_trusted",
+  result: true,
+  repeat: true,
+  unregistered_ok: true,
+}
 
 fn path_blurb_project_mocks(
   root: string,
@@ -68,7 +80,7 @@ fn path_blurb_project_mocks(
       line_count: len(stdout.split("\n")),
     },
   }
-  return [project_root, process_exec]
+  return [project_root, process_exec, FOLDER_TRUSTED]
 }
 
 fn with_path_blurb_project(
@@ -117,6 +129,7 @@ fn mock_model_caption_input(paths: list, max_paths: int = 128) -> dict {
     settings: {enabled: true, model: "mock-model", daily_spend_cap_usd: 0.25},
     budget_status: "reserved",
     max_paths: max_paths,
+    repository_above: false,
   }
 }
 
@@ -236,6 +249,7 @@ pipeline test_model_folder_caption_restores_with_shared_freshness_hash(harness: 
         {
           capabilities: [
             {capability: "workspace", method: "project_root", result: root, repeat: true},
+            FOLDER_TRUSTED,
           ],
           llm: [],
         },
@@ -766,8 +780,8 @@ pipeline test_background_provider_failure_requests_delayed_retry(harness: Harnes
   with_temp_dir(
     harness.fs,
     { root ->
-      harness.fs.mkdir(path_join(root, ".git"))
-      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      const initialized = host_process_run(harness, ["git", "init", "-q"], root)
+      assert(initialized.exit_code == 0, "git fixture must initialize: ${initialized.stderr}")
       harness.fs.mkdir(path_join(root, "Sources"))
       harness.fs.write_text(
         path_join(root, "Sources/Widget.swift"),
@@ -778,10 +792,17 @@ pipeline test_background_provider_failure_requests_delayed_retry(harness: Harnes
         {local: {healthy: false}, cloud: [{provider: "openrouter", model: "mock-model"}]},
       )
       assert(route?.provider == "openrouter", "fixture needs a model route")
-      with_path_blurb_project(
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      with_scenario(
         harness,
-        root,
-        "Sources/Widget.swift\n",
+        {
+          capabilities: [
+            {capability: "workspace", method: "project_root", result: root, repeat: true},
+            FOLDER_TRUSTED,
+          ],
+          llm: [],
+        },
         { _ ->
           const first_batch = next_background_path_blurb_batch(
             harness,
@@ -843,8 +864,8 @@ pipeline test_background_reconciles_parent_and_child_across_pages(harness: Harne
   with_temp_dir(
     harness.fs,
     { root ->
-      harness.fs.mkdir(path_join(root, ".git"))
-      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      const initialized = host_process_run(harness, ["git", "init", "-q"], root)
+      assert(initialized.exit_code == 0, "git fixture must initialize: ${initialized.stderr}")
       harness.fs.mkdir(path_join(root, "folder"))
       harness.fs.write_text(path_join(root, "folder/child.txt"), "plain fixture content\n")
       const route = resolve_auto_model_route(
@@ -858,47 +879,7 @@ pipeline test_background_reconciles_parent_and_child_across_pages(harness: Harne
         {
           capabilities: [
             {capability: "workspace", method: "project_root", result: root, repeat: true},
-            {
-              capability: "process",
-              method: "exec",
-              when: {
-                mode: "argv",
-                argv: ["git"] + GIT_NO_HELPER_OPTIONS + ["ls-files", "-z", "--cached"],
-              },
-              result: {exit_code: 0, stdout: "folder/child.txt\0"},
-              repeat: true,
-            },
-            {
-              capability: "process",
-              method: "exec",
-              when: {
-                mode: "argv",
-                argv: ["git"] + GIT_NO_HELPER_OPTIONS
-                  + ["ls-files", "-z", "--others", "--exclude-standard"],
-              },
-              result: {exit_code: 0, stdout: ""},
-              repeat: true,
-            },
-            {
-              capability: "process",
-              method: "exec",
-              when: {
-                mode: "argv",
-                argv: ["git"] + GIT_NO_HELPER_OPTIONS + ["check-ignore", "--", "folder"],
-              },
-              result: {exit_code: 1, stdout: ""},
-              repeat: true,
-            },
-            {
-              capability: "process",
-              method: "exec",
-              when: {
-                mode: "argv",
-                argv: ["git"] + GIT_NO_HELPER_OPTIONS + ["check-ignore", "--", "folder/child.txt"],
-              },
-              result: {exit_code: 1, stdout: ""},
-              repeat: true,
-            },
+            FOLDER_TRUSTED,
           ],
           llm: [],
         },
@@ -1015,7 +996,10 @@ pipeline test_model_fills_only_the_repo_gap(harness: Harness) {
   with_scenario(
     harness,
     {
-      capabilities: [{capability: "workspace", method: "project_root", result: root}],
+      capabilities: [
+        {capability: "workspace", method: "project_root", result: root},
+        FOLDER_TRUSTED,
+      ],
       llm: [
         llm_text(
           "{\"blurb\":\"Controls optional file tree caption generation and its daily budget.\"}",
@@ -1126,7 +1110,10 @@ pipeline test_new_child_waits_for_parent_context_without_extra_first_pass_spend(
   with_scenario(
     harness,
     {
-      capabilities: [{capability: "workspace", method: "project_root", result: root}],
+      capabilities: [
+        {capability: "workspace", method: "project_root", result: root},
+        FOLDER_TRUSTED,
+      ],
       llm: [
         llm_text("{\"blurb\":\"A macOS app icon image in the asset catalog.\"}"),
         llm_text("{\"blurb\":\"The macOS app icon set with its image sizes.\"}"),
@@ -1194,7 +1181,13 @@ pipeline test_exhausted_cloud_budget_still_records_served_local_caption(harness:
   )
   with_scenario(
     harness,
-    {capabilities: [{capability: "workspace", method: "project_root", result: root}], llm: []},
+    {
+      capabilities: [
+        {capability: "workspace", method: "project_root", result: root},
+        FOLDER_TRUSTED,
+      ],
+      llm: [],
+    },
     { _ ->
       with_llm_script(
         harness.llm,
@@ -1229,7 +1222,13 @@ pipeline test_exhausted_cloud_budget_still_records_served_local_caption(harness:
   assert(cloud_route?.provider == "openrouter", "negative control resolves to cloud")
   with_scenario(
     harness,
-    {capabilities: [{capability: "workspace", method: "project_root", result: root}], llm: []},
+    {
+      capabilities: [
+        {capability: "workspace", method: "project_root", result: root},
+        FOLDER_TRUSTED,
+      ],
+      llm: [],
+    },
     { _ ->
       with_llm_script(
         harness.llm,
@@ -1262,7 +1261,10 @@ pipeline test_folder_caption_tracks_child_captions_across_batches(harness: Harne
   with_scenario(
     harness,
     {
-      capabilities: [{capability: "workspace", method: "project_root", result: root}],
+      capabilities: [
+        {capability: "workspace", method: "project_root", result: root},
+        FOLDER_TRUSTED,
+      ],
       llm: [
         llm_text("{\"blurb\":\"A folder containing platform application icon resources.\"}"),
         llm_text("{\"blurb\":\"The square PNG application icon used by the app.\"}"),
@@ -1298,4 +1300,144 @@ pipeline test_folder_caption_tracks_child_captions_across_batches(harness: Harne
     },
   )
   return nil
+}
+
+pipeline test_git_is_asked_only_about_paths_it_can_answer_for(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const git = { words -> return host_process_run(harness, ["git"] + words, root) }
+      assert_eq(git(["init", "-q"]).exit_code, 0)
+      for folder in ["sub", "real"] {
+        harness.fs.mkdir(path_join(root, folder))
+        harness.fs.write_text(path_join(root, "${folder}/a.md"), "text\n")
+      }
+      harness.fs.write_text(path_join(root, "sub/.git"), "gitdir: ../elsewhere\n")
+      harness.fs.write_text(path_join(root, ".gitignore"), "ignored*\n")
+      const entry = "160000,${"1" * 40},sub"
+      assert_eq(git(["update-index", "--add", "--cacheinfo", entry]).exit_code, 0)
+      assert_eq(host_process_run(harness, ["ln", "-s", "real", "link"], root).exit_code, 0)
+      for refused in ["sub/a.md", "link/a.md"] {
+        assert_eq(
+          git(["check-ignore", refused, "ignored.md"]).exit_code,
+          128,
+          "control: ${refused}",
+        )
+      }
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "workspace", method: "project_root", result: root, repeat: true},
+          ],
+          llm: [],
+        },
+        { _ ->
+          const paths = ["sub/a.md", "link/a.md", "ignored \"ü\".md", "real/a.md", "sub"]
+          const answer = ignored_paths(harness, root, paths)
+          assert(answer.ok, json_stringify(answer))
+          assert_eq(keys(answer.ignored), ["ignored \"ü\".md"])
+          assert_eq(keys(answer.unanswered).sorted(), ["link/a.md", "sub/a.md"])
+          assert_eq(
+            keys(paths_to_send(harness, root, paths, false).paths).sorted(),
+            ["real/a.md", "sub"],
+          )
+        },
+      )
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+    },
+  )
+}
+
+/**
+ * Model requests of one pass over three files, given the host's trust answers and Git's exit code.
+ */
+fn requests_of_a_pass(
+  harness: Harness,
+  trust: list,
+  git_exit: int,
+  above: bool?,
+  answer: string,
+) -> int {
+  return with_temp_dir(
+    harness.fs,
+    { root ->
+      const names = ["a.txt", "b.txt", "c.txt"]
+      for name in names {
+        harness.fs.write_text(path_join(root, name), "fixture ${harness.random.uuid()}\n")
+      }
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      const answers = trust.map({ value -> FOLDER_TRUSTED + {result: value, repeat: false} })
+      const count = with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "workspace", method: "project_root", result: root, repeat: true},
+            {
+              capability: "process",
+              method: "exec",
+              repeat: true,
+              result: {exit_code: git_exit, success: git_exit == 0, stdout: "", stderr: ""},
+            },
+          ]
+            + answers
+            + [FOLDER_TRUSTED + {result: false}],
+          llm: [],
+        },
+        { _ ->
+          return with_llm_script(
+            harness.llm,
+            (1..=12).map({ _ -> llm_text(answer) }).to_list(),
+            { _ ->
+              const input = mock_model_caption_input(
+                names.map({ name -> {path: name, kind: "file"} }),
+              )
+              fill_model_path_blurbs_with_route(
+                harness,
+                input + {repository_above: above},
+                AutoModelRoute {provider: "mock", model: "mock-model", is_local: true},
+              )
+              return len(harness.llm.mock_calls())
+            },
+          )
+        },
+      )
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      return count
+    },
+  )
+}
+
+pipeline test_a_pass_sends_only_while_trusted_and_ignore_rules_are_known(harness: Harness) {
+  const caption = "{\"blurb\":\"A plain file of the made-up fixture.\"}"
+  const always = (1..=20).map({ _ -> true }).to_list()
+  assert_eq(
+    requests_of_a_pass(harness, always, 128, false, caption),
+    3,
+    "control: one request a file",
+  )
+  assert_eq(requests_of_a_pass(harness, [], 128, false, caption), 0, "never trusted")
+  assert_eq(
+    requests_of_a_pass(harness, [true, true], 128, false, caption),
+    1,
+    "trust ends after one file",
+  )
+  assert_eq(requests_of_a_pass(harness, always, 128, false, "no caption"), 9, "control: asks again")
+  assert_eq(
+    requests_of_a_pass(harness, [true, true], 128, false, "no caption"),
+    1,
+    "trust ends before asking again",
+  )
+  assert_eq(
+    requests_of_a_pass(harness, always, 128, true, caption),
+    0,
+    "Git can't read the repository above",
+  )
+  assert_eq(requests_of_a_pass(harness, always, 128, nil, caption), 0, "the host didn't say")
+  assert_eq(requests_of_a_pass(harness, always, 1, true, caption), 3, "control: Git answers")
 }

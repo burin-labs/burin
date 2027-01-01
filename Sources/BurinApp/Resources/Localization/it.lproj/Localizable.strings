@@ -1049,7 +1049,6 @@
 "Disabled" = "Disabilitato";
 "Disables prompt-injection defenses. Only safe for offline sessions with no untrusted inputs and no secrets present." = "Disabilita le difese contro le prompt injection. Sicuro solo per sessioni offline senza input non attendibili e senza segreti presenti.";
 "Discard" = "Scarta";
-"Discard & Quit" = "Scarta e chiudi";
 "Discard All" = "Scarta tutto";
 "Discard Changes" = "Scarta le modifiche";
 "Discard changes" = "Scarta le modifiche";
@@ -1275,7 +1274,7 @@
 "Files: %lld" = "File: %1$lld";
 "Files: %lld, +%lld / -%lld" = "File: %1$lld, +%2$lld / -%3$lld";
 "Fill %lld/%lld" = "Compila %1$lld/%2$lld";
-"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day." = "Completa le lacune nelle descrizioni del repository. Disattivato per impostazione predefinita; le chiamate al modello sono limitate a $0.25 per progetto al giorno.";
+"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model." = "Completa le lacune nelle descrizioni del repository. Disattivato per impostazione predefinita; le chiamate al modello sono limitate a $0.25 per progetto al giorno. Quando apri un progetto attendibile, nomi dei file, percorsi e brevi estratti vengono inviati al modello scelto.";
 "Filter" = "Filtra";
 "Filter files..." = "Filtra file...";
 "Filter locals" = "Filtra locali";
@@ -1812,6 +1811,7 @@
 "New Terminal Tab" = "Nuova scheda del terminale";
 "New approval requests will appear here." = "Le nuove richieste di approvazione appariranno qui.";
 "New chat" = "Nuova chat";
+"Outline" = "Struttura";
 "Switch conversation" = "Cambia conversazione";
 "New file" = "Nuovo file";
 "New name" = "Nuovo nome";
@@ -2012,7 +2012,6 @@
 "OAuth secret reference" = "Riferimento al segreto OAuth";
 "OK" = "OK";
 "OTLP endpoint:" = "Endpoint OTLP:";
-"OUTLINE" = "STRUTTURA";
 "OUTPUT" = "OUTPUT";
 "Objective" = "Obiettivo";
 "Occurrences" = "Occorrenze";
@@ -2731,7 +2730,6 @@
 "Sandboxed" = "In ambiente isolato";
 "Save" = "Salva";
 "Save All" = "Salva tutto";
-"Save All & Quit" = "Salva tutto e esci";
 "Save File" = "Salva file";
 "Save New File" = "Salva nuovo file";
 "Save all" = "Salva tutto";
@@ -3158,7 +3156,6 @@
 "The default. Reads and edits in this project go ahead on their own. A reviewer model approves routine commands and asks you about anything it will not approve. A project you have not trusted stays read-only." = "Il predefinito. Le letture e le modifiche in questo progetto procedono automaticamente. Un modello revisore approva i comandi di routine e ti chiede conferma per tutto ciò che non approverà. Un progetto di cui non ti fidi rimane in sola lettura.";
 "The editor is showing detected project values until the saved profile is fixed." = "L'editor mostra i valori del progetto rilevati finché il profilo salvato non viene corretto.";
 "The editor is showing detected sync paths until the saved manifest is fixed." = "L'editor mostra i percorsi di sincronizzazione rilevati finché il manifest salvato non viene corretto.";
-"The following files have unsaved changes:\n\n%@\n\nDo you want to save them before quitting?" = "I seguenti file hanno modifiche non salvate:\n\n%1$@\n\nVuoi salvarli prima di uscire?";
 "The function %@ will rewind to its entry point. Tool calls, file writes, or LLM round-trips already performed in this frame are not undone." = "La funzione %1$@ tornerà al suo punto di ingresso. Le chiamate agli strumenti, le scritture dei file o i round-trip LLM già eseguiti in questo frame non vengono annullati.";
 "The handoff URL could not be created." = "Non è stato possibile creare l'URL di handoff.";
 "The handoff URL is missing its envelope query parameter." = "L’URL di handoff non contiene il parametro di query envelope.";
@@ -3227,6 +3224,27 @@
 "This project requires the following tools:" = "Questo progetto richiede i seguenti strumenti:";
 "This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "La cronologia di questo progetto è ancora in uso, quindi non è stato eliminato nulla. Attendi un momento e riprova.";
 "This recording is empty." = "Questa registrazione è vuota.";
+"This name is in use, so it opens under a new one." = "Questo nome è già in uso, quindi il file si apre con un nome nuovo.";
+"This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back." = "Questo file è aperto con altre modifiche non salvate. Il ripristino le sostituisce, e con Annulla puoi recuperarle.";
+"The file has changed since this copy was made. Restoring replaces the newer text, and Undo brings it back." = "Il file è cambiato dopo la creazione di questa copia. Il ripristino sostituisce il testo più recente, e con Annulla puoi recuperarlo.";
+"The file changed while saving." = "Il file è cambiato durante il salvataggio.";
+"The file changed after the language server read it." = "Il file è cambiato dopo che il server linguistico lo ha letto.";
+"Some files were not changed. %@" = "Alcuni file non sono stati modificati. %@";
+"Replaced matches on %lld lines. The results listed %lld, because files have changed since the search." = "Corrispondenze sostituite in %1$lld righe. I risultati ne elencavano %2$lld, perché alcuni file sono cambiati dopo la ricerca.";
+"Stop background command" = "Interrompi comando in background";
+"You can also continue without a model to try a recorded sample." = "Puoi anche continuare senza un modello per provare un esempio registrato.";
+"Burin opens a copy of a small sample project. Your own files stay untouched." = "Burin apre una copia di un piccolo progetto di esempio. I tuoi file restano intatti.";
+"Burin will make a live AI request using your privacy choices." = "Burin invierà una richiesta reale all’IA rispettando le tue scelte sulla privacy.";
+"If it cannot connect, it will tell you what to do next." = "Se non riesce a connettersi, ti dirà cosa fare.";
+"Burin has no way to reach %@ yet. Save your %@ API key below." = "Burin non può ancora raggiungere %1$@. Salva qui sotto la tua chiave API %2$@.";
+"(never saved)" = "(mai salvato)";
+"Open Burin Home" = "Apri Home di Burin";
+"Session %@" = "Sessione %@";
+"Multiple prompt sources match some text. Select a file to inspect it; ambiguous text cannot be edited here." = "Una parte del testo corrisponde a più fonti di prompt. Seleziona un file per esaminarlo; il testo ambiguo non si può modificare qui.";
+"Copy edited text" = "Copia testo modificato";
+"Copy edited text (built-in prompts can't be kept yet)" = "Copia testo modificato (i prompt integrati non si possono ancora conservare)";
+"its default model" = "il suo modello predefinito";
+"Calls after the first edit run live on the recording's model, %@, and are billed like any run, up to your run spending limit. A replay can run for up to 4 hours; you can stop it at any time. When it ends, Burin runs the recording's check command on it." = "Le chiamate dopo la prima modifica vengono eseguite dal vivo sul modello della registrazione (%@) e sono addebitate come qualsiasi esecuzione, fino al tuo limite di spesa per esecuzione. Una ripetizione può durare fino a 4 ore; puoi interromperla in qualsiasi momento. Al termine, Burin esegue su di essa il comando di controllo della registrazione.";
 "This recording kept only a fingerprint of the request, not the request itself." = "Questa registrazione ha conservato solo un'impronta della richiesta, non la richiesta stessa.";
 "This recording's header is invalid." = "L’intestazione di questa registrazione non è valida.";
 "This removes the encrypted profile and its encryption key from this Mac." = "Questo rimuove dal Mac il profilo crittografato e la sua chiave di crittografia.";
@@ -3810,7 +3828,6 @@
 "Ran live" = "Dal vivo";
 "Not reached" = "Non raggiunta";
 "Replay with edits?" = "Ripetere con le modifiche?";
-"Calls after the first edit run live on your current default model and are billed like any run, with no spending limit. A replay can run for up to 4 hours; you can stop it at any time." = "Le chiamate dopo la prima modifica vengono eseguite dal vivo con il tuo modello predefinito attuale e fatturate come qualsiasi esecuzione, senza limite di spesa. Una ripetizione può durare fino a 4 ore; puoi fermarla in qualsiasi momento.";
 "The replay is saved as a recording that keeps your prompts, the model's replies and every file the agent reads, including any passwords or keys in them. It isn't redacted, so check it before you share it." = "La riproduzione viene salvata come registrazione che conserva i tuoi prompt, le risposte del modello e ogni file letto dall'agente, comprese eventuali password o chiavi al loro interno. Non viene oscurata, quindi controllala prima di condividerla.";
 "The replay's report isn't available, so which calls came from the recording is unknown." = "Il resoconto della ripetizione non è disponibile, quindi non si sa quali chiamate provenissero dalla registrazione.";
 "Replay with edits" = "Ripeti con le modifiche";
@@ -3921,7 +3938,7 @@
 "Live rule diagnostics" = "Diagnostica delle regole in tempo reale";
 "Run workspace rule packs as inline diagnostics and quick fixes." = "Esegue i pacchetti di regole dello spazio di lavoro come diagnostica in linea e correzioni rapide.";
 "Fill gaps with a model" = "Colma le lacune con un modello";
-"Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac." = "Disattivato finché non lo attivi. I modelli cloud ricevono brevi estratti dei file; i modelli locali restano su questo Mac.";
+"Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac." = "Disattivato finché non lo attivi. Quando apri un progetto attendibile, nomi dei file, percorsi e brevi estratti vengono inviati al modello scelto. I modelli locali restano su questo Mac.";
 "Keep for this project" = "Mantieni per questo progetto";
 "Don’t keep" = "Non mantenere";
 "Not kept yet" = "Non ancora mantenuta";
@@ -3973,3 +3990,8 @@
 "Use a real model" = "Usa un modello reale";
 "No file with prepared answers is set." = "Nessun file con risposte preparate è impostato.";
 "The file with prepared answers is missing." = "Il file con le risposte preparate non è presente.";
+"The assistant is still working" = "L’assistente è ancora al lavoro";
+"The reply being written now will stop." = "La risposta in corso di scrittura verrà interrotta.";
+"Stop Reply" = "Interrompi risposta";
+"%@ is open with unsaved changes" = "%1$@ è aperto con modifiche non salvate";
+"Choose another name or folder, or cancel and save that file first." = "Scegli un altro nome o un’altra cartella, oppure annulla e salva prima quel file.";
