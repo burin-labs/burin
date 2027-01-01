@@ -298,7 +298,7 @@ extension NativeCodeEditorView.Coordinator {
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, let textView = self.textView, takesCommands else { return }
+                    guard let self, let textView = self.textView, self.takesCommands else { return }
                     let selectedRange = textView.selectedRange()
                     guard selectedRange.length > 0 else { return }
                     let selection = (textView.string as NSString).substring(with: selectedRange)
@@ -323,7 +323,7 @@ extension NativeCodeEditorView.Coordinator {
             ) { [weak self] notification in
                 let targetPath = notification.userInfo?["filePath"] as? String
                 MainActor.assumeIsolated {
-                    guard let self, let textView = self.textView, takesCommands else { return }
+                    guard let self, let textView = self.textView, self.takesCommands else { return }
                     if let targetPath, targetPath != self.filePath { return }
                     let selectedRange = textView.selectedRange()
                     guard selectedRange.length > 0 else { return }
@@ -360,7 +360,7 @@ extension NativeCodeEditorView.Coordinator {
             ) { [weak self] notification in
                 let code = notification.userInfo?["code"] as? String
                 MainActor.assumeIsolated {
-                    guard let self, let textView, let code, takesCommands else { return }
+                    guard let self, let textView = self.textView, let code, self.takesCommands else { return }
                     let selectedRange = textView.selectedRange()
                     guard selectedRange.length > 0 else { return }
                     if textView.shouldChangeText(in: selectedRange, replacementString: code) {
@@ -379,7 +379,7 @@ extension NativeCodeEditorView.Coordinator {
             ) { [weak self] notification in
                 let code = notification.userInfo?["code"] as? String
                 MainActor.assumeIsolated {
-                    guard let self, let textView, let code, takesCommands else { return }
+                    guard let self, let textView = self.textView, let code, self.takesCommands else { return }
                     let insertionPoint = NSRange(location: textView.selectedRange().location, length: 0)
                     if textView.shouldChangeText(in: insertionPoint, replacementString: code) {
                         textView.replaceCharacters(in: insertionPoint, with: code)
