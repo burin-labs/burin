@@ -1,6 +1,8 @@
 "Trust this folder to use Git here." = "여기서 Git을 사용하려면 이 폴더를 신뢰하세요.";
 "Trust this folder to run its code." = "코드를 실행하려면 이 폴더를 신뢰하세요.";
 "Burin stopped this reply because the folder is no longer trusted." = "폴더를 더 이상 신뢰하지 않으므로 Burin이 이 답변을 중지했습니다.";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "Burin이 작업하는 동안 %@의 코드가 변경되었습니다. 바뀐 내용은 없습니다.";
+"Open %@ to accept this edit. Nothing was replaced." = "이 편집을 수락하려면 %@ 파일을 여세요. 바뀐 내용은 없습니다.";
 "A server it started in the background may still be running." = "백그라운드에서 시작한 서버가 아직 실행 중일 수 있습니다.";
 "Code intelligence is off until you trust it." = "신뢰할 때까지 코드 지원이 꺼져 있습니다.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "에이전트 질문, 승인, 완료되거나 실패하거나 놓친 워크플로 세션이 여기에 표시됩니다.";
