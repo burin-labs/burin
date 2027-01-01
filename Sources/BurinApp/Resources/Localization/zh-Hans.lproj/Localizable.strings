@@ -41,12 +41,7 @@
 "%@ (%@) — %@" = "%1$@ (%2$@) — %3$@";
 "%@ (%@), %@" = "%1$@ (%2$@), %3$@";
 "%@ (%@), %@, %@ token context" = "%1$@ (%2$@)，%3$@，%4$@ token 上下文";
-"%@ (installed)" = "%1$@（已安装）";
-"%@ (installed, failed verification)" = "%1$@（已安装，验证失败）";
-"%@ (installed, verified)" = "%1$@（已安装，已验证）";
 "%@ (need %@)" = "%1$@（需要 %2$@）";
-"%@ (not installed)" = "%1$@（未安装）";
-"%@ (not installed, gated)" = "%1$@（未安装，受限）";
 "%@ (⌘⇧T)" = "%1$@ (⌘⇧T)";
 "%@ - %lld matches" = "%1$@ - %2$lld 个匹配";
 "%@ -> %@" = "%1$@ -> %2$@";
@@ -256,7 +251,6 @@
 "A set time" = "设置时间";
 "A turn fails" = "一轮失败";
 "A turn finishes" = "一轮完成";
-"A verified neural model is installed but not selected as the active preference. Local ML uses the built-in heuristic classifier with Spotlight framing until you choose an installed verified model as Active." = "已安装一个已验证的神经模型，但未选为当前首选。Local ML 会在你选择已安装的已验证模型作为“活动”之前，使用内置启发式分类器并结合 Spotlight 分帧。";
 "A2A hop" = "A2A 跳转";
 "AGENTS.md" = "AGENTS.md";
 "AI" = "AI";
@@ -273,7 +267,6 @@
 "About" = "关于";
 "About Burin Code" = "关于 Burin Code";
 "Accept" = "接受";
-"Accept %@ and Install" = "接受 %1$@ 并安装";
 "Accept & save to .burin/context-packs" = "接受并保存到 .burin/context-packs";
 "Accept & save to repo" = "接受并保存到仓库";
 "Accept A" = "接受 A";
@@ -311,7 +304,6 @@
 "Active" = "活动";
 "Active (%lld)" = "活跃（%1$lld）";
 "Active / cap" = "活动 / 上限";
-"Active model" = "当前模型";
 "Active session" = "当前会话";
 "Activity" = "活动";
 "Activity only" = "仅活动";
@@ -1184,7 +1176,7 @@
 "Event" = "事件";
 "Event %@" = "事件 %1$@";
 "Events" = "事件";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection - the built-in heuristic by default, or a neural model you download with `harn guard install`. A flagged score also gates injection->write attacks." = "除了 Spotlight 外，还包含一个按行标记不受信任内容的设备端分类器，以获得最强分帧效果——默认使用内置启发式方法，或者使用你通过 `harn guard install` 下载的神经模型。被标记的分数也会阻止注入->写入攻击。";
+"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "除了 Spotlight 的全部功能外，还包含一个设备端分类器，使用内置启发式方法评估不受信任内容的注入风险。被标记的分数也会阻止注入->写入攻击。";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "除了 Spotlight 外，还会对不受信任内容进行逐行标记，以获得最强的分帧效果。";
 "Evidence" = "证据";
 "Evidence gap, %@" = "证据缺口，%1$@";
@@ -1542,7 +1534,6 @@
 "Install extension “%@”?" = "安装扩展“%1$@”？";
 "Install failed: %@" = "安装失败：%1$@";
 "Install for repo" = "为仓库安装";
-"Install guard model?" = "安装守护模型？";
 "Install third-party extension?" = "安装第三方扩展？";
 "Installed" = "已安装";
 "Installed %@ successfully." = "已成功安装 %1$@。";
@@ -1692,7 +1683,7 @@
 "Manage Worktrees" = "管理工作树";
 "Manage Worktrees..." = "管理工作树...";
 "Manage personas..." = "管理人格...";
-"Optional on-device models that check web pages and MCP tool results for instructions aimed at the agent. Used when Prompt-injection defense is set to Local ML." = "可选的设备端模型，用于检查网页和 MCP 工具结果中是否含有针对代理的指令。提示注入防护设为本地 ML 时使用。";
+"Chats don't use these models yet, so none can be installed here." = "聊天尚未使用这些模型，因此无法在此安装。";
 "Manifest" = "清单";
 "Manifest default (%@)" = "清单默认值（%1$@）";
 "Manifest file" = "清单文件";
@@ -1805,12 +1796,6 @@
 "Needs review" = "需要审核";
 "Needs setup" = "需要设置";
 "Needs setup." = "需要设置。";
-"Neural guard model is active for Local ML scoring; Spotlight framing still applies." = "神经防护模型已激活，用于 Local ML 评分；Spotlight 分帧仍然适用。";
-"Model checking is ready" = "模型检查已就绪";
-"Neural runtime companion is not bundled. Local ML uses the built-in heuristic classifier with Spotlight framing until a verified model and neural companion are available." = "神经运行时伴随组件未打包。Local ML 会在验证过的模型和神经伴随组件可用之前，使用内置启发式分类器并结合 Spotlight 分帧。";
-"Model checking is turned off" = "模型检查已关闭";
-"Neural runtime is disabled. Local ML uses the built-in heuristic classifier with Spotlight framing until the neural runtime flag is enabled and a verified model is installed." = "神经运行时已禁用。Local ML 会在启用神经运行时标志并安装已验证模型之前，使用内置启发式分类器并结合 Spotlight 分帧。";
-"Model checking isn't included in this build" = "此版本未包含模型检查";
 "Never" = "从不";
 "Never refreshed" = "从未刷新";
 "New" = "新建";
@@ -1978,7 +1963,6 @@
 "No usable installed model was found. Install a model or choose another provider." = "未找到可用的已安装模型。请安装一个模型或选择其他提供商。";
 "No variables" = "没有变量";
 "No variables in this conversation" = "此对话中没有变量";
-"No verified installed neural model is available. Local ML uses the built-in heuristic classifier with Spotlight framing until you install and verify a model." = "没有可用的已安装已验证神经模型。Local ML 会在你安装并验证模型之前，使用内置启发式分类器并结合 Spotlight 分帧。";
 "No widget runtimes" = "没有小组件运行时";
 "No worker queues have pending local jobs." = "没有工作队列有待处理的本地任务。";
 "No workflow notifications" = "没有工作流通知";
@@ -2284,7 +2268,6 @@
 "Port" = "端口";
 "Pre-flight" = "预检";
 "Predicate" = "谓词";
-"Preferred model after installation" = "安装后的首选模型";
 "Preparing dictation" = "正在准备听写";
 "Preparing the on-device model… titles use the cloud until it's ready." = "正在准备设备上的模型……标题在其就绪前将使用云端。";
 "Prerequisites" = "先决条件";

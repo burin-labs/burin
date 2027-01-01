@@ -83,8 +83,11 @@ bindings: host-core
 swift-packages:
 	swift package resolve
 
-swift-build: host-core
+# The app runs every chat on Burin's own program, and looks for it beside
+# itself as `burin-cli`.
+swift-build: host-core tui-binary
 	$(SLOT) swift build $(SWIFT_LINK) $(ARGS)
+	ln -f $(TUI)/target/debug/burin "$$(swift build --show-bin-path $(ARGS))/burin-cli"
 
 tui-binary:
 	cd $(TUI) && $(SLOT) cargo build --locked -p burin-tui-app --bin burin

@@ -283,6 +283,7 @@ fn main() -> Result<()> {
     // no profile (bc#8381). Intercepted here for the same reason `headless`
     // is: the interactive parser would reject the subcommand.
     if let Some(request) = acp_serve_request(std::env::args())? {
+        request.require_same_version(burin_tui_app::build_info::version())?;
         burin_tui_util::mutation_receipt::declare_invocation("ide", "");
         let engine_config =
             burin_tui_engine::EngineConfig::from_process_with_budget_sandbox_profile_and_mode(

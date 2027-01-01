@@ -55,8 +55,7 @@ struct SecurityModePicker: View {
         case .localMl:
             return String(localized: """
             Everything in Spotlight, plus an on-device classifier that scores untrusted content for \
-            injection - the built-in heuristic by default, or a neural model you download with \
-            `harn guard install`. A flagged score also gates injection->write attacks.
+            injection with a built-in heuristic. A flagged score also gates injection->write attacks.
             """)
         case .off:
             return String(localized: """

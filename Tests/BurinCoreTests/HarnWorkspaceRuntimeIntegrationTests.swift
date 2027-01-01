@@ -344,7 +344,7 @@ final class HarnWorkspaceRuntimeIntegrationTests: XCTestCase {
     }
 
     private func requireIDELauncher() throws -> HarnRuntimeLauncher {
-        let launcher = HarnVMBridge.findRuntimeLauncher(config: HarnVMConfig())
+        let launcher = HarnVMBridge.findRuntimeLauncher()
         _ = try SubprocessIntegrationTestSupport.requireResolved(launcher?.binaryPath, named: "IDE runtime")
         return try XCTUnwrap(launcher)
     }
