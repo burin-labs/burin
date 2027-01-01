@@ -1,6 +1,8 @@
 "Trust this folder to use Git here." = "Autorizza questa cartella per usare Git qui.";
 "Trust this folder to run its code." = "Autorizza questa cartella per eseguirne il codice.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin ha interrotto questa risposta perché la cartella non è più attendibile.";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "Il codice in %@ è cambiato mentre Burin lavorava. Non è stato sostituito nulla.";
+"Open %@ to accept this edit. Nothing was replaced." = "Apri %@ per accettare questa modifica. Non è stato sostituito nulla.";
 "A server it started in the background may still be running." = "Un server avviato in background potrebbe essere ancora in esecuzione.";
 "Code intelligence is off until you trust it." = "L'assistenza al codice è disattivata finché non la autorizzi.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Le domande degli agenti, le approvazioni e le sessioni di workflow completate, fallite o mancate appariranno qui.";
@@ -298,7 +300,6 @@
 "Accepting…" = "Accettazione in corso…";
 "Accessibility" = "Accessibilità";
 "Accessibility needs" = "Esigenze di accessibilità";
-"Account" = "Account";
 "Acknowledgements" = "Ringraziamenti";
 "Act auto" = "Azione automatica";
 "Act with approval" = "Agisci con approvazione";
@@ -373,8 +374,6 @@
 "Agent tokens" = "Token dell'agente";
 "Agent transcript" = "Trascrizione dell'agente";
 "Agent-first mode" = "Modalità agente-first";
-"Agents off" = "Agenti disattivati";
-"Agents ready" = "Agenti pronti";
 "Agents will populate this timeline as they make autonomy decisions." = "Gli agenti popoleranno questa timeline man mano che prendono decisioni di autonomia.";
 "All" = "Tutto";
 "All (%lld)" = "Tutti (%1$lld)";
@@ -812,7 +811,6 @@
 "Connect or run an MCP server, then refresh the catalog." = "Connetti o esegui un server MCP, quindi aggiorna il catalogo.";
 "Connect to this Burin server?" = "Connettersi a questo server Burin?";
 "Connected" = "Connesso";
-"Connected agents: %lld" = "Agenti connessi: %1$lld";
 "Connected as %@" = "Connesso come %1$@";
 "Connected locally" = "Connesso localmente";
 "Connecting..." = "Connessione in corso...";
@@ -2313,7 +2311,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "La privacy è consentita; questo non conferma che il modello sia raggiungibile.";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "Privacy: i prompt dei suggerimenti vengono inviati a %1$@; consulta la policy sui dati del provider.";
 "Privacy: suggestions stay on this machine." = "Privacy: i suggerimenti restano su questa macchina.";
-"Pro" = "Pro";
 "Proactive environment suggestions" = "Suggerimenti proattivi sull'ambiente";
 "Probe Typecheck Selection" = "Controlla la selezione del typecheck";
 "Probe facts" = "Verifica i fatti";
@@ -2946,12 +2943,10 @@
 "Sibling-project detection" = "Rilevamento di progetti fratelli";
 "Side effects" = "Effetti collaterali";
 "Side-effect ceiling" = "Limite massimo degli effetti collaterali";
-"Sign in to enable Pro features" = "Accedi per abilitare le funzionalità Pro";
-"Sign in to sync your settings across devices." = "Accedi per sincronizzare le tue impostazioni tra i dispositivi.";
 "Allow online AI?" = "Consentire l'IA online?";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "L'IA online riceve la tua domanda e i file allegati. Puoi modificare questa scelta in Impostazioni.";
 "Allow online AI" = "Consenti l'IA online";
-"Use AI paid for by Burin during the beta." = "Usa l'IA finanziata da Burin durante la beta.";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "Usa i provider di modelli che hai configurato con le tue chiavi. Ogni provider ti addebita i costi direttamente.";
 "Keep AI requests on this Mac." = "Mantieni le richieste IA su questo Mac.";
 "More privacy choices" = "Altre opzioni di privacy";
 "Signer fingerprint" = "Impronta digitale del firmatario";

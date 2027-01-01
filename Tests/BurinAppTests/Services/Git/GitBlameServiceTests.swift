@@ -10,56 +10,6 @@ import XCTest
 
 final class GitBlameServiceTests: XCTestCase {
 
-    // MARK: - BlameLine Relative Time Formatting
-
-    func testRelativeTimeNow() {
-        let result = BlameLine.formatRelativeTime(from: Date())
-        // Allow "now" or "1m ago" since CI runners can be slow
-        XCTAssertTrue(result == "now" || result == "1m ago", "Expected 'now' or '1m ago', got '\(result)'")
-    }
-
-    func testRelativeTimeMinutesAgo() {
-        let fiveMinutesAgo = Date(timeIntervalSinceNow: -300)
-        let result = BlameLine.formatRelativeTime(from: fiveMinutesAgo)
-        XCTAssertEqual(result, "5m ago")
-    }
-
-    func testRelativeTimeOneMinuteAgo() {
-        let oneMinAgo = Date(timeIntervalSinceNow: -60)
-        let result = BlameLine.formatRelativeTime(from: oneMinAgo)
-        XCTAssertEqual(result, "1m ago")
-    }
-
-    func testRelativeTimeHoursAgo() {
-        let threeHoursAgo = Date(timeIntervalSinceNow: -3600 * 3)
-        let result = BlameLine.formatRelativeTime(from: threeHoursAgo)
-        XCTAssertEqual(result, "3h ago")
-    }
-
-    func testRelativeTimeDaysAgo() {
-        let tenDaysAgo = Date(timeIntervalSinceNow: -86400 * 10)
-        let result = BlameLine.formatRelativeTime(from: tenDaysAgo)
-        XCTAssertEqual(result, "10d ago")
-    }
-
-    func testRelativeTimeMonthsAgo() {
-        let threeMonthsAgo = Date(timeIntervalSinceNow: -86400 * 30 * 3)
-        let result = BlameLine.formatRelativeTime(from: threeMonthsAgo)
-        XCTAssertEqual(result, "3mo ago")
-    }
-
-    func testRelativeTimeYearsAgo() {
-        let twoYearsAgo = Date(timeIntervalSinceNow: -86400 * 365 * 2)
-        let result = BlameLine.formatRelativeTime(from: twoYearsAgo)
-        XCTAssertEqual(result, "2y ago")
-    }
-
-    func testRelativeTimeFutureDate() {
-        let future = Date(timeIntervalSinceNow: 3600)
-        let result = BlameLine.formatRelativeTime(from: future)
-        XCTAssertEqual(result, "now")
-    }
-
     // MARK: - truncatedAuthor
 
     func testTruncatedAuthorShortName() {

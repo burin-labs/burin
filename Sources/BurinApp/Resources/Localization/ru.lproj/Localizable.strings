@@ -1,6 +1,8 @@
 "Trust this folder to use Git here." = "Чтобы использовать здесь Git, отметьте папку как доверенную.";
 "Trust this folder to run its code." = "Чтобы запускать код папки, отметьте её как доверенную.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin остановил этот ответ, потому что папка больше не доверенная.";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "Код в %@ изменился, пока Burin работал. Ничего не заменено.";
+"Open %@ to accept this edit. Nothing was replaced." = "Откройте %@, чтобы принять это изменение. Ничего не заменено.";
 "A server it started in the background may still be running." = "Сервер, запущенный в фоновом режиме, возможно, ещё работает.";
 "Code intelligence is off until you trust it." = "Помощь с кодом выключена, пока папка не отмечена как доверенная.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Здесь появятся вопросы агентов, запросы на одобрение, а также завершенные, неудачные и пропущенные сеансы рабочих процессов.";
@@ -297,7 +299,6 @@
 "Accepting…" = "Принимаем…";
 "Accessibility" = "Специальные возможности";
 "Accessibility needs" = "Потребности в специальных возможностях";
-"Account" = "Аккаунт";
 "Acknowledgements" = "Благодарности";
 "Act auto" = "Действовать автоматически";
 "Act with approval" = "Действовать с одобрением";
@@ -372,8 +373,6 @@
 "Agent tokens" = "Токены агента";
 "Agent transcript" = "Транскрипт агента";
 "Agent-first mode" = "Режим с приоритетом агента";
-"Agents off" = "Агенты выключены";
-"Agents ready" = "Агенты готовы";
 "Agents will populate this timeline as they make autonomy decisions." = "Агенты будут заполнять эту временную шкалу по мере принятия решений об автономии.";
 "All" = "Все";
 "All (%lld)" = "Все (%1$lld)";
@@ -811,7 +810,6 @@
 "Connect or run an MCP server, then refresh the catalog." = "Подключите или запустите MCP-сервер, затем обновите каталог.";
 "Connect to this Burin server?" = "Подключиться к этому серверу Burin?";
 "Connected" = "Подключено";
-"Connected agents: %lld" = "Подключённые агенты: %1$lld";
 "Connected as %@" = "Подключено как %1$@";
 "Connected locally" = "Подключено локально";
 "Connecting..." = "Подключение...";
@@ -2313,7 +2311,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "Конфиденциальность разрешена; это не подтверждает, что модель доступна.";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "Конфиденциальность: промпты предложений отправляются в %1$@; ознакомьтесь с политикой данных поставщика.";
 "Privacy: suggestions stay on this machine." = "Конфиденциальность: предложения остаются на этом компьютере.";
-"Pro" = "Pro";
 "Proactive environment suggestions" = "Проактивные предложения по среде";
 "Probe Typecheck Selection" = "Пробный typecheck выделенного фрагмента";
 "Probe facts" = "Пробные факты";
@@ -2946,12 +2943,10 @@
 "Sibling-project detection" = "Обнаружение соседних проектов";
 "Side effects" = "Побочные эффекты";
 "Side-effect ceiling" = "Предел побочных эффектов";
-"Sign in to enable Pro features" = "Войдите, чтобы включить функции Pro";
-"Sign in to sync your settings across devices." = "Войдите, чтобы синхронизировать настройки между устройствами.";
 "Allow online AI?" = "Разрешить онлайн-ИИ?";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "Онлайн-ИИ получает ваш вопрос и приложенные к нему файлы. Это решение можно изменить в настройках.";
 "Allow online AI" = "Разрешить онлайн-ИИ";
-"Use AI paid for by Burin during the beta." = "Используйте ИИ, который Burin оплачивает во время бета-тестирования.";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "Использовать поставщиков моделей, которых вы настроили со своими ключами. Каждый поставщик выставляет счёт напрямую вам.";
 "Keep AI requests on this Mac." = "Обрабатывать запросы к ИИ только на этом Mac.";
 "More privacy choices" = "Дополнительные настройки конфиденциальности";
 "Signer fingerprint" = "Отпечаток подписанта";

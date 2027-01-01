@@ -192,7 +192,7 @@ final class TestbenchReplayStore: ObservableObject {
                 : "\(name) isn't on disk any more."
             return
         }
-        NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": path])
+        NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": path, Notification.isFromPerson: true])
         let chain = (span?.includeChain ?? []).map { "\(Self.displayName($0.templateURI)) line \($0.templateLine)" }
         let via = chain.isEmpty ? "" : ", included from " + chain.joined(separator: " → ")
         switch span.map(render.sourceLine(of:)) ?? .notRecorded {

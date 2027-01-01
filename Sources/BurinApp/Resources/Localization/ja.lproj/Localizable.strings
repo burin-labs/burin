@@ -1,6 +1,8 @@
 "Trust this folder to use Git here." = "ここで Git を使うには、このフォルダを信頼してください。";
 "Trust this folder to run its code." = "コードを実行するには、このフォルダを信頼してください。";
 "Burin stopped this reply because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの返信を停止しました。";
+"The code in %@ changed while Burin was working. Nothing was replaced." = "Burin の処理中に %@ のコードが変更されました。何も置き換えられていません。";
+"Open %@ to accept this edit. Nothing was replaced." = "この編集を受け入れるには %@ を開いてください。何も置き換えられていません。";
 "A server it started in the background may still be running." = "バックグラウンドで起動したサーバーがまだ動作している可能性があります。";
 "Code intelligence is off until you trust it." = "信頼するまでコード支援はオフです。";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "エージェントからの質問、承認、および完了、失敗、未実施のワークフローセッションがここに表示されます。";
@@ -298,7 +300,6 @@
 "Accepting…" = "受け入れ中…";
 "Accessibility" = "アクセシビリティ";
 "Accessibility needs" = "アクセシビリティのニーズ";
-"Account" = "アカウント";
 "Acknowledgements" = "謝辞";
 "Act auto" = "自動実行";
 "Act with approval" = "承認付きで実行";
@@ -373,8 +374,6 @@
 "Agent tokens" = "エージェントトークン";
 "Agent transcript" = "エージェントのトランスクリプト";
 "Agent-first mode" = "エージェントファーストモード";
-"Agents off" = "エージェントはオフ";
-"Agents ready" = "エージェント準備完了";
 "Agents will populate this timeline as they make autonomy decisions." = "エージェントは自律性に関する判断を行うにつれて、このタイムラインを埋めていきます。";
 "All" = "すべて";
 "All (%lld)" = "すべて (%1$lld)";
@@ -812,7 +811,6 @@
 "Connect or run an MCP server, then refresh the catalog." = "MCP サーバーに接続するか実行してから、カタログを更新してください。";
 "Connect to this Burin server?" = "この Burin サーバーに接続しますか？";
 "Connected" = "接続済み";
-"Connected agents: %lld" = "接続済みエージェント: %1$lld";
 "Connected as %@" = "%1$@ として接続済み";
 "Connected locally" = "ローカルで接続済み";
 "Connecting..." = "接続中...";
@@ -2313,7 +2311,6 @@
 "Privacy is allowed; this does not confirm that the model is reachable." = "プライバシーは許可されています。これはモデルに到達可能であることを確認するものではありません。";
 "Privacy: suggestion prompts are sent to %@; review the provider's data policy." = "プライバシー: 提案プロンプトは %1$@ に送信されます。プロバイダのデータポリシーを確認してください。";
 "Privacy: suggestions stay on this machine." = "プライバシー: 提案はこのマシン上に留まります。";
-"Pro" = "Pro";
 "Proactive environment suggestions" = "環境の先回り提案";
 "Probe Typecheck Selection" = "型チェック選択のプローブ";
 "Probe facts" = "事実を調査";
@@ -2946,12 +2943,10 @@
 "Sibling-project detection" = "兄弟プロジェクトの検出";
 "Side effects" = "副作用";
 "Side-effect ceiling" = "副作用の上限";
-"Sign in to enable Pro features" = "Pro 機能を有効にするにはサインインしてください";
-"Sign in to sync your settings across devices." = "設定をデバイス間で同期するにはサインインしてください。";
 "Allow online AI?" = "オンラインAIを許可しますか？";
 "Online AI receives your question and the files included with it. You can change this choice in Settings." = "オンラインAIには、質問と添付ファイルが送信されます。この選択は「設定」で変更できます。";
 "Allow online AI" = "オンラインAIを許可";
-"Use AI paid for by Burin during the beta." = "ベータ版では、Burinが費用を負担するAIを使用します。";
+"Use the model providers you set up with your own keys. Each provider bills you directly." = "自分のキーで設定したモデルプロバイダを使用します。料金は各プロバイダから直接請求されます。";
 "Keep AI requests on this Mac." = "AIへのリクエストをこのMac内に限定します。";
 "More privacy choices" = "その他のプライバシー設定";
 "Signer fingerprint" = "署名者のフィンガープリント";

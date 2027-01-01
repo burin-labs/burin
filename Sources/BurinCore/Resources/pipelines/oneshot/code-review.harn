@@ -1,5 +1,6 @@
 import { section } from "std/context"
 import { bundled_skill_registry } from "../lib/host/adapter"
+import { diff_to_show } from "../lib/host/file-access"
 import "../lib/runtime/one-shot"
 
 /** System prompt for branch code review, sharing the `code-review` SKILL.md procedure. */
@@ -26,7 +27,7 @@ pipeline code_review(harness: Harness) {
   const commits: string = ctx?.commitsAhead ?? "0"
   const suffix: string = commits == "1" ? "" : "s"
   const diff_text: string =
-    "Review this diff of branch `${ctx?.branch}` against `${ctx?.baseBranch}` (${commits} commit${suffix} ahead):\n\n```diff\n${ctx?.diff}\n```"
+    "Review this diff of branch `${ctx?.branch}` against `${ctx?.baseBranch}` (${commits} commit${suffix} ahead):\n\n```diff\n${diff_to_show(harness, to_string(ctx?.diff ?? ""))}\n```"
   const result: unknown = run_one_shot(
     harness,
     "code-review",

@@ -53,8 +53,16 @@ struct Keybinding: Equatable, Sendable {
 
     var displayString: String {
         let symbols: [(CommandKey.Modifier, String)] = [(.ctrl, "⌃"), (.alt, "⌥"), (.shift, "⇧"), (.cmd, "⌘")]
-        return symbols.filter { keystroke.modifiers.contains($0.0) }.map(\.1).joined() + key.uppercased()
+        return symbols.filter { keystroke.modifiers.contains($0.0) }.map(\.1).joined()
+            + (Self.keySymbols[key] ?? key.uppercased())
     }
+
+    /// The symbols macOS menus print for keys that have no letter.
+    private static let keySymbols: [String: String] = [
+        "up": "↑", "down": "↓", "left": "←", "right": "→",
+        "enter": "↩", "escape": "⎋", "tab": "⇥", "space": "␣", "backspace": "⌫", "delete": "⌦",
+        "home": "↖", "end": "↘", "pageup": "⇞", "pagedown": "⇟", "plus": "+"
+    ]
 
     init(key: String, modifiers: UInt, action: KeybindingAction) {
         // Only static catalog declarations use this initializer. Recorded and
