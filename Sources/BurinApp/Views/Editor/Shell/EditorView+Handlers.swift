@@ -527,7 +527,8 @@ extension EditorView {
         carryConversation: Bool,
         compactTranscript: Bool
     ) -> WorkspaceReanchorChange {
-        let fileSystemChange = fileSystem.reanchorWorkspace(to: path)
+        let fileSystemChange = fileSystem.reanchorWorkspace(to: path, keepsReply: carryConversation)
+        guard fileSystemChange != .cancelled else { return .cancelled }
         let conversationChange = conversation.reanchorWorkspace(
             path: path,
             carryConversation: carryConversation,
@@ -562,6 +563,8 @@ extension EditorView {
         switch change {
         case .reanchored:
             NotificationManager.shared.addNotification(.success("Re-anchored workspace", detail: name))
+        case .cancelled:
+            break
         case .alreadyPrimary:
             NotificationManager.shared.addNotification(.info("That folder is already the primary root", detail: name))
         case .missingWorkspace:

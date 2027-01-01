@@ -1066,7 +1066,6 @@
 "Disabled" = "Disabled";
 "Disables prompt-injection defenses. Only safe for offline sessions with no untrusted inputs and no secrets present." = "Disables prompt-injection defenses. Only safe for offline sessions with no untrusted inputs and no secrets present.";
 "Discard" = "Discard";
-"Discard & Quit" = "Discard & Quit";
 "Discard All" = "Discard All";
 "Discard Changes" = "Discard Changes";
 "Discard changes" = "Discard changes";
@@ -2768,7 +2767,6 @@
 "Sandboxed" = "Sandboxed";
 "Save" = "Save";
 "Save All" = "Save All";
-"Save All & Quit" = "Save All & Quit";
 "Save File" = "Save File";
 "Save New File" = "Save New File";
 "Save all" = "Save all";
@@ -3193,7 +3191,6 @@
 "The default. Reads and edits in this project go ahead on their own. A reviewer model approves routine commands and asks you about anything it will not approve. A project you have not trusted stays read-only." = "The default. Reads and edits in this project go ahead on their own. A reviewer model approves routine commands and asks you about anything it will not approve. A project you have not trusted stays read-only.";
 "The editor is showing detected project values until the saved profile is fixed." = "The editor is showing detected project values until the saved profile is fixed.";
 "The editor is showing detected sync paths until the saved manifest is fixed." = "The editor is showing detected sync paths until the saved manifest is fixed.";
-"The following files have unsaved changes:\n\n%@\n\nDo you want to save them before quitting?" = "The following files have unsaved changes:\n\n%1$@\n\nDo you want to save them before quitting?";
 "The function %@ will rewind to its entry point. Tool calls, file writes, or LLM round-trips already performed in this frame are not undone." = "The function %1$@ will rewind to its entry point. Tool calls, file writes, or LLM round-trips already performed in this frame are not undone.";
 "The handoff URL could not be created." = "The handoff URL could not be created.";
 "The handoff URL is missing its envelope query parameter." = "The handoff URL is missing its envelope query parameter.";
@@ -4002,3 +3999,6 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "“%@” could not be deleted. It is still saved on this Mac.";
 "“%@” could not be renamed." = "“%@” could not be renamed.";
 "Loading messages…" = "Loading messages…";
+"The assistant is still working" = "The assistant is still working";
+"The reply being written now will stop." = "The reply being written now will stop.";
+"Stop Reply" = "Stop Reply";

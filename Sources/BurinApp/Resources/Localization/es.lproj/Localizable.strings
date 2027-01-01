@@ -1066,7 +1066,6 @@
 "Disabled" = "Deshabilitado";
 "Disables prompt-injection defenses. Only safe for offline sessions with no untrusted inputs and no secrets present." = "Desactiva las defensas contra la inyección de prompts. Solo seguro para sesiones sin conexión, sin entradas no confiables y sin secretos presentes.";
 "Discard" = "Descartar";
-"Discard & Quit" = "Descartar y salir";
 "Discard All" = "Descartar todo";
 "Discard Changes" = "Descartar cambios";
 "Discard changes" = "Descartar cambios";
@@ -2768,7 +2767,6 @@
 "Sandboxed" = "Aislado en sandbox";
 "Save" = "Guardar";
 "Save All" = "Guardar todo";
-"Save All & Quit" = "Guardar todo y salir";
 "Save File" = "Guardar archivo";
 "Save New File" = "Guardar nuevo archivo";
 "Save all" = "Guardar todo";
@@ -3193,7 +3191,6 @@
 "The default. Reads and edits in this project go ahead on their own. A reviewer model approves routine commands and asks you about anything it will not approve. A project you have not trusted stays read-only." = "La opción predeterminada. Las lecturas y ediciones en este proyecto continúan por su cuenta. Un modelo revisor aprueba los comandos rutinarios y te pregunta sobre cualquier cosa que no apruebe. Un proyecto en el que no has confiado permanece de solo lectura.";
 "The editor is showing detected project values until the saved profile is fixed." = "El editor muestra los valores del proyecto detectados hasta que se corrija el perfil guardado.";
 "The editor is showing detected sync paths until the saved manifest is fixed." = "El editor muestra las rutas de sincronización detectadas hasta que se corrija el manifiesto guardado.";
-"The following files have unsaved changes:\n\n%@\n\nDo you want to save them before quitting?" = "Los siguientes archivos tienen cambios sin guardar:\n\n%1$@\n\n¿Deseas guardarlos antes de salir?";
 "The function %@ will rewind to its entry point. Tool calls, file writes, or LLM round-trips already performed in this frame are not undone." = "La función %1$@ retrocederá hasta su punto de entrada. Las llamadas a herramientas, escrituras de archivos o viajes de ida y vuelta al LLM ya realizados en este marco no se deshacen.";
 "The handoff URL could not be created." = "No se pudo crear la URL de traspaso.";
 "The handoff URL is missing its envelope query parameter." = "Falta el parámetro de consulta envelope en la URL de handoff.";
@@ -4002,3 +3999,6 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "No se pudo eliminar «%@». Sigue guardado en este Mac.";
 "“%@” could not be renamed." = "No se pudo cambiar el nombre de «%@».";
 "Loading messages…" = "Cargando mensajes…";
+"The assistant is still working" = "El asistente sigue trabajando";
+"The reply being written now will stop." = "La respuesta que se está escribiendo se detendrá.";
+"Stop Reply" = "Detener respuesta";

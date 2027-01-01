@@ -864,6 +864,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
     func applicationWillTerminate(_ notification: Notification) {
         AutoSaveService.shared.stop()
+        WorkspaceStateManager.shared.finishSaving()
 
         // Everything was saved, or the person chose not to.
         CrashCopies.shared.update([])

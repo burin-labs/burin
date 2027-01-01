@@ -53,6 +53,8 @@ struct MainWindowChrome: NSViewRepresentable {
     let buttonSpace: WindowButtonSpace
     let conversation: ConversationManager
     var didMove: (NSWindow?) -> Void = { _ in }
+    var mayClose: () -> Bool = { true }
+    var willClose: () -> Void = {}
 
     func makeNSView(context: Context) -> BindingView { BindingView() }
 
@@ -67,6 +69,8 @@ struct MainWindowChrome: NSViewRepresentable {
         view.buttonSpace = buttonSpace
         view.conversation = conversation
         view.didMove = didMove
+        view.mayClose = mayClose
+        view.willClose = willClose
         if let window = view.window {
             conversation.isInWindow = true
             didMove(window)
@@ -83,6 +87,9 @@ struct MainWindowChrome: NSViewRepresentable {
         weak var buttonSpace: WindowButtonSpace?
         weak var conversation: ConversationManager?
         var didMove: (NSWindow?) -> Void = { _ in }
+        var mayClose: () -> Bool = { true }
+        var willClose: () -> Void = {}
+        private var systemClose: (target: AnyObject?, action: Selector?)?
         private var documents: OpenDocuments?
         private var openings: AnyCancellable?
         private var edits: AnyCancellable?
@@ -109,11 +116,25 @@ struct MainWindowChrome: NSViewRepresentable {
                 window.titlebarSeparatorStyle = .none
                 toolbar.isVisible = !window.styleMask.contains(.fullScreen)
             }
+            askBeforeClosing(window)
             if window.title != title { window.title = title }
             window.titleVisibility = headersFillTitleBar ? .hidden : .visible
             window.representedURL = representedURL
             window.titlebarAppearsTransparent = true
             window.backgroundColor = color
+        }
+
+        /// SwiftUI owns the window's delegate, so the close button asks instead.
+        private func askBeforeClosing(_ window: NSWindow) {
+            guard let button = window.standardWindowButton(.closeButton), button.target !== self else { return }
+            systemClose = (button.target, button.action)
+            button.target = self
+            button.action = #selector(closeWindow)
+        }
+
+        @objc private func closeWindow(_ sender: NSButton) {
+            guard mayClose(), let action = systemClose?.action else { return }
+            NSApp.sendAction(action, to: systemClose?.target ?? window, from: sender)
         }
 
         /// The close button shows a dot while any open file has unsaved edits.
@@ -140,9 +161,11 @@ struct MainWindowChrome: NSViewRepresentable {
             windowEvents = []
             guard let window else { return }
             func on(_ name: Notification.Name, _ action: @escaping (BindingView, NSWindow) -> Void) {
-                NotificationCenter.default.publisher(for: name, object: window)
-                    .sink { [weak self, weak window] _ in
-                        guard let self, let window else { return }
+                // Naming the window as the publisher's object would keep it, and
+                // everything in it, alive after it closes.
+                NotificationCenter.default.publisher(for: name)
+                    .sink { [weak self, weak window] event in
+                        guard let self, let window, event.object as? NSWindow === window else { return }
                         action(self, window)
                     }
                     .store(in: &windowEvents)
@@ -156,6 +179,7 @@ struct MainWindowChrome: NSViewRepresentable {
                 window.toolbar?.isVisible = true
                 view.buttonSpace?.leading = WindowButtonSpace.width
             }
+            on(NSWindow.willCloseNotification) { view, _ in view.willClose() }
             on(NSWindow.didBecomeKeyNotification) { view, window in
                 guard let conversation = view.conversation else { return }
                 SettingsWindow.shared.follow(conversation, in: window)

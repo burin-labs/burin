@@ -250,8 +250,16 @@ struct EditorView: View {
             documents: openDocuments,
             buttonSpace: services.windowButtonSpace,
             conversation: conversation,
-            didMove: { [weak services] window in services?.window = window }
+            didMove: { [weak services] in services?.window = $0 },
+            mayClose: { [weak services] in services?.mayCloseWindow() ?? true },
+            willClose: { [weak services] in services?.windowWillClose() }
         ))
+        .onAppear {
+            fileSystem.mayLeaveProject = { [weak services = self.services] in
+                services?.mayLeaveProject(keepsReply: $0) ?? true
+            }
+        }
+        .onReceive(openDocuments.renames) { followRename(from: $0.from, to: $0.to) }
         .onReceive(NotificationCenter.default.publisher(for: .settingsDidClose)) { _ in
             checkEnrichmentNeeded()
         }

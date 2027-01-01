@@ -216,3 +216,14 @@ extension L10n {
         static func folder(_ name: String) -> String { String(localized: "Folder: \(name)") }
     }
 }
+
+extension L10n {
+    enum LeaveProject {
+        static let unsavedChanges = String(localized: "You have unsaved changes")
+        static let changesWillBeLost = String(localized: "Your changes will be lost if you don’t save them.")
+        static let stillWorking = String(localized: "The assistant is still working")
+        static let stopsReply = String(localized: "The reply being written now will stop.")
+        static let stopReply = String(localized: "Stop Reply")
+        static let saveAll = String(localized: "Save All")
+    }
+}

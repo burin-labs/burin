@@ -1066,7 +1066,6 @@
 "Disabled" = "Deaktiviert";
 "Disables prompt-injection defenses. Only safe for offline sessions with no untrusted inputs and no secrets present." = "Deaktiviert Abwehrmechanismen gegen Prompt-Injektion. Nur für Offline-Sitzungen ohne nicht vertrauenswürdige Eingaben und ohne vorhandene Geheimnisse sicher.";
 "Discard" = "Verwerfen";
-"Discard & Quit" = "Verwerfen & Beenden";
 "Discard All" = "Alle verwerfen";
 "Discard Changes" = "Änderungen verwerfen";
 "Discard changes" = "Änderungen verwerfen";
@@ -2768,7 +2767,6 @@
 "Sandboxed" = "In Sandbox ausgeführt";
 "Save" = "Speichern";
 "Save All" = "Alle speichern";
-"Save All & Quit" = "Alle speichern und beenden";
 "Save File" = "Datei speichern";
 "Save New File" = "Neue Datei speichern";
 "Save all" = "Alle speichern";
@@ -3193,7 +3191,6 @@
 "The default. Reads and edits in this project go ahead on their own. A reviewer model approves routine commands and asks you about anything it will not approve. A project you have not trusted stays read-only." = "Die Standardeinstellung. Lese- und Bearbeitungsvorgänge in diesem Projekt laufen von selbst. Ein Prüfmodell genehmigt routinemäßige Befehle und fragt dich bei allem, was es nicht genehmigt. Ein Projekt, dem du noch nicht vertraut hast, bleibt schreibgeschützt.";
 "The editor is showing detected project values until the saved profile is fixed." = "Der Editor zeigt erkannte Projektwerte an, bis das gespeicherte Profil behoben ist.";
 "The editor is showing detected sync paths until the saved manifest is fixed." = "Der Editor zeigt erkannte Synchronisierungspfade an, bis das gespeicherte Manifest behoben ist.";
-"The following files have unsaved changes:\n\n%@\n\nDo you want to save them before quitting?" = "Die folgenden Dateien haben ungespeicherte Änderungen:\n\n%1$@\n\nMöchten Sie sie vor dem Beenden speichern?";
 "The function %@ will rewind to its entry point. Tool calls, file writes, or LLM round-trips already performed in this frame are not undone." = "Die Funktion %1$@ wird an ihren Einstiegspunkt zurückgespult. Tool-Aufrufe, Dateischreibvorgänge oder bereits in diesem Frame ausgeführte LLM-Roundtrips werden nicht rückgängig gemacht.";
 "The handoff URL could not be created." = "Die Handoff-URL konnte nicht erstellt werden.";
 "The handoff URL is missing its envelope query parameter." = "Die Handoff-URL fehlt der Envelope-Abfrageparameter.";
@@ -4002,3 +3999,6 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "„%@“ konnte nicht gelöscht werden. Die Sitzung ist weiterhin auf diesem Mac gespeichert.";
 "“%@” could not be renamed." = "„%@“ konnte nicht umbenannt werden.";
 "Loading messages…" = "Nachrichten werden geladen …";
+"The assistant is still working" = "Der Assistent arbeitet noch";
+"The reply being written now will stop." = "Die Antwort, die gerade geschrieben wird, wird abgebrochen.";
+"Stop Reply" = "Antwort stoppen";

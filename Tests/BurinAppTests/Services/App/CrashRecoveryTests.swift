@@ -92,6 +92,56 @@ final class AutoSaveServiceTests: XCTestCase {
 @MainActor
 final class TabStateTests: XCTestCase {
 
+    /// The older state is saved by a timer. On a busy Mac its write can still
+    /// be waiting when the project is left and its tabs are saved for good.
+    func testAnOlderStateNeverReplacesANewerOne() async throws {
+        let workspace = Workspace(primaryPath: "/tmp/burin-state-order-\(UUID().uuidString)")
+        defer { WorkspaceStateManager.shared.clear(for: workspace) }
+        var (older, newer) = (WorkspaceState.empty, WorkspaceState.empty)
+        older.terminalHeight = 1
+        newer.terminalHeight = 2
+
+        // Keeps every thread for background work taken until the newer one is saved.
+        let busy = (0..<200).map { _ in Task.detached(priority: .background) { _ = usleep(50_000) } }
+        WorkspaceStateManager.shared.save(state: older, for: workspace)
+        try await Task.sleep(for: .seconds(1.3))
+        WorkspaceStateManager.shared.saveImmediately(state: newer, for: workspace)
+        for task in busy { await task.value }
+        try await Task.sleep(for: .milliseconds(300))
+
+        XCTAssertEqual(WorkspaceStateManager.shared.load(for: workspace)?.terminalHeight, 2)
+    }
+
+    /// Even one that is handed over after it.
+    func testAStateTakenEarlierButWrittenLaterIsDropped() {
+        let (manager, writer) = (WorkspaceStateManager.shared, WorkspaceStateWriter())
+        let workspace = Workspace(primaryPath: "/tmp/burin-state-number-\(UUID().uuidString)")
+        let other = Workspace(primaryPath: workspace.primary.path + "-other")
+        defer { for each in [workspace, other] { manager.clear(for: each) } }
+        var (older, newer) = (WorkspaceState.empty, WorkspaceState.empty)
+        older.terminalHeight = 1
+        newer.terminalHeight = 2
+
+        let first = manager.capture(older, of: workspace)
+        let elsewhere = manager.capture(older, of: other)
+        let second = manager.capture(newer, of: workspace)
+        for state in [second, first, elsewhere] { writer.write(state) }
+        writer.finish()
+
+        XCTAssertEqual(manager.load(for: workspace)?.terminalHeight, 2)
+        XCTAssertEqual(manager.load(for: other)?.terminalHeight, 1, "each project has its own order")
+    }
+
+    func testQuittingWritesTheStateThatWasStillWaiting() {
+        let workspace = Workspace(primaryPath: "/tmp/burin-state-quit-\(UUID().uuidString)")
+        defer { WorkspaceStateManager.shared.clear(for: workspace) }
+        var state = WorkspaceState.empty
+        state.terminalHeight = 3
+        WorkspaceStateManager.shared.save(state: state, for: workspace)
+        WorkspaceStateManager.shared.finishSaving()
+        XCTAssertEqual(WorkspaceStateManager.shared.load(for: workspace)?.terminalHeight, 3)
+    }
+
     func testTabStateLookup() {
         let state = WorkspaceState(
             openTabPaths: ["/a.swift", "/b.swift"],

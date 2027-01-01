@@ -25,13 +25,44 @@ final class EditorServices: ObservableObject {
     /// Starts auto-save with the window.
     let autoSaveService = AutoSaveService.shared
 
-    /// The window showing these services, once it has one.
-    weak var window: NSWindow?
     let documents = OpenDocuments()
     let selection = SelectedFile()
     let caret = EditorCaret()
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
+
+    /// The window these belong to, from when it first shows until it closes.
+    weak var window: NSWindow? {
+        didSet { if let window, !isWindowClosed { ProjectWindows.shared.add(window, self) } }
+    }
+    private var isWindowClosed = false
+    /// The user was asked about this window's unsaved files.
+    private var didAnswerForEdits = false
+
+    /// Asks about the unsaved files only this window has, and about a reply
+    /// still being written.
+    func mayLeaveProject(keepsReply: Bool = false) -> Bool {
+        LeaveProjectQuestion.mayLeave(
+            unsaved: documents.unsavedOnlyHere, stopsReply: conversation.isProcessing && !keepsReply
+        )
+    }
+
+    /// The user closed the window; false keeps it open.
+    func mayCloseWindow() -> Bool {
+        didAnswerForEdits = mayLeaveProject()
+        return didAnswerForEdits
+    }
+
+    func windowWillClose() {
+        isWindowClosed = true
+        if let window { ProjectWindows.shared.remove(window) }
+        // Nobody can follow or stop a reply whose window is gone.
+        if conversation.isProcessing { conversation.cancelCurrentOperation() }
+        // Quitting must not ask again about edits just given up, but has to
+        // about those nobody was asked about.
+        if didAnswerForEdits { documents.closeAll() }
+        documents.isInWindow = false
+    }
 }
 
 extension EditorView {

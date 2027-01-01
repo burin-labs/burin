@@ -1066,7 +1066,6 @@
 "Disabled" = "無効";
 "Disables prompt-injection defenses. Only safe for offline sessions with no untrusted inputs and no secrets present." = "プロンプトインジェクション防御を無効にします。未信頼の入力や秘密情報が存在しないオフラインセッションでのみ安全です。";
 "Discard" = "破棄";
-"Discard & Quit" = "破棄して終了";
 "Discard All" = "すべて破棄";
 "Discard Changes" = "変更を破棄";
 "Discard changes" = "変更を破棄";
@@ -2768,7 +2767,6 @@
 "Sandboxed" = "サンドボックス化済み";
 "Save" = "保存";
 "Save All" = "すべて保存";
-"Save All & Quit" = "すべて保存して終了";
 "Save File" = "ファイルを保存";
 "Save New File" = "新規ファイルを保存";
 "Save all" = "すべて保存";
@@ -3193,7 +3191,6 @@
 "The default. Reads and edits in this project go ahead on their own. A reviewer model approves routine commands and asks you about anything it will not approve. A project you have not trusted stays read-only." = "デフォルト。 このプロジェクトでの読み取りと編集は自動で進みます。レビュアーモデルが通常のコマンドを承認し、承認できないものについては確認を求めます。信頼していないプロジェクトは、読み取り専用のままです。";
 "The editor is showing detected project values until the saved profile is fixed." = "保存済みプロファイルが修正されるまで、エディタには検出されたプロジェクト値が表示されます。";
 "The editor is showing detected sync paths until the saved manifest is fixed." = "保存済みマニフェストが修正されるまで、エディタには検出された同期パスが表示されます。";
-"The following files have unsaved changes:\n\n%@\n\nDo you want to save them before quitting?" = "次のファイルには未保存の変更があります:\n\n%1$@\n\n終了する前に保存しますか?";
 "The function %@ will rewind to its entry point. Tool calls, file writes, or LLM round-trips already performed in this frame are not undone." = "関数 %1$@ は開始点まで巻き戻されます。このフレーム内で既に実行されたツール呼び出し、ファイル書き込み、または LLM の往復処理は元に戻りません。";
 "The handoff URL could not be created." = "ハンドオフURLを作成できませんでした。";
 "The handoff URL is missing its envelope query parameter." = "ハンドオフURLにenvelopeクエリパラメータがありません。";
@@ -4002,3 +3999,6 @@
 "“%@” could not be deleted. It is still saved on this Mac." = "「%@」を削除できませんでした。このMacに保存されたままです。";
 "“%@” could not be renamed." = "「%@」の名前を変更できませんでした。";
 "Loading messages…" = "メッセージを読み込み中…";
+"The assistant is still working" = "アシスタントはまだ作業中です";
+"The reply being written now will stop." = "作成中の返信は停止します。";
+"Stop Reply" = "返信を停止";
