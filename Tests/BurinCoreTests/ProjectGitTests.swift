@@ -226,12 +226,50 @@ final class ProjectGitTests: XCTestCase {
         XCTAssertFalse(helpersThatRan().isEmpty)
     }
 
+    /// The Burin program this app starts replaces these limits with its own.
+    /// `transport_environment_tests.rs` starts from the same file, so neither
+    /// side can change its set alone.
+    func testAPipelineReceivesTheLimitsTheBurinProgramExpects() throws {
+        struct Shared: Decodable { let repository, submodules, inherited, limits: [String: String] }
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("test-fixtures/untrusted-folder-git-limits.json")
+        let shared = try JSONDecoder().decode(Shared.self, from: Data(contentsOf: file))
+        let folder = root + "-shared"
+        try run(["init", "-q", folder])
+        for (key, value) in shared.repository { try run(["-C", folder, "config", key, value]) }
+        for (key, value) in shared.submodules { try run(["-C", folder, "config", "--file", ".gitmodules", key, value]) }
+        XCTAssertEqual(ProjectGit.pipelineEnvironment(at: folder, over: shared.inherited), shared.limits)
+
+        // The session may see every one of them, the person's own included.
+        let (environment, policy) = HarnPipelineLaunchEnvironment(
+            environment: shared.inherited, sessionPolicy: .granting(environmentVariables: shared.inherited.keys)
+        ).readingOnlyUntilTrusted(folder)
+        XCTAssertEqual(environment, shared.inherited.merging(shared.limits) { _, new in new })
+        XCTAssertEqual(Set(policy.grants.map(\.exposedEnvironmentVariable)), Set(environment.keys))
+    }
+
     /// A turn that began before trust uses the folder's own Git setup from the
     /// first command after it, without a new session.
     @MainActor
     func testATurnUnderWayUsesTheFoldersGitOnceItIsTrusted() async throws {
+        try await assertGitFollowsTrustDuringATurn(personal: [:], name: "")
+    }
+
+    @MainActor
+    func testTheSettingsAPersonExportsStayBeforeAndAfterTrust() async throws {
+        try await assertGitFollowsTrustDuringATurn(
+            personal: ["GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "example.name", "GIT_CONFIG_VALUE_0": "Person"],
+            name: "Person"
+        )
+    }
+
+    /// Trust is given after the first command and taken away after the second.
+    @MainActor
+    private func assertGitFollowsTrustDuringATurn(personal: [String: String], name: String) async throws {
         try SubprocessIntegrationTestSupport.requireOptIn()
-        let config = HarnVMConfig(timeoutSeconds: 60, extraEnvironment: ["HARN_SECRET_PROVIDERS": "env"])
+        let config = HarnVMConfig(
+            timeoutSeconds: 60, extraEnvironment: ["HARN_SECRET_PROVIDERS": "env"].merging(personal) { _, new in new }
+        )
         let launcher = try XCTUnwrap(HarnVMBridge.findRuntimeLauncher(config: config))
         let processModule = try SubprocessIntegrationTestSupport.harnStringLiteral(XCTUnwrap(HarnVMBridge.resolvePipeline(
             named: "lib/host/process", projectRoot: root, workspaceTrust: .trusted
@@ -244,9 +282,11 @@ final class ProjectGitTests: XCTestCase {
         import { host_process_exec } from \(processModule)
 
         fn main(harness: Harness) {
-          for _ in [1, 2] {
+          for _ in [1, 2, 3] {
             const status = host_process_exec(harness, {mode: "argv", argv: ["git", "status", "--porcelain"]})
             harness.stdio.println("EXIT " + to_string(status.exit_code) + " " + status.stderr)
+            const name = host_process_exec(harness, {mode: "argv", argv: ["git", "config", "--default=", "example.name"]})
+            harness.stdio.println("NAME<" + trim(name.stdout) + ">")
           }
         }
         """.write(to: pipeline, atomically: true, encoding: .utf8)
@@ -260,16 +300,30 @@ final class ProjectGitTests: XCTestCase {
         let output = MutexBox(initialState: "")
         lease.turn.bridge.onRequest = { [self] request in
             guard "\(request)".contains("workspace_trusted") else { return .null }
-            let asked = ranBeforeEachAnswer.withLock { $0.append(helpersThatRan()); return $0.count }
-            return .bool(asked > 1)
+            // Two Git calls for each state: before trust, trusted, and not again.
+            let asked = ranBeforeEachAnswer.withLock { asked in
+                asked.append(helpersThatRan())
+                if asked.count == 5 { removeMarks() }
+                return asked.count
+            }
+            return .bool(asked == 3 || asked == 4)
         }
         lease.turn.bridge.onNotification = { _, params in
             if let text = params?["update"]?["content"]?["text"]?.stringValue { output.withLock { $0 += text } }
         }
         _ = try await lease.turn.run(.init(pipelinePath: pipeline.path, task: "status", projectRoot: root))
-        XCTAssertEqual(ranBeforeEachAnswer.withLock { $0 }, [[], []], output.withLock { $0 })
-        XCTAssertEqual(output.withLock { $0.components(separatedBy: "EXIT 0").count }, 3, output.withLock { $0 })
-        XCTAssertTrue(helpersThatRan().contains("core.fsmonitor"), "\(helpersThatRan()) \(output.withLock { $0 })")
+        let text = output.withLock { $0 }
+        let ran = ranBeforeEachAnswer.withLock { $0 }
+        XCTAssertEqual(ran.count, 6, text)
+        XCTAssertEqual(ran.prefix(3), [[], [], []], "Nothing runs before trust. \(text)")
+        XCTAssertTrue(ran.count > 3 && ran[3].contains("core.fsmonitor"), "\(ran) \(text)")
+        XCTAssertEqual(helpersThatRan(), [], "Nothing runs once trust is taken away. \(text)")
+        XCTAssertEqual(text.components(separatedBy: "EXIT 0").count, 4, text)
+        XCTAssertEqual(text.components(separatedBy: "NAME<\(name)>").count, 4, text)
+    }
+
+    private func removeMarks() {
+        for name in helpersThatRan() { try? FileManager.default.removeItem(atPath: helpers + "/ran-" + name) }
     }
 
     private func helper(named name: String) throws -> String {
