@@ -193,13 +193,15 @@ impl App {
     /// Follow a change in the folder's trust. The engine starts with Git limits
     /// and without file checkpoints in a folder that is not trusted, so it
     /// starts again. A turn that is running when trust is given carries on and
-    /// asks for itself; one that is running when trust is taken away stops.
+    /// asks for itself, and the engine starts again after it; one that is
+    /// running when trust is taken away stops.
     pub fn follow_workspace_trust(&mut self, was_trusted: bool) {
         let trusted = self.project_programs_allowed();
         if trusted == was_trusted || !self.restart_harn_supported || self.session_id.is_none() {
             return;
         }
-        if !trusted || !self.is_turn_active() {
+        self.restart_after_turn = trusted && self.is_turn_active();
+        if !self.restart_after_turn {
             self.restart_harn_requested = true;
         }
     }

@@ -437,6 +437,8 @@ pub struct App {
     /// Set by `/restart-harn`; the interactive owner loop tears down the
     /// in-process ACP transport and reloads the current session.
     pub restart_harn_requested: bool,
+    /// The folder was trusted during a turn: reconnect once that turn ends.
+    pub(crate) restart_after_turn: bool,
     /// Explicit edit held until the old runtime is confirmed stopped.
     pub pending_privacy_edit: Option<burin_tui_util::privacy_profile::PrivacyProfileEdit>,
     /// Composer text a person pressed Enter on before the session could take it:
@@ -898,6 +900,7 @@ impl App {
             should_quit: false,
             quit_store_cleanup: None,
             restart_harn_requested: false,
+            restart_after_turn: false,
             pending_privacy_edit: None,
             prompt_held_until_ready: None,
             restart_harn_supported: true,

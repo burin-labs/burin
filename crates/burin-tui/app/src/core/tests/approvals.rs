@@ -1214,6 +1214,18 @@ fn a_changed_trust_answer_starts_the_engine_again() {
     answer("grant");
     assert!(restarts(false, false), "granted between turns");
     assert!(!restarts(false, true), "granted during a turn");
+    let mut app = App::new_with_project_root(root.clone());
+    app.session_id = Some("session".to_string());
+    app.active_prompt_id = Some(1);
+    app.follow_workspace_trust(false);
+    app.offer_folder_consent();
+    assert!(!app.restart_harn_requested, "the turn carries on");
+    app.active_prompt_id = None;
+    app.offer_folder_consent();
+    assert!(app.restart_harn_requested, "reconnects once the turn ends");
+    app.restart_harn_requested = false;
+    app.offer_folder_consent();
+    assert!(!app.restart_harn_requested, "and only once");
     assert!(!restarts(true, false), "nothing changed");
     answer("revoke");
     assert!(restarts(true, true), "taken away during a turn");

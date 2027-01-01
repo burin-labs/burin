@@ -342,10 +342,10 @@ fn dotenv_candidates(project_root: &str) -> Vec<PathBuf> {
             break;
         }
     }
-    // A data-only workspace's `.env` could name an endpoint that receives the
-    // operator's own key, so it is never a candidate.
-    if crate::workspace_authority::project_config_readable() {
-        for root in project_roots(project_root) {
+    // A project's `.env` could name an endpoint that receives the person's own
+    // key, so it counts only while that folder is trusted.
+    for root in project_roots(project_root) {
+        if crate::workspace_authority::project_config_readable(&root) {
             candidates.push(root.join(".env"));
         }
     }

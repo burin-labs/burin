@@ -1132,6 +1132,7 @@ async fn run_ui_with_input(
             return Ok(exit);
         }
         app.restart_harn_requested = false;
+        app.restart_after_turn = false;
         let Some(session_id) = app.session_id.clone() else {
             app.set_ui_notice_sticky(Some(
                 "Cannot reconnect: no active session is available.".to_string(),

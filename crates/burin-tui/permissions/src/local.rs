@@ -707,7 +707,7 @@ pub fn run_approvals(project_root: &str, args: &ActionArgs) -> Result<Value> {
 /// checkout. A data-only invocation cannot read or rewrite those files,
 /// regardless of which subcommand or caller reaches this entrypoint.
 fn require_operator_workspace_for_policy_management() -> Result<()> {
-    if !burin_tui_util::workspace_authority::project_config_readable() {
+    if !burin_tui_util::workspace_authority::WorkspaceAuthority::current().reads_project_config() {
         return Err(usage_err(
             "permission management is unavailable when the workspace is read as data",
         ));

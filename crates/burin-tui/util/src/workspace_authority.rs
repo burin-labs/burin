@@ -104,11 +104,13 @@ impl WorkspaceAuthority {
     }
 }
 
-/// Whether configuration found in the project root may be loaded.
+/// Whether configuration found in `directory` may be loaded: the run does not
+/// treat it as data, and the person trusts it.
 ///
 /// The one question every project-relative configuration reader asks.
-pub fn project_config_readable() -> bool {
+pub fn project_config_readable(directory: &std::path::Path) -> bool {
     WorkspaceAuthority::current().reads_project_config()
+        && crate::workspace_trust::allows_project_programs(directory)
 }
 
 #[cfg(test)]
@@ -149,7 +151,6 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let project = root.to_string_lossy().into_owned();
-        crate::workspace_trust::declare_trusted_for_run(&project);
         write(
             &root,
             ".burin/mcp.json",
@@ -197,6 +198,12 @@ mod tests {
             ]
         };
 
+        assert_eq!(
+            observe(),
+            [false; 6],
+            "no reader consults a folder that is not trusted"
+        );
+        crate::workspace_trust::declare_trusted_for_run(&project);
         assert_eq!(
             observe(),
             [true; 6],
