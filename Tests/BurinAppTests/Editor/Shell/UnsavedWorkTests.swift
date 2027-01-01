@@ -354,28 +354,23 @@ final class UnsavedWorkTests: XCTestCase {
     func testTheCloseButtonAsksAboutUnsavedWork() throws {
         let window = try open("one")
         try edit(window, "one/notes.txt")
-        var isClosed = false
-        let token = NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification, object: window.window, queue: nil
-        ) { _ in isClosed = true }
-        defer { NotificationCenter.default.removeObserver(token) }
         let button = try XCTUnwrap(window.window.standardWindowButton(.closeButton))
 
         answer = .cancel
         button.performClick(nil)
         settle(0.5)
-        XCTAssertFalse(isClosed)
+        XCTAssertFalse(window.services.isWindowClosed)
         // Command-W and the Close menu item.
         window.window.performClose(nil)
         settle(0.5)
-        XCTAssertFalse(isClosed)
+        XCTAssertFalse(window.services.isWindowClosed)
         XCTAssertEqual(asked.count, 2)
         XCTAssertEqual(unsaved(window), ["edited"])
 
         answer = .discard
         button.performClick(nil)
         settle(0.5)
-        XCTAssertTrue(isClosed)
+        XCTAssertTrue(window.services.isWindowClosed)
         XCTAssertEqual(asked.count, 3)
         XCTAssertFalse(UnsavedChangesManager.shared.hasUnsavedChanges, "quitting would ask again")
         XCTAssertEqual(text("one/notes.txt"), "saved")
