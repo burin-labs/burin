@@ -48,6 +48,7 @@ extension EditorView {
         if let newRoot { bringBackProjectTabs(of: newRoot) }
         applyAutomationBootstrapIfNeeded()
         if !isFileComing { await openInitialProjectLandingIfNeeded() }
+        guard isStill(opening, newRoot) else { return }
 
         if let newRoot {
             let left = await CrashCopies.shared.left(in: newRoot)

@@ -637,7 +637,7 @@ extension EditorView {
     /// Brings a project's last tabs back, once, however often and from whichever
     /// mode it is opened. They come back behind what the user opened meanwhile.
     func bringBackProjectTabs(of root: String) {
-        guard restoredRoot != root else { return }
+        guard restoredRoot != root, fileSystem.workspace?.primary.path == root else { return }
         restoreWorkspaceState()
         restoredRoot = root
         saveWorkspaceState()

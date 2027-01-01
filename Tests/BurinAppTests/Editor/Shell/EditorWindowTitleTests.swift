@@ -38,7 +38,6 @@ final class EditorWindowTitleTests: XCTestCase {
     override func tearDown() async throws {
         for window in windows { window.contentView = nil }
         windows = []
-        UnsavedChangesManager.shared.openDocuments = [:]
         unsetenv("BURIN_UI_AUTOMATION")
         unsetenv("BURIN_UI_TEST_PROJECT_PATH")
         UserDefaults.standard.setVolatileDomain(savedArguments, forName: UserDefaults.argumentDomain)
@@ -57,7 +56,8 @@ final class EditorWindowTitleTests: XCTestCase {
         }
 
         let document = try XCTUnwrap(UnsavedChangesManager.shared.openDocuments.first { $0.key.hasSuffix("one.txt") }?.value)
-        document.content += "edited"
+        document.change(to: document.content + "edited", basedOn: document.content)
+        defer { document.discardEdits() }
         XCTAssertTrue(wait { first.isDocumentEdited })
         expectTitle("\(name) \u{2014} one.txt", in: first, "an unsaved edit")
 
