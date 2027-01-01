@@ -16,9 +16,9 @@ import Foundation
 import LSPClient
 
 // `@unchecked Sendable`: every mutable field is serialized — the server map,
-// workspace roots, registry, and diagnostics cache live behind `MutexBox`es,
+// registry, and diagnostics cache live behind `MutexBox`es,
 // and the two status/diagnostics callbacks are stored behind `MutexBox`es too
-// (computed accessors below). `projectRoot` is immutable. This lets
+// (computed accessors below). The folders are immutable. This lets
 // the diagnostics handler and the daemon's maintenance coordinator capture the
 // manager in their `@Sendable` closures without a data race.
 public final class CoreLSPManager: @unchecked Sendable {
@@ -28,13 +28,8 @@ public final class CoreLSPManager: @unchecked Sendable {
     private let projectDiscoveryEnabled: Bool
     private let workspaceTrust: WorkspaceTrustLevel?
 
-    /// Additional workspace roots beyond the primary `projectRoot`.
-    /// Managed via `addWorkspaceFolder` / `removeWorkspaceFolder`.
-    /// Protected by `_additionalRoots` lock for thread safety.
-    public var additionalRoots: [String] {
-        _additionalRoots.withLock { $0 }
-    }
-    private let _additionalRoots = MutexBox(initialState: [String]())
+    /// Folders added to the workspace beside `projectRoot`.
+    private let additionalRoots: [String]
 
     private struct RunningServer {
         let client: LanguageServerClient
@@ -68,32 +63,17 @@ public final class CoreLSPManager: @unchecked Sendable {
 
     public init(
         projectRoot: String,
+        additionalRoots: [String] = [],
         registry: LSPServerRegistry? = nil,
         workspaceTrust: WorkspaceTrustLevel? = nil
     ) {
         self.projectRoot = LSPServerRegistry.normalizedPath(projectRoot)
+        self.additionalRoots = additionalRoots.map(LSPServerRegistry.normalizedPath)
         self.projectDiscoveryEnabled = registry == nil
         self.workspaceTrust = workspaceTrust
         self._registry = MutexBox(initialState: registry ?? LSPServerRegistry.forProject(
             projectRoot, workspaceTrust: workspaceTrust
         ))
-    }
-
-    /// Initialize with multiple project roots. The first root is the primary.
-    public convenience init(
-        projectRoot: String,
-        additionalRoots: [String],
-        registry: LSPServerRegistry? = nil,
-        workspaceTrust: WorkspaceTrustLevel? = nil
-    ) {
-        self.init(projectRoot: projectRoot, registry: registry, workspaceTrust: workspaceTrust)
-        let normalized = additionalRoots.map(LSPServerRegistry.normalizedPath)
-        _additionalRoots.withLock { $0 = normalized }
-    }
-
-    /// All workspace roots (primary + additional).
-    public var allProjectRoots: [String] {
-        [projectRoot] + additionalRoots
     }
 
     // MARK: - Server Lifecycle
@@ -143,7 +123,11 @@ public final class CoreLSPManager: @unchecked Sendable {
         }
 
         do {
-            try await client.start(projectRoot: resolved.workspaceRoot ?? projectRoot)
+            // A server can run a folder's build scripts, and adding a folder
+            // does not ask for trust. One with its own package serves only that.
+            let added = resolved.workspaceRoot == nil
+                ? additionalRoots.filter { WorkspaceTrustStore.shared.allowsProjectPrograms(in: $0) } : []
+            try await client.start(projectRoot: resolved.workspaceRoot ?? projectRoot, addedFolders: added)
             let documents = documentSnapshots.withLock { $0 }
             for (path, snapshot) in documents where resolved.fileExtensions.contains(fileExtension(path)) && resolved.contains(path: path) {
                 let uri = LSPFileURI.uri(forPath: path)
@@ -347,7 +331,7 @@ public final class CoreLSPManager: @unchecked Sendable {
 
     /// The last diagnostics each file's server published.
     ///
-    /// Backed by `MutexBox` (like `servers` and `_additionalRoots`) because the
+    /// Backed by `MutexBox` (like `servers`) because the
     /// write happens on the `LanguageServerClient` actor's executor via the
     /// diagnostics handler closure, while reads run on RPC/agent caller threads
     /// (e.g. the daemon's concurrent LSP RPC dispatch). An unsynchronized Swift
@@ -365,50 +349,6 @@ public final class CoreLSPManager: @unchecked Sendable {
     public struct DiagnosticPublish {
         public let filePath: String
         public let diagnostics: [LSPDiagnostic]
-    }
-
-    // MARK: - Workspace Folder Management
-
-    /// Add a workspace folder and notify all running LSP servers.
-    public func addWorkspaceFolder(_ path: String) async {
-        let normalized = LSPServerRegistry.normalizedPath(path)
-        let added = _additionalRoots.withLock { roots -> Bool in
-            guard !roots.contains(normalized), normalized != projectRoot else { return false }
-            roots.append(normalized)
-            return true
-        }
-        guard added else { return }
-
-        let name = (normalized as NSString).lastPathComponent
-        let uri = LSPFileURI.uri(forPath: normalized)
-        let clients = servers.withLock { $0.values.map(\.client) }
-        for client in clients {
-            try? await client.didChangeWorkspaceFolders(
-                added: [(uri: uri, name: name)],
-                removed: []
-            )
-        }
-    }
-
-    /// Remove a workspace folder and notify all running LSP servers.
-    public func removeWorkspaceFolder(_ path: String) async {
-        let normalized = LSPServerRegistry.normalizedPath(path)
-        let removed = _additionalRoots.withLock { roots -> Bool in
-            guard let idx = roots.firstIndex(of: normalized) else { return false }
-            roots.remove(at: idx)
-            return true
-        }
-        guard removed else { return }
-
-        let name = (normalized as NSString).lastPathComponent
-        let uri = LSPFileURI.uri(forPath: normalized)
-        let clients = servers.withLock { $0.values.map(\.client) }
-        for client in clients {
-            try? await client.didChangeWorkspaceFolders(
-                added: [],
-                removed: [(uri: uri, name: name)]
-            )
-        }
     }
 
 }

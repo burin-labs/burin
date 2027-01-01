@@ -104,6 +104,34 @@ final class CoreLSPManagerTests: XCTestCase {
     }
 
     #if !os(Windows)
+    func testAServerHearsOfAddedFoldersThePersonTrusts() async throws {
+        let root = URL(fileURLWithPath: tempDir)
+        let folders = ["project", "trusted", "refused", "never-asked"].map { root.appendingPathComponent($0) }
+        for folder in folders { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        XCTAssertNotNil(WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: folders[1].path))
+        XCTAssertNotNil(WorkspaceTrustStore.shared.setTrustLevel(.untrusted, forProjectRoot: folders[2].path))
+
+        let expected: [(package: String?, heard: [String])] = [(nil, ["project", "trusted"]), (folders[0].path, ["project"])]
+        for (package, heard) in expected {
+            let server = root.appendingPathComponent(package == nil ? "project-lsp" : "package-lsp")
+            try syntheticServerSource.write(to: server, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: server.path)
+            var config = LSPLanguageConfig(
+                languageId: "vendor", serverName: "Vendor", candidates: [.init(server.path)],
+                arguments: [], fileExtensions: ["vendor"]
+            )
+            config.scopeRoot = package
+            let manager = CoreLSPManager(
+                projectRoot: folders[0].path, additionalRoots: folders.dropFirst().map(\.path),
+                registry: LSPServerRegistry(configs: [config])
+            )
+            await manager.startServers(forExtensions: ["vendor"])
+            let names = try JSONDecoder().decode([String].self, from: Data(contentsOf: URL(fileURLWithPath: server.path + ".folders")))
+            XCTAssertEqual(names, heard, "a server with a package of its own serves only that")
+            await manager.stopAll()
+        }
+    }
+
     func testSiblingToolchainsKeepSeparateSessionsAndWorkspaceRoots() async throws {
         var store = DirectoryMetadataStore()
         for name in ["first", "second"] {
