@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "ここで Git を使うには、このフォルダを信頼してください。";
 "Trust this folder to run its code." = "コードを実行するには、このフォルダを信頼してください。";
+"Burin stopped debugging because the folder is no longer trusted." = "フォルダが信頼されなくなったため、Burinはデバッグを停止しました。";
 "Burin stopped this reply because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの返信を停止しました。";
+"The model returned no code for %@. Nothing was changed." = "モデルは %@ のコードを返しませんでした。何も変更されていません。";
+"Burin could not edit %@. Nothing was changed." = "Burin は %@ を編集できませんでした。何も変更されていません。";
+"Burin stopped this edit because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの編集を停止しました。";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin の処理中に %@ のコードが変更されました。何も置き換えられていません。";
 "Open %@ to accept this edit. Nothing was replaced." = "この編集を受け入れるには %@ を開いてください。何も置き換えられていません。";
 "A server it started in the background may still be running." = "バックグラウンドで起動したサーバーがまだ動作している可能性があります。";
@@ -1299,7 +1303,6 @@
 "Findings" = "検出結果";
 "Fingerprint" = "フィンガープリント";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "正確なリクエストのフィンガープリントです。再実行された呼び出しはこれと一致する必要があります。クリックしてコピーします。";
-"Finish or stop the current run before forgetting its history." = "履歴を忘れる前に、現在の実行を完了するか停止してください。";
 "Finish setup without opening the demo project" = "デモプロジェクトを開かずにセットアップを完了";
 "Finished" = "完了";
 "Finishing dictation" = "書き起こしを終了しています";
@@ -3222,11 +3225,12 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "このモデルの選択と保存された API キーは、この Mac 上の Burin ターミナルおよびヘッドレス実行と共有されます。";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "このモデルは有効ですが、Burin は今後のセッション用に保存できませんでした: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "このモデルはこのMac上で実行されます。プロバイダには何も送信されず、トークンごとの費用もかかりません。";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "このプロジェクトの保存済みセッション、ツール結果、差分、プロンプト履歴をこの Mac から完全に削除します。";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "このプロジェクトの保存済みセッション、ツール結果、差分、プロンプト履歴をこの Mac から完全に削除します。このプロジェクトで実行中の返信は停止されます。";
 "This persona produces no typed handoffs." = "このペルソナは型付きの引き継ぎを生成しません。";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "このポスチャーは選択されたモデルを拒否します。カタログには API トラフィックで学習すると記録されており、それを停止する制御はありません。リクエストを送るには別のモデルを選択してください。";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "このプロジェクトでは拡張機能（%1$lld）を推奨しています: %2$@。確認するには Extensions → Marketplace を開いてください。";
 "This project requires the following tools:" = "このプロジェクトには次のツールが必要です:";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "このプロジェクトの履歴はまだ使用中のため、何も削除されませんでした。少し待ってからもう一度お試しください。";
 "This recording is empty." = "このrecordingは空です。";
 "This name is in use, so it opens under a new one." = "この名前は使用中のため、新しい名前で開きます。";
 "This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back." = "このファイルは別の未保存の変更がある状態で開いています。復元するとそれらは置き換えられますが、「元に戻す」で戻せます。";
@@ -3985,6 +3989,8 @@
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "このチャットのメッセージを読み込めませんでした。メッセージはこのMacに保存されています。";
 "“%@” could not be deleted. It is still saved on this Mac." = "「%@」を削除できませんでした。このMacに保存されたままです。";
 "“%@” could not be renamed." = "「%@」の名前を変更できませんでした。";
+"The goal could not be saved." = "目標を保存できませんでした。";
+"The rating could not be saved." = "評価を保存できませんでした。";
 "Loading messages…" = "メッセージを読み込み中…";
 "Breakpoints aren't available in %@ files because this file type is not executable." = "%@ファイルは実行できない種類のため、ブレークポイントを使用できません。";
 "This tab is pinned. Unpin it to close it." = "このタブは固定されています。閉じるには固定を解除してください。";
@@ -3997,3 +4003,9 @@
 "Stop Reply" = "返信を停止";
 "%@ is open with unsaved changes" = "%1$@ は未保存の変更がある状態で開いています";
 "Choose another name or folder, or cancel and save that file first." = "別の名前またはフォルダを選ぶか、キャンセルして先にそのファイルを保存してください。";
+"Burin could not tell whether the goal was met." = "目標を達成できたかどうか、Burin は判断できませんでした。";
+"Goal met." = "目標を達成しました。";
+"Goal not met." = "目標は未達成です。";
+"Goal not met: %lld of %lld requirements." = "目標は未達成です: 要件 %2$lld 件中 %1$lld 件。";
+"Goal partly met." = "目標を一部達成しました。";
+"Goal partly met: %lld of %lld requirements." = "目標を一部達成しました: 要件 %2$lld 件中 %1$lld 件。";

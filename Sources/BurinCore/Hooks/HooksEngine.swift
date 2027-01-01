@@ -412,6 +412,7 @@ public final class HooksEngine: Sendable {
             timeoutSeconds: max(1, hook.command.timeoutSeconds ?? 60),
             stdinJSON: stdinJSON,
             environment: environmentForHook(hook: hook, request: request),
+            fromProject: hook.source == .project ? projectRoot : nil,
             isWanted: request.isWanted
         )
     }
@@ -601,6 +602,7 @@ public final class HooksEngine: Sendable {
         timeoutSeconds: Int,
         stdinJSON: Data,
         environment: [String: String],
+        fromProject folder: String?,
         isWanted: (@Sendable () -> Bool)?
     ) async -> HookProcessResult {
         await withCheckedContinuation { continuation in
@@ -618,7 +620,8 @@ public final class HooksEngine: Sendable {
                         environment: environment,
                         timeout: TimeInterval(timeoutSeconds),
                         standardInput: .data(stdinJSON),
-                        drainQueueLabel: "burin.hooks.subprocess"
+                        drainQueueLabel: "burin.hooks.subprocess",
+                        fromProject: folder
                     )
                     continuation.resume(
                         returning: HookProcessResult(

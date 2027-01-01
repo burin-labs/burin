@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "Faites confiance à ce dossier pour y utiliser Git.";
 "Trust this folder to run its code." = "Faites confiance à ce dossier pour exécuter son code.";
+"Burin stopped debugging because the folder is no longer trusted." = "Burin a arrêté le débogage, car le dossier n’est plus approuvé.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin a arrêté cette réponse, car le dossier n’est plus approuvé.";
+"The model returned no code for %@. Nothing was changed." = "Le modèle n’a renvoyé aucun code pour %@. Rien n’a été modifié.";
+"Burin could not edit %@. Nothing was changed." = "Burin n’a pas pu modifier %@. Rien n’a été modifié.";
+"Burin stopped this edit because the folder is no longer trusted." = "Burin a arrêté cette modification, car le dossier n’est plus approuvé.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Le code de %@ a changé pendant que Burin travaillait. Rien n’a été remplacé.";
 "Open %@ to accept this edit. Nothing was replaced." = "Ouvrez %@ pour accepter cette modification. Rien n’a été remplacé.";
 "A server it started in the background may still be running." = "Un serveur lancé en arrière-plan est peut-être encore en cours d’exécution.";
@@ -1299,7 +1303,6 @@
 "Findings" = "Constatations";
 "Fingerprint" = "Empreinte";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Empreinte de la requête exacte. Un appel rejoué doit y correspondre. Cliquez pour copier.";
-"Finish or stop the current run before forgetting its history." = "Terminez ou arrêtez l’exécution en cours avant d’oublier son historique.";
 "Finish setup without opening the demo project" = "Terminer la configuration sans ouvrir le projet de démonstration";
 "Finished" = "Terminé";
 "Finishing dictation" = "Fin de la dictée";
@@ -3222,11 +3225,12 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "Ce choix de modèle et les clés API enregistrées sont partagés avec le terminal Burin et les exécutions sans interface sur ce Mac.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "Ce modèle est actif, mais Burin n’a pas pu l’enregistrer pour les sessions futures : %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "Ce modèle s’exécute sur ce Mac. Rien n’est envoyé à un fournisseur et il n’y a aucun coût par jeton.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "Cela supprime définitivement de ce Mac les sessions enregistrées, les résultats d’outils, les diffs et l’historique des invites de ce projet.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "Cela supprime définitivement de ce Mac les sessions enregistrées, les résultats d’outils, les diffs et l’historique des invites de ce projet. Les réponses encore en cours dans ce projet seront arrêtées.";
 "This persona produces no typed handoffs." = "Cette persona ne produit aucun transfert saisi.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Cette posture refuse le modèle sélectionné : le catalogue indique qu’il s’entraîne sur le trafic API et n’offre aucun contrôle pour l’empêcher. Choisissez un autre modèle pour envoyer des requêtes.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Ce projet recommande des extensions (%1$lld) : %2$@. Ouvrez Extensions → Marketplace pour les consulter.";
 "This project requires the following tools:" = "Ce projet nécessite les outils suivants :";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "L’historique de ce projet est encore utilisé, rien n’a donc été supprimé. Patientez un instant, puis réessayez.";
 "This recording is empty." = "Cet enregistrement est vide.";
 "This name is in use, so it opens under a new one." = "Ce nom est déjà utilisé : le fichier s’ouvre donc sous un nouveau nom.";
 "This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back." = "Ce fichier est ouvert avec d’autres modifications non enregistrées. La restauration les remplace, et « Annuler » les rétablit.";
@@ -3985,6 +3989,8 @@
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "Impossible de charger les messages de cette discussion. Ils sont toujours enregistrés sur ce Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "Impossible de supprimer « %@ ». L’élément est toujours enregistré sur ce Mac.";
 "“%@” could not be renamed." = "Impossible de renommer « %@ ».";
+"The goal could not be saved." = "Impossible d’enregistrer l’objectif.";
+"The rating could not be saved." = "Impossible d’enregistrer l’évaluation.";
 "Loading messages…" = "Chargement des messages…";
 "Breakpoints aren't available in %@ files because this file type is not executable." = "Les points d’arrêt ne sont pas disponibles dans les fichiers %@, car ce type de fichier n’est pas exécutable.";
 "This tab is pinned. Unpin it to close it." = "Cet onglet est épinglé. Désépinglez-le pour le fermer.";
@@ -3997,3 +4003,9 @@
 "Stop Reply" = "Arrêter la réponse";
 "%@ is open with unsaved changes" = "%1$@ est ouvert avec des modifications non enregistrées";
 "Choose another name or folder, or cancel and save that file first." = "Choisissez un autre nom ou dossier, ou annulez et enregistrez d’abord ce fichier.";
+"Burin could not tell whether the goal was met." = "Burin n'a pas pu déterminer si l'objectif a été atteint.";
+"Goal met." = "Objectif atteint.";
+"Goal not met." = "Objectif non atteint.";
+"Goal not met: %lld of %lld requirements." = "Objectif non atteint : %1$lld exigences sur %2$lld.";
+"Goal partly met." = "Objectif partiellement atteint.";
+"Goal partly met: %lld of %lld requirements." = "Objectif partiellement atteint : %1$lld exigences sur %2$lld.";

@@ -76,7 +76,7 @@ extension HarnHostServer {
 
         do {
             let place = try ToolPath(path, roots: environment.allProjectRoots, action: "delete")
-            try place.remove()
+            try changingFiles { try place.remove() }
             InvalidationCascade.invalidateCaches(path: place.full, projectRoot: environment.projectRoot)
             environment.notifyFilesChanged([place.full])
             return .object([
@@ -123,7 +123,7 @@ extension HarnHostServer {
             let roots = environment.allProjectRoots
             let place = try ToolPath(path, roots: roots, action: "move")
             let newPlace = try ToolPath(newPath, roots: roots, action: "move \(path) to")
-            try place.move(to: newPlace)
+            try changingFiles { try place.move(to: newPlace) }
             InvalidationCascade.invalidateCaches(path: place.full, projectRoot: environment.projectRoot)
             InvalidationCascade.invalidateCaches(path: newPlace.full, projectRoot: environment.projectRoot)
             environment.notifyFilesChanged([path, newPath])
@@ -160,7 +160,7 @@ extension HarnHostServer {
 
         do {
             let place = try ToolPath(path, roots: environment.allProjectRoots, action: "create directory")
-            try place.createFolder()
+            try changingFiles { try place.createFolder() }
             InvalidationCascade.invalidateCaches(path: place.full, projectRoot: environment.projectRoot)
             environment.notifyFilesChanged([path])
             return .object([

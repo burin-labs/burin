@@ -2,6 +2,7 @@ import { assert_eq } from "std/testing"
 import {
   native_catalog_copy_keys,
   native_catalog_errors,
+  native_catalog_template,
   native_guard_catalog_copy_keys,
   native_localized_lookup_census,
   native_settings_category_copy_keys,
@@ -14,7 +15,7 @@ pipeline test_native_lookup_census_decodes_swift_escapes_and_preserves_escaped_b
     "String(localized: \"Continue\\u{2026}\")\nString(localized: \"\\u{2318}P\")\nString(localized: \"Face \\u{1F642}\")\nString(localized: \"Literal \\\\u{2026}\")",
   )
   assert_eq(lookup.literals, ["Continue…", "⌘P", "Face 🙂", "Literal \\u{2026}"])
-  assert_eq(lookup.interpolated, 0)
+  assert_eq(lookup.templates, [])
 }
 
 pipeline test_native_lookup_census_separates_dynamic_keys_and_rejects_unreadable_static_keys() {
@@ -22,10 +23,10 @@ pipeline test_native_lookup_census_separates_dynamic_keys_and_rejects_unreadable
     "// String(localized: \"Comment only\")\nString(\n  localized: \"Cancel\")\nString(localized: \"Hello \\(name)\")",
   )
   assert_eq(lookup.literals, ["Cancel"])
-  assert_eq(lookup.interpolated, 1)
+  assert_eq(lookup.templates, ["Hello ⟨…⟩"])
   const empty = native_localized_lookup_census("")
   assert_eq(empty.literals, [])
-  assert_eq(empty.interpolated, 0)
+  assert_eq(empty.templates, [])
   const malformed = try {
     native_localized_lookup_census("String(localized: \"Bad \\u{110000}\")")
   }
@@ -41,7 +42,25 @@ pipeline test_native_lookup_census_reads_swiftui_texts_and_leaves_out_unlocalize
     "Text(\"Shown\")\nButton(\"Press\", role: .cancel) {}\nRow().help(\"Hover\").accessibilityLabel(\"Spoken\")\nText(verbatim: \"v1\")\nText(\"Plain \" + name)\nMyText(\"Custom\")\n// Label(\"Comment\")\nText(\"\\(count) files\")",
   )
   assert_eq(lookup.literals, ["Shown", "Press", "Hover", "Spoken"])
-  assert_eq(lookup.interpolated, 1)
+  assert_eq(lookup.templates, ["⟨…⟩ files"])
+}
+
+pipeline test_inserted_values_match_the_catalog_key_whatever_they_contain() {
+  const lookup = native_localized_lookup_census(
+    "Text(\"\\(done) of \\(total)% in \\(name ?? \"this (new) folder\")\")\nText(\"Sent \\(format(at(now())))\")",
+  )
+  assert_eq(lookup.templates, ["⟨…⟩ of ⟨…⟩% in ⟨…⟩", "Sent ⟨…⟩"])
+  assert_eq(native_catalog_template("%lld of %lld%% in %@"), lookup.templates[0])
+  assert_eq(native_catalog_template("Sent %1$@"), lookup.templates[1])
+  assert(native_catalog_template("Sent to %@") != lookup.templates[1])
+}
+
+pipeline test_texts_inside_an_inserted_value_are_read_too() {
+  const lookup = native_localized_lookup_census(
+    "String(localized: \"Cost \\(cost), \\(on ? String(localized: \"Selected\") : String(localized: \"Not selected\"))\")",
+  )
+  assert_eq(lookup.literals, ["Selected", "Not selected"])
+  assert_eq(lookup.templates, ["Cost ⟨…⟩, ⟨…⟩"])
 }
 
 pipeline test_native_lookup_census_preserves_multiline_indentation_and_continuations() {
@@ -49,7 +68,7 @@ pipeline test_native_lookup_census_preserves_multiline_indentation_and_continuat
     "String(localized: \"\"\"\n    First \\\n    second.\n      More \"detail\".\n    // This is string content.\n    \"\"\")\nString(localized: \"\"\"\n    Room: \\(room)\n    \"\"\")",
   )
   assert_eq(lookup.literals, ["First second.\n  More \"detail\".\n// This is string content."])
-  assert_eq(lookup.interpolated, 1)
+  assert_eq(lookup.templates, ["Room: ⟨…⟩"])
 }
 
 pipeline test_native_catalog_preserves_typed_slots_when_languages_reorder_arguments() {
@@ -129,10 +148,7 @@ pipeline test_native_catalog_parser_reads_escaped_strings_and_rejects_duplicates
 pipeline test_shared_copy_projection_reads_authoritative_templates_and_rejects_absence() {
   const source =
     "pub fn suggested_model_disclosure() { format!(\"Prompts go to {}.\", provider) }\npub fn added_hosted_provider_notice() { format!(\"Added {}.\", names) }\npub const AUTOMATIC_ROUTING_DISCLOSURE: &str = \"Others too.\";"
-  assert_eq(
-    shared_native_copy_keys(source),
-    ["Prompts go to %@.", "Added %@.", "Others too."],
-  )
+  assert_eq(shared_native_copy_keys(source), ["Prompts go to %@.", "Added %@.", "Others too."])
   const absent = try {
     shared_native_copy_keys("")
   }

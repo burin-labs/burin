@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "信任此文件夹后才能在此使用 Git。";
 "Trust this folder to run its code." = "信任此文件夹后才能运行其中的代码。";
+"Burin stopped debugging because the folder is no longer trusted." = "由于该文件夹不再受信任，Burin 已停止调试。";
 "Burin stopped this reply because the folder is no longer trusted." = "由于此文件夹不再受信任，Burin 已停止此回复。";
+"The model returned no code for %@. Nothing was changed." = "模型没有为 %@ 返回代码。未做任何更改。";
+"Burin could not edit %@. Nothing was changed." = "Burin 无法编辑 %@。未做任何更改。";
+"Burin stopped this edit because the folder is no longer trusted." = "由于此文件夹不再受信任，Burin 已停止此次编辑。";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin 工作期间，%@ 中的代码发生了变化。未替换任何内容。";
 "Open %@ to accept this edit. Nothing was replaced." = "打开 %@ 以接受此编辑。未替换任何内容。";
 "A server it started in the background may still be running." = "在后台启动的服务器可能仍在运行。";
@@ -1299,7 +1303,6 @@
 "Findings" = "发现";
 "Fingerprint" = "指纹";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "精确请求的指纹。重放的调用必须与之匹配。点击可复制。";
-"Finish or stop the current run before forgetting its history." = "在忘记其历史记录之前，请先完成或停止当前运行。";
 "Finish setup without opening the demo project" = "完成设置而不打开演示项目";
 "Finished" = "已完成";
 "Finishing dictation" = "正在结束听写";
@@ -3222,11 +3225,12 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "此模型选择和已保存的 API 密钥会与 Burin 终端以及这台 Mac 上的无头运行共享。";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "此模型当前处于活动状态，但 Burin 无法将其保存以供将来会话使用：%1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "此模型在这台 Mac 上运行。不会向提供方发送任何内容，也没有按令牌计费。";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "这将从此 Mac 上永久移除此项目保存的会话、工具结果、差异和提示词历史。";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "这将从此 Mac 上永久移除此项目保存的会话、工具结果、差异和提示词历史。此项目中仍在进行的回复将被停止。";
 "This persona produces no typed handoffs." = "此角色不会生成键入式交接内容。";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "此姿态拒绝所选模型：目录记录显示它会使用 API 流量进行训练，而且没有提供停止该行为的控制项。请选择其他模型发送请求。";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "此项目推荐扩展（%1$lld）：%2$@。打开“扩展”→“市场”以查看。";
 "This project requires the following tools:" = "此项目需要以下工具：";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "此项目的历史记录仍在使用中，因此未删除任何内容。请稍候再试。";
 "This recording is empty." = "此录制为空。";
 "This name is in use, so it opens under a new one." = "此名称已被使用，因此会以新名称打开。";
 "This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back." = "此文件已打开，并有其他未保存的更改。恢复会替换这些更改，使用“撤销”可以找回。";
@@ -3985,6 +3989,8 @@
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "无法加载此聊天的消息。消息仍保存在这台 Mac 上。";
 "“%@” could not be deleted. It is still saved on this Mac." = "无法删除“%@”。它仍保存在这台 Mac 上。";
 "“%@” could not be renamed." = "无法重命名“%@”。";
+"The goal could not be saved." = "无法保存目标。";
+"The rating could not be saved." = "无法保存评价。";
 "Loading messages…" = "正在加载消息…";
 "Breakpoints aren't available in %@ files because this file type is not executable." = "%@ 文件不可执行，因此无法使用断点。";
 "This tab is pinned. Unpin it to close it." = "此标签页已固定。取消固定后才能关闭。";
@@ -3997,3 +4003,9 @@
 "Stop Reply" = "停止回复";
 "%@ is open with unsaved changes" = "%1$@ 已打开，且有未保存的更改";
 "Choose another name or folder, or cancel and save that file first." = "请选择其他名称或文件夹，或取消并先保存该文件。";
+"Burin could not tell whether the goal was met." = "Burin 无法判断目标是否达成。";
+"Goal met." = "目标已达成。";
+"Goal not met." = "目标未达成。";
+"Goal not met: %lld of %lld requirements." = "目标未达成：%2$lld 项要求中完成 %1$lld 项。";
+"Goal partly met." = "目标部分达成。";
+"Goal partly met: %lld of %lld requirements." = "目标部分达成：%2$lld 项要求中完成 %1$lld 项。";
