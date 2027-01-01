@@ -13,8 +13,9 @@ final class IDEEditingIntegrationTests: XCTestCase {
         let original = "local\n"
         let disk = "incoming\n"
         try original.write(to: file, atomically: true, encoding: .utf8)
-        let document = DocumentModel(filePath: file.path)
-        defer { document.stopWatching() }
+        let documents = OpenDocuments()
+        let document = try documents.open(file.path)
+        defer { documents.closeAll() }
         document.change(to: "unsaved local edits", basedOn: document.content)
         try disk.write(to: file, atomically: true, encoding: .utf8)
         document.conflict = FileConflict(filePath: file.path, localContent: document.content,
@@ -23,18 +24,13 @@ final class IDEEditingIntegrationTests: XCTestCase {
         XCTAssertEqual(document.content, "unsaved local edits")
         document.change(to: original, basedOn: document.content)
         XCTAssertTrue(document.hasUnsavedChanges)
-        let recovery = UnsavedChangesManager.shared
-        let previousRoot = recovery.projectRoot
-        let previousDocuments = recovery.openDocuments
-        recovery.projectRoot = directory.path
-        recovery.openDocuments = [file.path: document]
-        defer {
-            recovery.clearCache()
-            recovery.openDocuments = previousDocuments
-            recovery.projectRoot = previousRoot
-        }
-        recovery.cacheUnsavedContent()
-        XCTAssertEqual(recovery.restoreCachedContent(for: file.path), document.content)
+        document.projects = [directory.path]
+        func run() -> CrashCopies { CrashCopies(folder: directory.appendingPathComponent("copies")) }
+        let copies = run()
+        copies.update([document])
+        copies.finish()
+        let left = await run().left(in: directory.path)
+        XCTAssertEqual(left.map(\.cachedContent), [document.content])
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), disk)
         await document.save()
         XCTAssertFalse(document.hasUnsavedChanges)

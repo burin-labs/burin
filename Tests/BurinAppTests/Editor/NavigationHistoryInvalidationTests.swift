@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import SwiftUI
 import XCTest
 @testable import BurinApp
@@ -18,9 +19,10 @@ final class NavigationHistoryInvalidationTests: XCTestCase {
 
         history.push(NavigationLocation(filePath: "/project/first.swift", line: nil))
         history.push(NavigationLocation(filePath: "/project/second.swift", line: nil))
-        host.view.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        host.view.layoutSubtreeIfNeeded()
+        TestWait.steady("the owner's evaluations") {
+            host.view.layoutSubtreeIfNeeded()
+            return bodyCounter.evaluations
+        }
 
         XCTAssertEqual(
             bodyCounter.evaluations,
@@ -40,13 +42,12 @@ final class NavigationHistoryInvalidationTests: XCTestCase {
 
         let initialBodyCount = bodyCounter.evaluations
         history.push(NavigationLocation(filePath: "/project/first.swift", line: nil))
-        host.view.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        host.view.layoutSubtreeIfNeeded()
-
         // Negative control: this is the owner-level @StateObject shape that
         // the production editor used before the invalidation was narrowed.
-        XCTAssertGreaterThan(bodyCounter.evaluations, initialBodyCount)
+        TestWait.until("the observing owner evaluated again") {
+            host.view.layoutSubtreeIfNeeded()
+            return bodyCounter.evaluations > initialBodyCount
+        }
     }
 
     func testEditorOwnsNavigationHistoryWithoutObservingItsPublisher() throws {

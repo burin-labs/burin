@@ -103,6 +103,8 @@ class WorkspaceStateManager {
     }
 
     func saveImmediately(state: WorkspaceState, for workspace: Workspace) {
+        // An older state still waiting would otherwise be written over this one.
+        saveDebounceTimers.removeValue(forKey: workspace.id)?.invalidate()
         performSave(state: state, for: workspace, async: false)
     }
 

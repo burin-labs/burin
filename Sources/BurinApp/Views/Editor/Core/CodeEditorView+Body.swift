@@ -93,6 +93,13 @@ extension CodeEditorView {
 
     var notificationHandlers: some View {
         EmptyView()
+            .onReceive(document.willSave) { _ in
+                Task { [lspManager, filePath] in await lspManager.sendWaitingText(of: filePath) }
+                // Only the pane the text came from may correct it; another one
+                // can be behind.
+                guard document.textSource === lineIndex else { return }
+                if let text = lineIndex.correction(of: document.content) { document.change(to: text, basedOn: document.content, by: lineIndex) }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .findInFile)) { _ in
                 find.isVisible = true
                 find.focusRequestToken = UUID()
@@ -112,13 +119,13 @@ extension CodeEditorView {
                 if let first = notification.userInfo?["firstLine"] as? Int,
                    let last = notification.userInfo?["lastLine"] as? Int {
                     let sourcePath = notification.userInfo?["filePath"] as? String ?? ""
-                    guard sourcePath == filePath else { return }
+                    guard sourcePath == filePath, isFromThisEditor(notification) else { return }
                     updateViewport(firstVisibleLine: first, lastVisibleLine: last)
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .editorSelectionsChanged)) { notification in
                 let sourcePath = notification.userInfo?["filePath"] as? String ?? ""
-                guard sourcePath == filePath,
+                guard sourcePath == filePath, isFromThisEditor(notification),
                       let ranges = notification.userInfo?["ranges"] as? [NSRange] else { return }
                 editorSelections = ranges.map(EditorSelection.init(range:))
             }
@@ -155,7 +162,27 @@ extension CodeEditorView {
             }
     }
 
+    /// Two windows, or both halves of a split, can show one file.
+    private func isFromThisEditor(_ notification: Notification) -> Bool {
+        guard let source = notification.object as? EditorLineIndex else { return true }
+        return source === lineIndex
+    }
+
     // MARK: - Content Change Handler
+
+    /// One post for each change, from the pane it was made in, also when others
+    /// show the same file.
+    private func postContentChange() {
+        let change = lineIndex.takeLineChange()
+        let isOwnEdit = document.textSource === lineIndex
+        guard isOwnEdit || document.textSource == nil else { return }
+        var info: [String: Any] = ["filePath": filePath]
+        if isOwnEdit, let change {
+            info["line"] = change.line
+            info["lineDelta"] = change.delta
+        }
+        NotificationCenter.default.post(name: .editorContentDidChange, object: nil, userInfo: info)
+    }
 
     func handleContentChange(newValue: String) {
         let signpostState = EditorPerfSignposts.begin("HandleContentChange")
@@ -169,15 +196,13 @@ extension CodeEditorView {
                 userInfo: ["filePath": filePath]
             )
         }
-        NotificationCenter.default.post(
-            name: .editorContentDidChange,
-            object: nil,
-            userInfo: ["filePath": filePath]
-        )
+        postContentChange()
 
         documentVersion += 1
-        Task {
-            await lspManager.updateDocument(path: filePath, content: newValue, version: documentVersion)
+        // In a task, so it follows the one that opened the file. It captures
+        // only what it needs: `self` would keep the document alive.
+        Task { [lspManager, filePath] in
+            lspManager.updateDocument(path: filePath, content: newValue)
         }
 
         gitGutter.updateGutter(forFile: filePath, currentContent: newValue)

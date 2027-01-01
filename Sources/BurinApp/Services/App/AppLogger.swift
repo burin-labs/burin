@@ -8,6 +8,7 @@
 //  Log file: ~/.burin/logs/burin.jsonl (JSON Lines format)
 //
 
+import BurinCore
 import Foundation
 import os.log
 
@@ -34,8 +35,7 @@ final class AppLogger: Sendable {
     private let queue = DispatchQueue(label: "com.burin.logger", qos: .utility)
 
     private init() {
-        let logDir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".burin/logs")
+        let logDir = URL(fileURLWithPath: BurinPlatformPaths.burinFile("logs"), isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
         } catch {
