@@ -734,6 +734,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     func applicationWillFinishLaunching(_ notification: Notification) {
         ProcessSignalSupport.ignoreSIGPIPE()
 
+        // Every program the app starts inherits this: chats, language servers,
+        // debuggers and git.
+        setenv("PATH", ExecutableResolver.completedPath(), 1)
+
         // Apply the persisted conversation-language preference before
         // SwiftUI initializes any view — Foundation reads AppleLanguages
         // exactly once when bundles resolve their first localized string,

@@ -190,24 +190,14 @@ final class FormatterService: ObservableObject {
     // MARK: - Built-in Defaults
 
     private static let builtInDefaults: [String: FormatterConfig] = {
-        /// Only enable a formatter by default if the tool is found at common paths
+        /// Only enable a formatter by default if the tool is installed
         func config(_ command: String, args: [String] = []) -> FormatterConfig {
-            let searchPaths = [
-                "/opt/homebrew/bin/\(command)",
-                "/usr/local/bin/\(command)",
-                "\(NSHomeDirectory())/.npm-global/bin/\(command)",
-                "/usr/bin/\(command)"
-            ]
-            let found = searchPaths.contains { FileManager.default.isExecutableFile(atPath: $0) }
+            let found = ExecutableResolver.resolve(command) != nil
             return FormatterConfig(command: command, arguments: args, isEnabled: found)
         }
 
-        // Harn formatter: check bundled binary, standard paths, and ~/.cargo/bin
-        let harnFound = HarnVMBridge.findBundledBinary(named: "harn") != nil || [
-            "/opt/homebrew/bin/harn",
-            "/usr/local/bin/harn",
-            "\(NSHomeDirectory())/.cargo/bin/harn"
-        ].contains { FileManager.default.isExecutableFile(atPath: $0) }
+        let harnFound = HarnVMBridge.findBundledBinary(named: "harn") != nil
+            || ExecutableResolver.resolve("harn") != nil
         let harnConfig = FormatterConfig(command: "harn", arguments: ["fmt"], isEnabled: harnFound)
 
         let prettierWrite = config("prettier", args: ["--write"])

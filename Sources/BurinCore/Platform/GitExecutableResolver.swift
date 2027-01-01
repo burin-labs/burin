@@ -7,8 +7,9 @@ public enum GitExecutableResolver {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> String? {
         resolve(
-            searchDirectories: ExecutableResolver.pathEntries(environment["PATH"])
-                + ExecutableResolver.commonSearchDirectories(environment: environment),
+            searchDirectories: ExecutableResolver.pathEntries(
+                ExecutableResolver.completedPath(environment: environment)
+            ),
             developerToolsAvailable: { processDeveloperTools.available() }
         )
     }
