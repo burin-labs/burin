@@ -172,6 +172,9 @@ impl App {
     pub(in crate::core) fn take_pending_approval(&mut self) -> Option<PendingApproval> {
         let pending = self.approval.take()?;
         self.approval_answered_at = Some(tokio::time::Instant::now());
+        if let Some(draft) = self.draft_behind_question.take() {
+            self.composer = draft;
+        }
         self.timeline.end_tool_approval_waits();
         Some(pending)
     }
@@ -267,6 +270,7 @@ impl App {
                     "reason": "cancelled by user",
                 }),
                 ApprovalReplyKind::AcpPermission => burin_tui_render::permission_cancelled(),
+                ApprovalReplyKind::Question { .. } => json!(super::question::NO_ANSWER),
             };
             transport.respond_to_host(pending.wire_id, HostResponse::Ok(response))?;
         }

@@ -8,7 +8,7 @@ const FILE_PICKER_VISIBLE_ROWS: usize = 6;
 const SLASH_PICKER_VISIBLE_ROWS: usize = 6;
 
 pub(super) fn refresh_composer_menu(app: &mut App) {
-    if app.pending_credential_entry.is_some() {
+    if app.pending_credential_entry.is_some() || app.draft_behind_question.is_some() {
         app.composer_menu = None;
         return;
     }

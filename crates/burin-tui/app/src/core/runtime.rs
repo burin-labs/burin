@@ -574,9 +574,16 @@ pub(super) fn stopped_turn_consent_reply(method: &str, params: &Value) -> Option
     if method == burin_tui_protocol::method::SESSION_REQUEST_PERMISSION {
         return Some(burin_tui_protocol::permission_cancelled_outcome());
     }
-    (method == "host/call"
-        && params.get("name").and_then(Value::as_str) == Some("permission.request"))
-    .then(|| json!({"approved": false, "reason": "the turn was stopped"}))
+    if method != "host/call" {
+        return None;
+    }
+    match params.get("name").and_then(Value::as_str) {
+        Some("permission.request") => {
+            Some(json!({"approved": false, "reason": "the turn was stopped"}))
+        }
+        Some("interaction.ask") => Some(json!(super::question::NO_ANSWER)),
+        _ => None,
+    }
 }
 
 fn handle_frame_render_request<H>(
@@ -751,6 +758,12 @@ where
         // and the model sees a trust-killing "approval unavailable" dump.
         if interactive && method == "host/call" {
             let call_name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            if call_name == "interaction.ask" {
+                if !app.request_waits(id, method, params) {
+                    app.open_question(id.clone(), params.get("args").unwrap_or(&Value::Null));
+                }
+                return Ok(RenderRequest::Immediate);
+            }
             if call_name == "permission.request" {
                 let args = params.get("args").cloned().unwrap_or(Value::Null);
                 let command = args

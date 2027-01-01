@@ -450,6 +450,9 @@ impl App {
         self.stopped_tool_calls.clear();
         self.discard_deferred_conversation_command();
         self.approval = None;
+        if let Some(draft) = self.draft_behind_question.take() {
+            self.composer = draft;
+        }
         self.clear_session_scoped_product_state();
         self.timeline.clear();
         self.follow_up_suggestions.clear();
