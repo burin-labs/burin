@@ -694,18 +694,12 @@ impl CheckpointLock {
             crate::burin_dir::ensure_project_burin_subdir(repo_root, "checkpoints")
                 .map_err(|error| format!("could not create checkpoint lock directory: {error}"))?;
         let path = checkpoint_dir.join(".lifecycle.lock");
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&path)
-            .map_err(|error| {
-                format!(
-                    "could not open checkpoint lifecycle lock {}: {error}",
-                    path.display()
-                )
-            })?;
+        let file = crate::private_state::open_private_lock(&path).map_err(|error| {
+            format!(
+                "could not open checkpoint lifecycle lock {}: {error}",
+                path.display()
+            )
+        })?;
         file.lock().map_err(|error| {
             format!(
                 "could not lock checkpoint lifecycle {}: {error}",

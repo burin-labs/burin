@@ -118,7 +118,7 @@ pub fn write_manifest(
     if !body.ends_with('\n') {
         body.push('\n');
     }
-    fs::write(&path, body)
+    burin_tui_durable_file::write_project_file(&path, body.as_bytes())
         .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
     Ok(path)
 }
