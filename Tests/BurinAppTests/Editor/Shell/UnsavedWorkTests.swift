@@ -158,7 +158,15 @@ final class UnsavedWorkTests: XCTestCase {
         XCTAssertTrue(conversation.isProcessing, "the reply stopped unasked")
     }
 
-    func testAFileThatCannotBeSavedKeepsTheProjectOpen() throws {
+    func testEveryWayToAnotherProjectAsksAndCancelChangesNothing() throws {
+        let window = try open("one")
+        try edit(window, "one/notes.txt")
+        answer = .cancel
+        tryEveryWay(from: window)
+        XCTAssertEqual(text("one/notes.txt"), "saved")
+    }
+
+    func testAFileThatCannotBeSavedKeepsTheProjectOpenWhicheverWayItIsLeft() throws {
         let window = try open("one")
         let document = try edit(window, "one/notes.txt")
         // A folder in the file's place cannot be written over.
@@ -166,10 +174,7 @@ final class UnsavedWorkTests: XCTestCase {
         try FileManager.default.removeItem(atPath: path("one/notes.txt"))
         try FileManager.default.createDirectory(atPath: path("one/notes.txt/inside"), withIntermediateDirectories: true)
         answer = .save
-        NotificationCenter.default.post(name: .openRecentProject, object: nil, userInfo: ["path": path("two")])
-        settle(1)
-        XCTAssertEqual(window.services.conversation.projectRoot, path("one"))
-        XCTAssertEqual(unsaved(window), ["edited"])
+        tryEveryWay(from: window)
     }
 
     func testAReplyBeingWrittenIsNotStoppedUnasked() throws {
@@ -571,6 +576,51 @@ final class UnsavedWorkTests: XCTestCase {
 // MARK: - What the user does, and what there is then
 
 extension UnsavedWorkTests {
+    /// Home and the New Project window open a project with the call at the end.
+    private func waysToAnotherProject(from window: TestWindow) -> [(name: String, open: () -> Void)] {
+        let two = path("two")
+        func outside(_ action: SystemIntegrationAction) -> () -> Void {
+            { XCTAssertTrue(SystemIntegrationActionHandler.shared.handle(action)) }
+        }
+        return [
+            ("Recent Projects", {
+                NotificationCenter.default.post(name: .openRecentProject, object: nil, userInfo: ["path": two])
+            }),
+            ("Open Folder", { NotificationCenter.default.post(name: .openFolder, object: nil) }),
+            ("a folder from Finder or a link", outside(.openProject(path: two))),
+            ("a file from Finder or a link", outside(.openFile(path: two + "/notes.txt", projectPath: two))),
+            ("a task from a link", outside(.runAgentTask(prompt: "Go", projectPath: two, access: .readOnly))),
+            ("New Project", { window.files.openFolder(at: two) })
+        ]
+    }
+
+    /// Tries them all, in the editor and in agent mode. Each asks once and changes nothing.
+    private func tryEveryWay(from window: TestWindow) {
+        let chooseFolder = FileSystemModel.chooseFolder
+        FileSystemModel.chooseFolder = { [two = path("two")] in URL(fileURLWithPath: two) }
+        defer { FileSystemModel.chooseFolder = chooseFolder }
+        let conversation = window.services.conversation
+        for mode in ["the editor", "agent mode"] {
+            if mode == "agent mode" {
+                UserDefaults.standard.set(true, forKey: SettingsRegistry.agentModeEnabled.key)
+                NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
+                settle(0.5)
+            }
+            for way in waysToAnotherProject(from: window) {
+                let name = "\(way.name) in \(mode)"
+                asked = []
+                way.open()
+                settle(0.5)
+                XCTAssertEqual(asked.map(\.files), [["notes.txt"]], name)
+                XCTAssertEqual(window.files.rootPath, path("one"), name)
+                XCTAssertEqual(conversation.projectRoot, path("one"), name)
+                XCTAssertEqual(unsaved(window), ["edited"], name)
+                XCTAssertNil(conversation.pendingSystemIntegrationAction, "\(name) still waits")
+                XCTAssertFalse(conversation.hasDeferredProjectPrompt, "\(name) still holds the chat")
+            }
+        }
+    }
+
     private func newFile(in window: TestWindow) throws -> DocumentModel {
         ProjectWindows.shared.bringToFront(window.window)
         NotificationCenter.default.post(name: .newFile, object: nil)

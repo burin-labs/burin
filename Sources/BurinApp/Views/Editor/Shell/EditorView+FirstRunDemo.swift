@@ -7,8 +7,8 @@ import Foundation
 
 extension EditorView {
     func runFirstRunDemo(_ request: FirstRunDemoLaunchRequest) {
+        guard fileSystem.openFolder(at: request.projectPath) else { return }
         FirstRunDemoProject.configureRunMode(for: request)
-        fileSystem.openFolder(at: request.projectPath)
         showLLMPanel = true
         conversation.chatMode = .agent
 

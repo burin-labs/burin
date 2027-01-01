@@ -50,8 +50,10 @@ extension EditorView {
             if case .runAgentTask = action {
                 conversation.reserveProjectPrompt()
             }
-            if !isCurrentProject(projectPath) {
-                fileSystem.openFolder(at: projectPath)
+            if !isCurrentProject(projectPath), !fileSystem.openFolder(at: projectPath) {
+                // The user stayed, so the request must not wait for that project.
+                conversation.pendingSystemIntegrationAction = nil
+                if case .runAgentTask = action { conversation.deferredProjectPromptID = nil }
             }
             return
         }
@@ -122,7 +124,7 @@ extension EditorView {
                 chatHistory: conversation.chatHistory,
                 id: id
             )
-            NotificationCenter.default.post(name: .focusAIChatInput, object: nil)
+            NotificationCenter.default.post(name: .focusAIChatInput, object: services)
 
         case .openCanonicalSession(let sessionID, let projectPath):
             openCanonicalSession(sessionID, projectPath: action.requestedProjectPath ?? projectPath)
