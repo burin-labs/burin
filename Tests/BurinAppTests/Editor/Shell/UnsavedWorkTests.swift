@@ -251,6 +251,17 @@ final class UnsavedWorkTests: XCTestCase {
         XCTAssertEqual(asked.count, 2)
     }
 
+    /// A name taken in one window is taken in the other, or New File would show
+    /// the first window's draft in both.
+    func testANewFileInEachWindowIsItsOwn() throws {
+        let both = [try open("one"), try open("one")]
+        func drafts() -> [[DocumentModel]] { both.map { $0.services.documents.all.values.filter(\.isUntitledDraft) } }
+        NotificationCenter.default.post(name: .newFile, object: nil)
+        wait { drafts().allSatisfy { !$0.isEmpty } }
+        XCTAssertEqual(drafts().map(\.count), [1, 1])
+        XCTAssertFalse(drafts()[0].first === drafts()[1].first)
+    }
+
     // MARK: - Closing
 
     func testTheCloseButtonAsksAboutUnsavedWork() throws {

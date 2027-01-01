@@ -245,7 +245,8 @@ extension EditorView {
         let path = UntitledFilePlanner.nextUntitledPath(
             selectedFilePath: resolvedSelectedPath,
             projectRoot: fileSystem.rootPath,
-            openDocumentPaths: Set(openDocuments.all.keys)
+            // A name in use in another window would open that window's file.
+            openDocumentPaths: Set(OpenDocuments.everywhere.keys)
         )
         openFile(at: path)
         openDocuments[path]?.markAsUnsavedDraft()
@@ -260,7 +261,8 @@ extension EditorView {
         let path = UntitledFilePlanner.nextUntitledPath(
             selectedFilePath: resolvedSelectedPath,
             projectRoot: fileSystem.rootPath,
-            openDocumentPaths: Set(openDocuments.all.keys),
+            // A name in use in another window would open that window's file.
+            openDocumentPaths: Set(OpenDocuments.everywhere.keys),
             preferredExtension: ext
         )
         openFile(at: path)

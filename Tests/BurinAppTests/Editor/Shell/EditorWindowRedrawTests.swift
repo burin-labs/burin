@@ -45,6 +45,7 @@ final class EditorWindowRedrawTests: XCTestCase {
         window.contentView = nil
         window = nil
         hosting = nil
+        services.documents.closeAll()
         services = nil
         try FileManager.default.removeItem(at: directory)
     }
