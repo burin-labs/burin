@@ -54,6 +54,7 @@ extension HarnHostServer {
                 "error": .string("merge_captain manifest pipeline missing at \(pipelinePath)")
             ])
         }
+        if let refusal = HostRequest.refusal { return .object(["error": .string(refusal)]) }
         let result: SubprocessDrainResult
         do {
             let invocationEnv = try HarnVMBridge.harnModelProcessEnvironment(extra: env)

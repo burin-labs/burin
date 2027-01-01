@@ -123,5 +123,8 @@
   "Time limit reached": "Достигнут лимит времени",
   "{provider} rejected your API key. Replace it using {keyLocation}, or {modelAction}, then resend the message.": "{provider} отклоняет ваш ключ API. Можно заменить его, используя {keyLocation}, или {modelAction}, а затем отправить сообщение снова.",
   "{provider} rejected your API key. Replace it or change models.": "{provider} отклоняет ваш ключ API. Замените его или смените модель.",
-  "The model provider": "Поставщик модели"
+  "The model provider": "Поставщик модели",
+  "Stopped at the step limit.": "Остановлено по достижении лимита шагов.",
+  "The run ended, but its checks did not pass.": "Запуск завершён, но проверки не пройдены.",
+  " `{command}` still fails.": " `{command}` по-прежнему завершается с ошибкой."
 }

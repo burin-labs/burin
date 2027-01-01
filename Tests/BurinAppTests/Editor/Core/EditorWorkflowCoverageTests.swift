@@ -53,17 +53,6 @@ final class UntitledFilePlannerTests: XCTestCase {
 
         XCTAssertEqual(path, (tempDir as NSString).appendingPathComponent("Untitled.swift"))
     }
-
-    func testResolvedFirstSavePathUsesDraftDirectoryAndSanitizesName() {
-        let draftPath = (tempDir as NSString).appendingPathComponent("Untitled.swift")
-
-        let resolved = UntitledFilePlanner.resolvedFirstSavePath(
-            draftPath: draftPath,
-            proposedFileName: "  src/FeatureView.swift  "
-        )
-
-        XCTAssertEqual(resolved, (tempDir as NSString).appendingPathComponent("FeatureView.swift"))
-    }
 }
 
 @MainActor

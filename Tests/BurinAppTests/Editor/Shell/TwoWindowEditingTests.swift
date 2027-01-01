@@ -21,6 +21,7 @@ final class TwoWindowEditingTests: XCTestCase {
         windows = [first, second]
         for window in windows { window.settle(1) }
         first.open("shared.txt")
+        second.open("shared.txt")
         XCTAssertTrue(second.wait { second.textView != nil })
         let (typed, watched) = (try XCTUnwrap(first.textView), try XCTUnwrap(second.textView))
         func start(ofLine line: Int) -> Int { (watched.string as NSString).range(of: "line \(line)\n").location }
@@ -102,8 +103,8 @@ final class TwoWindowEditingTests: XCTestCase {
         let second = try MountedEditorWindow(files: ["second.txt": "3"])
         windows.append(second)
         second.settle(1)
-        // Every window takes this, as it takes a click in the file tree of its own.
         first.open("both.txt")
+        second.open("both.txt", of: first)
         second.open("second.txt")
         for (name, text) in [("first.txt", "1"), ("both.txt", "2")] {
             let document = try XCTUnwrap(first.services.documents.all[first.path(name)])

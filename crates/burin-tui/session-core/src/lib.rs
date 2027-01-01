@@ -543,9 +543,6 @@ pub struct TurnAccumulator {
     pub ttft_ms: Option<u64>,
     /// Harn's settled speed measurement of each model call this turn.
     pub inference_speeds: Vec<ACPInferenceSpeedUpdateMetaHarn>,
-    /// Latest `burin.escalation_receipt.v1` receipt (idempotent per session, so
-    /// last-write-wins is correct).
-    pub escalation_receipt: Option<Value>,
     /// Harn-owned typed terminal outcome. ACP's canonical `stopReason` cannot
     /// distinguish natural completion from a policy stop, so clients consume
     /// this producer-owned classification instead of re-deriving it.
@@ -887,9 +884,6 @@ impl TurnAccumulator {
                     }
                     Some(AgentEventInfo::BudgetExhausted(status)) => {
                         return Reduction::BudgetExhausted(Box::new(status));
-                    }
-                    Some(AgentEventInfo::EscalationReceipt { receipt }) => {
-                        self.escalation_receipt = Some(receipt);
                     }
                     Some(AgentEventInfo::SkillState { checkpoint }) => {
                         merge_skill_states(

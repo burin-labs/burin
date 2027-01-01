@@ -324,7 +324,7 @@ final class RunTimelineTests: XCTestCase {
         XCTAssertEqual(call.effort, "thinking enabled, 1024 token budget")
         XCTAssertEqual(call.segmentsByField["system"]?.count, 1, "redaction left the system prompt, so its attribution stays")
         let shown = [
-            RunTimelineExport.requestJSON(call),
+            "\(call.request) \(call.messages)",
             RunTimelineExport.markdown(runName: "secret", timeline: timeline),
             RunTimeline.redactedJSONL(try Data(contentsOf: tape))
         ]

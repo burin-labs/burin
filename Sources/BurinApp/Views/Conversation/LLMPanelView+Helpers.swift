@@ -154,9 +154,8 @@ extension LLMPanelView {
     func newChat() {
         if conversation.usesChatHistorySessionGoal {
             saveCurrentConversationImmediately()
-            chatHistory.createConversation()
         }
-        conversation.clearConversation()
+        conversation.startNewChat()
         conversation.currentRunRecordPath = nil
         conversation.taskState.clear()
     }
@@ -201,6 +200,7 @@ extension LLMPanelView {
 
     private func makePaneConversation() -> ConversationManager {
         let paneConversation = ConversationManager(defaults: conversation.userDefaults)
+        paneConversation.windowServices = conversation.windowServices
         paneConversation.configure(apiKey: "", projectRoot: conversation.projectRoot)
         paneConversation.activeFilePath = conversation.activeFilePath
         paneConversation.worktreeInfo = paneWorkspace.isolationTier.usesIndependentWorkspace

@@ -1,0 +1,85 @@
+/** Readers for the bundled provider catalog. A malformed catalog reads as an empty one. */
+import { parse_json_or_nil } from "../types/coerce"
+
+/**
+ * Locate the bundled provider catalog. Runtime launchers set
+ * `BURIN_PROVIDER_CATALOG` (or `BURIN_PROVIDER_CATALOG_PATH`); the source-tree
+ * fallback keeps `harn test` and direct pipeline runs deterministic. Mirrors
+ * `lib/health/diagnose.harn`.
+ */
+fn provider_catalog_paths(harness: {fs: HarnessFs, env: HarnessEnv}) -> list<string> {
+  let candidates: list<string> = []
+  for name in ["BURIN_PROVIDER_CATALOG", "BURIN_PROVIDER_CATALOG_PATH"] {
+    const value = trim(to_string(harness.env.get(name) ?? ""))
+    if value {
+      candidates = candidates + [value]
+    }
+  }
+  candidates = candidates
+    + [
+      path_join(
+        harness.fs.source_dir(),
+        "..",
+        "..",
+        "..",
+        "provider-catalog",
+        "provider-catalog.json",
+      ),
+    ]
+  return candidates
+}
+
+/**
+ * Read + parse the first readable catalog among `paths`. Explicit-path seam so
+ * pipeline tests can point at a temp fixture without mutating process env
+ * (`harness.env` is not writable from the VM). Degrades to `{models: []}`.
+ */
+pub fn read_provider_catalog_from(fs: HarnessFs, paths: list<string>) -> dict {
+  for path in paths {
+    const raw = try {
+      fs.read_text(path)
+    } catch {
+      nil
+    }
+    if !raw {
+      continue
+    }
+    const text = if type_of(raw) == "string" {
+      raw
+    } else {
+      raw?.content ?? ""
+    }
+    const parsed = parse_json_or_nil(text)
+    if type_of(parsed) == "dict" {
+      return parsed
+    }
+  }
+  return {models: []}
+}
+
+/** Read the bundled provider catalog from the standard path candidates. */
+pub fn read_provider_catalog(harness: {fs: HarnessFs, env: HarnessEnv}) -> dict {
+  return read_provider_catalog_from(harness.fs, provider_catalog_paths(harness))
+}
+
+fn catalog_provider(catalog: dict, provider_id: string) -> dict? {
+  const wanted = provider_id.trim()
+  if !wanted {
+    return nil
+  }
+  const providers = catalog?.providers
+  if type_of(providers) != "list" {
+    return nil
+  }
+  for entry in providers {
+    if type_of(entry) == "dict" && to_string(entry?.id ?? "") == wanted {
+      return entry
+    }
+  }
+  return nil
+}
+
+/** Generated-catalog classification for one provider, or empty when absent. */
+pub fn catalog_provider_classification(catalog: dict, provider_id: string) -> string {
+  return to_string(catalog_provider(catalog, provider_id)?.classification ?? "").trim().lower()
+}

@@ -7,6 +7,5 @@
  * that may change without touching consumers.
  */
 pub import "cross-cutting-helpers"
-pub import "evidence-selection"
 pub import "pack-artifacts"
 pub import "system-prompt"

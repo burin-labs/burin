@@ -6,12 +6,12 @@ import {
 import { feature_flags_reset_freeze } from "../../pipelines/lib/host/feature-flags"
 import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
 import {
+  REPEATED_VERIFICATION_FAILURES,
+} from "../../pipelines/lib/runtime/completion-judge-shards/gate-budgets"
+import {
   clear_structural_remaining_failures_for,
   structural_working_set_reminder_effects,
 } from "../../pipelines/lib/runtime/structural-compaction"
-import {
-  verification_escalation_intent_receipt_store_key,
-} from "../../pipelines/lib/runtime/verification-escalation-state"
 import {
   baseline_verify_capture_for_session,
   baseline_verify_enabled,
@@ -252,14 +252,9 @@ fn shrinking_verify_run_body(count: int) -> string {
 }
 
 /**
- * swift-feat t3 REGRESSION GUARD (verify-fail-escalation progress credit, default
- * ON): four failed verifies after edits whose distinct error set strictly SHRINKS
- * 9 -> 6 -> 3 -> 1 — genuine convergence. The escalation streak must NOT reach the
- * 3-strike trip, so the run is NOT escalated/cut while errors drain and budget
- * remains. This is the exact bug that cut the converging swift-feat run at 245s of a
- * 1696s budget.
+ * Four red checks whose distinct errors shrink 9 -> 6 -> 3 -> 1 are progress, not a repeated failure.
  */
-pipeline test_completion_gate_shrinking_error_set_does_not_escalate(harness: Harness, task: any) {
+pipeline test_completion_gate_shrinking_error_set_is_progress(harness: Harness, task: any) {
   const status = burin_completion_verification_status(
     harness,
     workflow_completion_gate_payload(
@@ -277,16 +272,16 @@ pipeline test_completion_gate_shrinking_error_set_does_not_escalate(harness: Har
     ),
   )
   // Still a "not done yet" verdict (the build is red) — the gate must not call it
-  // done — but it must NOT recommend escalation: the run is converging.
+  // done — but it must not read as a repeated failure: the run is converging.
   assert(!status.ok, "a still-red verify run is not done")
   assert(status.failed_after_last_write, "status preserves the failed verify fact")
   assert(
-    status.consecutive_failed_verifications < status.escalation_threshold,
-    "a strictly-shrinking error set must NOT advance the streak to the 3-strike trip",
+    status.consecutive_failed_verifications < REPEATED_VERIFICATION_FAILURES,
+    "a strictly-shrinking error set must not count as a repeated failure",
   )
   assert(
-    !status.escalation_recommended,
-    "a converging run (9 -> 1 errors) must NOT be escalated while budget remains",
+    status.reason != "repeated_verification_failures",
+    "a converging run (9 -> 1 errors) must not be told it repeats one failure",
   )
 }
 
@@ -325,9 +320,9 @@ fn bracket_error_verify_run_body(count: int, scan_prefixed: bool = false) -> str
  * CHURN coverage (not just monotonic shrink): the model is actively reshaping a
  * transient parse/syntax failure — the error COUNT holds flat but the SET changes
  * every verify (old diagnostics clear, new ones surface). That is active work, not a
- * blind rerun, so the escalation streak must not reach the 3-strike trip.
+ * blind rerun, so the streak must not reach three.
  */
-pipeline test_completion_gate_churning_error_set_does_not_escalate(harness: Harness, task: any) {
+pipeline test_completion_gate_churning_error_set_is_progress(harness: Harness, task: any) {
   const status = burin_completion_verification_status(
     harness,
     workflow_completion_gate_payload(
@@ -346,7 +341,7 @@ pipeline test_completion_gate_churning_error_set_does_not_escalate(harness: Harn
   )
   assert(!status.ok, "a still-red verify run is not done")
   assert(
-    !status.escalation_recommended,
+    status.reason != "repeated_verification_failures",
     "a churning error set (old errors clear, new surface) is active work, not a blind rerun",
   )
 }
@@ -372,7 +367,10 @@ pipeline test_completion_gate_bracket_error_set_shrink_counts_as_progress(
     status.consecutive_failed_verifications == 1,
     "shrinking sbt [error] markers must credit progress instead of advancing the streak; got ${to_string(status.consecutive_failed_verifications)}",
   )
-  assert(!status.escalation_recommended, "a shrinking bracket-tag error set must not escalate yet")
+  assert(
+    status.reason != "repeated_verification_failures",
+    "a shrinking bracket-tag error set is progress",
+  )
 }
 
 pipeline test_completion_gate_no_project_verify_respects_test_scope(harness: Harness) {
@@ -429,8 +427,8 @@ pipeline test_completion_gate_scan_prefixed_bracket_error_set_shrink_counts_as_p
     "formatted Lnnn-prefixed [error] marker blocks must feed the same progress comparator; got ${to_string(status.consecutive_failed_verifications)}",
   )
   assert(
-    !status.escalation_recommended,
-    "a shrinking formatted bracket-tag set must not escalate yet",
+    status.reason != "repeated_verification_failures",
+    "a shrinking formatted bracket-tag set is progress",
   )
 }
 
@@ -449,20 +447,13 @@ fn location_shift_verify_run_body(line: int, col: int) -> string {
 }
 
 /**
- * #1857 FIRE-UNDER-THRASH guard (zig-feat, 2026-06-24 escalation hard-cell run, harn
- * v0.8.140 — the load-bearing within-run model-escalation wire). A model re-editing a
- * hand-rolled parser kept failing with the SAME compiler error CLASS (`expected
- * expression, found 'invalid token'`) at a SHIFTING `src/schema.zig:LINE:COL` as the
- * broken region moved. Before the fix the full `path:line:col:` prefix made each
- * re-failure a fresh diagnostic + a cleared prior one, so the convergence-credit logic
- * scored it CHURN, the streak capped at 2, `escalation_recommended` stayed false across
- * SIX identical-class failures, and the run NEVER escalated to the frontier — inert
- * exactly when it was needed. The fix collapses `:line:col` out of the diagnostic
- * signature so an identical error class at a shifting location reads as a genuinely-stuck
- * loop. This is the EFFECT case: progress-credit ON (default) + six identical-class
- * failures MUST advance the streak past the 3-strike trip and recommend escalation.
+ * The same compiler error at a moving `path:line:col` is one repeated failure. With the
+ * location in the signature each re-failure looked like new work and the streak never grew.
  */
-pipeline test_completion_gate_location_shift_same_error_escalates(harness: Harness, task: any) {
+pipeline test_completion_gate_same_error_at_a_shifting_line_is_repeated(
+  harness: Harness,
+  task: any,
+) {
   const status = burin_completion_verification_status(
     harness,
     workflow_completion_gate_payload(
@@ -482,12 +473,12 @@ pipeline test_completion_gate_location_shift_same_error_escalates(harness: Harne
   assert(!status.ok, "a still-red verify run is not done")
   assert(status.failed_after_last_write, "status preserves the failed verify fact")
   assert(
-    status.consecutive_failed_verifications >= status.escalation_threshold,
-    "the SAME error class at a shifting line:col is a stuck loop and must advance the streak; got ${to_string(status.consecutive_failed_verifications)} (threshold ${to_string(status.escalation_threshold)})",
+    status.consecutive_failed_verifications >= REPEATED_VERIFICATION_FAILURES,
+    "the SAME error class at a shifting line:col is a stuck loop and must advance the streak; got ${to_string(status.consecutive_failed_verifications)}",
   )
   assert(
-    status.escalation_recommended,
-    "a thrashing run (same error class, shifting location) MUST escalate, not be credited as convergence",
+    status.reason == "repeated_verification_failures",
+    "the same error at a shifting location must not be credited as convergence",
   )
 }
 
@@ -518,125 +509,8 @@ pipeline test_completion_gate_changing_error_message_still_credits_churn(
     ),
   )
   assert(
-    !status.escalation_recommended,
-    "a genuinely changing error message is active work, not a stuck loop, and must NOT escalate",
-  )
-}
-
-/** Build N (edit, churning-verify) pairs whose error SET churns every gen but never passes. */
-fn sustained_churn_messages(count: int) -> list {
-  let messages: list = []
-  let attempt = 1
-  while attempt <= count {
-    messages = messages
-      + [
-        {role: "tool", name: "edit", content: "Updated src/schema.zig"},
-        {role: "tool", name: "run", content: churning_verify_run_body(2, attempt)},
-      ]
-    attempt = attempt + 1
-  }
-  return messages
-}
-
-/**
- * CHURN-CREDIT CAP — EFFECT case (zig-feat S2, agent.verify_fail_churn_credit_cap=c4).
- * The fw-gpt-oss-120b S2 trial (escalation ARMED: stop_policy=escalate_single,
- * BURIN_SMART_ESCALATION=1) authored an edit and ran the declared verify EIGHT times, each
- * surfacing a GENUINELY DIFFERENT compiler error class in the same ~20-line region, never
- * passing. The progress-credit gate (default ON) credited every churn as repair, the
- * escalation streak never reached its 3-strike trip, `escalation_recommended` stayed false,
- * and the cheap model rode the wall budget to a clean `verification_failed` — the within-run
- * escalation to the smart model NEVER fired. With the churn-credit cap ON (`c4`), churn
- * credit is bounded: after 4 credited churns the streak advances and reaches the trip, so a
- * SUSTAINED churn that never converges escalates instead of stalling.
- */
-pipeline test_completion_gate_sustained_churn_escalates_with_cap_on(harness: Harness, task: any) {
-  harness.runtime.store_set("burin.verify_fail_churn_credit_cap.test_variant_override", "c4")
-  const status = burin_completion_verification_status(
-    harness,
-    workflow_completion_gate_payload(
-      sustained_churn_messages(8)
-        + [{role: "assistant", content: "<done>${done_sentinel()}</done>"}],
-    ),
-  )
-  harness.runtime.store_set("burin.verify_fail_churn_credit_cap.test_variant_override", nil)
-  assert(!status.ok, "a still-red verify run is not done")
-  assert(status.failed_after_last_write, "status preserves the failed verify fact")
-  assert(
-    status.consecutive_failed_verifications >= status.escalation_threshold,
-    "a sustained churn past the cap is a stuck loop and must advance the streak; got ${to_string(status.consecutive_failed_verifications)} (threshold ${to_string(status.escalation_threshold)})",
-  )
-  assert(
-    status.escalation_recommended,
-    "a sustained churn (8 distinct errors, never passing) MUST escalate once the churn-credit cap is exhausted",
-  )
-}
-
-/**
- * NEGATIVE — the SAME sustained churn with the cap OFF (default) keeps the shipped
- * unbounded-credit behavior: every churn is credited, the streak never trips, no escalation.
- * Proves the cap is the only thing that changes the verdict and OFF is byte-identical.
- */
-pipeline test_completion_gate_sustained_churn_holds_with_cap_off(harness: Harness, task: any) {
-  harness.runtime.store_set("burin.verify_fail_churn_credit_cap.test_variant_override", "off")
-  const status = burin_completion_verification_status(
-    harness,
-    workflow_completion_gate_payload(
-      sustained_churn_messages(8)
-        + [{role: "assistant", content: "<done>${done_sentinel()}</done>"}],
-    ),
-  )
-  harness.runtime.store_set("burin.verify_fail_churn_credit_cap.test_variant_override", nil)
-  assert(
-    !status.escalation_recommended,
-    "with the cap OFF, unbounded churn credit must hold the shipped behavior — sustained churn does NOT escalate",
-  )
-}
-
-/**
- * NEGATIVE — a SHORT churn run WITHIN the cap (3 churns, cap c4) is still credited as active
- * repair and must NOT escalate. Guards against the cap firing too early on a run that may yet
- * converge: only a churn run that grows PAST the cap is treated as stuck.
- */
-pipeline test_completion_gate_short_churn_within_cap_holds(harness: Harness, task: any) {
-  harness.runtime.store_set("burin.verify_fail_churn_credit_cap.test_variant_override", "c4")
-  const status = burin_completion_verification_status(
-    harness,
-    workflow_completion_gate_payload(
-      sustained_churn_messages(3)
-        + [{role: "assistant", content: "<done>${done_sentinel()}</done>"}],
-    ),
-  )
-  harness.runtime.store_set("burin.verify_fail_churn_credit_cap.test_variant_override", nil)
-  assert(
-    !status.escalation_recommended,
-    "a churn run within the cap (3 < 4) is active repair and must NOT escalate yet",
-  )
-}
-
-/**
- * NEGATIVE — a passing run RESETS the churn-credit run. After a green verify the churn
- * counter restarts, so a fresh churn run shorter than the cap stays on the soft nudge even
- * with the cap ON. Proves the cap counts CONSECUTIVE churns, not lifetime churns.
- */
-pipeline test_completion_gate_passing_run_resets_churn_credit_cap(harness: Harness, task: any) {
-  harness.runtime.store_set("burin.verify_fail_churn_credit_cap.test_variant_override", "c4")
-  const status = burin_completion_verification_status(
-    harness,
-    workflow_completion_gate_payload(
-      sustained_churn_messages(4)
-        + [
-          {role: "tool", name: "edit", content: "Updated src/schema.zig"},
-          {role: "tool", name: "run", content: "Command succeeded: zig build test\nexit=0"},
-        ]
-        + sustained_churn_messages(3)
-        + [{role: "assistant", content: "<done>${done_sentinel()}</done>"}],
-    ),
-  )
-  harness.runtime.store_set("burin.verify_fail_churn_credit_cap.test_variant_override", nil)
-  assert(
-    !status.escalation_recommended,
-    "a passing run resets the churn-credit run; a fresh short churn after it must NOT escalate",
+    status.reason != "repeated_verification_failures",
+    "a genuinely changing error message is active work, not a repeated failure",
   )
 }
 
@@ -2759,9 +2633,6 @@ fn reset_post_edit_host_verify_case(harness: AgentRuntime, session_id: string) -
   harness.agent.open(session_id)
   clear_host_verification_result_for_session(harness.runtime, session_id)
   clear_structural_remaining_failures_for(pick(harness, ["agent", "runtime"]), session_id)
-  harness.runtime.store_set("burin.verification_escalation.${session_id}.applied", nil)
-  harness.runtime.store_set("burin.verification_escalation.${session_id}.receipt", nil)
-  harness.runtime.store_set("burin.verification_escalation.${session_id}.target", nil)
   harness.runtime.store_set("burin.completion_gate.${session_id}.veto_count", nil)
   return nil
 }
@@ -2777,7 +2648,7 @@ fn structural_remaining_failures_body(harness: Harness, session_id: string) -> s
   return ""
 }
 
-pipeline test_post_edit_host_verify_failures_count_toward_escalation(harness: Harness, task: any) {
+pipeline test_post_edit_host_verify_failures_count_as_repeated(harness: Harness, task: any) {
   feature_flags_reset_freeze()
   const sid = "post-edit-host-verify-streak"
   reset_post_edit_host_verify_case(pick(harness, ["agent", "runtime"]), sid)
@@ -2802,14 +2673,14 @@ pipeline test_post_edit_host_verify_failures_count_toward_escalation(harness: Ha
           "host-run failures must advance the verification streak; attempt=${to_string(attempt + 1)} status=${json_stringify(status)}",
         )
         if attempt < 2 {
-          assert(
-            !(status?.escalation_recommended ?? true),
-            "below threshold should not escalate yet",
+          assert_eq(
+            status?.reason,
+            "failed_verification",
+            "two red checks are not a repeated failure",
           )
         }
         attempt = attempt + 1
       }
-      assert(status?.escalation_recommended, "third host-run failure should recommend escalation")
       assert(
         status?.reason == "repeated_verification_failures",
         "threshold status should reuse the existing repeated-failure reason; got ${to_string(status?.reason)}",
@@ -2881,7 +2752,6 @@ pipeline test_post_edit_host_verify_green_resets_streak_and_satisfies_verify(
     green?.consecutive_failed_verifications == 0,
     "green host verify must reset the red streak",
   )
-  assert(!(green?.escalation_recommended ?? true), "green host verify must not escalate")
   clear_host_run_verify_command(harness.runtime, sid)
   clear_post_edit_verify_loop(harness.runtime, sid)
   clear_host_verification_result_for_session(harness.runtime, sid)
@@ -2909,34 +2779,23 @@ fn post_edit_host_verify_turn_info(session_id: string, iteration: int) -> dict {
   }
 }
 
-fn smart_escalation_overlay_with_verify() -> CapabilityFixture {
-  return {
-    capability: "runtime",
-    method: "pipeline_input",
-    result: {
-      verify_command: "python -m pytest",
-      selected_provider: "fireworks",
-      selected_model: "accounts/fireworks/models/gpt-oss-120b",
-      smart_provider: "anthropic",
-      smart_model: "claude-opus-4-7",
-    },
-  }
-}
-
 pipeline test_narrow_host_failures_do_not_impersonate_a_different_declared_verifier(
   harness: Harness,
   task: any,
 ) {
   feature_flags_reset_freeze()
-  const sid = "post-edit-host-verify-escalates"
+  const sid = "post-edit-host-verify-narrow"
   reset_post_edit_host_verify_case(pick(harness, ["agent", "runtime"]), sid)
   pin_post_edit_verify_loop(harness.runtime, "on", sid)
   pin_host_run_verify_command(harness.runtime, "pytest -q", sid)
-  harness.runtime.store_set("burin.stop_policy.test_variant_override", "escalate_single")
   with_capability_fixtures(
     harness.testing,
     [
-      smart_escalation_overlay_with_verify(),
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {verify_command: "python -m pytest"},
+      },
       host_run_verify_failed_exec_mock(),
       host_run_verify_failed_exec_mock(),
       host_run_verify_failed_exec_mock(),
@@ -2956,7 +2815,6 @@ pipeline test_narrow_host_failures_do_not_impersonate_a_different_declared_verif
         attempt = attempt + 1
       }
       assert_eq(result?.kind, "post_edit_verify_repair")
-      assert(result?.next_options == nil, "another command's failures must not switch the model")
       assert(to_string(result?.message ?? "").contains("BatteryProvider not implemented"))
       const calls = harness.testing.calls().filter(
         { call -> call?.capability == "process" && call?.operation == "exec" },
@@ -2972,13 +2830,8 @@ pipeline test_narrow_host_failures_do_not_impersonate_a_different_declared_verif
       assert_eq(status.ok, false)
       assert_eq(status.reason, "missing_verification")
       assert_eq(status.consecutive_failed_verifications, 0)
-      assert_eq(
-        harness.runtime.store_get(verification_escalation_intent_receipt_store_key(sid)),
-        nil,
-      )
     },
   )
-  harness.runtime.store_set("burin.stop_policy.test_variant_override", nil)
   clear_host_run_verify_command(harness.runtime, sid)
   clear_post_edit_verify_loop(harness.runtime, sid)
   clear_host_verification_result_for_session(harness.runtime, sid)

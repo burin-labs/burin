@@ -187,7 +187,7 @@
         "docs": ["crates/burin-tui/ENV.md"],
         "harn": [
           "Sources/BurinCore/Resources/pipelines/lib/health/diagnose.harn",
-          "Sources/BurinCore/Resources/pipelines/lib/runtime/smart-escalation.harn"
+          "Sources/BurinCore/Resources/pipelines/lib/runtime/provider-catalog.harn"
         ]
       }
     },

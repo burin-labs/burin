@@ -171,7 +171,6 @@ pub fn run(cli: Cli) -> i32 {
         Command::PlanReview(a) => subcommands::run_plan_review(&project_root, a),
         Command::PrMonitor(a) => subcommands::run_pr_monitor(&project_root, &a.to_passthrough()),
         Command::Triage(a) => subcommands::run_triage(&project_root, a),
-        Command::RepoHud(a) => subcommands::run_repo_hud(&project_root, &a.to_passthrough()),
         Command::Repl => subcommands::run_repl(&project_root),
         Command::Sandbox(a) => subcommands::run_sandbox(&project_root, a, explicit_trust),
         Command::Subagents(a) => subcommands::run_subagents(&project_root, &a.to_action_args()),

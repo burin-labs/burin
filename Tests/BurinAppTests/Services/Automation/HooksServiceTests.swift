@@ -492,7 +492,10 @@ final class HooksServiceTests: XCTestCase {
     }
 
     private func makeProjectRoot() throws -> String {
-        try makeTemporaryDirectory(prefix: "burin-hooks-project").path
+        let root = try makeTemporaryDirectory(prefix: "burin-hooks-project").path
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root)
+        addTeardownBlock { WorkspaceTrustStore.shared.forget(projectRoot: root) }
+        return root
     }
 
     private func writeSettings(_ contents: String, to path: String) throws {

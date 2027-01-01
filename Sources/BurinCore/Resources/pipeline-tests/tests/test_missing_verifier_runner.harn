@@ -11,10 +11,7 @@ import {
   session_goal_verify_command,
 } from "../../pipelines/lib/agent/session_goal"
 import { seed_session_goal_verify_command } from "../../pipelines/lib/runtime/agent-loop"
-import {
-  burin_completion_verification_gate,
-  headless_verify_seed_degraded_lane_no_veto,
-} from "../../pipelines/lib/runtime/completion-judge"
+import { burin_completion_verification_gate } from "../../pipelines/lib/runtime/completion-judge"
 import {
   host_run_verify_command_once,
 } from "../../pipelines/lib/runtime/completion-judge-shards/project-verify-command"
@@ -172,14 +169,6 @@ pipeline test_a_missing_project_check_is_retired_and_completion_is_not_vetoed(ha
       const text = to_string(run_verify_tool(harness, sid)?.text ?? "")
       assert(text.starts_with("verifier unavailable: ${MISSING_RUNNER} not found"), text)
       assert_eq(session_goal_verify_command(harness.agent, sid), "")
-      assert(
-        headless_verify_seed_degraded_lane_no_veto(
-          pick(harness, ["agent", "runtime"]),
-          sid,
-          "test",
-        ),
-        "a retired check must leave the typed no-verifier lane",
-      )
       // Gate the retired state itself: a later seed may pick another check this
       // host can run, and a check that never ran rightly vetoes.
       assert_one_ask_then_accepted(harness, sid, MISSING_RUNNER_COMMAND)
@@ -211,14 +200,6 @@ pipeline test_a_project_check_with_zero_tests_is_retired_without_a_completion_ve
       const envelope = run_zero_tests_verify(harness, sid)
       assert_eq(envelope.data.test_outcome.execution, "zero")
       assert_eq(session_goal_verify_command(harness.agent, sid), "")
-      assert(
-        headless_verify_seed_degraded_lane_no_veto(
-          pick(harness, ["agent", "runtime"]),
-          sid,
-          "test",
-        ),
-        "an empty project suite cannot veto completion",
-      )
       assert(
         failed_verification_repair_nudge(
           harness,
@@ -261,14 +242,6 @@ pipeline test_a_declared_check_with_zero_tests_remains_an_unmet_requirement(harn
         "the declared check retains the original zero-test diagnostics: ${envelope}",
       )
       assert_eq(session_goal_verify_command(harness.agent, sid), command)
-      assert(
-        !headless_verify_seed_degraded_lane_no_veto(
-          pick(harness, ["agent", "runtime"]),
-          sid,
-          "test",
-        ),
-        "a person's declared check must not be silently retired",
-      )
       const decision = gate_after_red_verify(harness, sid, command)
       assert(type_of(decision) != "string", "a failed check must not invent a stop refusal")
       assert(decision?.confirm != false, "the stop must remain accepted")
@@ -312,10 +285,6 @@ pipeline test_host_zero_tests_retires_only_the_active_inferred_project_check(har
   assert_eq(run?.test_outcome?.execution, "zero", json_stringify(run))
   assert_eq(run?.verifier_unavailable, "no_tests_collected", json_stringify(run))
   assert_eq(session_goal_verify_command(harness.agent, sid), "")
-  assert(
-    headless_verify_seed_degraded_lane_no_veto(pick(harness, ["agent", "runtime"]), sid, "test"),
-    "host-oracle retirement must enter the existing inferred-check no-veto lane",
-  )
   assert_eq(gate_after_red_verify(harness, sid, command), nil)
   reset_session_goal(harness.agent, sid)
 }

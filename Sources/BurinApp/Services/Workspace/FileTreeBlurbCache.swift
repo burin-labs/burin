@@ -30,8 +30,46 @@ private struct FileTreeBlurbRefreshResult: Decodable {
     let reason: String?
     let moreWork: Bool?
     let retryPending: Bool?
+    let resumed: Bool?
 
-    enum CodingKeys: String, SnakeCaseCodingKey { case ok, records, reason, moreWork, retryPending }
+    enum CodingKeys: String, SnakeCaseCodingKey { case ok, records, reason, moreWork, retryPending, resumed }
+}
+
+/// One start of a caption pipeline. Each costs a Harn process and Git starts.
+enum FileTreeCaptionRun: Equatable, Sendable {
+    /// Captions the project's own files already hold, for these rows.
+    case repository([FileTreeBlurbRequest])
+    /// Captions a model writes for these rows.
+    case model([String])
+    /// The next page of a walk over the whole project.
+    case walk
+
+    @Sendable static func start(_ run: Self, projectRoot: String) async -> String? {
+        switch run {
+        case .repository(let rows):
+            let runner = LightweightPipelineRunner(
+                projectRoot: projectRoot,
+                warningSink: { warning in
+                    fileTreeBlurbLogger.error("Repository caption warning: \(warning)")
+                }
+            )
+            return try? await runner.run(
+                pipeline: "infra/path-blurbs",
+                input: .dict(["paths": .list(rows.map { row in
+                    .dict(["path": .string(row.path), "kind": .string(row.kind)])
+                })]),
+                timeout: 120
+            )
+        case .model(let paths):
+            return await IncrementalContextMaintenanceCoordinator.runFileBlurbLane(
+                projectRoot: projectRoot, visiblePaths: paths
+            )
+        case .walk:
+            return await IncrementalContextMaintenanceCoordinator.runFileBlurbLane(
+                projectRoot: projectRoot, visiblePaths: [], background: true
+            )
+        }
+    }
 }
 
 private enum FileTreeBackgroundRetryPolicy {
@@ -109,6 +147,22 @@ final class FileTreeBlurbCache: ObservableObject {
     private var backgroundRetryAttempt = 0
     private var backgroundRetryDeferredForVisible = false
     private var backgroundRetryNotBefore: Date?
+    /// The walk ran to its end, well or not. A tree change, new settings or the
+    /// next scheduled recheck makes it due again; scrolling doesn't.
+    private var walkEnded = false
+    /// This cache got every page of the walk, so it holds every caption.
+    private var walkComplete = true
+    /// A page of this walk has arrived, so later pages continue our own walk.
+    private var walkPaged = false
+    private let startRun: @Sendable (FileTreeCaptionRun, String) async -> String?
+
+    init(
+        startRun: @escaping @Sendable (FileTreeCaptionRun, String) async -> String? = {
+            await FileTreeCaptionRun.start($0, projectRoot: $1)
+        }
+    ) {
+        self.startRun = startRun
+    }
 
     func record(for relativePath: String, kind: String) -> FileTreeBlurbRecord? {
         _ = visibleRecordsRevision
@@ -132,6 +186,7 @@ final class FileTreeBlurbCache: ObservableObject {
             projectRoot: projectRoot
         )
         invalidateChangedPaths(changedPathIndex)
+        if forceVisibleRefresh, walkEnded { restartWalk() }
         visibleRecordKeys = Set(visible.map { "\($0.kind):\($0.path)" })
         guard !visible.isEmpty else {
             scheduleBackgroundCoverage(projectRoot: projectRoot)
@@ -140,6 +195,7 @@ final class FileTreeBlurbCache: ObservableObject {
         // Project opening precedes SwiftUI's first viewport report. Keep the
         // first model slot free for rows the person can actually see.
         if backgroundAwaitingViewport { cancelBackgroundCoverage() }
+        if walkEnded, walkComplete { return true }
         let refreshRequests = visible.filter { request in
             if forceVisibleRefresh { return true }
             if !processedRequests.contains("\(request.kind):\(request.path)") {
@@ -151,7 +207,12 @@ final class FileTreeBlurbCache: ObservableObject {
             return false
         }
         let modelGaps = visible.filter { records["\($0.kind):\($0.path)"] == nil }
-        if modelGaps.isEmpty {
+        var wantsModel = !modelGaps.isEmpty
+        if wantsModel {
+            wantsModel = await Task.detached { FileBlurbSettings.load().enabled }.value
+            guard !Task.isCancelled, self.projectRoot == projectRoot else { return false }
+        }
+        if !wantsModel {
             scheduleBackgroundCoverage(projectRoot: projectRoot)
         } else {
             scheduleVisibleModelFill(projectRoot: projectRoot, requests: modelGaps)
@@ -214,6 +275,13 @@ final class FileTreeBlurbCache: ObservableObject {
         backgroundAwaitingViewport = false
         backgroundRetryDeferredForVisible = false
         backgroundRetryNotBefore = nil
+        restartWalk()
+    }
+
+    private func restartWalk() {
+        walkEnded = false
+        walkComplete = true
+        walkPaged = false
     }
 
     private func invalidateChangedPaths(_ index: FileTreeChangedPathIndex) {
@@ -243,26 +311,14 @@ final class FileTreeBlurbCache: ObservableObject {
     ) async -> Bool {
         // The one-shot pipeline performs the repository walk and metadata I/O.
         // Nothing in a hover or row render touches disk or starts a model call.
-        // Publish small completed groups so visible captions arrive promptly.
-        let batchSize = 8
+        // All rows go in one run, because each run costs seconds of Git starts.
+        // The pipeline takes at most this many.
+        let batchSize = 128
         for start in stride(from: 0, to: requests.count, by: batchSize) {
             guard !Task.isCancelled else { return false }
             let batch = Array(requests[start..<min(start + batchSize, requests.count)])
-            let repoWork = Task.detached(priority: .utility) {
-                let requests: [HarnValue] = batch.map { request in
-                    .dict(["path": .string(request.path), "kind": .string(request.kind)])
-                }
-                let runner = LightweightPipelineRunner(
-                    projectRoot: projectRoot,
-                    warningSink: { warning in
-                        fileTreeBlurbLogger.error("Repository caption warning: \(warning)")
-                    }
-                )
-                return try? await runner.run(
-                    pipeline: "infra/path-blurbs",
-                    input: .dict(["paths": .list(requests)]),
-                    timeout: 120
-                )
+            let repoWork = Task.detached(priority: .utility) { [startRun] in
+                await startRun(.repository(batch), projectRoot)
             }
             let output = await withTaskCancellationHandler {
                 await repoWork.value
@@ -324,11 +380,8 @@ final class FileTreeBlurbCache: ObservableObject {
         visibleModelPaths = Set(paths)
         let taskID = UUID()
         visibleModelTaskID = taskID
-        visibleModelTask = Task.detached(priority: .utility) { [weak self] in
-            let output = await IncrementalContextMaintenanceCoordinator.runFileBlurbLane(
-                projectRoot: projectRoot,
-                visiblePaths: paths
-            )
+        visibleModelTask = Task.detached(priority: .utility) { [weak self, startRun] in
+            let output = await startRun(.model(paths), projectRoot)
             guard !Task.isCancelled else { return }
             await self?.applyVisibleModelFill(output, projectRoot: projectRoot, taskID: taskID)
         }
@@ -397,7 +450,7 @@ final class FileTreeBlurbCache: ObservableObject {
     }
 
     private func scheduleBackgroundCoverage(projectRoot: String, retryDelay: Duration? = nil) {
-        guard backgroundTask == nil else { return }
+        guard backgroundTask == nil, !walkEnded else { return }
         guard visibleModelTask == nil else {
             if retryDelay != nil { backgroundRetryDeferredForVisible = true }
             return
@@ -408,7 +461,7 @@ final class FileTreeBlurbCache: ObservableObject {
         firstBackgroundPassScheduled = true
         backgroundTaskID = taskID
         backgroundAwaitingViewport = waitForViewport
-        backgroundTask = Task.detached(priority: .utility) { [weak self] in
+        backgroundTask = Task.detached(priority: .utility) { [weak self, startRun] in
             if let delay = retryDelay ?? (waitForViewport ? .seconds(2) : nil) {
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled else { return }
@@ -417,11 +470,7 @@ final class FileTreeBlurbCache: ObservableObject {
                 return
             }
             guard !Task.isCancelled else { return }
-            let output = await IncrementalContextMaintenanceCoordinator.runFileBlurbLane(
-                projectRoot: projectRoot,
-                visiblePaths: [],
-                background: true
-            )
+            let output = await startRun(.walk, projectRoot)
             guard !Task.isCancelled else { return }
             await self?.applyBackgroundCoverage(output, projectRoot: projectRoot, taskID: taskID)
         }
@@ -449,10 +498,14 @@ final class FileTreeBlurbCache: ObservableObject {
         guard self.projectRoot == projectRoot else { return }
         guard let output, let data = output.data(using: .utf8),
               let result = try? JSONDecoder().decode(FileTreeBlurbRefreshResult.self, from: data) else {
+            walkEnded = true
+            walkComplete = false
             FileBlurbStatus.set("generation_unavailable")
             return
         }
         guard result.ok else {
+            walkEnded = true
+            walkComplete = false
             FileBlurbStatus.set(result.reason ?? "generation_unavailable")
             return
         }
@@ -463,6 +516,8 @@ final class FileTreeBlurbCache: ObservableObject {
             visibleRecordsRevision &+= 1
         }
         FileBlurbStatus.set(result.reason?.isEmpty == false ? result.reason : nil)
+        if result.resumed == true, !walkPaged { walkComplete = false }
+        walkPaged = true
         if result.retryPending == true {
             let delay = FileTreeBackgroundRetryPolicy.delaySeconds(for: backgroundRetryAttempt)
             backgroundRetryAttempt = min(backgroundRetryAttempt + 1, 5)
@@ -481,6 +536,7 @@ final class FileTreeBlurbCache: ObservableObject {
                 self.scheduleBackgroundCoverage(projectRoot: projectRoot)
             }
         } else {
+            walkEnded = true
             backgroundRetryAttempt = 0
             backgroundRetryNotBefore = nil
         }
