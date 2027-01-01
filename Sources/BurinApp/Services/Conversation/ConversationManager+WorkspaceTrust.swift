@@ -64,11 +64,13 @@ extension ConversationManager {
     /// A reply that started with full access does not carry on without it. The
     /// next message starts a runtime with the limits the folder has by then.
     /// Its commands end at once; the reply itself gets its usual time to finish.
-    func stopIfTrustWasTakenAway() {
+    @discardableResult
+    func stopIfTrustWasTakenAway() -> Bool {
         let isTrusted = replyTrust.map { WorkspaceTrustStore.shared.allowsProjectPrograms(in: $0.folder) }
         if isTrusted == true { replyTrust?.wasTrusted = true }
         let isLost = replyTrust?.wasTrusted == true && isTrusted == false
-        if isProcessing || admittingTurn, isLost || activeVMBridge?.outlivesFolderTrust == true {
+        let stops = (isProcessing || admittingTurn) && (isLost || activeVMBridge?.outlivesFolderTrust == true)
+        if stops {
             let (bridge, host) = (activeVMBridge, runtimeState.activeTranscriptHost)
             let usedTools = entries.reversed().prefix { $0.kind != .userMessage }.contains { $0.kind == .toolCall }
             cancelCurrentOperation()
@@ -78,6 +80,7 @@ extension ConversationManager {
             appendConversationSystemEntry(usedTools ? "\(Self.stoppedWithoutTrust) \(Self.serverMayStillRun)" : Self.stoppedWithoutTrust)
         }
         workspaceRuntime.retireIfTrustWasTakenAway()
+        return stops
     }
 
     /// Read once when a reply starts. The watcher sees a change from then on,
@@ -92,6 +95,10 @@ extension ConversationManager {
         )
         replyTrust = trust
         return trust
+    }
+
+    func forgetTrust(of generation: UUID) {
+        if replyTrust?.generation == generation { replyTrust = nil }
     }
 
     private static func sameFolder(_ lhs: String, _ rhs: String) -> Bool {

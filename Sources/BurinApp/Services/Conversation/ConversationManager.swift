@@ -647,9 +647,7 @@ class ConversationManager: ObservableObject {
             self?.applyCanonicalHydration(context)
         }
 
-        trustCancellable = FolderTrustWatcher.shared.changes.sink { [weak self] in
-            self?.stopIfTrustWasTakenAway()
-        }
+        trustCancellable = FolderTrustWatcher.shared.changes.sink { [weak self] in self?.stopIfTrustWasTakenAway() }
 
         startObservingWorkerControlIntents()
         startObservingSubagentLifecycleControlIntents()

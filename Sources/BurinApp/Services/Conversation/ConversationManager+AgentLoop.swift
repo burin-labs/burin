@@ -31,7 +31,7 @@ extension ConversationManager {
                 && (!requiresOriginalRoot || ownerRoot == projectRoot)
         }
         let trust = trustForReply()
-        defer { if replyTrust?.generation == ownerGeneration { replyTrust = nil } }
+        defer { forgetTrust(of: ownerGeneration) }
         // Freeze the admitted row before model preparation or any other await.
         let userEntry = userEntryID.flatMap { tree.nodes[$0]?.entry }
             ?? entries.last(where: { $0.kind == .userMessage })
@@ -545,9 +545,8 @@ extension ConversationManager {
                 usageSettlement: usageSettlement,
                 onPromptDispatched: { [weak self, weak vmBridge] in
                     Task { @MainActor in
-                        guard let self, let vmBridge, self.activeVMGeneration == generation else { return }
-                        self.stopIfTrustWasTakenAway()
-                        guard self.activeVMGeneration == generation else { return }
+                        guard let self, let vmBridge, self.activeVMGeneration == generation,
+                              !self.stopIfTrustWasTakenAway() else { return }
                         self.installMonitorDelivery(using: vmBridge)
                         self.markLocalExecutionReady(using: vmBridge)
                     }

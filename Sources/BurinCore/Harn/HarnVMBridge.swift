@@ -376,12 +376,9 @@ public final class HarnVMBridge: @unchecked Sendable {
 
         // Burin's read-only asset root must match the trusted staged package.
         let launchEnvironment = stagedRuntimePackage.launchEnvironment(
-            in: hostEnvironment,
-            sessionPolicy: sessionPolicy
+            in: hostEnvironment, sessionPolicy: sessionPolicy
         )
-        let (readyEnvironment, admittedPolicy) = launchEnvironment.readingOnlyUntilTrusted(
-            workspaceRoot, isTrusted: config.folderIsTrusted
-        )
+        let (readyEnvironment, admittedPolicy) = launchEnvironment.readingOnlyUntilTrusted(workspaceRoot, isTrusted: config.folderIsTrusted)
         trustedWorkspaceRoot.withLock { $0 = readyEnvironment[ProjectGit.pipelineLimitsVariable] == nil ? workspaceRoot : nil }
         var childEnvironment = readyEnvironment
         if let workspaceRoot {
