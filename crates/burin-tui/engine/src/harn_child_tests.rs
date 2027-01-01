@@ -286,7 +286,9 @@ fn captured_model_children_keep_the_engine_store_after_project_inputs_change() {
     let guard = isolated_inputs();
     let home = tempfile::tempdir().unwrap();
     guard.set("BURIN_HOME", home.path());
+    guard.set("BURIN_TUI_CONFIG_DIR", home.path());
     let root = tempfile::tempdir().unwrap();
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&root.path().to_string_lossy());
     std::fs::write(
         root.path().join(".env"),
         "OPENAI_API_KEY=synthetic-engine-a\n",
@@ -310,9 +312,10 @@ fn captured_model_children_keep_the_engine_store_after_project_inputs_change() {
         .args(["run", "title-gen.harn"]);
     // This is the former helper path: it recaptures the modified project.
     let recaptured = contained_spec(&command, LaunchCredentials::Resolved).unwrap();
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         recaptured.env.get("OPENAI_API_KEY").map(String::as_str),
-        Some("synthetic-new-project-b")
+        Some("synthetic-new-project-b"),
+        "the environment of a model child",
     );
     let (captured, references) = launch::captured_model_environment(&command, &capability).unwrap();
     let reference = captured
@@ -386,6 +389,7 @@ fn isolated_inputs() -> burin_tui_util::test_env::EnvGuard {
             "BURIN_EVAL_DOTENV_PATH",
             "HARN_PROJECT_ROOT",
             "BURIN_HOME",
+            "BURIN_TUI_CONFIG_DIR",
             "BURIN_HARN_BINARY",
         ]
         .map(str::to_owned),
@@ -514,6 +518,7 @@ printf '%s\n' '{"schema_version":1,"connectors":[{"id":"github","installed":true
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
     guard.set("BURIN_HARN_BINARY", &binary);
     guard.set("BURIN_HOME", root.path());
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&root.path().to_string_lossy());
     guard.set("HARN_SECRET_PROVIDERS", "env,keyring");
     guard.set("OPENAI_API_KEY", "synthetic-withheld-key");
     store.set("HARN_SECRET_FILE_PATH", root.path().join("unselected"));
@@ -736,8 +741,12 @@ fn independent_model_children_use_each_commands_project_credentials() {
     let guard = isolated_inputs();
     let home = tempfile::tempdir().unwrap();
     guard.set("BURIN_HOME", home.path());
+    guard.set("BURIN_TUI_CONFIG_DIR", home.path());
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
+    for root in [&a, &b] {
+        burin_tui_util::workspace_trust::declare_trusted_for_run(&root.path().to_string_lossy());
+    }
     std::fs::write(
         a.path().join(".env"),
         "OPENAI_API_KEY=synthetic-project-a\nAWS_PROFILE=synthetic-profile-a\n",
@@ -821,9 +830,10 @@ fn ordinary_children_stage_command_overrides_before_scrubbing() {
         .env
         .get("OPENAI_API_KEY")
         .is_some_and(|value| value == "synthetic-command"));
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         std::env::var("OPENAI_API_KEY").unwrap(),
-        "synthetic-ambient"
+        "synthetic-ambient",
+        "the environment of a model child",
     );
 }
 
@@ -856,9 +866,10 @@ fn command_override_and_removal_follow_the_native_platforms_casing() {
             .env
             .get("OPENAI_API_KEY")
             .is_some_and(|value| value == "synthetic-exported"));
-        assert_eq!(
+        burin_tui_util::test_env::assert_key(
             overridden.env.get("openai_api_key").map(String::as_str),
-            Some("synthetic-lower-command")
+            Some("synthetic-lower-command"),
+            "the environment of a model child",
         );
     }
     let mut removal = Command::new("harn");
@@ -912,13 +923,14 @@ fn active_model_children_use_only_exposed_values_and_refuse_unbound_references()
         let command = Command::new("harn");
         let result = contained_spec(&command, LaunchCredentials::Resolved);
         if allowed {
-            assert_eq!(
+            burin_tui_util::test_env::assert_key(
                 result
                     .unwrap()
                     .env
                     .get("OPENAI_API_KEY")
                     .map(String::as_str),
-                Some(value)
+                Some(value),
+                "the environment of a model child",
             );
         } else {
             assert!(result
@@ -929,9 +941,10 @@ fn active_model_children_use_only_exposed_values_and_refuse_unbound_references()
         }
         drop(scope);
     }
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         std::env::var("OPENAI_API_KEY").unwrap(),
-        "synthetic-unrelated-ambient"
+        "synthetic-unrelated-ambient",
+        "the environment of a model child",
     );
 }
 

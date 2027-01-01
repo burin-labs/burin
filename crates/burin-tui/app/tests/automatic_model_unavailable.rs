@@ -38,6 +38,7 @@ fn no_eligible_hosted_or_installed_local_model_is_a_typed_refusal() {
         .env("HOME", home.path())
         .env("BURIN_HOME", home.path().join(".burin"))
         .env("BURIN_SKIP_KEYCHAIN", "1")
+        .env("BURIN_TEST_KEYS_ONLY", "1")
         .env("PATH", "/usr/bin:/bin")
         .env("BURIN_PROVIDER_CATALOG", &catalog_path)
         .env("OPENAI_API_KEY", "synthetic-readiness-key")

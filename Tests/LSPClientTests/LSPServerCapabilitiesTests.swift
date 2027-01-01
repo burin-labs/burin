@@ -33,6 +33,7 @@ final class LSPServerCapabilitiesTests: XCTestCase {
         XCTAssertTrue(capabilities.supports(.executeCommand))
         XCTAssertFalse(capabilities.supports(.signatureHelp))
         XCTAssertFalse(capabilities.supports(.workspaceSymbol))
+        XCTAssertTrue(capabilities.takesEdits)
     }
 
     func testExecuteCommandNamesRetained() throws {

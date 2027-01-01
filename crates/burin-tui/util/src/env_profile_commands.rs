@@ -148,7 +148,7 @@ pub fn write_saved_profile(project_root: &Path, profile: &Value) -> Result<PathB
     let mut bytes = serde_json::to_vec_pretty(profile)
         .map_err(|error| format!("failed to serialize environment profile: {error}"))?;
     bytes.push(b'\n');
-    std::fs::write(&path, bytes)
+    burin_tui_durable_file::write_project_file(&path, &bytes)
         .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
     Ok(path)
 }

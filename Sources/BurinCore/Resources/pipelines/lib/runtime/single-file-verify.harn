@@ -501,21 +501,6 @@ pub fn changed_file_verify_feedback(
 }
 
 /**
- * The `agent.created_file_narrow_verify` (default OFF) verify-surface congruence
- * backstop, in isolation (created policy only). Returns "" when the flag is OFF,
- * no file was created, no created file is catalog-eligible, every eligible file
- * is exercised, or every checked file compiles clean — a byte-identical no-op
- * with the flag OFF (it never reads the created set or runs a static check).
- */
-pub fn created_file_narrow_verify_feedback(
-  harness: Harness,
-  session_id: string = "",
-  project_command: string = "",
-) -> string {
-  return verify_surface_backstop(harness, session_id, project_command, true, false)
-}
-
-/**
  * The unified green-verify backstop the live seam calls: applies BOTH default-OFF
  * policies in one bounded pass (created first, then coverage), checking each file
  * at most once. When both flags are OFF this is a byte-identical no-op.

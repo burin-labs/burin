@@ -162,15 +162,6 @@ public struct CanvasDocumentData: Codable, Sendable {
             }
     }
 
-    /// Next fractional z-index for placing a new element on top.
-    public var nextZIndex: Double {
-        let maxZ = elements.values
-            .filter { !$0.isDeleted.value }
-            .map { $0.zIndex.value }
-            .max() ?? 0
-        return maxZ + 1
-    }
-
     /// Generate the next element ID and advance the clock.
     public mutating func nextElementID() -> ElementID {
         let counter = clock.tick()

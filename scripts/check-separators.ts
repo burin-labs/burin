@@ -17,7 +17,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const PENDING_FILES = [
   "Sources/BurinApp/Views/Sidebar/RunTimelineView.swift",
   "Sources/BurinApp/Views/Sidebar/TestbenchReplay",
-  "Sources/BurinApp/Views/Sidebar/TestbenchTape",
   "RunTapeBranchRunner",
 ]
 

@@ -95,10 +95,15 @@ fn saved_key_reaches_provider_auth_without_becoming_a_launcher_payload() {
         .any(|provider| provider.id == "openai"));
 
     let saved = project(&[("HARN_PROJECT_ROOT", root), ("HARN_LLM_PROVIDER", "openai")]);
-    assert_eq!(resolve_openai(&saved).unwrap(), "synthetic-saved-openai");
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
+        resolve_openai(&saved).unwrap(),
+        "synthetic-saved-openai",
+        "the engine's environment",
+    );
+    burin_tui_util::test_env::assert_key(
         read(&saved.launcher, "OPENAI_API_KEY"),
-        Some(reference_for("OPENAI_API_KEY"))
+        Some(reference_for("OPENAI_API_KEY")),
+        "the engine's environment",
     );
 
     let exported = project(&[
@@ -106,18 +111,20 @@ fn saved_key_reaches_provider_auth_without_becoming_a_launcher_payload() {
         ("HARN_LLM_PROVIDER", "openai"),
         ("OPENAI_API_KEY", "synthetic-captured-export"),
     ]);
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         resolve_openai(&exported).unwrap(),
-        "synthetic-captured-export"
+        "synthetic-captured-export",
+        "the engine's environment",
     );
 
     let unrelated = project(&[
         ("HARN_PROJECT_ROOT", root),
         ("HARN_LLM_PROVIDER", "anthropic"),
     ]);
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         resolve_openai(&unrelated).unwrap(),
-        "synthetic-saved-openai"
+        "synthetic-saved-openai",
+        "the engine's environment",
     );
 
     store.delete("openai").unwrap();
@@ -133,9 +140,10 @@ fn saved_key_reaches_provider_auth_without_becoming_a_launcher_payload() {
             .available)
         .unwrap()
     );
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         resolve_openai(&unrelated).unwrap(),
-        "synthetic-added-after-launch"
+        "synthetic-added-after-launch",
+        "the engine's environment",
     );
 
     // Changing the process default cannot redirect a captured session's store.
@@ -143,9 +151,10 @@ fn saved_key_reaches_provider_auth_without_becoming_a_launcher_payload() {
         "BURIN_CREDENTIAL_STORE_PATH",
         workspace.path().join("other.json"),
     );
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         resolve_openai(&unrelated).unwrap(),
-        "synthetic-added-after-launch"
+        "synthetic-added-after-launch",
+        "the engine's environment",
     );
     guard.set("BURIN_CREDENTIAL_STORE_PATH", &path);
     let explicit_chain = project(&[
@@ -189,9 +198,10 @@ fn saved_key_absence_preserves_the_automatic_harn_store_fallback() {
         ))
         .unwrap();
     let projection = project(&[("HARN_PROJECT_ROOT", workspace.path().to_str().unwrap())]);
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         resolve_openai(&projection).unwrap(),
-        "synthetic-harn-fallback"
+        "synthetic-harn-fallback",
+        "the engine's environment",
     );
     assert!(
         with_openai_auth(&projection, || harn_vm::llm::provider_auth_status("openai")
@@ -199,14 +209,16 @@ fn saved_key_absence_preserves_the_automatic_harn_store_fallback() {
         .unwrap()
     );
     store.set("openai", "synthetic-burin-preferred").unwrap();
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         resolve_openai(&projection).unwrap(),
-        "synthetic-burin-preferred"
+        "synthetic-burin-preferred",
+        "the engine's environment",
     );
     store.delete("openai").unwrap();
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         resolve_openai(&projection).unwrap(),
-        "synthetic-harn-fallback"
+        "synthetic-harn-fallback",
+        "the engine's environment",
     );
     assert!(
         with_openai_auth(&projection, || harn_vm::llm::provider_auth_status("openai")
@@ -259,16 +271,30 @@ fn captured_runs_resolve_their_own_keys_after_later_ambient_mutation() {
         (SECRET_PROVIDER_CHAIN_ENV, "env"),
         ("OPENAI_API_KEY", "synthetic-second"),
     ]);
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         read(&a.launcher, "OPENAI_API_KEY"),
-        Some(reference_for("OPENAI_API_KEY"))
+        Some(reference_for("OPENAI_API_KEY")),
+        "the engine's environment",
     );
-    assert_eq!(resolve_openai(&a).unwrap(), "synthetic-first");
-    assert_eq!(resolve_openai(&b).unwrap(), "synthetic-second");
-    assert_eq!(resolve_openai(&a).unwrap(), "synthetic-first");
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
+        resolve_openai(&a).unwrap(),
+        "synthetic-first",
+        "the engine's environment",
+    );
+    burin_tui_util::test_env::assert_key(
+        resolve_openai(&b).unwrap(),
+        "synthetic-second",
+        "the engine's environment",
+    );
+    burin_tui_util::test_env::assert_key(
+        resolve_openai(&a).unwrap(),
+        "synthetic-first",
+        "the engine's environment",
+    );
+    burin_tui_util::test_env::assert_key(
         std::env::var("OPENAI_API_KEY").unwrap(),
-        "synthetic-later-ambient"
+        "synthetic-later-ambient",
+        "the engine's environment",
     );
 }
 
@@ -284,9 +310,10 @@ fn a_captured_host_reference_payload_moves_into_the_run_not_the_child() {
         ("OPENAI_API_KEY", &reference),
         (&payload, "synthetic-host-payload"),
     ]);
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         resolve_openai(&projection).unwrap(),
-        "synthetic-host-payload"
+        "synthetic-host-payload",
+        "the engine's environment",
     );
     assert!(read(&projection.launcher, &payload).is_none());
     let name = "OPENAI_API_KEY".to_string();
@@ -426,14 +453,16 @@ fn disabled_credentials_are_absent_without_mutating_the_operator() {
     )
     .unwrap();
     assert!(projection.provider.is_none());
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         read(&projection.launcher, "OPENAI_API_KEY"),
-        Some(String::new())
+        Some(String::new()),
+        "the engine's environment",
     );
     assert!(read(&projection.launcher, "HARN_SECRET_TEST_KEY").is_none());
-    assert_eq!(
+    burin_tui_util::test_env::assert_key(
         std::env::var("OPENAI_API_KEY").unwrap(),
-        "synthetic-operator"
+        "synthetic-operator",
+        "the engine's environment",
     );
 }
 
@@ -506,7 +535,11 @@ fn both_launch_modes_resolve_and_revoke_only_the_permitted_file() {
                 read(&projection.launcher, "HARN_SECRET_FILE_PATH").as_deref(),
                 path.to_str()
             );
-            assert_eq!(resolve_openai(&projection).unwrap(), "synthetic-file-grant");
+            burin_tui_util::test_env::assert_key(
+                resolve_openai(&projection).unwrap(),
+                "synthetic-file-grant",
+                "the engine's environment",
+            );
             assert_eq!(
                 std::env::var("HARN_SECRET_FILE_PATH").unwrap(),
                 "/must-not-use/ambient.json"
@@ -616,6 +649,9 @@ fn each_project_sdk_snapshot_keeps_export_precedence_without_global_writes() {
     let _home = EnvRestore::set("BURIN_HOME", home.path().to_str().unwrap());
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
+    for root in [&a, &b] {
+        burin_tui_util::workspace_trust::declare_trusted_for_run(&root.path().to_string_lossy());
+    }
     std::fs::write(
         a.path().join(".env"),
         "AWS_PROFILE=synthetic-a\nAWS_ACCESS_KEY_ID=project-a\n",

@@ -348,7 +348,10 @@ A project's local record lives in `.harn/session-store.sqlite` (sessions, tool
 calls, and untruncated tool results) and under `.burin/` (spooled tool results,
 edit diffs, and prompt history). Every interactive or headless session start
 applies the retention window from `tui.history.retentionDays` in
-`~/.burin/config.json` (default 30; `0` keeps everything) and writes a receipt
+`~/.burin/config.json` (default 30; `0` keeps everything). A session is removed
+once neither it nor any session it started or was forked with has been used
+within the window. Spooled results, diffs, and logs go by when they were written,
+even if their session stays. The run writes a receipt
 to `.burin/history-retention-receipt.json`. The receipt distinguishes a sweep
 that removed something, a sweep with nothing old enough, and a disabled window.
 
@@ -360,10 +363,19 @@ burin headless sessions sweep                # apply the window now
 burin headless sessions clear --yes          # forget this project's history
 ```
 
-`sessions clear` removes every saved session, spooled tool result, diff, and
-the prompt history for the project. It refuses without `--yes`. The interactive
-TUI exposes the same actions as `/retention [keep <days|forever> | sweep |
-clear confirm]`, where `clear` leaves the conversation that is currently open.
+`sessions clear` removes every saved session of the project, with its tool
+results, diffs, conversation logs, pasted text and images, refused edits, notes
+typed with `/feedback`, and prompt history. It refuses without `--yes`.
+Checkpoints stay, so files can still be restored. Files Burin did not write also
+stay, and the result names their folder. A conversation that is open in another
+terminal window stays; one that is open in the Mac app goes too. While a reply
+is running anywhere in the project, nothing is removed.
+
+The interactive TUI exposes the same actions as `/retention [keep
+<days|forever> | sweep | clear confirm]`, where `clear` leaves the conversation
+that is currently open. Files that carry its id stay. Tool results, diffs, logs,
+pastes, images, and refused edits do not say which conversation they belong to,
+so those changed since it began stay too, and the result names their folder.
 
 ## Subagents
 

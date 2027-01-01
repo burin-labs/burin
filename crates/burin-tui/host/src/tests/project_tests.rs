@@ -406,6 +406,7 @@ fn project_file_index_is_relative_sorted_and_gitignore_aware() {
 #[test]
 fn project_skills_returns_the_resolved_skill_catalog() {
     let dir = TempDir::new().unwrap();
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
     let skill_dir = dir.path().join(".burin").join("skills").join("ship");
     std::fs::create_dir_all(&skill_dir).unwrap();
     std::fs::write(

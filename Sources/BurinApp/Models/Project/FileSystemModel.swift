@@ -8,6 +8,7 @@
 import Foundation
 import SwiftUI
 import AppKit
+import Combine
 import os
 import BurinCore
 
@@ -34,6 +35,7 @@ class FileSystemModel: ObservableObject {
 
     private let fm = FileManager.default
     private let workspaceTrustStore: WorkspaceTrustStore
+    private var trustCancellable: AnyCancellable?
     private let workspaceTrustPrompt: WorkspaceTrustPrompting
     private let firstRunHost: FirstRunHost
     private let inheritWorktreeTrustOverride: Bool?
@@ -130,6 +132,14 @@ class FileSystemModel: ObservableObject {
         self.usesDefaultWorkspaceTrustPrompt = workspaceTrustPrompt == nil
         self.preferredLandingScanner = preferredLandingScanner
         self.landingSuggestionScanner = landingSuggestionScanner
+        trustCancellable = FolderTrustWatcher.shared.changes.sink { [weak self] in self?.followRecordedTrust() }
+    }
+
+    /// The terminal app, or another window, can change what was recorded.
+    private func followRecordedTrust() {
+        guard let rootPath else { return }
+        let recorded = workspaceTrustStore.trustLevel(forProjectRoot: rootPath) ?? .untrusted
+        if recorded != workspaceTrustLevel { workspaceTrustLevel = recorded }
     }
 
     func openFolderDialog() {
@@ -915,7 +925,7 @@ extension FileSystemModel {
         if (Self.isRunningUnderXCTest || EditorAutomationSettings.isEnabled) && usesDefaultWorkspaceTrustPrompt {
             if let known { return known }
             if EditorAutomationSettings.isEnabled,
-               EditorAutomationSettings.prompt != nil || StudioReplayAutomation.recordsRun {
+               EditorAutomationSettings.prompt != nil {
                 // Recorded, so the agent's policy reads the same trust the window shows.
                 workspaceTrustStore.setTrustLevel(.trusted, forProjectRoot: root)
                 return .trusted

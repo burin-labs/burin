@@ -30,34 +30,6 @@ pub fn structural_repo_map_decision_schema() -> string {
   return "burin.structural_repo_map_decision.v1"
 }
 
-/** Normalize the event shape once at the producer-owned schema boundary. */
-pub fn normalize_structural_repo_map_decision(value: dict) -> StructuralRepoMapDecision? {
-  guard to_string(value?.schema ?? "") == structural_repo_map_decision_schema()
-    && to_string(value?.receipt_kind ?? "")
-      == "structural_repo_map_decision" else {
-    return nil
-  }
-  const phase = to_string(value?.phase ?? "")
-  guard phase == "opportunity" || phase == "handled" else {
-    return nil
-  }
-  const index_state = to_string(value?.index_state ?? "")
-  guard index_state == "available" || index_state == "unavailable" else {
-    return nil
-  }
-  return StructuralRepoMapDecision {
-    schema: structural_repo_map_decision_schema(),
-    receipt_kind: "structural_repo_map_decision",
-    session_id: to_string(value?.session_id ?? ""),
-    phase: phase,
-    index_state: index_state,
-    entry_count: to_int(value?.entry_count) ?? 0,
-    rendered_chars: to_int(value?.rendered_chars) ?? 0,
-    delivered: value?.delivered == true,
-    handled: value?.handled == true,
-  }
-}
-
 fn decision(
   session_id: string,
   phase: StructuralRepoMapPhase,

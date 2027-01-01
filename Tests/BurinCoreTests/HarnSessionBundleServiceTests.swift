@@ -4,7 +4,7 @@ import XCTest
 final class HarnSessionBundleServiceTests: XCTestCase {
     func testDefaultBundleReaderRetainsTimeoutDiagnostics() async throws {
         let fixture = try SubprocessCaptureFixture(body: """
-        assert sys.argv[1:3] == ["session", "validate"]
+        assert sys.argv[1:3] == ["session", "import"]
         sys.stderr.write("partial-bundle-diagnostic")
         sys.stderr.flush()
         threading.Event().wait()
@@ -12,15 +12,15 @@ final class HarnSessionBundleServiceTests: XCTestCase {
         defer { fixture.remove() }
         let service = HarnSessionBundleService(binaryResolver: { _ in fixture.executable.path })
         do {
-            _ = try await service.validateBundle(
-                bundlePath: "fixture.json", projectRoot: fixture.directory.path, timeoutSeconds: 1
+            _ = try await service.importBundle(
+                bundlePath: "fixture.json", outputPath: nil, projectRoot: fixture.directory.path, timeoutSeconds: 1
             )
             XCTFail("Expected timeout")
         } catch let error as HarnSessionBundleServiceError {
             guard case let .commandFailed(arguments, exitCode, output) = error else {
                 return XCTFail("Expected command failure, got \(error)")
             }
-            XCTAssertEqual(Array(arguments.prefix(2)), ["session", "validate"])
+            XCTAssertEqual(Array(arguments.prefix(2)), ["session", "import"])
             XCTAssertEqual(exitCode, -1)
             XCTAssertTrue(output.contains("Timed out while running harn"))
             XCTAssertTrue(output.contains("partial-bundle-diagnostic"))
@@ -261,13 +261,15 @@ final class HarnSessionBundleServiceTests: XCTestCase {
         )
 
         do {
-            _ = try await service.validateBundle(bundlePath: "/tmp/bad.bundle.json", projectRoot: "/tmp")
-            XCTFail("validateBundle should throw")
+            _ = try await service.importBundle(
+                bundlePath: "/tmp/bad.bundle.json", outputPath: nil, projectRoot: "/tmp"
+            )
+            XCTFail("importBundle should throw")
         } catch let error as HarnSessionBundleServiceError {
             XCTAssertEqual(
                 error,
                 .commandFailed(
-                    arguments: ["session", "validate", "/tmp/bad.bundle.json", "--json"],
+                    arguments: ["session", "import", "/tmp/bad.bundle.json"],
                     exitCode: 1,
                     output: "invalid session bundle"
                 )

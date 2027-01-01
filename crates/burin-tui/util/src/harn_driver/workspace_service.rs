@@ -484,6 +484,7 @@ mod tests {
         let env = EnvGuard::new(&["FIXTURE_SDK_ENV_TOKEN", "FIXTURE_SDK_DOTENV_PROFILE"]);
         env.set("FIXTURE_SDK_ENV_TOKEN", "fixture-sdk-secret-must-not-leak");
         let project = temp_project("runtime-diagnostics-sdk");
+        crate::workspace_trust::declare_trusted_for_run(&project.to_string_lossy());
         crate::model_catalog::model_catalog_test_fixtures::write_fixture_catalog(
             &crate::paths::project_provider_catalog_path(&project),
             &json!({

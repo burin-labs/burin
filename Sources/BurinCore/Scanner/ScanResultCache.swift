@@ -101,8 +101,9 @@ public enum ScanResultCache {
 
     /// A scan saved in a folder counts once the folder is trusted.
     private static func loadRaw(projectRoot: String) -> ScanResult? {
-        guard WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot),
-              let data = FileManager.default.contents(atPath: persistedPath(projectRoot: projectRoot)) else {
+        guard WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot) else { return nil }
+        _ = ShardedMetadataStorage.savedTextRules(projectRoot: projectRoot)
+        guard let data = FileManager.default.contents(atPath: persistedPath(projectRoot: projectRoot)) else {
             return nil
         }
         let decoder = JSONDecoder()

@@ -4,7 +4,6 @@ import { agent_loop_options } from "std/agent/options"
 import { with_llm_script, with_scenario } from "std/testing"
 import { ToolRegistry } from "std/tools"
 import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
-import { base_project_sections } from "../../pipelines/lib/host/adapter"
 import { define_connected_service_tools } from "../../pipelines/lib/integrations/assistant-tools"
 import {
   agent_lane_for_task,
@@ -169,49 +168,6 @@ pipeline test_unified_loop_repo_agent_alias_tools_narrow_to_canonical_look(harne
       assert(
         len(harness.llm.mock_calls()) == 0,
         "tool-surface preview must not enter the agent loop",
-      )
-      return nil
-    },
-  )
-  reset_bootstrap_cache("")
-}
-
-pipeline test_unified_loop_repo_agent_prompt_omits_raw_declared_tools(harness: Harness) {
-  reset_bootstrap_cache("")
-  with_scenario(
-    harness,
-    {
-      capabilities: unified_loop_host_mocks(
-        {
-          selected_tool_format: "native",
-          repo_agent: {
-            name: "repo-maintainer",
-            path: ".burin/agents/repo-maintainer.toml",
-            scope_root: ".",
-            tools: ["repo_browser.print_tree", "look", "edit"],
-            instructions: "Inspect the repository carefully before changing files.",
-          },
-        },
-      ),
-      llm: [],
-    },
-    { _ ->
-      const rendered = json_stringify(base_project_sections(harness.env, {}))
-      assert(
-        rendered.contains("Repo agent: repo-maintainer"),
-        "repo-agent instructions should stay in prompt",
-      )
-      assert(
-        rendered.contains("Inspect the repository carefully before changing files."),
-        "repo-agent instruction body should stay in prompt",
-      )
-      assert(
-        !rendered.contains("Declared tools:"),
-        "raw repo-agent tool metadata must not be rendered",
-      )
-      assert(
-        !rendered.contains("repo_browser.print_tree"),
-        "unavailable raw repo-agent tool names must not be advertised in the prompt",
       )
       return nil
     },

@@ -18,12 +18,13 @@ extension EditorView {
             themeManager: themeManager,
             openDocuments: openDocuments,
             activeFilePath: selectedFilePath,
+            selection: services.selection,
             onNavigate: { navPath, navLine in
                 DispatchQueue.main.async {
                     if let current = selectedFilePath {
                         navigationHistory.push(NavigationLocation(filePath: current, line: caret.line))
                     }
-                    selectedFilePath = navPath
+                    openToType(navPath)
                     navigationHistory.push(NavigationLocation(filePath: navPath, line: navLine))
                 }
                 if let line = navLine {
@@ -70,21 +71,25 @@ extension EditorView {
     /// Shows one of the sidebar's tabs, opening the sidebar if it is hidden.
     func openSidebar(_ tab: ProjectSidebarTab) {
         showFileSidebar = true
+        paneSizes.askedFor = .fileTree
         projectSidebarTab = tab
     }
 
     private var fileTreePanel: some View {
-        ProjectSidebarView(
-            fileSystem: fileSystem,
-            selectedFilePath: $selectedFilePath,
-            highlightedDirectoryPath: $highlightedDirectoryPath,
-            orchestratorStore: harnSidebarStore,
-            proposalStore: workflowProposalStore,
-            taskStore: conversation.taskState,
-            crystallizationStore: crystallizationInboxStore,
-            sliceService: sliceService,
-            selectedTab: $projectSidebarTab
-        )
+        RedrawBoundary(inputs: ObjectIdentifier(services)) {
+            ProjectSidebarView(
+                fileSystem: fileSystem,
+                selection: services.selection,
+                highlightedDirectoryPath: $highlightedDirectoryPath,
+                orchestratorStore: harnSidebarStore,
+                proposalStore: workflowProposalStore,
+                taskStore: conversation.taskState,
+                crystallizationStore: crystallizationInboxStore,
+                sliceService: sliceService,
+                selectedTab: $projectSidebarTab
+            )
+        }
+        .equatable()
         .background(colors.panelBackground)
     }
 
@@ -138,15 +143,18 @@ extension EditorView {
                         }
                     )
                 } else {
-                    LLMPanelView(
-                        conversation: conversation,
-                        harnSidebarStore: harnSidebarStore,
-                        openHitlInbox: { openSidebar(.inbox) },
-                        openWorkflowInbox: { openSidebar(.inbox) },
-                        onCreateTaskFromChat: { request in
-                            createHomeTaskFromChat(request)
-                        }
-                    )
+                    RedrawBoundary(inputs: ObjectIdentifier(services)) {
+                        LLMPanelView(
+                            conversation: conversation,
+                            harnSidebarStore: harnSidebarStore,
+                            openHitlInbox: { openSidebar(.inbox) },
+                            openWorkflowInbox: { openSidebar(.inbox) },
+                            onCreateTaskFromChat: { request in
+                                createHomeTaskFromChat(request)
+                            }
+                        )
+                    }
+                    .equatable()
                 }
             }
             // Under the mode row, the panel's own header is not at the top.
@@ -169,7 +177,7 @@ extension EditorView {
                     fileTree: fileTreePanel,
                     assistant: llmPanel,
                     center: centerColumn.background(colors.editorBackground),
-                    debugSidebar: DebugSidebarView(debugManager: debugManager, selectedFilePath: $selectedFilePath)
+                    debugSidebar: DebugSidebarView(debugManager: debugManager, selectedFilePath: chosenFile())
                         .background(colors.panelBackground),
                     sessions: AgentSessionsPane().background(colors.panelBackground)
                 )
@@ -221,7 +229,7 @@ extension EditorView {
                         isPresented: $showCommandPalette,
                         mode: $commandPaletteMode,
                         fileSystem: fileSystem,
-                        selectedFilePath: $selectedFilePath,
+                        selectedFilePath: chosenFile(isFromClosingField: true),
                         extensionCommands: extensionRegistry.commands,
                         agentManifests: conversation.availablePersonas,
                         onExtensionCommand: { cmd in
@@ -234,7 +242,7 @@ extension EditorView {
                         },
                         onAgentManifest: { manifest in
                             if !conversation.entries.isEmpty {
-                                ChatHistoryService.shared.createConversation()
+                                conversation.chatHistory.createConversation()
                                 conversation.clearConversation()
                                 conversation.currentRunRecordPath = nil
                                 conversation.taskState.clear()
@@ -248,7 +256,7 @@ extension EditorView {
             if showSymbolSearch {
                 SymbolSearchView(
                     isPresented: $showSymbolSearch,
-                    selectedFilePath: $selectedFilePath
+                    selectedFilePath: chosenFile(isFromClosingField: true)
                 )
             }
 

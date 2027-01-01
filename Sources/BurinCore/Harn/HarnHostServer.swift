@@ -144,7 +144,8 @@ public final class HarnHostServer: Sendable {
         rebindProjectScopedRegistrations(projectRoot: environment.projectRoot)
 
         vmBridge.onRequest = { [weak self] request in
-            guard let self else { throw HarnVMError.cancelled }
+            // Without the question, a call could go on after the stop.
+            guard let self, HostRequest.isWanted != nil else { throw HarnVMError.cancelled }
             return try await self.handleRequest(request)
         }
 
@@ -202,16 +203,6 @@ public final class HarnHostServer: Sendable {
             return handleFSWriteFile(params: request.params)
         case "fs/list_directory":
             return handleFSListDirectory(params: request.params)
-        case ACPClientMethod.terminalCreate.rawValue:
-            return handleTerminalCreate(params: request.params)
-        case "terminal/wait_for_exit":
-            return await handleTerminalWaitForExit(params: request.params)
-        case ACPClientMethod.terminalKill.rawValue:
-            return handleTerminalKill(params: request.params)
-        case ACPAgentNotification.terminalOutput.rawValue:
-            return handleTerminalOutput(params: request.params)
-        case "terminal/release":
-            return handleTerminalRelease(params: request.params)
         case "session/list":
             return .object(["sessions": .array([])])
         case "skill/match":

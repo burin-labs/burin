@@ -52,8 +52,8 @@ use std::io;
 use std::path::Path;
 
 pub use burin_tui_durable_file::{
-    create_new_private, open_private_append, read, read_to_string,
-    restrict_directory_to_owner as restrict_dir_to_owner, restrict_file_to_owner,
+    create_new_private, open_private_append, open_private_append_in_home, open_private_lock, read,
+    read_to_string, restrict_directory_to_owner as restrict_dir_to_owner, restrict_file_to_owner,
     OWNER_ONLY_DIR as OWNER_ONLY_DIR_MODE, OWNER_ONLY_FILE as OWNER_ONLY_FILE_MODE,
 };
 

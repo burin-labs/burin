@@ -474,6 +474,7 @@ fn branch_point(process: HarnessProcess, burin: string, from: string, edits: str
         "agent",
         "--dry-run",
         "--print-json",
+        "--trust-workspace",
         "--branch-from",
         from,
         "--prompt-edits",

@@ -117,12 +117,6 @@ pub fn run_harn_child_with(
     }
 }
 
-/// Start a `harn` child the caller streams from, through the installed
-/// runner, so it cannot outlive the host either.
-pub fn spawn_harn_child(command: &mut Command) -> io::Result<Box<dyn StreamingChild>> {
-    spawn_harn_child_with(command, LaunchCredentials::Inherited)
-}
-
 /// Stream a child using the same explicit credential purpose as captured runs.
 pub fn spawn_harn_child_with(
     command: &mut Command,

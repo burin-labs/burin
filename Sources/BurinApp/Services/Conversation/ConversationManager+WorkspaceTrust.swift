@@ -17,6 +17,16 @@ extension Notification.Name {
     static let workspaceTrustGranted = Notification.Name("burin.workspaceTrustGranted")
 }
 
+struct ReplyTrust {
+    let generation: UUID
+    let folder: String
+    let isTrusted: Bool
+    let level: WorkspaceTrustLevel
+    /// Also true once the folder gains trust while the reply runs. The reply
+    /// keeps its limits then, but there is trust to lose.
+    var wasTrusted: Bool
+}
+
 extension ConversationManager {
     /// Answer a call Harn held only on folder trust. The first such call asks
     /// the folder question. After Trust, every held call takes the path a
@@ -53,16 +63,49 @@ extension ConversationManager {
 
     /// A reply that started with full access does not carry on without it. The
     /// next message starts a runtime with the limits the folder has by then.
-    func stopIfTrustWasTakenAway() {
-        if isProcessing || admittingTurn, activeVMBridge?.outlivesFolderTrust == true {
+    /// Its commands end at once; the reply itself gets its usual time to finish.
+    @discardableResult
+    func stopIfTrustWasTakenAway() -> Bool {
+        let isTrusted = replyTrust.map { WorkspaceTrustStore.shared.allowsProjectPrograms(in: $0.folder) }
+        if isTrusted == true { replyTrust?.wasTrusted = true }
+        let isLost = replyTrust?.wasTrusted == true && isTrusted == false
+        let stops = (isProcessing || admittingTurn) && (isLost || activeVMBridge?.outlivesFolderTrust == true)
+        if stops {
+            let bridge = activeVMBridge
+            let usedTools = entries.reversed().prefix { $0.kind != .userMessage }.contains { $0.kind == .toolCall }
             cancelCurrentOperation()
+            bridge?.endPrograms()
+            workspaceRuntime.retire()
+            appendConversationSystemEntry(usedTools ? "\(Self.stoppedWithoutTrust) \(Self.serverMayStillRun)" : Self.stoppedWithoutTrust)
         }
-        if !WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot) { workspaceRuntime.retire() }
+        workspaceRuntime.retireIfTrustWasTakenAway()
+        return stops
+    }
+
+    /// Read once when a reply starts. The watcher sees a change from then on,
+    /// and the reply looks once more when it runs.
+    func trustForReply() -> ReplyTrust {
+        let folder = pendingPersonaInvocation?.scopeRoot ?? projectRoot
+        if let replyTrust, replyTrust.generation == executionGeneration, replyTrust.folder == folder { return replyTrust }
+        let isTrusted = WorkspaceTrustStore.shared.allowsProjectPrograms(in: folder)
+        let trust = ReplyTrust(
+            generation: executionGeneration, folder: folder, isTrusted: isTrusted,
+            level: workspaceTrustResolver(projectRoot), wasTrusted: isTrusted
+        )
+        replyTrust = trust
+        return trust
+    }
+
+    func forgetTrust(of generation: UUID) {
+        if replyTrust?.generation == generation { replyTrust = nil }
     }
 
     private static func sameFolder(_ lhs: String, _ rhs: String) -> Bool {
         WorkspaceTrustStore.normalizedProjectRoot(lhs) == WorkspaceTrustStore.normalizedProjectRoot(rhs)
     }
 
+    static let stoppedWithoutTrust = String(localized: "Burin stopped this reply because the folder is no longer trusted.")
+    /// A program that cut itself off from the reply is not found.
+    static let serverMayStillRun = String(localized: "A server it started in the background may still be running.")
     static let trustedNowRetry = String(localized: "This folder is trusted now. Make the same call again.")
 }

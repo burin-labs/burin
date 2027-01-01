@@ -38,8 +38,16 @@ pipeline test_search_filename_query_prefers_real_file_paths_before_corpus_hits(h
                 capability: "workspace",
                 method: "search",
                 unregistered_ok: true,
-                result:
-                  "lora-corpus/train.jsonl:1:Project marker Package.swift for unrelated SysMonCore fixture",
+                result: {
+                  matches: [
+                    {
+                      path: "lora-corpus/train.jsonl",
+                      line: 1,
+                      text: "Project marker Package.swift for unrelated SysMonCore fixture",
+                    },
+                  ],
+                  backend: "native",
+                },
               },
             ],
             { _ ->

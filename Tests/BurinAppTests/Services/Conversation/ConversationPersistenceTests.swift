@@ -92,8 +92,8 @@ final class ConversationPersistenceTests: XCTestCase {
         )
         defer { try? FileManager.default.removeItem(atPath: root) }
 
-        let service = ChatHistoryService.shared
-        await service.configure(projectRoot: root)
+        let service = ChatHistoryService(projectRoot: root)
+        await service.load()
         let id = service.createConversation(title: "Current chat")
         defer { service.deleteConversation(id: id) }
 
@@ -110,7 +110,7 @@ final class ConversationPersistenceTests: XCTestCase {
     // MARK: - Conversation Entry Restoration
 
     func testEntryRestorationPreservesToolFields() {
-        let service = ChatHistoryService.shared
+        let service = ChatHistoryService(projectRoot: nil)
         let id = service.createConversation(title: "Tool test")
 
         let entries: [ChatEntry] = [
@@ -154,7 +154,7 @@ final class ConversationPersistenceTests: XCTestCase {
     }
 
     func testSaveEntriesPersistsCheckpointChildren() {
-        let service = ChatHistoryService.shared
+        let service = ChatHistoryService(projectRoot: nil)
         let id = service.createConversation(title: "Child checkpoint test")
         let children = [
             SubagentHandle(
@@ -182,7 +182,7 @@ final class ConversationPersistenceTests: XCTestCase {
     // MARK: - Conversation List Sorting
 
     func testConversationsAreSortedByDate() {
-        let service = ChatHistoryService.shared
+        let service = ChatHistoryService(projectRoot: nil)
 
         let id1 = service.createConversation(title: "First")
         let id2 = service.createConversation(title: "Second")
@@ -198,7 +198,7 @@ final class ConversationPersistenceTests: XCTestCase {
     // MARK: - Resume Detection
 
     func testResumeDetectionForRecentConversation() {
-        let service = ChatHistoryService.shared
+        let service = ChatHistoryService(projectRoot: nil)
 
         let id = service.createConversation(title: "Recent")
 
@@ -226,7 +226,7 @@ final class ConversationPersistenceTests: XCTestCase {
     // MARK: - Auto-Title
 
     func testDoesNotAutoTitleFromFirstUserMessageOnly() {
-        let service = ChatHistoryService.shared
+        let service = ChatHistoryService(projectRoot: nil)
         let id = service.createConversation(title: "New chat")
 
         let entries = [
@@ -243,7 +243,7 @@ final class ConversationPersistenceTests: XCTestCase {
     // MARK: - Flush Pending Save
 
     func testFlushPendingSaveDoesNotCrash() {
-        let service = ChatHistoryService.shared
+        let service = ChatHistoryService(projectRoot: nil)
         // Should be a no-op when nothing is pending
         service.flushPendingSave()
     }

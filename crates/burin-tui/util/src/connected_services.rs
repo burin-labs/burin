@@ -185,7 +185,7 @@ pub fn read_registry_report(project_root: &str) -> Option<crate::connectors::Con
     // Every connected service is a network tool, which a data-only workspace
     // is refused anyway, and asking the registry starts `harn connect` against
     // the workspace's own manifest. Report none rather than ask.
-    if !crate::workspace_authority::project_config_readable() {
+    if !crate::workspace_authority::project_config_readable(project_root.as_ref()) {
         return None;
     }
     let (sender, receiver) = mpsc::channel();

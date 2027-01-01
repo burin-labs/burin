@@ -206,6 +206,11 @@ fn slash_skill_lists_and_shows_resolved_skill_catalog() {
     let mut app = App::new_with_project_root(project.path().to_string_lossy().into_owned());
     app.session_id = Some("sess-1".to_string());
 
+    let held = run_command(&mut app, &transport, "/skill list")
+        .expect("skill list")
+        .expect("notice");
+    assert!(!held.contains("zz-test-skill"), "{held}");
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&project.path().to_string_lossy());
     let list = run_command(&mut app, &transport, "/skill list")
         .expect("skill list")
         .expect("notice");
@@ -1045,7 +1050,7 @@ fn slash_trust_grants_and_revokes_workspace_trust_in_plain_words() {
     assert_eq!(
         status,
         format!(
-            "{root} is read-only. Until you trust it, Burin can read and search it, but doesn't map the project, run anything from it or take instructions from it. Run /trust to change that."
+            "{root} is read-only. Until you trust it, Burin can read and search it, but doesn't map the project, run anything from it or take instructions from it. Its .env, model settings and skills are not used. Run /trust to change that."
         ),
         "a fresh folder must start untrusted, or the grant below proves nothing"
     );
