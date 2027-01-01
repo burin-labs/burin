@@ -30,25 +30,90 @@ jobs:
     defaults:
       run:
         working-directory: crates/burin-tui
+    env: &rust-test-env
+      # One test times the first answer of a stand-in model, and refuses to run
+      # in CI without a limit. It takes about 10 seconds here.
+      BURIN_PROMPT_LIVENESS_DEADLINE_SECONDS: "150"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the pinned toolchain
+      - &rust-toolchain
+        name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - &rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cache
         with:
           path: &rust-cache-paths |
             ~/.cargo/registry
             ~/.cargo/git
             crates/burin-tui/target
-          key: rust-${{ runner.os }}-${{ hashFiles('crates/burin-tui/Cargo.lock', 'crates/burin-tui/rust-toolchain.toml') }}
-          restore-keys: rust-${{ runner.os }}-
+          # Only the dependencies, built for checks and for tests.
+          key: rust-tests-${{ runner.os }}-${{ hashFiles('crates/burin-tui/Cargo.lock', 'crates/burin-tui/rust-toolchain.toml') }}
+          restore-keys: rust-tests-${{ runner.os }}-
       - name: Check formatting
         run: cargo fmt --all --check
-      - name: Check the TUI and headless binaries
-        run: cargo check --locked -p burin-tui-app -p burin-tui-headless
+      # Each step below runs even if an earlier one failed, so one run reports
+      # every failure.
+      - name: Run Clippy
+        if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
+        run: make -C ../.. lint ARGS=--workspace
+      - &rust-test-tools
+        name: Install what the tests start
+        # Agent runs in the tests use the pinned Harn runtime, and a Python
+        # project's checks run pytest.
+        id: tools
+        if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
+        working-directory: .
+        run: |
+          python3 -m pip install --user --break-system-packages 'pytest>=8'
+          ./scripts/fetch-harn.sh
+      - name: Run every test except whole runs of the terminal app
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          suites="$(cargo metadata --no-deps --format-version 1 | jq -r '
+            .packages[] | select(.name != "burin-tui-app") | .targets[]
+            | select(.kind | index("test")) | "--test " + .name' | tr '\n' ' ')"
+          {
+            status=0
+            make -C ../.. test ARGS="--workspace --no-fail-fast --lib --bins $suites" || status=1
+            make -C ../.. test ARGS="--workspace --no-fail-fast --doc" || status=1
+            exit "$status"
+          } 2>&1 | tee "$RUNNER_TEMP/rust-tests.log"
+      - &rust-test-evidence
+        name: Check that the tests started and finished
+        # An empty or cut-off run must not read as green.
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: |
+          awk '
+            /^running [0-9]+ tests?$/ { groups++; started += $2 }
+            /^test result: / { results++; passed += $4; failed += $6; ignored += $8 }
+            /^test .* \.\.\. (ignored|FAILED)/ { print }
+            END {
+              finished = passed + failed + ignored
+              printf "%d tests in %d programs started, %d in %d finished: %d passed, %d failed, %d ignored\n", \
+                started, groups, finished, results, passed, failed, ignored
+              exit !(passed > 0 && started == finished && groups == results)
+            }' "$RUNNER_TEMP/rust-tests.log"
+      - &rust-test-skips
+        name: Fail on unexpected test skips
+        # A test that lacks something it needs prints this line and returns, which
+        # Cargo counts as a pass. The runner has all of it, so none may do so.
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: |
+          if grep -oE 'BURIN_TEST_SKIP name=[^ ]+ reason=[^ ]+' "$RUNNER_TEMP/rust-tests.log"; then
+            echo "::error::The tests named above skipped themselves."
+            exit 1
+          fi
+      # A full test build is 39 GB, nearly all of it this workspace's own test
+      # programs, and those change with every commit.
+      - name: Keep only the dependencies for the cache
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cargo clean $(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | "-p " + .name')
+          du -sh target
       # Only main writes the caches, and every other branch reads them. Copies from
       # other branches would push main's out of the repository's 10 GB.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -56,6 +121,40 @@ jobs:
         with:
           path: *rust-cache-paths
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # Whole runs of the terminal app. One runner needs about 25 minutes for them, so
+  # two share them. A new suite lands in one of the halves by itself.
+  rust-app:
+    name: Rust terminal app runs (${{ matrix.half }}/2)
+    if: github.repository == 'burin-labs/burin'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [1, 2]
+    defaults:
+      run:
+        working-directory: crates/burin-tui
+    env: *rust-test-env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *rust-toolchain
+      - *rust-cache
+      - *rust-test-tools
+      - name: Run this half of the suites
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          suites="$(cargo metadata --no-deps --format-version 1 | jq -r '
+            [.packages[] | select(.name == "burin-tui-app") | .targets[]
+            | select(.kind | index("test")) | .name] | sort | to_entries[]
+            | select(.key % 2 == ${{ matrix.half }} - 1) | "--test " + .value' | tr '\n' ' ')"
+          make -C ../.. test ARGS="--workspace --no-fail-fast $suites" 2>&1 | tee "$RUNNER_TEMP/rust-tests.log"
+      - *rust-test-evidence
+      - *rust-test-skips
 
   harn:
     name: Harn pipelines
@@ -231,7 +330,7 @@ jobs:
   status:
     name: CI status
     if: always() && github.repository == 'burin-labs/burin'
-    needs: [rust, harn, swift-rust, swift]
+    needs: [rust, rust-app, harn, swift-rust, swift]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -240,4 +339,4 @@ jobs:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "job results: $RESULTS"
-          test "$RESULTS" = "success success success success"
+          test "$RESULTS" = "success success success success success"
