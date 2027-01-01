@@ -188,6 +188,7 @@ class DebugManager: ObservableObject {
     // MARK: - Session lifecycle
 
     func startSession(config: DebugAdapterConfig, projectRoot: String, launchArgs: DebugLaunchConfig) async {
+        guard ProjectPrograms.mayRun(in: projectRoot) else { return }
         self.projectRoot = projectRoot
         self.lastAdapterConfig = config
         self.lastLaunchConfig = launchArgs

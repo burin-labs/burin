@@ -153,7 +153,8 @@ final class LSPServerRegistryTests: XCTestCase {
         let untrusted = LSPServerRegistry.forProject(
             root.path, workspaceTrust: .untrusted, installedExtensions: []
         )
-        XCTAssertNotEqual(untrusted.resolve(forExtension: "ts")?.executablePath, server.path)
+        XCTAssertEqual(untrusted.supportedExtensions, [], "No server may start in an untrusted folder.")
+        XCTAssertNil(untrusted.resolve(forExtension: "ts"))
     }
 
     func testLocalPythonInterpreterIsNotMistakenForPylsp() throws {

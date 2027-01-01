@@ -162,6 +162,16 @@ public struct HarnSessionEnvironmentPolicy: Sendable, Equatable {
         return Self(kind: .granted, grants: grants)
     }
 
+    /// Adds settings Burin itself chose for this launch to a granted policy.
+    func alsoGranting(environmentVariables names: some Sequence<String>) -> Self {
+        guard kind == .granted else { return self }
+        let added = Self.granting(environmentVariables: names).grants
+        let replaced = Set(added.map(\.exposedEnvironmentVariable))
+        return replacingGrants(
+            (grants.filter { !replaced.contains($0.exposedEnvironmentVariable) } + added).sorted { $0.name < $1.name }
+        )
+    }
+
     /// The wire shape, always stating the kind by name. Omission is not a
     /// synonym for `inherited`: what an omitted `environmentPolicy` resolves
     /// to is Harn's default, and v0.10.140 flipped that default to `isolated`.

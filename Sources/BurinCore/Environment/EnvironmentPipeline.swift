@@ -41,8 +41,10 @@ public enum EnvironmentPipeline {
         projectRoot: String,
         toolIds: [String] = []
     ) -> [DetectedTool]? {
+        // Some tools pick their version from files in the folder they start in.
+        let trusted = WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot)
         guard let data = runEnvPipeline(
-            projectRoot: projectRoot,
+            projectRoot: trusted ? projectRoot : NSTemporaryDirectory(),
             action: "scan",
             extraArgs: [],
             extraInput: ["tool_ids": toolIds]

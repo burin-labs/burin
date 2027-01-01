@@ -93,10 +93,33 @@ final class SecretsManagerTests: XCTestCase {
         XCTAssertEqual(candidates.first, canonical)
     }
 
+    func testAProjectsEnvironmentFileCountsOnlyWhileTheFolderIsTrusted() throws {
+        let store = WorkspaceTrustStore.shared
+        let project = tempDir.path
+        defer { store.forget(projectRoot: project) }
+        try "OPENAI_API_KEY=fixture-project\nLOCAL_LLM_BASE_URL=http://host.invalid\n"
+            .write(toFile: project + "/.env", atomically: true, encoding: .utf8)
+        let manager = SecretsManager(credentialClient: EmptyCredentialClient())
+
+        XCTAssertNotEqual(manager.loadedDotEnvFile(projectRoot: project)?.path, project + "/.env")
+        XCTAssertNil(manager.loadedDotEnv(projectRoot: project)["LOCAL_LLM_BASE_URL"])
+
+        store.setTrustLevel(.trusted, forProjectRoot: project)
+        XCTAssertEqual(manager.loadedDotEnv(projectRoot: project)["OPENAI_API_KEY"], "fixture-project")
+
+        store.setTrustLevel(.untrusted, forProjectRoot: project)
+        XCTAssertNil(manager.loadedDotEnv(projectRoot: project)["OPENAI_API_KEY"])
+    }
+
     func testProjectEnvironmentPrecedesBundleAndUserFallback() {
+        let working = FileManager.default.currentDirectoryPath
+        for root in [working, "/selected-project"] {
+            WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root)
+        }
+        defer { for root in [working, "/selected-project"] { WorkspaceTrustStore.shared.forget(projectRoot: root) } }
         let candidates = SecretsManager.defaultEnvCandidates(environment: [:])
 
-        XCTAssertEqual(candidates.first, (FileManager.default.currentDirectoryPath as NSString).appendingPathComponent(".env"))
+        XCTAssertEqual(candidates.first, (working as NSString).appendingPathComponent(".env"))
         XCTAssertEqual(candidates.last, BurinPlatformPaths.burinFile(".env"))
         let explicit = SecretsManager.defaultEnvCandidates(environment: [:], projectRoot: "/selected-project")
         XCTAssertEqual(explicit.first, "/selected-project/.env")

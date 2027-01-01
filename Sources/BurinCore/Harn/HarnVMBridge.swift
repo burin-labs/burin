@@ -149,6 +149,7 @@ public final class HarnVMBridge: @unchecked Sendable {
     private var retired: Bool { turnAdmission.isRetired }
     private var launchedSessionPolicy: HarnSessionEnvironmentPolicy?
     let keepsRuntimeAlive: Bool
+    let trustedWorkspaceRoot = MutexBox<String?>(initialState: nil)
     public var isReusable: Bool {
         serialQueue.sync { process.isRunning && !stdinClosed && !retired }
     }
@@ -378,7 +379,9 @@ public final class HarnVMBridge: @unchecked Sendable {
             in: hostEnvironment,
             sessionPolicy: sessionPolicy
         )
-        var childEnvironment = launchEnvironment.environment
+        let (readyEnvironment, admittedPolicy) = launchEnvironment.readingOnlyUntilTrusted(workspaceRoot)
+        trustedWorkspaceRoot.withLock { $0 = readyEnvironment[ProjectGit.pipelineLimitsVariable] == nil ? workspaceRoot : nil }
+        var childEnvironment = readyEnvironment
         if let workspaceRoot {
             // Match Burin's bootstrap root to the ACP session's declared workspace.
             childEnvironment["HARN_PROJECT_ROOT"] = workspaceRoot
@@ -395,7 +398,7 @@ public final class HarnVMBridge: @unchecked Sendable {
         ProcessSignalSupport.isolateInOwnProcessGroup(pid: process.processIdentifier)
         startReading()
         startStderrCapture()
-        return launchEnvironment.sessionPolicy
+        return admittedPolicy
     }
 
     /// Send a JSON-RPC request and wait for the response.

@@ -5,6 +5,7 @@
 //  GitHub API service for pull request review integration.
 //
 
+import BurinCore
 import Foundation
 
 // MARK: - GitHub service
@@ -250,10 +251,8 @@ class GitHubService: ObservableObject {
     // MARK: - Git helper
 
     private func runGit(_ arguments: [String], at workingDirectory: String) async -> String {
-        guard let executable = await Task.detached(priority: .userInitiated, operation: { WorkspaceGit.executable() }).value else { return "" }
-        let result = await GitService.runProcess(
-            executable: executable.path, arguments: arguments, workingDirectory: workingDirectory
-        )
+        guard await Task.detached(priority: .userInitiated, operation: { ProjectGit.isAvailable }).value else { return "" }
+        let result = await GitService.runGit(arguments, at: workingDirectory)
         return result.stdout
     }
 }
