@@ -23,6 +23,7 @@ impl App {
         transport: &dyn AcpClientTransport,
         ticket: u64,
         echoed_message_id: &str,
+        typed_prompt: &str,
         blocks: &[Value],
     ) -> PromptSave {
         if !self.can_prompt_now() || self.offline_demo.is_some() {
@@ -36,8 +37,12 @@ impl App {
         params["messageId"] = json!(self.prompt_identity(echoed_message_id));
         match transport.request("session/save_prompt", params) {
             Ok(id) => {
-                self.pending_command_responses
-                    .insert(id, PendingCommandResponse::SavePrompt { ticket });
+                let pending = PendingCommandResponse::SavePrompt {
+                    ticket,
+                    echoed_message_id: echoed_message_id.to_string(),
+                    typed_prompt: typed_prompt.to_string(),
+                };
+                self.pending_command_responses.insert(id, pending);
                 PromptSave::Asked
             }
             Err(_) => PromptSave::No,
@@ -80,6 +85,15 @@ impl App {
                 self.pending_command_responses.insert(id, pending);
             }
             _ => super::super::actions::finish_take_back(self, ticket, false),
+        }
+    }
+
+    /// Harn refused the save of a message whose checkpoint has failed by now.
+    /// It shows as staying, but no history holds it, so it cannot stay.
+    pub(super) fn prompt_refused_late(&mut self, echoed_message_id: &str, typed_prompt: &str) {
+        let unanswered = self.unanswered_prompt();
+        if unanswered.is_some_and(|prompt| prompt.echoed_message_id == echoed_message_id) {
+            self.prompt_removed_late(echoed_message_id, typed_prompt);
         }
     }
 

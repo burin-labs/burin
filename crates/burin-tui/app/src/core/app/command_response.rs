@@ -40,6 +40,8 @@ pub enum PendingCommandResponse {
     /// Storing a message before its checkpoint, by checkpoint ticket.
     SavePrompt {
         ticket: u64,
+        echoed_message_id: String,
+        typed_prompt: String,
     },
     /// Removing a stored message the person took back.
     TakeBackPrompt {

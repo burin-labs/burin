@@ -212,7 +212,13 @@ fn submit_prompt_with_checkpoint_policy(
     app.scroll = FOLLOW_TRANSCRIPT_TAIL;
     app.last_prompt_checkpoint_ticket += 1;
     let ticket = app.last_prompt_checkpoint_ticket;
-    let save = app.request_prompt_save(transport, ticket, &echoed_message_id, &blocks);
+    let save = app.request_prompt_save(
+        transport,
+        ticket,
+        &echoed_message_id,
+        &typed_prompt,
+        &blocks,
+    );
     let session_id = app.session_id.clone();
     park_prompt(
         app,

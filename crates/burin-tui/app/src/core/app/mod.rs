@@ -1153,7 +1153,11 @@ impl App {
             return false;
         };
         match pending {
-            PendingCommandResponse::SavePrompt { ticket } => {
+            PendingCommandResponse::SavePrompt {
+                ticket,
+                echoed_message_id,
+                typed_prompt,
+            } => {
                 let save = if result["saved"] == true {
                     let index = result["messageIndex"].as_u64();
                     PromptSave::Stored(index.and_then(|index| usize::try_from(index).ok()))
@@ -1161,6 +1165,9 @@ impl App {
                     PromptSave::No
                 };
                 super::actions::prompt_save_answered(self, ticket, save);
+                if save == PromptSave::No {
+                    self.prompt_refused_late(&echoed_message_id, &typed_prompt);
+                }
                 true
             }
             PendingCommandResponse::TakeBackPrompt {
@@ -1301,8 +1308,13 @@ impl App {
             return false;
         };
         match pending {
-            PendingCommandResponse::SavePrompt { ticket } => {
+            PendingCommandResponse::SavePrompt {
+                ticket,
+                echoed_message_id,
+                typed_prompt,
+            } => {
                 super::actions::prompt_save_answered(self, ticket, PromptSave::No);
+                self.prompt_refused_late(&echoed_message_id, &typed_prompt);
             }
             PendingCommandResponse::TakeBackPrompt { ticket, .. } => {
                 super::actions::finish_take_back(self, ticket, false);

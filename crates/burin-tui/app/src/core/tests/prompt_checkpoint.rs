@@ -703,6 +703,32 @@ fn a_save_nobody_answers_does_not_hold_the_message() {
     assert!(updates.try_recv().is_err(), "one checkpoint only");
 }
 
+/// The checkpoint fails before Harn answers the save, then Harn refuses it. No
+/// history holds the message, so it may not stay as one that can be retried.
+#[test]
+fn a_save_refused_after_the_checkpoint_failed_returns_the_text() {
+    let repo = init_git_repo();
+    let (transport, _request_rx) = ChannelTransport::for_test();
+    let mut app = app_in_repo(repo.path());
+    app.composer.set_text("run the tests");
+    submit_prompt(&mut app, &transport).expect("submit");
+    let ticket = parked_ticket(&app);
+    super::super::actions::deliver_pending_checkpoint_submission(
+        &mut app,
+        &transport,
+        ticket,
+        PromptCheckpointOutcome::Failed("git exploded".to_string()),
+    )
+    .expect("deliver failure");
+    assert_eq!(user_bubbles(&app, "run the tests"), 1);
+
+    answer_save(&mut app, serde_json::json!({"saved": false}));
+
+    assert_eq!(user_bubbles(&app, "run the tests"), 0);
+    assert_eq!(app.composer.text(), "run the tests");
+    assert!(!app.view().unanswered);
+}
+
 /// A prompt that could not be sent leaves no turn behind, whether it is new or
 /// tried again: the app may not stay "working" on nothing.
 #[test]
