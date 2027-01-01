@@ -120,12 +120,8 @@ class MultiLanguageHighlighter {
         }
     }
 
-    /// Whether an edit may have left colors that only `startOver` puts right.
+    /// Whether an edit may have left colors that only a new highlighter gets right.
     var mayBeStale: Bool { sessions.values.contains(where: \.mayBeStale) }
-
-    func startOver() {
-        for session in sessions.values { session.startOver() }
-    }
 
     func session(for grammar: TreeSitterLanguage) -> TreeSitterHighlightSession? {
         if let session = sessions[grammar] {

@@ -141,8 +141,7 @@ final class DocumentSyntax {
     func settle() async {
         await withCheckedContinuation { continuation in
             worker.queue.async { [worker] in
-                worker.startOver()
-                continuation.resume()
+                worker.startOver { _ in continuation.resume() }
             }
         }
     }
@@ -199,9 +198,10 @@ final class DocumentSyntax {
         }
     }
 
-    /// Everything here but `queue` is used on `queue` only.
+    /// Everything here but the queues is used on `queue` only.
     private final class Worker: @unchecked Sendable {
         let queue = DispatchQueue(label: "com.burin.code.syntax", qos: .userInitiated)
+        private let fullParses = DispatchQueue(label: "com.burin.code.syntax.full", qos: .utility)
         private var highlighter: MultiLanguageHighlighter?
         private var lastShown: Shown?
         /// Counts the texts an editor has shown and the trees dropped.
@@ -223,15 +223,29 @@ final class DocumentSyntax {
             if highlighter?.mayBeStale == true {
                 queue.asyncAfter(deadline: .now() + 0.5) { [weak self, edits] in
                     guard let self, edits == self.edits, self.highlighter?.mayBeStale == true else { return }
-                    self.startOver()
-                    self.didStartOver()
+                    self.startOver { isNew in if isNew { self.didStartOver() } }
                 }
             }
             return spans
         }
 
-        func startOver() {
-            highlighter?.startOver()
+        /// Parses the whole text into a new tree beside the old one, so a key
+        /// pressed meanwhile does not wait for it. An edit makes it useless.
+        func startOver(_ done: @escaping @Sendable (_ isNew: Bool) -> Void) {
+            guard let shown = lastShown, highlighter?.mayBeStale == true else { return done(false) }
+            fullParses.async { [edits] in
+                nonisolated(unsafe) let fresh = MultiLanguageHighlighter()
+                _ = fresh.spans(for: shown.text, language: shown.language, in: shown.range)
+                self.queue.async {
+                    let isNew = edits == self.edits
+                    if isNew {
+                        nonisolated(unsafe) let old = self.highlighter
+                        self.highlighter = fresh
+                        self.fullParses.async { withExtendedLifetime(old) {} }
+                    }
+                    done(isNew)
+                }
+            }
         }
 
         func inspect(_ body: @escaping @Sendable (AnyObject?) -> Void) {

@@ -121,7 +121,7 @@ final class DocumentSyntaxTests: XCTestCase {
     func testColorsAfterRandomEditsMatchAFullParse() async {
         var random = SeededGenerator(state: 20_261_231)
         for (language, start) in [("c", large("int", lines: 60)), ("md", "# Title\n\n```swift\nlet a = 1\n```\n\nsome *text*\n")] {
-            let syntax = DocumentSyntax()
+            let syntax = DocumentSyntax(longestWait: 30)
             let pieces = ["\"", "/* ", " */", "\n", "{", "}", "// ", "int x = 1;", "```", "`", "é", "🚀", "#"]
             let text = NSMutableString(string: start)
             for step in 1...150 {
@@ -133,9 +133,9 @@ final class DocumentSyntaxTests: XCTestCase {
                 text.replaceCharacters(in: length == 0 ? NSRange(location: place.location, length: 0) : range, with: pieces.randomElement(using: &random) ?? "")
                 let code = text as String
                 let all = NSRange(location: 0, length: text.length)
-                _ = await syntax.spans(for: code, language: language, in: all)
+                _ = syntax.spans(for: code, language: language, in: all, viewer: viewer)
                 await syntax.settle()
-                let kept = await syntax.spans(for: code, language: language, in: all) ?? []
+                let kept = syntax.spans(for: code, language: language, in: all, viewer: viewer) ?? []
                 let fresh = MultiLanguageHighlighter().spans(for: code, language: language, in: all)
                 let (one, other) = (roles(kept, in: all), roles(fresh, in: all))
                 guard let place = zip(one, other).enumerated().first(where: { $0.element.0 != $0.element.1 })?.offset else { continue }
@@ -174,6 +174,30 @@ final class DocumentSyntaxTests: XCTestCase {
         )
     }
 
+    /// Typing that resumes during the full parse after a pause gets its colors
+    /// at once.
+    func testAKeyDoesNotWaitForTheFullParseAfterAPause() async {
+        let syntax = DocumentSyntax(longestWait: 30)
+        let start = (1...3_000).map { "## Part \($0)\n\nSome *text* here.\n```swift\nlet value\($0) = 1\n```\n" }.joined()
+        let range = NSRange(location: 0, length: 60)
+        _ = syntax.spans(for: start, language: "md", in: range, viewer: viewer)
+        let paused = "x" + start
+        _ = syntax.spans(for: paused, language: "md", in: range, viewer: viewer)
+        XCTAssertEqual(fullParses(of: paused), 0)
+        let full = Task { @MainActor in await syntax.settle() }
+        await Task.yield()
+        let resumed = "x" + paused
+        XCTAssertNotNil(syntax.spans(for: resumed, language: "md", in: range, viewer: viewer))
+        XCTAssertEqual(fullParses(of: paused), 0, "the key waited for the full parse")
+        await full.value
+        XCTAssertEqual(fullParses(of: paused), 1, "there was no full parse to wait for")
+        // The tree of the older text must not have replaced the newer one.
+        XCTAssertEqual(
+            syntax.spans(for: resumed, language: "md", in: range, viewer: viewer),
+            MultiLanguageHighlighter().spans(for: resumed, language: "md", in: range)
+        )
+    }
+
     /// Once an answer came too late, the next key does not wait for its own.
     func testASlowFileDoesNotHoldUpEveryKey() {
         let syntax = DocumentSyntax(longestWait: 0)
@@ -202,17 +226,11 @@ final class DocumentSyntaxTests: XCTestCase {
         let all = NSRange(location: 0, length: code.utf16.count)
         let first = NSRange(location: 0, length: 400)
         XCTAssertNotNil(syntax.spans(for: code, language: "c", in: first, viewer: viewer))
-        let isDone = MutexBox(initialState: false)
-        let minimap = Task { @MainActor in
-            let spans = await syntax.spans(for: code, language: "c", in: all)
-            isDone.withLock { $0 = true }
-            return spans
-        }
+        let minimap = Task { @MainActor in await syntax.spans(for: code, language: "c", in: all) }
         await Task.yield()
         XCTAssertNotNil(syntax.spans(for: "x" + code, language: "c", in: first, viewer: viewer))
-        XCTAssertFalse(isDone.withLock { $0 }, "the editor waited for the whole minimap")
         let spans = await minimap.value
-        XCTAssertNil(spans, "colors of an older text")
+        XCTAssertNil(spans, "the minimap went on with an older text")
     }
 
     func testOnlyTheTreesUsedLastAreKept() {

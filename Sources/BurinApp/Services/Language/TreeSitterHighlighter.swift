@@ -59,8 +59,7 @@ extension TokenType {
 }
 
 final class TreeSitterHighlightSession {
-    private var layer: LanguageLayer
-    private let makeLayer: () -> LanguageLayer?
+    private let layer: LanguageLayer
     private var source = ""
     private var text: NSString = ""
     private var content = LanguageLayer.Content(string: "")
@@ -72,23 +71,19 @@ final class TreeSitterHighlightSession {
     private final class EmbeddedLanguages { var areUsed = false }
 
     /// The library never lets go of a stretch of another language, so text taken
-    /// out of a Markdown code fence keeps the code's colors until `startOver`.
+    /// out of a Markdown code fence keeps the code's colors in this session.
     private(set) var mayBeStale = false
 
     init?(language: TreeSitterLanguage) {
         guard let configuration = SyntaxGrammar.configuration(for: language) else { return nil }
         let embedded = EmbeddedLanguages()
-        let makeLayer = {
-            try? LanguageLayer(languageConfig: configuration, configuration: .init(languageProvider: { name in
-                let found = SyntaxGrammar.injectedConfiguration(named: name)
-                if found != nil { embedded.areUsed = true }
-                return found
-            }))
-        }
-        guard let layer = makeLayer() else { return nil }
+        guard let layer = try? LanguageLayer(languageConfig: configuration, configuration: .init(languageProvider: { name in
+            let found = SyntaxGrammar.injectedConfiguration(named: name)
+            if found != nil { embedded.areUsed = true }
+            return found
+        })) else { return nil }
         self.layer = layer
         self.embedded = embedded
-        self.makeLayer = makeLayer
         self.languageName = language.rawValue
     }
 
@@ -150,16 +145,6 @@ final class TreeSitterHighlightSession {
         } else {
             invalidate(edit: edit, oldText: oldText, newText: newText, changed: changed)
         }
-    }
-
-    /// Parses the whole text again, which a large file makes too slow to do on
-    /// every key.
-    func startOver() {
-        guard mayBeStale, let fresh = makeLayer() else { return }
-        layer = fresh
-        embedded.areUsed = false
-        hasParsed = false
-        update(source)
     }
 
     /// Drops cached spans the edit could have changed: the edited lines and

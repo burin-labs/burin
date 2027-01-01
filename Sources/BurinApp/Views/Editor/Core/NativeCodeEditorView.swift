@@ -791,6 +791,8 @@ final class NativeEditorDocumentView: NSView {
     }
 
     private func layOutSlice() {
+        let signpostState = EditorPerfSignposts.begin("LayOutSlice")
+        defer { EditorPerfSignposts.end("LayOutSlice", signpostState) }
         guard hasTextWithoutLayout else {
             isFillingLayout = false
             return useFinishedLayout()
