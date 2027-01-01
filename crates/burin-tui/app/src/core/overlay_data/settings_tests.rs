@@ -13,7 +13,7 @@ fn pane() -> SettingsPane {
 }
 
 /// Collect the dotted, `camelCase` leaf-key paths of a serialized config
-/// (e.g. `events.turnComplete`, `guardModel`).
+/// (e.g. `events.turnComplete`, `securityMode`).
 fn leaf_keys(value: &serde_json::Value, prefix: &str, out: &mut BTreeSet<String>) {
     match value {
         serde_json::Value::Object(map) => {
@@ -74,7 +74,6 @@ fn overlay_covers_every_persisted_field() {
     let session = SessionConfig {
         conversation_language: Some("fr".to_string()),
         security_mode: Some("strict".to_string()),
-        guard_model: Some("guard".to_string()),
         git_checkpoint: Some(true),
         mid_turn_delivery: Some(MidTurnDeliverySetting::Known(MidTurnDelivery::Queue)),
         sandbox_profile: Some(SandboxProfileSetting::Text("worktree".to_string())),
@@ -280,40 +279,10 @@ fn cycle_security_mode() {
     let mut pane = pane();
     pane.focus_section(SettingsSection::Guard);
     assert_eq!(pane.focused_id(), Some(SettingsFieldId::SecurityMode));
-    pane.adjust(1);
-    assert_eq!(pane.session.security_mode.as_deref(), Some("spotlight"));
-}
-
-#[test]
-fn text_edit_commits_guard_model() {
-    let mut pane = pane();
-    pane.focus_section(SettingsSection::Guard);
-    pane.move_cursor(1); // Guard model
-    assert_eq!(pane.focused_id(), Some(SettingsFieldId::GuardModel));
-    pane.begin_edit();
-    assert!(pane.is_editing());
-    for c in "my-model".chars() {
-        pane.edit_char(c);
+    for mode in ["spotlight", "strict", "local-ml", "off"] {
+        pane.adjust(1);
+        assert_eq!(pane.session.security_mode.as_deref(), Some(mode));
     }
-    pane.edit_backspace();
-    assert_eq!(pane.commit_edit(), Some(SettingsSurface::Session));
-    assert_eq!(pane.session.guard_model.as_deref(), Some("my-mode"));
-    assert!(!pane.is_editing());
-}
-
-#[test]
-fn empty_guard_model_edit_clears_to_default() {
-    let mut pane = pane();
-    pane.session.guard_model = Some("something".to_string());
-    pane.focus_section(SettingsSection::Guard);
-    pane.move_cursor(1);
-    pane.begin_edit();
-    // Erase everything.
-    while pane.edit_buffer().is_some_and(|b| !b.is_empty()) {
-        pane.edit_backspace();
-    }
-    assert_eq!(pane.commit_edit(), Some(SettingsSurface::Session));
-    assert_eq!(pane.session.guard_model, None);
 }
 
 #[test]

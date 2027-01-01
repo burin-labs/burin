@@ -621,21 +621,6 @@ impl AcpRuntimeConfigurator for BurinAcpRuntimeConfigurator {
             observation.finish_index(warm_outcome);
         }
 
-        // Install the lazy Layer-2 neural injection-classifier loader. The
-        // runtime fires it the first time a `local-ml` policy scores untrusted
-        // content (never at startup), resolving the model from the `harn guard`
-        // store under the project base dir. Without the `guard-neural` feature
-        // `harn_guard::load_classifier` is a no-op returning `None`, so the
-        // dependency-free heuristic classifier stays active and no model runtime
-        // is linked. First registration wins, so calling it per session is safe.
-        let base_dir = source_path
-            .and_then(Path::parent)
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf();
-        harn_vm::security::set_injection_classifier_loader(Box::new(move |selector| {
-            harn_guard::load_classifier(&base_dir, selector)
-        }));
-
         Ok(())
     }
 

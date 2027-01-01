@@ -1603,7 +1603,6 @@ dependencies = [
  "burin-tui-util",
  "dunce",
  "futures-util",
- "harn-guard",
  "harn-hostlib",
  "harn-parser",
  "harn-rules-hostlib",

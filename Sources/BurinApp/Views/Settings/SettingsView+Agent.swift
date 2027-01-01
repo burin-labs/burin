@@ -64,9 +64,6 @@ extension SettingsView {
             SecurityModePicker()
                 .settingsSearchAnchor(SettingsRow.promptInjectionDefense)
 
-            GuardModelSettingsPanel(store: guardModelSettings, projectRoot: conversation.projectRoot)
-                .settingsSearchAnchor(SettingsRow.protectionModels)
-
             SettingsToggle(
                 SettingsRegistry.enableWebTools,
                 title: SettingsL10n.Agent.enableWebTools,

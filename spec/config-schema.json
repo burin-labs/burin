@@ -831,20 +831,7 @@
             "ide": "none",
             "headless": "read"
           },
-          "set_by": "`/guard mode`"
-        },
-        {
-          "path": "tui.session.guardModel",
-          "type": "string",
-          "default": null,
-          "default_note": "Absent: Harn's default guard model",
-          "summary": "Local classifier used by `local-ml` guarding.",
-          "surfaces": {
-            "tui": "read_write",
-            "ide": "none",
-            "headless": "read"
-          },
-          "set_by": "`/guard model`"
+          "set_by": "Settings"
         },
         {
           "path": "tui.session.gitCheckpoint",

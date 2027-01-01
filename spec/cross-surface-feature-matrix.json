@@ -280,21 +280,6 @@
       }
     },
     {
-      "name": "/guard",
-      "description": "Manage prompt-injection guard mode and local guard models",
-      "ide": {
-        "status": "supported",
-        "seam": "Settings → Agent → Prompt-injection defense + Prompt-injection protection models; chats on the Mac don't use a guard model yet.",
-        "seam_unverifiable": true
-      },
-      "tui": {
-        "status": "supported",
-        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/guard) + crates/burin-tui/util/src/session_config.rs",
-        "headless_supported": true,
-        "headless_seam": "crates/burin-tui/headless/src/engine_driver.rs merges the shared tui.session guard mode/model overlay into pipeline input."
-      }
-    },
-    {
       "name": "/mode",
       "description": "Switch agent mode (agent|plan|ask|architect)",
       "ide": {
@@ -859,7 +844,7 @@
       "description": "Show resolved Workbench feature-flag variants (server cache + local overlay) and the source each resolved from",
       "ide": {
         "status": "non_goal",
-        "reason": "The native IDE reads the same ~/.burin/flags.json cache via FeatureFlags and surfaces gated features inline in Settings (e.g. the guard-neural runtime panel); it has no slash-command surface for raw flag inspection."
+        "reason": "The native IDE reads the same ~/.burin/flags.json cache via FeatureFlags and surfaces gated features inline; it has no slash-command surface for raw flag inspection."
       },
       "tui": {
         "status": "supported",

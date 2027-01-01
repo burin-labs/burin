@@ -5,7 +5,6 @@ import {
   native_catalog_read_path,
   native_catalog_read_scope,
   native_copy_literal_fields,
-  native_guard_catalog_copy_keys,
   native_localized_lookup_census,
   native_settings_category_copy_keys,
   parse_native_catalog,
@@ -21,7 +20,6 @@ fn main(harness: Harness) {
   let failures: list<string> = []
   let shared_keys = shared_native_copy_keys(
     harness.fs.read_text(native_catalog_read_path(scope, "disclosureSource")),
-    harness.fs.read_text(native_catalog_read_path(scope, "guardAvailability")),
   )
   shared_keys = shared_keys
     + native_catalog_copy_keys(
@@ -36,21 +34,6 @@ fn main(harness: Harness) {
       harness.fs.read_text(native_catalog_read_path(scope, "settingsRegistry")),
       ["title", "section", "help"],
     )
-  shared_keys = shared_keys
-    + native_copy_literal_fields(
-      harness.fs.read_text(native_catalog_read_path(scope, "guardManager")),
-      ["detail"],
-    )
-  const guard_catalog = harness.process.run(
-    {
-      program: "./" + native_catalog_read_path(scope, "runtimeLauncher"),
-      args: ["guard", "list", "--catalog"],
-    },
-  )
-  if !guard_catalog.success {
-    throw "Canonical Harn guard catalog could not be read"
-  }
-  shared_keys = shared_keys + native_guard_catalog_copy_keys(guard_catalog.stdout)
   for key in shared_keys {
     if english[key] == nil {
       failures.push("Canonical shared copy has no native catalog entry: ${key}")

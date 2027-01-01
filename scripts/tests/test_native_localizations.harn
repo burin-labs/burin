@@ -2,7 +2,6 @@ import { assert_eq } from "std/testing"
 import {
   native_catalog_copy_keys,
   native_catalog_errors,
-  native_guard_catalog_copy_keys,
   native_localized_lookup_census,
   native_settings_category_copy_keys,
   parse_native_catalog,
@@ -94,16 +93,6 @@ pipeline test_native_metadata_projection_preserves_names_and_accepts_absent_over
       "Quick responses.",
     ],
   )
-  assert_eq(
-    native_guard_catalog_copy_keys(
-      "model-id\n      Guard description.\n      License note.\n      Installation note.",
-    ),
-    ["Guard description.", "License note.", "Installation note."],
-  )
-  const absent = try {
-    native_guard_catalog_copy_keys("model-id")
-  }
-  assert(is_err(absent))
 }
 
 pipeline test_native_catalog_parser_reads_escaped_strings_and_rejects_duplicates() {
@@ -121,19 +110,10 @@ pipeline test_native_catalog_parser_reads_escaped_strings_and_rejects_duplicates
 pipeline test_shared_copy_projection_reads_authoritative_templates_and_rejects_absence() {
   const source =
     "pub fn suggested_model_disclosure() { format!(\"Prompts go to {}.\", provider) }\npub fn added_hosted_provider_notice() { format!(\"Added {}.\", names) }\npub const AUTOMATIC_ROUTING_DISCLOSURE: &str = \"Others too.\";"
-  const guard_source =
-    "return \"One\"; return \"Two\"; return \"Three\"; return \"Four\"; return \"Five\""
-  const projected = shared_native_copy_keys(source, guard_source)
-  assert_eq(
-    projected,
-    ["Prompts go to %@.", "Added %@.", "Others too.", "One", "Two", "Three", "Four", "Five"],
-  )
-  const partial = try {
-    shared_native_copy_keys(source, "return \"Partial\"")
-  }
-  assert(is_err(partial))
+  const projected = shared_native_copy_keys(source)
+  assert_eq(projected, ["Prompts go to %@.", "Added %@.", "Others too."])
   const absent = try {
-    shared_native_copy_keys("", "")
+    shared_native_copy_keys("")
   }
   assert(is_err(absent))
 }

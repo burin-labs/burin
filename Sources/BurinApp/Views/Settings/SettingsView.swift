@@ -130,7 +130,6 @@ struct SettingsView: View {
     @StateObject var ruleEngineSettings = RuleEngineSettingsStore.shared
     @StateObject var scanner = EnvironmentScanner.shared
     @StateObject var accessibilityPreferences = AccessibilityPreferences()
-    @StateObject var guardModelSettings = GuardModelSettingsStore()
     @State var ruleEngineEnabled: Bool = true
     @State var ruleEngineRuleDirsText: String = ""
     @State var ruleEngineRulePacksText: String = ""

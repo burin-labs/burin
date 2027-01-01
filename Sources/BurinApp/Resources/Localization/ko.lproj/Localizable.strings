@@ -409,9 +409,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "Anthropic API 키";
 "Any configured hosted model" = "구성된 모든 호스티드 모델";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0, 제한 없음. 선택형 로컬 인코더 — 설치 시 가져오며, 번들로 포함되지 않습니다.";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0, 제한 없음. 권장 기본값 — 계정이나 라이선스 제한 없음.";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0, 제한 없음. 권장 기본값; 계정이나 라이선스 제한 없음.";
 "App version" = "앱 버전";
 "Appearance" = "모양";
 "Appearance mode" = "모양 모드";
@@ -1176,7 +1173,7 @@
 "Event" = "이벤트";
 "Event %@" = "이벤트 %1$@";
 "Events" = "이벤트";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Spotlight의 모든 기능에 더해, 신뢰할 수 없는 콘텐츠를 내장 휴리스틱으로 주입에 대해 점수화하는 온디바이스 분류기가 포함됩니다. 플래그된 점수는 주입->쓰기 공격도 차단합니다.";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "Spotlight의 모든 기능에 더해, 외부 콘텐츠에서 의심스러운 문구를 찾습니다. 발견하면 에이전트는 파일을 변경하기 전에도 물어봐야 합니다. 흔한 표현만 알기 때문에 놓칠 수 있습니다.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Spotlight의 모든 기능에 더해, 가장 강력한 프레이밍을 위해 신뢰할 수 없는 콘텐츠를 줄 단위로 표시합니다.";
 "Evidence" = "증거";
 "Evidence gap, %@" = "증거 격차, %1$@";
@@ -1403,7 +1400,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "프로젝트 구성에 의해 관리되며, 암묵적 컨텍스트 캐싱은 제공 지역에서 기본적으로 켜져 있습니다.";
 "Graph diff" = "그래프 diff";
 "Grounded read-only investigation" = "근거 기반 읽기 전용 조사";
-"Prompt-injection protection models" = "프롬프트 주입 보호 모델";
 "HEAD" = "HEAD";
 "HTML body" = "HTML 본문";
 "HTTP" = "HTTP";
@@ -1451,8 +1447,6 @@
 "Hide the inline diff preview" = "인라인 차이점 미리보기 숨기기";
 "Hide the replacement field" = "대체 필드 숨기기";
 "High" = "높음";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "더 높은 재현율, 하지만 제한됨 — Hugging Face 액세스 + HF_TOKEN 필요.";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "더 높은 재현율, Hugging Face 액세스와 HF_TOKEN으로 제한됨.";
 "Hints" = "힌트";
 "Home" = "홈";
 "Home / panel" = "홈 / 패널";
@@ -1650,7 +1644,6 @@
 "Loading execution evidence…" = "실행 증거를 로드하는 중…";
 "Loading fixes..." = "수정 사항을 로드하는 중...";
 "Loading folder contents" = "폴더 내용을 로드하는 중";
-"Loading guard catalog" = "가드 카탈로그를 로드하는 중";
 "Loading marketplace…" = "마켓플레이스를 로드하는 중…";
 "Loading models…" = "모델을 로드하는 중…";
 "Loading pull requests..." = "풀 리퀘스트를 로드하는 중...";
@@ -1660,7 +1653,7 @@
 "Loading widget..." = "위젯 로딩 중...";
 "Loading…" = "로딩 중…";
 "Local" = "로컬";
-"Local ML" = "로컬 ML";
+"Word check" = "문구 검사";
 "Local bundle" = "로컬 번들";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "로컬 엔드포인트. API 문서에는 요청을 받는 제3자가 없으므로 보존 또는 학습 제어가 언급되지 않습니다.";
 "Local history" = "로컬 기록";
@@ -1683,7 +1676,6 @@
 "Manage Worktrees" = "작업 트리 관리";
 "Manage Worktrees..." = "작업 트리 관리...";
 "Manage personas..." = "페르소나 관리...";
-"Chats don't use these models yet, so none can be installed here." = "채팅에서 아직 이 모델을 사용하지 않으므로 여기에서 설치할 수 없습니다.";
 "Manifest" = "매니페스트";
 "Manifest default (%@)" = "매니페스트 기본값 (%1$@)";
 "Manifest file" = "매니페스트 파일";
@@ -3544,8 +3536,6 @@
 "info" = "정보";
 "install from lockfile" = "lockfile에서 설치";
 "installed" = "설치됨";
-"installed, failed verification" = "설치됨, 검증 실패";
-"installed, verified" = "설치됨, 검증됨";
 "instructions from %@" = "%1$@의 지침";
 "isolate per worktree" = "워크트리별로 분리";
 "kept" = "유지됨";
@@ -3577,7 +3567,6 @@
 "needs key" = "키 필요";
 "new value" = "새 값";
 "not available" = "사용할 수 없음";
-"not installed" = "설치되지 않음";
 "note" = "메모";
 "note: %@" = "메모: %1$@";
 "nothing new for %@" = "%1$@에 대한 새 항목 없음";
