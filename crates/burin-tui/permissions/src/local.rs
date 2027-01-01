@@ -502,7 +502,7 @@ pub fn run_trust(project_root: &str, args: &ActionArgs) -> Result<String> {
 /// by the session-open banner so both surfaces say the same thing.
 pub fn trust_state_sentence(project_root: &str, read_only: bool) -> String {
     if read_only {
-        format!("{project_root} is read-only — the agent can look but not edit. Run /trust to allow changes.")
+        format!("{project_root} is read-only — the agent can look but not edit, and its .env, model settings and skills are not used. Run /trust to change that.")
     } else {
         format!("{project_root} is trusted — the agent can edit files and run commands here.")
     }
@@ -707,7 +707,7 @@ pub fn run_approvals(project_root: &str, args: &ActionArgs) -> Result<Value> {
 /// checkout. A data-only invocation cannot read or rewrite those files,
 /// regardless of which subcommand or caller reaches this entrypoint.
 fn require_operator_workspace_for_policy_management() -> Result<()> {
-    if !burin_tui_util::workspace_authority::project_config_readable() {
+    if !burin_tui_util::workspace_authority::WorkspaceAuthority::current().reads_project_config() {
         return Err(usage_err(
             "permission management is unavailable when the workspace is read as data",
         ));

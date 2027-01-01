@@ -171,10 +171,6 @@ final class AgentPaneWorkspace: ObservableObject {
         Array(panes.prefix(layoutPreset.paneCount))
     }
 
-    var focusedPaneIndex: Int? {
-        visiblePanes.firstIndex { $0.id == focusedPaneID }
-    }
-
     func applyLayoutPreset(
         _ preset: AgentPaneLayoutPreset,
         makePane: (Int) -> AgentPaneSession
@@ -220,26 +216,6 @@ final class AgentPaneWorkspace: ObservableObject {
         let pane = visiblePanes[index]
         focusedPaneID = pane.id
         return pane
-    }
-
-    @discardableResult
-    func focusNextPane() -> AgentPaneSession? {
-        let panes = visiblePanes
-        guard !panes.isEmpty else { return nil }
-        let currentIndex = panes.firstIndex { $0.id == focusedPaneID } ?? 0
-        let nextIndex = panes.index(after: currentIndex) % panes.count
-        focusedPaneID = panes[nextIndex].id
-        return panes[nextIndex]
-    }
-
-    @discardableResult
-    func focusPreviousPane() -> AgentPaneSession? {
-        let panes = visiblePanes
-        guard !panes.isEmpty else { return nil }
-        let currentIndex = panes.firstIndex { $0.id == focusedPaneID } ?? 0
-        let nextIndex = currentIndex == 0 ? panes.count - 1 : currentIndex - 1
-        focusedPaneID = panes[nextIndex].id
-        return panes[nextIndex]
     }
 
     func cancelAllRunningPanes() {

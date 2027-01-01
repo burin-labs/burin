@@ -245,26 +245,6 @@ public class LSPServerRegistry {
         resolveCandidates(forExtension: ext, sourcePath: sourcePath).first
     }
 
-    /// Returns all language IDs that have a resolvable server on this machine.
-    public func availableLanguages() -> [String] {
-        var seen = Set<String>()
-        var result: [String] = []
-        for config in configs {
-            guard !seen.contains(config.languageId) else { continue }
-            if let ext = config.fileExtensions.first,
-               resolveCandidates(forExtension: ext).contains(where: { $0.languageId == config.languageId }) {
-                seen.insert(config.languageId)
-                result.append(config.languageId)
-            }
-        }
-        return result
-    }
-
-    /// Returns a file extension for a given language ID (for restart logic).
-    public func extensionForLanguageId(_ languageId: String) -> String? {
-        configs.last(where: { $0.languageId == languageId })?.fileExtensions.first.map(Self.normalizedExtension)
-    }
-
     private static func withLocalCandidates(
         _ config: LSPLanguageConfig, projectRoots: [String]
     ) -> LSPLanguageConfig {
