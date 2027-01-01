@@ -1267,7 +1267,7 @@ fn run_agent_turn_under_authority(
 ///
 /// Text, a tool step or a loop event restarts the limit (burin#1287); a frame
 /// that only shows the connection is open does not
-/// ([`frame_progress::is_progress`]). This bounds inactivity, not the session:
+/// ([`frame_progress`]). This bounds inactivity, not the session:
 /// Harn's `AgentLoopBudget.wall_clock_ms` (harn#2471) owns that, and headless
 /// callers may pass `wall_clock_deadline`.
 ///
@@ -1329,7 +1329,7 @@ impl DrainedPromptTurn {
         pump_host_request: &mut impl FnMut(Value, &str, &Value) -> Result<Option<Value>>,
     ) -> Result<FrameStep> {
         let event = decode_frame(raw);
-        self.last_frame_was_progress = frame_progress::is_progress(&event);
+        self.note_progress(&event);
         match event {
             RenderEvent::HostRequest { id, method, params } => {
                 self.host_requests

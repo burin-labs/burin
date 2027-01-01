@@ -153,7 +153,7 @@ pub use sandbox_probe::{
 pub use sandbox_refusal::SandboxRefusalCause;
 pub use session_close::SessionCloseOutcome;
 pub use session_projection::{install_process_session_store_backend, SessionRunRecordProjection};
-pub use sign_in_check::{check_sign_in, SignInCheck};
+pub use sign_in_check::{check_sign_in, provider_runs_here, SignInCheck};
 pub use startup_observation::WorkspaceIndexPreparation;
 pub use transport::{
     await_response, run_acp_stdio_server, CapturedRuntimeRoots, ChannelTransport, EngineNotifier,

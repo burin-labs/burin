@@ -4,12 +4,39 @@
 //! frame that only says the connection is open must not restart it. A model
 //! stream can die behind a channel that keeps sending those.
 
+use burin_tui_engine::provider_runs_here;
 use burin_tui_protocol::{method, ACPTypedSessionUpdate, HarnExtensionPayload, RenderEvent};
+
+use super::prompt_terminal::DrainedPromptTurn;
+
+impl DrainedPromptTurn {
+    /// Record what a frame says about the run moving. Harn sends one speed
+    /// sample when a call starts and the next with its first output. Between
+    /// them a model on this computer can read a long prompt in silence.
+    pub(super) fn note_progress(&mut self, event: &RenderEvent) {
+        self.last_frame_was_progress = is_progress(event);
+        let RenderEvent::SessionUpdateOther {
+            payload: HarnExtensionPayload::Typed(typed),
+            ..
+        } = event
+        else {
+            return;
+        };
+        if let ACPTypedSessionUpdate::InferenceSpeed(speed) = typed.as_ref() {
+            let call = &speed.meta.harn;
+            if call.phase == "awaiting_first_token" && provider_runs_here(&call.provider) {
+                self.local_calls_reading.insert(call.call_id.clone());
+            } else {
+                self.local_calls_reading.remove(&call.call_id);
+            }
+        }
+    }
+}
 
 /// Whether a frame carries new work: text, a tool step, a request to the host,
 /// a turn state or a loop event. Unknown updates do not count, because nothing
 /// says they are more than a keep-alive.
-pub(super) fn is_progress(event: &RenderEvent) -> bool {
+fn is_progress(event: &RenderEvent) -> bool {
     match event {
         RenderEvent::AgentMessageChunk { text, .. }
         | RenderEvent::AgentThoughtChunk { text, .. } => !text.is_empty(),

@@ -244,14 +244,18 @@ pub(super) async fn drain_prompt_turn(
                 // old behavior stands rather than waiting forever. A
                 // continuous session is quiet whenever it idles, so it gets
                 // the same extension.
-                if reason == INACTIVITY_TIMEOUT_REASON
-                    && wall_clock_deadline.is_some()
-                    && (continuous || out.acc.has_outstanding_tool_call())
-                {
-                    out.tool_call_inactivity_extensions =
-                        out.tool_call_inactivity_extensions.saturating_add(1);
-                    last_progress = tokio::time::Instant::now();
-                    continue;
+                // So does a model on this computer that is still reading its
+                // prompt, which takes minutes on a slow one and sends nothing.
+                if reason == INACTIVITY_TIMEOUT_REASON && wall_clock_deadline.is_some() {
+                    let tool_call = continuous || out.acc.has_outstanding_tool_call();
+                    if tool_call {
+                        out.tool_call_inactivity_extensions =
+                            out.tool_call_inactivity_extensions.saturating_add(1);
+                    }
+                    if tool_call || !out.local_calls_reading.is_empty() {
+                        last_progress = tokio::time::Instant::now();
+                        continue;
+                    }
                 }
                 out.incomplete_reason = Some(reason.to_string());
                 break;

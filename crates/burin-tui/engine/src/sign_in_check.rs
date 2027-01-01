@@ -27,6 +27,22 @@ pub enum SignInCheck {
     NotCheckable,
 }
 
+/// Whether calls to this provider run on this computer. A local provider can be
+/// pointed at another machine, so the address decides too.
+pub fn provider_runs_here(provider: &str) -> bool {
+    harn_vm::llm_config::provider_config(provider).is_some_and(|definition| {
+        definition.local_runtime.is_some()
+            && url::Url::parse(&harn_vm::llm_config::resolve_base_url(&definition)).is_ok_and(
+                |address| match address.host() {
+                    Some(url::Host::Domain(name)) => name == "localhost",
+                    Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                    Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                    None => false,
+                },
+            )
+    })
+}
+
 /// Blocks for up to two requests of five seconds each.
 pub fn check_sign_in(project_root: &str, provider: &str, api_key: Option<&str>) -> SignInCheck {
     let Some(definition) = harn_vm::llm_config::provider_config(provider) else {
