@@ -870,7 +870,7 @@ final class NativeEditorDocumentView: NSView {
     func keepingPlace(_ change: () -> [TextReplacement]) {
         guard let coordinator = textView.editorCoordinator else { return _ = change() }
         let top = hasTextWithoutLayout ? heldLine : topVisibleLine()
-        let line = top.map { max(0, coordinator.lineIndex.lineCount(startingBefore: $0.character + 1) - 1) }
+        let line = top.map { coordinator.lineIndex.line(at: $0.character) }
         let oldStarts = coordinator.currentLineStarts
         let column = top.flatMap { top in line.map { top.character - oldStarts[$0] } }
         placeText {
@@ -879,7 +879,7 @@ final class NativeEditorDocumentView: NSView {
             var offset = top.offset
             let starts = coordinator.currentLineStarts
             @MainActor func newLine(at character: Int) -> Int {
-                max(0, coordinator.lineIndex.lineCount(startingBefore: character + 1) - 1)
+                coordinator.lineIndex.line(at: character)
             }
             func moved(_ character: Int) -> Int {
                 replaced.reversed().reduce(NSRange(location: character, length: 0)) { $0.moved(by: $1) }.location

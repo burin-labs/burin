@@ -138,7 +138,8 @@ extension NativeCodeEditorView.Coordinator {
     // swiftlint:disable:next cyclomatic_complexity function_body_length
     func perform(_ action: KeybindingAction, in textView: NSTextView) -> Bool {
         let pos = textView.lspPosition(at: textView.selectedRange.location)
-        let cursorLine = max(0, currentLine(in: textView) - 1)
+        // Counted from 0, as folds are.
+        let cursorLine = MainActor.assumeIsolated { lineIndex.line(at: textView.selectedRange().location) }
 
         switch action {
         case .gotoDefinition:
