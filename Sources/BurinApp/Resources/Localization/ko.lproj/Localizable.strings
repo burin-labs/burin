@@ -1,5 +1,7 @@
 "Trust this folder to use Git here." = "여기서 Git을 사용하려면 이 폴더를 신뢰하세요.";
 "Trust this folder to run its code." = "코드를 실행하려면 이 폴더를 신뢰하세요.";
+"Burin stopped this reply because the folder is no longer trusted." = "폴더를 더 이상 신뢰하지 않으므로 Burin이 이 답변을 중지했습니다.";
+"A server it started in the background may still be running." = "백그라운드에서 시작한 서버가 아직 실행 중일 수 있습니다.";
 "Code intelligence is off until you trust it." = "신뢰할 때까지 코드 지원이 꺼져 있습니다.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "에이전트 질문, 승인, 완료되거나 실패하거나 놓친 워크플로 세션이 여기에 표시됩니다.";
 "Back to Workflows" = "워크플로로 돌아가기";
@@ -2497,7 +2499,7 @@
 "Remove from conversation" = "대화에서 제거";
 "Remove from recent projects" = "최근 프로젝트에서 제거";
 "Remove only" = "제거만";
-"Remove saved sessions and tool output older than this window when a project opens." = "프로젝트가 열릴 때 이 기간보다 오래된 저장된 세션과 도구 출력을 제거합니다.";
+"When a project opens, remove chats not used for this long and tool output written before then." = "프로젝트를 열 때 이 기간 동안 사용하지 않은 채팅과 그 이전에 작성된 도구 출력을 제거합니다.";
 "Remove selected configuration" = "선택한 구성 제거";
 "Remove signer" = "서명자 제거";
 "Remove the attached MCP resource from this message" = "이 메시지에서 첨부된 MCP 리소스 제거";
@@ -2790,7 +2792,7 @@
 "Saved keys could not be checked in Keychain. Check that Burin can access Keychain, then retry." = "저장된 키를 Keychain에서 확인할 수 없습니다. Burin이 Keychain에 접근할 수 있는지 확인한 후 다시 시도하세요.";
 "Saved memory." = "기억이 저장되었습니다.";
 "Saved rewind content is damaged." = "저장된 되감기 내용이 손상되었습니다.";
-"Saved sessions, tool results, diffs, and prompt history stay on this Mac. The retention sweep runs before this project’s history is opened." = "저장된 세션, 도구 결과, diff, 프롬프트 기록은 이 Mac에 유지됩니다. 보존 정리 작업은 이 프로젝트의 기록이 열리기 전에 실행됩니다.";
+"Saved chats, tool results, diffs, and prompt history stay on this Mac. A chat is removed once it has not been used for the chosen time. Tool results, diffs, and logs go by when they were written." = "저장된 채팅, 도구 결과, diff 및 프롬프트 기록은 이 Mac에 남습니다. 선택한 기간 동안 사용하지 않은 채팅은 제거됩니다. 도구 결과, diff 및 로그는 작성된 시점을 기준으로 합니다.";
 "Saved to" = "저장 위치";
 "Saved workspace checkpoint is damaged." = "저장된 작업 공간 체크포인트가 손상되었습니다.";
 "Saved your change in this window. The current run could not receive it and has been stopped. Send another message to retry." = "이 창의 변경 사항이 저장되었습니다. 현재 실행은 이를 받을 수 없어 중지되었습니다. 다시 시도하려면 새 메시지를 보내세요.";

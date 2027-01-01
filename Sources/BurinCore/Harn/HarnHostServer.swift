@@ -34,6 +34,8 @@ public final class HarnHostServer: Sendable {
     private let traceBuiltins = ProcessInfo.processInfo.environment["BURIN_TRACE_HARN_BUILTINS"] == "1"
     let traceACP = ProcessInfo.processInfo.environment["BURIN_TRACE_ACP"] == "1"
     private let agentToolBridge: HarnAgentToolBridge
+    /// The commands this reply started here; nil once they were ended.
+    let startedTerminals = MutexBox<[String: Process]?>(initialState: [:])
     let protectedProfileReauthenticator: @Sendable (String) async -> Bool
 
     // MARK: - Mutual exclusion
@@ -144,7 +146,8 @@ public final class HarnHostServer: Sendable {
         rebindProjectScopedRegistrations(projectRoot: environment.projectRoot)
 
         vmBridge.onRequest = { [weak self] request in
-            guard let self else { throw HarnVMError.cancelled }
+            // Without the question, a call could go on after the stop.
+            guard let self, HostRequest.isWanted != nil else { throw HarnVMError.cancelled }
             return try await self.handleRequest(request)
         }
 

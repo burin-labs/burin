@@ -157,6 +157,8 @@ where
     // `has_active_transient_notice`, so it only fires while one is visible.
     let mut notice_expiry_tick = interval(Duration::from_millis(NOTICE_EXPIRY_TICK_MS));
     notice_expiry_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut trust_tick = interval(burin_tui_util::workspace_trust::TRUST_POLL);
+    trust_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut lane_tick = interval(Duration::from_millis(LANE_TICK_MS));
     lane_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut monitor_tick = interval(Duration::from_secs(1));
@@ -245,6 +247,12 @@ where
                             app.turn_final_reply = Some(result_text);
                         }
                         transport.respond_to_host(id, response)?;
+                    }
+                }
+                _ = trust_tick.tick() => {
+                    if app.check_workspace_trust(transport) {
+                        scheduler.clear();
+                        render(app)?;
                     }
                 }
                 maybe_control = recv_session_control(&mut session_control_rx) => {
@@ -340,6 +348,12 @@ where
             // the idle loop still blocks instead of spinning.
             _ = notice_expiry_tick.tick(), if app.has_active_transient_notice() => {
                 if app.expire_status_notice() {
+                    scheduler.clear();
+                    render(app)?;
+                }
+            }
+            _ = trust_tick.tick() => {
+                if app.check_workspace_trust(transport) {
                     scheduler.clear();
                     render(app)?;
                 }

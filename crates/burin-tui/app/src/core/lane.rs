@@ -12,7 +12,6 @@
 //! even if the first append was missed.
 
 use std::collections::VecDeque;
-use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -505,7 +504,7 @@ pub fn receipt_value(
 pub fn append_receipt(project_root: &Path, receipt: &Value) -> anyhow::Result<PathBuf> {
     let path = project_root.join(RECEIPT_PATH);
     burin_tui_util::burin_dir::ensure_project_burin_dir(project_root)?;
-    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+    let mut file = burin_tui_util::private_state::open_private_append(&path)?;
     serde_json::to_writer(&mut file, receipt)?;
     file.write_all(b"\n")?;
     Ok(path)
@@ -528,6 +527,7 @@ pub fn sync_lane_mode_projection(app: &App) {
 mod tests {
     use super::super::lane_outbox::outbox_path;
     use super::*;
+    use std::fs::OpenOptions;
 
     fn policy(charter: &Path) -> LaneConfig {
         LaneConfig {

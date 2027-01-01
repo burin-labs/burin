@@ -1,6 +1,7 @@
 import AcceptanceSupport
 import AppKit
 import BurinCore
+import SwiftUI
 import XCTest
 @testable import BurinApp
 
@@ -151,9 +152,17 @@ final class EditorKeyboardTests: XCTestCase {
 
     func testAFileComesBackWithItsCaret() throws {
         try openWindow(showing: ["other.go", "main.go"])
-        try XCTUnwrap(editorShowing("main.go")).setSelectedRange(NSRange(location: 9, length: 0))
+        try leaveMainFile { $0.setSelectedRange(NSRange(location: 9, length: 0)) }
         NotificationCenter.default.post(name: .nextTab, object: nil)
-        TestWait.until("the other file") { self.editorShowing("other.go") != nil && self.editorShowing("main.go") == nil }
+        try expectTypingGoesTo("main.go", at: 9)
+    }
+
+    func testAFileLeftFromTheChatComesBackWithItsCaret() throws {
+        try openWindow(showing: ["other.go", "main.go"])
+        try leaveMainFile {
+            $0.setSelectedRange(NSRange(location: 9, length: 0))
+            _ = self.emptyField()
+        }
         NotificationCenter.default.post(name: .nextTab, object: nil)
         try expectTypingGoesTo("main.go", at: 9)
     }
@@ -207,13 +216,26 @@ final class EditorKeyboardTests: XCTestCase {
 
     func testTheCompletionListGoesWithItsFile() throws {
         try openWindow(showing: ["other.go", "main.go"])
-        let coordinator = try showCompletions()
-        NotificationCenter.default.post(name: .nextTab, object: nil)
-        TestWait.until("the other file") { self.editorShowing("other.go") != nil }
-        XCTAssertFalse(coordinator.autocompletePopup.isVisible, "the old file's list is over the new one")
+        try leaveMainFile { _ in
+            _ = try self.showCompletions()
+            XCTAssertEqual(self.completionLists.count, 1)
+        }
+        XCTAssertEqual(completionLists.count, 0, "the old file's list is over the new one")
         TestWait.until("the new file's caret in the status bar", lastSeen: "\(window.services.caret.position)") {
             self.window.services.caret.position == .init(line: 1, column: 1)
         }
+    }
+
+    /// The pointer opens it, wherever the keyboard is.
+    func testADocumentationBoxGoesWithItsFile() throws {
+        try openWindow(showing: ["other.go", "main.go"])
+        try leaveMainFile { _ in
+            _ = self.emptyField()
+            HoverTooltipWindow.show(markdown: "Says what alpha does.", at: .zero, in: try XCTUnwrap(self.window.hosting.window))
+            XCTAssertNotNil(HoverTooltipWindow.current)
+        }
+        XCTAssertNil(HoverTooltipWindow.current, "the old file's box is over the new one")
+        HoverTooltipWindow.dismiss()
     }
 
     func testTheCompletionListGoesWithItsPlace() throws {
@@ -267,6 +289,17 @@ final class EditorKeyboardTests: XCTestCase {
             TestWait.until(name) { self.editorShowing(name) != nil }
         }
         window.settle(0.5)
+    }
+
+    /// Keeps nothing of the editor: in the app, SwiftUI alone holds its parts.
+    private func leaveMainFile(after prepare: (NativeEditorTextView) throws -> Void) throws {
+        try autoreleasepool { try prepare(try XCTUnwrap(editorShowing("main.go"))) }
+        NotificationCenter.default.post(name: .nextTab, object: nil)
+        TestWait.until("the other file") { self.editorShowing("other.go") != nil && self.editorShowing("main.go") == nil }
+    }
+
+    private var completionLists: [NSWindow] {
+        NSApp.windows.filter { $0.isVisible && $0.contentView is NSHostingView<AutocompleteListView> }
     }
 
     private func elements(_ label: String) -> [NSAccessibilityProtocol] {

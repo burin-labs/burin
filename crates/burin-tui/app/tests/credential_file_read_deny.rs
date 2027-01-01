@@ -105,18 +105,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let fixture_anchor = std::env::var_os("BURIN_TEST_CREDENTIAL_FIXTURE_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                let cargo_home = std::env::var_os("CARGO_HOME")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| {
-                        PathBuf::from(std::env::var_os("HOME").expect("HOME for Cargo build cache"))
-                            .join(".cargo")
-                    });
-                cargo_home.join("build/burin-tui-credential-fixtures")
-            });
-        std::fs::create_dir_all(&fixture_anchor).expect("private credential fixture root");
+        let fixture_anchor = Path::new(env!("CARGO_TARGET_TMPDIR"));
         assert!(
             !fixture_anchor
                 .canonicalize()

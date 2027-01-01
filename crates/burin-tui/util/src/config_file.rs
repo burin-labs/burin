@@ -853,6 +853,8 @@ mod tests {
                     .env(WORKER_ENV, role)
                     .env(PATH_ENV, &path)
                     .env(BARRIER_ENV, &barrier)
+                    // Its report would land in the middle of this program's own.
+                    .stdout(std::process::Stdio::null())
                     .spawn()
                     .unwrap()
             })

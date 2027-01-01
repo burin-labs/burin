@@ -84,18 +84,28 @@ jobs:
           } 2>&1 | tee "$RUNNER_TEMP/rust-tests.log"
       - &rust-test-evidence
         name: Check that the tests started and finished
-        # An empty or cut-off run must not read as green.
+        # An empty or cut-off run must not read as green. Each program announces its
+        # number of tests and must end with a total for as many. A test may start its
+        # own program again for one test; that total has "filtered out" tests and does
+        # not count.
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: |
           awk '
-            /^running [0-9]+ tests?$/ { groups++; started += $2 }
-            /^test result: / { results++; passed += $4; failed += $6; ignored += $8 }
+            function end_program() {
+              if (program != "" && (open || !groups)) { cut++; print "::error::Never finished:" program }
+              open = groups = 0
+            }
+            /^ +(Running|Doc-tests) / { end_program(); programs++; program = $0 }
+            /^running [0-9]+ tests?$/ && !open { open = 1; groups++; announced = $2; started += $2 }
+            /^test result: (ok|FAILED)\. .* 0 filtered out;/ && open && $4 + $6 + $8 == announced {
+              open = 0; passed += $4; failed += $6; ignored += $8
+            }
             /^test .* \.\.\. (ignored|FAILED)/ { print }
             END {
-              finished = passed + failed + ignored
-              printf "%d tests in %d programs started, %d in %d finished: %d passed, %d failed, %d ignored\n", \
-                started, groups, finished, results, passed, failed, ignored
-              exit !(passed > 0 && started == finished && groups == results)
+              end_program()
+              printf "%d tests in %d programs started, %d programs never finished: %d passed, %d failed, %d ignored\n", \
+                started, programs, cut, passed, failed, ignored
+              exit !(passed > 0 && !cut)
             }' "$RUNNER_TEMP/rust-tests.log"
       - &rust-test-skips
         name: Fail on unexpected test skips
@@ -304,6 +314,7 @@ jobs:
       - name: Build the package
         run: make -o host-core swift-build ARGS=--build-tests
       - name: Run the Swift tests
+        id: swift-tests
         # A CI runner has no login keychain to unlock; window-driving UI tests
         # need an interactive session. Hosted macOS runners also run with System
         # Integrity Protection off, so Burin refuses to start its agent sandbox
@@ -315,6 +326,7 @@ jobs:
         env:
           BURIN_SKIP_KEYCHAIN: "1"
         run: >-
+          set -o pipefail;
           make -o host-core -o tui-binary swift-test ARGS='--skip-build --parallel --verbose --skip UITests
           --skip NativeNotebookAcceptanceTests --skip ModelAccessReadinessTests
           --skip ProviderTurnGateTests --skip LocalModelTurnReadinessTests
@@ -322,6 +334,33 @@ jobs:
           --skip testThePaneDetectorFindsGitThroughTheHarnAnswer
           --skip testLargeRunPaintsFirstCallWithin300ms
           --skip testManySpanCallBuildsItsFragmentsOnceAndQuickly'
+          2>&1 | tee "$RUNNER_TEMP/swift-tests.log"
+      - name: Name the Swift tests that failed or never finished
+        # Each test runs in a process of its own. One that dies leaves no "failed"
+        # line, and one that ends itself with status 0 even counts as a pass.
+        if: ${{ !cancelled() && steps.swift-tests.outcome != 'skipped' }}
+        run: |
+          awk '
+            /^\[[0-9]+\/[0-9]+\] Testing / { seen[$3] = 1 }
+            /exited with unexpected signal code/ && match($0, /-XCTest [^ ]+/) {
+              signal[substr($0, RSTART + 8, RLENGTH - 8)] = ", ended by signal " $NF
+            }
+            match($0, /Test Case .-\[[^]]+\]. (started|passed|failed|skipped)/) {
+              split(substr($0, RSTART, RLENGTH), part, /[][]/)
+              test = part[2]; sub(/ /, "/", test); seen[test] = 1
+              word = substr(part[3], 3)
+              if (word != "started") { result[test] = word; count[word]++ }
+            }
+            END {
+              for (test in seen) {
+                all++
+                if (!(test in result)) { dead++; print "::error::" test " never finished" signal[test] }
+                else if (result[test] == "failed") print "::error::" test " failed"
+              }
+              printf "%d tests: %d passed, %d skipped, %d failed, %d never finished\n", \
+                all, count["passed"], count["skipped"], count["failed"], dead
+              exit !(count["passed"] > 0 && !dead && !count["failed"])
+            }' "$RUNNER_TEMP/swift-tests.log"
 
   # The required check of the public repository's branch protection. It fails unless
   # every job above succeeded, so a skipped or cancelled job never reads as green.

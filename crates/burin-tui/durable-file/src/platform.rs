@@ -1,8 +1,7 @@
 //! Path-based private-file utilities.
 //! Unix whole-file replacement effects belong to the pinned Directory owner.
 
-use std::fs::OpenOptions;
-#[cfg(not(any(unix, windows)))]
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
 
@@ -23,6 +22,57 @@ pub fn with_private_mode(options: &mut OpenOptions) -> &mut OpenOptions {
         options.mode(OWNER_ONLY_FILE);
     }
     options
+}
+
+/// Open `path` itself, never what a link there leads to. The opening decides,
+/// so a link put there a moment earlier is refused too.
+pub fn open_own_file(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    let refused = || {
+        io::Error::other(format!(
+            "{} is a link, and Burin does not write its records through links",
+            path.display()
+        ))
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        options
+            .open(path)
+            .map_err(|error| match error.raw_os_error() {
+                Some(libc::ELOOP) => refused(),
+                _ => error,
+            })
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        let file = options.open(path)?;
+        if file.metadata()?.file_type().is_symlink() {
+            return Err(refused());
+        }
+        Ok(file)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        if std::fs::symlink_metadata(path).is_ok_and(|found| found.file_type().is_symlink()) {
+            return Err(refused());
+        }
+        options.open(path)
+    }
+}
+
+/// [`restrict_file_to_owner`] for an open file, whatever its name leads to now.
+pub fn restrict_open_file_to_owner(file: &File) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(OWNER_ONLY_FILE));
+    }
+    #[cfg(not(unix))]
+    let _ = file;
 }
 
 /// Restrict an existing file to its owner.
