@@ -479,10 +479,6 @@ private struct SpanRow: View {
                     Text("\(formatCompactTokenCount(input)) in, \(formatCompactTokenCount(output)) out")
                         .font(.burin(BurinFontSize.caption))
                         .foregroundColor(.secondary.opacity(0.6))
-                } else if event.streamingTokens > 0 && event.status == .running {
-                    Text("\(formatCompactTokenCount(event.streamingTokens)) streaming")
-                        .font(.burin(BurinFontSize.caption))
-                        .foregroundColor(BurinColors.reasoning.opacity(0.7))
                 }
 
                 if let executor = metadataString(event, key: "executor") {
@@ -548,29 +544,6 @@ private struct SpanRow: View {
 
                     if let rawOutput = metadataString(event, key: "raw_output"), !rawOutput.isEmpty {
                         traceTextSection(title: String(localized: "Output"), text: rawOutput, tint: .secondary)
-                    }
-
-                    if !event.streamingText.isEmpty {
-                        let (thinkText, outputText) = extractThinkContent(event.streamingText)
-                        let callDraft = extractCallDraft(from: outputText)
-                        let cleanedOutput = stripCallDraft(from: outputText)
-                        if !thinkText.isEmpty {
-                            traceTextSection(
-                                title: String(localized: "Thinking"),
-                                text: String(thinkText.suffix(300)),
-                                tint: BurinColors.reasoning.opacity(0.55)
-                            )
-                        }
-                        if !cleanedOutput.isEmpty {
-                            traceTextSection(title: String(localized: "Model draft"), text: String(cleanedOutput.suffix(600)), tint: .secondary)
-                        }
-                        if let callDraft, !callDraft.isEmpty {
-                            traceTextSection(
-                                title: String(localized: "Planned action"),
-                                text: String(localized: "\(callDraft)\n\nThis was raw model output, not a confirmed tool execution."),
-                                tint: .orange.opacity(0.8)
-                            )
-                        }
                     }
                 }
                 .padding(8)

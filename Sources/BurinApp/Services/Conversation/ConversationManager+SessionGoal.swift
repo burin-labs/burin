@@ -52,39 +52,21 @@ extension ConversationManager {
     /// the turn's session.
     func sessionGoalTurnInput() -> (key: String, id: String) {
         let goalID = sessionGoalIdentifier()
-        let inSession = goalID == representedSessionID || goalID == currentACPSessionId
-        return (inSession ? "session_goal_id" : "pending_session_goal_id", goalID)
+        return (goalID == representedSessionID ? "session_goal_id" : "pending_session_goal_id", goalID)
     }
 
     func sessionGoalIdentifier(createIfNeeded: Bool = true) -> String {
-        if usesChatHistorySessionGoal {
-            // Once the conversation runs in a Harn session, the goal lives there, so
-            // Harn's turn lifecycle (a Stop clears the stopped turn's goal) governs it.
-            if let representedSessionID, !representedSessionID.isEmpty {
-                return representedSessionID
-            }
-            if let savedChatID { return savedChatID.uuidString }
-            // The chat-history conversation id is authoritative for goal state in
-            // this mode. In a blank pane a non-creating caller (a banner refresh
-            // or `/goal show`) gets "" rather than falling through to the
-            // ACP/registry/local id space, so reads and writes never key the
-            // goal store off different ids.
-            guard createIfNeeded else { return "" }
-            let chat = chatHistory.createConversation()
-            savedConversationID = chat
-            return chat.uuidString
-        }
-        if let currentACPSessionId, !currentACPSessionId.isEmpty {
-            return currentACPSessionId
-        }
-        // Between turns a side chat's goal is still its session's.
-        if let representedSessionID, !representedSessionID.isEmpty {
-            return representedSessionID
-        }
-        if let currentHarnRegistrySessionId {
-            return currentHarnRegistrySessionId.uuidString
-        }
-        return draftConversationID.uuidString
+        // Once the conversation runs in a Harn session, the goal lives there, so
+        // Harn's turn lifecycle (a Stop clears the stopped turn's goal) governs it.
+        if let representedSessionID, !representedSessionID.isEmpty { return representedSessionID }
+        // A side chat has no row in the list.
+        guard usesChatHistorySessionGoal else { return draftConversationID.uuidString }
+        if let savedChatID { return savedChatID.uuidString }
+        // A blank pane has no goal, and looking for one creates no chat.
+        guard createIfNeeded else { return "" }
+        let chat = chatHistory.createConversation()
+        savedChatID = chat
+        return chat.uuidString
     }
 
     func handleGoalCommand(_ rawInput: String) {

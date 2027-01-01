@@ -69,7 +69,7 @@ final class ChatHistoryReloadTests: XCTestCase {
         await settle()
 
         XCTAssertEqual(history.activeConversationId, second)
-        XCTAssertEqual(manager.savedConversationID, second)
+        XCTAssertEqual(manager.savedChatID, second)
         XCTAssertTrue(manager.entries.isEmpty, "the pane must show the selected chat")
         XCTAssertTrue(savedText(first).contains(Self.reply), "the reply belongs to the chat that asked")
         XCTAssertEqual(savedText(second), "")
@@ -448,7 +448,7 @@ final class ChatHistoryReloadTests: XCTestCase {
             return XCTFail("\(label): no chat holds the reply", line: line)
         }
         XCTAssertTrue(savedText(selected).contains(Self.reply), "\(label): saved: \(savedText(selected))", line: line)
-        XCTAssertEqual(manager.savedConversationID, selected, label, line: line)
+        XCTAssertEqual(manager.savedChatID, selected, label, line: line)
         // The next message must continue this session, not start another.
         let session = try XCTUnwrap(manager.representedSessionID, label, line: line)
         XCTAssertEqual(history.activeCanonicalSessionID(), session, label, line: line)

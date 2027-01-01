@@ -142,9 +142,6 @@ public struct PipelineTrace {
         public var model: String?
         public var inputTokens: Int?
         public var outputTokens: Int?
-        // Streaming — updated live during LLM calls
-        public var streamingTokens: Int = 0
-        public var streamingText: String = ""
         // Timing
         public var durationMs: Int?
         public var isError: Bool = false
@@ -171,8 +168,6 @@ public struct PipelineTrace {
             model: String? = nil,
             inputTokens: Int? = nil,
             outputTokens: Int? = nil,
-            streamingTokens: Int = 0,
-            streamingText: String = "",
             durationMs: Int? = nil,
             isError: Bool = false
         ) {
@@ -188,8 +183,6 @@ public struct PipelineTrace {
             self.model = model
             self.inputTokens = inputTokens
             self.outputTokens = outputTokens
-            self.streamingTokens = streamingTokens
-            self.streamingText = streamingText
             self.durationMs = durationMs
             self.isError = isError
         }
@@ -278,17 +271,6 @@ public struct PipelineTrace {
             startPhase(name: "default")
         }
         steps[steps.count - 1].events.append(span)
-    }
-
-    /// Update a span with streaming progress (token deltas from an in-flight LLM call).
-    public mutating func updateSpanProgress(callId: String, delta: String, accumulatedTokens: Int) {
-        for i in stride(from: steps.count - 1, through: 0, by: -1) {
-            if let j = steps[i].events.lastIndex(where: { $0.callId == callId }) {
-                steps[i].events[j].streamingTokens = accumulatedTokens
-                steps[i].events[j].streamingText += delta
-                return
-            }
-        }
     }
 
     /// Complete a span by its callId with timing and status.

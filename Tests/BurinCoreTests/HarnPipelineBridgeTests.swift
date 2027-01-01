@@ -157,20 +157,6 @@ final class HarnPipelineBridgeTests: XCTestCase {
         XCTAssertEqual(trace.steps[0].events[0].outputTokens, 200)
     }
 
-    func testSpanProgressUpdates() {
-        var trace = PipelineTrace()
-        trace.startPhase(name: "test")
-        trace.startSpan(callId: "c2", kind: .llm, name: "llm_call", script: nil, metadata: [:])
-
-        trace.updateSpanProgress(callId: "c2", delta: "Hello", accumulatedTokens: 1)
-        XCTAssertEqual(trace.steps[0].events[0].streamingTokens, 1)
-        XCTAssertEqual(trace.steps[0].events[0].streamingText, "Hello")
-
-        trace.updateSpanProgress(callId: "c2", delta: " world", accumulatedTokens: 2)
-        XCTAssertEqual(trace.steps[0].events[0].streamingTokens, 2)
-        XCTAssertEqual(trace.steps[0].events[0].streamingText, "Hello world")
-    }
-
     func testEndSpanWithError() {
         var trace = PipelineTrace()
         trace.startPhase(name: "test")
@@ -249,10 +235,6 @@ final class HarnPipelineBridgeTests: XCTestCase {
             metadata: ["user_visible": true, "model": "test-model"]
         )
 
-        // Simulate streaming progress
-        trace.updateSpanProgress(callId: "vis1", delta: "Hello ", accumulatedTokens: 1)
-        trace.updateSpanProgress(callId: "vis1", delta: "world", accumulatedTokens: 2)
-
         trace.endSpan(
             callId: "vis1", durationMs: 500, status: "ok",
             metadata: ["input_tokens": 10, "output_tokens": 5]
@@ -262,7 +244,6 @@ final class HarnPipelineBridgeTests: XCTestCase {
         // user_visible should be preserved through the span lifecycle
         let event = trace.steps[0].events[0]
         XCTAssertEqual(event.metadata["user_visible"] as? Bool, true)
-        XCTAssertEqual(event.streamingText, "Hello world")
         XCTAssertEqual(event.status, .succeeded)
     }
 

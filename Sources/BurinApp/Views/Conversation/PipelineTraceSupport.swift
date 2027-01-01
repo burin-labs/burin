@@ -79,15 +79,13 @@ enum PipelineTracePresentation {
 
     /// Whether a span tells the reader anything beyond its own existence.
     ///
-    /// A span with no duration, no tokens, no model, no error and no streamed
-    /// text is scaffolding: the card renders its label and a `0ms` timer and
-    /// says nothing about what the agent did.
+    /// A span with no duration, no tokens, no model and no error is
+    /// scaffolding: the card renders its label and a `0ms` timer and says
+    /// nothing about what the agent did.
     static func carriesInformation(_ event: PipelineTrace.SpanEvent) -> Bool {
         if event.durationMs != nil { return true }
         if (event.inputTokens ?? 0) > 0 { return true }
         if (event.outputTokens ?? 0) > 0 { return true }
-        if event.streamingTokens > 0 { return true }
-        if !event.streamingText.isEmpty { return true }
         if event.model?.isEmpty == false { return true }
         if event.isError { return true }
         if metadataString(event, key: "error")?.isEmpty == false { return true }
@@ -389,28 +387,6 @@ func durationColor(ms: Int, kind: PipelineTrace.SpanKind) -> Color {
     return .red
 }
 
-func extractThinkContent(_ text: String) -> (think: String, output: String) {
-    var think = ""
-    var output = ""
-    var remaining = text
-    while let start = remaining.range(of: "<think>") {
-        output += remaining[..<start.lowerBound]
-        remaining = String(remaining[start.upperBound...])
-        if let end = remaining.range(of: "</think>") {
-            think += remaining[..<end.lowerBound]
-            remaining = String(remaining[end.upperBound...])
-        } else {
-            think += remaining
-            remaining = ""
-        }
-    }
-    output += remaining
-    return (
-        think.trimmingCharacters(in: .whitespacesAndNewlines),
-        output.trimmingCharacters(in: .whitespacesAndNewlines)
-    )
-}
-
 func formatDuration(_ seconds: TimeInterval) -> String {
     if seconds < 1 {
         return String(format: "%.0fms", seconds * 1000)
@@ -519,8 +495,6 @@ func spanMetaRows(_ event: PipelineTrace.SpanEvent) -> [TraceMetaRow] {
     }
     if let output = event.outputTokens {
         rows.append(TraceMetaRow(label: "Response", value: "\(formatCompactTokenCount(output)) tokens"))
-    } else if event.streamingTokens > 0 {
-        rows.append(TraceMetaRow(label: "Streaming", value: "\(formatCompactTokenCount(event.streamingTokens)) tokens"))
     }
     if let errorCategory = metadataString(event, key: "error_category") {
         rows.append(TraceMetaRow(label: "Error", value: errorCategory))
@@ -577,140 +551,4 @@ func warningIcon(for source: PipelineTrace.WarningMessage.Source) -> String {
     case .builtin:
         return "gearshape"
     }
-}
-
-/// Find the first top-of-line TypeScript-style tool call expression in
-/// `text` — `<identifier>({...})` — and return its source range. Returns nil
-/// if no such expression is present. Used by the UI to surface the "draft"
-/// call the model is about to execute alongside its narration.
-///
-/// The scanner walks character by character so it can balance parens, braces,
-/// template literals, and quoted strings without a full TS parser.
-func findToolCallExpressionRange(in text: String) -> Range<String.Index>? {
-    let chars = Array(text)
-    var i = 0
-    var atLineStart = true
-    while i < chars.count {
-        if atLineStart {
-            // Skip leading whitespace on the line.
-            var j = i
-            while j < chars.count && (chars[j] == " " || chars[j] == "\t") { j += 1 }
-            if j < chars.count,
-               chars[j].isLetter || chars[j] == "_" || chars[j] == "$" {
-                // Walk an identifier.
-                var k = j
-                while k < chars.count,
-                      chars[k].isLetter || chars[k].isNumber
-                          || chars[k] == "_" || chars[k] == "$" {
-                    k += 1
-                }
-                if k < chars.count && chars[k] == "(" {
-                    // Walk balanced call: track nesting of (), [], {}, and
-                    // quotes/templates so we end at the matching ).
-                    if let endIdx = balancedCallEnd(chars, openParen: k) {
-                        let startStringIdx = text.index(text.startIndex, offsetBy: j)
-                        let endStringIdx = text.index(text.startIndex, offsetBy: endIdx + 1)
-                        return startStringIdx..<endStringIdx
-                    }
-                }
-            }
-        }
-        if chars[i] == "\n" {
-            atLineStart = true
-        } else {
-            atLineStart = false
-        }
-        i += 1
-    }
-    return nil
-}
-
-/// Mutable state for a balanced-call scan. Extracted into its own type so
-/// the tight character-dispatch loop below stays under the cyclomatic
-/// complexity budget and each helper branch is obviously self-contained.
-private struct BalancedCallScan {
-    var paren = 0
-    var brace = 0
-    var bracket = 0
-    var inString: Character?
-    var inTemplate = false
-    var escape = false
-
-    var isBalanced: Bool {
-        paren == 0 && brace == 0 && bracket == 0
-    }
-}
-
-private func balancedCallEnd(_ chars: [Character], openParen: Int) -> Int? {
-    var state = BalancedCallScan()
-    var i = openParen
-    while i < chars.count {
-        let c = chars[i]
-        if state.escape {
-            state.escape = false
-        } else if c == "\\" && (state.inString != nil || state.inTemplate) {
-            state.escape = true
-        } else if let quote = state.inString {
-            if c == quote { state.inString = nil }
-        } else if state.inTemplate {
-            if c == "`" { state.inTemplate = false }
-        } else if let finished = applyBalancedCallStep(c, state: &state, at: i) {
-            return finished
-        }
-        i += 1
-    }
-    return nil
-}
-
-/// Dispatch a single character against a running BalancedCallScan. Returns
-/// the byte index of the matched closing `)` iff that character completed the
-/// call expression. Pulling this out of `balancedCallEnd` keeps the scanner
-/// loop below SwiftLint's cyclomatic-complexity budget without losing
-/// precision on what each structural character does.
-private func applyBalancedCallStep(
-    _ c: Character,
-    state: inout BalancedCallScan,
-    at position: Int
-) -> Int? {
-    switch c {
-    case "\"", "'":
-        state.inString = c
-    case "`":
-        state.inTemplate = true
-    case "(":
-        state.paren += 1
-    case ")":
-        state.paren -= 1
-        if state.isBalanced {
-            return position
-        }
-    case "{":
-        state.brace += 1
-    case "}":
-        state.brace -= 1
-    case "[":
-        state.bracket += 1
-    case "]":
-        state.bracket -= 1
-    default:
-        break
-    }
-    return nil
-}
-
-func extractCallDraft(from text: String) -> String? {
-    guard let range = findToolCallExpressionRange(in: text) else { return nil }
-    let draft = String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
-    return draft.isEmpty ? nil : draft
-}
-
-func stripCallDraft(from text: String) -> String {
-    guard let range = findToolCallExpressionRange(in: text) else {
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-    var result = text
-    result.removeSubrange(range)
-    return result
-        .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
-        .trimmingCharacters(in: .whitespacesAndNewlines)
 }

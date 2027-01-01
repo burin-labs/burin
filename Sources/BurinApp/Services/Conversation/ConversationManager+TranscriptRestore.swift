@@ -7,7 +7,7 @@ extension ConversationManager {
     func applyCanonicalHydration(_ context: ChatHistoryService.BindingContext) {
         let history = context.history
         guard usesChatHistorySessionGoal, history === chatHistory, history.isFor(projectRoot),
-              history.activeConversationId == context.conversationID else { return }
+              (savedChatID ?? history.activeConversationId) == context.conversationID else { return }
         let restored = history.restoreEntries(for: context.conversationID)
         guard !restored.isEmpty else { return }
         if history.chatsToReadAgain.contains(context.conversationID) {
@@ -50,18 +50,11 @@ extension ConversationManager {
         }
     }
 
-    /// The saved chat this transcript belongs to, for everything that reads or
-    /// writes one. A blank pane and a side chat belong to none, whatever chat is
-    /// selected: another window of the project can select one at any time.
-    var savedChatID: UUID? {
-        usesChatHistorySessionGoal ? savedConversationID : nil
-    }
-
     /// Shows a new chat with its own row in the list.
     func startNewChat(title: String = SessionTitleNaming.placeholder) {
         let chat = usesChatHistorySessionGoal ? chatHistory.createConversation(title: title) : nil
         clearConversation()
-        savedConversationID = chat
+        savedChatID = chat
     }
 
     /// The pane is about to show another chat, or none.
@@ -128,8 +121,8 @@ extension ConversationManager {
     func ensureSavedConversation() {
         let history = chatHistory
         guard usesChatHistorySessionGoal, history.isFor(projectRoot) else { return }
-        guard let chat = savedConversationID else {
-            savedConversationID = history.createConversation()
+        guard let chat = savedChatID else {
+            savedChatID = history.createConversation()
             return
         }
         if history.noteTurnBeganBeforeMessagesArrived(in: chat) { chatToShowWhole = chat }
@@ -138,10 +131,10 @@ extension ConversationManager {
     /// Adopt the selected session before asynchronous transcript loading begins.
     func prepareTranscriptRestore(sessionID: String?, conversationID: UUID? = nil) {
         // Another window can move the selection, and then nothing cleared the pane.
-        let showsAnotherChat = savedConversationID.map { $0 != conversationID ?? $0 } ?? false
+        let showsAnotherChat = savedChatID.map { $0 != conversationID ?? $0 } ?? false
         let leavesSession = representedSessionID.map { $0 != sessionID } ?? false
         if showsAnotherChat || leavesSession { leaveChat() }
-        if let conversationID { savedConversationID = conversationID }
+        if let conversationID { savedChatID = conversationID }
         let sessionChanged = representedSessionID != sessionID
         if representedSessionID != sessionID {
             sessionInputs.reset()

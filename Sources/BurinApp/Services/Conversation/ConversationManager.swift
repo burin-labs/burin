@@ -135,10 +135,6 @@ class ConversationManager: ObservableObject {
     }
     @Published var activeSessionGoal: ActiveSessionGoal?
     var currentRunRecordPath: String?
-    /// ACP session id reported by the active Harn VM. Side-chat forks use
-    /// this while the parent VM is still alive; persisted transcripts fall
-    /// back to a fresh session seeded from visible context.
-    var currentACPSessionId: String?
     /// Canonical session represented by this pane, independent of the global
     /// history picker and of whether its VM is currently running.
     var representedSessionID: String?
@@ -148,9 +144,8 @@ class ConversationManager: ObservableObject {
     /// neither has a session or a saved row yet.
     var draftConversationID = UUID()
     /// The saved chat this pane shows: restored here, or created for it. None
-    /// while it is blank, whatever chat is selected. Read `savedChatID` instead,
-    /// which also covers side chats.
-    var savedConversationID: UUID?
+    /// while it is blank and in a side chat, whatever chat is selected.
+    var savedChatID: UUID?
     var conversationLogID: String?
     /// Canonical journal ownership survives an explicit working-directory reanchor.
     var companionStoreRoot: String?

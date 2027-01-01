@@ -30,7 +30,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\n이것은 원시 모델 출력이며, 확인된 도구 실행이 아닙니다.";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -79,7 +78,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@은(는) API 트래픽으로 학습한다고 공개합니다.";
 "%@ saved" = "%1$@ 저장됨";
 "%@ setup: %@" = "%1$@ 설정: %2$@";
-"%@ streaming" = "%1$@ 스트리밍";
 "%@ token context" = "%1$@ 토큰 컨텍스트";
 "%@ tokens" = "%1$@ 토큰";
 "%@ total" = "%1$@ 총계";
@@ -1774,7 +1772,6 @@
 "Model call %lld" = "모델 호출 %1$lld";
 "Model call %lld, %@%@%@" = "모델 호출 %1$lld, %2$@%3$@%4$@";
 "Model calls avoided" = "회피된 모델 호출 수";
-"Model draft" = "모델 초안";
 "Model history projected" = "모델 기록 예상치";
 "Model is pinned by the persona policy." = "모델은 persona 정책에 의해 고정되어 있습니다.";
 "Model items per pass: %lld" = "패스당 모델 항목 수: %1$lld";
@@ -2300,7 +2297,6 @@
 "Plan step count" = "계획 단계 수";
 "Plan without executing" = "실행하지 않고 계획";
 "Plan-only" = "계획 전용";
-"Planned action" = "예정된 작업";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "에이전트 실행이 완료되거나 실패하거나 취소되면 미묘한 시스템 사운드를 재생합니다.";
 "Play sound" = "사운드 재생";
 "Play teaching replay" = "teaching replay 재생";

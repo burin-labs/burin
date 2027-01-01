@@ -30,7 +30,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\nQuesto era un output grezzo del modello, non un'esecuzione confermata di uno strumento.";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -79,7 +78,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@ pubblica che si addestra sul traffico API.";
 "%@ saved" = "%1$@ salvato";
 "%@ setup: %@" = "Configurazione %1$@: %2$@";
-"%@ streaming" = "streaming %1$@";
 "%@ token context" = "Contesto di %1$@ token";
 "%@ tokens" = "%1$@ token";
 "%@ total" = "%1$@ totale";
@@ -1774,7 +1772,6 @@
 "Model call %lld" = "Chiamata del modello %1$lld";
 "Model call %lld, %@%@%@" = "Chiamata del modello %1$lld, %2$@%3$@%4$@";
 "Model calls avoided" = "Chiamate al modello evitate";
-"Model draft" = "Bozza del modello";
 "Model history projected" = "Storico del modello proiettato";
 "Model is pinned by the persona policy." = "Il modello è bloccato dalla policy della persona.";
 "Model items per pass: %lld" = "Elementi del modello per passaggio: %1$lld";
@@ -2300,7 +2297,6 @@
 "Plan step count" = "Conteggio dei passaggi del piano";
 "Plan without executing" = "Pianifica senza eseguire";
 "Plan-only" = "Solo piano";
-"Planned action" = "Azione pianificata";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "Riproduci un suono di sistema discreto quando un'esecuzione dell'agente termina, fallisce o viene annullata.";
 "Play sound" = "Riproduci suono";
 "Play teaching replay" = "Riproduci la riproduzione didattica";

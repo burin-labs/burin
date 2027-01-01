@@ -125,7 +125,6 @@ extension ConversationManager {
         activeLocalAgentSession = handle
         sessionInputs.reset()
         runtimeState.inferenceSpeed = nil
-        currentACPSessionId = request.sessionID
         prepareTranscriptRestore(sessionID: request.sessionID)
         currentHarnRegistrySessionId = handle.registryID
         guard let hostServer = await prepareLocalAgentAttachRun(request: request, handle: handle) else { return }
@@ -253,7 +252,6 @@ extension ConversationManager {
             )
         }
         if clearTranscriptState {
-            currentACPSessionId = nil
             currentHarnRegistrySessionId = nil
         }
         isProcessing = false

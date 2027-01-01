@@ -30,7 +30,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\nThis was raw model output, not a confirmed tool execution.";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -79,7 +78,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@ publishes that it trains on API traffic.";
 "%@ saved" = "%1$@ saved";
 "%@ setup: %@" = "%1$@ setup: %2$@";
-"%@ streaming" = "%1$@ streaming";
 "%@ token context" = "%1$@ token context";
 "%@ tokens" = "%1$@ tokens";
 "%@ total" = "%1$@ total";
@@ -1774,7 +1772,6 @@
 "Model call %lld" = "Model call %1$lld";
 "Model call %lld, %@%@%@" = "Model call %1$lld, %2$@%3$@%4$@";
 "Model calls avoided" = "Model calls avoided";
-"Model draft" = "Model draft";
 "Model history projected" = "Model history projected";
 "Model is pinned by the persona policy." = "Model is pinned by the persona policy.";
 "Model items per pass: %lld" = "Model items per pass: %1$lld";
@@ -2300,7 +2297,6 @@
 "Plan step count" = "Plan step count";
 "Plan without executing" = "Plan without executing";
 "Plan-only" = "Plan-only";
-"Planned action" = "Planned action";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "Play a subtle system sound when an agent run completes, fails, or is cancelled.";
 "Play sound" = "Play sound";
 "Play teaching replay" = "Play teaching replay";

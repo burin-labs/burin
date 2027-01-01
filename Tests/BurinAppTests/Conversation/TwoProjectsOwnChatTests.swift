@@ -57,7 +57,7 @@ extension TwoProjectsTests {
         await settle()
         // The turn has begun and has no session yet.
         first.manager.ensureSavedConversation()
-        let own = try XCTUnwrap(first.manager.savedConversationID)
+        let own = try XCTUnwrap(first.manager.savedChatID)
         first.manager.runtimeState.activeExecutionState = .localStarting
         first.manager.isProcessing = true
         second.panel.newChat()
@@ -71,6 +71,42 @@ extension TwoProjectsTests {
             projectRoot: first.folder.path, args: ["show"], sessionID: input.id
         )
         XCTAssertFalse(answer?.contains("For the other window") ?? true, answer ?? "no answer")
+    }
+
+    /// A window can show a chat while the other one has selected another.
+    func testATabActsOnTheChatItsOwnWindowShows() async throws {
+        let first = try await open("alpha")
+        let second = try await open("alpha")
+        let other = try await chat("The other chat", in: second)
+        await settle()
+        let own = try await chat("The first chat", in: first)
+        first.manager.runtimeState.activeExecutionState = .localStarting
+        first.manager.isProcessing = true
+        second.panel.switchToChat(other)
+        await settle()
+        XCTAssertEqual(first.history.activeConversationId, other)
+        XCTAssertEqual(first.questions, ["The first chat"])
+
+        first.panel.switchToChat(own)
+        XCTAssertTrue(first.manager.isProcessing, "a click on the tab shown stops no reply")
+        XCTAssertEqual(first.questions, ["The first chat"])
+        XCTAssertEqual(first.history.activeConversationId, own)
+
+        second.panel.switchToChat(other)
+        first.panel.switchToChat(other)
+        XCTAssertEqual(first.manager.savedChatID, other, "the tab the other window selected still opens")
+    }
+
+    /// The first turn of a side chat looks for its goal where it was saved.
+    func testASideChatsFirstTurnFindsItsGoal() async throws {
+        let side = try await open("alpha").manager
+        side.usesChatHistorySessionGoal = false
+        side.clearConversation()
+        let saved = side.sessionGoalIdentifier()
+        side.currentHarnRegistrySessionId = UUID()
+        let input = side.sessionGoalTurnInput()
+        XCTAssertEqual(input.id, saved)
+        XCTAssertEqual(input.key, "pending_session_goal_id")
     }
 
     func testALateGoalIsNotShownInAnotherChat() async throws {
