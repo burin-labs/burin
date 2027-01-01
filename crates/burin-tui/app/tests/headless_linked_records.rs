@@ -61,7 +61,8 @@ fn a_scripted_run_names_a_linked_records_folder_once_on_stderr() {
         .arg(&mock)
         .args(["--task", "Say hello."])
         .env("BURIN_PIPELINE_DIR", common::bundled_pipelines_dir())
-        .env("BURIN_SKIP_KEYCHAIN", "1");
+        .env("BURIN_SKIP_KEYCHAIN", "1")
+        .env("BURIN_TEST_KEYS_ONLY", "1");
     common::with_hermetic_burin_home(&mut command, temp.path());
     common::with_hermetic_harn_roots(&mut command, temp.path());
     common::with_hermetic_git_config_block(&mut command);
