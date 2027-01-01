@@ -2,6 +2,7 @@ import LSPClient
 import XCTest
 @testable import BurinApp
 
+@MainActor
 final class TypeScriptSymbolsTests: XCTestCase {
     /// The TypeScript server calls a type alias a variable.
     func testOnlyATypeAliasChangesItsKind() {
