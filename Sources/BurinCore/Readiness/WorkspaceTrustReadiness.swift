@@ -57,7 +57,7 @@ public struct WorkspaceTrustReadiness: ReadinessCheck {
         let workspaceID = WorkspaceTrustStore.workspaceID(for: normalizedRoot)
         return ReadinessConcern(
             cause: .workspaceTrustNotGranted,
-            summary: "This folder is read-only. Burin can read it, but it does not tell Burin what to do, and Burin will not run commands or change files.",
+            summary: "This folder is read-only. Until you trust it, Burin can read and search it, but doesn't map the project, run anything from it or take instructions from it.",
             remedy: "Trust this folder to allow commands and edits, and to turn on its hooks, extensions, "
                 + "connected services, skills, agents, pipelines, and permission rules.",
             diagnostic: "workspace_id=\(workspaceID) trust=untrusted workspace_permission_layer=suppressed"
