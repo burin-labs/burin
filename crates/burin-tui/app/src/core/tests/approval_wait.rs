@@ -154,7 +154,7 @@ fn two_requests(app: &mut App, transport: &ChannelTransport) {
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn a_second_request_waits_for_the_first_answer_and_ignores_its_repeated_key() {
+async fn each_request_gets_its_card_and_ignores_keys_typed_before_it() {
     use crate::core::runtime::{run_core, AppInput};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use tokio::sync::mpsc::unbounded_channel;
@@ -167,7 +167,7 @@ async fn a_second_request_waits_for_the_first_answer_and_ignores_its_repeated_ke
     let (frames, mut frame_rx) = unbounded_channel::<String>();
     let mut frames = Some(frames);
     let mut shown = Vec::new();
-    let press = |code, modifiers| {
+    let press = |keys: &tokio::sync::mpsc::UnboundedSender<AppInput>, code, modifiers| {
         let _ = keys.send(AppInput::Key(KeyEvent::new(code, modifiers)));
     };
     tokio::time::timeout(
@@ -183,13 +183,20 @@ async fn a_second_request_waits_for_the_first_answer_and_ignores_its_repeated_ke
                 match app.approval.as_ref().map(|card| card.wire_id.clone()) {
                     Some(id) if shown.last() != Some(&id) => {
                         shown.push(id);
-                        // Allow, twice in one burst and again on the next card.
-                        press(KeyCode::Char('y'), KeyModifiers::CONTROL);
-                        press(KeyCode::Char('y'), KeyModifiers::CONTROL);
-                        press(KeyCode::Char('y'), KeyModifiers::NONE);
+                        // Meant for a message; on the card it would allow.
+                        press(&keys, KeyCode::Enter, KeyModifiers::NONE);
                         if shown.len() == 2 {
-                            press(KeyCode::Esc, KeyModifiers::NONE);
+                            press(&keys, KeyCode::Esc, KeyModifiers::NONE);
+                            return Ok(());
                         }
+                        // Reject, twice in one burst and into the next card.
+                        let keys = keys.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                            press(&keys, KeyCode::Char('n'), KeyModifiers::CONTROL);
+                            press(&keys, KeyCode::Char('n'), KeyModifiers::CONTROL);
+                            press(&keys, KeyCode::Char('n'), KeyModifiers::NONE);
+                        });
                     }
                     Some(_) => {}
                     None => drop(frames.take()),
@@ -203,10 +210,13 @@ async fn a_second_request_waits_for_the_first_answer_and_ignores_its_repeated_ke
     .expect("run core");
 
     assert_eq!(shown, [json!(21), json!(22)], "each request gets its card");
-    for (id, outcome) in [(21, "selected"), (22, "cancelled")] {
+    for (id, field, answer) in [
+        (21, "optionId", "reject-token"),
+        (22, "outcome", "cancelled"),
+    ] {
         let reply = replies.try_recv().expect("every request is answered");
         assert_eq!(reply["id"], json!(id));
-        assert_eq!(reply["result"]["outcome"]["outcome"], json!(outcome));
+        assert_eq!(reply["result"]["outcome"][field], json!(answer));
     }
     assert!(
         app.composer.is_empty(),

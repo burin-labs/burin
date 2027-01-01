@@ -543,7 +543,6 @@ where
             break;
         };
         changed = true;
-        app.keys_ignored_since = Some(tokio::time::Instant::now());
         match waiting {
             WaitingApproval::Card(card) => app.show_or_queue_approval(*card),
             // Its turn is over or another chat is open: nobody should be asked.
@@ -723,7 +722,7 @@ where
             if app.request_waits(id, method, params) {
                 return Ok(RenderRequest::None);
             }
-            app.approval = Some(PendingApproval {
+            app.open_card(PendingApproval {
                 request,
                 state,
                 wire_id: id.clone(),
@@ -742,7 +741,6 @@ where
             // so the row's action clock is already running; stamp the card so
             // the user's deliberation is folded out of the shown duration.
             app.timeline.begin_tool_approval_wait(&fields.tool_call_id);
-            app.runtime.set_status(AgentStatus::AwaitingApproval);
             // The turn has parked waiting for the user's approval — surface an
             // opt-in "needs input" notification. This ignores the focus gate (a
             // parked prompt blocks progress even if the user is looking here).
@@ -902,7 +900,7 @@ where
                 if app.request_waits(id, method, params) {
                     return Ok(RenderRequest::None);
                 }
-                app.approval = Some(PendingApproval {
+                app.open_card(PendingApproval {
                     request,
                     state: ApprovalState::new(),
                     wire_id: id.clone(),
@@ -929,7 +927,6 @@ where
                 if let Some(tool_call_id) = sole_running {
                     app.timeline.begin_tool_approval_wait(&tool_call_id);
                 }
-                app.runtime.set_status(AgentStatus::AwaitingApproval);
                 app.fire_notification(
                     burin_tui_util::notification_config::NotificationEvent::NeedsInput,
                     0,

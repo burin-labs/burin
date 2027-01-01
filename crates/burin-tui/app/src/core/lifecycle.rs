@@ -171,7 +171,6 @@ impl App {
     /// (stop, workspace trust) never opened a wait, so the close is a no-op.
     pub(in crate::core) fn take_pending_approval(&mut self) -> Option<PendingApproval> {
         let pending = self.approval.take()?;
-        self.keys_ignored_since = Some(tokio::time::Instant::now());
         self.restore_draft_behind_question();
         self.timeline.end_tool_approval_waits();
         Some(pending)
@@ -190,6 +189,12 @@ impl App {
             self.queue_approval(WaitingApproval::Card(Box::new(card)));
             return;
         }
+        self.open_card(card);
+    }
+
+    /// Put a request on the screen. Keys typed until now were not meant for it.
+    pub(in crate::core) fn open_card(&mut self, card: PendingApproval) {
+        self.keys_ignored_since = Some(tokio::time::Instant::now());
         self.approval = Some(card);
         self.runtime.set_status(AgentStatus::AwaitingApproval);
     }
