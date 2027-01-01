@@ -63,8 +63,11 @@ extension ConversationManager {
         let showsSession = deletion.sessionID.map { $0 == representedSessionID } ?? false
         guard showsSession || savedChatID == deletion.chatID else { return }
         switch deletion.stage {
-        case .started: if isProcessing || admittingTurn { cancelCurrentOperation() }
-        case .finished: clearConversation()
+        case .started:
+            // Commands held for the end of the turn would run on this session.
+            deferredSessionGoalCommands = []
+            if isProcessing || admittingTurn { cancelCurrentOperation() }
+        case .finished: clearConversation(sessionIsGone: true)
         }
     }
 

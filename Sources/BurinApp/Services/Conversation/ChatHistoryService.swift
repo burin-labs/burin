@@ -365,11 +365,11 @@ final class ChatHistoryService: ObservableObject {
     var canonicalTimelineHydrationIDs: [UUID: UUID] = [:]
     /// A deletion on its way, for every pane and window of the project.
     struct Deletion {
-        enum Stage: Equatable { case started, finished(wasOpen: Bool) }
         let chatID: UUID
         let sessionID: String?
-        let stage: Stage
+        let stage: DeletionStage
     }
+    enum DeletionStage: Equatable { case started, finished(wasOpen: Bool) }
     let deletions = PassthroughSubject<Deletion, Never>()
     enum UnreadState { case reading, failed }
 
@@ -551,7 +551,11 @@ final class ChatHistoryService: ObservableObject {
         let receipt = try await NativeHistoryRetention.clear(projectRoot: projectRoot)
         SpotlightIndexingService.shared.removeAllConversations(projectRoot: projectRoot)
         // A reload keeps chats the store does not list, and these were deleted.
+        let deleted = conversations
         conversations = []
+        for chat in deleted {
+            deletions.send(.init(chatID: chat.id, sessionID: chat.canonicalSessionID, stage: .finished(wasOpen: false)))
+        }
         activeConversationId = nil
         await loadConversations()
         resumableConversationId = nil
