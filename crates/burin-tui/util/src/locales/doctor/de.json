@@ -1,0 +1,23 @@
+{
+  "Engine check": "Engine-Prüfung",
+  "Engine: answers": "Engine: antwortet",
+  "Engine: checking": "Engine: wird geprüft",
+  "Engine: no answer after 10 seconds. Run /restart-harn.": "Engine: keine Antwort nach 10 Sekunden. Führe /restart-harn aus.",
+  "Engine: not checked until the session starts": "Engine: wird erst geprüft, wenn die Sitzung startet",
+  "Engine: stopped. Run /restart-harn.": "Engine: gestoppt. Führe /restart-harn aus.",
+  "Folder: read-only. Run /trust to let Burin make changes.": "Ordner: schreibgeschützt. Führe /trust aus, damit Burin Änderungen vornehmen kann.",
+  "Folder: trusted": "Ordner: vertrauenswürdig",
+  "Saving conversations: failed. {reason}": "Speichern von Unterhaltungen: fehlgeschlagen. {reason}",
+  "Saving conversations: works": "Speichern von Unterhaltungen: funktioniert",
+  "Sign-in: checking {provider}": "Anmeldung: {provider} wird geprüft",
+  "Sign-in: could not reach {provider}. Check that you are online and the address is right.": "Anmeldung: {provider} war nicht erreichbar. Prüfe, ob du online bist und die Adresse stimmt.",
+  "Sign-in: no key for {provider}. Run /keys set {id} to add one.": "Anmeldung: kein Schlüssel für {provider}. Führe /keys set {id} aus, um einen hinzuzufügen.",
+  "Sign-in: not checked, because your privacy setting blocks {provider}. Run /setup privacy to change it.": "Anmeldung: nicht geprüft, weil deine Datenschutzeinstellung {provider} blockiert. Führe /setup privacy aus, um sie zu ändern.",
+  "Sign-in: the saved keys could not be read.": "Anmeldung: Die gespeicherten Schlüssel konnten nicht gelesen werden.",
+  "Sign-in: {provider} accepts your key.": "Anmeldung: {provider} akzeptiert deinen Schlüssel.",
+  "Sign-in: {provider} answered with status {status}. Try again later, or check your key.": "Anmeldung: {provider} hat mit Status {status} geantwortet. Versuche es später erneut oder prüfe deinen Schlüssel.",
+  "Sign-in: {provider} answers, but does not say whether your key works.": "Anmeldung: {provider} antwortet, sagt aber nicht, ob dein Schlüssel funktioniert.",
+  "Sign-in: {provider} answers.": "Anmeldung: {provider} antwortet.",
+  "Sign-in: {provider} cannot be checked from here. Send a message to test it.": "Anmeldung: {provider} kann von hier aus nicht geprüft werden. Sende eine Nachricht, um es zu testen.",
+  "Sign-in: {provider} refused your key (status {status}). Run /keys set {id} to replace it.": "Anmeldung: {provider} hat deinen Schlüssel abgelehnt (Status {status}). Führe /keys set {id} aus, um ihn zu ersetzen."
+}

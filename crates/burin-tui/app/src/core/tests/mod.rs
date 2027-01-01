@@ -29,6 +29,7 @@ mod cancellation_disclosure;
 mod completion_judge_draft;
 mod consent_session_scope;
 mod custom_commands;
+mod doctor;
 mod final_reply;
 mod github_login_question;
 mod keybindings;
