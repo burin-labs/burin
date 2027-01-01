@@ -583,24 +583,31 @@ fn main() -> Result<()> {
     // Put fd 2 back before the terminal is handed over, so anything written
     // during or after teardown reaches the person rather than the pipe.
     drop(runtime_stderr);
-    ratatui::restore();
+    // The terminal may be the thing that closed, and then every write to it
+    // fails. `ratatui::restore` and `eprintln!` panic on that, which ended an
+    // ordinary quit in a crash, so nothing from here on may require it.
+    let _ = ratatui::try_restore();
+    let mut stderr = std::io::stderr();
     match result? {
         UiExit::Finished { skipped, resume } => {
             if let Some(skipped) = skipped {
-                eprintln!("burin: quit did not wait any longer; {skipped}.");
+                let _ = writeln!(stderr, "burin: quit did not wait any longer; {skipped}.");
             }
             if let Some(command) = resume {
                 #[cfg(not(windows))]
-                eprintln!("To resume this session:\n  {command}");
+                let _ = writeln!(stderr, "To resume this session:\n  {command}");
                 #[cfg(windows)]
-                eprintln!("To resume this session in PowerShell:\n  {command}");
+                let _ = writeln!(stderr, "To resume this session in PowerShell:\n  {command}");
             }
             // Cleanup still on the blocking pool must not hold the process open.
             runtime.shutdown_timeout(RUNTIME_SHUTDOWN_GRACE);
             Ok(())
         }
         UiExit::Forced => {
-            eprintln!("burin: forced quit; the session was not fully saved.");
+            let _ = writeln!(
+                stderr,
+                "burin: forced quit; the session was not fully saved."
+            );
             std::process::exit(130);
         }
     }
@@ -842,6 +849,8 @@ async fn run_ui(
     let (key_tx, key_rx) = mpsc::unbounded_channel();
     let input_pause = Arc::new(AtomicBool::new(false));
     spawn_hangup_watch(key_tx.clone());
+    // Weak, so this does not keep the channel open once the input thread ends.
+    let hangup_tx = key_tx.downgrade();
     spawn_input_thread(key_tx, input_pause.clone());
     let color_profile = startup.color_profile;
     let mut mouse_applied = startup.mouse_capture;
@@ -857,7 +866,16 @@ async fn run_ui(
                 set_mouse_capture(app.mouse_capture);
                 mouse_applied = app.mouse_capture;
             }
-            render_app(&mut terminal, app, color_profile)
+            let drawn = render_app(&mut terminal, app, color_profile);
+            if drawn.is_err() && !std::io::stdout().is_terminal() {
+                // The terminal closed under this frame. Quit as the hangup
+                // does; failing here would skip the rest of the quit.
+                if let Some(hangup_tx) = hangup_tx.upgrade() {
+                    let _ = hangup_tx.send(AppInput::TerminalClosed);
+                }
+                return Ok(());
+            }
+            drawn
         },
     )
     .await
