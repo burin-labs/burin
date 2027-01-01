@@ -2,7 +2,7 @@
 //  BurinFontSize.swift
 //  burin
 //
-//  Native text scaling. Metric values come from spec/design-metrics.json.
+//  Native text scaling. Sizes are in DesignMetrics.swift.
 //
 
 import BurinCore

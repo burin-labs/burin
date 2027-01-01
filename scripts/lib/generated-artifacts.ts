@@ -417,11 +417,6 @@ export const GENERATED_ARTIFACTS: GeneratedArtifactGroup[] = [
     checkJobLabel: "support-report",
   },
   {
-    generator: "scripts/generate-design-metrics.harn",
-    artifacts: ["Sources/BurinApp/Config/DesignSystem/DesignMetrics.generated.swift"],
-    checkJobLabel: "design-metrics",
-  },
-  {
     // Theme packs, rendered to Swift + Rust through the harn runtime.
     generator: "scripts/generate-theme-packs.harn",
     artifacts: [
