@@ -328,23 +328,6 @@ class DocumentModel: ObservableObject {
         if !diskReadFailed { startWatching() }
     }
 
-    nonisolated func cleanUp() {
-        // Called when document is no longer needed
-    }
-
-    func loadFile() async {
-        do {
-            let data = try readFile()
-            self.content = data
-            self.savedContent = data
-            self.isUntitledDraft = false
-            self.isDeletedOnDisk = false
-            self.conflict = nil
-        } catch {
-            self.lastError = "Failed to load file: \(error.localizedDescription)"
-        }
-    }
-
     /// Changes the text as one step. It is saved too if it had no unsaved edits
     /// and its file is as the document last read it.
     func change(_ edit: (String) throws -> String) rethrows -> ProjectFileEditor.Outcome {
