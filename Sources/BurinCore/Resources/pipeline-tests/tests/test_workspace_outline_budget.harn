@@ -32,6 +32,7 @@ import {
   host_fs_cache_stats,
   host_project_root_reset_cache,
 } from "../../pipelines/lib/host/workspace"
+import { GIT_NO_HELPER_OPTIONS } from "../../pipelines/lib/tools/run-policy-read-only"
 
 fn project_root_mocks(root: string) -> list<CapabilityFixture> {
   return [
@@ -827,9 +828,13 @@ pipeline test_git_inventory_accepts_untracked_only_source(harness: Harness) {
         {
           capabilities: project_root_mocks(root)
             + [
-              exec_stdout_mock_for_argv(["git", "ls-files", "-z", "--cached"], ""),
               exec_stdout_mock_for_argv(
-                ["git", "ls-files", "-z", "--others", "--exclude-standard"],
+                ["git"] + GIT_NO_HELPER_OPTIONS + ["ls-files", "-z", "--cached"],
+                "",
+              ),
+              exec_stdout_mock_for_argv(
+                ["git"] + GIT_NO_HELPER_OPTIONS
+                  + ["ls-files", "-z", "--others", "--exclude-standard"],
                 "src/new.swift\n",
               ),
             ],

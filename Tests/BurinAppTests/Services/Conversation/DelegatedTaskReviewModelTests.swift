@@ -8,6 +8,7 @@
 //
 
 import XCTest
+import BurinCore
 @testable import BurinApp
 
 @MainActor
@@ -162,6 +163,7 @@ final class DelegatedTaskReviewModelTests: XCTestCase {
     private func makeFeatureRepo(branch: String) async throws -> String {
         let path = tmpDir + "/repo-\(UUID().uuidString.prefix(6))"
         try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: path)
 
         try await runGit(["init", "-b", "main"], in: path)
         try await runGit(["config", "user.email", "burin-tests@example.com"], in: path)

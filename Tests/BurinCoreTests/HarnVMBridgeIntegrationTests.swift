@@ -464,7 +464,7 @@ final class HarnVMBridgeIntegrationTests: XCTestCase {
         let sourceFile = srcDir.appendingPathComponent("main.py")
         try "print('hi')\n".write(to: sourceFile, atomically: true, encoding: .utf8)
 
-        let scannedResult = await HarnHostlibScanner(projectRoot: projectRoot.path).scan()
+        let scannedResult = await scanTrusted(projectRoot.path)
         let scanResult = try XCTUnwrap(scannedResult)
         let runner = LightweightPipelineRunner(projectRoot: projectRoot.path, scanResult: scanResult)
         // This is a semantic subprocess integration, not a latency assertion.
@@ -504,7 +504,7 @@ final class HarnVMBridgeIntegrationTests: XCTestCase {
                 return {"name": name}
         """.write(to: sourceFile, atomically: true, encoding: .utf8)
 
-        let scannedResult = await HarnHostlibScanner(projectRoot: projectRoot.path).scan()
+        let scannedResult = await scanTrusted(projectRoot.path)
         let scanResult = try XCTUnwrap(scannedResult)
         var store = DirectoryMetadataStore.build(from: scanResult, mergeInto: nil)
         var sourceMeta = store.entries["src"] ?? DirectoryMetadata()
@@ -691,4 +691,9 @@ func writeTrustedHostDispatchManifest(at projectRoot: URL) throws {
         atomically: true,
         encoding: .utf8
     )
+}
+
+private func scanTrusted(_ root: String) async -> ScanResult? {
+    WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root)
+    return await HarnHostlibScanner(projectRoot: root).scan()
 }

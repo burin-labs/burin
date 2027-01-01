@@ -7,6 +7,7 @@
 //  invalidated when the file is saved or its content changes.
 //
 
+import BurinCore
 import Foundation
 
 /// Cached commit metadata from porcelain blame output
@@ -214,10 +215,8 @@ class GitBlameService: ObservableObject {
     // MARK: - Process
 
     private func runGit(_ arguments: [String], at workingDirectory: String) async -> String {
-        guard let executable = await Task.detached(priority: .userInitiated, operation: { WorkspaceGit.executable() }).value else { return "" }
-        let result = await GitService.runProcess(
-            executable: executable.path, arguments: arguments, workingDirectory: workingDirectory
-        )
+        guard await Task.detached(priority: .userInitiated, operation: { ProjectGit.isAvailable }).value else { return "" }
+        let result = await GitService.runGit(arguments, at: workingDirectory)
         return result.stdout
     }
 }

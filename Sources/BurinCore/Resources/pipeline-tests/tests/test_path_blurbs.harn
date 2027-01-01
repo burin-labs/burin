@@ -30,6 +30,7 @@ import {
   host_project_root_reset_cache,
 } from "../../pipelines/lib/host/workspace"
 import { resolve_auto_model_route } from "../../pipelines/lib/runtime/auto-model-ladder"
+import { GIT_NO_HELPER_OPTIONS } from "../../pipelines/lib/tools/run-policy-read-only"
 
 fn path_blurb_project_mocks(
   root: string,
@@ -860,7 +861,10 @@ pipeline test_background_reconciles_parent_and_child_across_pages(harness: Harne
             {
               capability: "process",
               method: "exec",
-              when: {mode: "argv", argv: ["git", "ls-files", "-z", "--cached"]},
+              when: {
+                mode: "argv",
+                argv: ["git"] + GIT_NO_HELPER_OPTIONS + ["ls-files", "-z", "--cached"],
+              },
               result: {exit_code: 0, stdout: "folder/child.txt\0"},
               repeat: true,
             },
@@ -869,7 +873,8 @@ pipeline test_background_reconciles_parent_and_child_across_pages(harness: Harne
               method: "exec",
               when: {
                 mode: "argv",
-                argv: ["git", "ls-files", "-z", "--others", "--exclude-standard"],
+                argv: ["git"] + GIT_NO_HELPER_OPTIONS
+                  + ["ls-files", "-z", "--others", "--exclude-standard"],
               },
               result: {exit_code: 0, stdout: ""},
               repeat: true,
@@ -877,14 +882,20 @@ pipeline test_background_reconciles_parent_and_child_across_pages(harness: Harne
             {
               capability: "process",
               method: "exec",
-              when: {mode: "argv", argv: ["git", "check-ignore", "--", "folder"]},
+              when: {
+                mode: "argv",
+                argv: ["git"] + GIT_NO_HELPER_OPTIONS + ["check-ignore", "--", "folder"],
+              },
               result: {exit_code: 1, stdout: ""},
               repeat: true,
             },
             {
               capability: "process",
               method: "exec",
-              when: {mode: "argv", argv: ["git", "check-ignore", "--", "folder/child.txt"]},
+              when: {
+                mode: "argv",
+                argv: ["git"] + GIT_NO_HELPER_OPTIONS + ["check-ignore", "--", "folder/child.txt"],
+              },
               result: {exit_code: 1, stdout: ""},
               repeat: true,
             },

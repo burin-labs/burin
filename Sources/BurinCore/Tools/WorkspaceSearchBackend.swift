@@ -53,13 +53,14 @@ struct WorkspaceSearchProcess {
     let workingDirectory: String
 
     func run(
-        executable: String, arguments: [String], standardInput: Data? = nil
+        executable: String, arguments: [String],
+        environment: [String: String] = ProcessInfo.processInfo.environment, standardInput: Data? = nil
     ) throws -> SubprocessDrainResult {
         try SubprocessDrain.run(
             executable: executable,
             arguments: arguments,
             currentDirectory: workingDirectory,
-            environment: ProcessInfo.processInfo.environment,
+            environment: environment,
             timeout: 20,
             standardInput: standardInput.map(SubprocessInput.data) ?? .nullDevice,
             drainQueueLabel: "burin.search.drain"

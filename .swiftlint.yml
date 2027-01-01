@@ -92,6 +92,16 @@ custom_rules:
       - string
     message: "Use ChildProcessLaunch.launch(_:lifetime:): it records the child so host exit stops it, and on Linux it clears the Dispatch signal mask that blocks SIGTERM."
     severity: error
+  project_git_only:
+    name: "Git in a project folder goes through ProjectGit"
+    included: "Sources/(BurinApp|BurinCore|LSPClient)/.*\\.swift"
+    excluded: "Sources/(BurinCore/Platform/(ProjectGit|GitExecutableResolver)|BurinApp/Services/(Environment/WorkspaceRepositoryMetadata|Onboarding/FirstRunDemoProject))\\.swift"
+    regex: 'GitExecutableResolver\s*\.\s*resolve|WorkspaceGit\s*\.\s*executable|/bin/git"|executable\w*\s*[:=]\s*"git"|\[\s*"git"\s*,'
+    excluded_match_kinds:
+      - comment
+      - doccomment
+    message: "Use ProjectGit.launch: until the folder is trusted it only reads, whatever the repository's configuration says."
+    severity: error
   no_print:
     name: "No print statements"
     regex: '\bprint\('

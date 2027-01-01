@@ -10,6 +10,7 @@
 // not read as "this repository is small".
 import { host_process_run } from "../host/process"
 import { host_file_exists } from "../host/workspace"
+import { GIT_NO_HELPER_OPTIONS } from "../tools/run-policy-read-only"
 import { workspace_runtime_path, workspace_skip_entry } from "./workspace-ignore"
 
 /**
@@ -438,7 +439,11 @@ pub fn git_inventory(
   if !host_file_exists(harness, git_dir) {
     return {paths: [], source: "walk_no_git", failure: "", complete: true, dropped: []}
   }
-  const tracked = git_paths(harness, root, ["git", "ls-files", "-z", "--cached"])
+  const tracked = git_paths(
+    harness,
+    root,
+    ["git"] + GIT_NO_HELPER_OPTIONS + ["ls-files", "-z", "--cached"],
+  )
   if !(tracked?.ran ?? false) {
     // Git is here and refused to answer: exec denied, git missing, non-zero
     // exit. The walk still produces an outline, but a shallower one than the
@@ -455,7 +460,7 @@ pub fn git_inventory(
   const untracked = git_paths(
     harness,
     root,
-    ["git", "ls-files", "-z", "--others", "--exclude-standard"],
+    ["git"] + GIT_NO_HELPER_OPTIONS + ["ls-files", "-z", "--others", "--exclude-standard"],
   )
   if len(tracked?.lines ?? []) == 0 && len(untracked?.lines ?? []) == 0 {
     // A new repository can have no tracked files. Only an empty read in both

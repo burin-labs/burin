@@ -164,15 +164,14 @@ public class CodebaseOnboarding {
 
     private func gitFilesByRecency(recent: Bool, limit: Int) -> [GitFileInfo] {
         // Get all tracked files with their last commit date
-        guard let gitPath = GitExecutableResolver.resolve() else {
-            return []
-        }
-        guard let result = try? SubprocessDrain.run(
-            executable: gitPath,
-            arguments: ["-C", projectRoot, "log", "--format=%H", "--diff-filter=ACMR",
-                        "--name-only", "-n", "200"],
+        guard let launch = ProjectGit.launch(
+            ["-C", projectRoot, "log", "--format=%H", "--diff-filter=ACMR", "--name-only", "-n", "200"],
+            at: projectRoot, trusted: WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot)
+        ), let result = try? SubprocessDrain.run(
+            executable: launch.executable,
+            arguments: launch.arguments,
             currentDirectory: nil,
-            environment: nil,
+            environment: launch.environment,
             timeout: nil,
             standardInput: .inherit,
             outputMode: .discardStderr

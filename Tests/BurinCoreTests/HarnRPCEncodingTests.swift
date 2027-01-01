@@ -195,8 +195,10 @@ final class HarnRPCEncodingTests: XCTestCase {
     func testOnlyAgentTurnsRequestWorkspaceCheckpoints() async throws {
         // A checkpoint walks the whole workspace before the prompt runs, about
         // 5 s on a large project. Each learning-view memory read paid it.
-        for tracks in [false, true] {
+        // It also writes to the folder's Git store, so it waits for trust.
+        for (tracks, trusted) in [(false, true), (true, true), (true, false)] {
             let files = try makeFakeHarnFiles(for: self, prefix: "harn-checkpoint-opt-in-")
+            WorkspaceTrustStore.shared.setTrustLevel(trusted ? .trusted : .untrusted, forProjectRoot: files.directory.path)
             let vm = makeHarnTestBridge(
                 binaryPath: "/usr/bin/python3",
                 config: HarnVMConfig(
@@ -209,7 +211,7 @@ final class HarnRPCEncodingTests: XCTestCase {
             try await vm.start(pipelinePath: files.pipeline.path, task: "test", projectRoot: files.directory.path)
             let request = try XCTUnwrap(readJSONRPCRequest(in: files.log, method: "session/new"))
             let params = try XCTUnwrap(request["params"] as? [String: Any])
-            XCTAssertEqual(params["workspaceCheckpoint"] as? Bool, tracks)
+            XCTAssertEqual(params["workspaceCheckpoint"] as? Bool, tracks && trusted)
             vm.cancel()
             _ = await vm.waitForExit()
         }
@@ -218,6 +220,7 @@ final class HarnRPCEncodingTests: XCTestCase {
 
     func testStartDeclaresExactGrantedSessionEnvironment() async throws {
         let files = try makeFakeHarnFiles(for: self, prefix: "harn-environment-policy-")
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: files.directory.path)
 
         let environment = [
             "BURIN_FAKE_HARN_LOG": files.log.path,
