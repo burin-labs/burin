@@ -329,9 +329,11 @@ final class ProjectFileTests: XCTestCase {
             XCTAssertEqual(read(root + "/real.txt"), path)
         }
     }
+}
 
-    // MARK: - One reading of the path
+// MARK: - One reading of the path
 
+extension ProjectFileTests {
     private func makeHost(withExecutor: Bool, trash: (@Sendable (URL) throws -> Void)? = nil) -> HarnHostServer {
         let environment = MinimalAgentEnvironment(projectRoot: root)
         if withExecutor {
