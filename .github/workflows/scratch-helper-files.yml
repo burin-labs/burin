@@ -1,0 +1,58 @@
+name: Scratch helper files
+
+# Temporary. Runs one new suite with the changed pipelines and with main's.
+
+on:
+  push:
+    branches: [scratch/helper-files]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  suite:
+    name: Helper suite on ${{ matrix.code }}
+    if: github.repository == 'burin-labs/burin'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - code: the change
+            commit: HEAD
+          - code: main
+            commit: 5619740c8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Put the chosen pipelines under the suite
+        run: |
+          git checkout ${{ matrix.commit }} -- Sources
+          git diff --stat HEAD
+      - name: Install the pinned toolchain
+        working-directory: crates/burin-tui
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/burin-tui/target
+          key: rust-tests-${{ runner.os }}-${{ hashFiles('crates/burin-tui/Cargo.lock', 'crates/burin-tui/rust-toolchain.toml') }}
+          restore-keys: rust-tests-${{ runner.os }}-
+      - name: Check the format
+        working-directory: crates/burin-tui
+        run: cargo fmt --all --check
+      - name: Install what the tests start
+        run: |
+          python3 -m pip install --user --break-system-packages 'pytest>=8'
+          ./scripts/fetch-harn.sh
+      - name: Run the suite
+        run: make test ARGS="--workspace --no-fail-fast --test helper_agents_use_files"
