@@ -3993,9 +3993,3 @@
 "Stop Reply" = "답변 중지";
 "%@ is open with unsaved changes" = "%1$@이(가) 저장되지 않은 변경 사항이 있는 상태로 열려 있습니다";
 "Choose another name or folder, or cancel and save that file first." = "다른 이름이나 폴더를 선택하거나, 취소하고 해당 파일을 먼저 저장하세요.";
-"Burin could not tell whether the goal was met." = "Burin이 목표 달성 여부를 확인하지 못했습니다.";
-"Goal met." = "목표를 달성했습니다.";
-"Goal not met." = "목표를 달성하지 못했습니다.";
-"Goal not met: %lld of %lld requirements." = "목표를 달성하지 못했습니다: 요구 사항 %2$lld개 중 %1$lld개.";
-"Goal partly met." = "목표를 일부 달성했습니다.";
-"Goal partly met: %lld of %lld requirements." = "목표를 일부 달성했습니다: 요구 사항 %2$lld개 중 %1$lld개.";

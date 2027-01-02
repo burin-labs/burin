@@ -190,16 +190,6 @@ extension L10n {
         static func noticeAccessibility(_ text: String) -> String {
             String(localized: "Notice: \(text)")
         }
-        static let goalMet = String(localized: "Goal met.")
-        static let goalPartlyMet = String(localized: "Goal partly met.")
-        static func goalPartlyMetCount(_ met: Int, of required: Int) -> String {
-            String(localized: "Goal partly met: \(met) of \(required) requirements.")
-        }
-        static let goalNotMet = String(localized: "Goal not met.")
-        static func goalNotMetCount(_ met: Int, of required: Int) -> String {
-            String(localized: "Goal not met: \(met) of \(required) requirements.")
-        }
-        static let goalUnclear = String(localized: "Burin could not tell whether the goal was met.")
         static func step(_ current: Int) -> String { String(localized: "Step \(current)") }
         static func fill(_ completed: Int, _ total: Int) -> String { String(localized: "Fill \(completed)/\(total)") }
         static func rejected(_ count: Int) -> String { String(localized: "\(count) rejected") }

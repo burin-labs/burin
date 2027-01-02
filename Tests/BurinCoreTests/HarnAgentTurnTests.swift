@@ -34,7 +34,6 @@ final class HarnAgentTurnTests: XCTestCase {
         release.continuation.finish()
         let receipt = try await task.value
         XCTAssertTrue(receipt.completedNaturally)
-        XCTAssertEqual(receipt.goalOutcome?["kind"]?.stringValue, "not_achieved")
         XCTAssertEqual(receipt.promptStopReason, "end_turn")
     }
 
@@ -494,7 +493,6 @@ extension HarnAgentTurnTests {
                 pipelinePath: fixture.pipeline.path, task: task, projectRoot: fixture.root.path
             ))
             XCTAssertTrue(receipt.completedNaturally)
-            XCTAssertEqual(receipt.goalOutcome?["kind"]?.stringValue, "not_achieved")
             XCTAssertTrue(fixture.turn.bridge.isReusable)
             XCTAssertNil(fixture.turn.bridge.onRequest)
             XCTAssertNil(fixture.turn.bridge.onNotification)
