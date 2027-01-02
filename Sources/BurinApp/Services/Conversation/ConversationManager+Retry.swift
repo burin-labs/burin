@@ -87,7 +87,7 @@ extension ConversationManager {
         updateContextUsage()
     }
 
-    private func markUnsent(_ entryID: UUID) {
+    func markUnsent(_ entryID: UUID) {
         tree.updateEntry(id: entryID) {
             $0.isUnsent = true
             $0.historyAnchor = nil

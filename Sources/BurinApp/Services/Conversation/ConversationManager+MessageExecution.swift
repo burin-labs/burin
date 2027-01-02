@@ -71,6 +71,16 @@ extension ConversationManager {
         isCancelling = false
         reportTurnAdmission(true)
         let stored = await saveBeforeTurn(userEntry)
+        // Stop can interrupt preparation before the turn has a chance to
+        // store the message. Only the original chat can offer to send it again.
+        defer {
+            if !stored && !ownsExecution(staged) && staged.projectRoot == projectRoot
+                && staged.conversationID == draftConversationID && !isBeingDeleted,
+               let entry = tree.nodes[userEntry.id]?.entry, entry.origin == .ideUser,
+               entry.historyAnchor == nil, entry.callerMessageId == nil {
+                markUnsent(userEntry.id)
+            }
+        }
         guard ownsExecution(staged) else { return }
         let siblingProjectReminders = await siblingProjectIndexService.reminders(
             forMessage: text,

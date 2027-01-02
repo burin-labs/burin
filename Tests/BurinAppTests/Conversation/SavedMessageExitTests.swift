@@ -101,6 +101,34 @@ extension TwoProjectsTests {
         try await assertTheNextMessageWorks(after: ["An earlier question", "Keep me"], in: pane)
     }
 
+    func testStopDuringARefusedSaveOffersOneRetry() async throws {
+        let pane = try await paneWithARunningProcess()
+        let release = try holdTheStore(of: pane, beforeRelease: """
+            CREATE TRIGGER reject_message BEFORE INSERT ON session_events
+            WHEN NEW.actor = 'user' BEGIN SELECT RAISE(ABORT, 'The store refused the message'); END
+            """)
+        startTurn("Keep me", in: pane)
+        try await waitUntil("the message on screen") { pane.questions.last == "Keep me" }
+        let sending = try XCTUnwrap(pane.manager.agentTask)
+        await settle(0.3)
+        pane.manager.cancelCurrentOperation()
+        release()
+        await sending.value
+        XCTAssertEqual(try sessions(holding: "Keep me", in: pane), [])
+        let entry = try XCTUnwrap(pane.manager.entries.last { $0.kind == .userMessage })
+        XCTAssertEqual(pane.manager.missingReply(to: entry), L10n.Chat.notSent)
+        XCTAssertEqual(pane.manager.entries.filter { pane.manager.canRetry($0) }.map(\.id), [entry.id])
+        let reset = try holdTheStore(of: pane, beforeRelease: "DROP TRIGGER reject_message")
+        reset()
+        pane.manager.retryLastResponse()
+        try await waitUntil("the reply") { !pane.manager.isProcessing }
+        try assertAnswered(in: pane)
+        XCTAssertEqual(pane.questions, ["An earlier question", "Keep me"])
+        try assertStoredOnce("Keep me", in: pane)
+        try await reopenTheChat(in: pane)
+        try assertStoredOnce("Keep me", in: pane)
+    }
+
     /// Nothing is left for Retry to answer, so the message has to be sent anew.
     func testASavedMessageWhoseChatIsGoneIsSentAgain() async throws {
         let pane = try await paneWithARunningProcess()
@@ -360,7 +388,7 @@ extension TwoProjectsTests {
     }
 
     /// Nothing can be written until the returned closure runs.
-    private func holdTheStore(of pane: Pane) throws -> () -> Void {
+    private func holdTheStore(of pane: Pane, beforeRelease: String? = nil) throws -> () -> Void {
         var database: OpaquePointer?
         let path = HarnCanonicalSessionStore(projectRoot: pane.folder).databaseURL.path
         try requireInside(pane.folder, path)
@@ -368,6 +396,9 @@ extension TwoProjectsTests {
         sqlite3_busy_timeout(database, 5000)
         XCTAssertEqual(sqlite3_exec(database, "BEGIN IMMEDIATE", nil, nil, nil), SQLITE_OK)
         return {
+            if let beforeRelease {
+                XCTAssertEqual(sqlite3_exec(database, beforeRelease, nil, nil, nil), SQLITE_OK)
+            }
             XCTAssertEqual(sqlite3_exec(database, "COMMIT", nil, nil, nil), SQLITE_OK)
             sqlite3_close(database)
         }
