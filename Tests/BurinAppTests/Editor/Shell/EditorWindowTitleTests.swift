@@ -88,6 +88,19 @@ final class EditorWindowTitleTests: XCTestCase {
         XCTAssertFalse(first.shown.contains(true))
     }
 
+    func testSplittingAnEditorAndClosingAHalfLeavesTheTitleBarAlone() throws {
+        let window = openedWindow()
+        open("one.txt")
+        let title = "\(project.lastPathComponent) \u{2014} one.txt"
+        expectTitle(title, in: window, "opening a file")
+        let split = opened[0].splitState
+        for step in ["splitting", "closing a half"] {
+            if split.isSplit { split.closePane(split.focusedPane) } else { split.split(direction: .horizontal) }
+            expectTitle(title, in: window, step)
+            XCTAssertTrue(window.titlebarAppearsTransparent, step)
+        }
+    }
+
     /// A project takes a while to open, and its last tabs come back at the end.
     func testAFileOpenedMeanwhileStaysInFrontOfTheRestoredTabs() throws {
         let name = project.lastPathComponent
