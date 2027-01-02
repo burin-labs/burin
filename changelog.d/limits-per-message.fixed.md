@@ -1,0 +1,1 @@
+- **Limits say what they count.** When a reply stops at the token or time limit, Burin now says that the limit is for one message. It used to call it a session limit, though each message starts again from zero.

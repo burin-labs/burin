@@ -46,6 +46,7 @@ pub(super) fn agent_args() -> AgentArgs {
         branch_from: None,
         prompt_edits: None,
         live_after: None,
+        remove_unused_copies: false,
         require_tool_call_events: false,
         control_events: None,
         control_socket: None,

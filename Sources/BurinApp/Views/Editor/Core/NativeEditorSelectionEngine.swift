@@ -260,12 +260,12 @@ enum NativeEditorSelectionEngine {
     }
 
     static func replacementPlan(
-        in text: String,
+        textLength: Int,
         selections: [NSRange],
-        replacements: [String]
+        replacements: [String],
+        endings: [(after: Int, selected: Int)] = []
     ) -> NativeEditorReplacementPlan? {
-        let nsText = text as NSString
-        let ranges = normalizedRanges(selections, textLength: nsText.length)
+        let ranges = normalizedRanges(selections, textLength: textLength)
         guard !ranges.isEmpty, !replacements.isEmpty else { return nil }
 
         let replacementStrings: [String]
@@ -277,10 +277,11 @@ enum NativeEditorSelectionEngine {
 
         var delta = 0
         var resultingSelections: [NSRange] = []
-        for (range, replacement) in zip(ranges, replacementStrings) {
+        for (index, (range, replacement)) in zip(ranges, replacementStrings).enumerated() {
             let replacementLength = (replacement as NSString).length
-            let location = range.location + delta + replacementLength
-            resultingSelections.append(NSRange(location: location, length: 0))
+            let ending = endings.indices.contains(index) ? endings[index] : (after: 0, selected: 0)
+            let location = range.location + delta + replacementLength - ending.after - ending.selected
+            resultingSelections.append(NSRange(location: location, length: ending.selected))
             delta += replacementLength - range.length
         }
 
@@ -289,7 +290,7 @@ enum NativeEditorSelectionEngine {
         }
         return NativeEditorReplacementPlan(
             operations: operations,
-            resultingSelections: normalizedRanges(resultingSelections, textLength: nsText.length + delta)
+            resultingSelections: normalizedRanges(resultingSelections, textLength: textLength + delta)
         )
     }
 
@@ -298,7 +299,7 @@ enum NativeEditorSelectionEngine {
         selections: [NSRange],
         replacements: [String]
     ) -> (text: String, selections: [NSRange]) {
-        guard let plan = replacementPlan(in: text, selections: selections, replacements: replacements) else {
+        guard let plan = replacementPlan(textLength: text.utf16.count, selections: selections, replacements: replacements) else {
             return (text, selections)
         }
         let mutable = NSMutableString(string: text)

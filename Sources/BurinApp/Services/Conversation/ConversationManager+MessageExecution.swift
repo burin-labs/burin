@@ -89,9 +89,7 @@ extension ConversationManager {
         sitrepCard = nil
         PendingEditsManager.shared.beginReviewTurn()
 
-        let handoffReminders = pendingHandoffReminders
-        pendingHandoffReminders = []
-        let preSessionReminders = hookReminders + handoffReminders + siblingProjectReminders
+        let preSessionReminders = hookReminders + siblingProjectReminders
 
         agentTask = Task {
             // Host reminders flow into the next VM start via

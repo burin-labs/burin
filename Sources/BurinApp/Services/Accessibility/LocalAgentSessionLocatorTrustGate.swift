@@ -2,19 +2,7 @@
 //  LocalAgentSessionLocatorTrustGate.swift
 //  burin
 //
-//  F4 mitigation. A burin://session/<id>?server=<url>&token=<api_key>
-//  URL handed to the OS by any browser, mail client, or chat app would
-//  otherwise silently re-aim the attach window at the supplied server
-//  with the supplied bearer token. Confirm with the user before adopting
-//  any locator that isn't a plain loopback handoff.
-//
-//  Trust rules:
-//    * No `server=` AND no `token=`  → no confirmation needed.
-//    * `server=` resolves to loopback (localhost / 127.x / ::1) AND no
-//      `token=` is present → no confirmation needed (the attach window's
-//      own UI is the trust boundary at that point).
-//    * Otherwise (off-loopback server, or any token at all) → modal
-//      "Connect to <host>? It will receive your code and prompts."
+//  Asks before a link connects Burin to a server.
 //
 
 import Foundation
@@ -24,32 +12,14 @@ import BurinCore
 @MainActor
 enum LocalAgentSessionLocatorTrustGate {
 
-    /// Returns true if the locator should require user confirmation before
-    /// the attach window adopts it.
+    /// A link that names a server or carries a token. Without either it only
+    /// shows a session on the server already set.
     nonisolated static func requiresConfirmation(_ locator: LocalAgentSessionLocator) -> Bool {
-        // Any token at all = require confirmation. The token gives whoever
-        // built the URL the ability to drive the host's API on behalf of
-        // the user, so a deeplink that carries one is always a credential
-        // handoff worth confirming.
-        if let token = locator.apiKey, !token.isEmpty {
-            return true
-        }
-        guard let server = locator.serverURL else {
-            // No server override → adopting locator just focuses a session
-            // on the user's already-configured server. Safe.
-            return false
-        }
-        return !Self.isLoopbackHost(server.host)
+        locator.serverURL != nil || locator.apiKey?.isEmpty == false
     }
 
-    /// Show a modal sheet asking the user whether to adopt the locator. The
-    /// completion handler is invoked on the main actor with the user's
-    /// decision. The modal is intentionally synchronous (NSAlert.runModal)
-    /// because it gates a security-relevant action.
-    static func confirm(
-        locator: LocalAgentSessionLocator,
-        completion: @escaping @MainActor (Bool) -> Void
-    ) {
+    /// Asks the person whether to connect, and waits for the answer.
+    static func confirm(locator: LocalAgentSessionLocator) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = String(localized: "Connect to this Burin server?")
@@ -73,8 +43,7 @@ enum LocalAgentSessionLocatorTrustGate {
         alert.addButton(withTitle: String(localized: "Connect"))
         alert.addButton(withTitle: String(localized: "Cancel"))
 
-        let response = alert.runModal()
-        completion(response == .alertFirstButtonReturn)
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     /// Loopback host detection — accepts the common spellings the OS may

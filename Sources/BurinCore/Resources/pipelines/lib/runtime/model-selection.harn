@@ -382,7 +382,7 @@ fn apply_default_if_missing(options: dict, key: string, value: unknown) -> dict 
  * Harn owns provider-specific translation of `reasoning_policy` into
  * `thinking` / `reasoning_effort` / `/no_think`. Burin only supplies the
  * workflow role and scale:
- * - structured planner/research/synthesis turns default reasoning off;
+ * - structured planner/synthesis turns default reasoning off;
  * - coding execute/repair turns use Harn's provider-aware auto policy.
  *
  * Explicit `thinking` or `reasoning_effort` still wins inside Harn.
@@ -394,10 +394,7 @@ pub fn apply_model_role_defaults(
 ) -> dict {
   let merged = options ?? {}
   const normalized = (role ?? "agent").trim().lower()
-  if normalized == "planner" || normalized == "planner_synthesis"
-    || normalized == "research"
-    || normalized == "research_synthesis"
-    || normalized == "summarize" {
+  if normalized == "planner" || normalized == "planner_synthesis" || normalized == "summarize" {
     merged = apply_default_if_missing(merged, "reasoning_policy", "off")
     merged = apply_default_if_missing(merged, "reasoning_task", "summarize")
     merged = apply_default_if_missing(merged, "reasoning_scale", "small")

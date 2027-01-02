@@ -28,6 +28,8 @@
 "See what agents were allowed to do in this project." = "See what agents were allowed to do in this project.";
 "Show in sidebar" = "Show in sidebar";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks.";
+"Use your GitHub login for gh commands" = "Use your GitHub login for gh commands";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats.";
 "When you rewind to a message" = "When you rewind to a message";
 "\"Hello, \\(name)!\"" = "\"Hello, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -1546,7 +1548,7 @@
 "Instructions" = "Instructions";
 "Intent" = "Intent";
 "Interaction" = "Interaction";
-"Interval" = "Interval";
+"Longest wait" = "Longest wait";
 "Invalid" = "Invalid";
 "Invalid GitHub API URL" = "Invalid GitHub API URL";
 "Invalid HITL MCP response payload." = "Invalid HITL MCP response payload.";
@@ -1868,7 +1870,6 @@
 "No conversation yet" = "No conversation yet";
 "No crystallization bundles" = "No crystallization bundles";
 "No custom themes imported yet." = "No custom themes imported yet.";
-"No debug session" = "No debug session";
 "No definition found" = "No definition found";
 "No delegated tasks" = "No delegated tasks";
 "No diagnostics" = "No diagnostics";
@@ -2031,7 +2032,7 @@
 "Ollama performance" = "Ollama performance";
 "Omitted" = "Omitted";
 "On" = "On";
-"On a timer" = "On a timer";
+"While typing" = "While typing";
 "On another computer" = "On another computer";
 "On this Mac" = "On this Mac";
 "On this Mac only" = "On this Mac only";
@@ -2850,7 +2851,6 @@
 "Session transcript format:" = "Session transcript format:";
 "Session tree" = "Session tree";
 "Sessions" = "Sessions";
-"Set breakpoints in the gutter,\nthen run a debug configuration" = "Set breakpoints in the gutter,\nthen run a debug configuration";
 "Set or clear a breakpoint" = "Set or clear a breakpoint";
 "Set the active canvas color to %@" = "Set the active canvas color to %1$@";
 "Settings" = "Settings";
@@ -3217,7 +3217,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "This model is active, but Burin couldn't save it for future sessions: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Recorded runs stay. Replies still running in this project will be stopped." = "This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Recorded runs stay. Replies still running in this project will be stopped.";
 "This persona produces no typed handoffs." = "This persona produces no typed handoffs.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "This project recommends extensions (%1$lld): %2$@. Open Extensions → Marketplace to review.";
@@ -3906,9 +3906,16 @@
 "Model call" = "Model call";
 "No call ran live, so there are no new answers to compare." = "No call ran live, so there are no new answers to compare.";
 "Close the new run form" = "Close the new run form";
+"Recorded runs" = "Recorded runs";
+"Delete run" = "Delete run";
+"Delete this run?" = "Delete this run?";
+"This can't be undone." = "This can't be undone.";
+"This run isn't in Burin's folder for this project, so Burin didn't delete it." = "This run isn't in Burin's folder for this project, so Burin didn't delete it.";
+"Show Runs and Debugger" = "Show Runs and Debugger";
 "See every call, edit its prompt text, and replay with your edits." = "See every call, edit its prompt text, and replay with your edits.";
 "Click prompt text below to edit it." = "Click prompt text below to edit it.";
 "Open run" = "Open run";
+"This run is still going. Refresh the list once it has ended." = "This run is still going. Refresh the list once it has ended.";
 "This run has no model calls." = "This run has no model calls.";
 "Call details" = "Call details";
 "%lld prompt files" = "%lld prompt files";

@@ -21,7 +21,7 @@ final class SeveralCaretsTests: XCTestCase {
     }
 
     func testEveryLetterGoesToEveryPlace() throws {
-        try open("foo one\nfoo two\nfoo three\n")
+        try open("foo one\nfoo two\nfoo three\n", file: "Makefile")
         textView.setSelectedRange(NSRange(location: 1, length: 0))
         perform(.selectAllOccurrences)
         type("bar")
@@ -100,6 +100,126 @@ final class SeveralCaretsTests: XCTestCase {
             XCTAssertTrue(textView.extraCarets.isEmpty, name)
             XCTAssertEqual(textView.subviews.filter { $0 is NSTextInsertionIndicator }.count, 0, name)
         }
+    }
+
+    func testTabUsesTheIndentOfTheFile() throws {
+        for (file, text, expected, why) in [
+            ("a.swift", "a\n  b\n|c\n", "a\n  b\n  |c\n", "two spaces"),
+            ("a.swift", "a\n    b\na\n    b\n      |c\n", "a\n    b\na\n    b\n        |c\n", "to the next step"),
+            ("a.swift", "a\n  b\nlet c =|\n", "a\n  b\nlet c =  |\n", "after text"),
+            ("a.go", "a\n\tb\n|c\n", "a\n\tb\n\t|c\n", "a file with tabs"),
+            ("Makefile", "all:\n|a\n  b\n", "all:\n\t|a\n  b\n", "a Makefile"),
+            ("a.tsv", "a|\n", "a\t|\n", "a table"),
+            ("a.go", "a\n|b\n", "a\n\t|b\n", "a new Go file")
+        ] {
+            try open(text.replacingOccurrences(of: "|", with: ""), file: file)
+            textView.setSelectedRange(NSRange(location: (text as NSString).range(of: "|").location, length: 0))
+            let before = textView.string
+            textView.doCommand(by: #selector(NSResponder.insertTab(_:)))
+            XCTAssertEqual(textView.string, expected.replacingOccurrences(of: "|", with: ""), why)
+            XCTAssertEqual(carets, [(expected as NSString).range(of: "|").location], why)
+            textView.undo(nil)
+            XCTAssertEqual(textView.string, before, "one step, \(why)")
+        }
+
+        try open("a\n  b\na\n  b\n c\n", file: "a.swift")
+        textView.setBurinSelectedRanges([NSRange(location: 0, length: 0), NSRange(location: 13, length: 0)])
+        textView.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertEqual(textView.string, "  a\n  b\na\n  b\n  c\n", "each caret to its own next step")
+
+        try open("all:\n\ta\n  b\n  c\n", file: "Makefile")
+        textView.selectAll(nil)
+        perform(.outdentLines)
+        XCTAssertEqual(textView.string, "all:\na\nb\nc\n", "spaces go too where Tab adds a tab character")
+    }
+
+    func testReturnKeepsTheIndent() throws {
+        for (file, text, expected, caret) in [
+            ("a.swift", "    let a = 1|", "    let a = 1\n    |", "keeps it"),
+            ("a.swift", "  if a {|\n    b\n  }\n", "  if a {\n    |\n    b\n  }\n", "a step further"),
+            ("a.swift", "  f {|}\n    b\n", "  f {\n    |\n  }\n    b\n", "between a pair"),
+            ("a.go", "\tif a {|}\n\t\tb\n", "\tif a {\n\t\t|\n\t}\n\t\tb\n", "with tabs"),
+            ("a.go", "func a() {|}\n", "func a() {\n\t|\n}\n", "a new Go file"),
+            ("a.py", "  if a:|\n    b\n", "  if a:\n    |\n    b\n", "Python"),
+            ("a.swift", "  case a:|\n    b\n", "  case a:\n  |\n    b\n", "not Python"),
+            ("a.txt", "  one (|)", "  one (\n  |)", "plain text"),
+            ("a.md", "  - one:|", "  - one:\n  |", "Markdown"),
+            ("a.swift", "ab  |cd\n", "ab  \n|cd\n", "no indent")
+        ] {
+            try open(text.replacingOccurrences(of: "|", with: ""), file: file)
+            textView.setSelectedRange(NSRange(location: (text as NSString).range(of: "|").location, length: 0))
+            let before = textView.string
+            textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            XCTAssertEqual(textView.string, expected.replacingOccurrences(of: "|", with: ""), caret)
+            XCTAssertEqual(carets, [(expected as NSString).range(of: "|").location], caret)
+            textView.undo(nil)
+            XCTAssertEqual(textView.string, before, "one step, \(caret)")
+        }
+
+        try open("  a {}\n  b {}\n    c\n", file: "a.swift")
+        textView.setBurinSelectedRanges([NSRange(location: 5, length: 0), NSRange(location: 12, length: 0)])
+        textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        type("xy")
+        XCTAssertEqual(textView.string, "  a {\n    xy\n  }\n  b {\n    xy\n  }\n    c\n")
+    }
+
+    /// `|` is the caret, or both ends of the selection. `<` is Delete.
+    func testBracketsAndQuotesComeInPairs() throws {
+        let long = String(repeating: "a ", count: 5001)
+        for (file, text, keys, expected, why) in [
+            ("a.js", "\(long)|", "(", "\(long)(|", "a very long line"),
+            ("a.swift", "f|", "(", "f(|)", "a pair"),
+            ("a.swift", "f|", "(a)", "f(a)|", "steps over the closing one"),
+            ("a.swift", "f((a|)", ")", "f((a)|)", "the line needs this one"),
+            ("a.swift", "f|a", "(", "f(|a", "before a letter"),
+            ("a.swift", "(|)", "[", "([|])", "before a closing bracket"),
+            ("a.swift", "let a = |", "\"b\"", "let a = \"b\"|", "a string"),
+            ("a.swift", "let a = \"b |\"", "'", "let a = \"b '|\"", "in a string"),
+            ("a.swift", "don|", "'", "don'|", "after a letter"),
+            ("a.swift", "// see |", "\"", "// see \"|", "in a comment"),
+            ("a.swift", "f(|)", "<", "f|", "deletes both"),
+            ("a.swift", "f(|a)", "<", "f|a)", "not empty"),
+            ("a.swift", "a |b c| d", "(", "a (|b c|) d", "wraps"),
+            ("a.swift", "a |b| d", "\"", "a \"|b|\" d", "wraps in quotes"),
+            ("a.rs", "&|", "'", "&'|", "a lifetime"),
+            ("a.txt", "f |", "(\"", "f (\"|", "plain text"),
+            ("a.md", "f |", "(\"", "f (\"|", "Markdown")
+        ] {
+            let ends = text.utf16.enumerated().filter { $0.element == 0x7C }.map(\.offset)
+            try open(text.replacingOccurrences(of: "|", with: ""), file: file)
+            textView.setSelectedRange(NSRange(location: ends[0], length: ends.count == 2 ? ends[1] - ends[0] - 1 : 0))
+            for key in keys { if key == "<" { textView.deleteBackward(nil) } else { type(String(key)) } }
+            let selection = textView.selectedRange(), shown = NSMutableString(string: textView.string)
+            if selection.length > 0 { shown.insert("|", at: NSMaxRange(selection)) }
+            shown.insert("|", at: selection.location)
+            XCTAssertEqual(shown as String, expected, "\(why), \(file)")
+            XCTAssertEqual(document.content, textView.string, why)
+        }
+    }
+
+    func testPairsAtEveryCaretAreOneStep() throws {
+        try open("a\nb\n", file: "a.swift")
+        textView.setBurinSelectedRanges([NSRange(location: 1, length: 0), NSRange(location: 3, length: 0)])
+        type("(")
+        XCTAssertEqual(textView.string, "a()\nb()\n")
+        textView.undo(nil)
+        XCTAssertEqual(textView.string, "a\nb\n")
+        textView.redo(nil)
+        textView.setBurinSelectedRanges([NSRange(location: 2, length: 0), NSRange(location: 6, length: 0)])
+        textView.deleteBackward(nil)
+        XCTAssertEqual(textView.string, "a\nb\n")
+        XCTAssertEqual(carets, [1, 3])
+    }
+
+    func testPairsCanBeTurnedOff() throws {
+        let key = "burin_autoCloseBrackets"
+        let old = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(old, forKey: key) }
+        UserDefaults.standard.set(false, forKey: key)
+        try open("f", file: "a.swift")
+        textView.setSelectedRange(NSRange(location: 1, length: 0))
+        type("(")
+        XCTAssertEqual(textView.string, "f(")
     }
 
     /// What works at one place only goes back to one caret first.
@@ -206,10 +326,10 @@ final class SeveralCaretsTests: XCTestCase {
         XCTAssertEqual(textView.editorCoordinator?.perform(action, in: textView), true)
     }
 
-    private func open(_ text: String) throws {
+    private func open(_ text: String, file: String = "carets.txt") throws {
         document?.stopWatching()
         window?.close()
-        document = DocumentModel(filePath: "/nonexistent/carets.txt")
+        document = DocumentModel(filePath: "/nonexistent/" + file)
         document.change(to: text, basedOn: document.content)
         hosting = NSHostingView(rootView: NativeCodeEditorView(
             text: .constant(text),
@@ -218,6 +338,7 @@ final class SeveralCaretsTests: XCTestCase {
             textColor: .labelColor,
             backgroundColor: .textBackgroundColor,
             language: "txt",
+            filePath: document.filePath,
             diagnostics: [],
             foldRanges: [],
             foldedLines: [],

@@ -28,6 +28,8 @@
 "See what agents were allowed to do in this project." = "查看智能体在此项目中获准执行的操作。";
 "Show in sidebar" = "在边栏中显示";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "显示回退会恢复哪些文件并先询问，或直接回退。如果回退会保留某个文件或无法撤销某些操作，仍会询问。";
+"Use your GitHub login for gh commands" = "为 gh 命令使用你的 GitHub 登录";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "只读的 gh 命令（例如列出 issue）将可以查看你的私有仓库。仅限受信任的文件夹。开启后从你的下一条消息起生效。关闭后立即失效，已打开的聊天也一样。";
 "When you rewind to a message" = "回退到某条消息时";
 "\"Hello, \\(name)!\"" = "\"Hello, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -1546,7 +1548,7 @@
 "Instructions" = "说明";
 "Intent" = "意图";
 "Interaction" = "交互";
-"Interval" = "间隔";
+"Longest wait" = "最长等待时间";
 "Invalid" = "无效";
 "Invalid GitHub API URL" = "无效的 GitHub API URL";
 "Invalid HITL MCP response payload." = "无效的 HITL MCP 响应载荷。";
@@ -1868,7 +1870,6 @@
 "No conversation yet" = "暂无对话";
 "No crystallization bundles" = "暂无结晶捆绑包";
 "No custom themes imported yet." = "尚未导入自定义主题。";
-"No debug session" = "无调试会话";
 "No definition found" = "未找到定义";
 "No delegated tasks" = "暂无委派任务";
 "No diagnostics" = "没有诊断信息";
@@ -2031,7 +2032,7 @@
 "Ollama performance" = "Ollama 性能";
 "Omitted" = "已省略";
 "On" = "开";
-"On a timer" = "按定时器";
+"While typing" = "输入时";
 "On another computer" = "在另一台电脑上";
 "On this Mac" = "在此 Mac 上";
 "On this Mac only" = "仅在此 Mac 上";
@@ -2850,7 +2851,6 @@
 "Session transcript format:" = "会话记录格式：";
 "Session tree" = "会话树";
 "Sessions" = "会话";
-"Set breakpoints in the gutter,\nthen run a debug configuration" = "在边栏设置断点，\n然后运行调试配置";
 "Set or clear a breakpoint" = "设置或清除断点";
 "Set the active canvas color to %@" = "将当前画布颜色设置为 %1$@";
 "Settings" = "设置";
@@ -3217,7 +3217,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "此模型选择和已保存的 API 密钥会与 Burin 终端以及这台 Mac 上的无头运行共享。";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "此模型当前处于活动状态，但 Burin 无法将其保存以供将来会话使用：%1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "此模型在这台 Mac 上运行。不会向提供方发送任何内容，也没有按令牌计费。";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "这将从此 Mac 上永久移除此项目保存的会话、工具结果、差异和提示词历史。此项目中仍在进行的回复将被停止。";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Recorded runs stay. Replies still running in this project will be stopped." = "这将从此 Mac 上永久移除此项目保存的会话、工具结果、差异和提示词历史。录制的运行会保留。此项目中仍在进行的回复将被停止。";
 "This persona produces no typed handoffs." = "此角色不会生成键入式交接内容。";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "此姿态拒绝所选模型：目录记录显示它会使用 API 流量进行训练，而且没有提供停止该行为的控制项。请选择其他模型发送请求。";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "此项目推荐扩展（%1$lld）：%2$@。打开“扩展”→“市场”以查看。";
@@ -3906,9 +3906,16 @@
 "Model call" = "模型调用";
 "No call ran live, so there are no new answers to compare." = "没有调用实时运行，因此没有可比较的新回答。";
 "Close the new run form" = "关闭新运行表单";
+"Recorded runs" = "录制的运行";
+"Delete run" = "删除运行";
+"Delete this run?" = "要删除此运行吗？";
+"This can't be undone." = "此操作无法撤销。";
+"This run isn't in Burin's folder for this project, so Burin didn't delete it." = "此运行不在 Burin 为此项目保存的文件夹中，因此 Burin 未删除它。";
+"Show Runs and Debugger" = "显示运行和调试器";
 "See every call, edit its prompt text, and replay with your edits." = "查看每个调用，编辑其提示文本，并使用你的修改重放。";
 "Click prompt text below to edit it." = "点击下方的提示文本即可编辑。";
 "Open run" = "打开运行";
+"This run is still going. Refresh the list once it has ended." = "此运行仍在进行。结束后请刷新列表。";
 "This run has no model calls." = "此运行没有模型调用。";
 "Call details" = "调用详情";
 "%lld prompt files" = "%lld 个提示文件";

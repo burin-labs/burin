@@ -113,6 +113,7 @@ extension NativeCodeEditorView {
         /// is still composing are not the document's yet, and what an agent
         /// changed meanwhile is not this editor's.
         var documentText = ""
+        var pane: EditorPane?
         weak var document: DocumentModel? {
             didSet {
                 guard document !== oldValue else { return }
@@ -170,8 +171,7 @@ extension NativeCodeEditorView {
         // notification tokens): written only on the main actor; also read in
         // `deinit`, which has exclusive access to the dying instance.
         nonisolated(unsafe) var cursorPruneTimer: Timer?
-        private var detectedIndent: String?
-        private var settingsIndent: String = "    "
+        private(set) var effectiveIndent = "    "
         var cmdHoverRange: NSRange?
         var cmdHoverDefinitionTask: Task<Void, Never>?
         nonisolated(unsafe) var hoverTimer: Timer?
@@ -238,30 +238,8 @@ extension NativeCodeEditorView {
             syntax.removeViewer(self)
         }
 
-        var effectiveIndent: String {
-            detectedIndent ?? settingsIndent
-        }
-
         func detectFileIndentation(_ content: String) {
-            let defaults = UserDefaults.standard
-            let useSpaces = defaults.object(forKey: "burin_formatter_useSpacesForTabs") == nil
-                ? true
-                : defaults.bool(forKey: "burin_formatter_useSpacesForTabs")
-            let savedTabSize = defaults.integer(forKey: "burin_formatter_tabSize")
-            let tabSize = savedTabSize > 0 ? savedTabSize : 4
-            let autoDetect = defaults.object(forKey: "burin_formatter_autoDetectIndentation") == nil
-                ? true
-                : defaults.bool(forKey: "burin_formatter_autoDetectIndentation")
-
-            settingsIndent = useSpaces ? String(repeating: " ", count: tabSize) : "\t"
-            guard autoDetect else {
-                detectedIndent = nil
-                return
-            }
-            let (usesSpaces, size) = MainActor.assumeIsolated {
-                FormatterService.shared.detectIndentation(in: content, fallbackTabSize: tabSize)
-            }
-            detectedIndent = usesSpaces ? String(repeating: " ", count: size) : "\t"
+            effectiveIndent = FormatterService.shared.indent(of: content, at: filePath)
         }
 
         // Plain (nonisolated) deinit on purpose: an `isolated`-annotated deinit aborts on

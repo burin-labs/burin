@@ -26,10 +26,6 @@ enum SystemIntegrationDeepLink {
         return makeURL(host: "conversation", path: "/\(id.uuidString)", queryItems: items)
     }
 
-    static func startDemo() -> URL? {
-        makeURL(host: "demo")
-    }
-
     private static func makeURL(
         host: String,
         path: String = "",
@@ -42,6 +38,17 @@ enum SystemIntegrationDeepLink {
         components.queryItems = queryItems.isEmpty ? nil : queryItems
         return components.url
     }
+}
+
+/// Every kind of `burin://` link. A link may open and show things. It never
+/// sends a message, and never replaces what is typed in the message box.
+enum BurinLink: String, CaseIterable {
+    case open, file, openFile = "open-file"
+    case task, run, agent, conversation
+    case handoff
+    case assistive, accessibility, command
+    case session, attach
+    case mcp
 }
 
 enum SystemIntegrationURLRouter {
@@ -84,9 +91,6 @@ enum SystemIntegrationURLRouter {
                 id: id,
                 projectPath: queryValue(named: ["project", "projectPath", "path"], in: url)
             )
-
-        case "demo", "start-demo":
-            return .startDemo
 
         default:
             return nil

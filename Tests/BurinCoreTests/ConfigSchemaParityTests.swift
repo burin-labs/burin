@@ -55,6 +55,10 @@ final class ConfigSchemaParityTests: XCTestCase {
         try assertBlockMatches("rewind", RewindSettings())
     }
 
+    func testGitHubCliLoginBlockMatchesTheRegistry() throws {
+        try assertBlockMatches("githubCliLogin", GitHubCliLoginSettings(decision: .allowed))
+    }
+
     func testSignalsBlockMatchesTheRegistry() throws {
         try assertBlockMatches(
             "signals",
@@ -106,7 +110,7 @@ final class ConfigSchemaParityTests: XCTestCase {
             .filter { block in block.keys.allSatisfy { $0.surfaces["ide"] == "none" } }
             .map(\.key)
             .sorted()
-        XCTAssertEqual(desktopBlind, ["githubCliLogin", "lane", "voice"])
+        XCTAssertEqual(desktopBlind, ["lane", "voice"])
     }
 
     /// `spec/config-schema.json` owns the product spend ceiling, and this holds

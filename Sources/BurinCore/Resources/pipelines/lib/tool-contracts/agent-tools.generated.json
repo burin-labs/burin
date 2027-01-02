@@ -693,7 +693,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Search project text. Default grep-like (exact symbol, literal substring, or regex-like pattern); use `intent: \"identifier\"` for an O(1) inverted-index lookup of exhaustive exact-identifier hits.",
+      "description": "Search project text, grep-like by default. `intent: \"identifier\"` lists every exact hit of one identifier.",
       "governance": {
         "audiences": [
           "cli",
@@ -706,7 +706,7 @@
       "inputSchema": {
         "properties": {
           "file_glob": {
-            "description": "Optional glob to narrow the search; `!glob` excludes instead",
+            "description": "Glob to narrow the search; `!glob` excludes.",
             "type": "string"
           },
           "fixed_strings": {
@@ -714,11 +714,11 @@
             "type": "boolean"
           },
           "intent": {
-            "description": "Optional dispatch: text (default — project grep) or identifier (O(1) inverted-index hits)",
+            "description": "text (default) or identifier.",
             "type": "string"
           },
           "literal": {
-            "description": "Match `query` as a literal fixed string instead of a regex; set this when searching for a line of code with `(`, `)`, `.`, `[`, `*`, etc. (`fixed_strings` is an alias).",
+            "description": "Match `query` as fixed text, not a regex; set it for code containing `(`, `.`, `[`, `*`, etc.",
             "type": "boolean"
           },
           "max_results": {
@@ -726,7 +726,7 @@
             "type": "number"
           },
           "path": {
-            "description": "Optional directory (workspace-relative) to scope the search to; defaults to the whole project. `folder` is accepted as an alias.",
+            "description": "Workspace-relative directory to search; defaults to the whole project.",
             "type": "string"
           },
           "pattern": {
@@ -734,19 +734,19 @@
             "type": "string"
           },
           "query": {
-            "description": "Exact identifier, literal substring, or regex-like text pattern to find. `pattern` and `word` are accepted as aliases.",
+            "description": "Identifier, literal substring, or regex-like pattern to find.",
             "type": "string"
           },
           "rank_query": {
-            "description": "Optional semantic phrase for reranking broad literal searches; the literal `query`/`pattern` is still the only text matched.",
+            "description": "Phrase for reranking broad results; only `query` is matched.",
             "type": "string"
           },
           "regex": {
-            "description": "Force strict regex matching of `query` (overrides a literal default). Invalid regex patterns return structured `invalid_regex` feedback instead of falling back to literal.",
+            "description": "Force strict regex matching; an invalid pattern returns `invalid_regex` instead of a literal search.",
             "type": "boolean"
           },
           "word": {
-            "description": "Alias for `query`, especially with intent=identifier.",
+            "description": "Alias for `query`.",
             "type": "string"
           }
         },
@@ -1016,7 +1016,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Delete one workspace file. Use this for whole-file removals, stale test cleanup, and the delete half of a rename/move. Pass the project-relative `path` of the file to remove; for partial line deletion use `edit` with `action: \"delete_range\"` instead.",
+      "description": "Delete one workspace file, including the delete half of a move. To delete lines use `edit` with `action: \"delete_range\"`.",
       "governance": {
         "audiences": [
           "cli",
@@ -1029,7 +1029,7 @@
       "inputSchema": {
         "properties": {
           "path": {
-            "description": "Project-relative path of the file to delete.",
+            "description": "Workspace-relative file.",
             "type": "string"
           }
         },
@@ -1055,7 +1055,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Structural AST/code scan returning matches plus data tables. Use only for syntactic code patterns with `pattern` + `language` (e.g. `console.log($ARG)`). Not for bare identifiers, quoted strings, regex, or text lookup; for known files use `look`, and when Selected tools includes `search`, use `search({ query: \"...\" })` for literal text or identifiers.",
+      "description": "Structural AST scan. Use only for syntactic code patterns with `pattern` + `language` (e.g. `console.log($ARG)`). Not for bare identifiers, quoted strings, regex, or text lookup; for known files use `look`, and when Selected tools includes `search`, use it for literal text or identifiers.",
       "governance": {
         "audiences": [
           "cli",
@@ -1068,30 +1068,30 @@
       "inputSchema": {
         "properties": {
           "language": {
-            "description": "Rule language for inline `pattern`, e.g. javascript, typescript, swift, harn, rust.",
+            "description": "Language of `pattern`, e.g. typescript, swift, rust.",
             "type": "string"
           },
           "max_files": {
-            "description": "Maximum files to scan (default 2000, max 10000).",
+            "description": "Default 2000, max 10000.",
             "type": "integer"
           },
           "max_matches": {
-            "description": "Maximum match rows returned inline (default 200, max 1000). Data tables still carry totals.",
+            "description": "Match rows returned (default 200, max 1000).",
             "type": "integer"
           },
           "path": {
-            "description": "Single-file or directory alias for `paths`.",
+            "description": "Single-path alias for `paths`.",
             "type": "string"
           },
           "paths": {
-            "description": "Workspace files or directories to scan. Defaults to the workspace root.",
+            "description": "Files or directories to scan; defaults to the workspace root.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "pattern": {
-            "description": "Inline structural AST/code pattern such as `console.log($ARG)`. Requires `language`. Do not pass bare identifiers (`Tokenize`), quoted strings, regex (`\\.ok\\(`), or literal text.",
+            "description": "Inline structural AST/code pattern; requires `language`. Do not pass bare identifiers, quoted strings, regex, or literal text.",
             "type": "string"
           }
         },
@@ -1361,7 +1361,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Find workspace files by a glob-like path pattern (e.g. `Tests/**/Providers/*.swift`, `**/providers.toml`); use `search` for text inside files and `look` for a known file.",
+      "description": "Find workspace files by path pattern; use `search` for text inside files and `look` for a known file.",
       "governance": {
         "audiences": [
           "cli",
@@ -1374,15 +1374,15 @@
       "inputSchema": {
         "properties": {
           "folder": {
-            "description": "Optional workspace-relative folder to search from.",
+            "description": "Workspace-relative folder to start from.",
             "type": "string"
           },
           "limit": {
-            "description": "Maximum matching files to return (default 80, max 500).",
+            "description": "Default 80, max 500.",
             "type": "number"
           },
           "max_depth": {
-            "description": "Maximum directory levels below `folder` to descend; 0 searches only the folder itself.",
+            "description": "Directory levels below `folder`; 0 is the folder itself.",
             "type": "number"
           },
           "max_results": {
@@ -1390,7 +1390,7 @@
             "type": "number"
           },
           "pattern": {
-            "description": "Workspace-relative glob-like file path pattern, for example `Tests/**/Providers/*.swift` or `**/package.json`.",
+            "description": "Workspace-relative glob, e.g. `Tests/**/*.swift` or `**/package.json`.",
             "type": "string"
           }
         },
@@ -1663,7 +1663,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Precise workspace edit. Measure twice, cut once: ground the exact current target (snapshot, `look`, `search`, or outline) before changing existing code, then pick the NARROWEST action whose preconditions hold. **Every action requires `path` — on every call, including retries.** **Every call also requires an explicit `action`, except the `ops` batch below; `anchor` + `content` is ambiguous between `insert_before`, `insert_after`, and `replace_range`, so name the one you mean.** Wrong-action guard: add sibling/member -> `insert_function`/`insert_method`/`insert_after`; type/module/whole-file span -> `replace_range`/`exact_patch`/`create overwrite:true`; `replace_body` only a confirmed function/method body, and if the body cannot be isolated, re-read and use `replace_range` or `exact_patch`; `replace_symbol` only one declaration. Preserve surrounding style (indentation width/tabs, quote/string style, punctuation, blank-line density, nearby helper/import patterns) unless the task asks to reformat. For a multi-line or code-bearing field (file contents, replacement text, exact-match strings), set its JSON value to `\"<<BODY\"`. After the complete JSON object, write a separate opening line that is exactly `<<BODY`, then the raw body lines, then a closing line that is exactly `BODY`, all inside the same ```tool fence. The JSON value declares the body; it does not replace the opening line. The line break before `BODY` closes the value and is not part of it, so a value that must end with a newline (a whole file) leaves one empty line before `BODY`. Nothing in that verbatim body is escaped. Use `\"<<BODY:N\"`, where N is the exact body-line count, only when the body itself contains a line that is exactly `BODY`; the opening line must then be exactly `<<BODY:N`. Short scalar values stay ordinary JSON strings (escape newlines as \\n, quotes as \\\", backslashes as \\\\); backticks need no escaping.\n\nActions (required fields in parens):\n- `create`(content) — new file; add `overwrite: true` to replace an existing one, and use it with full intended content for files you broke with earlier edits instead of stacking line-range repairs. To remove a file use `delete({ path: \"...\" })`, never an empty overwrite.\n- `append`(content) — plain EOF add; prefer a grounded `insert_after`/`exact_patch` in syntax-sensitive code.\n- `replace_body`(function_name, new_body) — one confirmed function/method body, signature and braces preserved. NOT for classes/structs/enums/modules/test macros/whole files.\n- `replace_symbol`(symbol_name, new_text) — exactly one isolatable declaration.\n- `insert_function`(name, signature, body) — new top-level function; optional `position` end/start/after:Sym/before:Sym. `insert_method`(class, name, signature, body) — new member inside a type. `add_import`(import_statement). `remove_symbol`(function_name).\n- `replace_range`/`insert_after`/`insert_before`/`delete_range`(range_start or `anchor`, plus content) — macro/test blocks, localized whole type/class rewrites, localized insertions, or uncertain symbol kind. `anchor` (exact current line or unique substring) is safer than a guessed line number.\n- `exact_patch`(old_string, new_string) — one unique current span; copy `old_string` verbatim with enough surrounding context.\n- `ops` batch: omit top-level `action` and pass `ops: [...]` for several coordinated edits on the SAME `path`.",
+      "description": "Edit one workspace file. Ground the exact current target with a snapshot, `look`, `search`, or outline before changing existing code, then pick the NARROWEST action that fits. Every action requires `path`, on every call, including retries. Every call also requires an explicit `action`, except an `ops` batch; `anchor` + `content` alone is ambiguous. Wrong-action guard: add sibling/member -> `insert_function`/`insert_method`/`insert_after`; type/module/whole-file span -> `replace_range`/`exact_patch`/`create overwrite:true`; `replace_body` only a confirmed function/method body, and if the body cannot be isolated, re-read and use `replace_range` or `exact_patch`; `replace_symbol` only one declaration. Preserve surrounding style (indentation width/tabs, quote/string style, punctuation, blank-line density, nearby helper/import patterns) unless the task asks to reformat. For a multi-line or code-bearing field (file contents, replacement text, exact-match strings), set its JSON value to `\"<<BODY\"`. After the complete JSON object, write a separate opening line that is exactly `<<BODY`, then the raw body lines, then a closing line that is exactly `BODY`, all inside the same ```tool fence. The JSON value declares the body; it does not replace the opening line. The line break before `BODY` closes the value and is not part of it, so a value that must end with a newline (a whole file) leaves one empty line before `BODY`. Nothing in that verbatim body is escaped. Use `\"<<BODY:N\"`, where N is the exact body-line count, only when the body itself contains a line that is exactly `BODY`; the opening line must then be exactly `<<BODY:N`. Short scalar values stay ordinary JSON strings (escape newlines as \\n, quotes as \\\", backslashes as \\\\); backticks need no escaping.\n\nActions, each with its required fields:\n- `create`(content): new file. `overwrite: true` replaces an existing file with its full intended content; use that for files you broke with earlier edits instead of stacking line-range repairs. To remove a file use `delete`, never an empty overwrite.\n- `append`(content): at EOF; prefer `insert_after`/`exact_patch` in syntax-sensitive code.\n- `replace_body`(function_name, new_body): keeps signature and braces. NOT for classes/structs/enums/modules/test macros/whole files.\n- `replace_symbol`(symbol_name, new_text); `insert_function`(name, signature, body); `insert_method`(class, name, signature, body); `add_import`(import_statement); `remove_symbol`(function_name).\n- `replace_range`/`insert_after`/`insert_before`/`delete_range`(`anchor` or range_start, plus content): macro/test blocks, localized whole type/class rewrites, or uncertain symbol kind. `anchor` is safer than a guessed line number.\n- `exact_patch`(old_string, new_string): one unique current span, copied verbatim with enough context.\n- `ops`: several coordinated edits on the SAME `path`.",
       "governance": {
         "audiences": [
           "cli",
@@ -1676,7 +1676,7 @@
       "inputSchema": {
         "properties": {
           "action": {
-            "description": "Single edit action. Omit only for same-file `ops` batch mode.",
+            "description": "Omit only for an `ops` batch.",
             "enum": [
               "create",
               "append",
@@ -1695,31 +1695,31 @@
             "type": "string"
           },
           "anchor": {
-            "description": "Exact current line text or a unique substring identifying WHERE to insert/replace; alternative to range_start. Runtime resolves it and errors on a missing/ambiguous anchor.",
+            "description": "Exact current line or unique substring, instead of range_start.",
             "type": "string"
           },
           "body": {
-            "description": "Function/method body for action='insert_function'/'insert_method', without outer braces when appropriate. For a multi-line or code-bearing field (file contents, replacement text, exact-match strings), set its JSON value to `\"<<BODY\"`. After the complete JSON object, write a separate opening line that is exactly `<<BODY`, then the raw body lines, then a closing line that is exactly `BODY`, all inside the same ```tool fence. The JSON value declares the body; it does not replace the opening line. The line break before `BODY` closes the value and is not part of it, so a value that must end with a newline (a whole file) leaves one empty line before `BODY`. Nothing in that verbatim body is escaped. Use `\"<<BODY:N\"`, where N is the exact body-line count, only when the body itself contains a line that is exactly `BODY`; the opening line must then be exactly `<<BODY:N`. Short scalar values stay ordinary JSON strings (escape newlines as \\n, quotes as \\\", backslashes as \\\\); backticks need no escaping.",
+            "description": "New function/method body, without outer braces when appropriate. For a multi-line or code-bearing field (file contents, replacement text, exact-match strings), set its JSON value to `\"<<BODY\"`. After the complete JSON object, write a separate opening line that is exactly `<<BODY`, then the raw body lines, then a closing line that is exactly `BODY`, all inside the same ```tool fence. The JSON value declares the body; it does not replace the opening line. The line break before `BODY` closes the value and is not part of it, so a value that must end with a newline (a whole file) leaves one empty line before `BODY`. Nothing in that verbatim body is escaped. Use `\"<<BODY:N\"`, where N is the exact body-line count, only when the body itself contains a line that is exactly `BODY`; the opening line must then be exactly `<<BODY:N`. Short scalar values stay ordinary JSON strings (escape newlines as \\n, quotes as \\\", backslashes as \\\\); backticks need no escaping.",
             "type": "string"
           },
           "class": {
-            "description": "Enclosing class/struct/type name for action='insert_method' — the new method is added inside this type's body.",
+            "description": "Enclosing type for insert_method.",
             "type": "string"
           },
           "content": {
-            "description": "Full file contents for action='create', or replacement text for replace_range/insert_after/insert_before. For a multi-line or code-bearing field (file contents, replacement text, exact-match strings), set its JSON value to `\"<<BODY\"`. After the complete JSON object, write a separate opening line that is exactly `<<BODY`, then the raw body lines, then a closing line that is exactly `BODY`, all inside the same ```tool fence. The JSON value declares the body; it does not replace the opening line. The line break before `BODY` closes the value and is not part of it, so a value that must end with a newline (a whole file) leaves one empty line before `BODY`. Nothing in that verbatim body is escaped. Use `\"<<BODY:N\"`, where N is the exact body-line count, only when the body itself contains a line that is exactly `BODY`; the opening line must then be exactly `<<BODY:N`. Short scalar values stay ordinary JSON strings (escape newlines as \\n, quotes as \\\", backslashes as \\\\); backticks need no escaping.",
+            "description": "Full file text for create, or the new text for append and line actions. For a multi-line or code-bearing field (file contents, replacement text, exact-match strings), set its JSON value to `\"<<BODY\"`. After the complete JSON object, write a separate opening line that is exactly `<<BODY`, then the raw body lines, then a closing line that is exactly `BODY`, all inside the same ```tool fence. The JSON value declares the body; it does not replace the opening line. The line break before `BODY` closes the value and is not part of it, so a value that must end with a newline (a whole file) leaves one empty line before `BODY`. Nothing in that verbatim body is escaped. Use `\"<<BODY:N\"`, where N is the exact body-line count, only when the body itself contains a line that is exactly `BODY`; the opening line must then be exactly `<<BODY:N`. Short scalar values stay ordinary JSON strings (escape newlines as \\n, quotes as \\\", backslashes as \\\\); backticks need no escaping.",
             "type": "string"
           },
           "function_name": {
-            "description": "Existing function/method name for action='replace_body', or symbol/function name for action='remove_symbol'. Do not pass a class/struct/type name to replace_body.",
+            "description": "Existing function/method for replace_body, or declaration for remove_symbol.",
             "type": "string"
           },
           "import_statement": {
-            "description": "Import line for action='add_import'",
+            "description": "Import line for add_import.",
             "type": "string"
           },
           "name": {
-            "description": "New function/method or symbol name for action='insert_function' or 'insert_method'",
+            "description": "New function/method name.",
             "type": "string"
           },
           "new_body": {
@@ -1727,47 +1727,47 @@
             "type": "string"
           },
           "new_string": {
-            "description": "Replacement text for action='exact_patch'. For a multi-line or code-bearing field (file contents, replacement text, exact-match strings), set its JSON value to `\"<<BODY\"`. After the complete JSON object, write a separate opening line that is exactly `<<BODY`, then the raw body lines, then a closing line that is exactly `BODY`, all inside the same ```tool fence. The JSON value declares the body; it does not replace the opening line. The line break before `BODY` closes the value and is not part of it, so a value that must end with a newline (a whole file) leaves one empty line before `BODY`. Nothing in that verbatim body is escaped. Use `\"<<BODY:N\"`, where N is the exact body-line count, only when the body itself contains a line that is exactly `BODY`; the opening line must then be exactly `<<BODY:N`. Short scalar values stay ordinary JSON strings (escape newlines as \\n, quotes as \\\", backslashes as \\\\); backticks need no escaping.",
+            "description": "Replacement text for exact_patch. For a multi-line or code-bearing field (file contents, replacement text, exact-match strings), set its JSON value to `\"<<BODY\"`. After the complete JSON object, write a separate opening line that is exactly `<<BODY`, then the raw body lines, then a closing line that is exactly `BODY`, all inside the same ```tool fence. The JSON value declares the body; it does not replace the opening line. The line break before `BODY` closes the value and is not part of it, so a value that must end with a newline (a whole file) leaves one empty line before `BODY`. Nothing in that verbatim body is escaped. Use `\"<<BODY:N\"`, where N is the exact body-line count, only when the body itself contains a line that is exactly `BODY`; the opening line must then be exactly `<<BODY:N`. Short scalar values stay ordinary JSON strings (escape newlines as \\n, quotes as \\\", backslashes as \\\\); backticks need no escaping.",
             "type": "string"
           },
           "new_text": {
-            "description": "Complete replacement text for action='replace_symbol' — exactly one full declaration (preamble + signature + body); no siblings or whole-file content. For a multi-line or code-bearing field (file contents, replacement text, exact-match strings), set its JSON value to `\"<<BODY\"`. After the complete JSON object, write a separate opening line that is exactly `<<BODY`, then the raw body lines, then a closing line that is exactly `BODY`, all inside the same ```tool fence. The JSON value declares the body; it does not replace the opening line. The line break before `BODY` closes the value and is not part of it, so a value that must end with a newline (a whole file) leaves one empty line before `BODY`. Nothing in that verbatim body is escaped. Use `\"<<BODY:N\"`, where N is the exact body-line count, only when the body itself contains a line that is exactly `BODY`; the opening line must then be exactly `<<BODY:N`. Short scalar values stay ordinary JSON strings (escape newlines as \\n, quotes as \\\", backslashes as \\\\); backticks need no escaping.",
+            "description": "Exactly one full declaration for replace_symbol; no siblings or whole-file content. For a multi-line or code-bearing field (file contents, replacement text, exact-match strings), set its JSON value to `\"<<BODY\"`. After the complete JSON object, write a separate opening line that is exactly `<<BODY`, then the raw body lines, then a closing line that is exactly `BODY`, all inside the same ```tool fence. The JSON value declares the body; it does not replace the opening line. The line break before `BODY` closes the value and is not part of it, so a value that must end with a newline (a whole file) leaves one empty line before `BODY`. Nothing in that verbatim body is escaped. Use `\"<<BODY:N\"`, where N is the exact body-line count, only when the body itself contains a line that is exactly `BODY`; the opening line must then be exactly `<<BODY:N`. Short scalar values stay ordinary JSON strings (escape newlines as \\n, quotes as \\\", backslashes as \\\\); backticks need no escaping.",
             "type": "string"
           },
           "old_string": {
-            "description": "Exact current text to replace for action='exact_patch'. Copy it exactly, including whitespace and blank lines.",
+            "description": "Exact current text, including whitespace and blank lines.",
             "type": "string"
           },
           "ops": {
-            "description": "Atomic same-file batch edit list; each entry is `{ op, ...fields }`, e.g. `{ op: \"replace_body\", function_name: \"handle\", new_body: \"...\" }`.",
+            "description": "All-or-nothing batch: `{ op, ...fields }`, e.g. `{ op: \"replace_body\", function_name: \"handle\", new_body: \"...\" }`.",
             "type": "array"
           },
           "overwrite": {
-            "description": "True only to replace an existing file with action='create'.",
+            "description": "True only when create replaces an existing file.",
             "type": "boolean"
           },
           "path": {
-            "description": "Relative path to the file being edited",
+            "description": "Workspace-relative file.",
             "type": "string"
           },
           "position": {
-            "description": "insert_function position: end (default), start, after:Symbol, before:Symbol. insert_method position: after:Member or before:Member inside the class (default: end of the class). For line-range actions it aliases `anchor`.",
+            "description": "insert_function: end (default), start, after:Symbol, before:Symbol. insert_method: end (default), after:Member, before:Member.",
             "type": "string"
           },
           "range_end": {
-            "description": "1-based inclusive end line for replace_range/delete_range. replace_range defaults to range_start (single line) when omitted; delete_range requires an explicit end.",
+            "description": "Inclusive end line. Required for delete_range; replace_range defaults to one line.",
             "type": "number"
           },
           "range_start": {
-            "description": "1-based start line for replace_range/insert_after/insert_before/delete_range; pass `anchor` instead when safer.",
+            "description": "1-based start line; or use `anchor`.",
             "type": "number"
           },
           "signature": {
-            "description": "Full signature line for action='insert_function'/'insert_method' such as `func TestX(t *testing.T)`",
+            "description": "Full signature line, e.g. `func TestX(t *testing.T)`.",
             "type": "string"
           },
           "symbol_name": {
-            "description": "Existing symbol name for action='replace_symbol'; use only when replacing exactly one declaration.",
+            "description": "Existing declaration for replace_symbol.",
             "type": "string"
           }
         },
@@ -2118,7 +2118,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Preview or apply a Harn rule-engine codemod. Dry-run is the default and returns per-file unified diffs, safety buckets, and a `preview_id`. To write, rerun with `dry_run: false` and the current `preview_id`; the handler recomputes the preview and refuses stale previews or changes above behavior-preserving safety.",
+      "description": "Preview or apply one structural rewrite across files. The default dry run returns diffs and a `preview_id`. To write, review the diffs, then rerun with `dry_run: false` and the current `preview_id`; stale previews and changes above behavior-preserving safety are refused.",
       "governance": {
         "audiences": [
           "cli",
@@ -2131,58 +2131,58 @@
       "inputSchema": {
         "properties": {
           "dry_run": {
-            "description": "Default true. Set false only after reviewing the returned diffs and passing `preview_id`.",
+            "description": "Default true. Set false only after reviewing the diffs.",
             "type": "boolean"
           },
           "fix": {
-            "description": "Inline fix template for `pattern`.",
+            "description": "Replacement template for `pattern`.",
             "type": "string"
           },
           "language": {
-            "description": "Rule language for inline `pattern`, e.g. javascript, typescript, swift, harn, rust.",
+            "description": "Language of `pattern`, e.g. typescript, swift, rust.",
             "type": "string"
           },
           "max_files": {
-            "description": "Maximum files to scan (default 2000, max 10000).",
+            "description": "Default 2000, max 10000.",
             "type": "integer"
           },
           "path": {
-            "description": "Single-file or directory alias for `paths`.",
+            "description": "Single-path alias for `paths`.",
             "type": "string"
           },
           "paths": {
-            "description": "Workspace files or directories to codemod. Defaults to the workspace root.",
+            "description": "Files or directories to change; defaults to the workspace root.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "pattern": {
-            "description": "Inline structural pattern for a one-off codemod. Requires `language` and `fix`.",
+            "description": "Inline structural pattern; requires `language`, `fix`, and `safety`.",
             "type": "string"
           },
           "preview_id": {
-            "description": "Preview id returned by a dry run. Required when `dry_run: false`.",
+            "description": "From the dry run; required with `dry_run: false`.",
             "type": "string"
           },
           "rule_id": {
-            "description": "Rule id to resolve from .harn/rules, .burin/rules, rules, or rules/std.",
+            "description": "Rule id from .harn/rules, .burin/rules, rules, or rules/std.",
             "type": "string"
           },
           "rule_pack": {
-            "description": "Workspace path to a directory of TOML rules; non-codemod rules are skipped.",
+            "description": "Workspace directory of TOML rules.",
             "type": "string"
           },
           "rule_path": {
-            "description": "Workspace path to one TOML codemod rule.",
+            "description": "Workspace path to one TOML rule.",
             "type": "string"
           },
           "rule_toml": {
-            "description": "Full TOML codemod rule source with a top-level `fix`.",
+            "description": "TOML rule source with a top-level `fix`.",
             "type": "string"
           },
           "safety": {
-            "description": "Safety class for inline codemods, and REQUIRED whenever you pass `pattern` + `fix`. Only `format-only` and `behavior-preserving` can be applied; omitting this defaults the rule to `scope-local`, which is above that ceiling, so the rewrite would be computed and then refused. Use `behavior-preserving` for a mechanical rewrite that preserves semantics, `format-only` for whitespace.",
+            "description": "REQUIRED with `pattern` + `fix`: `behavior-preserving` for a mechanical rewrite that preserves semantics, `format-only` for whitespace. Only these two can be applied.",
             "type": "string"
           }
         },
@@ -2452,7 +2452,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Rename a code symbol (function, type/class, or module-level name) across its uses in ONE call. Strongly prefer this over repeated `edit`s for a cross-file rename. When a language server is available it resolves the binding, and the rename also completes references the server misses, such as Rust doc links and macro bodies. Without one, the indexed fallback rewrites tree-sitter identifier tokens, not strings or comments; it refuses known same-name declaration and shadowing conflicts but cannot resolve every local binding. A language-server refusal stops the rename without writes. Pass `symbol`, `new_name`, `scope` (`file`, `module`, or `workspace`), and the defining `path`; add `line` and `kind` to identify an ambiguous seed. After it applies, inspect the changed files and run the project's build/test command.",
+      "description": "Rename a function, type/class, or module-level name across its uses. Strongly prefer this over repeated `edit`s for a cross-file rename. Strings and comments may keep the old name, and without a language server it cannot resolve every local binding. After it applies, inspect the changed files and run the project's build/test command.",
       "governance": {
         "audiences": [
           "cli",
@@ -2465,27 +2465,27 @@
       "inputSchema": {
         "properties": {
           "dry_run": {
-            "description": "When true, validate and report the planned edits without writing. Defaults to false.",
+            "description": "Report the planned edits without writing.",
             "type": "boolean"
           },
           "kind": {
-            "description": "Optional symbol kind to disambiguate: Function | Type | Module.",
+            "description": "Function | Type | Module, to pick one of several matches.",
             "type": "string"
           },
           "line": {
-            "description": "Optional 1-based line of the symbol's declaration; disambiguates a name declared more than once.",
+            "description": "1-based declaration line, to pick one of several matches.",
             "type": "integer"
           },
           "new_name": {
-            "description": "The replacement identifier. Must differ from `symbol` and be a valid identifier.",
+            "description": "New name; must differ from `symbol` and be a valid identifier.",
             "type": "string"
           },
           "path": {
-            "description": "Workspace-relative path to the file where `symbol` is DEFINED (e.g. `src/record.rs`). Find it with `search`/`look` first if unsure.",
+            "description": "Workspace-relative file where `symbol` is DEFINED. Find it with `search`/`look` first if unsure.",
             "type": "string"
           },
           "scope": {
-            "description": "How far to rewrite: `file` (just the defining file's symbols), `module`, or `workspace` (follow references across the repo). Use `workspace` for a public symbol used elsewhere.",
+            "description": "`file`, `module`, or `workspace`. Use `workspace` for a public symbol used elsewhere.",
             "type": "string"
           },
           "symbol": {
@@ -2765,7 +2765,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Move a declaration (function, type/class, or module-level name) to another file in ONE call, updating its imports and references everywhere. Prefer this over cutting and pasting with `edit`. Pass `symbol`, the defining `path`, and the destination `to_path`; add `line` and `kind` to pick one of several same-name declarations. It refuses, writing nothing, when the destination already declares the name, when the symbol must become public first, or when the move would create an import cycle; the reply says what to do next. Plain comments next to the declaration stay behind and are listed in the reply. After it applies, run the project's build/test command.",
+      "description": "Move a function, type/class, or module-level name to another file, updating its imports and references everywhere. Prefer this over cutting and pasting with `edit`. If it can't do the move safely it writes nothing and says what to do next. After it applies, run the project's build/test command.",
       "governance": {
         "audiences": [
           "cli",
@@ -2778,19 +2778,19 @@
       "inputSchema": {
         "properties": {
           "dry_run": {
-            "description": "When true, report the files that would change without writing.",
+            "description": "Report the files that would change without writing.",
             "type": "boolean"
           },
           "kind": {
-            "description": "Optional symbol kind to disambiguate: Function | Type | Module.",
+            "description": "Function | Type | Module, to pick one of several matches.",
             "type": "string"
           },
           "line": {
-            "description": "Optional 1-based line of the declaration, to pick one of several matches.",
+            "description": "1-based declaration line, to pick one of several matches.",
             "type": "integer"
           },
           "path": {
-            "description": "Workspace-relative file where `symbol` is DEFINED now.",
+            "description": "Workspace-relative file where `symbol` is DEFINED.",
             "type": "string"
           },
           "symbol": {
@@ -2798,7 +2798,7 @@
             "type": "string"
           },
           "to_path": {
-            "description": "Workspace-relative destination file. It may not exist yet; it must differ from `path`.",
+            "description": "Workspace-relative destination, new or existing; must differ from `path`.",
             "type": "string"
           }
         },
@@ -3073,7 +3073,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Extract statements or an expression into a new function in ONE call, passing the values it reads as parameters and returning the values the rest of the code needs. By default it also replaces identical copies in the same file with a call. Pass `path`, `new_name`, and the 1-based `start_line` and inclusive `end_line`, or `region` with the exact source text. It infers the signature; pass `signature` when the language needs explicit types. It refuses, writing nothing, when control flow leaves the region, when `new_name` is taken, when types cannot be inferred, or when the region cannot stand alone; the reply says what to do next. After it applies, run the project's build/test command.",
+      "description": "Extract statements or an expression into a new function, working out its parameters and return values. Give the code as `start_line` + `end_line`, or as `region`. If it can't extract safely it writes nothing and says what to do next. After it applies, run the project's build/test command.",
       "governance": {
         "audiences": [
           "cli",
@@ -3086,19 +3086,19 @@
       "inputSchema": {
         "properties": {
           "all_occurrences": {
-            "description": "Replace every identical copy of the statements with a call. Defaults to true; false replaces only this region.",
+            "description": "Also replace identical copies in the file (default true).",
             "type": "boolean"
           },
           "dry_run": {
-            "description": "When true, report the files that would change without writing.",
+            "description": "Report the files that would change without writing.",
             "type": "boolean"
           },
           "end_line": {
-            "description": "1-based last line (inclusive) of the statements to extract.",
+            "description": "1-based last line, inclusive.",
             "type": "integer"
           },
           "helper": {
-            "description": "Optional escape hatch: the complete new function, inserted verbatim. Its name and parameters are checked like `signature`.",
+            "description": "The complete new function, inserted verbatim, when inference isn't enough.",
             "type": "string"
           },
           "new_name": {
@@ -3106,19 +3106,19 @@
             "type": "string"
           },
           "path": {
-            "description": "Workspace-relative file holding the statements.",
+            "description": "Workspace-relative file.",
             "type": "string"
           },
           "region": {
-            "description": "The exact source text to extract, instead of `start_line` and `end_line`. Text that occurs more than once is refused as ambiguous unless `all_occurrences` is true.",
+            "description": "Exact source text, instead of line numbers. Text that occurs more than once needs `all_occurrences: true`.",
             "type": "string"
           },
           "signature": {
-            "description": "Optional typed header for the new function, such as `fn total(items: &[Item]) -> u32`; its name must equal `new_name`. Omit it to let the tool infer one.",
+            "description": "Typed header when the language needs explicit types, e.g. `fn total(items: &[Item]) -> u32`; its name must equal `new_name`.",
             "type": "string"
           },
           "start_line": {
-            "description": "1-based first line of the statements to extract.",
+            "description": "1-based first line.",
             "type": "integer"
           }
         },
@@ -3392,7 +3392,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Change a function's parameters and rewrite every call site in ONE call: add, remove, reorder, or rename parameters. Pass `symbol`, its defining `path`, and `params`, the complete new parameter list in order. For each entry, `from` names the existing parameter it keeps (omit it for a new one), and a new parameter needs `call_value`, the argument written at each existing call, or a `default`. It refuses, writing nothing, when a removed parameter is still used, when the function is passed around as a value, when a call cannot be rewritten, or when overrides would also need changing; the reply says what to do next. After it applies, run the project's build/test command.",
+      "description": "Add, remove, reorder, or rename a function's parameters and rewrite every call site. If it can't do so safely it writes nothing and says what to do next. After it applies, run the project's build/test command.",
       "governance": {
         "audiences": [
           "cli",
@@ -3405,15 +3405,15 @@
       "inputSchema": {
         "properties": {
           "dry_run": {
-            "description": "When true, report the files that would change without writing.",
+            "description": "Report the files that would change without writing.",
             "type": "boolean"
           },
           "line": {
-            "description": "Optional 1-based line of the declaration, to pick one of several matches.",
+            "description": "1-based declaration line, to pick one of several matches.",
             "type": "integer"
           },
           "params": {
-            "description": "The complete new parameter list, in order. Each entry is {name, from?, type?, default?, call_value?}.",
+            "description": "The complete new parameter list, in order: {name, from?, type?, default?, call_value?}. `from` names the existing parameter an entry keeps; omit it for a new one, which needs `call_value` (the argument written at each existing call) or a `default`.",
             "items": {
               "type": "object"
             },
@@ -3424,7 +3424,7 @@
             "type": "string"
           },
           "symbol": {
-            "description": "The function or method whose parameters change.",
+            "description": "Function or method name.",
             "type": "string"
           }
         },
@@ -3699,7 +3699,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Find every place a code symbol (function, type/class, or module-level name) is REFERENCED across the whole repository, in ONE read-only call. Strongly prefer this over a series of `search` calls when you are about to change, move, or delete a symbol and need to find each use first: when you know the exact symbol position, pass `path` + 1-based `line`/`col` to prefer live LSP semantic references; otherwise it falls back to the typed code graph — call sites come back as exact `path:line` locations and cross-file references as the set of files that use the name — so you can drive a precise, grounded multi-site edit. It also reports where the symbol is DEFINED in fallback mode, so an unknown name is reported as not-found rather than silently empty. This tool only READS — it never edits; follow it with `edit` (or `rename_symbol` for a pure rename) to make the changes.",
+      "description": "Find every use of a function, type/class, or module-level name across the repository, read-only. Strongly prefer this over a series of `search` calls before you change, move, or delete a symbol. If you know its position, pass `path` + `line` + `col` for more exact results.",
       "governance": {
         "audiences": [
           "cli",
@@ -3712,19 +3712,19 @@
       "inputSchema": {
         "properties": {
           "col": {
-            "description": "Optional 1-based column/character of the symbol location. Requires `path` and `line` for the LSP path.",
+            "description": "1-based; requires `path` and `line`.",
             "type": "integer"
           },
           "line": {
-            "description": "Optional 1-based line of the symbol location. Requires `path` and `col` for the LSP path.",
+            "description": "1-based; requires `path` and `col`.",
             "type": "integer"
           },
           "path": {
-            "description": "Optional workspace-relative file containing the symbol. Provide with `line` and `col` to prefer LSP semantic references.",
+            "description": "Workspace-relative file containing the symbol.",
             "type": "string"
           },
           "symbol": {
-            "description": "The function, type, or module-level name to find references for.",
+            "description": "Name to look up.",
             "type": "string"
           }
         },
@@ -3997,7 +3997,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Execute commands for build/test/lint/format/git verification. NOT for read-only exploration (use `look`/`search`) and NOT for writing files (use `edit`).\n\nPrefer `intent: \"test\"|\"build\"|\"lint\"` over spelling the runner: it detects the project ecosystem in `cwd` and picks the project's own command; refine with `filter` (test) or `target`/`release` (build). Use `command` for a surgical shell invocation, `argv` for structured args with shell-sensitive whitespace/quotes (if both `argv` and `intent` are set, argv wins), or `commands` for a small independent fanout run in parallel (keep dependent commands out of one array).\n\nKeep build directories and redirected logs workspace-relative, such as `build/` and `configure.log`. For disposable scratch, use the shell's `TMPDIR` (POSIX) or `TEMP` (Windows), which points to the writable private temporary directory. Shared OS temporary paths such as `/tmp` are not generally writable.\n\nAfter edits, run the narrowest meaningful verification before declaring completion. Results carry the real exit code; small output is inline, large output goes to an artifact you page with `read_command_output({ path, offset, limit })`. Do NOT pipe build/test to `tail`/`head`/`grep` (or `&& grep …`) — the shell then reports the FILTER's exit code, masking pass/fail; the harness already surfaces errors failure-first, so use `read_command_output` instead.",
+      "description": "Execute commands for build/test/lint/format/git verification. NOT for read-only exploration (use `look`/`search`) and NOT for writing files (use `edit`).\n\nPass one of: `intent: \"test\"|\"build\"|\"lint\"`, preferred, which picks the project's own command in `cwd`; `command` for a shell command; `argv` for arguments with shell-sensitive whitespace/quotes; or `commands` for independent commands in parallel (keep dependent ones out of one array).\n\nKeep build directories and redirected logs workspace-relative, such as `build/` and `configure.log`. For disposable scratch, use the shell's `TMPDIR` (POSIX) or `TEMP` (Windows), a writable private temporary directory. Shared OS temporary paths such as `/tmp` are not generally writable.\n\nAfter edits, run the narrowest meaningful verification before declaring completion. Do NOT pipe build/test to `tail`/`head`/`grep` (or `&& grep …`): the shell then reports the FILTER's exit code, masking pass/fail. Large output is saved; page it with `read_command_output`.",
       "governance": {
         "audiences": [
           "cli",
@@ -4010,22 +4010,22 @@
       "inputSchema": {
         "properties": {
           "argv": {
-            "description": "Structured argv executed without shell parsing; prefer for args with whitespace/quotes. Mutually exclusive with command/commands/intent.",
+            "description": "Arguments run without a shell; prefer for whitespace/quotes.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "background": {
-            "description": "Start in background and return a handle; observe with poll_command/wait_command, cancel with kill_command.",
+            "description": "Return a handle at once; use poll_command, wait_command, or kill_command with it.",
             "type": "boolean"
           },
           "command": {
-            "description": "Exact shell command; mutually exclusive with `intent`.",
+            "description": "Exact shell command.",
             "type": "string"
           },
           "commands": {
-            "description": "Independent command fanout: [{command|argv, label?, cwd?, timeout_ms?}], max 6. Mutually exclusive with command/argv/intent/background.",
+            "description": "Up to 6 independent commands run in parallel. Cannot be combined with `background`.",
             "items": {
               "properties": {
                 "argv": {
@@ -4098,30 +4098,30 @@
             "type": "array"
           },
           "cwd": {
-            "description": "Workspace-relative working directory; also used for `intent` ecosystem detection. Defaults to the workspace root.",
+            "description": "Workspace-relative directory; defaults to the workspace root.",
             "type": "string"
           },
           "filter": {
-            "description": "Test name/path pattern for `intent: \"test\"`, mapped to the runner's flag (`-k`, `-run`, `--filter`, `-t`, …).",
+            "description": "Test name/path pattern for `intent: \"test\"`.",
             "type": "string"
           },
           "input_env": {
             "additionalProperties": {
               "type": "string"
             },
-            "description": "Map command environment names to available session input names, such as {SERVICE_KEY: SERVICE_KEY}. Values resolve privately. Use one foreground command; website-restricted secrets cannot be used by commands.",
+            "description": "Map environment names to session input names, such as {SERVICE_KEY: SERVICE_KEY}. Use one foreground command; website-restricted secrets cannot be used by commands.",
             "type": "object"
           },
           "intent": {
-            "description": "Workflow name, such as `test`, `build`, `lint`, or a learned `codegen`; resolves the project's command in `cwd`.",
+            "description": "`test`, `build`, `lint`, or a learned name such as `codegen`.",
             "type": "string"
           },
           "prior_finding": {
-            "description": "Review mode only: the fingerprint of a prior finding listed in the prompt. Dispatches that finding's recorded command byte for byte, so nothing has to be copied. Mutually exclusive with command/argv/commands/intent.",
+            "description": "Review mode only: fingerprint of a prior finding in the prompt; runs its recorded command. Pass no other command with it.",
             "type": "string"
           },
           "reason": {
-            "description": "Optional short reason for command-policy audit context.",
+            "description": "Why, in a few words.",
             "type": "string"
           },
           "release": {
@@ -4133,7 +4133,7 @@
             "type": "string"
           },
           "timeout_ms": {
-            "description": "Optional timeout in milliseconds. Defaults to 60000.",
+            "description": "Default 60000.",
             "type": "number"
           }
         },
@@ -4646,12 +4646,7 @@
         ]
       },
       "inputSchema": {
-        "properties": {
-          "reason": {
-            "description": "Optional short reason for command-policy audit context.",
-            "type": "string"
-          }
-        },
+        "properties": {},
         "type": "object"
       },
       "name": "verify",
@@ -5150,7 +5145,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Only read output from a prior `run` call: pass the output artifact `path`, `handle_id`, or `command_id` from that command result. Use `offset` and `limit` for line ranges, or `byte_offset` and `byte_limit` to page within a long line. This is not a workspace file reader; to read a source/workspace file use `look`, not this.",
+      "description": "Only read output from a prior `run` call: pass its output `path`, `handle_id`, or `command_id`. Use `offset` and `limit` for lines, or `byte_offset` and `byte_limit` within a long line. To read a workspace file use `look`, not this.",
       "governance": {
         "audiences": [
           "cli",
@@ -5163,31 +5158,31 @@
       "inputSchema": {
         "properties": {
           "byte_limit": {
-            "description": "Bytes to read, capped at 16000. Partial UTF-8 characters at range edges may be replaced; overlap pages by 3 bytes to recover them.",
+            "description": "Max 16000. Overlap pages by 3 bytes so no character is cut.",
             "type": "number"
           },
           "byte_offset": {
-            "description": "Zero-based byte offset for a byte-range read, including within a long line.",
+            "description": "0-based byte offset.",
             "type": "number"
           },
           "command_id": {
-            "description": "Command id returned by a prior run result.",
+            "description": "From a prior `run` result.",
             "type": "string"
           },
           "handle_id": {
-            "description": "Background command handle returned by `run({ background: true })`.",
+            "description": "From `run({ background: true })`.",
             "type": "string"
           },
           "limit": {
-            "description": "Number of lines to read, capped at 500. Defaults to 120.",
+            "description": "Lines to read (default 120, max 500).",
             "type": "number"
           },
           "offset": {
-            "description": "1-based start line. Defaults to 1.",
+            "description": "1-based start line (default 1).",
             "type": "number"
           },
           "path": {
-            "description": "Output artifact path from a prior run result; not a workspace source-file path.",
+            "description": "Output path from a prior `run` result; not a workspace source-file path.",
             "type": "string"
           }
         },
@@ -5457,7 +5452,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Check a background command handle returned by `run({ background: true })` without blocking. If the command is still running, returns the handle status plus a bounded live-output preview when output exists; if it completed, returns the same formatted command result and output artifact path as `run`.",
+      "description": "Check a background command without blocking. Returns its status and recent output, or the full result once it has finished.",
       "governance": {
         "audiences": [
           "cli",
@@ -5470,7 +5465,7 @@
       "inputSchema": {
         "properties": {
           "handle_id": {
-            "description": "Handle returned by `run({ background: true })`.",
+            "description": "From `run({ background: true })`.",
             "type": "string"
           }
         },
@@ -5975,7 +5970,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Wait for a background command handle returned by `run({ background: true })`. Use this once you need the build/test result; it returns the same formatted command result and output artifact path as `run`.",
+      "description": "Wait for a background command once you need its result; returns the same result as `run`.",
       "governance": {
         "audiences": [
           "cli",
@@ -5988,11 +5983,11 @@
       "inputSchema": {
         "properties": {
           "handle_id": {
-            "description": "Handle returned by `run({ background: true })`.",
+            "description": "From `run({ background: true })`.",
             "type": "string"
           },
           "timeout_ms": {
-            "description": "Maximum time to wait in milliseconds. Defaults to 60000.",
+            "description": "Default 60000.",
             "type": "number"
           }
         },
@@ -6497,7 +6492,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Cancel a background command handle returned by `run({ background: true })` when it is no longer useful.",
+      "description": "Cancel a background command that is no longer useful.",
       "governance": {
         "audiences": [
           "cli",
@@ -6510,11 +6505,11 @@
       "inputSchema": {
         "properties": {
           "handle_id": {
-            "description": "Handle returned by `run({ background: true })`.",
+            "description": "From `run({ background: true })`.",
             "type": "string"
           },
           "wait_result_ms": {
-            "description": "Optional milliseconds to wait for a final killed-result payload. Defaults to 1000.",
+            "description": "Time to wait for the final result. Default 1000.",
             "type": "number"
           }
         },
@@ -7055,16 +7050,6 @@
               }
             ]
           },
-          "reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "remote": {
             "anyOf": [
               {
@@ -7385,7 +7370,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Read/inspect workspace by path. `file` alone returns full numbered content for small files (≤200 lines) or a symbol outline for larger ones; add `intent: \"read\"` + `offset`/`limit` for a raw line range, or `folder` for a directory listing. `query` searches the symbol index (scope with `file`/`folder`); prefer `search({ query })` when `search` is in Selected tools. Other `intent`s: `full_text` (one symbol's source; requires file+query), `search` (text matches; requires query), `diagnostics` (LSP errors for a file), `changes` (turn version log), `hot` (recently-edited files), `callers` (reverse-dependency edges — the impact-analysis query before a non-trivial refactor).",
+      "description": "Read/inspect workspace by path. `file` alone returns numbered content for small files (≤200 lines) or a symbol outline for larger ones; add `intent: \"read\"` + `offset`/`limit` for a raw line range, or pass `folder` for a directory listing. `query` searches the symbol index; prefer `search` when it is in Selected tools. Other `intent`s: `full_text` (one symbol's source; requires file+query), `search` (text matches; requires query), `diagnostics` (errors in a file), `changes` (edits this turn), `hot` (recently edited files), `callers` (files that depend on this one; check before a non-trivial refactor).",
       "governance": {
         "audiences": [
           "cli",
@@ -7398,11 +7383,11 @@
       "inputSchema": {
         "properties": {
           "direction": {
-            "description": "For intent=callers: \"importers\" (default — reverse edges) or \"imports\" (forward)",
+            "description": "For intent=callers: \"importers\" (default) or \"imports\".",
             "type": "string"
           },
           "file": {
-            "description": "File path; `path` alias accepted.",
+            "description": "File path.",
             "type": "string"
           },
           "folder": {
@@ -7410,11 +7395,11 @@
             "type": "string"
           },
           "intent": {
-            "description": "outline (default), search (text matches; query), read (raw lines), full_text (one symbol; file+query), diagnostics, changes, hot, callers.",
+            "description": "outline (default), search, read (raw lines), full_text (one symbol; file+query), diagnostics, changes, hot, callers.",
             "type": "string"
           },
           "limit": {
-            "description": "Line count for intent=read, or record cap for intent=changes/hot/callers",
+            "description": "Lines for intent=read; records for changes/hot/callers.",
             "type": "number"
           },
           "offset": {
@@ -7422,7 +7407,7 @@
             "type": "number"
           },
           "query": {
-            "description": "Symbol name or partial name to search for",
+            "description": "Full or partial symbol name.",
             "type": "string"
           },
           "since": {
@@ -7696,7 +7681,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Deterministic template-driven file creation — prefer over edit create for a new file. Default/`create` writes the best matching template and returns a content snapshot + outline for follow-up grounded edits; `list` enumerates templates (optional `language`/`category`); `get` previews the best match for a `path`. If it fails 'File already exists', edit the file instead; if 'No matching template', use edit create. In same-package test files, do not redeclare helpers that already live in sibling test files.",
+      "description": "Create a new file from the best matching template; prefer over edit create for a new file. Returns the content for follow-up edits. If it fails 'File already exists', edit the file instead; if 'No matching template', use edit create. In same-package test files, do not redeclare helpers that already live in sibling test files.",
       "governance": {
         "audiences": [
           "cli",
@@ -7713,7 +7698,7 @@
             "type": "string"
           },
           "category": {
-            "description": "Optional category override or filter such as unit-test",
+            "description": "Category override or filter, such as unit-test.",
             "type": "string"
           },
           "id": {
@@ -7721,7 +7706,7 @@
             "type": "string"
           },
           "intent": {
-            "description": "Optional dispatch: create (default — create a file), list (enumerate templates), get (inspect best matching template)",
+            "description": "create (default), list (show templates; filter by `language`/`category`), or get (preview the best match for `path`).",
             "type": "string"
           },
           "label": {
@@ -7729,7 +7714,7 @@
             "type": "string"
           },
           "language": {
-            "description": "Optional language override or filter",
+            "description": "Language override or filter.",
             "type": "string"
           },
           "name": {
@@ -7741,11 +7726,11 @@
             "type": "boolean"
           },
           "path": {
-            "description": "Relative path to the file to create, or target path to resolve a template against for intent=get",
+            "description": "Workspace-relative file to create or preview.",
             "type": "string"
           },
           "source_path": {
-            "description": "Related source file path when creating a test or resolving a template",
+            "description": "Source file a new test covers.",
             "type": "string"
           },
           "test_name": {
@@ -8097,7 +8082,7 @@
         "hidden": false
       },
       "deferLoading": false,
-      "description": "Batch up to 20 read-only look/search/glob calls into one turn, collapsing multi-file exploration from many turns into one. `ops`: [{call_id, tool, args}]; returns a dict keyed by call_id.",
+      "description": "Batch up to 20 read-only look/search/glob calls into one turn; returns a dict keyed by call_id.",
       "governance": {
         "audiences": [
           "cli",
@@ -8136,7 +8121,7 @@
         "hidden": false
       },
       "deferLoading": true,
-      "description": "Run a short read-only Harn snippet (NOT JS/Python) that composes look/search/glob through loops, conditionals, and data joins. `snippet` is the Harn body only (no entrypoint wrapper): bind with `let`, `return` a value, call bindings as `look({path})`/`search({query})`/`glob({pattern})`. Limits: 20 child calls, 30s, 64 KiB output; no imports, subprocesses, network, or writes. Prefer `bundle` for a fixed call list and a direct read tool for a single fact.",
+      "description": "Run a short read-only Harn snippet (NOT JS/Python) that combines look/search/glob with loops, conditions, and joins. Limits: 20 child calls, 30s, 64 KiB output; no imports, subprocesses, network, or writes. Prefer `bundle` for a fixed call list and a direct read tool for a single fact.",
       "governance": {
         "audiences": [
           "cli",
@@ -8153,11 +8138,11 @@
             "type": "integer"
           },
           "max_output_bytes": {
-            "description": "Optional cap on combined stdout + return-value size in bytes (default 65536).",
+            "description": "Output cap in bytes (default 65536).",
             "type": "integer"
           },
           "snippet": {
-            "description": "Harn snippet body to execute. Bindings: `look({path, offset, limit, intent})`, `search({query, intent, file_glob})`, `glob({pattern, folder, limit})`. Use `let`, `for`, `if`, dict/list literals, and the pure helpers (`len`, `keys`, `values`, `json_parse`, `json_stringify`, `split`, `join`, …). No imports, subprocesses, network, or workspace writes.",
+            "description": "Harn body only, no entrypoint wrapper; `return` a value. Bindings: `look({path, offset, limit, intent})`, `search({query, intent, file_glob})`, `glob({pattern, folder, limit})`. Use `let`, `for`, `if`, dict/list literals, and pure helpers (`len`, `keys`, `values`, `json_parse`, `json_stringify`, `split`, `join`, …).",
             "type": "string"
           },
           "timeout_ms": {
@@ -10173,7 +10158,7 @@
         "hidden": false
       },
       "deferLoading": true,
-      "description": "Delegate one focused READ-ONLY research/planning subtask to a nested agent (surface: look/search/scan_workspace; no writes, runs, or nested subagents). Returns one concise summary. Use only to split a major task into a clearly-scoped investigation (e.g. how a subsystem works before editing, or planning a multi-file refactor); not for small inspections you can do in a call or two, and not as a substitute for writing code yourself.",
+      "description": "Delegate one focused READ-ONLY research or planning subtask to a nested agent (look/search/scan_workspace; no writes, runs, or nested subagents). Returns one summary. Use only for a clearly scoped investigation within a major task; not for inspections you can do in a call or two, and not as a substitute for writing code yourself.",
       "governance": {
         "audiences": [
           "cli",
@@ -10186,15 +10171,15 @@
       "inputSchema": {
         "properties": {
           "category": {
-            "description": "One of: `research` (investigate unknown code or behavior), `plan` (design an approach for a complex change), `explore` (survey an unfamiliar area of the repo). Defaults to `research`.",
+            "description": "`research` (default), `plan` (design a complex change), or `explore` (survey an unfamiliar area).",
             "type": "string"
           },
           "expected_output": {
-            "description": "Optional: describe the shape of the answer you want back (e.g. 'a bulleted list of error types returned by Parse, with the exact line numbers where each is returned'). Weaker models return more useful answers when the shape is specified.",
+            "description": "Shape of the answer, e.g. 'a list of error types returned by Parse, with line numbers'.",
             "type": "string"
           },
           "task": {
-            "description": "Clear, focused task description for the subagent. Be specific about what you need answered or planned. Include concrete file paths, symbol names, or open questions. Avoid vague prompts like 'look around'.",
+            "description": "What you need answered or planned, with concrete file paths, symbol names, or open questions.",
             "type": "string"
           }
         },
@@ -10467,7 +10452,7 @@
         "hidden": false
       },
       "deferLoading": true,
-      "description": "Hand INDEPENDENT units of work to PARALLEL write-capable subagents (surface: look/edit/delete/scaffold/run_codemod), then join and return a combined report. Describe the change ONCE in `shared_context`; give each child a short `task` plus the `targets` globs it owns — a child READs anywhere but WRITEs only its targets, so siblings never collide. Children do NOT build/test — after dispatch returns, YOU verify the batch and handle any reported blocker. Use for a bulk change that splits into ~3+ independent units and is not a single mechanical codemod; not for one file, sequentially-dependent work, or small changes. One layer only — children cannot call dispatch or subagent.",
+      "description": "Hand INDEPENDENT units of work to PARALLEL write-capable subagents (look/edit/delete/scaffold/run_codemod) and return a combined report. Children do NOT build/test: afterwards YOU verify the batch and handle any reported blocker. Use for a bulk change that splits into ~3+ independent units and is not a single mechanical codemod; not for one file, sequentially-dependent work, or small changes. Children cannot call dispatch or subagent.",
       "governance": {
         "audiences": [
           "cli",
@@ -10480,15 +10465,15 @@
       "inputSchema": {
         "properties": {
           "max_parallel": {
-            "description": "Maximum children to run at once (default 8, clamped to 1..16). Children beyond this run in subsequent waves. Lower it if the provider rate-limits; raise it for many small independent units.",
+            "description": "Children running at once (default 8, 1..16); the rest follow in waves. Lower it if the provider rate-limits.",
             "type": "integer"
           },
           "shared_context": {
-            "description": "Context that applies to EVERY unit — describe the common migration/pattern, the reference file to imitate, and any conventions ONCE here instead of repeating them in every task. Name any reference/exemplar file by its CONCRETE repo-relative path: children read with `look` only and cannot search or glob, so a reference described only by symbol or convention is unreachable to them. Describe the PATTERN, not the file list: do NOT enumerate all the files here, or each child may try to do the whole batch. Each file's own specifics belong in that unit's `task`. Prepended to each child's prompt.",
+            "description": "Context for EVERY unit: the common pattern, conventions, and any reference file by its CONCRETE repo-relative path, because children cannot search or glob. Do NOT enumerate all the files here, or each child may try to do the whole batch; each file's specifics belong in its `task`.",
             "type": "string"
           },
           "tasks": {
-            "description": "The units of work, one per child subagent. Each entry is { task: string (what this child must do), targets?: string[] (GLOB patterns for the file path(s) this child may write — scopes its edits and prevents collisions with siblings. The child can READ anywhere; it can only WRITE matching paths. For a rename/move, include a glob that covers BOTH the old and new path, e.g. \"src/users.*\" so the child can create the new file and delete the old one. Omit only when the child legitimately needs repo-wide write), name?: string (short label for progress/reporting), expected_output?: string (the shape of the report you want back) }. Keep entries INDEPENDENT — anything order-dependent must not be split across children.",
+            "description": "One entry per child: { task: string, targets?: string[], name?: string (short label), expected_output?: string (shape of the report) }. `targets` are the GLOB patterns the child may WRITE; it can READ anywhere. For a move, cover BOTH the old and new path, e.g. \"src/users.*\". Omit `targets` only when the child needs repo-wide write. Anything order-dependent must not be split across children.",
             "items": {
               "type": "object"
             },

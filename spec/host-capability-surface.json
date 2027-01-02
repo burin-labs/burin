@@ -375,8 +375,7 @@
         {
           "name": "metadata_save",
           "headless": {
-            "supported": false,
-            "reason": "The headless metadata store supports get/set only."
+            "supported": true
           }
         },
         {

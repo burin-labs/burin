@@ -112,6 +112,7 @@
         "--branch-from": 1,
         "--prompt-edits": 1,
         "--live-after": 1,
+        "--remove-unused-copies": 0,
         "--require-tool-call-events": 0,
         "--control-events": 1,
         "--control-socket": 1,

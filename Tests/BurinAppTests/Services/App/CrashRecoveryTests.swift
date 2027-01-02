@@ -5,6 +5,7 @@
 //  Tests for AutoSaveService and WorkspaceState.TabState persistence.
 //
 
+import BurinCore
 import XCTest
 @testable import BurinApp
 
@@ -18,7 +19,7 @@ final class AutoSaveServiceTests: XCTestCase {
         await MainActor.run {
             let service = AutoSaveService.shared
             service.isEnabled = true
-            service.interval = .thirtySeconds
+            service.interval = .tenSeconds
             service.saveMode = .both
         }
         try await super.tearDown()
@@ -85,6 +86,58 @@ final class AutoSaveServiceTests: XCTestCase {
         service.saveOnFocusLoss()
     }
 
+    func testEveryChangedFileIsCopiedShortlyAfterTheLastKeystrokeAndWhileTypingGoesOn() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("copied-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let (service, documents) = (AutoSaveService.shared, OpenDocuments())
+        defer {
+            service.stop()
+            documents.all.values.forEach { $0.discardEdits() }
+            documents.closeAll()
+            UnsavedChangesManager.shared.updateCrashCopies()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let files = try ["a.txt", "b.txt"].map { name in
+            let path = folder.appendingPathComponent(name).path
+            try "saved".write(toFile: path, atomically: true, encoding: .utf8)
+            let document = try documents.open(path)
+            document.projects = [folder.path]
+            return document
+        }
+        func enter(_ text: String, in document: DocumentModel) { document.change(to: text, basedOn: document.content) }
+
+        // Here only the pause can end the wait.
+        service.start(pause: 0.3, longest: 600)
+        enter("typed first", in: files[0])
+        try await Task.sleep(for: .milliseconds(100))
+        enter("typed last", in: files[1])
+        await assertCopied(["typed first", "typed last"], in: folder)
+        // And saving and closing leave no copy behind. One with the same text as
+        // its file is never offered, so the file goes.
+        XCTAssertTrue(files[0].saveNow())
+        try FileManager.default.removeItem(atPath: files[0].filePath)
+        await assertCopied(["typed last"], in: folder)
+        documents.close(files[1].filePath)
+        await assertCopied([], in: folder)
+
+        // And here only the longest wait.
+        service.stop()
+        service.start(pause: 600, longest: 0.3)
+        enter("still typing", in: files[0])
+        await assertCopied(["still typing"], in: folder)
+    }
+
+    /// As the next run of Burin would find them.
+    private func assertCopied(_ texts: [String], in folder: URL, line: UInt = #line) async {
+        let nextRun = CrashCopies(folder: URL(fileURLWithPath: BurinPlatformPaths.burinFile("recovery/unsaved")))
+        var found: [String] = []
+        for _ in 0..<100 {
+            found = await nextRun.left(in: folder.path).map(\.cachedContent)
+            if found == texts { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(found, texts, line: line)
+    }
 }
 
 // MARK: - WorkspaceState.TabState tests

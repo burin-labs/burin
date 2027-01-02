@@ -68,7 +68,6 @@ extension ConversationManager {
         llmEnvironment: inout [String: String],
         executionPlan: TestbenchExecutionPlan
     ) -> HarnVMConfig {
-        llmEnvironment["HARN_LLM_TIMEOUT"] = "180"
         executionPlan.apply(to: &llmEnvironment)
         let runtimeEnvironment = HarnVMBridge.runtimeEnvironment(
             projectRoot: projectRoot,
