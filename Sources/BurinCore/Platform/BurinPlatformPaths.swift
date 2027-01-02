@@ -1,3 +1,4 @@
+import BurinHostCoreBindings
 import Foundation
 import LSPClient
 
@@ -123,11 +124,14 @@ public enum BurinPlatformPaths {
         }
     }
 
-    /// Where looking upwards for a file's project ends.
+    /// Where looking upwards for a file's project ends, and where trust covers
+    /// only the folder itself.
     public static func projectSearchBoundaries(
         home: String = homeDirectory, burinHome: String = burinDirectory
     ) -> [String] {
-        [FileManager.default.temporaryDirectory.path, home, (burinHome as NSString).deletingLastPathComponent, burinHome]
+        BurinHostCoreBindings.foldersThatAreNoProject(
+            temporary: FileManager.default.temporaryDirectory.path, home: home, burinHome: burinHome
+        )
     }
 
     /// Burin-owned root for user-scoped learned agent context.

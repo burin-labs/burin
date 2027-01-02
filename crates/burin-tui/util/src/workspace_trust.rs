@@ -142,6 +142,16 @@ pub fn trust_entry_for_root<'a>(entries: &'a [Value], project_root: &str) -> Opt
         })
 }
 
+/// Whether an answer for `folder` counts for that folder alone.
+fn covers_only_itself(folder: &str) -> bool {
+    let (Some(home), Some(burin_home)) = (crate::paths::home_dir(), crate::paths::burin_home())
+    else {
+        return false;
+    };
+    crate::paths::folders_that_are_no_project(&std::env::temp_dir(), &home, &burin_home)
+        .contains(&PathBuf::from(normalized_project_root(folder)))
+}
+
 fn verified_derived_parent(entry: &Value) -> Result<Option<WorkspaceTrustIdentity>> {
     let Some(derived) = entry
         .get("derivedFrom")
@@ -156,6 +166,12 @@ fn verified_derived_parent(entry: &Value) -> Result<Option<WorkspaceTrustIdentit
     let identity = workspace_trust_identity(parent);
     if derived.get("id").and_then(Value::as_str) != Some(identity.id.as_str()) {
         return Err(anyhow!("derived trust parent no longer matches its physical identity; forget this folder's old trust decision before recording a new grant"));
+    }
+    if covers_only_itself(&identity.path) {
+        return Err(anyhow!(
+            "trust in {} covers only that folder",
+            identity.path
+        ));
     }
     Ok(Some(identity))
 }
@@ -542,6 +558,9 @@ pub fn record_derived_workspace_trust_at(
 
     update_trust_ledger(path, |ledger| {
         let entries = trust_entries_mut(ledger);
+        if covers_only_itself(derived.parent_root) {
+            return refusal("trust in the parent covers only that folder");
+        }
         if trust_entry_for_root(entries, derived.parent_root)
             .is_none_or(|entry| entry.get("trustLevel").and_then(Value::as_str) != Some("trusted"))
         {
@@ -715,6 +734,56 @@ mod tests {
             assert!(watch.taken_away_at(&ledger, start), "{how}");
             assert!(!watch.taken_away_at(&ledger, start), "{how}");
         }
+    }
+
+    /// A made-up home with a trusted repository of its own around the projects.
+    #[test]
+    fn trust_in_home_does_not_reach_a_linked_worktree() {
+        let _testing = crate::test_env::EnvGuard::new(&["HOME", "BURIN_HOME"]);
+        let outside = tempfile::tempdir().unwrap();
+        let home = outside.path().join("home");
+        let (repository, worktree) = (home.join("work/demo"), home.join("trees/demo"));
+        for folder in [&repository, &worktree] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        _testing.set("HOME", &home);
+        _testing.set("BURIN_HOME", home.join(".burin"));
+        let ledger = outside.path().join("workspace-trust.json");
+        let now = "2026-01-01T00:00:00Z";
+        for (parent, granted) in [(&home, false), (&repository, true)] {
+            let parent = parent.to_string_lossy();
+            record_workspace_trust_at(&ledger, &parent, TrustDecision::Trust, now).unwrap();
+            let derived = DerivedTrust {
+                parent_root: &parent,
+                operation: "git-worktree-open",
+            };
+            let worktree = worktree.to_string_lossy();
+            let outcome =
+                record_derived_workspace_trust_at(&ledger, &worktree, derived, now).unwrap();
+            assert_eq!(outcome["granted"], json!(granted), "{parent}");
+            let level = workspace_trust_level_at(&worktree, &ledger);
+            assert_eq!(level == Some(TrustLevel::Trusted), granted, "{parent}");
+        }
+        // An answer already taken from home no longer counts, and stays saved.
+        let saved = std::fs::read_to_string(&ledger).unwrap();
+        let canonical = |path: &Path| normalized_project_root(&path.to_string_lossy());
+        let (from, to) = (canonical(&repository), canonical(&home));
+        let mut entries: Value = serde_json::from_str(&saved).unwrap();
+        for entry in entries["entries"].as_array_mut().unwrap() {
+            if entry["derivedFrom"]["path"] == json!(from) {
+                entry["derivedFrom"]["path"] = json!(to);
+                entry["derivedFrom"]["id"] = json!(workspace_trust_id(&to));
+            }
+        }
+        std::fs::write(&ledger, entries.to_string()).unwrap();
+        assert_eq!(
+            workspace_trust_level_at(&worktree.to_string_lossy(), &ledger),
+            None
+        );
+        assert_eq!(
+            workspace_trust_level_at(&home.to_string_lossy(), &ledger),
+            Some(TrustLevel::Trusted)
+        );
     }
 
     #[test]

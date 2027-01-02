@@ -105,8 +105,13 @@ public final class WorkspaceTrustStore: @unchecked Sendable {
 
     private let filePath: String
     private let logger: BurinLogger
+    private let boundaries: @Sendable () -> [String]
 
-    public init(filePath: String? = nil, logger: BurinLogger? = nil) {
+    public init(
+        filePath: String? = nil, logger: BurinLogger? = nil,
+        boundaries: @escaping @Sendable () -> [String] = { BurinPlatformPaths.projectSearchBoundaries() }
+    ) {
+        self.boundaries = boundaries
         let resolved = filePath ?? Self.defaultFilePath()
         self.filePath = resolved
         self.logger = logger ?? BurinLogger(subsystem: "burincode", category: "workspace-trust")
@@ -128,7 +133,9 @@ public final class WorkspaceTrustStore: @unchecked Sendable {
     /// folder, or a worktree whose repository belongs to one.
     public func allowsProjectPrograms(in directory: String) -> Bool {
         if let recorded = trustLevel(forProjectRoot: directory) { return recorded == .trusted }
-        return Self.linkedWorktreeParent(for: directory).map(isTrusted(projectRoot:)) == true
+        return Self.linkedWorktreeParent(for: directory).map {
+            isTrusted(projectRoot: $0) && !boundaries().contains(Self.normalizedProjectRoot($0))
+        } == true
     }
 
     /// Refuses to run a program for a folder that is not trusted.
@@ -140,7 +147,9 @@ public final class WorkspaceTrustStore: @unchecked Sendable {
     /// folder inside the project, as for an edit in a single file.
     public func trustedProject(containing directory: String) -> String? {
         var folder = (directory as NSString).standardizingPath
-        while !folder.isEmpty {
+        // An answer for home or a folder above it covers only that folder.
+        let (opened, ends) = (folder, Set(boundaries()))
+        while !folder.isEmpty, folder == opened || !ends.contains(Self.normalizedProjectRoot(folder)) {
             if let recorded = trustLevel(forProjectRoot: folder) {
                 if recorded == .trusted { return folder }
                 break

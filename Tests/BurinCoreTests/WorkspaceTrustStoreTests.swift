@@ -226,6 +226,46 @@ final class WorkspaceTrustStoreTests: XCTestCase {
                        "a hold that names no folder is never settled")
     }
 
+    /// Made-up home folder. An answer for it counts for it alone; an answer for
+    /// a project covers the folders inside.
+    func testTrustInHomeDoesNotReachTheFoldersBelow() throws {
+        let fixture = try makeFixture()
+        let home = fixture.root.appendingPathComponent("home").resolvingSymlinksInPath()
+        let project = home.appendingPathComponent("work/demo")
+        let inside = project.appendingPathComponent("Sources")
+        let worktree = home.appendingPathComponent("trees/demo")
+        let entry = home.appendingPathComponent(".git/worktrees/demo")
+        for folder in [inside, worktree, entry] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try "gitdir: \(entry.path)\n".write(
+            to: worktree.appendingPathComponent(".git"), atomically: true, encoding: .utf8
+        )
+        try "\(worktree.path)/.git\n".write(
+            to: entry.appendingPathComponent("gitdir"), atomically: true, encoding: .utf8
+        )
+        func store(home: String) -> WorkspaceTrustStore {
+            WorkspaceTrustStore(filePath: fixture.store.path, boundaries: {
+                BurinPlatformPaths.projectSearchBoundaries(home: home, burinHome: home + "/.burin")
+            })
+        }
+        let trust = store(home: home.path)
+        trust.setTrustLevel(.trusted, forProjectRoot: home.path)
+        XCTAssertEqual(trust.trustedProject(containing: home.path), home.path)
+        for folder in [inside, project, worktree] {
+            XCTAssertNil(trust.trustedProject(containing: folder.path), folder.path)
+        }
+        XCTAssertFalse(trust.allowsProjectPrograms(in: worktree.path))
+
+        // The same answers where that folder is a project and home is elsewhere.
+        let elsewhere = store(home: fixture.root.appendingPathComponent("elsewhere/home").path)
+        XCTAssertEqual(elsewhere.trustedProject(containing: inside.path), home.path)
+        XCTAssertTrue(elsewhere.allowsProjectPrograms(in: worktree.path))
+
+        trust.setTrustLevel(.trusted, forProjectRoot: project.path)
+        XCTAssertEqual(trust.trustedProject(containing: inside.path), project.path)
+    }
+
     private func makeFixture() throws -> WorkspaceTrustFixture {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("workspace-trust-\(UUID().uuidString)", isDirectory: true)

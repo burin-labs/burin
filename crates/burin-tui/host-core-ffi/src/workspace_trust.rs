@@ -41,6 +41,22 @@ pub fn workspace_trust_identity(project_root: String) -> WorkspaceTrustIdentity 
 }
 
 #[uniffi::export]
+pub fn folders_that_are_no_project(
+    temporary: String,
+    home: String,
+    burin_home: String,
+) -> Vec<String> {
+    burin_tui_util::paths::folders_that_are_no_project(
+        Path::new(&temporary),
+        Path::new(&home),
+        Path::new(&burin_home),
+    )
+    .iter()
+    .map(|folder| folder.to_string_lossy().into_owned())
+    .collect()
+}
+
+#[uniffi::export]
 pub fn workspace_trust_record(ledger_path: String, project_root: String) -> Option<String> {
     permission_policy::workspace_trust_record_at(Path::new(&ledger_path), &project_root)
         .map(|entry| entry.to_string())
