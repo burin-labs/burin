@@ -215,12 +215,11 @@ impl App {
         let now = burin_tui_util::timestamp::now_iso();
         match folder_consent::record_consent(&checked, answer, &now) {
             Ok(granted) if !granted.is_empty() && self.restart_harn_supported => {
-                self.discard_queued_prompts();
+                let (_, discarded) = self.hand_back_unsent();
                 self.ignore_late_turn_frames = true;
                 self.restart_harn_requested = true;
-                self.set_ui_notice_sticky(Some(
-                    translate("Folders saved. Reconnecting so Burin can use them.").into(),
-                ));
+                let saved = translate("Folders saved. Reconnecting so Burin can use them.");
+                self.set_ui_notice_sticky(Some(format!("{saved}{discarded}")));
             }
             Ok(granted) if !granted.is_empty() => self.set_ui_notice(Some(
                 translate("Folders saved. Burin can use them from its next session.").into(),

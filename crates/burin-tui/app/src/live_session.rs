@@ -8,8 +8,6 @@ use std::io::{IsTerminal, Write};
 
 #[cfg(test)]
 mod fresh_notices_tests;
-#[cfg(test)]
-mod review_recovery_tests;
 
 use anyhow::{anyhow, Result};
 use burin_host_core::first_run::FirstRunFacts;
@@ -72,6 +70,8 @@ pub(crate) struct SessionStartup {
 
 pub(crate) struct LiveHarnSession {
     pub(crate) transport: Box<dyn AcpClientTransport>,
+    /// The privacy limit it started with. `None` for a server Burin only joins.
+    pub(crate) privacy: Option<burin_tui_util::privacy_profile::PrivacyProfile>,
     pub(crate) model_children: Option<burin_tui_engine::ModelChildCapability>,
     pub(crate) frames: UnboundedReceiver<String>,
     pub(crate) startup: SessionStartup,
@@ -155,6 +155,11 @@ pub(crate) async fn start_live_harn_session(
     project_root: &str,
     startup_request: StartupSessionRequest,
 ) -> Result<LiveHarnSession> {
+    // Before the engine reads it: a change in between is noticed, not missed.
+    let privacy = burin_tui_util::privacy_profile::load()
+        .ok()
+        .filter(|_| config.supports_harn_restart())
+        .map(Option::unwrap_or_default);
     let (mut transport, model_children) = config.start_transport()?;
     let mut frames = transport
         .take_frames()
@@ -170,6 +175,7 @@ pub(crate) async fn start_live_harn_session(
     .await
     .map_err(|error| attach_auth_hint(error, config.acp.is_some()))?;
     Ok(LiveHarnSession {
+        privacy,
         model_children,
         transport,
         frames,

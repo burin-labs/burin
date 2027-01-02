@@ -14,6 +14,7 @@
 
 use anyhow::Result;
 use burin_tui_engine::AcpClientTransport;
+use burin_tui_util::privacy_profile;
 use serde_json::Value;
 
 use super::App;
@@ -97,6 +98,28 @@ impl App {
         }
     }
 
+    /// Whether a message has to wait because the saved privacy limit is not the
+    /// one the engine started with. Asked before every message, so none depends
+    /// on [`App::check_workspace_trust`] having looked yet.
+    pub(super) fn privacy_holds_message(&mut self, transport: &dyn AcpClientTransport) -> bool {
+        let Some(started) = &self.engine_privacy else {
+            return false;
+        };
+        let saved = match privacy_profile::load() {
+            Ok(saved) => saved.unwrap_or_default(),
+            Err(error) => {
+                self.set_ui_notice_sticky(Some(error.to_string()));
+                return true;
+            }
+        };
+        // A reply that runs under the tighter limit may finish.
+        let holds = saved.is_tighter_than(started) || (saved != *started && !self.is_turn_active());
+        if holds {
+            self.follow_saved_privacy(transport);
+        }
+        holds
+    }
+
     /// Send the oldest prompt for the active conversation after its turn ends.
     /// Called from the event loop where a transport is in hand.
     ///
@@ -147,6 +170,20 @@ impl App {
         let sent = send(self);
         self.command_line = command;
         sent
+    }
+
+    /// Hand back everything not yet sent, for a stop or an engine restart: the
+    /// put-off command, the message waiting for its checkpoint, and the queued
+    /// ones. Each goes in front of the message box, so the newest goes first.
+    /// Returns whether one waited for its checkpoint, and what to say about
+    /// messages that could not be handed back.
+    pub(crate) fn hand_back_unsent(&mut self) -> (bool, String) {
+        self.put_back_deferred_conversation_command();
+        let parked = crate::core::actions::cancel_pending_checkpoint_submission(self);
+        self.put_back_queued_prompts();
+        let dropped = self.discard_queued_prompts();
+        let notice = Self::discarded_queued_prompts_notice(dropped);
+        (parked, notice.unwrap_or_default())
     }
 
     /// Put this conversation's messages back in the message box, oldest first.

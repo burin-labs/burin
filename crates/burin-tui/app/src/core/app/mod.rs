@@ -463,11 +463,16 @@ pub struct App {
     pub restart_harn_requested: bool,
     /// The folder was trusted during a turn: reconnect once that turn ends.
     pub restart_after_turn: bool,
-    /// Follows the folder's trust, which another window can take away.
+    /// Follows the folder's trust and the privacy limit, which another window
+    /// can take away.
     pub trust_watch: Option<burin_tui_util::workspace_trust::TrustWatch>,
     /// A reply was stopped because of that, and the person still has to be
     /// told once the engine is back.
-    pub stopped_for_lost_trust: bool,
+    pub reply_stopped_for: Option<burin_tui_util::workspace_trust::TakenAway>,
+    /// What the next such notice adds about messages that could not be kept.
+    pub(crate) discarded_notice: String,
+    /// The privacy limit the running engine started with. It keeps that one.
+    pub engine_privacy: Option<burin_tui_util::privacy_profile::PrivacyProfile>,
     /// Explicit edit held until the old runtime is confirmed stopped.
     pub pending_privacy_edit: Option<burin_tui_util::privacy_profile::PrivacyProfileEdit>,
     /// Composer text a person pressed Enter on before the session could take it:
@@ -945,7 +950,9 @@ impl App {
             restart_harn_requested: false,
             restart_after_turn: false,
             trust_watch: None,
-            stopped_for_lost_trust: false,
+            reply_stopped_for: None,
+            discarded_notice: String::new(),
+            engine_privacy: None,
             pending_privacy_edit: None,
             prompt_held_until_ready: None,
             restart_harn_supported: true,
@@ -1246,10 +1253,6 @@ impl App {
                 }
                 true
             }
-            PendingCommandResponse::ReviewRestore(request) => {
-                self.accept_review_restore(request, result);
-                true
-            }
             PendingCommandResponse::RewindRestore { code_only } => {
                 self.accept_rewind_restore(result, code_only);
                 true
@@ -1320,9 +1323,6 @@ impl App {
                 )));
             }
             PendingCommandResponse::RewindRestore { .. } => self.reject_rewind_restore(message),
-            PendingCommandResponse::ReviewRestore(request) => {
-                self.reject_review_restore(request, message);
-            }
             PendingCommandResponse::RewindFork { .. } => {
                 self.rewind_fork_failed(&format!("Could not fork the conversation: {message}."))
             }

@@ -26,8 +26,8 @@
 // a repin re-cuts it rather than leaving it to project a revision nobody is
 // pinned to or rehearsing toward (bc#9090).
 //
-// harnRevision: 9261b53207d50c27e0a17c8e527b4f306f8a8255
-// pinnedHarn: v0.10.207
+// harnRevision: e6d90bba84d15223bbf1979dba980e347867e757
+// pinnedHarn: v0.10.208
 // sourceSha256: 5dfbe27618024b9d8c6564cf9e89a049b1cbc8235e132ee57568a662e979dc1f
 // bodySha256: 5c65e99ba5469d7bcb374ab9810a6809d892a52cd0221e9f65d494870495504b
 

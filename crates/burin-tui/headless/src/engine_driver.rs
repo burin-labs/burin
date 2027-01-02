@@ -405,13 +405,16 @@ pub fn run_agent_turn(
         .enable_all()
         .build()
         .context("build driver runtime")?;
-    // An answer given for this run alone does not follow the ledger.
-    let trust = runtime_config
-        .explicit_workspace_trust
-        .is_none()
-        .then(|| burin_tui_util::workspace_trust::TrustWatch::new(project_root));
+    let watch = burin_tui_util::workspace_trust::TrustWatch::new(
+        project_root,
+        // An answer given for this run alone does not follow the ledger.
+        runtime_config.explicit_workspace_trust.is_none(),
+        burin_tui_util::privacy_profile::load()
+            .ok()
+            .map(Option::unwrap_or_default),
+    );
     let mut signals =
-        OperatorSignals::install(&runtime, runtime_config.controller_lifeline(), trust)?;
+        OperatorSignals::install(&runtime, runtime_config.controller_lifeline(), watch)?;
     let canonical_project_root =
         std::fs::canonicalize(project_root).unwrap_or_else(|_| PathBuf::from(project_root));
     let canonical_project_root_text = canonical_project_root.to_string_lossy().into_owned();
@@ -1251,14 +1254,7 @@ fn run_agent_turn_under_authority(
     }
     let result = runtime::combine_shutdown_result(turn_result, shutdown_result);
     if let Some(notifications) = notifications {
-        notifications.finish(
-            &responder,
-            control_socket.as_ref(),
-            &result,
-            owned_ceiling
-                .as_ref()
-                .and_then(CoordinatorCeiling::armed_spend_ceiling_usd),
-        );
+        notifications.finish(&responder, control_socket.as_ref(), &result);
     }
     result
 }

@@ -262,12 +262,11 @@ impl App {
         };
         match result {
             Ok(_) => {
-                self.discard_queued_prompts();
+                let (_, discarded) = self.hand_back_unsent();
                 self.ignore_late_turn_frames = true;
                 self.restart_harn_requested = true;
-                self.set_ui_notice_sticky(Some(
-                    translate("Permissions saved. Reconnecting to apply them.").into(),
-                ));
+                let saved = translate("Permissions saved. Reconnecting to apply them.");
+                self.set_ui_notice_sticky(Some(format!("{saved}{discarded}")));
             }
             Err(error) if error.downcast_ref::<ProjectPolicyChanged>().is_some() => {
                 self.refresh_project_permissions();
@@ -468,9 +467,18 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("Changes need another review"));
+        let typed = vec![serde_json::json!({"type": "text", "text": "typed early"})];
+        app.enqueue_prompt(
+            "typed early",
+            typed,
+            None,
+            Default::default(),
+            crate::core::app::queued_prompts::PromptQueueOrigin::New,
+        );
         apply_action(&mut app, &transport, Action::ModalDown).unwrap();
         apply_action(&mut app, &transport, Action::ModalConfirm).unwrap();
         assert!(app.restart_harn_requested);
+        assert_eq!(app.composer.text(), "typed early", "handed back, not lost");
         app.restart_harn_requested = false;
         app.open_overlay(burin_tui_state::Overlay::Settings);
         app.overlay_data

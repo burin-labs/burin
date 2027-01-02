@@ -34,7 +34,9 @@ use tokio::time::{timeout, Instant};
 
 use burin_tui_session_core::{DeliveryOutcome, PendingDelivery};
 use burin_tui_util::started_programs;
-use burin_tui_util::workspace_trust::{trust_taken_away_notice, TrustWatch, TRUST_POLL};
+use burin_tui_util::workspace_trust::{
+    privacy_tightened_notice, trust_taken_away_notice, TakenAway, TrustWatch, TRUST_POLL,
+};
 
 use crate::control_events::{stamp_delivery, SOURCE_REMOTE};
 use crate::control_socket::{ControlHandle, RemoteControl, RemoteControlKind};
@@ -134,12 +136,12 @@ impl OperatorSignals {
     /// same stop its socket would have sent: a worker never outlives the
     /// coordinator that could answer it.
     ///
-    /// `trust`: the folder whose trust this run depends on. Losing it stops the
-    /// run like a signal would.
+    /// `watch`: the folder trust and the privacy limit this run depends on.
+    /// Losing one stops the run like a signal would.
     pub(crate) fn install(
         runtime: &tokio::runtime::Runtime,
         controller_lifeline: bool,
-        trust: Option<TrustWatch>,
+        mut watch: TrustWatch,
     ) -> Result<Self> {
         let mut sources = {
             let _entered = runtime.enter();
@@ -171,20 +173,25 @@ impl OperatorSignals {
                     let _ = lifeline.send(CONTROLLER_EXIT);
                 })?;
         }
-        let trust_watcher = trust.map(|mut trust| {
+        let trust_watcher = {
             started_programs::follow();
             let (sender, token) = (sender.clone(), cancelled.clone());
             runtime.spawn(async move {
                 let mut tick = tokio::time::interval(TRUST_POLL);
                 loop {
                     tick.tick().await;
-                    if !trust.taken_away() {
+                    let Some(lost) = watch.taken_away() else {
                         continue;
-                    }
+                    };
                     token.store(true, Ordering::Release);
+                    if lost == TakenAway::PrivacyLimit {
+                        let _ = sender.send(PRIVACY_TIGHTENED);
+                        eprintln!("{}", privacy_tightened_notice());
+                        return;
+                    }
                     let _ = sender.send(TRUST_TAKEN_AWAY);
                     started_programs::end_all();
-                    let notice = trust_taken_away_notice(trust.project_root().as_ref());
+                    let notice = trust_taken_away_notice(watch.project_root().as_ref());
                     eprintln!("{notice}");
                     // What was about to start when the stop arrived.
                     loop {
@@ -193,7 +200,7 @@ impl OperatorSignals {
                     }
                 }
             })
-        });
+        };
         let token = cancelled.clone();
         let watcher = runtime.spawn(async move {
             loop {
@@ -208,7 +215,7 @@ impl OperatorSignals {
             inbox,
             cancelled,
             watcher,
-            trust_watcher,
+            trust_watcher: Some(trust_watcher),
         })
     }
 
@@ -625,6 +632,8 @@ const REMOTE_STOP: &str = "REMOTE_STOP";
 const CONTROLLER_EXIT: &str = "CONTROLLER_EXIT";
 /// The signal name for a folder that stopped being trusted during the run.
 const TRUST_TAKEN_AWAY: &str = "TRUST_TAKEN_AWAY";
+/// The signal name for a privacy limit that was tightened during the run.
+const PRIVACY_TIGHTENED: &str = "PRIVACY_TIGHTENED";
 
 fn operator_stop_reason(signal: &str) -> &'static str {
     match signal {
@@ -632,6 +641,7 @@ fn operator_stop_reason(signal: &str) -> &'static str {
         REMOTE_STOP => "interrupted_remote_stop",
         CONTROLLER_EXIT => "interrupted_controller_exit",
         TRUST_TAKEN_AWAY => "interrupted_trust_taken_away",
+        PRIVACY_TIGHTENED => "interrupted_privacy_tightened",
         _ => "interrupted_sigint",
     }
 }

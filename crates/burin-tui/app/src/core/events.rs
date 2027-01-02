@@ -333,7 +333,6 @@ pub fn apply_render_event(app: &mut App, event: &RenderEvent) -> bool {
             // `failed`, but it never ran. Showing it as `Edit failed` told the
             // reader an edit failed when its re-proposal had already landed.
             if mapped.is_terminal() && tool_call_not_dispatched(raw_output.as_ref()) {
-                app.overlay_data.review.drop_candidate(tool_call_id);
                 app.timeline.discard_undispatched_tool_call(tool_call_id);
                 app.runtime.set_running_phase(None);
                 return false;
@@ -358,11 +357,9 @@ pub fn apply_render_event(app: &mut App, event: &RenderEvent) -> bool {
                 || burin_tui_protocol::error_category_is_stop_cutoff(error_category.as_deref());
             if was_stopped && mapped != ToolStatus::Ok && cut_off {
                 // An edit Harn reports applied is on disk, so it is reviewable
-                // like a completed one; anything else never reached the pane.
+                // like a completed one.
                 if *mutation_status == Some(burin_tui_protocol::ToolMutationStatus::Applied) {
-                    app.overlay_data.review.commit_candidate(tool_call_id);
-                } else {
-                    app.overlay_data.review.drop_candidate(tool_call_id);
+                    app.show_stopped_edits();
                 }
                 app.timeline.finish_tool_call(
                     tool_call_id,
@@ -401,13 +398,6 @@ pub fn apply_render_event(app: &mut App, event: &RenderEvent) -> bool {
                 } else {
                     mapped
                 };
-                // Review pane (#2218): a successful edit stages its diff for
-                // post-turn review; a failed/aborted one never reaches it.
-                if mapped == ToolStatus::Ok {
-                    app.overlay_data.review.commit_candidate(tool_call_id);
-                } else {
-                    app.overlay_data.review.drop_candidate(tool_call_id);
-                }
                 let output_preview = output.as_ref().map(|preview| preview.summary.clone());
                 app.timeline
                     .finish_tool_call(tool_call_id, mapped, output_preview.clone());
@@ -557,6 +547,13 @@ pub fn apply_render_event(app: &mut App, event: &RenderEvent) -> bool {
                     .and_then(Value::as_str)
                     .filter(|code| !code.is_empty())
                 {
+                    // The technical reason stays in the log.
+                    Some("review_incomplete") => {
+                        app.timeline
+                            .push_notice(burin_tui_util::localization::translate(
+                                "The review may not show every change.",
+                            ))
+                    }
                     Some(code) => {
                         app.record_startup_diagnostics([text.clone()]);
                         app.timeline.push_coded_notice(text, code);
@@ -1353,34 +1350,25 @@ pub(super) fn conversation_persistence_failure_notice(
 pub(super) fn cancel_turn(app: &mut App, transport: &dyn AcpClientTransport) -> Result<()> {
     super::monitor::pause(app);
     // Withdraw future work even when there is no active turn left to cancel.
-    // Each message goes back in front of the message box, so the newest goes
-    // first.
     //
     // A prompt still waiting on its pre-turn checkpoint has not reached the
     // engine, so there is nothing to cancel on the wire — put the text back in
     // the composer and say so. The checkpoint worker finishes on its own; its
     // callback carries a ticket no parked prompt holds, so it releases nothing,
     // not even a prompt the user submitted after this Esc.
-    app.put_back_deferred_conversation_command();
-    let parked = super::actions::cancel_pending_checkpoint_submission(app);
-    app.put_back_queued_prompts();
-    let dropped_prompts = app.discard_queued_prompts();
+    let (parked, discarded) = app.hand_back_unsent();
     // Before the cancel: a message Harn still holds when the cancel lands
     // would survive it and open the next turn.
     app.withdraw_pending_deliveries(transport);
     if parked {
-        let mut notice =
-            burin_tui_util::localization::translate("Message cancelled before it was sent.")
-                .to_string();
-        if let Some(suffix) = App::discarded_queued_prompts_notice(dropped_prompts) {
-            notice.push_str(&suffix);
-        }
-        app.set_notice(notice);
+        let notice =
+            burin_tui_util::localization::translate("Message cancelled before it was sent.");
+        app.set_notice(format!("{notice}{discarded}"));
         return Ok(());
     }
     if !app.is_turn_active() {
-        if let Some(notice) = App::discarded_queued_prompts_notice(dropped_prompts) {
-            app.set_ui_notice_coded(notice.trim(), burin_tui_state::BURIN_TURN_CANCELLED_CODE);
+        if !discarded.is_empty() {
+            app.set_ui_notice_coded(discarded.trim(), burin_tui_state::BURIN_TURN_CANCELLED_CODE);
         }
         return Ok(());
     }
@@ -1409,10 +1397,8 @@ pub(super) fn cancel_turn(app: &mut App, transport: &dyn AcpClientTransport) -> 
     finish_turn_inner(app, false, TurnOutcome::Cancelled);
     app.ignore_late_turn_frames = true;
     app.clear_follow_up_suggestions();
-    let mut notice = burin_tui_util::localization::translate("Turn cancelled.").to_string();
-    if let Some(suffix) = App::discarded_queued_prompts_notice(dropped_prompts) {
-        notice.push_str(&suffix);
-    }
+    let notice = burin_tui_util::localization::translate("Turn cancelled.");
+    let notice = format!("{notice}{discarded}");
     // Coded, because a stop the reader asked for is a decision and not a
     // remark. An uncoded row is `Informational` and disappears at `minimal`
     // density, which is how a stopped turn came to be indistinguishable from a

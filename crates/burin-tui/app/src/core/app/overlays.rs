@@ -138,9 +138,7 @@ impl App {
                 };
             }
             Overlay::Review => {
-                // The pane is populated live from the turn's edit tool calls;
-                // opening only re-clamps the cursor against the staged set.
-                self.overlay_data.review.clamp_view();
+                self.overlay_data.review.show();
                 if self.overlay_data.review.staged_file_count() == 0 {
                     self.set_ui_notice(Some(
                         "No agent edits staged for review this turn.".to_string(),

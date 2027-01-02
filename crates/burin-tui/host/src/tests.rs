@@ -75,7 +75,12 @@ fn capabilities_advertise_only_host_owned_ops() {
     );
     assert_eq!(
         manifest["workspace"],
-        json!(["compare_swap_text", "project_root", "project_root_aliases"])
+        json!([
+            "compare_swap_text",
+            "keep_for_review",
+            "project_root",
+            "project_root_aliases"
+        ])
     );
     assert_eq!(
         manifest["runtime"],

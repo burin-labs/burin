@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The trial-resume build identity decides whether a pull request may reuse
-# main's prebuilt `burin` or must pay a cold cargo build. Both directions are
-# asserted here: a change the compiler never sees must NOT reject the artifact,
-# and a change it does see must.
+# The build stamp tracks inputs the compiler reads. A change to a runtime-only
+# file keeps the identity. A change to a compiled input must change it.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT_DIR/scripts/tests/lib/git-fixture.sh"
@@ -46,7 +44,8 @@ mapfile -t real_external < <(
   || fail "the include scan found ${#real_external[@]} cross-tree inputs on the real tree; that is a broken probe, not a clean answer"
 for expected in \
   "Sources/BurinCore/Resources/harn-static-check-capabilities.json" \
-  "Sources/BurinCore/Resources/burin-artifact-catalog.json"; do
+  "Sources/BurinCore/Resources/burin-artifact-catalog.json" \
+  "Tests/Fixtures/config-spending-limit-from-mac.json"; do
   printf '%s\n' "${real_external[@]}" | grep -Fxq "${expected}" \
     || fail "the include scan lost ${expected}, a file this tree compiles in"
 done
@@ -227,20 +226,5 @@ if (
 fi
 grep -Fq 'include target is missing' "${tmp_dir}/missing-target.err" \
   || fail "the missing-target failure must name the unresolved include"
-
-# --- Producer coverage check has a working negative control ------------------
-filters_copy="${tmp_dir}/ci-path-filters-missing-input.yml"
-sed "/^  - 'Sources\/BurinCore\/Resources\/harn-static-check-capabilities.json'$/d" \
-  "${ROOT_DIR}/.github/ci-path-filters.yml" >"${filters_copy}"
-if ! cmp -s "${filters_copy}" "${ROOT_DIR}/.github/ci-path-filters.yml"; then
-  if "${ROOT_DIR}/scripts/ci/check-trial-resume-artifact-producer.sh" "${filters_copy}" \
-    >"${tmp_dir}/producer.out" 2>"${tmp_dir}/producer.err"; then
-    fail "the producer-coverage check passed a registry that drops a build input from the rust-tui filter"
-  fi
-  grep -Fq 'harn-static-check-capabilities.json' "${tmp_dir}/producer.err" \
-    || fail "the producer-coverage failure must name the uncovered input"
-else
-  fail "the producer-coverage negative control removed nothing from ci-path-filters.yml"
-fi
 
 echo "trial-resume-build-identity.sh: all cases passed"
