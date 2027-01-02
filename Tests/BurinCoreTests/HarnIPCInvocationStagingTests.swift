@@ -51,6 +51,23 @@ final class HarnIPCInvocationStagingTests: XCTestCase {
         }
     }
 
+    func testOnlyTheOwnerCanOpenTheFolderInBurinsOwn() throws {
+        let before = ProcessInfo.processInfo.environment["BURIN_HOME"]
+        defer { if let before { setenv("BURIN_HOME", before, 1) } else { unsetenv("BURIN_HOME") } }
+        let home = (tempDir as NSString).appendingPathComponent("made-up-home")
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        setenv("BURIN_HOME", home, 1)
+
+        let files = try XCTUnwrap(HarnIPCInvocationStaging.writeInvocation(
+            projectRoot: "", directoryPrefix: "test", pipelineSource: "", inputData: Data()
+        ))
+        let ipc = (files.directory as NSString).deletingLastPathComponent
+        XCTAssertEqual(ipc, (home as NSString).appendingPathComponent("ipc"))
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: ipc)[.posixPermissions] as? Int, 0o700)
+        files.cleanup()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home), [])
+    }
+
     func testStagesBundledInvocationSourceUnderProjectRoot() throws {
         let sourceURL = URL(fileURLWithPath: tempDir).appendingPathComponent("source.harn")
         try "pipeline default(task: any) {}".write(to: sourceURL, atomically: true, encoding: .utf8)
