@@ -78,9 +78,12 @@ final class BurinServicesProviderTests: XCTestCase {
     /// Another app is in front when its Services menu is used.
     func testATaskFromAnotherAppGoesToTheProjectThatWasInFront() throws {
         AssistiveCommandRouter.projectRootProvider = try XCTUnwrap(previousProvider)
-        let windows = [try MountedEditorWindow(), try MountedEditorWindow()]
-        defer { for window in windows { window.close() } }
-        for window in windows {
+        var windows: [MountedEditorWindow] = []
+        defer { for window in windows.reversed() { window.close() } }
+        // One after the other: a window opens the project of the one made last.
+        for _ in 1...2 {
+            let window = try MountedEditorWindow()
+            windows.append(window)
             XCTAssertTrue(window.wait(60) { window.services.conversation.projectRoot == window.directory.path }, "the project never opened")
         }
         windows[0].bringToFront()
