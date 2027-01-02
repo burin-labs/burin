@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import XCTest
 @testable import BurinApp
@@ -21,8 +22,7 @@ final class SplitEditorFileTests: XCTestCase {
         left.insertText("typed ", replacementRange: NSRange(location: 0, length: 0))
         XCTAssertTrue(window.wait { window.services.documents[window.path("a.txt")]?.content == "typed a\n" })
 
-        MenuCommand.perform(.saveFile, keyWindow: left.window)
-        window.settle(1)
+        try save("a.txt", from: left)
         XCTAssertEqual(try String(contentsOfFile: window.path("a.txt"), encoding: .utf8), "typed a\n", "the file typed in")
         XCTAssertEqual(try String(contentsOfFile: window.path("b.txt"), encoding: .utf8), "b\n")
         XCTAssertEqual(window.services.documents[window.path("a.txt")]?.hasUnsavedChanges, false)
@@ -94,10 +94,18 @@ final class SplitEditorFileTests: XCTestCase {
 
         editor.insertText("typed ", replacementRange: NSRange(location: 0, length: 0))
         XCTAssertTrue(window.wait { window.services.documents[window.path(left)]?.content == "typed " + text })
-        MenuCommand.perform(.saveFile, keyWindow: editor.window)
-        window.settle(1)
+        try save(left, from: editor)
         XCTAssertEqual(try String(contentsOfFile: window.path(left), encoding: .utf8), "typed " + text)
         XCTAssertEqual(try String(contentsOfFile: window.path(closed), encoding: .utf8), "\(closed.prefix(1))\n")
+    }
+
+    private func save(_ name: String, from editor: NativeEditorTextView, line: UInt = #line) throws {
+        let document = try XCTUnwrap(window.services.documents[window.path(name)], line: line)
+        XCTAssertTrue(document.hasUnsavedChanges, line: line)
+        MenuCommand.perform(.saveFile, keyWindow: editor.window)
+        TestWait.until("the save of \(name)", line: line, lastSeen: document.lastError ?? "unsaved") {
+            !document.hasUnsavedChanges
+        }
     }
 
     func testMovingBetweenTheHalvesIsNoStepInTheHistory() throws {
