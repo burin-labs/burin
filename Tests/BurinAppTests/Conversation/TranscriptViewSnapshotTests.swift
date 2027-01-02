@@ -477,61 +477,27 @@ final class TranscriptViewSnapshotTests: XCTestCase {
             debugModeDefaults: debugModeDefaults,
             density: density,
             toolCallExpansion: expansion,
-            includeEntry: includeEntry,
-            welcomeContent: {
-                Text("welcome")
-            },
-            messageContent: { entry in
-                Text("\(prefix): \(entry.text)")
-            },
-            toolCallGroupContent: { ids, forcesDetail in
-                AgentToolCallGroupView(
-                    store: store,
-                    ids: ids,
-                    expansion: expansion,
-                    forceSingleCallDetail: forcesDetail
-                )
-            },
-            compositionRunContent: { run in
-                Text("composition:\(run.runID):\(run.children.count)")
-            },
-            supervisionEventContent: { event in
-                Text("\(event.kind.rawValue):\(event.toolName)")
-            },
-            handoffEventContent: { event in
-                Text("handoff:\(event.handoff.task)")
-            },
-            subagentSuspensionContent: { entry in
-                SubagentSuspensionView(
-                    entry: entry,
-                    fixedNow: Date(timeIntervalSince1970: 1_120)
-                )
-            },
-            channelEmitContent: { entry in
-                Text("channel_emit:\(entry.eventId):\(entry.nameResolved)")
-            },
-            channelMatchContent: { entry in
-                Text("channel_match:\(entry.eventId):\(entry.triggerId)")
-            },
-            drainDecisionContent: { entry in
-                Text("drain:\(entry.action.rawValue):\(entry.itemId)")
-            },
-            projectionContent: { entry in
-                Text("projection:\(entry.policy):\(entry.shortPrefixHash)")
-            },
-            compactionContent: { entry in
-                Text("compaction:\(entry.strategy):\(entry.instructionMode)")
-            },
-            reminderContent: { reminder in
-                Text("reminder:\(reminder.body)")
-            },
-            progressContent: {
-                Text("progress")
-            },
-            activityContent: { _ in
-                Text("activity")
+            includeEntry: includeEntry
+        ) { block in
+            switch block {
+            case .welcome: Text("welcome")
+            case .entry(let entry): Text("\(prefix): \(entry.text)")
+            case .toolCallGroup(_, let ids, let forcesDetail):
+                AgentToolCallGroupView(store: store, ids: ids, expansion: expansion, forceSingleCallDetail: forcesDetail)
+            case .compositionRun(let run): Text("composition:\(run.runID):\(run.children.count)")
+            case .supervisionEvent(let event): Text("\(event.kind.rawValue):\(event.toolName)")
+            case .handoffEvent(let event): Text("handoff:\(event.handoff.task)")
+            case .subagentSuspension(let entry): SubagentSuspensionView(entry: entry, fixedNow: Date(timeIntervalSince1970: 1_120))
+            case .channelEmit(let entry): Text("channel_emit:\(entry.eventId):\(entry.nameResolved)")
+            case .channelMatch(let entry): Text("channel_match:\(entry.eventId):\(entry.triggerId)")
+            case .drainDecision(let entry): Text("drain:\(entry.action.rawValue):\(entry.itemId)")
+            case .transcriptProjection(let entry): Text("projection:\(entry.policy):\(entry.shortPrefixHash)")
+            case .transcriptCompaction(let entry): Text("compaction:\(entry.strategy):\(entry.instructionMode)")
+            case .reminder(let reminder): Text("reminder:\(reminder.body)")
+            case .progress: Text("progress")
+            case .activity: Text("activity")
             }
-        )
+        }
         .rowStack
     }
 
