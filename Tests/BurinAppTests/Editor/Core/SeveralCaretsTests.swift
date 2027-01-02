@@ -131,6 +131,65 @@ final class SeveralCaretsTests: XCTestCase {
         XCTAssertEqual(textView.string, "  a {\n    xy\n  }\n  b {\n    xy\n  }\n    c\n")
     }
 
+    /// `|` is the caret, or both ends of the selection. `<` is Delete.
+    func testBracketsAndQuotesComeInPairs() throws {
+        let long = String(repeating: "a ", count: 5001)
+        for (file, text, keys, expected, why) in [
+            ("a.js", "\(long)|", "(", "\(long)(|", "a very long line"),
+            ("a.swift", "f|", "(", "f(|)", "a pair"),
+            ("a.swift", "f|", "(a)", "f(a)|", "steps over the closing one"),
+            ("a.swift", "f((a|)", ")", "f((a)|)", "the line needs this one"),
+            ("a.swift", "f|a", "(", "f(|a", "before a letter"),
+            ("a.swift", "(|)", "[", "([|])", "before a closing bracket"),
+            ("a.swift", "let a = |", "\"b\"", "let a = \"b\"|", "a string"),
+            ("a.swift", "let a = \"b |\"", "'", "let a = \"b '|\"", "in a string"),
+            ("a.swift", "don|", "'", "don'|", "after a letter"),
+            ("a.swift", "// see |", "\"", "// see \"|", "in a comment"),
+            ("a.swift", "f(|)", "<", "f|", "deletes both"),
+            ("a.swift", "f(|a)", "<", "f|a)", "not empty"),
+            ("a.swift", "a |b c| d", "(", "a (|b c|) d", "wraps"),
+            ("a.swift", "a |b| d", "\"", "a \"|b|\" d", "wraps in quotes"),
+            ("a.rs", "&|", "'", "&'|", "a lifetime"),
+            ("a.txt", "f |", "(\"", "f (\"|", "plain text"),
+            ("a.md", "f |", "(\"", "f (\"|", "Markdown")
+        ] {
+            let ends = text.utf16.enumerated().filter { $0.element == 0x7C }.map(\.offset)
+            try open(text.replacingOccurrences(of: "|", with: ""), file: file)
+            textView.setSelectedRange(NSRange(location: ends[0], length: ends.count == 2 ? ends[1] - ends[0] - 1 : 0))
+            for key in keys { if key == "<" { textView.deleteBackward(nil) } else { type(String(key)) } }
+            let selection = textView.selectedRange(), shown = NSMutableString(string: textView.string)
+            if selection.length > 0 { shown.insert("|", at: NSMaxRange(selection)) }
+            shown.insert("|", at: selection.location)
+            XCTAssertEqual(shown as String, expected, "\(why), \(file)")
+            XCTAssertEqual(document.content, textView.string, why)
+        }
+    }
+
+    func testPairsAtEveryCaretAreOneStep() throws {
+        try open("a\nb\n", file: "a.swift")
+        textView.setBurinSelectedRanges([NSRange(location: 1, length: 0), NSRange(location: 3, length: 0)])
+        type("(")
+        XCTAssertEqual(textView.string, "a()\nb()\n")
+        textView.undo(nil)
+        XCTAssertEqual(textView.string, "a\nb\n")
+        textView.redo(nil)
+        textView.setBurinSelectedRanges([NSRange(location: 2, length: 0), NSRange(location: 6, length: 0)])
+        textView.deleteBackward(nil)
+        XCTAssertEqual(textView.string, "a\nb\n")
+        XCTAssertEqual(carets, [1, 3])
+    }
+
+    func testPairsCanBeTurnedOff() throws {
+        let key = "burin_autoCloseBrackets"
+        let old = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(old, forKey: key) }
+        UserDefaults.standard.set(false, forKey: key)
+        try open("f", file: "a.swift")
+        textView.setSelectedRange(NSRange(location: 1, length: 0))
+        type("(")
+        XCTAssertEqual(textView.string, "f(")
+    }
+
     /// What works at one place only goes back to one caret first.
     func testOtherCommandsChangeOnlyThePlaceThatStaysInUse() throws {
         for (name, command, expected) in [
