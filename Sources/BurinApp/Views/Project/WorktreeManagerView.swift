@@ -56,7 +56,7 @@ struct WorktreeManagerView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            worktreeList
+            worktreeList.frame(maxHeight: showCreateForm ? 140 : .infinity)
             if showCreateForm {
                 Divider()
                 createForm
@@ -67,7 +67,8 @@ struct WorktreeManagerView: View {
             }
         }
         // One height: an open sheet keeps its size when the form appears, and would cut it off.
-        .frame(width: 680, height: 720)
+        // It fits the smallest MacBook screen; the list and the form scroll.
+        .frame(width: 680, height: 520)
         .onAppear {
             loadWorktrees()
             loadWorktreeEnvironment()

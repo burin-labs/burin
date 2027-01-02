@@ -57,6 +57,15 @@ final class CreateWorktreeTests: XCTestCase {
         try create()
         TestWait.until("the reason", lastSeen: texts().joined(separator: " | ")) { texts().contains { $0.contains("disk is full") } }
         XCTAssertFalse(worktreeExists)
+
+        // Both are in view before anyone scrolls: the dismiss button stands beside the reason.
+        let sheet = try XCTUnwrap(window.sheet)
+        let button = try XCTUnwrap(elements(L10n.Worktrees.createAndOpen).first).accessibilityFrame()
+        let form = try XCTUnwrap(scrollers(in: try XCTUnwrap(sheet.contentView)).map {
+            sheet.convertToScreen($0.convert($0.bounds, to: nil))
+        }.first { $0.contains(button) }, "the button at \(button) is cut off")
+        XCTAssertTrue(elements(L10n.Common.dismiss).contains { form.contains($0.accessibilityFrame()) }, "the reason is cut off")
+        XCTAssertLessThan(sheet.frame.height, 600, "too high for the smallest MacBook screen")
     }
 
     private var worktreeExists: Bool { FileManager.default.fileExists(atPath: worktree.appendingPathComponent(".git").path) }
@@ -126,6 +135,10 @@ final class CreateWorktreeTests: XCTestCase {
         return AccessibilityProbe.texts(
             in: content, inside: button.accessibilityFrame().insetBy(dx: -600, dy: -60).intersection(sheet.frame)
         )
+    }
+
+    private func scrollers(in view: NSView) -> [NSScrollView] {
+        ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollers)
     }
 
     private func fields(in view: NSView) -> [NSTextField] {
