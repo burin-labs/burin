@@ -309,7 +309,7 @@ final class ChatHistoryReloadTests: XCTestCase {
     /// What the pane tells assistive clients. Recognizing its picture misread small
     /// text on a Mac without a Retina screen.
     private func words() throws -> String {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         return AccessibilityProbe.texts(in: try XCTUnwrap(window.contentView), inside: window.frame).joined(separator: "\n")
     }
 

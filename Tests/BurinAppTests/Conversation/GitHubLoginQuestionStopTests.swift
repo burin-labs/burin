@@ -72,7 +72,9 @@ final class GitHubLoginQuestionStopTests: XCTestCase {
             keepsRuntimeAlive: true
         ).bridge
         bridge.onRequest = { @Sendable [weak manager] _ in
-            let answer = await manager?.requestPlannerQuestion("Use it?", type: "approval", options: ["Allow", "Not now"])
+            let answer = await manager?.requestPlannerQuestion(AgentQuestionRequest(
+                question: "Use it?", type: "approval", options: ["Allow", "Not now"], yesOptions: ["Allow"]
+            ))
             return (answer ?? nil).map(ACPValue.string) ?? .null
         }
         manager.isProcessing = true

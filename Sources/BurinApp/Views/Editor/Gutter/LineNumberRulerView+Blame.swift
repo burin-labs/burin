@@ -78,8 +78,8 @@ extension GutterView {
 
         guard blameGroupFirstLines.contains(lineNumber) else { return }
 
-        let blameX = baseGutterWidth + 6
-        let blameFont = NSFont.monospacedSystemFont(ofSize: 9, weight: .regular)
+        let blameX = baseGutterWidth + 6 * zoom
+        let blameFont = NSFont.monospacedSystemFont(ofSize: 9 * zoom, weight: .regular)
         let blameColor = NSColor.secondaryLabelColor.withAlphaComponent(0.55)
 
         let displayText = "\(blame.truncatedAuthor())  \(age(of: blame))"
@@ -94,6 +94,6 @@ extension GutterView {
         let attrStr = NSAttributedString(string: displayText, attributes: attrs)
         let size = attrStr.size()
         let textY = y + (lineHeight - size.height) / 2
-        attrStr.draw(in: NSRect(x: blameX, y: textY, width: gutterWidth - 6 - blameX, height: size.height))
+        attrStr.draw(in: NSRect(x: blameX, y: textY, width: gutterWidth - 6 * zoom - blameX, height: size.height))
     }
 }

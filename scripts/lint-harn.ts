@@ -394,12 +394,6 @@ export const jobs: Job[] = [
     command: `${node} scripts/check-ci-step-budgets.ts`,
   },
   {
-    label: "design-metrics",
-    command: `${harnw} run scripts/generate-design-metrics.harn`,
-    write: `${harnw} run scripts/generate-design-metrics.harn -- --write`,
-    projection: true,
-  },
-  {
     label: "theme-packs",
     command: `${harnw} run scripts/generate-theme-packs.harn`,
     write: "codegen:theme-packs",
