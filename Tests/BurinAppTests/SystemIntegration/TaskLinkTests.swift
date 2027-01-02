@@ -210,8 +210,10 @@ final class TaskLinkTests: XCTestCase {
     func testAChatOpenedLaterDoesNotTakeTheKeyboard() throws {
         try openProject()
         try closePane()
+        let start = Date.now
+        window.services.messageBoxTime = { start }
         window.services.focusMessageBox(start: "/plan ")
-        window.settle(6)
+        window.services.messageBoxTime = { start.addingTimeInterval(6) }
         NotificationCenter.default.post(name: .toggleSidebar, object: window.services)
         XCTAssertTrue(window.wait { hasBox }, "the pane never opened")
         window.settle(1)
@@ -222,10 +224,12 @@ final class TaskLinkTests: XCTestCase {
     func testAnEarlierCommandDoesNotEndTheWaitOfALaterOne() throws {
         try openProject()
         try closePane()
+        let start = Date.now
+        window.services.messageBoxTime = { start }
         window.services.focusMessageBox()
-        window.settle(3)
+        window.services.messageBoxTime = { start.addingTimeInterval(3) }
         window.services.focusMessageBox(start: "/plan ")
-        window.settle(3)
+        window.services.messageBoxTime = { start.addingTimeInterval(6) }
         NotificationCenter.default.post(name: .toggleSidebar, object: window.services)
         assertBoxShows("/plan ")
     }

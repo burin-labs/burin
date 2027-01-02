@@ -313,11 +313,16 @@ final class AgentModeComposerSteeringTests: XCTestCase {
                 }
                 XCTAssertEqual(manager.pendingSteeringEntries.map(\.text), ["first", "read", "last"])
                 fixture.post(insert: "draft", submit: false)
+                await TestWait.until("the draft before Stop") {
+                    fixture.layout()
+                    return fixture.containsDraft("draft")
+                }
                 manager.cancelCurrentOperation()
                 await TestWait.until("withdrawals before cancellation") {
                     steerJSONRPCNotification(in: log, method: "session/cancel") != nil
                 }
                 XCTAssertEqual(steerLoggedMessages(in: log).filter { $0["method"] as? String == "$/cancel_request" }.count, 3)
+                fixture.layout()
                 XCTAssertTrue(fixture.containsDraft("draft"))
                 vm.sendNotification(method: "test/release", params: nil)
                 let restored = await fixture.waitForDraft("first\nlast\ndraft")
@@ -441,11 +446,16 @@ final class AgentModeComposerSteeringTests: XCTestCase {
             let manager = fixture.manager
             fixture.post(insert: "withdraw", submit: true)
             await TestWait.until("the steer reached the agent") { steerDeliveries(in: log).count == 1 }
+            await TestWait.until("the sent text to leave the composer") {
+                fixture.layout()
+                return !fixture.containsDraft("withdraw")
+            }
             manager.withdrawPendingUserMessage(entryId: try XCTUnwrap(manager.pendingSteeringEntries.first?.id))
             vm.sendNotification(method: "test/release", params: nil)
             await TestWait.until("the bubble left the transcript") { manager.pendingSteeringEntries.isEmpty }
             XCTAssertEqual(manager.entries.map(\.text), [AdmissionComposerFixture.previousReply])
             XCTAssertTrue(manager.returnedMessages.isEmpty)
+            fixture.layout()
             XCTAssertFalse(fixture.containsDraft("withdraw"))
         }
     }
