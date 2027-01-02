@@ -271,21 +271,30 @@ pub fn host_record_session_edit(agent: HarnessAgent, path: string) -> nil {
   }
 }
 
+// A new VM runs each turn, so this starts over with the turn.
+let _review_refusal_logged: bool = false
+
 /**
  * Tell the app that the assistant is about to change `path` (`written: false`)
  * or is done with it (`written: true`, also when nothing was written), so that
  * `/review` can put the file back. The app reads the file itself and keeps the
  * text in memory. Only the path crosses here: a host call can be recorded, and
  * a file's text must not be. `written: true` without the call before it names a
- * file that the review cannot take back. A host without a review does not serve
- * this call.
+ * file that the review cannot take back. Every host serves this call, so a
+ * refusal is a fault: the edit goes on, and the turn's log says it once.
  */
-pub fn host_keep_for_review(workspace: HarnessWorkspace, path: string, written: bool) -> nil {
-  const _ = try {
-    workspace.keep_for_review({path: path, written: written})
-  } catch {
-    nil
+pub fn host_keep_for_review(harness: Harness, path: string, written: bool) -> nil {
+  try {
+    harness.workspace.keep_for_review({path: path, written: written})
+  } catch (error) {
+    if !_review_refusal_logged {
+      _review_refusal_logged = true
+      harness.obs.log_warn(
+        "REVIEW: the app was not told about a file change, so /review can miss changes of this turn: ${to_string(error)}",
+      )
+    }
   }
+  return nil
 }
 
 /** The set of paths edited this session via the write/delete funnel. */
@@ -874,7 +883,7 @@ pub fn host_compare_swap_file(
     if !scope.success {
       return scope
     }
-    host_keep_for_review(harness.workspace, path, false)
+    host_keep_for_review(harness, path, false)
   }
   const host_result = try {
     harness.workspace.compare_swap_text(
@@ -898,7 +907,7 @@ pub fn host_compare_swap_file(
     native_compare_swap_file(harness, path, content, expected_hash)
   }
   if emit_marker {
-    host_keep_for_review(harness.workspace, path, true)
+    host_keep_for_review(harness, path, true)
   }
   const result = workspace_mutation_result_from_value(raw_result)
   const disposition = result.result
@@ -996,7 +1005,7 @@ pub fn host_write_file(
     if !scope.success {
       return scope
     }
-    host_keep_for_review(harness.workspace, path, false)
+    host_keep_for_review(harness, path, false)
   }
   // Capture the created-vs-edited verdict BEFORE the write mutates the tree —
   // the only moment existence is still knowable. Gated on `emit_marker` so infra
@@ -1016,7 +1025,7 @@ pub fn host_write_file(
     native_write_file_result(harness, path, content, overwrite)
   }
   if emit_marker {
-    host_keep_for_review(harness.workspace, path, true)
+    host_keep_for_review(harness, path, true)
   }
   const result = workspace_mutation_result_from_value(raw_result)
   // Emit a uniform stdout marker for every successful USER-VISIBLE write
@@ -1070,7 +1079,7 @@ pub fn host_delete_file(
     if !scope.success {
       return scope
     }
-    host_keep_for_review(harness.workspace, path, false)
+    host_keep_for_review(harness, path, false)
   }
   const host_result = if user_visible {
     try {
@@ -1103,7 +1112,7 @@ pub fn host_delete_file(
     }
   }
   if user_visible {
-    host_keep_for_review(harness.workspace, path, true)
+    host_keep_for_review(harness, path, true)
   }
   const result = workspace_mutation_result_from_value(raw_result)
   if result.success {

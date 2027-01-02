@@ -640,7 +640,7 @@ pub fn rename_symbol_handler_result(harness: Harness, params: dict) -> ToolHandl
       // The index writes outside the ordinary edit funnel; record authorship.
       for path in paths {
         host_record_session_edit(harness.agent, path)
-        host_keep_for_review(harness.workspace, path, true)
+        host_keep_for_review(harness, path, true)
       }
       mutation = {mutation_status: "applied", changed_paths: paths}
     }

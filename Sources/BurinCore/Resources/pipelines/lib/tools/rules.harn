@@ -1173,7 +1173,7 @@ pub fn run_codemod_handler_result(harness: Harness, params: dict) -> ToolHandler
     host_fs_cache_invalidate_all()
     for path in paths {
       host_record_session_edit(harness.agent, path)
-      host_keep_for_review(harness.workspace, path, true)
+      host_keep_for_review(harness, path, true)
     }
   }
   return if result.ok == true {

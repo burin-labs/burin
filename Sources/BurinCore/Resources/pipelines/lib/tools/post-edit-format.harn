@@ -598,9 +598,9 @@ fn apply_formatter(
       requires_declaration: requires_declaration,
     }
   }
-  host_keep_for_review(harness.workspace, path, false)
+  host_keep_for_review(harness, path, false)
   const apply = run_format(harness, formatter.apply, file_quoted, cwd)
-  host_keep_for_review(harness.workspace, path, true)
+  host_keep_for_review(harness, path, true)
   // A formatter that exits non-zero may still have rewritten part of its target.
   host_fs_cache_invalidate(path)
   if formatter.scope == "module" && formatter.declared_by != nil {
