@@ -138,6 +138,8 @@ pub enum Action {
     ModalUp,
     /// Move the modal/overlay selection down one row.
     ModalDown,
+    /// Move the selection of a full list by one page, down when true.
+    ModalPage(bool),
     /// Move horizontally within a catalog family grid.
     ModelPickerLeft,
     ModelPickerRight,
@@ -732,6 +734,7 @@ fn resolve_modal_key(app: &App, resolver: &mut ChordResolver<'_>, key: KeyEvent)
         }
         KeyCode::PageUp if app.approval.is_some() => Action::Scroll(-transcript_page_lines(app)),
         KeyCode::PageDown if app.approval.is_some() => Action::Scroll(transcript_page_lines(app)),
+        KeyCode::PageUp | KeyCode::PageDown => Action::ModalPage(key.code == KeyCode::PageDown),
         KeyCode::Tab
             if app
                 .approval
@@ -1171,14 +1174,14 @@ pub fn apply_action(
         }
         Action::ModalDown => {
             if let Some(pending) = app.approval.as_mut() {
-                let count = pending.request.options.len();
-                pending.state.move_down(count);
+                pending.state.move_down(pending.request.options.len());
             } else if let Some(picker) = app.model_picker.as_mut() {
                 picker.move_down();
             } else if let Some(picker) = app.picker.as_mut() {
                 picker.move_down();
             }
         }
+        Action::ModalPage(down) => modal::page_list(app, down),
         Action::ModelPickerLeft => {
             if let Some(picker) = app.model_picker.as_mut() {
                 if picker.selected_column() == 0 {
