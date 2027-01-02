@@ -205,11 +205,11 @@ final class MountedAssistantPane {
 
     func transcriptImage() throws -> Data { try Self.image(of: scrollView()) }
 
-    /// The lowest part of the list. A bar above the list can appear late and make the whole picture smaller.
+    /// The lowest strip of the list, equally high however much room the message box leaves.
     func imageOfTheEnd() throws -> Data {
         let whole = try XCTUnwrap(NSBitmapImageRep(data: transcriptImage())?.cgImage)
         let end = try XCTUnwrap(whole.cropping(to: CGRect(
-            x: 0, y: whole.height * 3 / 5, width: whole.width, height: whole.height
+            x: 0, y: whole.height - 300, width: whole.width, height: 300
         )))
         return try XCTUnwrap(NSBitmapImageRep(cgImage: end).representation(using: .png, properties: [:]))
     }
