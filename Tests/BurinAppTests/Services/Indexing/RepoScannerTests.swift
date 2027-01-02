@@ -357,6 +357,8 @@ final class RepoScannerTests: XCTestCase {
         // Records the path rules, as every real save does. Without them the scan counts as outdated.
         try DirectoryMetadataStore().save(to: root)
         try encoder.encode(cached).write(to: URL(fileURLWithPath: ScanResultCache.persistedPath(projectRoot: root)))
+        XCTAssertNil(ScanResultCache.loadLastKnown(projectRoot: root), "a saved scan waits for trust")
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root)
         try "let later = 2\n".write(
             toFile: (root as NSString).appendingPathComponent("later.swift"),
             atomically: true,

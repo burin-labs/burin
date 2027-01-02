@@ -19,6 +19,20 @@ enum FileTreePath {
         path == root || relative(path, to: root) != nil
     }
 
+    /// `path` written from `root`, if it lies there. Either can lead through a
+    /// link to the other. A file that is a link itself keeps its name.
+    static func spelled(_ path: String, from root: String) -> String? {
+        let name = (path as NSString).lastPathComponent
+        let folders = rootSpellings(for: (path as NSString).deletingLastPathComponent)
+        for spelling in rootSpellings(for: root) {
+            for folder in folders {
+                guard let inside = relative((folder as NSString).appendingPathComponent(name), to: spelling) else { continue }
+                return (root as NSString).appendingPathComponent(inside)
+            }
+        }
+        return nil
+    }
+
     static func rootSpellings(for root: String) -> [String] {
         let normalizedRoot = (root as NSString).standardizingPath
         var spellings = [normalizedRoot]

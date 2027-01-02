@@ -19,7 +19,6 @@ public final class MinimalAgentEnvironment: AgentEnvironment {
     public let projectRoot: String
 
     private struct State {
-        var provider: LLMProviderInfo?
         var toolExecutor: CoreToolExecutor?
         var agentMode: AgentMode = .agent
         var hasProjectOpen: Bool = true
@@ -31,10 +30,6 @@ public final class MinimalAgentEnvironment: AgentEnvironment {
     }
     private let state = MutexBox(initialState: State())
 
-    public var provider: LLMProviderInfo? {
-        get { state.withLock { $0.provider } }
-        set { state.withLock { $0.provider = newValue } }
-    }
     public var toolExecutor: CoreToolExecutor? {
         get { state.withLock { $0.toolExecutor } }
         set { state.withLock { $0.toolExecutor = newValue } }

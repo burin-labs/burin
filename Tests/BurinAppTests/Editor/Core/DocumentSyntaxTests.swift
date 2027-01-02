@@ -296,6 +296,30 @@ final class DocumentSyntaxTests: XCTestCase {
         XCTAssertNotNil(syntax.spans(for: code, language: "c", in: range, viewer: viewer))
     }
 
+    /// An editor asks again when its colors came too late. It gets those, and the
+    /// asking ends, also when the parser is late every time.
+    func testColorsThatAreAlwaysLateAreShown() {
+        let syntax = DocumentSyntax(longestWait: 0)
+        let code = large("int", lines: 6_000)
+        let range = NSRange(location: 100_000, length: 4_000)
+        var questions = 0
+        var colors: [SyntaxSpan]?
+        func ask() {
+            questions += 1
+            colors = syntax.spans(for: code, language: "c", in: range, viewer: viewer)
+        }
+        let updates = syntax.didCatchUp.sink { ask() }
+        defer { updates.cancel() }
+        ask()
+        XCTAssertNil(colors, "a parse this long finished in no time")
+        TestWait.until("a second question") { questions >= 2 }
+        XCTAssertEqual(colors, MultiLanguageHighlighter().spans(for: code, language: "c", in: range))
+        // Another answer under way would be there after this.
+        XCTAssertTrue(hasTree(syntax))
+        TestWait.oneTurn()
+        XCTAssertEqual(questions, 2)
+    }
+
     /// The minimap reads far more text than an editor and must let it go first.
     func testTheMinimapDoesNotHoldUpTheEditor() async {
         let syntax = DocumentSyntax(longestWait: 30)
@@ -329,6 +353,35 @@ final class DocumentSyntaxTests: XCTestCase {
         XCTAssertEqual(fullParses(of: code), 1)
         syntax.removeViewer(panes[0])
         TestWait.until("the hidden file's tree freed") { !self.hasTree(syntax) }
+    }
+
+    /// A tab shown again at once has its colors even when the parser has no time
+    /// for it. They belong to one text and to the part that was shown.
+    func testAFileShownAgainAtOnceHasItsColors() {
+        let syntax = DocumentSyntax(longestWait: 30, pause: 0.01)
+        let code = large("int", lines: 6_000)
+        let far = NSRange(location: 100_000, length: 4_000)
+        let expected = syntax.spans(for: code, language: "c", in: far, viewer: viewer)
+        XCTAssertEqual(expected?.isEmpty, false)
+        syntax.removeViewer(viewer)
+
+        syntax.longestWait = 0
+        var caughtUp = 0
+        let updates = syntax.didCatchUp.sink { caughtUp += 1 }
+        defer { updates.cancel() }
+        func spans(_ text: String, _ range: NSRange) -> [SyntaxSpan]? {
+            syntax.spans(for: text, language: "c", in: range, viewer: viewer)
+        }
+        XCTAssertEqual(spans(code, far), expected)
+        XCTAssertNil(spans(code, NSRange(location: 99_999, length: 4_000)), "a part of them is not enough: the rest would lose its own")
+        XCTAssertNil(spans("x" + code, far), "the colors of another text")
+        TestWait.until("the colors asked for") { caughtUp == 1 }
+
+        // The text changes while the file is hidden.
+        let changed = "// " + code
+        XCTAssertNil(spans(changed, far), "the colors of the older text")
+        TestWait.until("the colors of the newer text") { caughtUp >= 2 }
+        XCTAssertNil(spans(code, far), "the colors of the newer text")
     }
 
     /// A file that was hidden for a while comes back in its last colors, not

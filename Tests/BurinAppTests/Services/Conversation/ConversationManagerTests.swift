@@ -308,7 +308,7 @@ final class ConversationManagerTests: XCTestCase {
         let sandboxed = try makeTemporaryDirectory("sandboxed")
         manager.applyWorkspace(Workspace(primaryPath: initial), recreateToolExecutor: true)
         let executor = try XCTUnwrap(manager.toolExecutor)
-        let env = IDEAgentEnvironment(projectRoot: initial, toolExecutor: executor, provider: nil)
+        let env = IDEAgentEnvironment(projectRoot: initial, toolExecutor: executor)
 
         manager.applyWorkspaceAnchorChange(
             HarnWorkspaceAnchorChange(

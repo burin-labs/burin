@@ -365,7 +365,15 @@ public final class HarnVMBridge: @unchecked Sendable {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
         process.terminationHandler = { [weak self] terminatedProcess in
-            self?.handleProcessTermination(terminatedProcess)
+            DispatchQueue.global().async { [weak self] in
+                guard let self else { return }
+                // What it wrote last, an answer or its reason for ending, can
+                // still be in the pipes. After a stop nobody needs that.
+                if turnAdmission.accepts(turnAdmission.currentID) {
+                    pipeReaders.joinAll(timeout: Self.lastOutputTimeout)
+                }
+                handleProcessTermination(terminatedProcess)
+            }
         }
 
         // Set CWD to the pipeline's directory so source-relative VM builtins
@@ -627,6 +635,10 @@ public final class HarnVMBridge: @unchecked Sendable {
     /// that inherited the write end. The reader thread stays alive and still
     /// owns its descriptor; only the join gives up.
     static let pipeReaderJoinTimeout: TimeInterval = 5
+
+    /// The same for requests the program left unanswered, which a person may be
+    /// waiting for.
+    private static let lastOutputTimeout: TimeInterval = 1
 
     var hasActivePipeReaders: Bool {
         pipeReaders.hasActiveReaders

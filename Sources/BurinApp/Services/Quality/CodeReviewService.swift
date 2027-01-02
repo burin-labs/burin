@@ -60,9 +60,8 @@ class CodeReviewService: ObservableObject {
 
     private struct DiffInfo {
         let baseBranch: String
-        let diff: String
+        let review: DiffReview
         let commitsAhead: Int
-        let truncationNote: String
     }
 
     /// Gathers the branch diff and validates that there are changes to review.
@@ -87,20 +86,13 @@ class CodeReviewService: ObservableObject {
         }
 
         reviewProgress = "Computing diff..."
-        var diff = await gitService.branchDiff(against: baseBranch)
-        if diff.isEmpty {
+        let review = DiffReview(await gitService.branchDiff(against: baseBranch))
+        if review.diff.isEmpty {
             isReviewing = false
             NotificationManager.shared.addNotification(.info("No changes found between \(branch) and \(baseBranch)"))
             return nil
         }
-
-        var truncationNote = ""
-        if diff.count > 50_000 {
-            diff = truncateDiffAtFileBoundary(diff, maxLength: 50_000)
-            truncationNote = "\n\nNote: The diff was truncated due to size. Some files may be omitted."
-        }
-
-        return DiffInfo(baseBranch: baseBranch, diff: diff, commitsAhead: commitsAhead, truncationNote: truncationNote)
+        return DiffInfo(baseBranch: baseBranch, review: review, commitsAhead: commitsAhead)
     }
 
     private func performReview(gitService: GitService, branch: String) async {
@@ -108,9 +100,6 @@ class CodeReviewService: ObservableObject {
             gitService: gitService, branch: branch
         ) else { return }
         let baseBranch = diffInfo.baseBranch
-        let diff = diffInfo.diff
-        let commitsAhead = diffInfo.commitsAhead
-        let truncationNote = diffInfo.truncationNote
 
         reviewProgress = "Reviewing changes..."
 
@@ -118,80 +107,43 @@ class CodeReviewService: ObservableObject {
             isReviewing = false
             return
         }
-        let runner = LightweightPipelineRunner(
-            projectRoot: root,
-            extraEnvironment: await HarnLLMEnvironment.build()
-        )
-        let fullResponse = try? await runner.run(
-            pipeline: "oneshot/code-review",
-            input: .dict([
-                "diff": .string(diff + truncationNote),
-                "branch": .string(branch),
-                "baseBranch": .string(baseBranch),
-                "commitsAhead": .string("\(commitsAhead)")
-            ])
-        )
-
-        guard !Task.isCancelled, let fullResponse else {
-            isReviewing = false
-            return
-        }
-
-        // Parse response
-        let result = parseReviewResponse(fullResponse, branch: branch, baseBranch: baseBranch)
-        reviewResult = result
+        let response = await diffInfo.review.ask("oneshot/code-review", [
+            "branch": .string(branch),
+            "baseBranch": .string(baseBranch),
+            "commitsAhead": .string("\(diffInfo.commitsAhead)")
+        ], in: root)
+        // A stopped review says nothing more, and a new one may already run.
+        guard !Task.isCancelled else { return }
         isReviewing = false
+        guard let response else { return }
+
+        reviewResult = parseReviewResponse(response, branch: branch, baseBranch: baseBranch, note: diffInfo.review.note)
         showReviewPanel = true
     }
 
     // MARK: - Response parsing
 
-    func parseReviewResponse(_ response: String, branch: String, baseBranch: String) -> CodeReviewResult {
-        // Try to extract JSON from the response
-        let jsonString = extractJSON(from: response)
-
-        guard let data = jsonString.data(using: .utf8) else {
-            return fallbackResult(response, branch: branch, baseBranch: baseBranch)
-        }
-
-        do {
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return fallbackResult(response, branch: branch, baseBranch: baseBranch)
-            }
-
-            let summary = json["summary"] as? String ?? "Review complete."
-            let suggestionsArray = json["suggestions"] as? [[String: Any]] ?? []
-
-            var suggestions: [ReviewSuggestion] = []
-            for item in suggestionsArray {
-                let filePath = item["filePath"] as? String ?? "unknown"
-                let lineRange = item["lineRange"] as? [Int]
-                let severityStr = item["severity"] as? String ?? "suggestion"
-                let severity = ReviewSeverity(rawValue: severityStr) ?? .suggestion
-                let title = item["title"] as? String ?? "Untitled"
-                let description = item["description"] as? String ?? ""
-                let suggestedChange = item["suggestedChange"] as? String
-
-                suggestions.append(ReviewSuggestion(
-                    filePath: filePath,
-                    lineRange: lineRange,
-                    severity: severity,
-                    title: title,
-                    description: description,
-                    suggestedChange: suggestedChange
-                ))
-            }
-
-            return CodeReviewResult(
-                branch: branch,
-                baseBranch: baseBranch,
-                suggestions: suggestions,
-                summary: summary,
-                timestamp: Date()
+    func parseReviewResponse(_ response: String, branch: String, baseBranch: String, note: String = "") -> CodeReviewResult {
+        let json = (try? JSONSerialization.jsonObject(with: Data(extractJSON(from: response).utf8))) as? [String: Any] ?? [:]
+        let suggestions = (json["suggestions"] as? [[String: Any]] ?? []).map { item in
+            ReviewSuggestion(
+                filePath: item["filePath"] as? String ?? "unknown",
+                lineRange: item["lineRange"] as? [Int],
+                severity: (item["severity"] as? String).flatMap(ReviewSeverity.init) ?? .suggestion,
+                title: item["title"] as? String ?? "Untitled",
+                description: item["description"] as? String ?? "",
+                suggestedChange: item["suggestedChange"] as? String
             )
-        } catch {
-            return fallbackResult(response, branch: branch, baseBranch: baseBranch)
         }
+        // An answer in another form is shown as it came, not as a review without findings.
+        let summary = json["summary"] as? String ?? (suggestions.isEmpty ? response : "Review complete.")
+        return CodeReviewResult(
+            branch: branch,
+            baseBranch: baseBranch,
+            suggestions: suggestions,
+            summary: [note, summary].filter { !$0.isEmpty }.joined(separator: "\n\n"),
+            timestamp: Date()
+        )
     }
 
     func extractJSON(from text: String) -> String {
@@ -212,27 +164,4 @@ class CodeReviewService: ObservableObject {
         }
         return String(cleaned[start...end])
     }
-
-    private func fallbackResult(_ text: String, branch: String, baseBranch: String) -> CodeReviewResult {
-        return CodeReviewResult(
-            branch: branch,
-            baseBranch: baseBranch,
-            suggestions: [],
-            summary: text.isEmpty ? "Review completed but no structured output was returned." : text,
-            timestamp: Date()
-        )
-    }
-}
-
-// MARK: - Shared diff utilities
-
-/// Truncate a unified diff at a file boundary to avoid cutting mid-file.
-func truncateDiffAtFileBoundary(_ diff: String, maxLength: Int) -> String {
-    guard diff.count > maxLength else { return diff }
-    let prefix = String(diff.prefix(maxLength))
-    if let lastBoundary = prefix.range(of: "diff --git", options: .backwards),
-       lastBoundary.lowerBound > prefix.startIndex {
-        return String(prefix[..<lastBoundary.lowerBound])
-    }
-    return prefix
 }
