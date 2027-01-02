@@ -31,6 +31,7 @@ struct WorktreeManagerView: View {
     @State var syncManifestDoctor: WorktreeSyncManifestDoctorReport?
     @State var syncManifestUsesDefaultFallback = false
     @State var lifecyclePlan = WorktreeLifecyclePlan()
+    @State var loadedSetupCommands: [WorktreeLifecycleCommand] = []
     @State var testCommandsText = ""
     @State var serviceCommandsText = ""
     @State var lifecycleRunInProgress: WorktreeLifecyclePhase?

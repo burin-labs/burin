@@ -51,6 +51,22 @@ final class CreateWorktreeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: RepoEnvironmentProfile.path(projectRoot: window.directory.path)))
     }
 
+    /// The assistant reads the setup commands from the saved settings.
+    func testATypedSetupCommandIsSaved() throws {
+        try openForm(savedSettings: false)
+        let content = try XCTUnwrap(window.sheet?.contentView)
+        let before = textViews(in: content)
+        _ = elements(L10n.Worktrees.addSetupCommand).first?.accessibilityPerformPress()
+        TestWait.until("the new command's text field") { textViews(in: content).count > before.count }
+        let field = try XCTUnwrap(textViews(in: content).first { !before.contains($0) })
+        XCTAssertTrue(window.sheet?.makeFirstResponder(field) == true)
+        field.insertText("true", replacementRange: NSRange(location: 0, length: 0))
+        window.settle(0.3)
+        try create()
+        TestWait.until("the worktree", lastSeen: texts().joined(separator: " | ")) { worktreeExists }
+        XCTAssertEqual(try RepoEnvironmentProfile.load(projectRoot: window.directory.path)?.setupCommands.map(\.command), ["true"])
+    }
+
     func testTheReasonStandsBesideTheButton() throws {
         try openForm(savedSettings: true)
         try breakHarn()
@@ -139,6 +155,10 @@ final class CreateWorktreeTests: XCTestCase {
 
     private func scrollers(in view: NSView) -> [NSScrollView] {
         ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollers)
+    }
+
+    private func textViews(in view: NSView) -> [NSTextView] {
+        ((view as? NSTextView).map { [$0] } ?? []) + view.subviews.flatMap(textViews)
     }
 
     private func fields(in view: NSView) -> [NSTextField] {

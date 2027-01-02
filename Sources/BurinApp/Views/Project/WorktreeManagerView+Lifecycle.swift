@@ -160,6 +160,7 @@ extension WorktreeManagerView {
 
         // Nothing saved and nothing typed: there are no settings to check or keep.
         if !FileManager.default.fileExists(atPath: RepoEnvironmentProfile.path(projectRoot: root)),
+           lifecyclePlan.setupCommands == loadedSetupCommands,
            testCommandsText == commandLines(existingTestCommands),
            serviceCommandsText == commandLines(existingServiceCommands) {
             try WorktreeLifecyclePlanStore.write(lifecyclePlan, projectRoot: root)
@@ -211,6 +212,7 @@ extension WorktreeManagerView {
     }
 
     private func hydrateWorktreeEnvironmentEditor() {
+        loadedSetupCommands = lifecyclePlan.setupCommands
         testCommandsText = commandLines(environmentProfile.testCommands)
         serviceCommandsText = commandLines(environmentProfile.serviceCommands)
     }
