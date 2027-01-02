@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import BurinCore
 import SwiftUI
 import XCTest
@@ -78,14 +79,32 @@ final class MountedEditorWindow {
 
     func path(_ name: String) -> String { directory.appendingPathComponent(name).path }
 
+    /// The window can take commands once it appears and the editor subscribes.
+    func waitForOpenFile() {
+        TestWait.until("the window to take Open File") {
+            hosting.layoutSubtreeIfNeeded()
+            return services.window === window && services.commandViews[.openFileInEditor] != nil
+        }
+    }
+
     /// Opens a file of this window's project, or of the other one's.
     func open(_ name: String, of other: MountedEditorWindow? = nil) {
         let file = (other ?? self).path(name)
+        waitForOpenFile()
         bringToFront()
-        NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": file])
-        wait { services.conversation.activeFilePath == file }
-        XCTAssertEqual(services.conversation.activeFilePath, file, "the switch never happened")
-        settle(1)
+        NotificationCenter.default.post(
+            name: .openFileInEditor, object: nil, userInfo: ["filePath": file, Notification.isFromPerson: true]
+        )
+        TestWait.until("the editor to show \(name)") {
+            // Release old views here so a closed file can leave memory during the test.
+            autoreleasepool {
+                hosting.layoutSubtreeIfNeeded()
+                guard services.conversation.activeFilePath == file,
+                      let document = services.documents[file],
+                      let editor = window.firstResponder as? NativeEditorTextView else { return false }
+                return editor.editorCoordinator?.document === document && editor.string == document.content
+            }
+        }
     }
 
     /// Offscreen windows never get the keyboard, so say it did.
