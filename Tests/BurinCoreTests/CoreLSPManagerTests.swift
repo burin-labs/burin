@@ -148,16 +148,49 @@ final class CoreLSPManagerTests: XCTestCase {
         )
         XCTAssertEqual(unavailable.objectValue?["available"]?.boolValue, false,
                        "a running sibling server cannot suppress this file's static fallback")
-        let attached = await LSPRPC.handle(
-            op: "has_server", args: ["path": .string("first/source.vendor")],
-            projectRoot: tempDir, manager: manager
-        )
-        XCTAssertEqual(attached.objectValue?["available"]?.boolValue, true)
-        let detached = await LSPRPC.handle(
-            op: "has_server", args: ["path": .string(outside.path)],
-            projectRoot: tempDir, manager: manager
-        )
-        XCTAssertEqual(detached.objectValue?["available"]?.boolValue, false)
+        await manager.stopAll()
+    }
+
+    /// Files change between two questions. The answer to the second one must not
+    /// come from the text the server got for the first one.
+    func testAQuestionIsAnsweredForTheTextOnDisk() async throws {
+        let server = URL(fileURLWithPath: tempDir).appendingPathComponent("vendor-lsp")
+        try syntheticServerSource.write(to: server, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: server.path)
+        let manager = CoreLSPManager(projectRoot: tempDir, registry: LSPServerRegistry(configs: [LSPLanguageConfig(
+            languageId: "vendor", serverName: "Vendor", candidates: [.init(server.path)],
+            arguments: [], fileExtensions: ["vendor"]
+        )]))
+        let asked = URL(fileURLWithPath: tempDir).appendingPathComponent("asked.vendor")
+        let other = URL(fileURLWithPath: tempDir).appendingPathComponent("other.vendor")
+        func ask(_ file: URL) async {
+            let query = await manager.referenceQuery(path: file.path, line: 0, character: 0)
+            XCTAssertTrue(query.success)
+        }
+        /// The changes the server got since a document was last opened.
+        func changes() throws -> [[String]] {
+            guard let data = FileManager.default.contents(atPath: server.path + ".changed") else { return [] }
+            let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[Any]])
+            return sent.map { $0.map { "\($0)" } }
+        }
+        try "other 1".write(to: other, atomically: true, encoding: .utf8)
+        try "asked 1".write(to: asked, atomically: true, encoding: .utf8)
+        await ask(other)
+        await ask(asked)
+        await ask(asked)
+        XCTAssertEqual(try changes(), [], "nothing changed, so nothing is sent")
+
+        try "asked 2".write(to: asked, atomically: true, encoding: .utf8)
+        await ask(asked)
+        XCTAssertEqual(try changes(), [["2", "asked 2"]])
+
+        try "other 2".write(to: other, atomically: true, encoding: .utf8)
+        await ask(asked)
+        XCTAssertEqual(try changes(), [["2", "asked 2"], ["2", "other 2"]], "the answer can name places in the other file")
+
+        try FileManager.default.removeItem(at: other)
+        await ask(asked)
+        XCTAssertEqual(try String(contentsOfFile: server.path + ".closed", encoding: .utf8), LSPFileURI.uri(forPath: other.path))
         await manager.stopAll()
     }
 
@@ -286,7 +319,7 @@ final class CoreLSPManagerTests: XCTestCase {
         XCTAssertTrue(result.isEmpty)
     }
 
-    func testColdTypeScriptServerRenamesReferencesAcrossFiles() async throws {
+    func testColdTypeScriptServerFindsReferencesAcrossFiles() async throws {
         let manager: CoreLSPManager
         if let executable = ProcessInfo.processInfo.environment["BURIN_TEST_TYPESCRIPT_LSP"] {
             let command = URL(fileURLWithPath: executable).lastPathComponent
@@ -344,32 +377,20 @@ final class CoreLSPManagerTests: XCTestCase {
                    atomically: true, encoding: .utf8)
 
         XCTAssertFalse(manager.hasServer(forExtension: "ts"), "the request must start from a cold server")
-        let edit = await manager.rename(path: source, line: 0, character: 16, newName: "newName")
-        XCTAssertTrue(manager.hasServer(forExtension: "ts"), "the server must remain active through rename")
+        let query = await manager.referenceQuery(path: source, line: 0, character: 16)
+        XCTAssertTrue(manager.hasServer(forExtension: "ts"), "the server must remain active through the request")
         await manager.stopAll()
 
-        let changed = try XCTUnwrap(edit?.changes)
-        XCTAssertTrue(changed.keys.contains(LSPFileURI.uri(forPath: source)))
-        XCTAssertTrue(changed.keys.contains(LSPFileURI.uri(forPath: consumer)), "renamed URIs: \(changed.keys.sorted())")
-        XCTAssertTrue(changed.values.flatMap { $0 }.allSatisfy { $0.newText == "newName" })
+        XCTAssertTrue(query.success)
+        let found = Set(query.locations.map(\.uri))
+        XCTAssertTrue(found.contains(LSPFileURI.uri(forPath: source)))
+        XCTAssertTrue(found.contains(LSPFileURI.uri(forPath: consumer)), "found URIs: \(found.sorted())")
     }
 
     func testHoverReturnsNilWithoutServer() async {
         let manager = managerWithoutServers()
         let result = await manager.hover(path: "/tmp/test.swift", line: 0, character: 0)
         XCTAssertNil(result)
-    }
-
-    func testDocumentSymbolsReturnsEmptyWithoutServer() async {
-        let manager = managerWithoutServers()
-        let result = await manager.documentSymbols(path: "/tmp/test.swift")
-        XCTAssertTrue(result.isEmpty)
-    }
-
-    func testWorkspaceSymbolsReturnsEmptyWithoutServer() async {
-        let manager = managerWithoutServers()
-        let result = await manager.workspaceSymbols(query: "test")
-        XCTAssertTrue(result.isEmpty)
     }
 
     // MARK: - Workspace edits

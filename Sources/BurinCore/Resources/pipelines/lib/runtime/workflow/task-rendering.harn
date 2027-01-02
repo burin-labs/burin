@@ -1,5 +1,4 @@
 import { done_sentinel } from "../../agent/contract"
-import "../../context/primitives/mod"
 import { normalize_verification_command } from "../../context/verification"
 import "../../host/adapter"
 import { host_read_text_best_effort } from "../../host/workspace"

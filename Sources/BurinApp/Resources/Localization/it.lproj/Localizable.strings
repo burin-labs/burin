@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "Autorizza questa cartella per usare Git qui.";
 "Trust this folder to run its code." = "Autorizza questa cartella per eseguirne il codice.";
+"Burin stopped debugging because the folder is no longer trusted." = "Burin ha interrotto il debug perché la cartella non è più attendibile.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin ha interrotto questa risposta perché la cartella non è più attendibile.";
+"The model returned no code for %@. Nothing was changed." = "Il modello non ha restituito codice per %@. Non è stato modificato nulla.";
+"Burin could not edit %@. Nothing was changed." = "Burin non è riuscito a modificare %@. Non è stato modificato nulla.";
+"Burin stopped this edit because the folder is no longer trusted." = "Burin ha interrotto questa modifica perché la cartella non è più attendibile.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Il codice in %@ è cambiato mentre Burin lavorava. Non è stato sostituito nulla.";
 "Open %@ to accept this edit. Nothing was replaced." = "Apri %@ per accettare questa modifica. Non è stato sostituito nulla.";
 "A server it started in the background may still be running." = "Un server avviato in background potrebbe essere ancora in esecuzione.";
@@ -526,7 +530,6 @@
 "Automatically insert closing ), ], }, \", ', ` when typing opening characters." = "Inserisci automaticamente le chiusure ), ], }, \", ', ` quando si digitano i caratteri di apertura.";
 "Automatically open each file and line the agent touches" = "Apri automaticamente ogni file e riga toccati dall'agente";
 "Automatically run the configured formatter when you save a file (Cmd+S)." = "Esegui automaticamente il formatter configurato quando salvi un file (Cmd+S).";
-"Automatically use cheaper models for simple tasks like explanations and summaries." = "Usa automaticamente modelli meno costosi per attività semplici come spiegazioni e riepiloghi.";
 "Autonomy ceiling" = "Limite massimo di autonomia";
 "Autonomy tier" = "Livello di autonomia";
 "Available guidance" = "Indicazioni disponibili";
@@ -677,7 +680,6 @@
 "Choose a model" = "Scegli un modello";
 "Choose a model size and how much time it spends reasoning." = "Scegli una dimensione del modello e quanto tempo dedica al ragionamento.";
 "Choose a model to continue." = "Scegli un modello per continuare.";
-"Choose a name before creating this file on disk." = "Scegli un nome prima di creare questo file sul disco.";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "Scegli un preset che controlla quali funzionalità dell'editor sono visibili per impostazione predefinita. Puoi sovrascrivere le singole funzionalità qui sotto.";
 "Choose a project folder to start browsing files" = "Scegli una cartella di progetto per iniziare a sfogliare i file";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "Scegli un task per esaminare la sua timeline, il riepilogo dei risultati e gli artefatti prodotti.";
@@ -876,7 +878,6 @@
 "Copy message only" = "Copia solo il messaggio";
 "Copy receipt id" = "Copia ID della ricevuta";
 "Copy request ID %@" = "Copia ID richiesta %1$@";
-"Copy request JSON for this call" = "Copia JSON della richiesta per questa chiamata";
 "Copy row" = "Copia riga";
 "Copy run as JSON Lines" = "Copia esecuzione come JSON Lines";
 "Copy session ID" = "Copia ID della sessione";
@@ -910,6 +911,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "Impossibile salvare le scelte sulla privacy. Verifica che il file delle impostazioni di Burin sia scrivibile.";
 "Could not save your note: no session is running." = "Impossibile salvare la tua nota: non è in esecuzione alcuna sessione.";
 "Could not save your note: this agent does not support audit notes." = "Impossibile salvare la tua nota: questo agente non supporta le note di audit.";
+"Burin can't save its data for this project" = "Burin non può salvare i propri dati per questo progetto";
+"%@ is a link. Replace it with a real folder." = "%1$@ è un collegamento. Sostituiscilo con una cartella reale.";
 "Could not write theme file: %@" = "Impossibile scrivere il file del tema: %1$@";
 "Couldn't load the marketplace" = "Impossibile caricare il marketplace";
 "Craft what you love." = "Crea ciò che ami.";
@@ -1131,7 +1134,6 @@
 "Edit jumps" = "Salti di modifica";
 "Edit keybindings.json" = "Modifica keybindings.json";
 "Edit source code. Multi-cursor selections are announced as they change." = "Modifica il codice sorgente. Le selezioni multi-cursore vengono annunciate man mano che cambiano.";
-"Edit the file name before the first save" = "Modifica il nome del file prima del primo salvataggio";
 "Edit with Assistant..." = "Modifica con Assistant...";
 "Edit with the assistant" = "Modifica con l'assistente";
 "Edited" = "Modificato";
@@ -1825,6 +1827,7 @@
 "New Folder..." = "Nuova cartella...";
 "New Project..." = "Nuovo progetto...";
 "New Terminal Tab" = "Nuova scheda del terminale";
+"New Window" = "Nuova finestra";
 "New approval requests will appear here." = "Le nuove richieste di approvazione appariranno qui.";
 "New chat" = "Nuova chat";
 "Outline" = "Struttura";
@@ -2306,7 +2309,6 @@
 "Previous match" = "Corrispondenza precedente";
 "Previous response variant" = "Variante di risposta precedente";
 "Previous tab" = "Scheda precedente";
-"Print or Save as PDF…" = "Stampa o Salva come PDF…";
 "Priority" = "Priorità";
 "Privacy" = "Privacy";
 "Privacy is allowed; this does not confirm that the model is reachable." = "La privacy è consentita; questo non conferma che il modello sia raggiungibile.";
@@ -2741,8 +2743,6 @@
 "Sandboxed" = "In ambiente isolato";
 "Save" = "Salva";
 "Save All" = "Salva tutto";
-"Save File" = "Salva file";
-"Save New File" = "Salva nuovo file";
 "Save all" = "Salva tutto";
 "Save changes" = "Salva le modifiche";
 "Save edit" = "Salva modifica";
@@ -2974,7 +2974,6 @@
 "Skipped" = "Saltato";
 "Slices" = "Slice";
 "Slowest step" = "Passaggio più lento";
-"Smart model routing" = "Instradamento intelligente del modello";
 "Snapshot" = "Istantanea";
 "Snapshot taken %@" = "Snapshot acquisito %1$@";
 "Snapshot taken — never" = "Istantanea acquisita — mai";
@@ -3894,7 +3893,7 @@
 "You stopped the recording." = "Hai interrotto la registrazione.";
 "Check command, such as make test" = "Comando di controllo, ad esempio make test";
 "The run passes when this command exits 0 in the agent's copy of the project." = "L'esecuzione è superata quando questo comando termina con 0 nella copia del progetto dell'agente.";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "Registra un'esecuzione qui sopra. Anche le esecuzioni salvate nella cartella .harn-runs di questo progetto appaiono qui.";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "Registra un'esecuzione qui sopra. Le esecuzioni precedenti nella cartella .harn-runs di questo progetto non sono più elencate.";
 "This project isn't trusted, so the agent can read it but can't change its files." = "Questo progetto non è attendibile, quindi l'agente può leggerlo ma non modificarne i file.";
 "Looking up how this project is checked…" = "Ricerca di come viene controllato questo progetto…";
 "Your command. Leave it empty to record with no check." = "Il tuo comando. Lascialo vuoto per registrare senza controllo.";

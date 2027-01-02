@@ -15,15 +15,9 @@ public enum ExecutableResolver {
         }
 
         let executable = executableName(name)
-        var directories = pathEntries(environment["PATH"])
-        if includeCommonSearchPaths {
-            directories += commonSearchDirectories(environment: environment)
-        }
-
-        var seen = Set<String>()
-        for directory in directories where !directory.isEmpty {
+        let path = includeCommonSearchPaths ? completedPath(environment: environment) : environment["PATH"]
+        for directory in pathEntries(path) {
             let candidate = (directory as NSString).appendingPathComponent(executable)
-            guard seen.insert(candidate).inserted else { continue }
             if FileManager.default.isExecutableFile(atPath: candidate) {
                 return candidate
             }
@@ -48,6 +42,30 @@ public enum ExecutableResolver {
             .filter { !$0.isEmpty }
     }
 
+    /// What macOS gives an app started from the Dock.
+    static let systemFolders = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+
+    /// The search path with the usual tool folders. Someone who set up a path
+    /// keeps its order, and missing folders go at the end. With only the
+    /// system's folders nobody chose an order, so the tool folders go in front,
+    /// as in a terminal.
+    public static func completedPath(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        completedPath(environment: environment, systemFolders: systemFolders)
+    }
+
+    static func completedPath(environment: [String: String], systemFolders: [String]) -> String {
+        let own = pathEntries(environment["PATH"])
+        let tools = commonSearchDirectories(environment: environment)
+        let isBare = own.isEmpty || own == systemFolders
+        let folders = isBare ? tools.filter { !systemFolders.contains($0) } + systemFolders : own + tools
+        var seen = Set<String>()
+        return folders.filter { seen.insert($0).inserted }
+            .joined(separator: BurinPlatformPaths.pathListSeparator)
+    }
+
+    /// The one list of folders where tools are usually installed.
     public static func commonSearchDirectories(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String] {
@@ -67,11 +85,42 @@ public enum ExecutableResolver {
         candidates += [
             "\(home)/.local/bin",
             "\(home)/.cargo/bin",
-            "\(home)/.npm-global/bin"
+            "\(home)/.npm-global/bin",
+            "\(home)/.dotnet/tools",
+            "\(home)/go/bin"
         ]
+        // The newest Node first.
         candidates += expandGlob("\(home)/.nvm/versions/node/*/bin")
+            .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
 
-        return candidates.filter { FileManager.default.fileExists(atPath: $0) }
+        return candidates.filter(isSafeToolFolder)
+    }
+
+    /// The folder exists, belongs to this person or the system, and nobody else
+    /// may put a program there. Homebrew's is writable for administrators.
+    static func isSafeToolFolder(_ path: String) -> Bool {
+        let folder = (path as NSString).resolvingSymlinksInPath
+        guard let facts = try? FileManager.default.attributesOfItem(atPath: folder),
+              facts[.type] as? FileAttributeType == .typeDirectory else { return false }
+        #if os(Windows)
+        return true
+        #else
+        guard let owner = (facts[.ownerAccountID] as? NSNumber)?.uint32Value,
+              let group = (facts[.groupOwnerAccountID] as? NSNumber)?.uint32Value,
+              let mode = (facts[.posixPermissions] as? NSNumber)?.intValue else { return false }
+        return onlyPersonOrSystemWrites(owner: owner, group: group, mode: mode, person: getuid())
+        #endif
+    }
+
+    static func onlyPersonOrSystemWrites(owner: UInt32, group: UInt32, mode: Int, person: UInt32) -> Bool {
+        #if os(macOS)
+        let administrators: Set<UInt32> = [0, 80]
+        #else
+        // Many Linux systems give each person a group of their own.
+        let administrators: Set<UInt32> = [0, person]
+        #endif
+        return [0, person].contains(owner) && mode & 0o002 == 0
+            && (mode & 0o020 == 0 || administrators.contains(group))
     }
 
     public static func expandGlob(_ path: String) -> [String] {

@@ -379,16 +379,16 @@ mod tests {
             Some(
                 r#"{"evaluated_at":"2026-05-27T00:00:00Z","context":{},"flags":{"agent.a":{"variant":"on","source":"rollout"},"agent.b":{"variant":"low","source":"rollout"}}}"#,
             ),
-            // Overlay flips agent.a off (wins over cache) and adds a named variant.
-            Some(r#"{"agent.a": false, "agent.c": "experimental"}"#),
+            // Overlay flips agent.a off (wins over cache) and still names a flag that is gone.
+            Some(r#"{"agent.a": false, "agent.stop_policy": "escalate_single"}"#),
         );
         let value = variants_object(&flags);
         let obj = value.as_object().expect("object");
         assert_eq!(obj.get("agent.a").and_then(Value::as_str), Some("off"));
         assert_eq!(obj.get("agent.b").and_then(Value::as_str), Some("low"));
         assert_eq!(
-            obj.get("agent.c").and_then(Value::as_str),
-            Some("experimental")
+            obj.get("agent.stop_policy").and_then(Value::as_str),
+            Some("escalate_single")
         );
         // A flag present in neither file is absent (harn resolves it to fallback).
         assert!(!obj.contains_key("agent.missing"));

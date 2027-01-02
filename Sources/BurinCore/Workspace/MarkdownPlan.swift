@@ -546,15 +546,11 @@ public final class MarkdownPlanStore: @unchecked Sendable {
     }
 
     public func save(_ document: MarkdownPlanDocument) throws {
-        try BurinGitignoreManager.ensureProjectBurinSubdirectory(
-            projectRoot: projectRoot.path,
-            relativePath: "plans"
-        )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(document)
-        try data.write(to: fileURL(for: document.id), options: .atomic)
+        try ProjectHousekeeping.write(data, to: ".burin/plans/\(fileURL(for: document.id).lastPathComponent)", in: projectRoot.path)
     }
 
     public func load(id: String) throws -> MarkdownPlanDocument? {

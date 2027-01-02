@@ -22,8 +22,6 @@ import LSPClient
 // the diagnostics handler and the daemon's maintenance coordinator capture the
 // manager in their `@Sendable` closures without a data race.
 public final class CoreLSPManager: @unchecked Sendable {
-    private static let logger = BurinLogger(subsystem: "com.burin.code", category: "CoreLSPManager")
-
     public let projectRoot: String
     public var registry: LSPServerRegistry { _registry.withLock { $0 } }
     private let _registry: MutexBox<LSPServerRegistry>
@@ -91,6 +89,14 @@ public final class CoreLSPManager: @unchecked Sendable {
         self.init(projectRoot: projectRoot, registry: registry, workspaceTrust: workspaceTrust)
         let normalized = additionalRoots.map(LSPServerRegistry.normalizedPath)
         _additionalRoots.withLock { $0 = normalized }
+    }
+
+    /// Its servers end with it, so none outlives a turn, however that ends.
+    /// One that is still starting keeps the manager until it has started.
+    deinit {
+        for running in servers.withLock({ Array($0.values) }) {
+            Task { await running.client.stop() }
+        }
     }
 
     /// All workspace roots (primary + additional).
@@ -246,6 +252,8 @@ public final class CoreLSPManager: @unchecked Sendable {
         await ensureServer(forExtension: ext, sourcePath: path)
         guard let client = client(forExtension: ext, sourcePath: path) else { return nil }
         let progress = await client.progressCounts
+        let unsaved = Set(documentSnapshots.withLock { $0.keys.map(LSPFileURI.uri(forPath:)) })
+        await client.sendChangesOnDisk(except: unsaved)
         guard await openDocumentForFeature(client, path: path, ext: ext) else { return nil }
         if waitForColdWorkspace && !wasRunning {
             guard await client.waitForInitialWorkspaceLoad(
@@ -334,129 +342,15 @@ public final class CoreLSPManager: @unchecked Sendable {
         return try? await client.hover(uri: uri, line: line, character: character)
     }
 
-    public func rename(path: String, line: Int, character: Int, newName: String) async -> LSPWorkspaceEdit? {
-        guard let prepared = await clientWithOpenDocument(path: path, waitForColdWorkspace: true) else { return nil }
-        let (client, uri) = prepared
-        return try? await client.rename(uri: uri, line: line, character: character, newName: newName)
-    }
-
-    public func documentSymbols(path: String) async -> [LSPSymbolInfo] {
-        guard let prepared = await clientWithOpenDocument(path: path) else { return [] }
-        let (client, uri) = prepared
-        return (try? await client.documentSymbols(uri: uri)) ?? []
-    }
-
-    public func documentSymbolsHierarchical(path: String) async -> [LSPDocumentSymbol] {
-        guard let prepared = await clientWithOpenDocument(path: path) else { return [] }
-        let (client, uri) = prepared
-        return (try? await client.documentSymbolsHierarchical(uri: uri)) ?? []
-    }
-
-    public func workspaceSymbols(query: String) async -> [LSPSymbolInfo] {
-        let clients = servers.withLock { $0.values.map(\.client) }
-
-        var all: [LSPSymbolInfo] = []
-        for client in clients {
-            if let symbols = try? await client.workspaceSymbols(query: query) {
-                all.append(contentsOf: symbols)
-            }
-        }
-        return all
-    }
-
     public func diagnostics(path: String) async {
-        let ext = fileExtension(path)
-        await ensureServer(forExtension: ext, sourcePath: path)
-        guard let client = client(forExtension: ext, sourcePath: path) else { return }
-        let uri = LSPFileURI.uri(forPath: path)
-        guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return }
-        try? await client.openDocument(uri: uri, content: content)
+        _ = await clientWithOpenDocument(path: path)
     }
 
     public func diagnosticsForFile(path: String) -> [LSPDiagnostic] {
         cachedDiagnostics.withLock { $0[path] } ?? []
     }
 
-    /// Request code actions for a specific diagnostic range.
-    /// Returns actions like "Add missing import", "Remove unused variable", etc.
-    public func codeActions(path: String, range: LSPRange, diagnostics: [LSPDiagnostic]) async -> [LSPCodeAction] {
-        guard let prepared = await clientWithOpenDocument(path: path) else { return [] }
-        let (client, uri) = prepared
-        return (try? await client.codeActions(uri: uri, range: range, diagnostics: diagnostics)) ?? []
-    }
-
-    /// Auto-fix import errors in a file using LSP code actions.
-    /// Opens the document, waits for diagnostics, requests code actions for import errors,
-    /// and applies the fixes. Returns the number of imports fixed.
-    public func autoFixImports(path: String) async -> Int {
-        let ext = fileExtension(path)
-        await ensureServer(forExtension: ext, sourcePath: path)
-        guard let client = client(forExtension: ext, sourcePath: path) else { return 0 }
-
-        let uri = LSPFileURI.uri(forPath: path)
-        guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return 0 }
-
-        // Open the document and wait for diagnostics
-        try? await client.openDocument(uri: uri, content: content, languageId: ext)
-
-        // Wait briefly for diagnostics to arrive
-        try? await Task.sleep(nanoseconds: 2_000_000_000) // 2 seconds
-
-        // Get diagnostics from our cache
-        let diags = onDiagnostics != nil ? (cachedDiagnostics.withLock { $0[path] } ?? []) : []
-
-        // Filter for import-related diagnostics
-        let importDiags = diags.filter { diag in
-            diag.message.contains("Cannot find") ||
-            diag.message.contains("not found") ||
-            diag.message.contains("is not a module") ||
-            diag.message.contains("Could not find")
-        }
-
-        guard !importDiags.isEmpty else { return 0 }
-
-        var fixCount = 0
-        for diag in importDiags {
-            let range = LSPRange(
-                start: LSPPosition(line: diag.range.start.line, character: diag.range.start.character),
-                end: LSPPosition(line: diag.range.end.line, character: diag.range.end.character)
-            )
-            let actions = (try? await client.codeActions(
-                uri: uri,
-                range: range,
-                diagnostics: [diag]
-            )) ?? []
-
-            // Apply "Add import" or "Fix import" actions
-            for action in actions where action.edit != nil {
-                if action.title.contains("import") || action.title.contains("Import") || action.isPreferred {
-                    if let edit = action.edit {
-                        applyWorkspaceEdit(edit)
-                        fixCount += 1
-                    }
-                    break // one fix per diagnostic
-                }
-            }
-        }
-
-        return fixCount
-    }
-
-    /// Apply a workspace edit to disk.
-    private func applyWorkspaceEdit(_ edit: LSPWorkspaceEdit) {
-        for (uri, textEdits) in edit.changes {
-            let filePath = LSPFileURI.filePath(from: uri)
-            do {
-                let place = try ToolPath(filePath, roots: allProjectRoots)
-                guard let content = try place.read().flatMap({ String(bytes: $0, encoding: .utf8) }) else { continue }
-                try place.write(Data(LSPWorkspaceEditApplier.apply(textEdits, to: content).utf8))
-            } catch {
-                Self.logger.warning("An import fix was not applied: \(error.localizedDescription)")
-            }
-        }
-    }
-
-    /// Cached diagnostics for autoFixImports.
+    /// The last diagnostics each file's server published.
     ///
     /// Backed by `MutexBox` (like `servers` and `_additionalRoots`) because the
     /// write happens on the `LanguageServerClient` actor's executor via the

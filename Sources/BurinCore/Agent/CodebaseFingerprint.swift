@@ -10,10 +10,7 @@ import Foundation
 
 public enum CodebaseFingerprint {
     public static func save(_ fingerprint: String, projectRoot: String) {
-        let burinDir = (try? BurinGitignoreManager.ensureProjectBurinDirectory(projectRoot: projectRoot))
-            ?? BurinGitignoreManager.projectBurinDirectory(projectRoot: projectRoot)
-        let path = (burinDir as NSString).appendingPathComponent("fingerprint.md")
-        try? fingerprint.write(toFile: path, atomically: true, encoding: .utf8)
+        try? ProjectHousekeeping.write(Data(fingerprint.utf8), to: ".burin/fingerprint.md", in: projectRoot)
     }
 
     public static func load(projectRoot: String) -> String? {

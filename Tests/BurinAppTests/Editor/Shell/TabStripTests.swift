@@ -34,6 +34,25 @@ final class TabStripTests: XCTestCase {
         XCTAssertEqual(try runMenuWidth(), menu, accuracy: 1)
     }
 
+    /// The text is measured for the first time when there is already no room.
+    func testTheRunMenuSettlesInAWindowThatStartsSmall() throws {
+        AccessibilityProbe.enable(for: self)
+        window = try MountedEditorWindow(files: ["README.md": "Read me\n", "cart.ts": "let cart = 1\n"])
+        window.hosting.frame.size = CGSize(width: 860, height: 600)
+        TestWait.until("the project") { self.window.services.conversation.projectRoot == self.window.directory.path }
+        NotificationCenter.default.post(name: .toggleFileSidebar, object: nil)
+        window.open("README.md")
+        window.open("cart.ts")
+        window.settle(1)
+        let menu = try runMenuWidth()
+        for _ in 0..<20 {
+            window.settle(0.05)
+            XCTAssertEqual(try runMenuWidth(), menu, accuracy: 1, "the run menu keeps changing")
+        }
+        let (strip, shown) = (try strip(), try lastTab("cart.ts"))
+        XCTAssertTrue(strip.contains(shown), "\(strip) cuts \(shown)")
+    }
+
     /// The menu names no element; it is between these two buttons.
     private func runMenuWidth() throws -> CGFloat {
         try frame(L10n.Accessibility.quickOpen).minX - frame(L10n.RunConfigurations.runSelected).maxX

@@ -23,7 +23,7 @@ import {
   verifier_runner_known_missing,
 } from "../test-runner-availability"
 import {
-  VERIFY_FAILURE_ESCALATION_ATTEMPTS,
+  REPEATED_VERIFICATION_FAILURES,
   completion_gate_post_write_vetoes_used,
   session_verifier_cannot_start,
 } from "./gate-budgets"
@@ -303,7 +303,6 @@ fn verifier_unavailable_status(
     0,
     nil,
     declared_verify_command,
-    state.verify_streak_source,
   )
     + verdict.fields
     + if ask {
@@ -331,7 +330,6 @@ pub fn completion_gate_status_from_state(
       0,
       UNREADABLE_RESULTS_MESSAGE,
       declared_verify_command,
-      state.verify_streak_source,
     )
       + {
         protocol_refusal: CompletionProtocolRefusal {
@@ -439,21 +437,20 @@ pub fn completion_gate_status_from_state(
       consecutive_failed_after_write,
       nil,
       declared_verify_command,
-      state.verify_streak_source,
     )
       + verdict.fields
       + {protocol_refusal: CompletionProtocolRefusal {message: ask, retry_state: "allowed"}}
   }
   // The model's own stop ends the turn. The status records what the evidence
-  // shows, for the receipt and for escalation, and never carries feedback: an
+  // shows, for the receipt, and never carries feedback: an
   // inferred requirement is not grounds to reject a stop the latest direction
   // did not ask to continue. `ok` means the evidence verified the work, so an
   // unchecked edit is not ok and reads unverified, a failed check reads
-  // incomplete, and repeated reds still escalate the model.
+  // incomplete.
   const reason = if !saw_write {
     "no_workspace_write"
   } else if failed
-    && consecutive_failed_after_write >= VERIFY_FAILURE_ESCALATION_ATTEMPTS {
+    && consecutive_failed_after_write >= REPEATED_VERIFICATION_FAILURES {
     "repeated_verification_failures"
   } else if failed {
     "failed_verification"
@@ -474,7 +471,6 @@ pub fn completion_gate_status_from_state(
     consecutive_failed_after_write,
     nil,
     declared_verify_command,
-    state.verify_streak_source,
   )
     + verdict.fields
   return if failed || !checked {

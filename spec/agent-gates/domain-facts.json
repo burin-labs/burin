@@ -100,27 +100,6 @@
   {
     "scope": "burin-cli-fields",
     "file": "crates/burin-tui/headless/src/cli_agent.rs",
-    "expression": "smart_model",
-    "owner": "AgentArgs / canonical headless assembler",
-    "evidence": "Escalation destination identity; activation uses registered escalation policy."
-  },
-  {
-    "scope": "burin-cli-fields",
-    "file": "crates/burin-tui/headless/src/cli_agent.rs",
-    "expression": "smart_provider",
-    "owner": "AgentArgs / canonical headless assembler",
-    "evidence": "Escalation catalog provider identity."
-  },
-  {
-    "scope": "burin-cli-fields",
-    "file": "crates/burin-tui/headless/src/cli_agent.rs",
-    "expression": "smart_tool_format",
-    "owner": "AgentArgs / canonical headless assembler",
-    "evidence": "Escalation wire format identity."
-  },
-  {
-    "scope": "burin-cli-fields",
-    "file": "crates/burin-tui/headless/src/cli_agent.rs",
     "expression": "llm_mock",
     "owner": "AgentArgs / canonical headless assembler",
     "evidence": "Deterministic response-fixture input used by canonical CLI replay, not a product stop-policy toggle."
@@ -324,34 +303,6 @@
   {
     "scope": "burin-host-input",
     "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
-    "expression": "\"smart_model\"",
-    "owner": "AgentPipelineRunner host payload",
-    "evidence": "Escalation target identity, not activation."
-  },
-  {
-    "scope": "burin-host-input",
-    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
-    "expression": "\"smart_reasoning_policy\"",
-    "owner": "AgentPipelineRunner host payload",
-    "evidence": "Escalation model request contract."
-  },
-  {
-    "scope": "burin-host-input",
-    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
-    "expression": "\"smart_tool_format\"",
-    "owner": "AgentPipelineRunner host payload",
-    "evidence": "Escalation wire-format identity."
-  },
-  {
-    "scope": "burin-host-input",
-    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
-    "expression": "\"smart_provider\"",
-    "owner": "AgentPipelineRunner host payload",
-    "evidence": "Escalation catalog provider identity."
-  },
-  {
-    "scope": "burin-host-input",
-    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
     "expression": "\"timeout_seconds\"",
     "owner": "AgentPipelineRunner host payload",
     "evidence": "Projection of registered cli.timeout deadline."
@@ -434,10 +385,10 @@
     "evidence": "Persistence output location."
   },
   {
-    "scope": "burin-env-escalation",
-    "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/smart-escalation.harn",
+    "scope": "burin-env-provider-catalog",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/provider-catalog.harn",
     "expression": "name",
-    "owner": "escalation_catalog_path_candidates",
+    "owner": "provider_catalog_paths",
     "evidence": "Loops over the two fixed catalog-path variables BURIN_PROVIDER_CATALOG and BURIN_PROVIDER_CATALOG_PATH; locates the provider catalog file, never chooses a runner flag."
   },
   {

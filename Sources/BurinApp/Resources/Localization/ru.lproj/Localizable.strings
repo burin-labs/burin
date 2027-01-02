@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "Чтобы использовать здесь Git, отметьте папку как доверенную.";
 "Trust this folder to run its code." = "Чтобы запускать код папки, отметьте её как доверенную.";
+"Burin stopped debugging because the folder is no longer trusted." = "Burin остановил отладку, потому что папка больше не является доверенной.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin остановил этот ответ, потому что папка больше не доверенная.";
+"The model returned no code for %@. Nothing was changed." = "Модель не вернула код для %@. Ничего не изменено.";
+"Burin could not edit %@. Nothing was changed." = "Burin не удалось изменить %@. Ничего не изменено.";
+"Burin stopped this edit because the folder is no longer trusted." = "Burin остановил это изменение, потому что папка больше не доверенная.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Код в %@ изменился, пока Burin работал. Ничего не заменено.";
 "Open %@ to accept this edit. Nothing was replaced." = "Откройте %@, чтобы принять это изменение. Ничего не заменено.";
 "A server it started in the background may still be running." = "Сервер, запущенный в фоновом режиме, возможно, ещё работает.";
@@ -525,7 +529,6 @@
 "Automatically insert closing ), ], }, \", ', ` when typing opening characters." = "Автоматически вставлять закрывающие ), ], }, \", ', ` при вводе открывающих символов.";
 "Automatically open each file and line the agent touches" = "Автоматически открывать каждый файл и строку, к которым обращается агент";
 "Automatically run the configured formatter when you save a file (Cmd+S)." = "Автоматически запускать настроенный форматтер при сохранении файла (Cmd+S).";
-"Automatically use cheaper models for simple tasks like explanations and summaries." = "Автоматически использовать более дешёвые модели для простых задач, таких как пояснения и сводки.";
 "Autonomy ceiling" = "Предел автономности";
 "Autonomy tier" = "Уровень автономности";
 "Available guidance" = "Доступные рекомендации";
@@ -676,7 +679,6 @@
 "Choose a model" = "Выберите модель";
 "Choose a model size and how much time it spends reasoning." = "Выберите размер модели и сколько времени она тратит на рассуждение.";
 "Choose a model to continue." = "Выберите модель, чтобы продолжить.";
-"Choose a name before creating this file on disk." = "Выберите имя, прежде чем создавать этот файл на диске.";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "Выберите пресет, который задаёт, какие функции редактора видны по умолчанию. Ниже можно переопределить отдельные функции.";
 "Choose a project folder to start browsing files" = "Выберите папку проекта, чтобы начать просмотр файлов";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "Выберите задачу, чтобы посмотреть её временную шкалу, сводку результата и созданные артефакты.";
@@ -875,7 +877,6 @@
 "Copy message only" = "Копировать только сообщение";
 "Copy receipt id" = "Копировать ID квитанции";
 "Copy request ID %@" = "Копировать ID запроса %1$@";
-"Copy request JSON for this call" = "Копировать JSON запроса для этого вызова";
 "Copy row" = "Копировать строку";
 "Copy run as JSON Lines" = "Копировать запуск как JSON Lines";
 "Copy session ID" = "Копировать ID сессии";
@@ -909,6 +910,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "Не удалось сохранить настройки конфиденциальности. Проверьте, что файл настроек Burin доступен для записи.";
 "Could not save your note: no session is running." = "Не удалось сохранить заметку: сессия не запущена.";
 "Could not save your note: this agent does not support audit notes." = "Не удалось сохранить заметку: этот агент не поддерживает служебные заметки.";
+"Burin can't save its data for this project" = "Burin не может сохранить свои данные для этого проекта";
+"%@ is a link. Replace it with a real folder." = "%1$@ является ссылкой. Замените её обычной папкой.";
 "Could not write theme file: %@" = "Не удалось записать файл темы: %1$@";
 "Couldn't load the marketplace" = "Не удалось загрузить Marketplace";
 "Craft what you love." = "Создавайте то, что любите.";
@@ -1130,7 +1133,6 @@
 "Edit jumps" = "Редактировать переходы";
 "Edit keybindings.json" = "Редактировать keybindings.json";
 "Edit source code. Multi-cursor selections are announced as they change." = "Редактирование исходного кода. Выделения с несколькими курсорами озвучиваются по мере изменения.";
-"Edit the file name before the first save" = "Редактировать имя файла до первого сохранения";
 "Edit with Assistant..." = "Редактировать с помощью Assistant...";
 "Edit with the assistant" = "Редактировать с помощью помощника";
 "Edited" = "Изменено";
@@ -1825,6 +1827,7 @@
 "New Folder..." = "Новая папка...";
 "New Project..." = "Новый проект...";
 "New Terminal Tab" = "Новая вкладка терминала";
+"New Window" = "Новое окно";
 "New approval requests will appear here." = "Новые запросы на одобрение будут появляться здесь.";
 "New chat" = "Новый чат";
 "Outline" = "Контур";
@@ -2306,7 +2309,6 @@
 "Previous match" = "Предыдущее совпадение";
 "Previous response variant" = "Предыдущий вариант ответа";
 "Previous tab" = "Предыдущая вкладка";
-"Print or Save as PDF…" = "Напечатать или сохранить как PDF…";
 "Priority" = "Приоритет";
 "Privacy" = "Конфиденциальность";
 "Privacy is allowed; this does not confirm that the model is reachable." = "Конфиденциальность разрешена; это не подтверждает, что модель доступна.";
@@ -2741,8 +2743,6 @@
 "Sandboxed" = "В песочнице";
 "Save" = "Сохранить";
 "Save All" = "Сохранить всё";
-"Save File" = "Сохранить файл";
-"Save New File" = "Сохранить новый файл";
 "Save all" = "Сохранить всё";
 "Save changes" = "Сохранить изменения";
 "Save edit" = "Сохранить правку";
@@ -2974,7 +2974,6 @@
 "Skipped" = "Пропущено";
 "Slices" = "Срезы";
 "Slowest step" = "Самый медленный шаг";
-"Smart model routing" = "Умная маршрутизация моделей";
 "Snapshot" = "Снимок";
 "Snapshot taken %@" = "Снимок сделан %1$@";
 "Snapshot taken — never" = "Снимок сделан — никогда";
@@ -3893,7 +3892,7 @@
 "You stopped the recording." = "Вы остановили запись.";
 "Check command, such as make test" = "Команда проверки, например make test";
 "The run passes when this command exits 0 in the agent's copy of the project." = "Запуск проходит, когда эта команда завершается с кодом 0 в копии проекта агента.";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "Запишите запуск выше. Запуски из папки .harn-runs этого проекта тоже появляются здесь.";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "Запишите запуск выше. Старые запуски из папки .harn-runs этого проекта больше не показываются.";
 "This project isn't trusted, so the agent can read it but can't change its files." = "Этому проекту не доверяют, поэтому агент может читать его, но не может менять его файлы.";
 "Looking up how this project is checked…" = "Выясняем, как проверяется этот проект…";
 "Your command. Leave it empty to record with no check." = "Ваша команда. Оставьте пустой, чтобы записать без проверки.";

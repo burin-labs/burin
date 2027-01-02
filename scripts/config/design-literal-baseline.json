@@ -3,7 +3,6 @@
   "existing": {
     "Sources/BurinApp/Services/App/NotificationManager.swift#font size literal": 1,
     "Sources/BurinApp/Services/App/NotificationManager.swift#system background color": 3,
-    "Sources/BurinApp/Services/Workspace/TestbenchReplayStore+Studio.swift#font size literal": 1,
     "Sources/BurinApp/Views/AuditTrail/AuditTrailPanel.swift#animation literal": 1,
     "Sources/BurinApp/Views/AuditTrail/AuditTrailPanel.swift#font size literal": 12,
     "Sources/BurinApp/Views/AuditTrail/AuditTrailPanel.swift#system background color": 1,

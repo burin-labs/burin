@@ -291,13 +291,6 @@ pub fn agent_turn_to_value(turn: &AgentTurn, task: &str) -> Value {
         // ACP collapses policy stops to `end_turn`; preserve Harn's typed truth.
         "terminal": turn.terminal_outcome.clone().unwrap_or(Value::Null),
         "usage": usage,
-        // The escalation receipt (`burin.escalation_receipt.v1`) when the
-        // confidence-calibrated ladder fired this run: structured cost-saved
-        // telemetry (`cost.dollars_saved_usd` vs all-frontier),
-        // `turns_before_escalation`, `from_model`/`to_model`, and convergence
-        // status. `null` when the run stayed on the cheap tier (the common,
-        // moat-proving case). The portal/meter ingest this stable blob.
-        "escalation_receipt": turn.escalation_receipt.clone().unwrap_or(Value::Null),
     });
     if let Some(object) = value.as_object_mut() {
         if let Some(outcome) = &turn.goal_outcome {

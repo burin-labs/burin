@@ -36,8 +36,18 @@ extension HarnHostServer {
     }
 
     private func fallbackWrite(path: String, content: String) -> Result<ProjectFile.Outcome, Error> {
-        fileMutationFallbackLock.withLock { _ in
-            Result { try ToolPath(path, roots: environment.allProjectRoots).write(Data(content.utf8)) }
+        Result {
+            try changingFiles { try ToolPath(path, roots: environment.allProjectRoots).write(Data(content.utf8)) }
+        }
+    }
+
+    /// The same rule as in `CoreToolExecutor`, for a host that has none: every
+    /// change of a file waits for the one before it, and is refused when the run
+    /// that asks for it was stopped meanwhile.
+    func changingFiles<Answer>(_ change: () throws -> Answer) throws -> Answer {
+        try fileMutationFallbackLock.withLock { _ in
+            if HostRequest.refusal != nil { throw HostRequest.Stopped() }
+            return try change()
         }
     }
 }

@@ -126,12 +126,8 @@ final class CommandFailureTests: XCTestCase {
     func testRunWithoutAConfigurationOpensTheWindowThatMakesOne() {
         let environment = ["BURIN_UI_AUTOMATION": "1", "BURIN_UI_TEST_PROJECT_PATH": folder.path]
         let saved = ProcessInfo.processInfo.environment
-        let manager = RunConfigurationManager.shared
-        let (configurations, selected) = (manager.configurations, manager.selectedConfigId)
         for (key, value) in environment { setenv(key, value, 1) }
         defer {
-            manager.configurations = configurations
-            manager.selectedConfigId = selected
             for key in environment.keys {
                 if let value = saved[key] { setenv(key, value, 1) } else { unsetenv(key) }
             }
@@ -144,16 +140,17 @@ final class CommandFailureTests: XCTestCase {
         XCTAssertNoThrow(try FileManager.default.createDirectory(at: otherFolder, withIntermediateDirectories: true))
         WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: otherFolder.path)
         setenv("BURIN_UI_TEST_PROJECT_PATH", otherFolder.path, 1)
-        openProject(otherFolder, services: EditorServices())
+        let otherServices = EditorServices()
+        openProject(otherFolder, services: otherServices)
         let other = window!
         window = asked
         defer {
             other.contentView = nil
             WorkspaceTrustStore.shared.forget(projectRoot: otherFolder.path)
         }
-        manager.configurations = [RunConfiguration(name: "other", command: "true")]
-        manager.selectedConfigId = manager.configurations[0].id
-        XCTAssertNotNil(manager.configurationToRun(in: otherFolder.path, activeFilePath: nil), "the list is not the other project's")
+        let list = otherServices.runConfigurations(in: otherFolder.path)
+        list.configurations = [RunConfiguration(name: "other", command: "true")]
+        list.selectedConfigId = list.configurations[0].id
         for window in [asked, other] {
             window.shownSheet = nil
             window.saysItIsVisible = true

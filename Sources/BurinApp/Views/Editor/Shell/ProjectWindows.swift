@@ -10,6 +10,7 @@ import SwiftUI
 @MainActor
 final class ProjectWindows: ObservableObject {
     static let shared = ProjectWindows()
+    static let sceneID = "burin.project"
 
     private struct Entry {
         weak var window: NSWindow?
