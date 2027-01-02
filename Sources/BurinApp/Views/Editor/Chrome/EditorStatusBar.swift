@@ -18,7 +18,6 @@ extension EditorView {
 
     func navigateBack() {
         if let loc = navigationHistory.goBack() {
-            suppressSelectionHistoryTracking = true
             openToType(loc.filePath)
             if let line = loc.line {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
@@ -34,7 +33,6 @@ extension EditorView {
 
     func navigateForward() {
         if let loc = navigationHistory.goForward() {
-            suppressSelectionHistoryTracking = true
             openToType(loc.filePath)
             if let line = loc.line {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {

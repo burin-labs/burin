@@ -53,8 +53,28 @@ final class SplitEditorFileTests: XCTestCase {
         try openBoth()
         let left = try focusLeftHalf()
         MenuCommand.perform(.closeTab, keyWindow: left.window)
-        window.wait { window.services.documents.all.count == 1 }
-        XCTAssertEqual(Set(window.services.documents.all.keys), [window.path("b.txt")])
+        window.wait { window.services.documents.all.count == 2 }
+        XCTAssertEqual(Set(window.services.documents.all.keys), [window.path("b.txt"), window.path("c.txt")])
+    }
+
+    func testMovingBetweenTheHalvesIsNoStepInTheHistory() throws {
+        try openBoth()
+        for _ in 0..<2 {
+            try focus(window.textViews.first)
+            XCTAssertEqual(window.services.selection.path, window.path("a.txt"))
+            try focus(window.textViews.last)
+            XCTAssertEqual(window.services.selection.path, window.path("b.txt"))
+        }
+        for name in ["a.txt", "c.txt"] {
+            NotificationCenter.default.post(name: .navigateBack, object: nil)
+            window.settle(0.5)
+            XCTAssertEqual(window.services.selection.path, window.path(name))
+        }
+        // The step back leaves no mark that would swallow the next file.
+        window.open("b.txt")
+        NotificationCenter.default.post(name: .navigateBack, object: nil)
+        window.settle(0.5)
+        XCTAssertEqual(window.services.selection.path, window.path("c.txt"))
     }
 
     /// A half whose file was closed elsewhere must not bring it back.
@@ -81,8 +101,9 @@ final class SplitEditorFileTests: XCTestCase {
     }
 
     private func openBoth() throws {
-        window = try MountedEditorWindow(files: ["a.txt": "a\n", "b.txt": "b\n"])
+        window = try MountedEditorWindow(files: ["a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n"])
         window.settle(1)
+        window.open("c.txt")
         window.open("a.txt")
         NotificationCenter.default.post(name: .splitEditorRight, object: nil)
         XCTAssertTrue(window.wait { window.textViews.count == 2 }, "no split")
@@ -90,13 +111,18 @@ final class SplitEditorFileTests: XCTestCase {
         XCTAssertTrue(window.wait { window.textViews.map(\.string) == ["a\n", "b\n"] }, "\(window.textViews.map(\.string))")
     }
 
-    /// As a click does.
-    private func focusLeftHalf() throws -> NativeEditorTextView {
-        let left = try XCTUnwrap(window.textViews.first)
-        XCTAssertEqual(left.window?.makeFirstResponder(left), true)
+    private func focusLeftHalf() throws -> NativeEditorTextView { try focus(window.textViews.first) }
+
+    /// As a click does. The keyboard must stay there for what is typed next.
+    @discardableResult
+    private func focus(_ editor: NativeEditorTextView?) throws -> NativeEditorTextView {
+        let editor = try XCTUnwrap(editor)
+        XCTAssertEqual(editor.window?.makeFirstResponder(editor), true)
         window.settle(0.5)
         // SwiftUI may have made it anew.
-        return try XCTUnwrap(window.textViews.first)
+        let typing = window.hosting.window?.firstResponder as? NativeEditorTextView
+        XCTAssertEqual(typing?.string, editor.string, "the keyboard left the half")
+        return try XCTUnwrap(typing)
     }
 
     /// Where each open find bar's text field starts.

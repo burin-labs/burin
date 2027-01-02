@@ -14,9 +14,15 @@ final class SelectedFile {
             outline.show(path)
             // Here, not in a view's `onChange`: that waits while a command is being
             // carried out, and a window asking about the file would show another's text.
-            if let path, path != oldValue { splitState.selectFile(path) }
+            guard path != oldValue else { return }
+            cameWithItsPane = path != nil && path == splitState.fileInFocusedPane
+            if let path { splitState.selectFile(path) }
         }
     }
+
+    /// The pane showed the file already: the person moved into it. Back and
+    /// forward leave that out.
+    @ObservationIgnored private(set) var cameWithItsPane = false
 
     /// A file whose editor should have the keyboard as soon as it is on screen.
     struct KeyboardRequest {

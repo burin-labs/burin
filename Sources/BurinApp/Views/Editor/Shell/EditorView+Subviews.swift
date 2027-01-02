@@ -84,7 +84,6 @@ struct EditorView: View {
     // History changes only drive the breadcrumb bar's back/forward controls. Keep
     // the reference in State so pushes do not invalidate the full editor tree.
     @State var navigationHistory = NavigationHistory()
-    @State var suppressSelectionHistoryTracking = false
     let workspaceManager = WorkspaceStateManager.shared
     @State var isAgentMode: Bool = SettingsRegistry.bool(for: SettingsRegistry.agentModeEnabled)
     @AppStorage(DispatcherModeSettings.enabledDefaultsKey) var dispatcherModeToggle: Bool = false
