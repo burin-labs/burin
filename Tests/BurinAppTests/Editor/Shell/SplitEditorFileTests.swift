@@ -57,6 +57,16 @@ final class SplitEditorFileTests: XCTestCase {
         XCTAssertEqual(Set(window.services.documents.all.keys), [window.path("b.txt"), window.path("c.txt")])
     }
 
+    func testSplittingLeavesTheKeyboardInTheNewHalf() throws {
+        window = try MountedEditorWindow(files: ["a.txt": "a\n"])
+        window.open("a.txt")
+        XCTAssertTrue(window.wait { window.textViews.count == 1 })
+        try focus(window.textView)
+        NotificationCenter.default.post(name: .splitEditorRight, object: nil)
+        XCTAssertTrue(window.wait { window.textViews.count == 2 }, "no split")
+        XCTAssertTrue(try typingEditor(shows: "a\n") === window.textViews.last, "the keyboard is in the old half")
+    }
+
     func testClosingTheHalfInUseGoesOnWithTheOtherOne() throws {
         try closeHalf(1, leaving: "a.txt", closing: "b.txt")
     }
@@ -69,6 +79,7 @@ final class SplitEditorFileTests: XCTestCase {
     private func closeHalf(_ index: Int, leaving left: String, closing closed: String) throws {
         AccessibilityProbe.enable()
         try openBoth()
+        try focus(window.textViews.last)
         let text = window.textViews[1 - index].string
         let buttons = AccessibilityProbe.elements(L10n.SplitEditor.closePane, in: window.hosting)
             .sorted { $0.accessibilityFrame().minX < $1.accessibilityFrame().minX }
@@ -78,7 +89,7 @@ final class SplitEditorFileTests: XCTestCase {
 
         XCTAssertEqual(window.services.selection.path, window.path(left), "the tab shown as selected")
         XCTAssertEqual(window.services.conversation.activeFilePath, window.path(left))
-        let editor = try focus(window.textView)
+        let editor = try typingEditor(shows: text)
         XCTAssertEqual(editor.window?.title.contains(left), true, editor.window?.title ?? "no window")
 
         editor.insertText("typed ", replacementRange: NSRange(location: 0, length: 0))
@@ -150,10 +161,15 @@ final class SplitEditorFileTests: XCTestCase {
     private func focus(_ editor: NativeEditorTextView?) throws -> NativeEditorTextView {
         let editor = try XCTUnwrap(editor)
         XCTAssertEqual(editor.window?.makeFirstResponder(editor), true)
+        return try typingEditor(shows: editor.string)
+    }
+
+    /// The editor on screen that has the keyboard. SwiftUI may have made it anew.
+    private func typingEditor(shows text: String) throws -> NativeEditorTextView {
         window.settle(0.5)
-        // SwiftUI may have made it anew.
         let typing = window.hosting.window?.firstResponder as? NativeEditorTextView
-        XCTAssertEqual(typing?.string, editor.string, "the keyboard left the half")
+        XCTAssertEqual(typing?.string, text, "the text of the editor with the keyboard")
+        XCTAssertTrue(window.textViews.contains { $0 === typing }, "it is no longer on screen")
         return try XCTUnwrap(typing)
     }
 
