@@ -18,7 +18,7 @@ class ConversationManager: ObservableObject {
     let userDefaults: UserDefaults
     let workspaceTrustResolver: (String) -> WorkspaceTrustLevel
 
-    /// Tree-based conversation model supporting branching (retry creates siblings)
+    /// The entries of this chat.
     let tree = ConversationTree()
     /// Session-lived notice deduplication shared by every turn delegate.
     let guidanceNoticeTracker = GuidanceNoticeTracker()
@@ -396,9 +396,6 @@ class ConversationManager: ObservableObject {
     var pipelineDidSetResult: Bool = false
     /// Final result text published through `host.runtime.set_result`.
     var pipelineResultText: String?
-
-    /// When retrying, new nodes are appended as children of this parent (creating a sibling branch)
-    var currentRetryParentId: UUID?
 
     /// Internal for testability (accessed via @testable import in tests)
     var messageHistory: [[String: Any]] = []

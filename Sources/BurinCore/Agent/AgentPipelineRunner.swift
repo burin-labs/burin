@@ -177,9 +177,6 @@ public class AgentPipelineRunner {
         mm.metadataStore = context.directoryMetadata ?? DirectoryMetadataStore()
         context.metadataManager = mm
         context.hostCallbacks = makeBaseHostCallbacks(task: task, environment: env)
-        if let toolExec = env.toolExecutor {
-            context.templateLibrary = toolExec.templateLibrary
-        }
         // Agent registration in the workspace registry now lives entirely
         // in the Harn pipeline (see `host_codeindex_ensure_agent_registered`
         // in lib/host/codeindex.harn). The pipeline registers an id on
