@@ -644,7 +644,7 @@ pub enum SessionAction {
 #[group(skip)]
 #[command(group = clap::ArgGroup::new("endpoint").required(true).multiple(false).args(["acp_url", "control_socket"]))]
 pub struct RemoteSessionEndpointArgs {
-    /// Served ACP WebSocket endpoint, e.g. `ws://127.0.0.1:8789/acp`.
+    /// ACP WebSocket server, e.g. `ws://127.0.0.1:8789/acp` from `harn serve acp`.
     #[arg(long, value_name = "URL")]
     pub acp_url: Option<String>,
     /// Control socket of a live `burin headless agent --control-socket PATH`

@@ -165,8 +165,6 @@
     "Sources/BurinApp/Views/Git/GitDiffView+Subviews.swift#font size literal": 1,
     "Sources/BurinApp/Views/Git/GitHubPRDetailView+Actions.swift#system background color": 1,
     "Sources/BurinApp/Views/Git/GitHubPRDetailView+SubviewsExtra.swift#system background color": 2,
-    "Sources/BurinApp/Views/LocalAgent/LocalAgentAttachView.swift#font size literal": 5,
-    "Sources/BurinApp/Views/LocalAgent/LocalAgentAttachView.swift#system background color": 8,
     "Sources/BurinApp/Views/MergeCaptain/MergeCaptainCards.swift#font size literal": 7,
     "Sources/BurinApp/Views/MergeCaptain/MergeCaptainSupervisionView.swift#font size literal": 2,
     "Sources/BurinApp/Views/Overlays/AmbientAdvisorView.swift#animation literal": 1,

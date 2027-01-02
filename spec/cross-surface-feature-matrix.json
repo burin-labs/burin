@@ -1981,11 +1981,6 @@
       "description": "Machine-readable CLI/batch entry points under burin headless."
     },
     {
-      "id": "web",
-      "label": "Web",
-      "description": "Browser client attached to a local or cloud agent server."
-    },
-    {
       "id": "extension",
       "label": "Extension",
       "description": "External IDE extension or ACP client bootstrap."
@@ -2018,14 +2013,9 @@
         "seam": "The bundled harn binary exposes the long-lived ACP server used by local editor clients.",
         "seam_unverifiable": true
       },
-      "web": {
-        "status": "supported",
-        "seam": "The burin serve browser console attaches to the local server through the same Harn Agents API contract; ACP-specific editor bootstrap remains covered by local extension/headless surfaces.",
-        "seam_unverifiable": true
-      },
       "extension": {
         "status": "supported",
-        "seam": "editor-extension/ ships a VS Code-compatible package with command registration, local Agents API attach, context injection, and docs/editor-extension.md manual QA/install guidance."
+        "seam": "editor-extension/ ships a VS Code-compatible package that opens Burin in the terminal or the Mac app; docs/editor-extension.md covers installing it and ACP bootstrap."
       },
       "cloud": {
         "status": "non_goal",
@@ -2050,16 +2040,11 @@
       },
       "headless": {
         "status": "supported",
-        "seam": "crates/burin-tui/headless/src/runner.rs + crates/burin-tui/headless/src/cli.rs emits JSON envelopes for agent, sessions, serve, attach, env, keys, workflow, persona, merge-captain, scan, status, and diagnose flows; intentionally interactive-only commands are recorded in the slash table."
-      },
-      "web": {
-        "status": "supported",
-        "seam": "The local browser console proxies Harn Agents API health/session/event/permission/tool/task controls and adds workspace diff/revert endpoints for review.",
-        "seam_unverifiable": true
+        "seam": "crates/burin-tui/headless/src/runner.rs + crates/burin-tui/headless/src/cli.rs emits JSON envelopes for agent, sessions, env, keys, workflow, persona, merge-captain, scan, status, and diagnose flows; intentionally interactive-only commands are recorded in the slash table."
       },
       "extension": {
-        "status": "supported",
-        "seam": "editor-extension/src/client.ts routes workspace, session, task, permission, and export commands through Harn's generated Agents API client."
+        "status": "non_goal",
+        "reason": "The extension starts burin headless in the integrated terminal. Session control stays in the headless commands."
       },
       "cloud": {
         "status": "non_goal",
@@ -2085,13 +2070,9 @@
         "status": "supported",
         "seam": "crates/burin-tui/permissions emits effective/user/workspace policy JSON and validates edits for non-interactive runs."
       },
-      "web": {
-        "status": "non_goal",
-        "reason": "The local browser console is an attach/debug client for a running server; durable policy and config editing stay in IDE, TUI, and headless commands."
-      },
       "extension": {
-        "status": "supported",
-        "seam": "editor-extension/src/client.ts delegates session and permission behavior to the local Agents API, so policy resolution stays server-side instead of duplicating an extension policy layer."
+        "status": "non_goal",
+        "reason": "The extension starts Burin in the terminal, which reads its own settings and policy."
       },
       "cloud": {
         "status": "non_goal",
@@ -2118,13 +2099,9 @@
         "status": "supported",
         "seam": "crates/burin-tui/permissions provides JSON policy list/add/remove/import/explain plus approval-memory audit/revoke flows for both interactive and headless runs."
       },
-      "web": {
-        "status": "non_goal",
-        "reason": "The local browser console can answer pending permission requests, but policy editing and durable approval memory stay in IDE/TUI/headless where file writes and validation are explicit."
-      },
       "extension": {
         "status": "non_goal",
-        "reason": "External editor extensions forward permission requests to the local server contract; remembered policy editing remains a local Burin surface."
+        "reason": "Burin asks for permission in the terminal or the Mac app. The extension answers nothing."
       },
       "cloud": {
         "status": "non_goal",
@@ -2150,10 +2127,6 @@
       "headless": {
         "status": "supported",
         "seam": "crates/burin-tui/headless/src/subcommands/harn_driver.rs (import) and Sources/BurinCore/Resources/pipelines/knowledge/import.harn emit structured diagnose/import reports and non-destructive OpenCode import output."
-      },
-      "web": {
-        "status": "non_goal",
-        "reason": "Compatibility import writes local Harn/Burin artifacts and needs explicit review, so it belongs in local IDE/TUI/headless flows rather than the browser console."
       },
       "extension": {
         "status": "non_goal",
@@ -2184,13 +2157,9 @@
         "status": "supported",
         "seam": "crates/burin-tui/headless/src/subcommands/selfcontained.rs (sessions) implements export, redaction-preview, import, and validate JSON commands over Harn bundle receipts."
       },
-      "web": {
-        "status": "non_goal",
-        "reason": "Local export/import remains an IDE/TUI/headless workflow; the local browser console does not author bundles."
-      },
       "extension": {
-        "status": "supported",
-        "seam": "editor-extension/src/app.ts includes export/share commands that delegate to the local Agents API/session-share workflow instead of inventing an extension bundle format."
+        "status": "non_goal",
+        "reason": "Export and import stay in IDE, TUI, and headless."
       },
       "cloud": {
         "status": "non_goal",
@@ -2217,13 +2186,9 @@
         "seam": "Generated provider catalog artifacts back headless model selection and provider config diagnostics through the same TypeScript catalog used by the TUI.",
         "seam_unverifiable": true
       },
-      "web": {
-        "status": "non_goal",
-        "reason": "The local web console does not configure model credentials; provider setup stays in IDE/TUI/headless surfaces that can validate local environment and secrets."
-      },
       "extension": {
         "status": "non_goal",
-        "reason": "External editor extensions delegate provider choice and credentials to the running local server instead of rendering an independent provider catalog."
+        "reason": "The extension starts Burin, which picks the provider and reads the keys."
       },
       "cloud": {
         "status": "non_goal",
@@ -2250,13 +2215,9 @@
         "seam": "Headless agent runs use daemon-backed LSP/context during execution; the dedicated /lsp status command remains an interactive diagnostic noted in the slash-command table.",
         "seam_unverifiable": true
       },
-      "web": {
-        "status": "non_goal",
-        "reason": "The local browser console does not own editor/LSP context injection; it reviews local agent state and diffs, while editor extensions provide selected file/context transport."
-      },
       "extension": {
         "status": "supported",
-        "seam": "editor-extension/src/context.ts and editor-extension/test/context.test.js package current file, selection, and workspace context for local Agents API sessions."
+        "seam": "editor-extension/src/context.ts and editor-extension/test/context.test.js put the current file, selection, and visible tab paths into a headless task."
       },
       "cloud": {
         "status": "non_goal",
@@ -2278,22 +2239,17 @@
       },
       "tui": {
         "status": "supported",
-        "seam": "/workflow supervisor, /workflows, /monitor-pr, /merge-captain, and /attach observe Harn workflow-supervisor state plus recent /v1/workflow-trigger-runs without parsing forge webhooks.",
+        "seam": "/workflow supervisor, /workflows, /monitor-pr, and /merge-captain observe Harn workflow-supervisor state plus recent /v1/workflow-trigger-runs without parsing forge webhooks.",
         "seam_unverifiable": true
       },
       "headless": {
         "status": "supported",
-        "seam": "burin headless serve exposes Harn's local Agents API, including /v1/workflow-trigger-runs, and headless workflow supervisor/PR monitor/Merge Captain entry points inspect, replay, and catch up Harn-owned trigger runs.",
-        "seam_unverifiable": true
-      },
-      "web": {
-        "status": "supported",
-        "seam": "Local web clients consume the Harn Agents API /v1/workflow-trigger-runs resource exposed by burin headless serve/harn serve api; webhook parsing and connector auth stay out of the browser.",
+        "seam": "Headless workflow supervisor/PR monitor/Merge Captain entry points inspect, replay, and catch up Harn-owned trigger runs.",
         "seam_unverifiable": true
       },
       "extension": {
-        "status": "supported",
-        "seam": "editor-extension/src/app.ts registers Burin: Show Workflow Trigger Runs, backed by editor-extension/src/client.ts listWorkflowTriggerRuns over the local /v1/workflow-trigger-runs API."
+        "status": "non_goal",
+        "reason": "Workflow runs are shown in IDE, TUI, and headless."
       },
       "cloud": {
         "status": "non_goal",
@@ -2319,10 +2275,6 @@
       "headless": {
         "status": "supported",
         "seam": "crates/burin-tui/util/src/workflow_supervisor.rs with the headless workflow adapter for replay/catchup commands."
-      },
-      "web": {
-        "status": "non_goal",
-        "reason": "Replay receipt authoring/review is a local Burin/Harn workflow; browser presentation only consumes explicitly shared/redacted receipts."
       },
       "extension": {
         "status": "non_goal",
@@ -2354,13 +2306,9 @@
         "status": "supported",
         "seam": "crates/burin-tui/headless/src/subcommands/selfcontained.rs (sessions) implements deterministic export/import/validate/redaction-preview JSON envelopes for session bundles."
       },
-      "web": {
-        "status": "non_goal",
-        "reason": "Local browser attach does not author bundles."
-      },
       "extension": {
-        "status": "supported",
-        "seam": "editor-extension/src/app.ts delegates session export/share to the local server's session-bundle flow rather than serializing extension-local transcript state."
+        "status": "non_goal",
+        "reason": "Session bundles are written by IDE, TUI, and headless."
       },
       "cloud": {
         "status": "non_goal",
@@ -2388,14 +2336,9 @@
         "status": "supported",
         "seam": "crates/burin-tui/permissions and canonical session/request_permission events expose deterministic trust-boundary dispatch for batch flows."
       },
-      "web": {
-        "status": "supported",
-        "seam": "burin serve exposes the permission queue through the local browser console and proxies canonical Agents API permission responses.",
-        "seam_unverifiable": true
-      },
       "extension": {
-        "status": "supported",
-        "seam": "editor-extension/src/app.ts approve/deny commands call the local Agents API permission contract instead of duplicating policy evaluation."
+        "status": "non_goal",
+        "reason": "Burin asks for permission in the terminal or the Mac app. The extension answers nothing."
       },
       "cloud": {
         "status": "non_goal",
@@ -2423,13 +2366,9 @@
         "status": "supported",
         "seam": "crates/burin-tui/headless/src/subcommands/harn_driver.rs (persona) + crates/burin-tui/util/src/workflow_supervisor.rs + crates/burin-tui/headless/src/subcommands/harn_driver.rs (merge-captain)."
       },
-      "web": {
-        "status": "non_goal",
-        "reason": "The local browser console is a generic Agents API attach/debug client; persona and workflow taxi-stand operations stay in IDE, TUI, and headless surfaces."
-      },
       "extension": {
         "status": "non_goal",
-        "reason": "External editor extensions launch or attach sessions, but persona/workflow taxi-stand supervision remains in Burin IDE/TUI/headless."
+        "reason": "The extension opens Burin. Persona and workflow supervision stays in IDE, TUI, and headless."
       },
       "cloud": {
         "status": "non_goal",
@@ -2440,7 +2379,7 @@
   "tracked_owner_issues": [
     {
       "ref": "burin-labs/burin-code#2231",
-      "description": "Residual-gaps umbrella: small partial/planned cross-surface cells orphaned by closed tracking issues (/attach, /copy, /context, /scan, /session, /timeline fork graph, /peek, /show-paste, /voice, /debug, /expand, workflow packages, persona/merge-captain overlays, /monitor-pr card, IDE staged-fs + /accessibility surfaces)."
+      "description": "Residual-gaps umbrella: small partial/planned cross-surface cells orphaned by closed tracking issues (/copy, /context, /scan, /session, /timeline fork graph, /peek, /show-paste, /voice, /debug, /expand, workflow packages, persona/merge-captain overlays, /monitor-pr card, IDE staged-fs + /accessibility surfaces)."
     }
   ]
 }

@@ -909,7 +909,6 @@ extension NativeNotebookAcceptanceTests {
         try #"{"name":"native-notebook","private":true,"scripts":{"test":"test -s notes.txt"}}"#.write(to: root.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
         try "lockfileVersion: '9.0'\nimporters: {}\n".write(to: root.appendingPathComponent("pnpm-lock.yaml"), atomically: true, encoding: .utf8)
         addTeardownBlock {
-            try? await ExternalHarnRuntime().shutdown(workspaceRoot: root.path)
             try? FileManager.default.removeItem(at: root)
         }
         return root

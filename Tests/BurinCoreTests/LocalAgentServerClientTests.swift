@@ -5,135 +5,6 @@ import FoundationNetworking
 #endif
 
 final class LocalAgentServerClientTests: XCTestCase {
-    func testSnapshotParsesEachEndpoint() async throws {
-        let stub = StubLocalAgentHTTPClient(routes: [
-            "/health": #"{"ok":true,"status":"ok","version":"0.8.16"}"#,
-            "/v1": #"""
-            {"protocol_version":"agents-protocol-2026-04-25","resources":{"sessions":"/v1/sessions","events":"/v1/events"}}
-            """#,
-            "/v1/sessions": #"""
-            {"data":[
-              {"id":"sess-1","workspace_id":"ws-1","status":"running","metadata":{"source":"burin-attach"}}
-            ],"has_more":false}
-            """#,
-            "/v1/events": #"""
-            {"data":[
-              {"id":"evt-1","type":"agent_message_chunk","session_id":"sess-1","task_id":"task-1","created_at":"2026-05-14T00:00:00Z"}
-            ]}
-            """#,
-            "/v1/permission-requests": #"""
-            {"data":[
-              {"id":"perm-1","session_id":"sess-1","tool_name":"write","summary":"Write README.md","status":"pending"}
-            ]}
-            """#
-        ])
-        let client = try LocalAgentServerClient(
-            baseURLString: "http://127.0.0.1:8787",
-            apiKey: "secret",
-            httpClient: stub
-        )
-
-        let snapshot = try await client.snapshot()
-
-        XCTAssertEqual(snapshot.health.ok, true)
-        XCTAssertEqual(snapshot.health.version, "0.8.16")
-        XCTAssertEqual(snapshot.discovery.protocolVersion, "agents-protocol-2026-04-25")
-        XCTAssertEqual(snapshot.discovery.resources["sessions"], "/v1/sessions")
-        XCTAssertEqual(snapshot.sessions.count, 1)
-        XCTAssertEqual(snapshot.sessions.first?.id, "sess-1")
-        XCTAssertEqual(snapshot.sessions.first?.workspaceID, "ws-1")
-        XCTAssertEqual(snapshot.events.count, 1)
-        XCTAssertEqual(snapshot.events.first?.type, "agent_message_chunk")
-        XCTAssertEqual(snapshot.events.first?.sessionID, "sess-1")
-        XCTAssertEqual(snapshot.permissionRequests.count, 1)
-        XCTAssertEqual(snapshot.permissionRequests.first?.toolName, "write")
-        XCTAssertEqual(snapshot.permissionRequests.first?.summary, "Write README.md")
-
-        for request in stub.requests {
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer secret")
-            XCTAssertEqual(
-                request.value(forHTTPHeaderField: "Harn-Agents-Protocol-Version"),
-                HarnAgentsProtocol.version
-            )
-        }
-        let paths = stub.requests.compactMap { $0.url?.path }
-        XCTAssertEqual(paths.sorted(), [
-            "/health",
-            "/v1",
-            "/v1/events",
-            "/v1/permission-requests",
-            "/v1/sessions"
-        ])
-    }
-
-    func testSnapshotOmitsAuthHeaderWhenNoTokenConfigured() async throws {
-        let stub = StubLocalAgentHTTPClient(routes: [
-            "/health": #"{"ok":true}"#,
-            "/v1": #"{"protocol_version":"agents-protocol-2026-04-25"}"#,
-            "/v1/sessions": #"{"data":[]}"#,
-            "/v1/events": #"{"data":[]}"#,
-            "/v1/permission-requests": #"{"data":[]}"#
-        ])
-        let client = try LocalAgentServerClient(
-            baseURLString: "http://127.0.0.1:8787",
-            httpClient: stub
-        )
-
-        _ = try await client.snapshot()
-
-        for request in stub.requests {
-            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
-        }
-    }
-
-    func testRespondToPermissionRequestSendsCanonicalBody() async throws {
-        let stub = StubLocalAgentHTTPClient(routes: [
-            "/v1/permission-requests/perm-1/respond": #"{"ok":true}"#
-        ])
-        let client = try LocalAgentServerClient(
-            baseURLString: "http://127.0.0.1:8787",
-            apiKey: "secret",
-            httpClient: stub
-        )
-
-        try await client.respondToPermissionRequest(
-            requestID: "perm-1",
-            approved: true,
-            notes: "looks good"
-        )
-
-        XCTAssertEqual(stub.requests.first?.httpMethod, "POST")
-        XCTAssertEqual(
-            stub.requests.first?.url?.path,
-            "/v1/permission-requests/perm-1/respond"
-        )
-        let body = try XCTUnwrap(stub.jsonBody(at: 0))
-        XCTAssertEqual(body["approved"] as? Bool, true)
-        XCTAssertEqual(body["outcome"] as? String, "approved")
-        XCTAssertEqual(body["reviewer"] as? String, "burin-app")
-        XCTAssertEqual(body["notes"] as? String, "looks good")
-        let metadata = try XCTUnwrap(body["metadata"] as? [String: Any])
-        XCTAssertEqual(metadata["source"] as? String, "burin-app")
-    }
-
-    func testFetchSessionRaisesWhenIDMissing() async {
-        let stub = StubLocalAgentHTTPClient(routes: [
-            "/v1/sessions/sess-1": #"{"object":"session"}"#
-        ])
-        do {
-            let client = try LocalAgentServerClient(
-                baseURLString: "http://127.0.0.1:8787",
-                httpClient: stub
-            )
-            _ = try await client.fetchSession(sessionID: "sess-1")
-            XCTFail("expected fetchSession to throw")
-        } catch let error as LocalAgentServerError {
-            XCTAssertEqual(error, LocalAgentServerError.missingField("id"))
-        } catch {
-            XCTFail("unexpected error: \(error)")
-        }
-    }
-
     func testNon2xxResponseSurfacesAsRequestFailed() async {
         let stub = StubLocalAgentHTTPClient(
             routes: ["/health": #"{"error":"unauthorized"}"#],
@@ -141,7 +12,7 @@ final class LocalAgentServerClientTests: XCTestCase {
         )
         do {
             let client = try LocalAgentServerClient(
-                baseURLString: "http://127.0.0.1:8787",
+                baseURL: XCTUnwrap(URL(string: "http://127.0.0.1:8787/")),
                 apiKey: "wrong",
                 httpClient: stub
             )
@@ -156,107 +27,6 @@ final class LocalAgentServerClientTests: XCTestCase {
         } catch {
             XCTFail("unexpected error: \(error)")
         }
-    }
-
-    func testSessionEventStreamConfigurationKeepsAttachStreamOpenAcrossTaskTerminalEvents() throws {
-        let client = try LocalAgentServerClient(
-            baseURLString: "http://127.0.0.1:8787/",
-            apiKey: "secret",
-            httpClient: StubLocalAgentHTTPClient(routes: [:])
-        )
-
-        let configuration = client.sessionEventStreamConfiguration(
-            sessionID: "sess-1",
-            afterEventID: "event_0001"
-        )
-
-        XCTAssertEqual(
-            configuration.streamURL.absoluteString,
-            "http://127.0.0.1:8787/v1/sessions/sess-1/events/stream"
-        )
-        XCTAssertEqual(configuration.bearerToken, "secret")
-        XCTAssertEqual(configuration.initialLastEventID, "event_0001")
-        XCTAssertFalse(configuration.closesOnTerminalEvent)
-    }
-
-    func testSessionTasksAndEventsUseSessionScopedEndpoints() async throws {
-        let stub = StubLocalAgentHTTPClient(routes: [
-            "/v1/sessions/sess-1/events": #"""
-            {"data":[{"id":"event_1","event":"session.update","session_id":"sess-1","payload":{"ok":true}}]}
-            """#,
-            "/v1/sessions/sess-1/tasks": #"""
-            {"data":[{"id":"task-1","session_id":"sess-1","status":"WORKING","input":{"text":"ship it"}}]}
-            """#
-        ])
-        let client = try LocalAgentServerClient(
-            baseURLString: "http://127.0.0.1:8787/",
-            httpClient: stub
-        )
-
-        let events = try await client.listSessionEvents(sessionID: "sess-1")
-        let tasks = try await client.listSessionTasks(sessionID: "sess-1")
-
-        XCTAssertEqual(events.map(\.id), ["event_1"])
-        XCTAssertEqual(events.first?.type, "session.update")
-        XCTAssertEqual(tasks.map(\.id), ["task-1"])
-        XCTAssertEqual(tasks.first?.status, "WORKING")
-        XCTAssertFalse(try XCTUnwrap(tasks.first).isTerminal)
-        XCTAssertEqual(stub.requests.map { $0.url?.path }, [
-            "/v1/sessions/sess-1/events",
-            "/v1/sessions/sess-1/tasks"
-        ])
-    }
-
-    func testSubmitSessionTaskSendsPromptAndProjectMetadata() async throws {
-        let stub = StubLocalAgentHTTPClient(routes: [
-            "/v1/sessions/sess-1/tasks": #"""
-            {"id":"task-1","session_id":"sess-1","status":"WORKING","input":{"text":"ship it"}}
-            """#
-        ])
-        let client = try LocalAgentServerClient(
-            baseURLString: "http://127.0.0.1:8787/",
-            apiKey: "secret",
-            httpClient: stub
-        )
-
-        let task = try await client.submitSessionTask(
-            sessionID: "sess-1",
-            prompt: "ship it",
-            projectRoot: "/repo"
-        )
-
-        XCTAssertEqual(task.id, "task-1")
-        XCTAssertEqual(stub.requests.first?.httpMethod, "POST")
-        XCTAssertEqual(stub.requests.first?.url?.path, "/v1/sessions/sess-1/tasks")
-        let body = try XCTUnwrap(stub.jsonBody(at: 0))
-        let input = try XCTUnwrap(body["input"] as? [String: Any])
-        XCTAssertEqual(input["role"] as? String, "user")
-        let parts = try XCTUnwrap(input["parts"] as? [[String: Any]])
-        XCTAssertEqual(parts.first?["type"] as? String, "text")
-        XCTAssertEqual(parts.first?["text"] as? String, "ship it")
-        XCTAssertEqual(parts.first?["visibility"] as? String, "public")
-        let metadata = try XCTUnwrap(body["metadata"] as? [String: Any])
-        XCTAssertEqual(metadata["source"] as? String, "burin-app")
-        XCTAssertEqual(metadata["launch_kind"] as? String, "local_agent_attach")
-        XCTAssertEqual(metadata["project_root"] as? String, "/repo")
-    }
-
-    func testCancelTaskUsesCanonicalCancelEndpoint() async throws {
-        let stub = StubLocalAgentHTTPClient(routes: [
-            "/v1/tasks/task-1/cancel": #"{"id":"task-1","status":"CANCELED"}"#
-        ])
-        let client = try LocalAgentServerClient(
-            baseURLString: "http://127.0.0.1:8787/",
-            httpClient: stub
-        )
-
-        try await client.cancelTask(taskID: "task-1", reason: "stop")
-
-        XCTAssertEqual(stub.requests.first?.httpMethod, "POST")
-        XCTAssertEqual(stub.requests.first?.url?.path, "/v1/tasks/task-1/cancel")
-        let body = try XCTUnwrap(stub.jsonBody(at: 0))
-        XCTAssertEqual(body["reason"] as? String, "stop")
-        XCTAssertEqual(body["source"] as? String, "burin-app")
     }
 
     func testFetchCanonicalTimelineDecodesHarnSemanticNodes() async throws {
@@ -287,7 +57,7 @@ final class LocalAgentServerClientTests: XCTestCase {
             """#
         ])
         let client = try LocalAgentServerClient(
-            baseURLString: "http://127.0.0.1:8787/",
+            baseURL: XCTUnwrap(URL(string: "http://127.0.0.1:8787/")),
             httpClient: stub
         )
 
@@ -317,7 +87,7 @@ final class LocalAgentServerClientTests: XCTestCase {
             "/v1/session-store/sessions/sess-1/events": #"{"event_id":7}"#
         ])
         let client = try LocalAgentServerClient(
-            baseURLString: "http://127.0.0.1:8787/",
+            baseURL: XCTUnwrap(URL(string: "http://127.0.0.1:8787/")),
             httpClient: stub
         )
 
@@ -371,36 +141,6 @@ final class LocalAgentServerClientTests: XCTestCase {
                 ]
             ]
         )
-    }
-}
-
-final class LocalAgentSessionLocatorTests: XCTestCase {
-    func testParsesBurinSessionURL() throws {
-        let url = try XCTUnwrap(URL(string: "burin://session/sess-1?server=http://127.0.0.1:8787&token=secret"))
-
-        let locator = try XCTUnwrap(LocalAgentSessionLocator(url: url))
-
-        XCTAssertEqual(locator.sessionID, "sess-1")
-        XCTAssertEqual(locator.serverURL?.absoluteString, "http://127.0.0.1:8787")
-        XCTAssertEqual(locator.apiKey, "secret")
-    }
-
-    func testParsesBurinAttachSessionAlias() throws {
-        let url = try XCTUnwrap(URL(string: "burin://attach/session/sess-2?server=http://127.0.0.1:9999"))
-
-        let locator = try XCTUnwrap(LocalAgentSessionLocator(url: url))
-
-        XCTAssertEqual(locator.sessionID, "sess-2")
-        XCTAssertEqual(locator.serverURL?.absoluteString, "http://127.0.0.1:9999")
-        XCTAssertNil(locator.apiKey)
-    }
-
-    func testRejectsOAuthAndOpenURLs() throws {
-        let oauth = try XCTUnwrap(URL(string: "burin://mcp/oauth?code=abc"))
-        let openProject = try XCTUnwrap(URL(string: "burin://open?path=/repo"))
-
-        XCTAssertNil(LocalAgentSessionLocator(url: oauth))
-        XCTAssertNil(LocalAgentSessionLocator(url: openProject))
     }
 }
 

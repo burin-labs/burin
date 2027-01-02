@@ -54,15 +54,6 @@ enum ChatEntryInjectState: String, Equatable, Codable {
     case revoked
 }
 
-struct ActiveLocalAgentSessionHandle {
-    let registryID = UUID()
-    let sessionID: String
-    let baseURL: URL
-    let apiKey: String?
-    let client: LocalAgentServerClient
-    var activeTaskID: String?
-}
-
 struct CanvasAgentContext {
     var canvasId: String
     var canvasName: String

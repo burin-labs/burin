@@ -84,11 +84,7 @@ class ConversationManager: ObservableObject {
     var sessionGoalRun = ConversationManager.runSessionGoal
 
     var canSteerActiveRun: Bool {
-        guard isProcessing else { return false }
-        if let destination = runtimeState.activeExecutionState {
-            return destination == .local
-        }
-        return activeLocalAgentSession != nil
+        isProcessing && runtimeState.activeExecutionState == .local
     }
 
     var estimatedTokensUsed: Int {
@@ -385,11 +381,6 @@ class ConversationManager: ObservableObject {
     var monitorDeliveryTask: Task<Void, Never>?
     let workspaceRuntime = HarnWorkspaceRuntime()
     var activeVMGeneration: UUID?
-    var activeLocalAgentSession: ActiveLocalAgentSessionHandle?
-    var activeLocalAgentAttachTask: Task<Void, Never>?
-    var activeLocalAgentStream: HarnAgentsTaskStreamBridge?
-    var activeLocalAgentHostServer: HarnHostServer?
-    var activeLocalAgentTaskMonitor: Task<Void, Never>?
 
     /// Set when the Harn pipeline explicitly publishes a final result.
     var pipelineDidSetResult: Bool = false
@@ -606,24 +597,10 @@ class ConversationManager: ObservableObject {
         self.userRules = defaults.string(forKey: "burin_userRules") ?? ""
         self.worktreePerPane = defaults.bool(forKey: "burin_worktreePerPane")
         sessionInputs.onWindowClose = { [weak self] in self?.cancelCurrentOperation() }
-        sessionInputs.onReset = { [weak self] inputs in
-            guard let attached = self?.activeLocalAgentSession else { return }
-            Task { [weak controller = self?.sessionInputs] in
-                do {
-                    try await attached.client.synchronizeSessionInputs(inputs, sessionID: attached.sessionID)
-                } catch {
-                    controller?.notice = L10n.SessionInputs.remoteRemovalFailed
-                }
-            }
-        }
         sessionInputs.synchronize = { [weak self] inputs in
             guard let self else { return }
             do {
-                if let bridge = self.activeVMBridge {
-                    try await bridge.synchronizeSessionInputs(inputs)
-                } else if let attached = self.activeLocalAgentSession {
-                    try await attached.client.synchronizeSessionInputs(inputs, sessionID: attached.sessionID)
-                }
+                try await self.activeVMBridge?.synchronizeSessionInputs(inputs)
             } catch {
                 self.cancelCurrentOperation()
                 throw error
@@ -658,8 +635,6 @@ class ConversationManager: ObservableObject {
     deinit {
         notebookMilestoneTask?.cancel()
         monitorDeliveryTask?.cancel()
-        activeLocalAgentTaskMonitor?.cancel()
-        activeLocalAgentStream?.cancel()
         if let token = workerControlObserverToken {
             NotificationCenter.default.removeObserver(token)
         }

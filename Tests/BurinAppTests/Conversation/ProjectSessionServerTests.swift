@@ -23,7 +23,7 @@ final class ProjectSessionServerTests: XCTestCase {
         let clients = try await [first, second]
         XCTAssertEqual(clients[0].baseURL, clients[1].baseURL, "two windows share one server")
         XCTAssertEqual(clients[0].baseURL.host, "127.0.0.1")
-        _ = try await clients[0].listSessions(limit: 1)
+        _ = try await clients[0].answers()
 
         let shells = await servers.processIDs
         let shell = try XCTUnwrap(shells[launch.projectRoot])
@@ -33,13 +33,13 @@ final class ProjectSessionServerTests: XCTestCase {
         XCTAssertFalse(tree.contains { $0.arguments.contains(key) }, "the key must not be an argument")
         let stranger = LocalAgentServerClient(baseURL: clients[0].baseURL, apiKey: nil)
         do {
-            _ = try await stranger.listSessions(limit: 1)
+            _ = try await stranger.answers()
             XCTFail("a request without the key must be refused")
         } catch {}
 
         try await waitUntilGone(tree.map(\.pid))
         let again = try await servers.client(for: launch)
-        _ = try await again.listSessions(limit: 1)
+        _ = try await again.answers()
         let restarted = try processes().filter { $0.arguments.contains(launch.pipelinePath) && $0.arguments.contains(port(again)) }
         XCTAssertFalse(restarted.isEmpty)
         await servers.stop(projectRoot: launch.projectRoot)
@@ -55,7 +55,7 @@ final class ProjectSessionServerTests: XCTestCase {
         try await waitUntilGone([server.pid])
         try await Task.sleep(for: .milliseconds(200))
         let second = try await servers.client(for: launch)
-        _ = try await second.listSessions(limit: 1)
+        _ = try await second.answers()
         await servers.stopAll()
     }
 
@@ -92,7 +92,7 @@ final class ProjectSessionServerTests: XCTestCase {
         XCTAssertTrue(left.isEmpty)
         try await waitUntilGone(shells().map(\.pid).filter { !others.contains($0) })
         let again = try await servers.client(for: launch)
-        _ = try await again.listSessions(limit: 1)
+        _ = try await again.answers()
         await servers.stopAll()
     }
 
@@ -115,7 +115,7 @@ final class ProjectSessionServerTests: XCTestCase {
         for trust in [WorkspaceTrustLevel.untrusted, .trusted] {
             _ = WorkspaceTrustStore.shared.setTrustLevel(trust, forProjectRoot: project.path)
             let client = try await CompanionWorkspaces.canonicalClient(projectRoot: project.path)
-            _ = try await client.listSessions(limit: 1)
+            _ = try await client.answers()
             let server = try XCTUnwrap(processes().first { $0.arguments.contains(port(client)) })
             XCTAssertFalse(server.arguments.contains(project.path), "\(trust): \(server.arguments)")
             XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
@@ -176,4 +176,8 @@ final class ProjectSessionServerTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
         }
     }
+}
+
+private extension LocalAgentServerClient {
+    func answers() async throws -> Data { try await sendRaw(method: "GET", path: "/v1/sessions?limit=1", body: nil) }
 }

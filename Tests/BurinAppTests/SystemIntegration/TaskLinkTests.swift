@@ -72,9 +72,21 @@ final class TaskLinkTests: XCTestCase {
                      .nextTab, .previousTab, .startPlan: (link, nil)
                 }
             }
-        case .session, .attach: [("burin://\(kind.rawValue)/one", nil)]
+        case .session, .attach: [("burin://\(kind.rawValue)/session/one?server=http://127.0.0.1:1&token=made-up", nil)]
         case .mcp: [("burin://mcp/oauth?state=unknown&code=one", nil)]
         }
+    }
+
+    /// An old link to the local agent server. It can hold a token.
+    func testALinkToTheRemovedServerSaysSoAndShowsNothingOfTheLink() throws {
+        let before = Set(NotificationManager.shared.notifications.map(\.id))
+        for link in ["burin://session/one?server=http://127.0.0.1:1&token=made-up", "burin://attach/session/one?token=made-up"] {
+            BurinCodeApp.handleIncomingURL(try XCTUnwrap(URL(string: link)))
+        }
+        let added = NotificationManager.shared.notifications.filter { !before.contains($0.id) }
+        XCTAssertFalse(added.isEmpty, "the link did nothing without a word")
+        XCTAssertFalse("\(added)".contains("made-up"), "the token is shown")
+        XCTAssertFalse("\(added)".contains("127.0.0.1"), "the address is shown")
     }
 
     func testAHandoffFromTheTerminalIsReadBeforeItIsSent() throws {

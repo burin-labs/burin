@@ -34,11 +34,6 @@ public struct PersistentSessionRecord: Codable, Sendable, Equatable {
     public let parentID: String?
     public let childIDs: [String]
     public let branchedAtEventIndex: Int?
-    /// Optional anchor to the external runtime that owns this session.
-    /// Lets re-launching clients reconnect even when the IDE has lost its
-    /// in-memory registry. nil for in-process bridges.
-    public let externalSessionID: String?
-    public let externalRuntimeBaseURL: String?
 
     public init(
         id: String,
@@ -56,8 +51,6 @@ public struct PersistentSessionRecord: Codable, Sendable, Equatable {
         parentID: String? = nil,
         childIDs: [String] = [],
         branchedAtEventIndex: Int? = nil,
-        externalSessionID: String? = nil,
-        externalRuntimeBaseURL: String? = nil,
         failureReason: String? = nil,
         failureAcknowledged: Bool = false
     ) {
@@ -78,8 +71,6 @@ public struct PersistentSessionRecord: Codable, Sendable, Equatable {
         self.parentID = parentID
         self.childIDs = childIDs
         self.branchedAtEventIndex = branchedAtEventIndex
-        self.externalSessionID = externalSessionID
-        self.externalRuntimeBaseURL = externalRuntimeBaseURL
     }
 
     public var isLive: Bool {
@@ -193,10 +184,7 @@ public final class PersistentSessionRegistry: @unchecked Sendable {
 // MARK: - Bridge to in-memory registry
 
 extension HarnSessionEntry {
-    public func toPersistentRecord(
-        externalSessionID: String? = nil,
-        externalRuntimeBaseURL: String? = nil
-    ) -> PersistentSessionRecord {
+    public func toPersistentRecord() -> PersistentSessionRecord {
         PersistentSessionRecord(
             id: id.uuidString,
             kind: kind.rawValue,
@@ -213,8 +201,6 @@ extension HarnSessionEntry {
             parentID: parentId,
             childIDs: childIds,
             branchedAtEventIndex: branchedAtEventIndex,
-            externalSessionID: externalSessionID,
-            externalRuntimeBaseURL: externalRuntimeBaseURL,
             failureReason: failureReason,
             failureAcknowledged: failureAcknowledged
         )
