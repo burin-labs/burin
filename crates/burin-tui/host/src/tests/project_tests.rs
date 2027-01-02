@@ -9,6 +9,16 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 
 use super::{host_call, responder, EnvGuard};
+use crate::{BurinHostResponder, HostConfig};
+
+/// A host whose folder is trusted for this run, as `--trust-workspace` asks.
+fn trusted_responder(root: &std::path::Path) -> BurinHostResponder {
+    let config = HostConfig {
+        explicit_workspace_trust: Some(burin_tui_util::workspace_trust::TrustLevel::Trusted),
+        ..HostConfig::default()
+    };
+    BurinHostResponder::with_config(root, config)
+}
 
 // The `build_gotchas` learning loop round-trips through
 // `project.metadata_set` / `project.metadata_get`. These tests pin the
@@ -18,8 +28,7 @@ use super::{host_call, responder, EnvGuard};
 #[test]
 fn metadata_round_trips_build_gotchas_with_hierarchical_resolve() {
     let dir = TempDir::new().unwrap();
-    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
-    let r = responder(dir.path());
+    let r = trusted_responder(dir.path());
 
     let set = host_call(
         &r,
@@ -62,7 +71,7 @@ fn metadata_round_trips_build_gotchas_with_hierarchical_resolve() {
 
     // (6) persistence: a second responder over the same project root reads
     // the gotcha back off disk.
-    let r2 = responder(dir.path());
+    let r2 = trusted_responder(dir.path());
     let persisted = host_call(
         &r2,
         "project.metadata_get",
@@ -77,8 +86,7 @@ fn metadata_round_trips_build_gotchas_with_hierarchical_resolve() {
 #[test]
 fn metadata_get_without_namespace_returns_all_namespaces() {
     let dir = TempDir::new().unwrap();
-    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
-    let r = responder(dir.path());
+    let r = trusted_responder(dir.path());
 
     host_call(
         &r,
@@ -116,8 +124,7 @@ fn metadata_get_without_namespace_returns_all_namespaces() {
 #[test]
 fn metadata_set_merges_fields_and_removes_null_fields_like_the_ide() {
     let dir = TempDir::new().unwrap();
-    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
-    let r = responder(dir.path());
+    let r = trusted_responder(dir.path());
     for value in [
         json!({"languageServers": [{"languageId": "vendor", "command": "vendor-lsp", "fileExtensions": ["vendor"]}]}),
         json!({"manifestDigest": "sha256:abc"}),
@@ -265,9 +272,8 @@ fn metadata_set_bare_string_stores_under_namespace_key() {
     );
     assert_eq!(held, Value::Null, "saved notes wait for trust");
 
-    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
     let got = host_call(
-        &r,
+        &trusted_responder(dir.path()),
         "project.metadata_get",
         json!({ "dir": ".", "namespace": "note" }),
     );
@@ -298,12 +304,11 @@ fn metadata_set_rejects_missing_namespace_instead_of_writing_an_empty_key() {
 #[test]
 fn metadata_get_surfaces_malformed_state_as_a_host_error() {
     let dir = TempDir::new().unwrap();
-    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
     let shard = dir.path().join(".harn/metadata/facts/entries.json");
     std::fs::create_dir_all(shard.parent().unwrap()).unwrap();
     std::fs::write(shard, b"not json").unwrap();
 
-    let response = responder(dir.path()).respond(
+    let response = trusted_responder(dir.path()).respond(
         "host/call",
         &json!({
             "name": "project.metadata_get",
@@ -317,8 +322,7 @@ fn metadata_get_surfaces_malformed_state_as_a_host_error() {
 #[test]
 fn metadata_set_shadows_ancestor_at_most_specific_dir() {
     let dir = TempDir::new().unwrap();
-    burin_tui_util::workspace_trust::declare_trusted_for_run(&dir.path().to_string_lossy());
-    let r = responder(dir.path());
+    let r = trusted_responder(dir.path());
 
     host_call(
         &r,
