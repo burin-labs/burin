@@ -62,12 +62,10 @@ class GutterView: NSView {
             updateBreakpointAccessibility()
         }
     }
-    var testLines: [Int: TestItem] = [:]  // 0-based line → test item
     var diffHighlightLines: [Int: DiffLineHighlight] = [:]  // 1-based line → diff highlight
     var onDiagnosticTap: ((Int) -> Void)?  // 1-based line
     var onFoldToggle: ((Int) -> Void)?     // 0-based line
     var onBreakpointToggle: ((Int) -> Void)?  // 1-based line
-    var onRunTest: ((TestItem) -> Void)?
     /// 1-based line currently under the cursor in the breakpoint lane.
     /// When set, drawAllMarksForLine renders a faded "preview" circle on
     /// that line so the click target is visible (VS Code-style).
@@ -263,9 +261,6 @@ class GutterView: NSView {
         if let mark = diagnosticMarks[lineIdx] {
             drawDiagnosticMark(mark, at: y, lineHeight: height)
         }
-        if testLines[lineIdx] != nil {
-            drawTestPlayButton(at: y, lineHeight: height)
-        }
         if foldableLines.contains(lineIdx) {
             drawFoldIndicator(at: y, lineHeight: height, isFolded: foldedLines.contains(lineIdx))
         }
@@ -282,19 +277,6 @@ class GutterView: NSView {
         if showBlame {
             drawBlameAnnotation(lineNumber: lineNumber, at: y, lineHeight: height)
         }
-    }
-
-    private func drawTestPlayButton(at y: CGFloat, lineHeight: CGFloat) {
-        let playSize = 9 * zoom
-        let playX = 3 * zoom
-        let playY = y + (lineHeight - playSize) / 2
-        NSColor.systemGreen.withAlphaComponent(0.6).setFill()
-        let path = NSBezierPath()
-        path.move(to: NSPoint(x: playX, y: playY))
-        path.line(to: NSPoint(x: playX + playSize, y: playY + playSize / 2))
-        path.line(to: NSPoint(x: playX, y: playY + playSize))
-        path.close()
-        path.fill()
     }
 
     private func postVisibleRange(first: Int, last: Int, scrollView: NSScrollView) {
@@ -512,9 +494,7 @@ class GutterView: NSView {
     private func dispatchGutterAction(lineNumber: Int, isBreakpointArea: Bool, isDiagnosticArea: Bool, isFoldArea: Bool) {
         let lineIdx = lineNumber - 1
 
-        if isDiagnosticArea, let testItem = testLines[lineIdx] {
-            onRunTest?(testItem)
-        } else if isDiagnosticArea && diagnosticMarks[lineIdx] != nil {
+        if isDiagnosticArea && diagnosticMarks[lineIdx] != nil {
             onDiagnosticTap?(lineNumber)
         } else if isFoldArea && foldableLines.contains(lineIdx) {
             onFoldToggle?(lineIdx)
