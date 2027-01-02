@@ -61,31 +61,29 @@ final class EditorServices: ObservableObject {
     }
 
     /// What the message box gets with the keyboard. It may not be on screen yet.
-    private var waitingForMessageBox: (texts: [String], start: String)?
+    private var waitingForMessageBox: (texts: [String], start: String, asked: Date)?
 
     static let buildRequest = "Run the build command for this project and report any errors."
 
     /// Opens the chat and adds to what is in its message box. Only the person sends it.
     func fillMessageBox(_ text: String) {
-        waitingForMessageBox = ((waitingForMessageBox?.texts ?? []) + [text], "")
+        waitingForMessageBox = ((waitingForMessageBox?.texts ?? []) + [text], "", .now)
         NotificationCenter.default.post(name: .focusAIChat, object: self)
         updateMessageBox()
     }
 
     /// Gives the message box the keyboard. `start` goes only into an empty one.
     func focusMessageBox(start: String = "") {
-        waitingForMessageBox = (waitingForMessageBox?.texts ?? [], start)
+        waitingForMessageBox = (waitingForMessageBox?.texts ?? [], start, .now)
         updateMessageBox()
-        // A box that comes much later must not take the keyboard. Texts stay.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-            if self?.waitingForMessageBox?.texts.isEmpty == true { self?.waitingForMessageBox = nil }
-        }
     }
 
     private func updateMessageBox() {
         DispatchQueue.main.async { [self] in
-            guard commandViews[.focusAIChatInput] != nil, let (texts, start) = waitingForMessageBox else { return }
+            guard commandViews[.focusAIChatInput] != nil, let (texts, start, asked) = waitingForMessageBox else { return }
             waitingForMessageBox = nil
+            // A box that comes much later must not take the keyboard. Texts stay.
+            guard !texts.isEmpty || asked.timeIntervalSinceNow > -5 else { return }
             let text = texts.isEmpty ? start : texts.joined(separator: "\n")
             putCaretAtEndOfMessageBox()
             NotificationCenter.default.post(
@@ -102,13 +100,27 @@ final class EditorServices: ObservableObject {
 
     /// A text field selects its text when it gets the keyboard, and the first
     /// key would replace it all. Nothing to do if the box has the keyboard already.
+    /// The selecting is over one turn after the change, or when a key or click comes.
     func putCaretAtEndOfMessageBox() {
-        messageBoxCaret = window?.publisher(for: \.firstResponder, options: .new)
+        var field: NSTextView?
+        let finish = { [weak self] in
+            field?.moveToEndOfDocument(nil)
+            self?.messageBoxCaret = nil
+        }
+        let caret = window?.publisher(for: \.firstResponder, options: .new)
             .compactMap { ($0 as? NSTextView).flatMap { $0.isFieldEditor ? $0 : nil } }
             .first()
-            .timeout(.seconds(1), scheduler: DispatchQueue.main)
+            .handleEvents(receiveOutput: { field = $0 })
             .receive(on: DispatchQueue.main)
-            .sink { $0.moveToEndOfDocument(nil) }
+            .sink { _ in finish() }
+        let input = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { event in
+            finish()
+            return event
+        }
+        messageBoxCaret = AnyCancellable {
+            caret?.cancel()
+            if let input { NSEvent.removeMonitor(input) }
+        }
     }
 
     let documents = OpenDocuments()

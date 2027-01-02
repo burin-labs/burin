@@ -162,6 +162,18 @@ final class TaskLinkTests: XCTestCase {
         XCTAssertFalse(boxTexts.contains("/plan "), "an old command reached the box")
     }
 
+    /// Each command waits five seconds of its own for the box.
+    func testAnEarlierCommandDoesNotEndTheWaitOfALaterOne() throws {
+        try openProject()
+        try closePane()
+        window.services.focusMessageBox()
+        window.settle(3)
+        window.services.focusMessageBox(start: "/plan ")
+        window.settle(3)
+        NotificationCenter.default.post(name: .toggleSidebar, object: window.services)
+        assertBoxShows("/plan ")
+    }
+
     func testPlanModeStartsAPlanOnlyInAnEmptyBox() throws {
         try openProject()
         try closePane()
