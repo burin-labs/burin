@@ -32,6 +32,8 @@ final class SelectedFile {
         /// Whether the line lights up for a moment.
         var isMarked = false
         var selections: [NSRange] = []
+        /// Two panes can show the file. Set by `EditorServices.go(to:)`.
+        var pane: PaneID?
     }
 
     @ObservationIgnored private(set) var keyboardRequest: KeyboardRequest?
@@ -62,8 +64,8 @@ final class SelectedFile {
         return request
     }
 
-    func takeJump(in path: String?) -> Jump? {
-        guard let taken = jump, taken.path == path else { return nil }
+    func takeJump(in path: String?, pane: PaneID?) -> Jump? {
+        guard let taken = jump, taken.path == path, taken.pane == pane else { return nil }
         jump = nil
         return taken
     }

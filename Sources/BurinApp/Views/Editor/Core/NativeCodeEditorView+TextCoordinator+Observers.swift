@@ -170,7 +170,7 @@ extension NativeCodeEditorView.Coordinator {
     func takeRequestsSoon() {
         DispatchQueue.main.async { [weak self] in
             guard let self, let textView, let window = textView.window else { return }
-            if let jump = selection?.takeJump(in: filePath) {
+            if let jump = selection?.takeJump(in: filePath, pane: pane?.id) {
                 scrollToLine(jump.line, in: textView)
                 if jump.isMarked { flashLine(jump.line, in: textView) }
                 if !jump.selections.isEmpty { select(jump.selections, in: textView) }

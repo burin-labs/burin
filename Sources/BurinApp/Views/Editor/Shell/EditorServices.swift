@@ -209,6 +209,8 @@ final class EditorServices: ObservableObject {
     /// Goes to a line of a file, now or as soon as its editor is on screen.
     func go(to jump: SelectedFile.Jump, takesKeyboard: Bool = true, isFromClosingField: Bool = false) {
         if selection.path == jump.path { splitState.focusPane(showing: jump.path) }
+        var jump = jump
+        jump.pane = splitState.focusedPane
         if takesKeyboard { selection.open(jump.path, isFromClosingField: isFromClosingField) }
         selection.go(to: jump)
     }

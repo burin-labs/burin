@@ -162,7 +162,7 @@ extension CodeEditorView {
                         Button(action: {
                             showReferencesPanel = false
                             onNavigate?(ref.filePath, ref.range.start.line + 1)
-                                                }, label: {
+                        }, label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(URL(fileURLWithPath: ref.filePath).lastPathComponent)
                                     .font(.burin(BurinFontSize.body, weight: .medium, design: .monospaced))

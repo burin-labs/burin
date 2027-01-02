@@ -44,14 +44,10 @@ final class DocumentOutlineViewTests: XCTestCase {
     }
 
     private func jumpLine(_ name: String, in outline: DocumentOutline) throws -> Int? {
-        let line = MutexBox<Int?>(initialState: nil)
-        let token = NotificationCenter.default.addObserver(forName: .editorScrollToLine, object: nil, queue: nil) {
-            let sent = $0.userInfo?["line"] as? Int
-            line.withLock { $0 = sent }
-        }
-        defer { NotificationCenter.default.removeObserver(token) }
+        var line: Int?
+        outline.didJump = { line = $0.line }
         outline.jump(to: try id(name, in: outline))
-        return line.withLock { $0 }
+        return line
     }
 
     // MARK: - Rows
@@ -318,7 +314,13 @@ final class DocumentOutlineViewTests: XCTestCase {
     // MARK: - VoiceOver
 
     func testVoiceOverCanJumpToASymbolAndCollapseIt() throws {
-        let window = mount(outline([symbol("Outer", 4...10, [symbol("inner", 5...6)])]))
+        let outline = outline([symbol("Outer", 4...10, [symbol("inner", 5...6)])])
+        var lines: [Int] = []
+        outline.didJump = {
+            XCTAssertEqual($0.path, "/outline.ts")
+            lines.append($0.line)
+        }
+        let window = mount(outline)
         defer { window.contentView = nil }
 
         let outer = try XCTUnwrap(element("Jump to symbol Outer", in: window))
@@ -328,15 +330,8 @@ final class DocumentOutlineViewTests: XCTestCase {
         XCTAssertEqual(inner.accessibilityRole(), .button)
         XCTAssertNil(action("Collapse symbol", of: inner), "Only a symbol with children can collapse")
 
-        let lines = MutexBox<[Int]>(initialState: [])
-        let token = NotificationCenter.default.addObserver(forName: .editorScrollToLine, object: nil, queue: nil) {
-            guard $0.userInfo?["filePath"] as? String == "/outline.ts" else { return }
-            let line = $0.userInfo?["line"] as? Int ?? 0
-            lines.withLock { $0.append(line) }
-        }
-        defer { NotificationCenter.default.removeObserver(token) }
         XCTAssertTrue(outer.accessibilityPerformPress())
-        XCTAssertEqual(lines.withLock { $0 }, [5])
+        XCTAssertEqual(lines, [5])
 
         XCTAssertEqual(try XCTUnwrap(action("Collapse symbol", of: outer)).handler?(), true)
         TestWait.until("the symbol collapsed") {
@@ -347,7 +342,7 @@ final class DocumentOutlineViewTests: XCTestCase {
 
         XCTAssertEqual(try XCTUnwrap(action("Expand symbol", of: collapsed)).handler?(), true)
         TestWait.until("the symbol inside shown again") { element("Jump to symbol inner", in: window) != nil }
-        XCTAssertEqual(lines.withLock { $0 }, [5], "Collapsing must not move the editor")
+        XCTAssertEqual(lines, [5], "Collapsing must not move the editor")
     }
 
     func testVoiceOverCanCloseTheOutline() throws {

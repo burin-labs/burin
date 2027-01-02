@@ -104,9 +104,8 @@ final class EditorPlaceTests: XCTestCase {
             )
             XCTAssertEqual(editor.editorCoordinator?.cachedHiddenRanges.count, 1)
 
-            NotificationCenter.default.post(
-                name: .editorScrollToLine, object: nil, userInfo: ["line": line, "filePath": window.path("long.swift")]
-            )
+            window.services.go(to: .init(path: window.path("long.swift"), line: line))
+            TestWait.oneTurn()
             try expectOnScreen(line: line, "at once")
             try waitForTheWholeFile(blocks: 17_000)
             window.settle(0.2)
