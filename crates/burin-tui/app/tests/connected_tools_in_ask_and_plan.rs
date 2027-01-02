@@ -108,8 +108,6 @@ fn turn(mode: &str, annotations: &str, rules: &[Value], answers: Vec<Value>) -> 
         "agent",
         "--model",
         "fixture-fast",
-        "--mode",
-        mode,
         "--no-web",
         "--trust-workspace",
         "--timeout",
@@ -128,6 +126,10 @@ fn turn(mode: &str, annotations: &str, rules: &[Value], answers: Vec<Value>) -> 
         &arguments,
         None,
         &[
+            (
+                "BURIN_PIPELINE_INPUT_JSON",
+                json!({"chat_mode": mode}).to_string(),
+            ),
             ("HOME", base.join("empty").display().to_string()),
             (
                 "BURIN_PERMISSION_POLICY_USER_PATH",
@@ -182,6 +184,10 @@ fn a_helper_reaches_no_connected_tool_from_ask_or_plan() {
         ];
         let (arrived, stdout) = turn(mode, "none", &[rule("allow")], answers);
         assert_eq!(arrived, 0, "{mode}: {stdout}");
+        assert!(
+            stdout.contains("\"subagent\""),
+            "{mode}: the turn never ran: {stdout}"
+        );
     }
 }
 
