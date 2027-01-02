@@ -143,9 +143,11 @@ extension NativeCodeEditorView.Coordinator {
         }
         textView.setBurinSelectedRanges(plan.resultingSelections)
         if carets.count > 1 {
-            let isDeleted = plan.operations.allSatisfy { $0.string.isEmpty }
-            let isTyped = plan.operations.allSatisfy { $0.range.length == 0 && !$0.string.contains("\n") }
-            severalCarets = .init(edit: isDeleted ? .deleted : isTyped ? .typed : .other, before: carets, after: textView.burinSelectedRanges)
+            severalCarets = .init(
+                isTyped: plan.operations.allSatisfy { $0.range.length == 0 && !$0.string.contains("\n") },
+                isDeleted: plan.operations.allSatisfy { $0.string.isEmpty },
+                before: carets, after: textView.burinSelectedRanges
+            )
         }
         textView.didChangeText()
         severalCarets = nil

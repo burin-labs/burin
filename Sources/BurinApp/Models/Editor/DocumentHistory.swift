@@ -19,8 +19,8 @@ final class DocumentHistory {
 
     /// An edit at several carets. The texts show only the one stretch around all of them.
     struct SeveralCarets {
-        enum Edit { case typed, deleted, other }
-        var edit: Edit
+        /// Only put text in, without a new line, or only took text out.
+        var isTyped = false, isDeleted = false
         var before: [NSRange]
         var after: [NSRange]
     }
@@ -76,7 +76,7 @@ final class DocumentHistory {
         undoManager.beginUndoGrouping()
         undoManager.registerUndo(withTarget: self) { history in
             history.typing = nil
-            history.carets = change.carets.map { .init(edit: .other, before: $0.after, after: $0.before) }
+            history.carets = change.carets.map { .init(before: $0.after, after: $0.before) }
             history.restore? { change.undone(in: $0) }
             history.carets = nil
         }
@@ -91,8 +91,8 @@ final class DocumentHistory {
         var isTyped = change.old.isEmpty && !step.new.isEmpty && !change.new.contains(0x0A)
         var isDeleted = change.new.isEmpty && step.new.isEmpty
         if let last = step.carets, let next = change.carets, last.after == next.before {
-            isTyped = next.edit == .typed && last.edit != .deleted
-            isDeleted = next.edit == .deleted && last.edit == .deleted
+            isTyped = next.isTyped && !last.isDeleted
+            isDeleted = next.isDeleted && last.isDeleted
         } else if step.carets != nil || change.carets != nil { return false }
         guard isTyped || isDeleted, let both = Self.change(from: before, to: new),
               change.carets != nil || both.old.count == step.old.count + change.old.count

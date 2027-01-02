@@ -458,10 +458,15 @@ extension NSTextView {
         return ranges.isEmpty ? [selectedRange()] : ranges
     }
 
+    /// No selection ends inside an emoji or an accented letter: typing there would tear it apart.
     func setBurinSelectedRanges(_ ranges: [NSRange]) {
+        let text = string as NSString
+        func whole(_ place: Int) -> Int {
+            place > 0 && place < text.length ? text.rangeOfComposedCharacterSequence(at: place).location : place
+        }
         let normalized = NativeEditorSelectionEngine.normalizedRanges(
-            ranges,
-            textLength: (string as NSString).length
+            ranges.map { NSRange(location: whole($0.location), length: whole(NSMaxRange($0)) - whole($0.location)) },
+            textLength: text.length
         )
         let selections = normalized.isEmpty ? [NSRange(location: 0, length: 0)] : normalized
         if let editor = self as? NativeEditorTextView { return editor.select(selections) }

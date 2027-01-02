@@ -138,6 +138,18 @@ final class SeveralCaretsTests: XCTestCase {
         XCTAssertEqual(textView.string, "oab1-ne\ntab2-wo\ntab3-hree\n")
     }
 
+    func testACaretBelowDoesNotLandInsideAnEmoji() throws {
+        try open("abc\n😀c\n")
+        textView.setSelectedRange(NSRange(location: 1, length: 0))
+        perform(.addCursorBelow)
+        try press("x")
+        XCTAssertEqual(textView.string, "axbc\nx😀c\n")
+        textView.undo(nil)
+        XCTAssertEqual(textView.string, "abc\n😀c\n")
+        textView.setBurinSelectedRanges([NSRange(location: 2, length: 0), NSRange(location: 90, length: 5)])
+        XCTAssertEqual(carets, [2, 8], "a place past the end is the end")
+    }
+
     /// A caret that has nothing to delete stays where it is.
     func testNoCaretIsLostWhileDeleting() throws {
         try open("ab\n\nab\n")
