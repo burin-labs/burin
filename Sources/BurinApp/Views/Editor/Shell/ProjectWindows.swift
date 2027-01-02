@@ -51,9 +51,7 @@ final class ProjectWindows: ObservableObject {
     var isStarting = true
 
     /// Makes a window with the start page. It asks for its request itself.
-    var openNew: () -> Void = {
-        DispatchQueue.main.async { LocalAgentAttachWindow.shared.openAction?(id: ProjectWindows.sceneID) }
-    }
+    var openNew: () -> Void = { LocalAgentAttachWindow.shared.openAction?(id: ProjectWindows.sceneID) }
 
     /// The window a request is for: the one with its project, for a file also
     /// one with a folder around it, or else one without a project. A request

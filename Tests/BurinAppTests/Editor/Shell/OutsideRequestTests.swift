@@ -160,6 +160,48 @@ final class OutsideRequestTests: XCTestCase {
         expectProjects([one, two], "after the start")
     }
 
+    /// Settings or another window of Burin's can be all that is open.
+    func testFoldersWithNoProjectWindowOpenGetOneEach() throws {
+        func closeAll() {
+            for window in windows { window.closeKeepingViews() }
+            XCTAssertTrue(ProjectWindows.shared.open.isEmpty)
+        }
+        _ = try open()
+        closeAll()
+        let one = try makeFolder()
+        BurinCodeApp.open(one)
+        expectProjects([one], front: one, "one folder")
+
+        closeAll()
+        let (two, three) = (try makeFolder(), try makeFolder())
+        for folder in [two, three] { BurinCodeApp.open(folder) }
+        expectProjects([two, three], "two folders")
+
+        closeAll()
+        let four = try makeFolder()
+        SystemIntegrationActionHandler.shared.handle(.openProject(path: four.path))
+        openEmpty()
+        expectProjects([four], front: four, "macOS made a window by itself")
+    }
+
+    func testAFolderWhoseWindowNeverComesIsNamedAndCanBeOpenedAgain() throws {
+        let one = try open()
+        let patience = SystemIntegrationActionHandler.patience
+        SystemIntegrationActionHandler.patience = .milliseconds(200)
+        defer { SystemIntegrationActionHandler.patience = patience }
+        let works = ProjectWindows.shared.openNew
+        ProjectWindows.shared.openNew = {}
+        let two = try makeFolder()
+        BurinCodeApp.open(two)
+        XCTAssertTrue(one.wait { isNamed(two.lastPathComponent) })
+        XCTAssertEqual(SystemIntegrationActionHandler.shared.takeWaiting(), [])
+
+        ProjectWindows.shared.openNew = works
+        SystemIntegrationActionHandler.patience = patience
+        BurinCodeApp.open(two)
+        expectProjects([one.directory, two], front: two, "the second try")
+    }
+
     func testAFolderThatAsksForTrustOpensWhileItAsks() throws {
         let one = try open()
         let two = try makeFolder()

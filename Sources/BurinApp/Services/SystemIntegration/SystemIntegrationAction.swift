@@ -103,7 +103,22 @@ final class SystemIntegrationActionHandler {
         let projects = Set(waiting.map(\.projectPath))
         let new = projects.subtracting(awaited)
         awaited = projects
-        for _ in new { ProjectWindows.shared.openNew() }
+        new.forEach(makeWindow)
+    }
+
+    private func makeWindow(for project: String?) {
+        // A window macOS is making by itself may take the request first.
+        DispatchQueue.main.async { [self] in
+            if waiting.contains(where: { $0.projectPath == project }) { ProjectWindows.shared.openNew() }
+        }
+        Task {
+            try? await Task.sleep(for: Self.patience)
+            let lost = waiting.filter { $0.projectPath == project }
+            guard !lost.isEmpty else { return }
+            waiting.removeAll { $0.projectPath == project }
+            awaited.remove(project)
+            for action in lost { sayNotOpened(action, because: "No window opened for it.") }
+        }
     }
 
     func takeWaiting() -> [SystemIntegrationAction] {
@@ -117,10 +132,14 @@ final class SystemIntegrationActionHandler {
         if let path = action.projectPath, ProjectWindows.shared.open.contains(where: { $0.projectPath == path }) {
             handle(action)
         } else {
-            NotificationManager.shared.addNotification(.warning(
-                "\(action.subject) was not opened", detail: "\(reason) Open it again."
-            ))
+            sayNotOpened(action, because: reason)
         }
+    }
+
+    private func sayNotOpened(_ action: SystemIntegrationAction, because reason: String) {
+        NotificationManager.shared.addNotification(.warning(
+            "\(action.subject) was not opened", detail: "\(reason) Open it again."
+        ))
     }
 }
 
