@@ -109,16 +109,10 @@ app_native_seal() {
   # shellcheck source=scripts/burin-cli-helper-layout.sh
   source "${project_root}/scripts/burin-cli-helper-layout.sh" || return 1
   local helper="${app_path}/Contents/Helpers/${burin_cli_helper_name}"
-  local guard="${app_path}/Contents/Resources/bin/harn-guard-neural"
   local binary
   codesign --force "$@" --sign "$identity" \
     --entitlements "${project_root}/Sources/BurinApp/BurinChildProcess.entitlements" \
     "$helper" || return 1
-  if [ -x "$guard" ]; then
-    codesign --force "$@" --sign "$identity" \
-      --entitlements "${project_root}/Sources/BurinApp/BurinChildProcess.entitlements" \
-      "$guard" || return 1
-  fi
   for binary in "${app_path}/Contents/Frameworks/"*.dylib; do
     [ -f "$binary" ] || continue
     codesign --force "$@" --sign "$identity" "$binary" || return 1

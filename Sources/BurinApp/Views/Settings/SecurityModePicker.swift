@@ -35,7 +35,7 @@ struct SecurityModePicker: View {
         switch mode {
         case .spotlight: return String(localized: "Spotlight")
         case .strict: return String(localized: "Strict")
-        case .localMl: return String(localized: "Local ML")
+        case .localMl: return String(localized: "Word check")
         case .off: return String(localized: "Off")
         }
     }
@@ -54,8 +54,9 @@ struct SecurityModePicker: View {
             """)
         case .localMl:
             return String(localized: """
-            Everything in Spotlight, plus an on-device classifier that scores untrusted content for \
-            injection with a built-in heuristic. A flagged score also gates injection->write attacks.
+            Everything in Spotlight, plus a check that looks for suspicious wording in outside content. \
+            When it finds some, the agent must also ask before changing files. It only knows common \
+            phrases, so it can miss things.
             """)
         case .off:
             return String(localized: """
