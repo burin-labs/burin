@@ -82,7 +82,7 @@ final class CrossSurfaceAcceptanceAppTests: XCTestCase {
                 }
             }
         )
-        let texts = try view.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        let texts = try view.rowStack.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
         let reasonNeedle = try XCTUnwrap(scenario.expected.string("reason_contains"))
         let kindNeedle = try XCTUnwrap(scenario.expected.string("supervision_kind"))
 

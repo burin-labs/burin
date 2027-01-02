@@ -498,6 +498,7 @@ final class TranscriptViewSnapshotTests: XCTestCase {
             case .activity: Text("activity")
             }
         }
+        .rowStack
     }
 
     func appendToolCall(

@@ -137,6 +137,7 @@ struct AgentToolCallGroupView: View {
                                 .padding(.leading, 16)
                         }
                     }
+                    .transition(.opacity.animation(BurinMotion.standard))
                 }
             }
             .padding(.vertical, 2)
@@ -149,9 +150,7 @@ struct AgentToolCallGroupView: View {
     // MARK: - Helpers
 
     private func toggleGroupExpansion() {
-        withAnimation(BurinMotion.standard) {
-            expansion.toggleExpanded(groupKey)
-        }
+        expansion.toggleExpanded(groupKey)
     }
 
     private var rollupRowContent: some View {

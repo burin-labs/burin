@@ -12,15 +12,12 @@ import SwiftUI
 
 struct TranscriptView<Content: View>: View {
     @ObservedObject var transcript: TranscriptStore
-    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-    @AppStorage(BurinAccessibilityDefaultsKey.reduceMotion) private var reduceMotionOverride = false
     @AppStorage(BurinAccessibilityDefaultsKey.screenReaderAgentOutput) private var screenReaderAgentOutput = false
     @AppStorage(ConversationManager.debugModeDefaultsKey) private var debugMode = false
     @ObservedObject private var densityStore: TranscriptDensityStore
     @ObservedObject private var toolCallExpansion: ToolCallExpansionStore
-    @Namespace private var accessibilityRotorNamespace
     /// Held without observing it: only the jump button redraws when it changes.
-    @State private var follower = TranscriptScrollFollower()
+    @State private var follower = TranscriptFollower()
 
     /// A fixed level for previews and tests; `nil` follows the reader's store.
     private let densityOverride: TranscriptDensity?
@@ -79,27 +76,7 @@ struct TranscriptView<Content: View>: View {
     }
 
     var body: some View {
-        let items = displayItems
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if showsWelcome && items.isEmpty {
-                        content(.welcome)
-                    }
-
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        TranscriptRow(
-                            id: item.id,
-                            topPadding: index == 0 ? 0 : gap(after: items[index - 1], before: item),
-                            rotorNamespace: accessibilityRotorNamespace,
-                            reduceMotion: reduceMotionEnabled,
-                            content: { itemView(item) }
-                        )
-                    }
-                }
-                .padding(contentPadding)
-                .background(TranscriptScrollProbe(follower: follower))
-            }
+        TranscriptList(rows: rows, bottomPadding: contentPadding.bottom, follower: follower)
             .overlay(alignment: .bottom) {
                 JumpToLatestButton(follower: follower)
             }
@@ -116,16 +93,35 @@ struct TranscriptView<Content: View>: View {
                 onTurnCompleted?()
                 announceForScreenReader(TranscriptAccessibilityAnnouncements.turnCompletedMessage)
             }
-            .accessibilityRotor("Agent timeline") {
-                ForEach(accessibilityRotorItems(for: items)) { item in
-                    AccessibilityRotorEntry(
-                        Text(item.label),
-                        id: item.id,
-                        in: accessibilityRotorNamespace,
-                        prepare: { proxy.scrollTo(item.id) }
-                    )
-                }
-            }
+    }
+
+    /// What the list shows. Tests read it too: they can't look into a native view.
+    var rows: [TranscriptListView.Row] {
+        let items = displayItems
+        if showsWelcome && items.isEmpty {
+            return [row("welcome", top: contentPadding.top, label: "") { content(.welcome) }]
+        }
+        return items.enumerated().map { index, item in
+            row(
+                item.id,
+                top: index == 0 ? contentPadding.top : gap(after: items[index - 1], before: item),
+                isStreaming: item.isStreaming,
+                label: accessibilityLabel(for: item)
+            ) { itemView(item) }
+        }
+    }
+
+    /// A block that draws nothing leaves its stack empty, without a gap.
+    private func row(
+        _ id: String,
+        top: CGFloat,
+        isStreaming: Bool = false,
+        label: @escaping @autoclosure () -> String,
+        @ViewBuilder content: @escaping () -> some View
+    ) -> TranscriptListView.Row {
+        let padding = EdgeInsets(top: top, leading: contentPadding.leading, bottom: 0, trailing: contentPadding.trailing)
+        return TranscriptListView.Row(id: id, isStreaming: isStreaming, label: label) {
+            AnyView(VStack(alignment: .leading, spacing: 0) { content().padding(padding) })
         }
     }
 
@@ -368,10 +364,6 @@ struct TranscriptView<Content: View>: View {
         entries.last { $0.kind == .userMessage && $0.origin == .ideUser }?.id
     }
 
-    private var reduceMotionEnabled: Bool {
-        systemReduceMotion || reduceMotionOverride
-    }
-
     /// Counts every message's text, so it exists only while someone listens.
     private var transcriptAccessibilitySnapshot: TranscriptAccessibilitySnapshot? {
         guard screenReaderAgentOutput else { return nil }
@@ -391,16 +383,7 @@ struct TranscriptView<Content: View>: View {
         BurinAccessibilityAnnouncementCenter.announce(message)
     }
 
-    private func accessibilityRotorItems(for items: [TranscriptDisplayItem]) -> [TranscriptAccessibilityRotorItem] {
-        items.map { item in
-            TranscriptAccessibilityRotorItem(
-                id: item.id,
-                label: accessibilityRotorLabel(for: item)
-            )
-        }
-    }
-
-    private func accessibilityRotorLabel(for item: TranscriptDisplayItem) -> String {
+    private func accessibilityLabel(for item: TranscriptDisplayItem) -> String {
         switch item.kind {
         case .welcome:
             return ""
@@ -447,27 +430,6 @@ struct TranscriptView<Content: View>: View {
     /// audit density or with Debug mode on, never in the default transcript.
     private func showsReminders(at density: TranscriptDensity) -> Bool {
         debugMode || TranscriptNoticeClass.diagnostic.isVisible(at: density)
-    }
-}
-
-/// One block of the timeline. The list makes a row for every message each time it
-/// redraws. The stack makes a row always exactly one view, so the list can count
-/// rows without building them and builds only those on screen. A block that
-/// draws nothing leaves the stack empty, without a gap.
-private struct TranscriptRow<Content: View>: View {
-    let id: String
-    let topPadding: CGFloat
-    let rotorNamespace: Namespace.ID
-    let reduceMotion: Bool
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            content()
-                .padding(.top, topPadding)
-        }
-        .accessibilityRotorEntry(id: id, in: rotorNamespace)
-        .transition(reduceMotion ? .identity : .opacity.animation(BurinMotion.standard))
     }
 }
 
@@ -534,11 +496,11 @@ private struct TranscriptDisplayItem: Identifiable {
     let id: String
     let timestamp: Date
     let kind: TranscriptBlock
-}
 
-private struct TranscriptAccessibilityRotorItem: Identifiable {
-    let id: String
-    let label: String
+    var isStreaming: Bool {
+        if case .entry(let entry) = kind { return entry.isStreaming }
+        return false
+    }
 }
 
 private extension ChatEntry {
