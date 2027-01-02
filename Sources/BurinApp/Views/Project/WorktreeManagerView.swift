@@ -62,7 +62,7 @@ struct WorktreeManagerView: View {
                 Divider()
                 createForm
             }
-            if let error = errorMessage {
+            if let error = errorMessage, !showCreateForm {
                 Divider()
                 errorBanner(error)
             }
@@ -105,7 +105,7 @@ struct WorktreeManagerView: View {
             Spacer()
 
             Button {
-                withAnimation { showCreateForm.toggle() }
+                showCreateForm.toggle()
             } label: {
                 Image(systemName: showCreateForm ? "minus.circle" : "plus.circle")
                     .font(.burin(BurinFontSize.headline))
@@ -294,6 +294,8 @@ struct WorktreeManagerView: View {
                     .controlSize(.small)
                     .disabled(newBranchName.trimmingCharacters(in: .whitespaces).isEmpty || isCreating)
                 }
+
+                if let error = errorMessage { errorBanner(error) }
 
                 worktreeLifecycleEditor
             }
