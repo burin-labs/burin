@@ -5,11 +5,12 @@ use burin_tui_commands::ParsedCommand;
 use super::app::App;
 
 /// A command that may only run after the active prompt reaches a terminal
-/// render event. Keeping the parsed invocation preserves quoted arguments
-/// without retaining the full composer text.
+/// render event. Keeping the parsed invocation preserves quoted arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DeferredConversationCommand {
     command: ParsedCommand,
+    /// The line as typed, to hand back if a stop catches what it sent.
+    line: Option<String>,
 }
 
 impl App {
@@ -26,6 +27,7 @@ impl App {
                 name: name.to_string(),
                 args: args.to_vec(),
             },
+            line: self.command_line.clone(),
         };
         self.deferred_conversation_command
             .replace(queued)
@@ -33,11 +35,11 @@ impl App {
     }
 
     /// Consume the next deferred command once an actual terminal event has
-    /// made the session idle.
+    /// made the session idle. Its line becomes the command line being run.
     pub(crate) fn take_deferred_conversation_command(&mut self) -> Option<ParsedCommand> {
-        self.deferred_conversation_command
-            .take()
-            .map(|queued| queued.command)
+        let queued = self.deferred_conversation_command.take()?;
+        self.command_line = queued.line;
+        Some(queued.command)
     }
 
     /// Discard deferred work during a lifecycle transition and return its

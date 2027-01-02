@@ -164,6 +164,9 @@ impl App {
     /// no session yet, or a turn is already running. Shared by the composer
     /// submit path and the `/plan <task>` command route.
     pub fn submit_text(&mut self, transport: &dyn AcpClientTransport, text: &str) -> Result<()> {
+        if self.command_line.is_some() {
+            self.note_burin_wrote(text);
+        }
         self.submit_prompt_blocks(
             transport,
             text,
@@ -209,6 +212,9 @@ impl App {
         let Some(session_id) = self.session_id.clone() else {
             anyhow::bail!("no session is active");
         };
+        if self.command_line.is_some() {
+            self.note_burin_wrote(text);
+        }
         self.follow_up_suggestions.clear();
         self.send_mid_turn_delivery(
             transport,
@@ -473,6 +479,7 @@ impl App {
         )?;
         self.runtime.set_mode(burin_tui_state::AgentMode::Agent);
         self.close_overlay();
+        self.note_burin_wrote(&prompt);
         if let Err(error) = self.submit_text(transport, &prompt) {
             self.queued_plan_execution = Some(prompt);
             return Err(error);

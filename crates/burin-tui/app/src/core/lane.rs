@@ -404,6 +404,7 @@ pub(super) fn handle_tick(
         return Ok(true);
     }
     if let Some(prompt) = continuation_prompt {
+        app.note_burin_wrote(prompt);
         app.submit_text(transport, prompt)?;
     }
     Ok(!matches!(decision, LaneDecision::UnderCap { .. }))

@@ -166,24 +166,10 @@ fn submit_prompt_with_checkpoint_policy(
     };
     app.composer_menu = None;
     if let Some(parsed) = parse(&text) {
-        // A custom markdown command (#2220) renders its prompt template and
-        // submits it as a normal prompt turn. Builtins always win: the loader
-        // never registers a colliding name, and the registry is checked first.
-        if burin_tui_commands::resolve(&parsed.name).is_none() {
-            let rendered = app
-                .custom_commands
-                .iter()
-                .find(|command| command.name == parsed.name)
-                .map(|command| {
-                    burin_tui_commands::render_custom_command(&command.template, &parsed.args)
-                });
-            if let Some(rendered) = rendered {
-                return app.submit_text(transport, &rendered);
-            }
-        }
-        // It's a slash command — dispatch it against the real app stores/bridge.
-        dispatch_builtin_slash_command(app, transport, &parsed);
-        return Ok(());
+        app.command_line = Some(typed_prompt);
+        let result = run_slash_command(app, transport, &parsed);
+        app.command_line = None;
+        return result;
     }
     // Not a command: submit as a prompt turn. Record the raw typed line in the
     // project-local prompt history for Up/Down recall + Ctrl+R search (#4051).
@@ -204,6 +190,31 @@ fn submit_prompt_with_checkpoint_policy(
     // and unbounded when another Burin process holds the lock. Run inline, that
     // is exactly as long as the keyboard and the screen are dead.
     start_prompt_checkpoint(app, text, blocks);
+    Ok(())
+}
+
+fn run_slash_command(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+    parsed: &ParsedCommand,
+) -> Result<()> {
+    // A custom markdown command (#2220) renders its prompt template and
+    // submits it as a normal prompt turn. Builtins always win: the loader
+    // never registers a colliding name, and the registry is checked first.
+    if burin_tui_commands::resolve(&parsed.name).is_none() {
+        let rendered = app
+            .custom_commands
+            .iter()
+            .find(|command| command.name == parsed.name)
+            .map(|command| {
+                burin_tui_commands::render_custom_command(&command.template, &parsed.args)
+            });
+        if let Some(rendered) = rendered {
+            return app.submit_text(transport, &rendered);
+        }
+    }
+    // It's a slash command: dispatch it against the real app stores/bridge.
+    dispatch_builtin_slash_command(app, transport, parsed);
     Ok(())
 }
 
@@ -395,6 +406,7 @@ pub(in crate::core) fn run_deferred_conversation_command(
         return false;
     };
     dispatch_builtin_slash_command(app, transport, &parsed);
+    app.command_line = None;
     true
 }
 
@@ -647,7 +659,8 @@ fn composer_prompt_blocks(app: &App) -> Vec<Value> {
 /// The reverse of [`composer_prompt_blocks`]: put a message nobody read back in
 /// front of the draft, with its images, pastes, and files.
 pub(in crate::core) fn put_back_in_composer(app: &mut App, blocks: &[Value]) {
-    let (mut text, mut pastes, mut files) = ("", Vec::new(), Vec::new());
+    let text = app.typed_text(blocks).unwrap_or_default();
+    let (mut pastes, mut files) = (Vec::new(), Vec::new());
     // Images keep the order of the texts they came with.
     let later = app.composer.images().to_vec();
     app.composer.clear_images();
@@ -655,8 +668,9 @@ pub(in crate::core) fn put_back_in_composer(app: &mut App, blocks: &[Value]) {
         let source = block.get("resource").unwrap_or(block);
         let field = |name: &str| source[name].as_str().unwrap_or_default();
         if block["type"] == "text" {
-            text = field("text");
-        } else if block["type"] == "image" {
+            continue;
+        }
+        if block["type"] == "image" {
             let (mime, data) = (field("mimeType"), field("data"));
             app.composer
                 .attach_image(mime, data, data.len() / 4 * 3, "clipboard");
@@ -681,7 +695,7 @@ pub(in crate::core) fn put_back_in_composer(app: &mut App, blocks: &[Value]) {
             image.source,
         );
     }
-    app.composer.put_back(text, pastes, files);
+    app.composer.put_back(&text, pastes, files);
 }
 
 /// An ACP `image` content block carrying base64 bytes. The shape matches

@@ -287,6 +287,11 @@ pub struct App {
     pub(crate) queued_prompt_resends: Vec<prompt_deliveries::PromptReplacement>,
     /// Messages on their way back to the message box after a stop.
     pub(crate) stopped_messages: Vec<prompt_deliveries::StoppedMessage>,
+    /// The command line being run; what it sends is not what was typed.
+    pub(crate) command_line: Option<String>,
+    /// What to hand back for a text Burin wrote: the command line behind it,
+    /// or `None` when nobody typed anything.
+    pub(super) typed_for: HashMap<String, Option<String>>,
     /// What a mid-turn submit does: redirect the running turn, interrupt it, or
     /// wait for it. Read once from `~/.burin/config.json` (`tui.session
     /// .midTurnDelivery`); absent means steer, which is what every build before
@@ -870,6 +875,8 @@ impl App {
             prompt_replacements: HashMap::new(),
             queued_prompt_resends: Vec::new(),
             stopped_messages: Vec::new(),
+            command_line: None,
+            typed_for: HashMap::new(),
             mid_turn_delivery: MidTurnDelivery::default(),
             queued_prompts: Vec::new(),
             theme: "auto".to_string(),

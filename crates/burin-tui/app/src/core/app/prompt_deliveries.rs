@@ -238,10 +238,12 @@ impl App {
     ) -> usize {
         for held in self.prompt_deliveries.iter() {
             let replacement = self.prompt_replacements.remove(&held.request_id);
-            // A controller is told that its steer was not delivered, and
-            // `/withdraw` already took the message back for good.
+            // A controller is told that its steer was not delivered,
+            // `/withdraw` already took the message back for good, and what
+            // Burin sent of its own accord belongs to nobody's message box.
             let wanted = replacement.is_some()
                 || !held.withdrawn
+                    && self.typed_text(&held.blocks).is_some()
                     && !self
                         .pending_session_control_steers
                         .contains_key(&held.request_id);
