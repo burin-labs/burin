@@ -85,7 +85,12 @@ final class MenuCommandTests: XCTestCase {
     func testRunConfigurationsNeedAProject() throws {
         let window = try MountedEditorWindow(opensProject: false)
         defer { window.close() }
-        TestWait.until("the window takes commands") { MenuCommand.isTaken(.toggleSidebar) }
+        let windows = ProjectWindows.shared
+        TestWait.until("the menu reflects this window") {
+            windows.frontServices === window.services
+                && windows.commands == Set(window.services.commandViews.keys)
+                && MenuCommand.isTaken(.toggleSidebar)
+        }
         XCTAssertFalse(MenuCommand.isTaken(.runSelectedConfiguration))
         XCTAssertFalse(MenuCommand.isTaken(.editRunConfigurations), "it would open an empty sheet")
 
