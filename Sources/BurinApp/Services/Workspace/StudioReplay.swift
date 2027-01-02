@@ -23,11 +23,29 @@ struct StudioRunFile: Decodable, Equatable {
     let mode: String
     /// Whether the run saved the starting files a replay restores.
     let hasWorkspaceSeed: Bool
+    /// The folder with those files, which the run's process locks while it runs.
+    private let seedFolder: String?
     let branchedFrom: String?
+
+    /// Whether the run's process, started from any window or a terminal, is
+    /// still at work. The lock ends with that process, so a run that broke off
+    /// isn't running.
+    var isRunning: Bool {
+        guard let seedFolder else { return false }
+        let lease = open((seedFolder as NSString).appendingPathComponent("workspace.lease"), O_RDONLY | O_CLOEXEC)
+        guard lease >= 0 else { return errno != ENOENT }
+        defer { close(lease) }
+        // Shared, so looking never stops a replay that is reading these files.
+        return flock(lease, LOCK_SH | LOCK_NB) != 0
+    }
 
     private enum CodingKeys: String, CodingKey {
         case schema, task, model, mode, workspace
         case branchedFrom = "branched_from"
+    }
+
+    private enum SeedKeys: String, CodingKey {
+        case folder = "storage_root"
     }
 
     init(from decoder: Decoder) throws {
@@ -40,6 +58,7 @@ struct StudioRunFile: Decodable, Equatable {
         model = try c.decodeIfPresent(String.self, forKey: .model)
         mode = try c.decode(String.self, forKey: .mode)
         hasWorkspaceSeed = (try? c.decodeNil(forKey: .workspace)) == false
+        seedFolder = try? c.nestedContainer(keyedBy: SeedKeys.self, forKey: .workspace).decode(String.self, forKey: .folder)
         branchedFrom = try c.decodeIfPresent(String.self, forKey: .branchedFrom)
     }
 
@@ -444,50 +463,5 @@ extension StudioCheckWords {
         let line = task.prefix { $0 != "\n" }
         guard let end = line.range(of: ". ") else { return String(line) }
         return String(line[..<end.lowerBound]) + "."
-    }
-}
-
-/// Two answers as one unified diff, line by line.
-enum StudioAnswerDiff {
-    enum Kind: Equatable {
-        case same
-        case removed
-        case added
-    }
-
-    struct Line: Identifiable, Equatable {
-        let id: Int
-        let kind: Kind
-        let text: String
-    }
-
-    static func lines(original: String, replay: String) -> [Line] {
-        let before = original.components(separatedBy: "\n")
-        let after = replay.components(separatedBy: "\n")
-        var removed = Set<Int>()
-        var added = Set<Int>()
-        for change in after.difference(from: before) {
-            switch change {
-            case .remove(let offset, _, _): removed.insert(offset)
-            case .insert(let offset, _, _): added.insert(offset)
-            }
-        }
-        var out: [(Kind, String)] = []
-        var old = 0
-        var new = 0
-        while old < before.count || new < after.count {
-            if old < before.count, removed.contains(old) {
-                out.append((.removed, before[old]))
-                old += 1
-            } else if new < after.count, added.contains(new) {
-                out.append((.added, after[new]))
-                new += 1
-            } else {
-                out.append((.same, after[new]))
-                old += 1
-                new += 1
-            }
-        }
-        return out.enumerated().map { Line(id: $0.offset, kind: $0.element.0, text: $0.element.1) }
     }
 }
