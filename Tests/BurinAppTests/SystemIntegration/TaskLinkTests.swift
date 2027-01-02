@@ -60,7 +60,7 @@ final class TaskLinkTests: XCTestCase {
         case .task, .run, .agent: [("burin://\(kind.rawValue)?prompt=\(kind.rawValue)", kind.rawValue)]
         case .conversation: [("burin://conversation/\(UUID().uuidString)", nil)]
         // The project is open already. `testAHandoffFromTheTerminal...` opens it.
-        case .handoff: [try terminalLink(to: project)].map { ($0, try handoffText($0)) }
+        case .handoff: try [terminalLink(to: project)].map { ($0, try handoffText($0)) }
         case .assistive, .accessibility, .command:
             AssistiveCommand.allCases.map { command in
                 let link = "burin://\(kind.rawValue)/\(command.rawValue)"
