@@ -1389,7 +1389,10 @@ fn a_run_stopped_at_a_limit_names_the_limit_and_the_red_check() {
     for (kind, limit) in [
         ("max_iterations", "Stopped at the step limit."),
         ("deadline", "Stopped at the time limit for one message."),
-        ("token_budget", "Stopped at the token limit for one message."),
+        (
+            "token_budget",
+            "Stopped at the token limit for one message.",
+        ),
         ("total_budget_usd", "agent turn hit a hard budget ceiling"),
     ] {
         for failed_check in ["", "npm test"] {
