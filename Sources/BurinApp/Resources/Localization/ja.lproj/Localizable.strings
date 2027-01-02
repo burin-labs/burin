@@ -8,7 +8,7 @@
 "Burin could not review these changes." = "Burin はこれらの変更をレビューできませんでした。";
 "Burin reviews up to %lld characters at a time. Not reviewed, or only in part: %@" = "Burin が一度にレビューするのは %1$lld 文字までです。未レビュー、または一部のみ: %2$@";
 "Burin stopped this review because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこのレビューを停止しました。";
-"Burin stopped this edit because the folder is no longer trusted." ="フォルダが信頼済みではなくなったため、Burin はこの編集を停止しました。";
+"Burin stopped this edit because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの編集を停止しました。";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin の処理中に %@ のコードが変更されました。何も置き換えられていません。";
 "Open %@ to accept this edit. Nothing was replaced." = "この編集を受け入れるには %@ を開いてください。何も置き換えられていません。";
 "A server it started in the background may still be running." = "バックグラウンドで起動したサーバーがまだ動作している可能性があります。";

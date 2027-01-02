@@ -8,7 +8,7 @@
 "Burin could not review these changes." = "Burin konnte diese Änderungen nicht prüfen.";
 "Burin reviews up to %lld characters at a time. Not reviewed, or only in part: %@" = "Burin prüft bis zu %1$lld Zeichen auf einmal. Nicht oder nur teilweise geprüft: %2$@";
 "Burin stopped this review because the folder is no longer trusted." = "Burin hat diese Prüfung angehalten, weil dem Ordner nicht mehr vertraut wird.";
-"Burin stopped this edit because the folder is no longer trusted." ="Burin hat diese Bearbeitung angehalten, weil dem Ordner nicht mehr vertraut wird.";
+"Burin stopped this edit because the folder is no longer trusted." = "Burin hat diese Bearbeitung angehalten, weil dem Ordner nicht mehr vertraut wird.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Der Code in %@ hat sich geändert, während Burin gearbeitet hat. Es wurde nichts ersetzt.";
 "Open %@ to accept this edit. Nothing was replaced." = "Öffne %@, um diese Bearbeitung zu übernehmen. Es wurde nichts ersetzt.";
 "A server it started in the background may still be running." = "Ein im Hintergrund gestarteter Server läuft möglicherweise noch.";
