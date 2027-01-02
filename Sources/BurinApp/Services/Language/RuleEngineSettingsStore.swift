@@ -52,13 +52,8 @@ final class RuleEngineSettingsStore: ObservableObject {
         )
         burinSettings.ruleEngine = updated
 
-        let url = settingsURL(projectRoot: projectRoot)
-        try fileManager.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
         let data = try encoder.encode(burinSettings)
-        try data.write(to: url, options: .atomic)
+        try ProjectHousekeeping.write(data, to: ".burin/settings.json", in: projectRoot)
         settings = updated
     }
 

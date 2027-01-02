@@ -1,0 +1,50 @@
+import { with_temp_dir } from "std/testing"
+import { check_import_circles } from "../check-pipeline-import-circles"
+
+const LEAF = "pub fn leaf() -> int {\n  return 1\n}\n"
+
+/** The circles found among `files`, which maps a path to its source. */
+fn circles_in(harness: Harness, files: dict<string, string>) -> list<string> {
+  return with_temp_dir(
+    harness.fs,
+    { dir ->
+      for path in keys(files) {
+        const file = path_join(dir, path)
+        harness.fs.mkdir(dirname(file))
+        harness.fs.write_text(file, files[path] ?? "")
+      }
+      const report = check_import_circles(harness.fs, path_normalize(dir))
+      assert_eq(report.files, len(files), "every planted module is read")
+      return report.circles
+    },
+  )
+}
+
+pipeline test_a_re_export_its_target_leads_back_to_is_a_circle(harness: Harness) {
+  const circles = circles_in(
+    harness,
+    {
+      "judge.harn": "pub import \"./parts/verify\"\n",
+      "parts/verify.harn": "import {\n  seed,\n} from \"../seed\"\n",
+      "seed.harn": "import { verify } from \"./judge\"\n",
+    },
+  )
+  assert_eq(
+    circles,
+    ["parts/verify.harn\n    -> seed.harn\n    -> judge.harn\n    -> parts/verify.harn"],
+  )
+}
+
+pipeline test_harmless_imports_pass(harness: Harness) {
+  // A re-export outside a circle, a circle without a re-export, and a folder module.
+  const circles = circles_in(
+    harness,
+    {
+      "facade.harn": "pub import \"./parts\"\nimport \"std/fs\"\n",
+      "parts/mod.harn": LEAF,
+      "one.harn": "import { two } from \"./two\"\n",
+      "two.harn": "import { one } from \"./one\"\n",
+    },
+  )
+  assert_eq(circles, [])
+}

@@ -29,6 +29,7 @@ import {
 import {
   host_codeindex_workspace_supports_rename,
 } from "../../pipelines/lib/host/codeindex-rename-capability"
+import { treatment_override_key } from "../../pipelines/lib/host/feature-flags"
 import { normalize_lsp_reference_locations } from "../../pipelines/lib/host/lsp"
 import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
 import { tool_names_for_mode_and_task } from "../../pipelines/lib/runtime/agent-loop"
@@ -252,6 +253,9 @@ pipeline test_find_references_prefers_lsp_position_when_available(harness: Harne
       )
       assert(result?.ok == true, "LSP references should produce an ok result")
       assert_eq(to_string(result?.source), "lsp", "result provenance should be LSP")
+      const message = to_string(result?.message)
+      assert(!message.contains("exact"), "an edited file may be missing from the answer")
+      assert(message.contains("files changed during this turn"), message)
       assert_eq(
         result?.locations ?? [],
         [{path: "src/lib.rs", line: 7, col: 8}, {path: "src/main.rs", line: 4, col: 28}],
@@ -281,6 +285,46 @@ pipeline test_find_references_prefers_lsp_position_when_available(harness: Harne
         "Widget",
         "the named symbol is forwarded to validate the cursor",
       )
+    },
+  )
+}
+
+/** Checking the places on disk rewrites the message, and must keep its limit. */
+@serial(group: "codeindex")
+pipeline test_checked_lsp_places_still_name_what_may_be_missing(harness: Harness) {
+  const key = treatment_override_key("agent.precise_edit_proof")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(path_join(dir, "source.vendor"), "greet()\n")
+      harness.runtime.store_set(key, "on")
+      host_project_root_reset_cache()
+      try {
+        with_capability_fixtures(
+          harness.testing,
+          [
+            {capability: "workspace", method: "project_root", result: dir},
+            {
+              capability: "lsp",
+              method: "references",
+              unregistered_ok: true,
+              result: {success: true, locations: [{path: "source.vendor", line: 1, col: 1}]},
+            },
+          ],
+          { _ ->
+            const result = find_references_handler(
+              harness,
+              {symbol: "greet", path: "source.vendor", line: 1, col: 1},
+            )
+            assert(result?.proof != nil, "the places must have been checked")
+            const message = to_string(result?.message)
+            assert(message.contains("files changed during this turn"), message)
+          },
+        )
+      } finally {
+        harness.runtime.store_set(key, nil)
+        host_project_root_reset_cache()
+      }
     },
   )
 }

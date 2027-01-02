@@ -139,8 +139,6 @@ pub fn write_retry_storm_no_receipt_trial(fs: HarnessFs, evals: string) -> strin
         task: "Add INI-writer round-trip tests in a Zig repo.",
         run_bundle_path: bundle,
         by_tool: {edit: {calls: 6}, look: {calls: 5}, verify: {calls: 2}},
-        escalation_receipt_count: 0,
-        escalation_receipts: [],
         provider_failure: {
           category: "provider_error",
           count: 11,
@@ -228,8 +226,6 @@ pub fn write_clean_trial(fs: HarnessFs, evals: string, recovered_empty_count: in
         task: "Add a rate limiter.",
         run_bundle_path: bundle,
         by_tool: {edit: {calls: 2}, look: {calls: 3}},
-        escalation_receipt_count: 0,
-        escalation_receipts: [],
         completion_contract: {
           completion_judge_final_verdict: "done",
           done_sentinel_debug: {present: true},

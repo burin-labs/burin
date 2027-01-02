@@ -182,7 +182,7 @@ final class AssistantPaneLayoutTests: XCTestCase {
             XCTAssertNoThrow(try body.find(viewWithAccessibilityLabel: label), label)
         }
         XCTAssertNoThrow(try body.find(TranscriptDensityMenuItems.self), "transcript density")
-        for mode in ChatMode.visibleCases {
+        for mode in ChatMode.allCases {
             XCTAssertNoThrow(try body.find(text: mode.displayName), mode.displayName)
         }
         // The strip offers a fitted and a scrolling layout, each with every tab.

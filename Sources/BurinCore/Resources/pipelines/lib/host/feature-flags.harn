@@ -1,8 +1,7 @@
 /** Host-resolved variants and request evidence, frozen together for one run. */
 pub import "../types/feature-flags"
 import { HostFeatureFlagVariants, host_feature_flag_variants } from "./feature-flag-variants"
-import { host_pipeline_input } from "./runtime"
-import { escalation_flag_default, tracked_flag_default } from "./tracked-flags"
+import { tracked_flag_default } from "./tracked-flags"
 
 let _injected_memo: HostFeatureFlagVariants? = nil
 
@@ -261,155 +260,6 @@ pub const ORPHANED_REFERENCE_GUARD_FLAG_KEY = "agent.orphaned_reference_guard"
 // the gate reader is `lib/runtime/terminal-wrapup.harn::terminal_wrapup_enabled`.
 // The flag cache is for server-owned rollout levers, so the gate does not belong
 // here.
-// The ESCALATE-ON-FIRST-COMPILE-ERROR treatment. Flag key.
-pub const ESCALATE_ON_COMPILE_ERROR_FLAG_KEY = "agent.escalate_on_compile_error"
-
-/** Default cap on consecutive verify-fail churn credits when the cap flag is plainly ON. */
-const VERIFY_FAILURE_CHURN_CREDIT_CAP_DEFAULT: int = 4
-
-// The VERIFY-FAIL-ESCALATION churn-credit CAP. Flag key.
-pub const VERIFY_FAIL_CHURN_CREDIT_CAP_FLAG_KEY = "agent.verify_fail_churn_credit_cap"
-
-/**
- * Resolve the CAP on how many times IN A ROW the verify-fail escalation streak may be
- * WITHHELD because the diagnostic set "churned" (`completion_gate_verify_errors_converging`,
- * which is UNCONDITIONAL, so this cap is the only thing bounding it). Returns 0 when
- * OFF (unbounded churn credit = the shipped behavior); a positive N when ON.
- *
- * THE BUG this closes (zig-feat S2, 2026-06-25, fw-gpt-oss-120b with escalation ARMED:
- * `agent.stop_policy=escalate_single`, `BURIN_SMART_ESCALATION=1`,
- * `BURIN_EVAL_SMART_MODEL=sonnet`): the model authored an edit and ran the declared
- * verify EIGHT times, each producing a GENUINELY DIFFERENT compiler error class in the
- * SAME ~20-line region (`expected ';'` -> `incompatible types 'i64'/'bool'` ->
- * `expected ';'` -> `incompatible types 'i64'/'void'` -> `expected optional type` -> ...),
- * never reaching a pass. The escalation streak keys on `consecutive_failed_after_write`,
- * but `completion_gate_verify_errors_converging` credited EVERY churned transition as
- * "active repair" and reset the streak each time, so it never reached the 3-strike trip.
- * `escalation_recommended` stayed false across all eight failures, the cheap model rode
- * the wall budget to a clean `verification_failed` stop, and the within-run escalation to
- * the smart model NEVER fired — exactly the clean-fail thrash it exists to rescue. The
- * location-shift fix (#2954) does not cover this: these are genuinely DISTINCT error
- * messages, not one class at a shifting line.
- *
- * THE FIX (verifier-preserving, language-agnostic): churn credit is bounded. A
- * genuinely-converging run reaches a PASS (which resets everything) within a few churns;
- * a run that keeps churning through distinct errors for MANY cycles without ever passing
- * is a stuck-churn loop, not progress. After N consecutive churn credits with no
- * intervening pass, the gate STOPS crediting churn and advances the streak as a
- * flat/identical set would, so the streak reaches the 3-strike trip and escalation fires.
- * A passing run or a fresh source write still resets the churn-credit run as before.
- *
- * DEFAULT OFF (convergence-affecting treatment, meter-gated per AGENTS.md). OFF = 0 =
- * unbounded credit = byte-identical to the shipped escalation behavior. The variant
- * encodes the cap as `cN` (e.g. `c4`, `c6`); a plain `on` uses the default cap
- * (`VERIFY_FAILURE_CHURN_CREDIT_CAP_DEFAULT`). Tracked so a paired meter arm flips
- * `agent.verify_fail_churn_credit_cap` between `off` and a `cN` cap; its OFF base is
- * recorded in scripts/lib/eval-flag-overlay.harn::base_flag_variants.
- */
-pub fn verify_fail_churn_credit_cap(harness: Harness) -> int {
-  const variant = treatment_variant(
-    pick(harness, ["env", "runtime"]),
-    VERIFY_FAIL_CHURN_CREDIT_CAP_FLAG_KEY,
-    "off",
-  )
-  if variant == "off" || variant == "false" || variant == "disabled" {
-    return 0
-  }
-  if len(variant) >= 2 && variant[0:1] == "c" {
-    const parsed = to_int(variant[1:])
-    if parsed != nil && parsed > 0 {
-      return parsed
-    }
-  }
-  // A plain truthy variant (`on`/`true`/...) uses the default cap.
-  return VERIFY_FAILURE_CHURN_CREDIT_CAP_DEFAULT
-}
-
-// The ESCALATE-ON-VERIFY-FAIL treatment. Flag key. Distinct from
-// `agent.verify_fail_churn_credit_cap` above — that flag CAPS how long a churning diagnostic set
-// may keep resetting the completion gate's `consecutive_failed_after_write` streak; this flag is
-// a standalone ESCALATION TRIGGER, modeled on `agent.escalate_on_compile_error`, for the sibling
-// class the compile-error trigger excludes. Without the cap, `on` fires only on repeated
-// identical failures, not churned diagnostics.
-pub const ESCALATE_ON_VERIFY_FAIL_FLAG_KEY = "agent.escalate_on_verify_fail"
-
-/**
- * The RESOLVED variant string for `agent.escalate_on_verify_fail`, so the
- * converter can distinguish the shipped streak-floor behavior from the
- * CHURN-INDEPENDENT `first_write_fail` variant below. `"off"` (the default)
- * means the trigger is disabled; any other value means enabled.
- *
- * THE `first_write_fail` VARIANT (default is still `off`, so byte-identical
- * until an operator opts a session into it): the shipped `on` variant gates
- * escalation on `consecutive_failed_verifications >= VERIFY_FAILURE_ESCALATION_ATTEMPTS`
- * (3). That count is the churn-credited `consecutive_failed_after_write` streak, and
- * `completion_gate_verify_errors_converging` WITHHOLDS it whenever the failing
- * verifies churn. That crediting is UNCONDITIONAL — no flag turns it off — so the bound is
- * `agent.verify_fail_churn_credit_cap`, default 0 = unbounded. CONSEQUENCE: `on`
- * alone is CONDITIONAL, not dead: repeated IDENTICAL failures do not churn, so the
- * streak advances and it fires. On the CHURNED shape it was written for it never
- * does (observed: swift-feat `edit_applied_but_wrong`, escalation_count=0 across
- * the failing trials; zig-feat S2 above, served=0). An arm wanting it on that
- * shape must set a `cN` cap too; `burin.escalation_trigger_arming.v1` records each
- * trigger reachable/conditional/unreachable, so a zero count is not a model fact. The
- * `first_write_fail` variant breaks that tension by keying on the
- * churn-INDEPENDENT `failed_after_last_write` boolean instead of the credited
- * streak: it hands the step to the stronger model on the FIRST post-write
- * verify failure with no compiler diagnostic — symmetric with
- * `agent.escalate_on_compile_error`, which already fires on the first compile
- * error with no streak floor. Convergence- and cost-affecting; a TREATMENT to
- * be confirmed through the meter (over-escalation / cost-per-solved /
- * convergence@frontier) before any default flip.
- */
-pub fn escalate_on_verify_fail_variant(harness: Harness, session_id: string = "") -> string {
-  return session_scoped_treatment_variant(
-    harness,
-    ESCALATE_ON_VERIFY_FAIL_FLAG_KEY,
-    "off",
-    session_id,
-  )
-}
-
-/**
- * True when a smart-escalation target is configured for this run — the arming
- * condition `agent.stop_policy=escalate_single` keys on. Two equivalent producers, matching
- * the ladder's existing arming surface:
- *   - `BURIN_SMART_ESCALATION` truthy (the explicit env switch; normalization
- *     MUST match lib/runtime/smart-escalation.harn::smart_escalation_env_truthy), or
- *   - a non-empty `smart_model` in the host pipeline input (the operator/eval
- *     pin `workflow_smart_model_override()` consumes).
- * Escalation-shape flags are policy of the escalation ladder, not of solo runs:
- * with neither producer set this returns false and their unarmed policy applies.
- */
-pub fn escalation_target_configured(env: HarnessEnv) -> bool {
-  const normalized = regex_replace("\\s+", "", to_string(env.get("BURIN_SMART_ESCALATION") ?? ""))
-    .lower()
-  if ["1", "true", "yes", "on"].contains(normalized) {
-    return true
-  }
-  return to_string(host_pipeline_input(env)?.smart_model ?? "").trim() != ""
-}
-
-/**
- * THE single resolution of the raw `agent.stop_policy` variant, shared by the
- * stop-decision seam (stage-policies.harn::stop_policy_variant) and the ladder
- * arming check (smart-escalation.harn::smart_escalation_enabled) so the two can
- * never disagree. An explicit variant (overlay/cache/test override — including
- * an explicit `off` ablation arm) always wins; the stop-decision seam owns the
- * accepted variant set (`reverify`, `reverify_on_forced_stop`, `verify_repair`,
- * `escalate_single`) and normalizes unknown values
- * back to `off`. An ABSENT flag defaults to `escalate_single` when a
- * smart-escalation target is configured (`escalation_target_configured`), else
- * `reverify_on_forced_stop` — the bounded solo floor; explicit `off` remains the kill switch.
- */
-pub fn stop_policy_resolved_variant(harness: Harness) -> string {
-  const explicit = treatment_variant(pick(harness, ["env", "runtime"]), "agent.stop_policy", "")
-  if explicit != "" {
-    return explicit
-  }
-  return escalation_flag_default("agent.stop_policy", escalation_target_configured(harness.env))
-}
-
 // Flag key for the hard TURN CAP (`agent.turn_cap`; default off = no cap).
 pub const TURN_CAP_FLAG_KEY = "agent.turn_cap"
 
@@ -610,7 +460,7 @@ pub const REFLECTION_WRITE_FLAG_KEY = "agent.reflection_write"
 // relatedness to the query (Harn's offline `hostlib_embed_top_k` capability, previously unused
 // in Burin) before truncating to the requested limit — same matches, better-selected/ordered
 // subset. When OFF (the default) `search` is byte-identical to today. Read via
-// lib/host/tools.harn::agent_search (`host_search` vs `host_search_ranked` in
+// lib/host/tools.harn::agent_search (`host_search_result` vs `host_search_ranked_result` in
 // lib/host/workspace.harn). Tracked in scripts/lib/eval-flag-overlay.harn::tracked_flags.
 pub const SEARCH_HYBRID_RERANK_FLAG_KEY = "agent.search_hybrid_rerank"
 

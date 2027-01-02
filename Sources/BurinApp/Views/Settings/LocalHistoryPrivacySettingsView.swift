@@ -76,13 +76,8 @@ struct LocalHistoryPrivacySettingsView: View {
                     Button(SettingsL10n.Privacy.forgetButton, role: .destructive) {
                         showClearConfirmation = true
                     }
-                    .disabled(isWorking || conversation.isProcessing)
+                    .disabled(isWorking)
                     .accessibilityIdentifier("forget-local-project-history")
-                }
-                if conversation.isProcessing {
-                    Text(SettingsL10n.Privacy.activeRunHelp)
-                        .font(.burin(BurinFontSize.label))
-                        .foregroundStyle(.secondary)
                 }
             }
         } header: {
@@ -149,10 +144,6 @@ struct LocalHistoryPrivacySettingsView: View {
     private func clearHistory() async {
         let requestedProjectRoot = projectRoot
         guard !requestedProjectRoot.isEmpty else { return }
-        guard !conversation.isProcessing else {
-            errorText = SettingsL10n.Privacy.activeRunHelp
-            return
-        }
         let operationID = beginOperation()
         defer { finishOperation(operationID) }
         do {

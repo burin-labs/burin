@@ -69,25 +69,6 @@ pub fn workflow_command_result_fixture(
   return message
 }
 
-/** Seed one applied source write followed by a known failed Swift build. */
-pub fn inject_red_post_write_verify_transcript(harness: Harness, session_id: string) -> nil {
-  harness.agent.inject(
-    session_id,
-    {role: "tool", name: "edit", content: "[result of edit]\nUpdated Sources/App/main.swift"},
-  )
-  harness.agent.inject(
-    session_id,
-    workflow_command_result_fixture(
-      harness,
-      "swift build",
-      "[result of run]\nCommand failed: swift build\nerror: cannot find type 'StatusReporter' in scope",
-      1,
-      "",
-    ),
-  )
-  return nil
-}
-
 /** Construct runtime response facts for synthetic post-turn callback inputs. */
 fn post_turn_fixture_input(info: dict) -> dict {
   if info?.completion_signal != nil {

@@ -491,8 +491,31 @@ final class HooksServiceTests: XCTestCase {
         XCTAssertTrue(contents.contains("echo saved"))
     }
 
+    /// The made-up home keeps its Burin folder, and then only the file, behind a link.
+    func testSaveHookFollowsALinkInThePersonsOwnHome() throws {
+        let own = URL(fileURLWithPath: tempUserSettingsPath).deletingLastPathComponent()
+        let dotfiles = try makeTemporaryDirectory(prefix: "burin-hooks-dotfiles")
+        let saved = dotfiles.appendingPathComponent("settings.json")
+        try FileManager.default.createDirectory(at: own.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        for (link, target) in [(own, dotfiles), (own.appendingPathComponent("settings.json"), saved)] {
+            try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: saved)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+            try HooksEngine().saveHook(
+                projectRoot: "", scope: .user, event: .postToolUse, matcher: nil, filePattern: nil, command: "echo saved"
+            )
+            XCTAssertTrue(try String(contentsOf: saved, encoding: .utf8).contains("echo saved"), link.lastPathComponent)
+            XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), target.path)
+            try FileManager.default.removeItem(at: link)
+        }
+    }
+
     private func makeProjectRoot() throws -> String {
-        try makeTemporaryDirectory(prefix: "burin-hooks-project").path
+        let root = try makeTemporaryDirectory(prefix: "burin-hooks-project").path
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root)
+        addTeardownBlock { WorkspaceTrustStore.shared.forget(projectRoot: root) }
+        return root
     }
 
     private func writeSettings(_ contents: String, to path: String) throws {

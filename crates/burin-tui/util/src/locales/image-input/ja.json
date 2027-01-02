@@ -1,0 +1,6 @@
+{
+  "Removed the attached images.": "添付画像を削除しました。",
+  "The current model": "現在のモデル",
+  "{current} cannot see images. Your image is still attached. Choose a model that can with /model, or type /image remove.": "{current} は画像を見ることができません。画像は添付されたままです。/model で画像を見られるモデルを選ぶか、/image remove と入力してください。",
+  "{current} cannot see images. Your image is still attached. Press Ctrl+P to switch to {label}, or type /image remove.": "{current} は画像を見ることができません。画像は添付されたままです。Ctrl+P で {label} に切り替えるか、/image remove と入力してください。"
+}

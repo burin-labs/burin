@@ -387,7 +387,7 @@ fn slash_import_pack_uses_shared_harnpack_flow() {
     assert_eq!(
         notice,
         format!(
-            "Imported harnpack demo-pack v1.0.0, workflow demo v3, status completed, run run-123, 1/2 nodes executed. Receipt saved to {}. Unsigned trust remembered for this bundle.",
+            "Imported harnpack demo-pack v1.0.0, workflow demo v3. Its steps were not run. Receipt saved to {}. Unsigned trust remembered for this bundle.",
             receipt.display()
         )
     );

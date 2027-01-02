@@ -16,7 +16,7 @@
 use serde_json::Value;
 
 use burin_tui_protocol::HarnAgentTerminalOwner;
-use burin_tui_session_core::WorkDone;
+use burin_tui_session_core::{BudgetCeiling, BudgetCeilingFacts, WorkDone};
 use burin_tui_util::localization::translate;
 use burin_tui_util::workspace_authority::WorkspaceAuthority;
 
@@ -25,8 +25,8 @@ use crate::completion_verdict::completion_from_receipt;
 pub(super) use crate::completion_verdict::Completion;
 use crate::engine_driver::AgentTurn;
 use crate::exit;
-use crate::terminal_outcome::{completion_veto_reason, turn_completed_naturally};
-use incomplete_message::{host_request_summary, no_response_message};
+use crate::terminal_outcome::{completion_veto_reason, turn_completed_naturally, CHECK_FAILED};
+use incomplete_message::{failed_check_sentence, host_request_summary, no_response_message};
 
 /// Reasons that mean the engine never produced a terminal status before a
 /// timeout boundary — a genuine loss of contact or over-budget turn. The bare
@@ -298,18 +298,20 @@ pub(super) fn agent_turn_outcome_with_requirements(
     outcome
 }
 
-/// Project a rejected or unreported stop decision without changing check evidence.
+/// Project a rejected or unreported stop decision, or a red check, without changing check evidence.
 fn apply_completion_veto(turn: &AgentTurn, outcome: &mut AgentTurnOutcome) {
-    let Some(_) = completion_veto_reason(turn.completion_receipt.as_ref()) else {
+    let Some(reason) = completion_veto_reason(turn.completion_receipt.as_ref()) else {
         return;
     };
     outcome.stop_refused = true;
     if outcome.kind.is_none() {
         outcome.kind = Some("agent_incomplete");
-        outcome.error = Some(
+        let ending = if reason == CHECK_FAILED {
+            translate("The run ended, but its checks did not pass.")
+        } else {
             translate("agent turn ended, but its completion checks did not establish a result.")
-                .to_string(),
-        );
+        };
+        outcome.error = Some(format!("{ending}{}", failed_check_sentence(turn)));
     }
 }
 
@@ -543,6 +545,25 @@ fn budget_exhausted_message(turn: &AgentTurn) -> String {
     // The ceiling is enforced on the session's spend; `cost_usd` counts only
     // completed loop iterations, so a stop inside the first one read as $0.
     let spent = status.and_then(|status| status.session_cost_usd.or(status.cost_usd));
+    let failed_check = failed_check_sentence(turn);
+    let limit = match (BudgetCeilingFacts {
+        kind: Some(kind.clone()),
+        ..Default::default()
+    })
+    .ceiling()
+    {
+        BudgetCeiling::Iteration => Some("Stopped at the step limit."),
+        BudgetCeiling::Time => Some("Stopped at the session time limit."),
+        BudgetCeiling::Tokens => Some("Stopped at the session token limit."),
+        _ => None,
+    };
+    if let Some(limit) = limit {
+        return format!(
+            "{}{failed_check} ({})",
+            translate(limit),
+            host_request_summary(&turn.host_requests)
+        );
+    }
     let ceiling = turn.spend_ceiling.as_ref();
     let cap = ceiling
         .and_then(|ceiling| ceiling.get("max_cost_usd"))
@@ -571,7 +592,7 @@ fn budget_exhausted_message(turn: &AgentTurn) -> String {
             .and_then(Value::as_str)
             .map(|message| format!(" Harn: {message}."))
             .unwrap_or_default();
-        return burin_tui_util::localized_format!(
+        let stop = burin_tui_util::localized_format!(
             "Stopped at the spend cap: the run spent {spent} against the ${cap:.4} cap set by {setting}.{detail} Raise that setting to let a run spend more. {host_requests}.",
             spent = spent,
             cap = cap,
@@ -579,16 +600,18 @@ fn budget_exhausted_message(turn: &AgentTurn) -> String {
             detail = detail,
             host_requests = host_request_summary(&turn.host_requests),
         );
+        return format!("{stop}{failed_check}");
     }
     let cost = spent
         .map(|cost| format!("${cost:.4}"))
         .unwrap_or_else(|| translate("unknown").to_string());
-    burin_tui_util::localized_format!(
+    let stop = burin_tui_util::localized_format!(
         "agent turn hit a hard budget ceiling (kind: {kind}, spend: {cost}). {host_requests}.",
         kind = kind,
         cost = cost,
         host_requests = host_request_summary(&turn.host_requests),
-    )
+    );
+    format!("{stop}{failed_check}")
 }
 
 #[path = "outcome/incomplete_message.rs"]

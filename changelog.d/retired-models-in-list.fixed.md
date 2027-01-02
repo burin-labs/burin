@@ -1,0 +1,1 @@
+- `/model` no longer lists retired models, which Burin refused when you chose one. If the model you use now is retired, it stays in the list and is marked.

@@ -1,0 +1,130 @@
+// A request that leaves open whether files may change is asked about once,
+// before the first change, where a person can answer.
+import { with_capability_fixtures } from "std/testing"
+import { agrees_with_reply } from "../../pipelines/lib/runtime/change-consent"
+import { burin_tool_caller } from "../../pipelines/lib/tools/middleware"
+import {
+  read_only_task_intent_fixture,
+  task_intent_fixture,
+  write_task_intent_fixture,
+} from "./task_intent_test_helpers"
+
+const EDIT: dict = {tool_name: "edit", tool_args: {action: "create", path: "a.py", content: "x"}}
+
+/** Which of `calls` ran for one session under `intent`, and how often the person was asked. */
+fn dispatched(harness: Harness, session_id: string, setup: dict, calls: list<dict>) -> dict {
+  return with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task: "fixture",
+          task_intent: setup.intent,
+          question_ui_available: setup?.can_ask ?? true,
+        },
+      },
+      {capability: "interaction", method: "ask", result: setup?.answer},
+    ],
+    { _ ->
+      const caller = burin_tool_caller(harness, {audit_sink: nil, telemetry_sink: nil})
+      let ran: list<string> = []
+      let said: list<string> = []
+      for call in calls {
+        const result = caller(
+          call + {call_id: "call", turn: {session_id: session_id, iteration: 1}},
+          { reached ->
+            ran = ran + [reached.tool_name]
+            return {ok: true, status: "ok", tool_name: reached.tool_name, result: "ok"}
+          },
+        )
+        if !(result?.ok ?? false) {
+          said = said + [to_string(result?.rendered_result ?? "")]
+        }
+      }
+      const asked = harness.testing.calls().filter({ made -> made?.capability == "interaction" })
+      return {ran: ran, said: said, asked: len(asked.to_list())}
+    },
+  )
+}
+
+fn unclear() -> dict {
+  return task_intent_fixture("answer", false, false, false)
+}
+
+fn fresh(harness: Harness) -> string {
+  return "change-consent-" + harness.random.uuid()
+}
+
+pipeline test_an_unclear_request_is_asked_about_once(harness: Harness) {
+  const yes = dispatched(
+    harness,
+    fresh(harness),
+    {intent: unclear(), answer: "Change files"},
+    [EDIT, EDIT],
+  )
+  assert_eq(yes.ran, ["edit", "edit"])
+  assert_eq(yes.asked, 1, "one question for the request, not one per change")
+  // The Mac app's Skip button sends its own words; they are not a yes.
+  for answer in ["Only answer", "whatever you think", "", nil] {
+    const no = dispatched(
+      harness,
+      fresh(harness),
+      {intent: unclear(), answer: answer},
+      [EDIT, EDIT],
+    )
+    assert_eq(no.ran, [])
+    assert_eq(no.asked, 1)
+    assert(no.said[0].contains("Go ahead and change the files"), "says how to allow it")
+  }
+}
+
+pipeline test_a_clear_request_or_a_surface_that_cannot_ask_gets_no_question(harness: Harness) {
+  for {setup, runs} in [
+    {setup: {intent: write_task_intent_fixture()}, runs: true},
+    {setup: {intent: read_only_task_intent_fixture()}, runs: false},
+    {setup: {intent: unclear(), can_ask: false}, runs: true},
+    {setup: {intent: task_intent_fixture("not_classified", false, false, false)}, runs: true},
+  ] {
+    const seen = dispatched(harness, fresh(harness), setup + {answer: "Only answer"}, [EDIT])
+    assert_eq(seen.asked, 0)
+    assert_eq(len(seen.ran) > 0, runs)
+  }
+}
+
+pipeline test_running_programs_for_an_unclear_request_asks_nothing(harness: Harness) {
+  const calls = [
+    {tool_name: "run", tool_args: {command: "pytest -q"}},
+    {tool_name: "start_worker", tool_args: {task: "Look at total.", goal: "look"}},
+  ]
+  const setup = {intent: unclear(), answer: "Only answer"}
+  const seen = dispatched(harness, fresh(harness), setup, calls)
+  assert_eq(seen.ran, ["run", "start_worker"])
+  assert_eq(seen.asked, 0)
+  const remove = [{tool_name: "run", tool_args: {command: "rm first.py"}}]
+  assert_eq(dispatched(harness, fresh(harness), setup, remove).asked, 1)
+}
+
+pipeline test_agreeing_counts_only_against_the_last_reply(harness: Harness) {
+  const offer = "total is wrong for an empty list.\n\nShall I fix it?"
+  const plan = "I would rename total in both files."
+  for message in [
+    "go ahead",
+    "Yes, go ahead please!",
+    "Go ahead and change the files.",
+    "Mach das.",
+    "vas-y",
+    "進めてください。",
+  ] {
+    assert(agrees_with_reply(message, plan), message)
+    assert(!agrees_with_reply(message, ""), "nothing was proposed: ${message}")
+  }
+  for message in ["yes", "Ja, bitte", "d'accord", "好的。"] {
+    assert(agrees_with_reply(message, offer), message)
+    assert(!agrees_with_reply(message, plan), "no question was asked: ${message}")
+  }
+  for message in ["yes, but explain it first", "ok?", "no", "go ahead and explain the cache", ""] {
+    assert(!agrees_with_reply(message, offer), message)
+  }
+}

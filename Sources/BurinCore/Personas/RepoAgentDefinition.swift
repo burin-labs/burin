@@ -83,11 +83,6 @@ public struct RepoAgentDefinition: Identifiable, Sendable, Equatable {
         self.source = source
     }
 
-    public var relativeScopePath: String {
-        let url = URL(fileURLWithPath: scopeRoot)
-        return url.lastPathComponent.isEmpty ? "." : url.lastPathComponent
-    }
-
     public func isScoped(to activePath: String?, projectRoot: String) -> Bool {
         let normalizedProject = URL(fileURLWithPath: projectRoot).standardizedFileURL.path
         let normalizedScope = URL(fileURLWithPath: scopeRoot).standardizedFileURL.path
@@ -192,12 +187,6 @@ public struct RepoAgentCatalogSnapshot: Sendable, Equatable {
     }
 }
 
-public struct RepoAgentImportResult: Sendable, Equatable {
-    public let writtenPaths: [String]
-    public let skippedPaths: [String]
-    public let issues: [RepoAgentValidationIssue]
-}
-
 public final class RepoAgentCatalog: @unchecked Sendable {
     private let fileManager: FileManager
 
@@ -232,41 +221,6 @@ public final class RepoAgentCatalog: @unchecked Sendable {
             return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
         return RepoAgentCatalogSnapshot(definitions: definitions, validationIssues: issues)
-    }
-
-    @discardableResult
-    public func importCompatibleAgents(projectRoot: String) -> RepoAgentImportResult {
-        let root = URL(fileURLWithPath: projectRoot).standardizedFileURL
-        var written: [String] = []
-        var skipped: [String] = []
-        var issues: [RepoAgentValidationIssue] = []
-
-        for candidate in compatibleAgentDirectories(under: root) {
-            guard let files = markdownFiles(in: candidate.url) else { continue }
-            let targetDir = candidate.scopeRoot.appendingPathComponent(".burin/agents", isDirectory: true)
-            for file in files {
-                do {
-                    let definition = try decodeFile(
-                        file,
-                        scopeRoot: candidate.scopeRoot,
-                        projectRoot: root,
-                        source: candidate.source
-                    )
-                    try fileManager.createDirectory(at: targetDir, withIntermediateDirectories: true)
-                    let target = targetDir.appendingPathComponent(file.lastPathComponent)
-                    if fileManager.fileExists(atPath: target.path) {
-                        skipped.append(target.path)
-                        continue
-                    }
-                    try renderBurinAgent(definition).write(to: target, atomically: true, encoding: .utf8)
-                    written.append(target.path)
-                } catch {
-                    issues.append(issue(path: file.path, error: error))
-                }
-            }
-        }
-
-        return RepoAgentImportResult(writtenPaths: written.sorted(), skippedPaths: skipped.sorted(), issues: issues)
     }
 
     private func loadDirectory(_ directory: RepoAgentDirectory, projectRoot: URL) -> RepoAgentCatalogSnapshot {
@@ -389,39 +343,6 @@ public final class RepoAgentCatalog: @unchecked Sendable {
         return directories
     }
 
-    private func compatibleAgentDirectories(under root: URL) -> [RepoAgentDirectory] {
-        var directories: [RepoAgentDirectory] = []
-
-        func walk(_ directory: URL, depth: Int) {
-            guard depth < 24 else { return }
-            for source in [RepoAgentSource.claude, RepoAgentSource.github] {
-                let sourceDir = directory
-                    .appendingPathComponent(".\(source.rawValue)", isDirectory: true)
-                    .appendingPathComponent("agents", isDirectory: true)
-                if fileManager.fileExists(atPath: sourceDir.path) {
-                    directories.append(RepoAgentDirectory(url: sourceDir, scopeRoot: directory, source: source))
-                }
-            }
-
-            guard let children = try? fileManager.contentsOfDirectory(
-                at: directory,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsPackageDescendants]
-            ) else { return }
-
-            for child in children {
-                guard child.isDirectory else { continue }
-                let name = child.lastPathComponent
-                if Self.skippedDirectoryNames.contains(name) { continue }
-                if name.hasPrefix(".") { continue }
-                walk(child, depth: depth + 1)
-            }
-        }
-
-        walk(root, depth: 0)
-        return directories
-    }
-
     private func markdownFiles(in directory: URL) -> [URL]? {
         guard let entries = try? fileManager.contentsOfDirectory(
             at: directory,
@@ -454,39 +375,6 @@ public final class RepoAgentCatalog: @unchecked Sendable {
             endCharacter: 3,
             message: message
         )
-    }
-
-    private func renderBurinAgent(_ definition: RepoAgentDefinition) -> String {
-        var lines = [
-            "---",
-            "name: \(Self.yamlScalar(definition.name))",
-            "description: \(Self.yamlScalar(definition.description))"
-        ]
-        if let model = definition.model {
-            lines.append("model: \(Self.yamlScalar(model))")
-        }
-        if !definition.tools.isEmpty {
-            lines.append("tools: [\(definition.tools.map(Self.yamlScalar).joined(separator: ", "))]")
-        }
-        lines.append("tier: \(definition.tier.rawValue)")
-        if let memory = definition.memory {
-            lines.append("memory: \(Self.yamlScalar(memory))")
-        }
-        lines.append("isolation: \(definition.isolation.rawValue)")
-        if let maxTurns = definition.maxTurns {
-            lines.append("maxTurns: \(maxTurns)")
-        }
-        lines.append("---")
-        lines.append("")
-        lines.append(definition.body)
-        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
-    }
-
-    private static func yamlScalar(_ raw: String) -> String {
-        let escaped = raw
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        return "\"\(escaped)\""
     }
 
     private static func stableID(_ raw: String) -> String {

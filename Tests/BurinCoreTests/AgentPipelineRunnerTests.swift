@@ -105,46 +105,19 @@ final class AgentPipelineRunnerTests: XCTestCase {
         XCTAssertTrue(rules.contains { $0.asDict?["id"] == .string("mode-prompt-all") })
     }
 
-    func testMakePipelineInputValueIncludesGuardModelForLocalMLSecurity() {
+    /// A chat runs on a program without the guard model, so it must not claim one.
+    func testLocalMLSecurityNamesNoGuardModel() {
         let environment = MockAgentEnvironment(projectRoot: "/tmp/burin-runner-tests")
-        let delegate = MockAgentDelegate()
         let runner = AgentPipelineRunner(
             config: AgentPipelineConfig(
-                selectedModelId: "gpt-5.4-mini",
-                selectedProvider: "openai",
-                securityMode: .localMl,
-                securityGuardModel: "llama-prompt-guard-2-86m"
+                selectedModelId: "gpt-5.4-mini", selectedProvider: "openai", securityMode: .localMl
             ),
             environment: environment,
-            delegate: delegate
+            delegate: MockAgentDelegate()
         )
 
-        let securityPolicy = runner.makePipelineInputValue(environment: environment)
-            .asDict?["security_policy"]?.asDict
-
-        XCTAssertEqual(securityPolicy?["mode"], .string("local-ml"))
-        XCTAssertEqual(securityPolicy?["guard_model"], .string("llama-prompt-guard-2-86m"))
-    }
-
-    func testMakePipelineInputValueOmitsGuardModelOutsideLocalMLSecurity() {
-        let environment = MockAgentEnvironment(projectRoot: "/tmp/burin-runner-tests")
-        let delegate = MockAgentDelegate()
-        let runner = AgentPipelineRunner(
-            config: AgentPipelineConfig(
-                selectedModelId: "gpt-5.4-mini",
-                selectedProvider: "openai",
-                securityMode: .strict,
-                securityGuardModel: "llama-prompt-guard-2-86m"
-            ),
-            environment: environment,
-            delegate: delegate
-        )
-
-        let securityPolicy = runner.makePipelineInputValue(environment: environment)
-            .asDict?["security_policy"]?.asDict
-
-        XCTAssertEqual(securityPolicy?["mode"], .string("strict"))
-        XCTAssertNil(securityPolicy?["guard_model"])
+        let input = runner.makePipelineInputValue(environment: environment).asDict
+        XCTAssertEqual(input?["security_policy"], .dict(["mode": .string("local-ml")]))
     }
 
     func testMakePipelineInputValueIncludesToolFormatAndReasoningPolicyHints() {
@@ -157,9 +130,7 @@ final class AgentPipelineRunnerTests: XCTestCase {
         let runner = AgentPipelineRunner(
             config: AgentPipelineConfig(
                 selectedModelId: "cb-gpt-oss-120b",
-                selectedProvider: "cerebras",
-                smartModelId: "opus47",
-                smartProvider: "anthropic"
+                selectedProvider: "cerebras"
             ),
             environment: environment,
             delegate: delegate
@@ -190,9 +161,7 @@ final class AgentPipelineRunnerTests: XCTestCase {
         )
 
         XCTAssertEqual(value.asDict?["selected_reasoning_policy"], .string("auto"))
-        XCTAssertEqual(value.asDict?["smart_reasoning_policy"], .string("auto"))
         XCTAssertNil(value.asDict?["selected_thinking"])
-        XCTAssertNil(value.asDict?["smart_thinking"])
     }
 
     /// The assistant-prefill lever is now gated by Harn's per-model

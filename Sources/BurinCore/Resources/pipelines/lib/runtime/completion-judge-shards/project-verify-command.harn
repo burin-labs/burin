@@ -15,9 +15,10 @@ import {
   output_swallow_marker,
 } from "../../host/output"
 import { host_project_verifier_run } from "../../host/project-verifier"
+import { check_was_set_by_person } from "../../host/run-trust"
 import { host_pipeline_input } from "../../host/runtime"
 import { command_chain_members } from "../../host/shell-command-shape"
-import { parse_test_output } from "../../host/test-output"
+import { credited_test_result, printed_failures_outweigh_exit } from "../../host/test-output"
 import {
   HostVerifyFailedClause,
   host_verify_failed_clauses_from_body,
@@ -283,7 +284,15 @@ pub fn host_run_verify_command_once(
   // An empty combined stream is not the output: the diagnostic can be inline only.
   const combined = to_string(result?.combined ?? "").trim()
   const output = combined ? combined : to_string(result?.inline_output ?? "").trim()
-  const test_outcome = parse_test_output(harness, output, exit_code, command)
+  const test_outcome = credited_test_result(
+    harness,
+    command,
+    output,
+    exit_code,
+    check_was_set_by_person(harness, command),
+  )
+  const uncredited = test_outcome?.failures?.[0]?.name == "test-summary-not-credited"
+  const tests_failed = printed_failures_outweigh_exit(harness, command, test_outcome)
   const zero_tests = test_outcome?.execution == "zero"
   // Resolve zero-test authority through the session-goal owner. The host
   // completion oracle marks its inferred command unavailable, while an exact
@@ -313,7 +322,7 @@ pub fn host_run_verify_command_once(
     missing
   }
   return {
-    ok: success && !zero_tests && !shadowed,
+    ok: success && !zero_tests && !shadowed && !uncredited && !tests_failed,
     process_status: status,
     verifier_shadowed: shadowed,
     exit_code: exit_code,
@@ -326,6 +335,8 @@ pub fn host_run_verify_command_once(
       verifier_zero_tests_unavailable_text(command)
     } else if missing {
       verifier_unavailable_text(missing, command, status)
+    } else if uncredited {
+      to_string(test_outcome?.failures?.[0]?.message ?? "") + "\n" + output
     } else {
       format_command_result(harness, result, hardened_command, {include_command_header: true})
     },

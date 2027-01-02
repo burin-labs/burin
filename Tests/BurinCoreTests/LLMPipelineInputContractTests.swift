@@ -12,8 +12,6 @@ final class LLMPipelineInputContractTests: XCTestCase {
                 selectedProvider: "ollama",
                 executorModelId: "qwen3:32b",
                 executorProvider: "ollama",
-                smartModelId: "opus47",
-                smartProvider: "anthropic",
                 maxDurationSeconds: 120,
                 dryRun: true,
                 enableReflection: true,

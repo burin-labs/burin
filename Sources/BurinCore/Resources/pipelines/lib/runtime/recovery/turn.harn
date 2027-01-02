@@ -6,18 +6,7 @@ import { UNREADABLE_RESULTS_MESSAGE } from "../evidence/model"
 import { runtime_policy_verdict_to_value } from "../policy-verdict"
 import { SAVED_RESULTS_UNREADABLE } from "../stop-reasons"
 import { corrective_retire_for_turn } from "../workflow/corrective-lifecycle"
-import { workflow_smart_model_target_resolved } from "../workflow/model-change"
 import { session_has_workspace_write } from "../workflow/session-write-state"
-import {
-  emit_escalation_trigger_arming_once,
-} from "../workflow/stage-policy-shards/escalation-arming"
-import {
-  burin_verification_escalation_post_turn_callback,
-  convert_compile_error_to_escalation,
-  convert_completion_budget_exhausted_unverified_stop_to_escalation,
-  convert_verify_fail_to_escalation,
-  emit_escalation_target_unresolved_once,
-} from "../workflow/stage-policy-shards/escalation-economics"
 import {
   apply_one_shot_required_tool_choice,
 } from "../workflow/stage-policy-shards/required-output-tool-choice"
@@ -30,12 +19,12 @@ import {
   post_write_verification_nudge,
   verified_done_feedback_for_turn,
 } from "../workflow/stage-policy-shards/write-recovery"
+import { verified_terminal_policy } from "../workflow/verified-terminal-policy"
 import { repair_failure_hint, workspace_write_tools } from "../workflow/write-turn-policy"
 import { late_turn_guidance, no_tool_guidance } from "./guidance"
 import { TurnFacts, read_turn_facts } from "./input"
 import { NextAction, TurnKind, next_action_reply, read_next_action } from "./model"
 import { cached_turn_action, remember_turn_action } from "./saved-action"
-import { StopRequest, resolve_stop } from "./stop"
 
 /** Reject unreadable saved results before rules can spend another check. */
 fn agent_result_integrity(harness: Harness, turn: TurnFacts) -> NextAction? {
@@ -66,32 +55,12 @@ fn agent_recovery(harness: Harness, turn: TurnFacts) -> NextAction? {
   )
 }
 
-fn model_recovery(harness: Harness, turn: TurnFacts, before_loop: bool) -> NextAction? {
-  if !turn.rules.escalation_enabled {
-    return nil
-  }
-  const info = turn.input
-  if before_loop {
-    if !workflow_smart_model_target_resolved(harness) {
-      emit_escalation_target_unresolved_once(harness, info)
-    }
-    const compile_error = convert_compile_error_to_escalation(harness, info)
-    if compile_error != nil {
-      return read_next_action(compile_error, "compiler_failure_model_change")
-    }
-    const failed = convert_verify_fail_to_escalation(harness, info)
-    return failed == nil ? nil : read_next_action(failed, "failed_check_model_change")
-  }
-  const unverified = convert_completion_budget_exhausted_unverified_stop_to_escalation(
-    harness,
-    info,
-    turn.raw_text,
-  )
-  if unverified != nil {
-    return read_next_action(unverified, "unverified_completion_model_change")
-  }
-  const verification = burin_verification_escalation_post_turn_callback(harness, info)
-  return verification == nil ? nil : read_next_action(verification, "verification_model_change")
+/** The model's stop stands. Record what the checks say about the work it leaves. */
+fn stop_with_evidence(harness: Harness, turn: TurnFacts, proposed: NextAction) -> NextAction {
+  const proof = verified_terminal_policy(harness, turn.session_id, turn.raw_text, turn.input)
+  let reply = proposed.reply
+  reply.reason = proof.evidence_reason
+  return read_next_action(reply, "completion_proof")
 }
 
 fn workflow_action(harness: Harness, turn: TurnFacts) -> NextAction {
@@ -99,9 +68,6 @@ fn workflow_action(harness: Harness, turn: TurnFacts) -> NextAction {
   baseline_verify_capture_before_edit(harness, info)
   const edited = session_has_workspace_write(harness, info)
   corrective_retire_for_turn(pick(harness, ["agent", "runtime"]), turn.session_id, edited)
-  if turn.rules.escalation_enabled {
-    emit_escalation_trigger_arming_once(harness, info)
-  }
   const hint = repair_failure_hint(harness, info, workspace_write_tools())
   if hint {
     return read_next_action(hint, "repair_failed_write")
@@ -110,7 +76,7 @@ fn workflow_action(harness: Harness, turn: TurnFacts) -> NextAction {
   if repair != nil {
     return read_next_action(repair, "repair_failed_check")
   }
-  const check = post_write_verification_nudge(harness, info, as_dict(turn.rules))
+  const check = post_write_verification_nudge(harness, info)
   if check != nil {
     return read_next_action(check, "check_after_write")
   }
@@ -122,21 +88,9 @@ fn workflow_action(harness: Harness, turn: TurnFacts) -> NextAction {
   if grounding {
     return read_next_action(grounding, "ground_test_task")
   }
-  const early_model = model_recovery(harness, turn, true)
-  if early_model != nil {
-    return early_model
-  }
-  const model = model_recovery(harness, turn, false)
-  if model != nil {
-    return model
-  }
   if len(turn.tool_names) == 0 {
     const proposed = read_next_action(no_tool_guidance(info), "no_tool_call")
-    return proposed.action == "stop" ? resolve_stop(
-      harness,
-      turn,
-      StopRequest {source: "completion", proposed: proposed},
-    ) : proposed
+    return proposed.action == "stop" ? stop_with_evidence(harness, turn, proposed) : proposed
   }
   return read_next_action(
     late_turn_guidance(harness.fs, info.consecutive_single_tool_turns ?? 0),
@@ -156,24 +110,6 @@ fn agent_action(harness: Harness, turn: TurnFacts) -> NextAction {
 
 /** One owner chooses the action. Optional advice cannot replace a control action. */
 pub fn choose_turn_action(harness: Harness, turn: TurnFacts) -> NextAction {
-  if turn.kind == "terminal" {
-    return resolve_stop(
-      harness,
-      turn,
-      StopRequest {
-        source: "terminal",
-        proposed: read_next_action(
-          {
-            kind: "terminal_stop",
-            stop: true,
-            stop_reason: turn.input.stop_reason ?? turn.input.reason ?? "terminal",
-            final_status: turn.input.final_status ?? turn.input.status ?? "terminal",
-          },
-          "runtime_terminal",
-        ),
-      },
-    )
-  }
   if turn.kind == "agent" {
     const limit = agent_result_integrity(harness, turn)
     if limit != nil {
@@ -202,7 +138,7 @@ pub fn choose_turn_action(harness: Harness, turn: TurnFacts) -> NextAction {
 
 /** Return the chosen result. Repeated delivery must not spend another retry. */
 pub fn turn_callback(harness: Harness, info: dict, kind: TurnKind) -> dict | string {
-  const turn = read_turn_facts(harness, info, kind)
+  const turn = read_turn_facts(info, kind)
   const saved = cached_turn_action(harness.runtime, turn)
   if saved != nil {
     return next_action_reply(saved)
@@ -218,10 +154,6 @@ pub fn burin_post_turn_callback(harness: Harness, info: dict) -> dict | string {
 
 pub fn burin_agent_post_turn_callback(harness: Harness, info: dict) -> dict | string {
   return turn_callback(harness, info, "agent")
-}
-
-pub fn burin_terminal_post_turn_callback(harness: Harness, info: dict) -> dict | string {
-  return turn_callback(harness, info, "terminal")
 }
 
 pub fn burin_self_verifying_post_turn_callback(harness: Harness, info: dict) -> dict | string {

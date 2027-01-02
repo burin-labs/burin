@@ -60,11 +60,11 @@ private struct HarnContextDigestRecord: Decodable {
     let language: String
     let taskType: String
     let directory: String?
+    let sourceDirectories: [String]?
     let body: String
-    let testCommand: String?
 
     private enum CodingKeys: String, SnakeCaseCodingKey {
-        case id, name, language, directory, body, taskType, testCommand
+        case id, name, language, directory, sourceDirectories, body, taskType
     }
 
     var contextDigest: ContextDigest {
@@ -74,15 +74,14 @@ private struct HarnContextDigestRecord: Decodable {
             language: language,
             taskType: taskType,
             directory: directory,
-            body: body,
-            testCommand: testCommand
+            sourceDirectories: sourceDirectories,
+            body: body
         )
     }
 }
 
 public final class ContextDigestGenerator {
     private let projectRoot: String
-    private let digestsDir: String
     private let synthesizer: any ContextDigestSynthesizing
 
     public init(
@@ -91,10 +90,6 @@ public final class ContextDigestGenerator {
     ) {
         self.projectRoot = projectRoot
         self.synthesizer = synthesizer
-        self.digestsDir = (try? BurinGitignoreManager.ensureProjectBurinSubdirectory(
-            projectRoot: projectRoot,
-            relativePath: "context-digests"
-        )) ?? (projectRoot as NSString).appendingPathComponent(".burin/context-digests")
     }
 
     /// Ask Harn to synthesize digest records, then atomically reconcile the
@@ -106,6 +101,12 @@ public final class ContextDigestGenerator {
         behaviorNotes: [String: [String]],
         scanResult: ScanResult?
     ) async -> [ContextDigest] {
+        // A file edited after the scan is not in the summary, so the summary is
+        // as old as its scan.
+        var factsReadAt = Date()
+        if let scannedAt = scanResult?.project.lastScannedAt, scannedAt > .distantPast {
+            factsReadAt = min(factsReadAt, scannedAt)
+        }
         let input = Self.synthesisInput(
             metadataStore: metadataStore,
             behaviorNotes: behaviorNotes,
@@ -119,8 +120,8 @@ public final class ContextDigestGenerator {
         case .unavailable:
             return []
         case .digests(let digests):
-            ContextDigestFileSyncer(projectRoot: projectRoot, digestsDir: digestsDir)
-                .sync(digests, metadataStore: metadataStore)
+            ContextDigestFileSyncer(projectRoot: projectRoot)
+                .sync(digests, metadataStore: metadataStore, generatedAt: factsReadAt)
             return digests
         }
     }

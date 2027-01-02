@@ -104,45 +104,6 @@ fn normalize_session_goal_acceptance_items(raw_items: unknown) -> list<SessionGo
   return out
 }
 
-/**
- * A bare section label on its own line ("Task Success Checklist:",
- * "Eval Runtime Contract:"). It introduces the block below it; it is not part
- * of the objective and it is not itself a requirement.
- */
-const SESSION_GOAL_SECTION_LABEL_PATTERN: string = r"^[A-Za-z][A-Za-z0-9 /'_-]*:$"
-
-/** True when this line is a bare section label rather than prose. */
-pub fn session_goal_is_section_label(line: string) -> bool {
-  return regex_match(SESSION_GOAL_SECTION_LABEL_PATTERN, to_string(line ?? "").trim()) != nil
-}
-
-/**
- * Bound a structured task statement down to its objective.
- *
- * THE DEFECT THIS EXISTS TO KILL. Eval and headless task statements carry the
- * objective, then labeled blocks ("Task Success Checklist:", "Eval Runtime
- * Contract:" with a multi-KB verifier command). Storing the whole statement as
- * the goal's `objective` made every renderer that prints "Objective: ..." reprint
- * the entire task, so one re-anchor reminder shipped the checklist three times
- * and the verifier command a fourth. The objective is the prose above the first
- * labeled block; the blocks have their own owners.
- */
-pub fn session_goal_objective_from_task(task_text: string) -> string {
-  const task = to_string(task_text ?? "")
-  guard task.trim() else {
-    return ""
-  }
-  let kept: list = []
-  for line in task.split("\n") {
-    if session_goal_is_section_label(line) {
-      break
-    }
-    kept = kept + [line]
-  }
-  const bounded = join(kept, "\n").trim()
-  return bounded ? bounded : task.trim()
-}
-
 fn clean_text(value: any) -> string {
   return to_string(value ?? "").trim()
 }
@@ -251,6 +212,24 @@ pub fn session_verify_command_from_input(
   session_id: string = "",
 ) -> string {
   return session_verification_command_from_input(agent, input, session_id).command
+}
+
+fn project_check_at_chat_start_key(session_id: string) -> string {
+  return "burin.project_check_at_chat_start." + session_id
+}
+
+/** The check the project declared when this chat first worked on it, or nil when not yet read. */
+pub fn project_check_at_chat_start(runtime: HarnessRuntime, session_id: string) -> string? {
+  const stored = runtime.store_get(project_check_at_chat_start_key(session_id))
+  return stored == nil ? nil : to_string(stored)
+}
+
+pub fn remember_project_check_at_chat_start(
+  runtime: HarnessRuntime,
+  session_id: string,
+  command: string,
+) -> nil {
+  runtime.store_set(project_check_at_chat_start_key(session_id), command)
 }
 
 pub type SessionVerificationCommand = {

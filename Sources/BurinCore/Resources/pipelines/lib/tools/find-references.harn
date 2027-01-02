@@ -58,6 +58,10 @@ const REFERENCE_PROOF_EXCERPTS = 12
 
 const REFERENCE_PROOF_EXCERPT_CHARS = 180
 
+// A language server is told of changes only in files it has open.
+const LSP_REFERENCES_LIMIT =
+  "This comes from the project's language server, which may not know of files changed during this turn. After an edit, `search` for the name as well before relying on the list being complete."
+
 fn reference_line_contains_name(text: string, symbol: string) -> bool {
   // Keep a conservative superset across languages: Unicode identifiers,
   // Java currency/format characters, and JavaScript's dollar sign.
@@ -186,11 +190,17 @@ fn with_reference_proof(
   if proof == nil {
     return result
   }
+  const limit = if result?.source == "lsp" {
+    " " + LSP_REFERENCES_LIMIT
+  } else {
+    ""
+  }
   return result
     + {
       proof: proof,
       message: precise_edit_proof_summary(proof, "Found reported references to `${symbol}`")
-        + " No files were changed. File-level references and definitions remain listed separately.",
+        + " No files were changed. File-level references and definitions remain listed separately."
+        + limit,
     }
 }
 
@@ -369,7 +379,7 @@ pub fn format_find_references_result(raw: CodeIndexReferences, symbol: string) -
 
 /**
  * Map an LSP `references` response into the same model-facing contract as the
- * code-index path. LSP returns exact locations, so every reference is a
+ * code-index path. LSP returns lines and columns, so every reference is a
  * `call_sites`-style path/line/column hint and the file set is derived from it.
  */
 fn format_lsp_references_result(raw: LspReferenceLocations, symbol: string) -> dict? {
@@ -390,7 +400,7 @@ fn format_lsp_references_result(raw: LspReferenceLocations, symbol: string) -> d
       call_site_count: 0,
       referencing_file_count: 0,
       message:
-        "The project language server found no references at this file position. Confirm that the position still names `${symbol}` before treating it as unused.",
+        "The project language server found no references at this file position. Confirm that the position still names `${symbol}` before treating it as unused. ${LSP_REFERENCES_LIMIT}",
     }
   }
   let call_sites: list<CodeIndexSourceLocation> = []
@@ -413,7 +423,7 @@ fn format_lsp_references_result(raw: LspReferenceLocations, symbol: string) -> d
       source: "lsp",
       locations: locations,
       message:
-        "${to_string(formatted?.message)} LSP supplied exact semantic reference locations for the provided file position; if these look stale, retry without `path`/`line`/`col` to use the indexed graph fallback.",
+        "`${symbol}` is referenced at ${to_string(len(call_sites))} place(s): ${call_site_hints(call_sites)}. ${LSP_REFERENCES_LIMIT}",
     }
 }
 

@@ -10,18 +10,8 @@ import { with_cache, with_logging, with_retry } from "std/llm/handlers"
 import { safe_structured_call } from "std/llm/safe"
 import { host_project_root } from "../host/workspace"
 import { STRUCTURED_CALL_ROLE, with_call_role } from "./call-roles"
-import { burin_verification_escalation_attribution } from "./completion-judge"
-import {
-  EscalationModelRoute,
-  EscalationReceipt,
-  require_escalation_receipt,
-} from "./escalation-receipt-contract"
 import { sanitize_model_route_options } from "./model-selection"
 import { with_structured_prefill } from "./prefill"
-import {
-  verification_escalation_intent_receipt_for_session,
-  verification_escalation_served_receipt_store_key,
-} from "./verification-escalation-state"
 
 const CACHE_NAMESPACE = "burin.llm.read_heavy"
 
@@ -43,136 +33,11 @@ pub type ProviderAttemptsReceipt = {
   provider_attempts: ProviderAttemptCounts,
 }
 
-fn __response_text(value: any) -> string {
-  return to_string(value?.text ?? value?.content ?? value?.message?.content ?? "")
-}
-
-fn __response_tool_calls(value: any) -> list {
-  const tool_calls = value?.tool_calls ?? value?.toolCalls ?? value?.native_tool_calls
-    ?? value?.nativeToolCalls
-    ?? []
-  if type_of(tool_calls) == "list" {
-    return tool_calls
-  }
-  return []
-}
-
-fn __response_output_tokens(value: any) {
-  return to_int(
-    value?.output_tokens ?? value?.outputTokens ?? value?.usage?.output_tokens
-      ?? value?.usage?.outputTokens
-      ?? value?.usage?.completion_tokens
-      ?? value?.usage?.completionTokens,
-  )
-}
-
-fn __response_output_token_count(value: any) -> int {
-  return to_int(__response_output_tokens(value)) ?? 0
-}
-
-fn __response_has_real_content(value: any) -> bool {
-  return trim(__response_text(value)) != "" || len(__response_tool_calls(value)) > 0
-}
-
 fn __llm_call_session_id(call: any) -> string {
   return to_string(
     call?.turn?.session_id ?? call?.opts?.session_id ?? call?.opts?.cache?.session_id ?? "",
   )
     .trim()
-}
-
-fn __served_route(call: any, value: any) -> EscalationModelRoute {
-  return {
-    provider: value?.provider ?? call?.opts?.provider,
-    model: value?.model ?? call?.opts?.model,
-  }
-}
-
-/**
- * Build the served-proof receipt for a smart-model escalation response.
- *
- * The fired escalation receipt is routing intent; this receipt is evidence that
- * the target provider/model actually returned usable content. Empty billed
- * completions therefore do not count as served, even when providers report
- * positive completion tokens.
- */
-pub fn burin_escalation_served_receipt_for_response(
-  runtime: HarnessRuntime,
-  call: dict,
-  value: any,
-) -> EscalationReceipt? {
-  const session_id = __llm_call_session_id(call)
-  if !session_id {
-    return nil
-  }
-  const output_tokens = __response_output_token_count(value)
-  if output_tokens <= 0 || !__response_has_real_content(value) {
-    return nil
-  }
-  const route = __served_route(call, value)
-  const attribution = burin_verification_escalation_attribution(runtime, session_id, route)
-  if !(attribution?.escalated ?? false) || !(attribution?.attributed_ok ?? false) {
-    return nil
-  }
-  const intent = verification_escalation_intent_receipt_for_session(runtime, session_id)
-  const convergence = intent?.convergence ?? {status: "served", verification_green: false}
-  const iteration = to_int(call?.turn?.iteration)
-  const attempt = to_int(call?.turn?.attempt)
-  return require_escalation_receipt(
-    (intent ?? {})
-      + {
-        schema: "burin.escalation_receipt.v1",
-        receipt_kind: "verification_escalation_served",
-        status: "served",
-        session_id: session_id,
-        provider: route.provider,
-        model: route.model,
-        to_model: intent?.to_model ?? attribution?.target ?? route,
-        served: true,
-        smart_model_served: true,
-        served_output_tokens: output_tokens,
-        output_tokens: output_tokens,
-        served_model: {
-          provider: route.provider,
-          model: route.model,
-          output_tokens: output_tokens,
-          content: true,
-          tool_call_count: len(__response_tool_calls(value)),
-          iteration: iteration,
-          attempt: attempt,
-        },
-        source: "provider_call_response",
-        convergence: convergence
-          + {smart_model_served: true},
-      },
-    "invalid served escalation receipt at production",
-  )
-}
-
-fn __emit_escalation_served_receipt(
-  runtime: HarnessRuntime,
-  agent: HarnessAgent,
-  call: dict,
-  envelope: any,
-) -> nil {
-  if !(envelope?.ok ?? false) {
-    return nil
-  }
-  const receipt = burin_escalation_served_receipt_for_response(runtime, call, envelope?.value)
-  if receipt == nil {
-    return nil
-  }
-  const key = verification_escalation_served_receipt_store_key(receipt.session_id)
-  if runtime.store_get(key) != nil {
-    return nil
-  }
-  const emitted = try {
-    agent_emit_event(agent, receipt.session_id, "typed_checkpoint", receipt)
-  }
-  if is_ok(emitted) {
-    runtime.store_set(key, receipt)
-  }
-  return nil
 }
 
 /**
@@ -237,7 +102,6 @@ pub fn default_llm_caller(harness: Harness) -> LlmCaller {
   )
   return { call ->
     const envelope = caller(call)
-    __emit_escalation_served_receipt(harness.runtime, harness.agent, call, envelope)
     __emit_provider_attempts_receipt(harness.agent, call, envelope)
     return envelope
   }

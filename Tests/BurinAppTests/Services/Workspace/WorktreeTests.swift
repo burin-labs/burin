@@ -528,11 +528,25 @@ final class WorktreeLifecycleRunnerTests: XCTestCase {
         sourceRoot = tmpDir + "/source"
         try? FileManager.default.createDirectory(atPath: projectRoot, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(atPath: sourceRoot, withIntermediateDirectories: true)
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: projectRoot)
     }
 
     override func tearDown() {
+        WorkspaceTrustStore.shared.forget(projectRoot: projectRoot)
         try? FileManager.default.removeItem(atPath: tmpDir)
         super.tearDown()
+    }
+
+    /// As when the folder loses its trust after `run` has looked.
+    func testACommandEndsWithTheTrustOfItsFolder() throws {
+        WorkspaceTrustStore.shared.setTrustLevel(.untrusted, forProjectRoot: projectRoot)
+        let wait = WorktreeLifecycleCommand(id: "wait", label: "Wait", command: "sleep 20", timeoutSeconds: 20)
+        try WorktreeLifecyclePlanStore.write(WorktreeLifecyclePlan(setupCommands: [wait, wait]), projectRoot: projectRoot)
+
+        let result = WorktreeLifecycleRunner.runBlocking(phase: .setup, projectRoot: projectRoot)
+
+        XCTAssertEqual(result.receipts.map(\.output), [ProjectPrograms.needsTrustMessage])
+        XCTAssertLessThan(result.receipts.first?.durationSeconds ?? 20, 10)
     }
 
     func testRunnerExecutesSetupWithWorktreeEnvironment() throws {

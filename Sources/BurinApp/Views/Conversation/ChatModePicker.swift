@@ -10,13 +10,10 @@ struct ChatModePicker: View {
     let mode: ChatMode
     let onSelect: (ChatMode) -> Void
 
-    /// Research is a kind of asking, so Ask stands for both.
-    private var shownMode: ChatMode { mode == .research ? .ask : mode }
-
     var body: some View {
         Menu {
-            Picker("Mode", selection: Binding(get: { shownMode }, set: { onSelect($0) })) {
-                ForEach(ChatMode.visibleCases, id: \.self) { mode in
+            Picker("Mode", selection: Binding(get: { mode }, set: { onSelect($0) })) {
+                ForEach(ChatMode.allCases, id: \.self) { mode in
                     Label(mode.displayName, systemImage: mode.icon)
                         .help(mode.description)
                         .tag(mode)
@@ -26,8 +23,8 @@ struct ChatModePicker: View {
             .labelsHidden()
         } label: {
             HStack(spacing: BurinSpacing.xs) {
-                Image(systemName: shownMode.icon)
-                Text(shownMode.displayName)
+                Image(systemName: mode.icon)
+                Text(mode.displayName)
                 Image(systemName: "chevron.down")
                     .font(.burin(BurinFontSize.micro, weight: .medium))
             }
@@ -37,10 +34,10 @@ struct ChatModePicker: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(shownMode.description)
+        .help(mode.description)
         .accessibilityLabel("Mode")
-        .accessibilityValue(shownMode.displayName)
-        .accessibilityHint(shownMode.description)
+        .accessibilityValue(mode.displayName)
+        .accessibilityHint(mode.description)
         .accessibilityIdentifier("chat-mode-picker")
     }
 }

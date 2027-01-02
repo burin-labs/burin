@@ -83,3 +83,22 @@ public enum BundleProjection {
         ).isEmpty
     }
 }
+
+/// The resource folders this process has found complete. The check asks the
+/// disk about every bundled file, so its good answer is kept. A missing file
+/// is never remembered: a repaired installation counts at the next start.
+final class CompleteBundles: Sendable {
+    static let shared = CompleteBundles()
+
+    private let roots = MutexBox<Set<String>>(initialState: [])
+
+    func contains(resourceRoot: URL, fileManager: FileManager) -> Bool {
+        let root = resourceRoot.path
+        if roots.withLock({ $0.contains(root) }) { return true }
+        guard BundleProjection.isComplete(resourceRoot: resourceRoot, fileManager: fileManager) else {
+            return false
+        }
+        roots.withLock { _ = $0.insert(root) }
+        return true
+    }
+}

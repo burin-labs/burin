@@ -10,15 +10,6 @@ pub struct ProjectFileIndexEntry {
   path: string
 }
 
-/** One exact symbol-index match used by deterministic collision checks. */
-pub struct ProjectSymbolMatch {
-  name: string
-  file_path: string
-  line: int
-  kind: string
-  signature: string
-}
-
 /** One host-ranked symbol fact used by directory-affinity scoring. */
 pub struct RankedProjectSymbol {
   file_path: string
@@ -64,27 +55,6 @@ fn normalize_project_file_index(value: any) -> list<ProjectFileIndexEntry> {
     entries = entries + [entry]
   }
   return entries
-}
-
-fn normalize_project_symbol_match(value: any) -> ProjectSymbolMatch? {
-  guard type_of(value) == "dict" else {
-    return nil
-  }
-  const name = required_project_fact_string(value?.name)
-  const file_path = required_project_fact_string(value?.file_path ?? value?.path)
-  const line = to_int(value?.line)
-  const kind = required_project_fact_string(value?.kind)
-  const signature = to_string(value?.signature ?? "")
-  guard name && file_path && line != nil && line > 0 && kind else {
-    return nil
-  }
-  return ProjectSymbolMatch {
-    name: name,
-    file_path: file_path,
-    line: line,
-    kind: kind,
-    signature: signature,
-  }
 }
 
 fn normalize_ranked_project_symbol(value: any) -> RankedProjectSymbol? {
@@ -147,35 +117,6 @@ pub fn host_parallel_read(paths: list) -> dict<string, unknown> {
     {}
   }
   return preread_payloads_from_host(raw)
-}
-
-/** Find a symbol by exact name in the project symbol index. */
-pub fn host_find_symbol(symbol: string) -> list<ProjectSymbolMatch> {
-  guard symbol else {
-    return []
-  }
-  let matches: list<ProjectSymbolMatch> = []
-  const index_result = try {
-    host_call("project.symbol_index", {}) ?? []
-  } catch {
-    []
-  }
-  if type_of(index_result) != "list" {
-    return []
-  }
-  for raw in index_result {
-    const entry = normalize_project_symbol_match(raw)
-    if entry == nil {
-      continue
-    }
-    if entry.name == symbol {
-      matches = matches + [entry]
-      if len(matches) >= 5 {
-        return matches
-      }
-    }
-  }
-  return matches
 }
 
 /** Rank project symbols against a task using the host's symbol relevance scorer. */

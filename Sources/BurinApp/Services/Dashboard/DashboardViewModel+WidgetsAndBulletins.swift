@@ -27,8 +27,6 @@ extension DashboardViewModel {
     ) throws -> DashboardWidgetRef {
         let widgetID = draft.widgetID.trimmedForDashboard
         let manifestURL = try store.widgetManifestURL(widgetID: widgetID)
-        let bundleRoot = manifestURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: bundleRoot, withIntermediateDirectories: true)
         let existing = try? DashboardWidgetManifestLoader.loadFromBundle(at: manifestURL)
 
         let source = DashboardWidgetSource.inlineHTML(draft.widgetHTML)
@@ -70,7 +68,7 @@ extension DashboardViewModel {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(manifest).write(to: manifestURL, options: .atomic)
+        try store.saveWidgetManifest(encoder.encode(manifest), widgetID: widgetID)
 
         return DashboardWidgetRef(
             id: widgetID,

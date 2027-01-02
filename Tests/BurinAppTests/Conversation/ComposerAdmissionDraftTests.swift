@@ -23,6 +23,8 @@ final class ComposerAdmissionDraftTests: XCTestCase {
                 let command = blocked ? "echo automation-blocked >&2; exit 2" : "/usr/bin/true"
                 let config = ["hooks": ["UserPromptSubmit": [["hooks": [["type": "command", "command": command]]]]]]
                 try JSONSerialization.data(withJSONObject: config).write(to: settings)
+                WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root)
+                defer { WorkspaceTrustStore.shared.forget(projectRoot: root) }
                 HooksService.shared.loadHooks(projectRoot: root, workspaceTrust: .trusted)
                 HooksService.shared.resetTelemetry()
                 let prompt = "Automation follow-up \(UUID().uuidString)"

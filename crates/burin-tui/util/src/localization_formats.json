@@ -303,7 +303,7 @@
   "Hit the ${cap:.2} session cost cap, ${spent_usd:.2} spent",
   "Hit the {cap}-token session cap, ${spent_usd:.2} spent",
   "Ignored {} invalid metadata file(s).",
-  "Imported harnpack {} v{}, workflow {} v{}, status {}, run {}, {}/{} nodes executed. Receipt saved to {}.{}",
+  "Imported harnpack {} v{}, workflow {} v{}. Its steps were not run. Receipt saved to {}.{}",
   "Invalid code-block number {raw:?}; use /copy code or /copy code <n>.",
   "Invalid session id '{session_id}'. Use a single canonical session id.",
   "Invalid spend cap '{cost_text}'. Use e.g. /limit $1.50.",

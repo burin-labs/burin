@@ -7,6 +7,7 @@ import {
 } from "../lib/context/path-blurbs"
 import { git_inventory } from "../lib/context/workspace-inventory"
 import { text_to_show } from "../lib/host/file-access"
+import { host_folder_trusted } from "../lib/host/process"
 import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
 import { host_project_root, host_resolve_workspace_path } from "../lib/host/workspace"
 import { AutoModelRoute, resolve_auto_model_route_live } from "../lib/runtime/auto-model-ladder"
@@ -18,9 +19,15 @@ import { prepare_one_shot } from "../lib/runtime/one-shot"
 // in the same exact-path Harn namespace as the deterministic pass.
 import {
   allowed_path,
+  caption_source,
+  caption_to_send,
   current_path_blurb_hash,
   directory_blurb_evidence,
+  folder_entries,
+  ignore_rules_known,
   ignored_paths,
+  nested_repository,
+  paths_to_send,
   refresh_repo_path_blurbs,
 } from "path-blurbs"
 
@@ -428,6 +435,8 @@ pub fn next_background_path_blurb_batch(
     cursor: "${last?.kind}:${last?.path}",
     more_work: stop < len(queue),
     phase: phase,
+    // Earlier pages of this walk, and their captions, went to another run.
+    resumed: start > 0 || phase != "discovery",
     queue: if phase == "discovery" {
       []
     } else {
@@ -473,6 +482,7 @@ fn prioritized_paths(
     scan_epoch: batch?.scan_epoch ?? "",
     phase: batch?.phase ?? "discovery",
     queue: batch?.queue ?? [],
+    resumed: batch?.resumed ?? false,
   }
 }
 
@@ -485,46 +495,60 @@ fn parent_folder(path: string) -> string {
   }
 }
 
-fn parent_caption(harness: Harness, path: string) -> string {
+fn parent_record(harness: Harness, path: string) -> dict? {
   const parent = parent_folder(path)
-  const record = path_blurb_record(harness.project, parent, "dir")
+  return path_blurb_record(harness.project, parent, "dir")
     ?? if parent == "." {
       repo_path_blurb(harness, parent, "dir")
     } else {
       nil
     }
-  return to_string(record?.blurb ?? "")
 }
 
-fn file_identity_evidence(harness: Harness, path: string) -> string {
-  const name_parts = path.split("/")
-  const name = to_string(name_parts[len(name_parts) - 1] ?? path)
-  const parent = parent_folder(path)
-  let lines = ["Repository path: ${path}", "Filename: ${name}"]
-  const caption = parent_caption(harness, path)
+fn parent_caption(harness: Harness, path: string) -> string {
+  return to_string(parent_record(harness, path)?.blurb ?? "")
+}
+
+fn parent_caption_to_send(harness: Harness, path: string, sendable: dict) -> string {
+  const record = parent_record(harness, path)
+  return caption_to_send(record, record?.blurb, sendable)
+}
+
+/** Every path that a request about one of these items can name or quote. */
+fn mentioned_paths(harness: Harness, requested: list) -> list<string> {
+  let paths: list<string> = []
+  for request in requested {
+    const path = path_blurb_normalize(to_string(request?.path ?? ""))
+    const entries = folder_entries(harness, request?.kind == "dir" ? path : parent_folder(path))
+    paths = paths + [path, caption_source(parent_record(harness, path))] + entries
+    // A file's caption quotes the file itself, a folder's quotes a file in it.
+    for entry in entries {
+      if !nested_repository(harness, entry) {
+        paths = paths + [caption_source(path_blurb_record(harness.project, entry, "dir"))]
+      }
+    }
+  }
+  return paths
+}
+
+fn file_identity_evidence(harness: Harness, path: string, sendable: dict) -> string {
+  let lines = ["Repository path: ${path}", "Filename: ${basename(path)}"]
+  const caption = parent_caption_to_send(harness, path, sendable)
   if caption {
     lines = lines + ["Parent folder caption: ${caption}"]
   }
-  const parent_absolute = host_resolve_workspace_path(harness, parent)
-  const siblings = try {
-    harness.fs.list_dir(parent_absolute) ?? []
-  } catch {
-    []
-  }
-  let nearby: list = []
-  for sibling in siblings.sorted()[:24] {
-    const sibling_name = to_string(sibling)
-    if sibling_name != name && allowed_path("${parent}/${sibling_name}") {
-      nearby = nearby + [sibling_name]
-    }
-  }
+  const nearby = folder_entries(harness, parent_folder(path)).filter(
+    { sibling -> sibling != path && (sendable[sibling] ?? false) },
+  )
+    .map({ sibling -> basename(sibling) })
+    .to_list()
   if len(nearby) > 0 {
     lines = lines + ["Nearby sibling names: ${join(nearby[:12], ", ")}"]
   }
   return join(lines, "\n")
 }
 
-fn file_evidence(harness: Harness, path: string) -> string {
+fn file_evidence(harness: Harness, path: string, sendable: dict) -> string {
   const absolute = host_resolve_workspace_path(harness, path)
   const stat = try {
     harness.fs.stat(absolute)
@@ -551,39 +575,32 @@ fn file_evidence(harness: Harness, path: string) -> string {
   ]
     .any({ suffix -> lower.ends_with(suffix) })
   if binary_asset || !(stat?.is_file ?? false) || (to_int(stat?.size) ?? 0) > 65536 {
-    return file_identity_evidence(harness, path)
+    return file_identity_evidence(harness, path, sendable)
   }
   const text = text_to_show(harness, path)
   return if text.trim() {
     text[:2200]
   } else {
-    file_identity_evidence(harness, path)
+    file_identity_evidence(harness, path, sendable)
   }
 }
 
-fn evidence_for(harness: Harness, path: string, kind: string, top_down: bool = false) -> string {
+fn evidence_for(
+  harness: Harness,
+  path: string,
+  kind: string,
+  sendable: dict,
+  top_down: bool = false,
+) -> string {
   let context = ""
   if kind == "dir" {
-    context = directory_blurb_evidence(harness, path)
+    context = directory_blurb_evidence(harness, path, sendable)
   } else {
-    context = file_evidence(harness, path)
+    context = file_evidence(harness, path, sendable)
   }
-  if !top_down {
-    return context
-  }
-  const parent = if path.contains("/") {
-    path[0:len(path) - len(path.split("/")[len(path.split("/")) - 1]) - 1]
-  } else {
-    "."
-  }
-  const parent_record = path_blurb_record(harness.project, parent, "dir")
-    ?? if parent == "." {
-      repo_path_blurb(harness, parent, "dir")
-    } else {
-      nil
-    }
-  if parent_record?.blurb {
-    return "Parent folder (${parent}): ${parent_record.blurb}\n\nCurrent item evidence:\n${context}"
+  const caption = top_down ? parent_caption_to_send(harness, path, sendable) : ""
+  if caption {
+    return "Parent folder (${parent_folder(path)}): ${caption}\n\nCurrent item evidence:\n${context}"
   }
   return context
 }
@@ -610,43 +627,60 @@ fn clean_model_blurb(raw: string) -> string {
   return blurb
 }
 
-fn invoke_file_blurb(harness: Harness, prompt: string, options: dict, is_local: bool) -> dict {
-  const envelope = try {
-    cached_structured_call(
-      harness,
-      prompt,
-      BLURB_SCHEMA,
-      with_call_role(options, FILE_BLURB_CALL_ROLE),
-    )
-  } catch {
-    {ok: false}
+/**
+ * Ask for one caption, again when the answer is no caption. Trust can end at any
+ * time, so each request asks for it first; the call itself repeats nothing.
+ */
+fn invoke_file_blurb(
+  harness: Harness,
+  root: string,
+  prompt: string,
+  options: dict,
+  is_local: bool,
+) -> dict {
+  let result = {
+    ok: false,
+    blurb: "",
+    requests: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+    cost_usd: 0.0,
+    accounting_complete: true,
   }
-  const usage = envelope?.usage ?? {}
-  const blurb = clean_model_blurb(envelope?.value?.blurb ?? "")
-  return {
-    ok: (envelope?.ok ?? false) && blurb,
-    blurb: blurb,
-    input_tokens: to_int(usage?.input_tokens) ?? 0,
-    output_tokens: to_int(usage?.output_tokens) ?? 0,
-    cost_usd: to_float(usage?.cost_usd) ?? 0.0,
-    accounting_complete: is_local
-      || (usage?.accounting_status == "reported" && usage?.cost_usd != nil),
+  while !result.ok && result.requests < 3 && host_folder_trusted(root) {
+    const envelope = try {
+      cached_structured_call(
+        harness,
+        prompt,
+        BLURB_SCHEMA,
+        with_call_role(options, FILE_BLURB_CALL_ROLE)
+          + {schema_retries: 0, repair: {enabled: false}},
+      )
+    } catch {
+      {ok: false}
+    }
+    const usage = envelope?.usage ?? {}
+    const answered = to_int(usage?.output_tokens) ?? 0
+    const blurb = clean_model_blurb(envelope?.value?.blurb ?? "")
+    result = {
+      ok: (envelope?.ok ?? false) && blurb != "",
+      blurb: blurb,
+      requests: result.requests + 1,
+      input_tokens: result.input_tokens + (to_int(usage?.input_tokens) ?? 0),
+      output_tokens: result.output_tokens + answered,
+      cost_usd: result.cost_usd + (to_float(usage?.cost_usd) ?? 0.0),
+      accounting_complete: result.accounting_complete
+        && (is_local || (usage?.accounting_status == "reported" && usage?.cost_usd != nil)),
+    }
+    if answered == 0 {
+      break
+    }
   }
+  return result
 }
 
 fn route_is_local(route: AutoModelRoute?) -> bool {
   return route?.is_local ?? false
-}
-
-fn candidate_paths(requested: list) -> list {
-  let paths: list = []
-  for request in requested {
-    const path = path_blurb_normalize(to_string(request?.path ?? ""))
-    if allowed_path(path) {
-      paths = paths + [path]
-    }
-  }
-  return paths
 }
 
 fn needs_model(project: HarnessProject, path: string, kind: string, hash: string) -> bool {
@@ -743,8 +777,12 @@ pub fn fill_model_path_blurbs_with_route(
   input: dict,
   route_override: AutoModelRoute?,
 ) -> dict {
-  const policy = file_blurb_policy(input)
   const root = host_project_root(harness)
+  const settings = input?.settings ?? {}
+  const repository_above = input?.repository_above
+  const may_send = settings?.enabled == true && host_folder_trusted(root)
+    && ignore_rules_known(harness, root, repository_above)
+  const policy = file_blurb_policy(input + {settings: settings + {enabled: may_send}})
   const max_paths = max(1, min(to_int(input?.max_paths) ?? 128, 128))
   const background = input?.background ?? false
   const visible = if background {
@@ -785,13 +823,21 @@ pub fn fill_model_path_blurbs_with_route(
   const inventory_snapshot = selection?.inventory_snapshot ?? []
   const scan_epoch = to_string(selection?.scan_epoch ?? "")
   const scan_phase = to_string(selection?.phase ?? "discovery")
+  const resumed = selection?.resumed ?? false
   const scan_queue = selection?.queue ?? []
-  const repo = refresh_repo_path_blurbs(harness, requested)
-  if !(repo?.ok ?? false) {
-    return {ok: false, reason: "repository_unavailable", attempted: 0, records: repo?.records ?? []}
+  // Both steps below need to know what Git ignores. Ask once, for all names.
+  const ignore = if can_infer {
+    ignored_paths(
+      harness,
+      root,
+      mentioned_paths(harness, requested).filter({ path -> allowed_path(path) }).to_list(),
+      repository_above != false,
+    )
+  } else {
+    nil
   }
-  const ignore = ignored_paths(harness, root, candidate_paths(requested))
-  if !(ignore?.ok ?? false) {
+  const repo = refresh_repo_path_blurbs(harness, requested, ignore)
+  if !(repo?.ok ?? false) {
     return {ok: false, reason: "repository_unavailable", attempted: 0, records: repo?.records ?? []}
   }
   if background && scan_phase != "discovery" && !can_infer {
@@ -838,6 +884,7 @@ pub fn fill_model_path_blurbs_with_route(
         "visible"
       },
       more_work: background && more_work,
+      resumed: resumed,
       cursor: scan_cursor,
       records: repo?.records ?? [],
       usage: {
@@ -872,6 +919,7 @@ pub fn fill_model_path_blurbs_with_route(
           visible: len(visible),
           priority: "breadth_first",
           more_work: more_work,
+          resumed: resumed,
           cursor: scan_cursor,
           records: repo?.records ?? [],
           usage: {
@@ -894,6 +942,17 @@ pub fn fill_model_path_blurbs_with_route(
     }
     return {ok: false, reason: "model_unavailable", attempted: 0, records: repo?.records ?? []}
   }
+  const check = paths_to_send(
+    harness,
+    root,
+    mentioned_paths(harness, requested),
+    repository_above != false,
+    ignore,
+  )
+  if !check.ok {
+    return {ok: false, reason: "repository_unavailable", attempted: 0, records: repo?.records ?? []}
+  }
+  const sendable: dict = check.paths
   const options = model_options(harness, route)
   let records: list = repo?.records ?? []
   let attempted = 0
@@ -915,8 +974,7 @@ pub fn fill_model_path_blurbs_with_route(
     const path = path_blurb_normalize(to_string(request?.path ?? ""))
     const kind = to_string(request?.kind ?? "")
     const key = "${kind}:${path}"
-    if seen[key] || !allowed_path(path) || (kind != "file" && kind != "dir")
-      || ignore?.ignored?.[path] {
+    if seen[key] || (kind != "file" && kind != "dir") || !(sendable[path] ?? false) {
       continue
     }
     seen[key] = true
@@ -933,7 +991,7 @@ pub fn fill_model_path_blurbs_with_route(
     } else {
       ""
     }
-    const evidence = evidence_for(harness, path, kind, prior_parent_blurb != "")
+    const evidence = evidence_for(harness, path, kind, sendable, prior_parent_blurb != "")
     if !evidence {
       continue
     }
@@ -941,8 +999,8 @@ pub fn fill_model_path_blurbs_with_route(
       "@prompts/infra/file-blurb.harn.prompt",
       {path: path, kind: kind, context: evidence},
     )
-    attempted = attempted + 1
-    const outcome = invoke_file_blurb(harness, prompt, options, route_is_local(route))
+    const outcome = invoke_file_blurb(harness, root, prompt, options, route_is_local(route))
+    attempted = attempted + min(outcome.requests, 1)
     input_tokens = input_tokens + (outcome?.input_tokens ?? 0)
     output_tokens = output_tokens + (outcome?.output_tokens ?? 0)
     cost_usd = cost_usd + (outcome?.cost_usd ?? 0.0)
@@ -997,7 +1055,7 @@ pub fn fill_model_path_blurbs_with_route(
   for request in breadth_first(reconciliation_requests) {
     const path = path_blurb_normalize(to_string(request?.path ?? ""))
     const kind = to_string(request?.kind ?? "")
-    if !allowed_path(path) {
+    if !(sendable[path] ?? false) {
       continue
     }
     const key = "${kind}:${path}"
@@ -1014,7 +1072,7 @@ pub fn fill_model_path_blurbs_with_route(
       && current?.parent_blurb_hash == parent_hash {
       continue
     }
-    const parent_context = evidence_for(harness, path, kind, true)
+    const parent_context = evidence_for(harness, path, kind, sendable, true)
     if !parent_context || attempted >= max_paths {
       continue
     }
@@ -1022,8 +1080,8 @@ pub fn fill_model_path_blurbs_with_route(
       "@prompts/infra/file-blurb.harn.prompt",
       {path: path, kind: kind, context: parent_context},
     )
-    attempted = attempted + 1
-    const outcome = invoke_file_blurb(harness, prompt, options, route_is_local(route))
+    const outcome = invoke_file_blurb(harness, root, prompt, options, route_is_local(route))
+    attempted = attempted + min(outcome.requests, 1)
     input_tokens = input_tokens + (outcome?.input_tokens ?? 0)
     output_tokens = output_tokens + (outcome?.output_tokens ?? 0)
     cost_usd = cost_usd + (outcome?.cost_usd ?? 0.0)
@@ -1113,6 +1171,7 @@ pub fn fill_model_path_blurbs_with_route(
     more_work: background && ((continuation?.more_work ?? false) || had_stale_result)
       && !had_model_failure,
     retry_pending: background && had_model_failure,
+    resumed: resumed,
     records: records,
     usage: {
       provider: route.provider ?? "selected",

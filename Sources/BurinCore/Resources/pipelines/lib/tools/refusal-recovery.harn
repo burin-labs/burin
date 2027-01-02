@@ -20,7 +20,7 @@
 //     command-risk scanner refuses, appended to the refusal.
 import { host_process_exec } from "../host/process"
 import { shell_words } from "../lang/runtime"
-import { command_policy_shell_segments } from "./shell-segments"
+import { command_policy_shell_segments, words_past_wrappers } from "./shell-segments"
 
 const NEW_COMMIT_RECOVERY: string =
   "Add a new commit on top instead: make the change, run `git commit` (not `--amend`), then `git push` normally. If the push is refused because the remote moved, run `git pull --no-rebase` and push again."
@@ -42,12 +42,6 @@ fn resolve_dir(dir: string, path: string) -> string {
   return path_join(dir, path)
 }
 
-// Words that run the word after them as the command.
-const COMMAND_WRAPPERS: list<string> = ["command", "exec", "env", "nohup", "time"]
-
-// Wrapper options that take the next word as their value.
-const WRAPPER_OPTIONS_WITH_VALUE: list<string> = ["-u", "--unset", "-S", "--split-string", "-a"]
-
 // Options that name the repository git operates on, apart from `-C`.
 const REPOSITORY_OPTIONS: list<string> = ["--git-dir", "--work-tree"]
 
@@ -57,33 +51,12 @@ const REPOSITORY_OPTIONS: list<string> = ["--git-dir", "--work-tree"]
  * simple command run from `dir`, or nil when it is not git. `-C <dir>` options
  * compose, as git applies them.
  */
-fn git_invocation(words: list<string>, dir: string) -> dict? {
-  let i = 0
-  // Skip leading `VAR=value` assignments and the wrappers that run the next
-  // word as the command (`command git`, `env -i X=1 git`, `exec git`), with
-  // their own options. A wrapper option that takes a value (`env -u NAME`)
-  // skips the value too.
-  let in_wrapper = false
-  while i < len(words) {
-    const word = to_string(words[i] ?? "")
-    if regex_match(r"^[A-Za-z_][A-Za-z0-9_]*=", word) != nil || COMMAND_WRAPPERS.contains(word) {
-      in_wrapper = in_wrapper || COMMAND_WRAPPERS.contains(word)
-      i = i + 1
-    } else if in_wrapper && word.starts_with("-") {
-      i = i
-        + if WRAPPER_OPTIONS_WITH_VALUE.contains(word) {
-          2
-        } else {
-          1
-        }
-    } else {
-      break
-    }
-  }
-  guard i < len(words) && basename(to_string(words[i] ?? "")) == "git" else {
+fn git_invocation(raw_words: list<string>, dir: string) -> dict? {
+  const words = words_past_wrappers(raw_words)
+  guard basename(words[0] ?? "") == "git" else {
     return nil
   }
-  i = i + 1
+  let i = 1
   let git_dir = dir
   let repository_args: list<string> = []
   // Global options before the subcommand: `-c k=v`, `-C dir`, `--git-dir=...`.

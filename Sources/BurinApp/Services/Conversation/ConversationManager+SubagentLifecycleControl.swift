@@ -33,7 +33,7 @@ extension ConversationManager {
         }
 
         let bridge = activeVMBridge
-        Task { [weak self, intent] in
+        answer(from: { () -> Bool in
             let messageId: String?
             do {
                 switch intent.kind {
@@ -58,11 +58,10 @@ extension ConversationManager {
             } catch {
                 messageId = nil
             }
-            let delivered = messageId != nil
-            await MainActor.run { [weak self] in
-                self?.appendSubagentLifecycleControlNotice(intent: intent, delivered: delivered)
-            }
-        }
+            return messageId != nil
+        }, show: { [weak self] delivered in
+            self?.appendSubagentLifecycleControlNotice(intent: intent, delivered: delivered)
+        })
     }
 
     private func forgetStaleSubagent(_ intent: SubagentLifecycleControlIntent) {

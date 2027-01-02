@@ -1,3 +1,5 @@
+import Foundation
+
 /// The call of a reply that is being carried out.
 ///
 /// It was accepted when it came in. It may then wait, for the main thread or for
@@ -13,4 +15,8 @@ enum HostRequest {
     /// Why the call may not go on; nil while it may.
     static var refusal: String? { isWanted?() == false ? stopped : nil }
     static let stopped = "The reply was stopped."
+
+    struct Stopped: LocalizedError {
+        var errorDescription: String? { stopped }
+    }
 }

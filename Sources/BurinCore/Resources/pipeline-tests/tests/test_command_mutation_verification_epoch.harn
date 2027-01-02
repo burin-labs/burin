@@ -74,7 +74,6 @@ fn evidence_after_host_check(harness: Harness, sid: string, mutation: dict?) -> 
       declared_command: "make test",
       project_command: "",
       host_run_verification: true,
-      max_change_credit: 0,
     },
     sid,
   )

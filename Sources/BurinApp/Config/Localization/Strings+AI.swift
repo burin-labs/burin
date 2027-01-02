@@ -68,7 +68,6 @@ extension L10n {
         static let deliverNever = String(localized: "Never")
         static let deliverNeverDetail = String(localized: "Kept in the transcript for your own record. The agent will not see it.")
         static let expires = String(localized: "Take it back if unread")
-        static let expiresHelp = String(localized: "Withdraw this note if the agent has not read it within the given number of turns.")
         static func expiresAfter(_ turns: Int) -> String {
             turns == 1 ? String(localized: "after one turn") : String(localized: "after \(turns) turns")
         }
@@ -191,6 +190,16 @@ extension L10n {
         static func noticeAccessibility(_ text: String) -> String {
             String(localized: "Notice: \(text)")
         }
+        static let goalMet = String(localized: "Goal met.")
+        static let goalPartlyMet = String(localized: "Goal partly met.")
+        static func goalPartlyMetCount(_ met: Int, of required: Int) -> String {
+            String(localized: "Goal partly met: \(met) of \(required) requirements.")
+        }
+        static let goalNotMet = String(localized: "Goal not met.")
+        static func goalNotMetCount(_ met: Int, of required: Int) -> String {
+            String(localized: "Goal not met: \(met) of \(required) requirements.")
+        }
+        static let goalUnclear = String(localized: "Burin could not tell whether the goal was met.")
         static func step(_ current: Int) -> String { String(localized: "Step \(current)") }
         static func fill(_ completed: Int, _ total: Int) -> String { String(localized: "Fill \(completed)/\(total)") }
         static func rejected(_ count: Int) -> String { String(localized: "\(count) rejected") }
@@ -224,7 +233,6 @@ extension L10n {
         static let title = String(localized: "Checkpoints")
         static let empty = String(localized: "No checkpoints yet")
         static let emptyHint = String(localized: "Checkpoints are created before agent edits")
-        static let restorePrompt = String(localized: "Restore?")
         static let yes = String(localized: "Yes")
         static let no = String(localized: "No")
         static let restore = String(localized: "Restore checkpoint")
@@ -241,7 +249,6 @@ extension L10n {
         static let renameChat = String(localized: "Rename chat")
         static let renameChatMenu = String(localized: "Rename chat...")
         static let switchConversation = String(localized: "Switch conversation")
-        static let continueChat = String(localized: "Continue")
         static let configureAPIKey = String(localized: "Configure API key in Settings")
     }
 
@@ -256,8 +263,6 @@ extension L10n {
         static let removeImage = String(localized: "Remove Image")
         static let exportConversation = String(localized: "Export conversation")
         static let clearConversation = String(localized: "Clear conversation")
-        static let chatModelPicker = String(localized: "Chat model picker")
-        static let exportConversationHint = String(localized: "Export the current conversation to a file")
         static let clearConversationHint = String(localized: "Clear all messages in the current conversation")
         static let removeAttachedResourceHint = String(localized: "Remove the attached MCP resource from this message")
         static let localModelCost = String(localized: "Free/local")
@@ -272,16 +277,13 @@ extension L10n {
         static let selectModel = String(localized: "Select AI Model")
         static let continueWhereLeftOff = String(localized: "Continue where you left off.")
         static let mcpResourceAttached = String(localized: "MCP Resource attached")
-        static let clearCompleted = String(localized: "Clear completed")
         static let placeholderNoFolder = String(localized: "Describe what you'd like to build…")
         static let newProjectFailed = String(localized: "Could not create the new project folder")
         static let placeholderNoKey = String(localized: "Configure API key in Settings...")
         static let placeholderAgent = String(localized: "Ask the agent to edit your code... (@ to attach files)")
-        static let placeholderResearch = String(localized: "Ask the agent to investigate your code...")
         static let placeholderPlan = String(localized: "Describe what you want to plan...")
         static let placeholderArchitect = String(localized: "Describe a design question or system to architect...")
         static let placeholderAsk = String(localized: "Ask a question about your code...")
-        static let autoModel = String(localized: "Auto (picks best model)")
         static let ollamaNotRunning = String(localized: "Ollama is not running. Install from ollama.com or run `ollama serve` in a terminal.")
         static let llamaServerNotRunning = String(
             localized: "The local llama-server is not running. Start it, or choose a different model."
@@ -338,11 +340,7 @@ extension L10n {
         static func sendMessage(_ hint: String) -> String {
             String(localized: "Send Message (\(hint))")
         }
-        static func resumeChat(_ title: String) -> String {
-            String(localized: "Resume: \(title)")
-        }
         static let pairProgram = String(localized: "Pair program")
-        static let pairProgramHint = String(localized: "Edit files yourself with AI guidance and review")
         static func tokenCount(_ count: String) -> String { String(localized: "\(count) tokens") }
         static func contextWindow(_ count: String) -> String { String(localized: "\(count) window") }
     }

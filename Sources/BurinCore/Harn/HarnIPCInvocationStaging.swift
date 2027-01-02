@@ -121,68 +121,21 @@ enum HarnIPCInvocationStaging {
     private static func prepareBaseDirectory(projectRoot: String) -> BaseDirectory? {
         let inProject = !projectRoot.isEmpty
             && WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot)
-        let burinDirectory: URL
-        if inProject {
-            burinDirectory = URL(fileURLWithPath: projectRoot, isDirectory: true)
-                .standardizedFileURL.appendingPathComponent(".burin", isDirectory: true)
-        } else {
-            burinDirectory = URL(fileURLWithPath: BurinPlatformPaths.burinDirectory, isDirectory: true)
-        }
-        guard ensureRootDirectoryExists(burinDirectory.deletingLastPathComponent()) else {
-            return nil
-        }
-        let ipcDirectory = burinDirectory.appendingPathComponent("ipc", isDirectory: true)
-        var createdDirectories: [URL] = []
-        guard ensureDirectoryExists(burinDirectory, createdDirectories: &createdDirectories),
-              ensureDirectoryExists(ipcDirectory, createdDirectories: &createdDirectories) else {
-            removeDirectoriesIfEmpty(createdDirectories.reversed().map(\.path))
+        let root = inProject
+            ? URL(fileURLWithPath: projectRoot, isDirectory: true).standardizedFileURL.path
+            : BurinPlatformPaths.burinDirectory
+        let folders = inProject ? [".burin/ipc", ".burin"] : ["ipc"]
+        // Removed again after the call, if they were not there before.
+        let missing = folders.map { (root as NSString).appendingPathComponent($0) }
+            .filter { !FileManager.default.fileExists(atPath: $0) }
+        guard let folder = try? ProjectHousekeeping.makeFolder(folders[0], in: root, isBrief: true) else {
             return nil
         }
         return BaseDirectory(
-            url: ipcDirectory,
+            url: URL(fileURLWithPath: folder, isDirectory: true),
             needsOwnManifest: !inProject,
-            parentDirectoriesToRemoveIfEmpty: createdDirectories.reversed().map(\.path)
+            parentDirectoriesToRemoveIfEmpty: missing
         )
-    }
-
-    private static func ensureDirectoryExists(
-        _ url: URL,
-        createdDirectories: inout [URL]
-    ) -> Bool {
-        let fileManager = FileManager.default
-        var isDirectory = ObjCBool(false)
-        if fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) {
-            return isDirectory.boolValue
-        }
-        do {
-            try fileManager.createDirectory(at: url, withIntermediateDirectories: false)
-            createdDirectories.append(url)
-            return true
-        } catch {
-            var existsAfterCreateRace = ObjCBool(false)
-            if fileManager.fileExists(atPath: url.path, isDirectory: &existsAfterCreateRace) {
-                return existsAfterCreateRace.boolValue
-            }
-            return false
-        }
-    }
-
-    private static func ensureRootDirectoryExists(_ url: URL) -> Bool {
-        let fileManager = FileManager.default
-        var isDirectory = ObjCBool(false)
-        if fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) {
-            return isDirectory.boolValue
-        }
-        do {
-            try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
-            return true
-        } catch {
-            var existsAfterCreateRace = ObjCBool(false)
-            if fileManager.fileExists(atPath: url.path, isDirectory: &existsAfterCreateRace) {
-                return existsAfterCreateRace.boolValue
-            }
-            return false
-        }
     }
 
     fileprivate static func cleanup(files: HarnIPCInvocationFiles) {

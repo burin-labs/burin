@@ -12,14 +12,18 @@
 //! re-encode to PNG so the provider receives a real image file. File attaches
 //! ship the bytes verbatim with a sniffed media type.
 //!
-//! Vision gating mirrors the Swift `supportsVision` check: when the active
-//! Harn route does not advertise image prompt support (ACP
-//! `promptCapabilities.image`), attaching is a no-op with a warning so the
-//! user is never silently dropped (the degrade-gracefully requirement).
+//! A model that cannot see images never costs the person the image. It stays
+//! attached, one key switches to a model that can see it, and nothing is sent
+//! until then.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use burin_tui_engine::AcpClientTransport;
+use burin_tui_host::ProviderCredentialStore;
+use burin_tui_util::model_catalog::{ModelPickerAvailability, ProviderCatalog};
+use burin_tui_util::provider_env::DurableCredentialSource;
 
 use crate::core::app::App;
 
@@ -28,14 +32,10 @@ use crate::core::app::App;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Read the OS clipboard, and if it holds an image, attach it to the composer
-/// (re-encoded to PNG). Sets a status notice describing the outcome. A no-op
-/// (with a warning) when the active model lacks vision support.
-pub(in crate::core) fn attach_clipboard_image(app: &mut App) {
-    if warn_if_no_vision(app) {
-        return;
-    }
+/// (re-encoded to PNG). Sets a status notice describing the outcome.
+pub(in crate::core) fn attach_clipboard_image(app: &mut App, transport: &dyn AcpClientTransport) {
     match read_clipboard_png() {
-        Ok(Some(png)) => attach_bytes(app, "image/png", &png, "clipboard"),
+        Ok(Some(png)) => attach_bytes(app, transport, "image/png", &png, "clipboard"),
         Ok(None) => {
             app.set_ui_notice_sticky(Some(
                 "No image on the clipboard. Copy a screenshot, then press Ctrl+V.".to_string(),
@@ -46,15 +46,11 @@ pub(in crate::core) fn attach_clipboard_image(app: &mut App) {
 }
 
 /// Attach an image file from disk to the composer. Sets a status notice
-/// describing the outcome. A no-op (with a warning) when the active model lacks
-/// vision support.
-pub(crate) fn attach_image_file(app: &mut App, raw_path: &str) {
+/// describing the outcome.
+pub(crate) fn attach_image_file(app: &mut App, transport: &dyn AcpClientTransport, raw_path: &str) {
     let raw_path = raw_path.trim();
     if raw_path.is_empty() {
         app.set_ui_notice_sticky(Some("Usage: /image <path-to-image-file>".to_string()));
-        return;
-    }
-    if warn_if_no_vision(app) {
         return;
     }
     let path = resolve_path(&app.project_root, raw_path);
@@ -75,11 +71,17 @@ pub(crate) fn attach_image_file(app: &mut App, raw_path: &str) {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| raw_path.to_string());
-    attach_bytes(app, mime, &bytes, &name);
+    attach_bytes(app, transport, mime, &bytes, &name);
 }
 
 /// Encode `bytes` to base64 and push an attachment, enforcing the size cap.
-fn attach_bytes(app: &mut App, mime: &str, bytes: &[u8], source: &str) {
+fn attach_bytes(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+    mime: &str,
+    bytes: &[u8],
+    source: &str,
+) {
     if bytes.is_empty() {
         app.set_ui_notice_sticky(Some(format!("Image {source} is empty; nothing attached.")));
         return;
@@ -97,26 +99,86 @@ fn attach_bytes(app: &mut App, mime: &str, bytes: &[u8], source: &str) {
         .attach_image(mime, data_base64, bytes.len(), source);
     let count = app.composer.images().len();
     app.clear_follow_up_suggestions();
+    if images_need_another_model(app) {
+        offer_image_model(app, transport);
+        return;
+    }
     app.set_ui_notice(Some(format!(
         "Attached image from {source} ({}). {count} attached — type a message and press Enter.",
         burin_tui_util::format::format_bytes(bytes.len() as u64),
     )));
 }
 
-/// True (and sets a warning notice) when the active model lacks vision support,
-/// so callers can early-return. When the runtime never advertised prompt
-/// capabilities we *allow* the attach (treat unknown as capable) and let Harn
-/// degrade if needed — the warning is reserved for a confirmed no-vision route.
-fn warn_if_no_vision(app: &mut App) -> bool {
-    if app.image_input_supported {
-        return false;
+/// An image is attached and the current model is known not to see images.
+pub(in crate::core) fn images_need_another_model(app: &App) -> bool {
+    !app.image_input_supported && !app.composer.images().is_empty()
+}
+
+/// Say that the image is kept, and which key switches to a model that sees it.
+pub(in crate::core) fn offer_image_model(app: &mut App, transport: &dyn AcpClientTransport) {
+    let selection = app.host_session_controls.selected_model();
+    let current = match crate::view::selected_model_label(&app.project_root, &selection).name {
+        name if name.trim().is_empty() => {
+            burin_tui_util::localization::translate("The current model").to_string()
+        }
+        name => name,
+    };
+    app.set_ui_notice_sticky(Some(match image_model(app, transport) {
+        Some((_, label)) => burin_tui_util::localized_format!(
+            "{current} cannot see images. Your image is still attached. Press Ctrl+P to switch to {label}, or type /image remove.",
+            current = current,
+            label = label
+        ),
+        None => burin_tui_util::localized_format!(
+            "{current} cannot see images. Your image is still attached. Choose a model that can with /model, or type /image remove.",
+            current = current
+        ),
+    }));
+}
+
+/// Switch to the offered model. The message and its image stay in the box.
+pub(in crate::core) fn switch_to_image_model(app: &mut App, transport: &dyn AcpClientTransport) {
+    let Some((route, label)) = image_model(app, transport) else {
+        offer_image_model(app, transport);
+        return;
+    };
+    if let Err(error) = app.select_model(transport, &route, &label) {
+        app.set_ui_notice_sticky(Some(error));
     }
-    app.set_ui_notice_sticky(Some(
-        "The active model does not support image input. Switch to a vision-capable model \
-         (e.g. a Claude Sonnet or GPT-4o class model) before attaching images."
-            .to_string(),
-    ));
-    true
+}
+
+/// The model to offer: one that sees images and whose provider the person
+/// already has a key for. Their current provider comes first, then each
+/// provider's default model and the catalog's presets.
+fn image_model(app: &App, transport: &dyn AcpClientTransport) -> Option<(String, String)> {
+    let catalog = ProviderCatalog::load_for_project(&app.project_root)?;
+    let store = ProviderCredentialStore::default_durable_source();
+    let durable = store
+        .as_ref()
+        .map(|store| store as &dyn DurableCredentialSource);
+    let provider = app.host_session_controls.selected_model().provider;
+    let mut entries = catalog.picker_entries(&app.project_root, durable);
+    entries.retain(|entry| entry.availability == ModelPickerAvailability::ConfiguredHosted);
+    let providers: BTreeSet<&str> = entries.iter().map(|entry| &*entry.provider_id).collect();
+    let defaults: Vec<String> = providers
+        .into_iter()
+        .filter_map(|provider| catalog.default_model_for_provider(provider))
+        .map(|model| model.harn_selector())
+        .collect();
+    entries.sort_by_key(|entry| {
+        (
+            entry.provider_id != provider,
+            !defaults.contains(&entry.served_route),
+            !entry.is_preset,
+        )
+    });
+    entries
+        .into_iter()
+        .find(|entry| transport.selected_model_image_support(&entry.served_route) == Some(true))
+        .map(|entry| {
+            let label = format!("{} ({})", entry.label, entry.provider_display);
+            (entry.served_route, label)
+        })
 }
 
 /// Resolve a possibly-relative path against the project root.

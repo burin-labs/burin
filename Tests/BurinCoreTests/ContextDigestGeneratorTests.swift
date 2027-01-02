@@ -65,6 +65,10 @@ final class ContextDigestGeneratorTests: XCTestCase {
             withIntermediateDirectories: true
         )
         try "stale".write(to: stale, atomically: true, encoding: .utf8)
+        try ContextDigestManifest(
+            enrichmentContractVersion: DirectoryMetadataStore.currentEnrichmentContractVersion,
+            files: ["stale.md"]
+        ).save(projectRoot: root.path)
 
         var store = DirectoryMetadataStore()
         var metadata = DirectoryMetadata()
@@ -113,6 +117,7 @@ final class ContextDigestGeneratorTests: XCTestCase {
             synthesizer: StubContextDigestSynthesizer(result: .unavailable)
         )
         let existing = root.appendingPathComponent(".burin/context-digests/existing.md")
+        try FileManager.default.createDirectory(at: existing.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "last known good".write(to: existing, atomically: true, encoding: .utf8)
 
         let generated = await generator.generateContextDigests(
@@ -141,6 +146,7 @@ final class ContextDigestGeneratorTests: XCTestCase {
             language: "py",
             taskType: "tests",
             directory: "tests",
+            sourceDirectories: ["tests/unit", "tests/integration"],
             body: "# Create test file in tests/\n"
         )
         let generator = ContextDigestGenerator(
@@ -160,9 +166,110 @@ final class ContextDigestGeneratorTests: XCTestCase {
             "tests/unit"
         ])
         XCTAssertEqual(
-            manifest.currentArtifactFiles(for: store, digestNames: manifest.files),
+            manifest.currentArtifactFiles(for: store, digestNames: manifest.files, projectRoot: root.path),
             manifest.files
         )
+
+        try write("tests/unit/test_new.py", in: root, changed: Date().addingTimeInterval(60))
+        XCTAssertEqual(
+            manifest.currentArtifactFiles(for: store, digestNames: manifest.files, projectRoot: root.path),
+            []
+        )
+    }
+
+    func testAFileChangedAfterItsSummaryKeepsTheSummaryOutOfTheTurn() async throws {
+        let root = try await makeTwoFreshDigestProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func inTurn() -> [String] {
+            ContextDigestReminderBuilder.freshDigests(projectRoot: root.path).map(\.artifact.id)
+        }
+        let later = Date().addingTimeInterval(60)
+        XCTAssertEqual(inTurn(), ["source-src", "test-tests"])
+
+        // A page above the folders is not what the summaries are about.
+        try write("README.md", in: root, changed: later)
+        XCTAssertEqual(inTurn(), ["source-src", "test-tests"])
+
+        try write("src/main.py", in: root, changed: later)
+        XCTAssertEqual(inTurn(), ["test-tests"])
+        XCTAssertEqual(
+            ContextDigestInventory.capture(projectRoot: root.path, metadataStore: nil).freshNames,
+            [],
+            "without folder facts the lookup trusts all summaries or none"
+        )
+
+        // The manifest carries the build facts that every summary repeats.
+        try write("pyproject.toml", in: root, changed: later)
+        XCTAssertEqual(inTurn(), [])
+    }
+
+    func testOnlyVisibleFilesComingOrGoingHideASummary() async throws {
+        let root = try makeProjectRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let earlier = Date().addingTimeInterval(-60)
+        try write("src/main.py", in: root, changed: earlier)
+        try write("src/helper.py", in: root, changed: earlier)
+        let generator = ContextDigestGenerator(
+            projectRoot: root.path,
+            synthesizer: StubContextDigestSynthesizer(
+                result: .digests([sourceDigest(id: "source-src", directory: "src")])
+            )
+        )
+        _ = await generator.generateContextDigests(metadataStore: nil, behaviorNotes: [:], scanResult: nil)
+        func isInTurn() -> Bool {
+            !ContextDigestReminderBuilder.freshDigests(projectRoot: root.path).isEmpty
+        }
+
+        // Finder and a test run change the folder's date without an edit.
+        let later = Date().addingTimeInterval(60)
+        let source = root.appendingPathComponent("src")
+        try write("src/.DS_Store", in: root, changed: later)
+        try FileManager.default.createDirectory(
+            at: source.appendingPathComponent("__pycache__"),
+            withIntermediateDirectories: true
+        )
+        try write("src/__pycache__/main.pyc", in: root, changed: later)
+        try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: source.path)
+        XCTAssertTrue(isInTurn())
+
+        // A moved file keeps its own old date.
+        let helper = source.appendingPathComponent("helper.py")
+        let renamed = source.appendingPathComponent("renamed.py")
+        try FileManager.default.moveItem(at: helper, to: renamed)
+        XCTAssertFalse(isInTurn())
+        try FileManager.default.moveItem(at: renamed, to: helper)
+        XCTAssertTrue(isInTurn())
+
+        try FileManager.default.removeItem(at: helper)
+        XCTAssertFalse(isInTurn())
+    }
+
+    func testOneLookupReadsAFolderOnce() throws {
+        let root = try makeProjectRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folders = ContextDigestFolders(projectRoot: root.path)
+        XCTAssertEqual(folders.files(in: "src")?.map(\.name), [])
+        try write("src/main.py", in: root, changed: Date())
+
+        XCTAssertEqual(folders.files(in: "src")?.map(\.name), [], "the second question is answered from memory")
+        XCTAssertEqual(ContextDigestFolders(projectRoot: root.path).files(in: "src")?.map(\.name), ["main.py"])
+    }
+
+    func testASummaryIsAsOldAsTheScanItWasBuiltFrom() async throws {
+        let root = try makeProjectRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write("src/main.py", in: root, changed: Date().addingTimeInterval(-30))
+        let digest = sourceDigest(id: "source-src", directory: "src")
+        let generator = ContextDigestGenerator(
+            projectRoot: root.path,
+            synthesizer: StubContextDigestSynthesizer(result: .digests([digest]))
+        )
+        var scan = ScanResult.empty(projectRoot: root.path)
+        scan.project.lastScannedAt = Date().addingTimeInterval(-60)
+
+        _ = await generator.generateContextDigests(metadataStore: nil, behaviorNotes: [:], scanResult: scan)
+
+        XCTAssertTrue(ContextDigestReminderBuilder.freshDigests(projectRoot: root.path).isEmpty)
     }
 
     func testGeneratedDigestBuildsTypedContextArtifactReminder() async throws {
@@ -305,8 +412,19 @@ final class ContextDigestGeneratorTests: XCTestCase {
             "context-digest-tests-\(UUID().uuidString)",
             isDirectory: true
         )
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for folder in ["src", "tests/unit", "tests/integration"] {
+            try FileManager.default.createDirectory(
+                at: root.appendingPathComponent(folder),
+                withIntermediateDirectories: true
+            )
+        }
         return root
+    }
+
+    private func write(_ path: String, in root: URL, changed: Date) throws {
+        let file = root.appendingPathComponent(path)
+        try "changed\n".write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: changed], ofItemAtPath: file.path)
     }
 }
 

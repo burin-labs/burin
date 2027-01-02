@@ -9,7 +9,7 @@ pub mod list_picker;
 pub mod overlay;
 pub mod style;
 
-pub use list_picker::{ListPicker, PickerItem, DEFAULT_VISIBLE_WINDOW};
+pub use list_picker::{ListPicker, PickerItem};
 pub use overlay::{centered_rect, content_modal_rect, modal_block, render_modal};
 pub use style::{contrast_ratio, dim_style_with, relative_luminance};
 

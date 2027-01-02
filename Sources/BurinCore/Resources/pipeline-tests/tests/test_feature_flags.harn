@@ -90,7 +90,6 @@ pipeline test_tracked_defaults_ignore_caller_fallback_but_preserve_custom_flags(
       assert_eq(feature_variant(harness.env, "agent.baseline_verify", "on").variant, "off")
       assert_eq(feature_variant(harness.env, "agent.context_tier").variant, "learned")
       assert_eq(feature_variant(harness.env, "agent.digest_injection").variant, "budget")
-      assert_eq(feature_variant(harness.env, "agent.stop_policy", "").variant, "")
       assert_eq(feature_variant(harness.env, "tests.custom", "safe").variant, "safe")
       assert_eq(requested_overlay_flag_map(harness.env), {})
     },
