@@ -8,9 +8,6 @@ enum HarnSandboxExceptions {
         guard let range = path.range(of: "/Sources/", options: .backwards) else { return false }
         let site = String(path[range.lowerBound...].dropFirst())
         switch (site, sourceLine) {
-        case ("Sources/BurinCore/Identity/HarnDisclosureClient.swift", 118): return true
-        case ("Sources/BurinCore/Personas/OncallCaptainSupervision.swift", 253): return true
-        case ("Sources/BurinCore/Scanner/HarnHostlibScanner.swift", 48): return true
         case ("Sources/BurinCore/AgentContext/HarnWorkspaceGuidanceClient.swift", 126): return true
         default: return false
         }

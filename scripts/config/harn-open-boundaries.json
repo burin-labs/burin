@@ -146,14 +146,6 @@
       "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_skill_registry_from_host.harn"
     },
     {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/host/context.harn#host_get_preread_files:return",
-      "kind": "opaque_payload",
-      "returnType": "dict<string, unknown>",
-      "owner": "lib/host/context.harn",
-      "reason": "The session preread cache is keyed by project-relative paths and each value is an opaque host-owned cache payload; only the outer path map is owned here.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_host_fact_result_contracts.harn"
-    },
-    {
       "id": "Sources/BurinCore/Resources/pipelines/lib/host/env-profile.harn#EnvironmentConcurrencyGuard.environment:field",
       "kind": "keyed_map",
       "returnType": "dict<string, string>",

@@ -117,6 +117,27 @@ final class HarnpackImportFlowTests: XCTestCase {
         XCTAssertFalse(trustStore.isUnsignedAllowed(bundleId: "other-bundle"))
     }
 
+    func testThePackAndTheOpenFolderAreBothAskedAbout() throws {
+        func run(
+            preview: HarnpackImportFlow.PreviewProvider?, _ provider: HarnpackImportFlow.RunProvider?
+        ) throws -> String {
+            let outcome = try HarnpackImportFlow.execute(
+                bundlePath: "missing.harnpack", projectRoot: tempDir.path, trustStore: makeStore(),
+                previewProvider: preview, runProvider: provider, askForTrust: { _ in .allowOnce }
+            )
+            guard case .cancelled(let reason) = outcome else { return "ran" }
+            return reason
+        }
+        let needsTrust = "Trust this folder to run its code."
+        let preview: HarnpackImportFlow.PreviewProvider = { _, _ in Self.makePreview() }
+        XCTAssertTrue(try run(preview: nil, nil).contains(needsTrust))
+        XCTAssertTrue(try run(preview: preview, nil).contains(needsTrust), "allowing the pack does not trust the folder")
+
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: tempDir.path)
+        XCTAssertFalse(try run(preview: nil, nil).contains(needsTrust))
+        XCTAssertFalse(try run(preview: preview, nil).contains(needsTrust))
+    }
+
     func testUnsignedDenyAbortsAndDoesNotPersistOverride() throws {
         let trustStore = makeStore()
         let outcome = try HarnpackImportFlow.execute(

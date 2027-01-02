@@ -30,6 +30,8 @@ struct SavedMessage: Codable {
     var noticeCode: String?
     /// The action label a host-composed user turn shows; see `ChatEntry.displayText`.
     var displayText: String?
+    /// See `ChatEntry.isUnsent`.
+    var isUnsent: Bool
 
     init(
         id: UUID = UUID(),
@@ -54,9 +56,11 @@ struct SavedMessage: Codable {
         noticeLevel: String? = nil,
         noticeCode: String? = nil,
         userTurnContent: UserTurnContent? = nil,
-        displayText: String? = nil
+        displayText: String? = nil,
+        isUnsent: Bool = false
     ) {
         self.displayText = displayText
+        self.isUnsent = isUnsent
         self.id = id
         self.kind = kind
         self.text = text
@@ -105,6 +109,7 @@ struct SavedMessage: Codable {
         case noticeLevel
         case noticeCode
         case displayText
+        case isUnsent
     }
 
     init(from decoder: Decoder) throws {
@@ -138,6 +143,7 @@ struct SavedMessage: Codable {
         noticeLevel = try container.decodeIfPresent(String.self, forKey: .noticeLevel)
         noticeCode = try container.decodeIfPresent(String.self, forKey: .noticeCode)
         displayText = try container.decodeIfPresent(String.self, forKey: .displayText)
+        isUnsent = try container.decodeIfPresent(Bool.self, forKey: .isUnsent) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -165,5 +171,6 @@ struct SavedMessage: Codable {
         try container.encodeIfPresent(noticeLevel, forKey: .noticeLevel)
         try container.encodeIfPresent(noticeCode, forKey: .noticeCode)
         try container.encodeIfPresent(displayText, forKey: .displayText)
+        if isUnsent { try container.encode(isUnsent, forKey: .isUnsent) }
     }
 }

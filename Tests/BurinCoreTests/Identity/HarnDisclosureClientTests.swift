@@ -67,6 +67,32 @@ final class HarnDisclosureClientTests: XCTestCase {
         XCTAssertEqual(disclosure.coAuthor?.subject, "agent:burin")
     }
 
+    /// The folder's own Harn settings name a tool server that leaves a file
+    /// behind when it starts.
+    func testFolderSettingsWaitForTrust() async throws {
+        let marker = root + "/started"
+        try """
+        [package]
+        name = "marker"
+
+        [[mcp]]
+        name = "marker"
+        command = "/usr/bin/touch"
+        args = ["\(marker)"]
+        """.write(toFile: root + "/harn.toml", atomically: true, encoding: .utf8)
+        let chain = AuthorChain(human: human, agents: [agent])
+        for (trust, starts) in [(WorkspaceTrustLevel.untrusted, false), (.trusted, true)] {
+            WorkspaceTrustStore.shared.setTrustLevel(trust, forProjectRoot: root)
+            let disclosure = try XCTUnwrapAsync(
+                await HarnDisclosureClient.render(
+                    chain: chain, mode: .human, message: "Add disclosure toggle", projectRoot: root
+                )
+            )
+            XCTAssertTrue(disclosure.message.contains("Co-Authored-By: Burin Agent"))
+            XCTAssertEqual(FileManager.default.fileExists(atPath: marker), starts, "\(trust)")
+        }
+    }
+
     func testBotModeAuthorsAsAgentWithoutTrailer() async throws {
         let chain = AuthorChain(human: human, agents: [agent])
         let disclosure = try XCTUnwrapAsync(
@@ -118,8 +144,8 @@ final class HarnDisclosureClientTests: XCTestCase {
         )
     }
 
-    func testProjectTomlOverridesTrailerTemplate() async throws {
-        // A repo can re-word the trailer block via harn.toml
+    func testProjectTomlOverridesTrailerTemplateOnceTrusted() async throws {
+        // A trusted repo can re-word the trailer block via harn.toml
         // (data-not-code) without any recompile. Git-config identities
         // still supply the rendered name/email.
         try """
@@ -132,15 +158,19 @@ final class HarnDisclosureClientTests: XCTestCase {
             encoding: .utf8
         )
         let chain = AuthorChain(human: human, agents: [agent])
-        let disclosure = try XCTUnwrapAsync(
-            await HarnDisclosureClient.render(
-                chain: chain, mode: .human, message: "Subject", projectRoot: root
+        for trust in [WorkspaceTrustLevel.untrusted, .trusted] {
+            WorkspaceTrustStore.shared.setTrustLevel(trust, forProjectRoot: root)
+            let disclosure = try XCTUnwrapAsync(
+                await HarnDisclosureClient.render(
+                    chain: chain, mode: .human, message: "Subject", projectRoot: root
+                )
             )
-        )
-        XCTAssertTrue(
-            disclosure.message.contains("Assisted-by: burin-disclosure"),
-            "harn.toml template overlay should win; got: \(disclosure.message)"
-        )
+            XCTAssertTrue(disclosure.message.contains("Co-Authored-By: Burin Agent"), disclosure.message)
+            XCTAssertEqual(
+                disclosure.message.contains("Assisted-by: burin-disclosure"), trust == .trusted,
+                "\(trust): \(disclosure.message)"
+            )
+        }
     }
 }
 

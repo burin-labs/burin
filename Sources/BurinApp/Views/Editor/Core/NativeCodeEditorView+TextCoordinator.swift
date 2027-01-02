@@ -160,8 +160,13 @@ extension NativeCodeEditorView {
         var highlightGeneration: Int = 0
         var lastAppliedHighlightGeneration: Int = -1
         var lastHighlightedWorkRange: NSRange?
-        /// Cached hidden character ranges for the layout manager delegate to collapse.
-        var cachedHiddenRanges: [NSRange] = []
+        /// The folds of the current layout, which hides their characters.
+        var shownFolds: [EditorPlace.Fold] = [] {
+            didSet { cachedHiddenRanges = shownFolds.map(\.hidden) }
+        }
+        private(set) var cachedHiddenRanges: [NSRange] = []
+        /// Gets all fold ranges and the folded lines when an edit has moved them.
+        var onFoldsMoved: (([FoldRange], Set<Int>) -> Void)?
         /// Last-known caret/selection state for each agent cursor, keyed by
         /// peer id. Drawn by `cursorOverlay`; pruned by `cursorPruneTimer`
         /// when a cursor goes silent past `RemoteCursorOverlay.staleThreshold`.

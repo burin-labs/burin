@@ -10,14 +10,6 @@ enum SystemIntegrationDeepLink {
         makeURL(host: "open", queryItems: [URLQueryItem(name: "path", value: path)])
     }
 
-    static func openFile(path: String, projectPath: String? = nil) -> URL? {
-        var items = [URLQueryItem(name: "path", value: path)]
-        if let projectPath, !projectPath.isEmpty {
-            items.append(URLQueryItem(name: "project", value: projectPath))
-        }
-        return makeURL(host: "file", queryItems: items)
-    }
-
     static func openConversation(id: UUID, projectPath: String?) -> URL? {
         var items: [URLQueryItem] = []
         if let projectPath, !projectPath.isEmpty {
@@ -52,6 +44,7 @@ enum BurinLink: String, CaseIterable {
 }
 
 enum SystemIntegrationURLRouter {
+    /// For a file, see `FileLink`.
     static func action(for url: URL) -> SystemIntegrationAction? {
         guard url.scheme == "burin" else { return nil }
 
@@ -62,18 +55,6 @@ enum SystemIntegrationURLRouter {
                 return nil
             }
             return .openProject(path: path)
-
-        case "file", "open-file":
-            guard let path = queryValue(named: ["path", "file", "filePath"], in: url),
-                  !path.isEmpty else {
-                return nil
-            }
-            let fileURL = URL(fileURLWithPath: path)
-            let filePath = (fileURL.path as NSString).standardizingPath
-            let projectPath = queryValue(named: ["project", "projectPath"], in: url)
-                ?? BurinFileOpenResolver.projectRoot(containingFile: fileURL)
-                ?? (filePath as NSString).deletingLastPathComponent
-            return .openFile(path: filePath, projectPath: projectPath)
 
         case "task", "run", "agent":
             guard let prompt = queryValue(named: ["prompt", "text", "q"], in: url),
@@ -97,7 +78,7 @@ enum SystemIntegrationURLRouter {
         }
     }
 
-    private static func queryValue(named names: Set<String>, in url: URL) -> String? {
+    static func queryValue(named names: Set<String>, in url: URL) -> String? {
         URLComponents(url: url, resolvingAgainstBaseURL: false)?
             .queryItems?
             .first { names.contains($0.name) }?

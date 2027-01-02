@@ -298,7 +298,9 @@ extension ChatHistoryService {
         case .unavailable:
             conversations[index].messages = savedMessages(from: snapshot.nodes)
         }
-        conversations[index].messages = Self.carryingDisplayText(conversations[index].messages, from: previous)
+        conversations[index].messages = Self.carryingUnsent(
+            Self.carryingDisplayText(conversations[index].messages, from: previous), from: previous
+        )
         if SessionTitleNaming.isPlaceholder(conversations[index].title),
            let title = titleFromTimeline(snapshot.nodes) {
             conversations[index].title = title
@@ -327,6 +329,16 @@ extension ChatHistoryService {
             var labeled = message
             labeled.displayText = label
             return labeled
+        }
+    }
+
+    /// A message whose turn was refused is in no store, so reading the chat
+    /// again must not drop it.
+    static func carryingUnsent(_ messages: [SavedMessage], from previous: [SavedMessage]) -> [SavedMessage] {
+        let stored = Set(messages.map(\.id))
+        return previous.filter { $0.isUnsent && !stored.contains($0.id) }.reduce(into: messages) { messages, unsent in
+            let index = messages.firstIndex { $0.timestamp > unsent.timestamp } ?? messages.endIndex
+            messages.insert(unsent, at: index)
         }
     }
 
