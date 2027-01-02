@@ -218,7 +218,6 @@ struct SteeringControlPanel: View {
         case .revoking: return "revoking"
         case .delivered: return "delivered"
         case .failed: return "failed"
-        case .revoked: return "revoked"
         case .none: return "unknown"
         }
     }

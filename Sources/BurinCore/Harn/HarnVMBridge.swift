@@ -148,6 +148,7 @@ public final class HarnVMBridge: @unchecked Sendable {
     private var stdinClosed = false
     let turnAdmission = HarnTurnAdmission()
     private let preparedAgentInputs: HarnAgentLaunchInputs?
+    let launchedPrivacy = MutexBox<PrivacyProfile?>(initialState: nil)
     private var retired: Bool { turnAdmission.isRetired }
     private var launchedSessionPolicy: HarnSessionEnvironmentPolicy?
     let keepsRuntimeAlive: Bool
@@ -340,6 +341,7 @@ public final class HarnVMBridge: @unchecked Sendable {
         let sessionPolicy: HarnSessionEnvironmentPolicy
         if purpose == .agent {
             let inputs = try preparedAgentInputs ?? HarnAgentLaunchInputs(config: config)
+            launchedPrivacy.withLock { $0 = inputs.privacy }
             boundary = inputs.boundary
             hostEnvironment = inputs.environment
             sessionPolicy = inputs.sessionPolicy
@@ -424,8 +426,10 @@ public final class HarnVMBridge: @unchecked Sendable {
         // inserts its message, possibly in a later turn, so it takes no
         // deadline and never stands in for the turn's own request.
         let turnPrompt = method == ACPAgentMethod.sessionPrompt.rawValue && delivery == nil
-        let promptTurnID = turnPrompt ? turnAdmission.currentID : nil
-        if turnPrompt {
+        // A delivery has its own receipt, but shares the turn's Stop boundary.
+        let writesPrompt = turnPrompt || delivery != nil
+        let promptTurnID = writesPrompt ? turnAdmission.currentID : nil
+        if writesPrompt {
             guard let promptTurnID, turnAdmission.accepts(promptTurnID) else {
                 throw HarnVMError.cancelled
             }
@@ -912,6 +916,7 @@ extension HarnVMBridge {
                     try self.stdinPipe.fileHandleForWriting.write(contentsOf: data)
                 }
                 if let promptTurnID {
+                    guard !self.savedPrivacyTightened else { throw HarnVMError.cancelled }
                     try self.turnAdmission.perform(for: promptTurnID, write)
                 } else {
                     try write()

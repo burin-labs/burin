@@ -41,6 +41,7 @@ mod policy_store;
 mod session_inputs;
 mod skills;
 mod workspace_trust;
+pub use burin_tui_util::privacy_profile::PrivacyProfile;
 pub use permission::PermissionError;
 pub use policy_store::*;
 pub use workspace_trust::*;
@@ -84,6 +85,17 @@ enum InferenceReach {
     LocalOnly,
     HostedOpenWeight,
     AnyHosted,
+}
+
+#[uniffi::remote(Record)]
+struct PrivacyProfile {
+    inference_reach: InferenceReach,
+    allow_training_discounts: bool,
+}
+
+#[uniffi::export]
+pub fn privacy_tightened(saved: PrivacyProfile, launched: PrivacyProfile) -> bool {
+    saved.is_tighter_than(&launched)
 }
 
 #[uniffi::remote(Record)]

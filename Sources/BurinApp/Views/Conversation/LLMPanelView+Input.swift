@@ -73,11 +73,12 @@ extension LLMPanelView {
             guard case .message(let steeringText) = submission else { return }
 
             voiceDictation.stop(discardTranscript: true)
+            let typed = composer.typedMessage
             text = steeringText + mentionManager.buildAttachmentText()
             mentionManager.clearAttachments()
             inputText = ""
             mentionManager.isVisible = false
-            conversation.sendMessage(text)
+            conversation.sendMessage(text, typed: typed)
             return
         }
 

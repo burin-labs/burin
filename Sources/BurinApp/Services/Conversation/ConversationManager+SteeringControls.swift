@@ -32,7 +32,7 @@ extension ConversationManager {
             switch entry.injectState {
             case .pending, .replacing, .revoking:
                 return true
-            case .delivered, .failed, .revoked, .none:
+            case .delivered, .failed, .none:
                 return false
             }
         }
@@ -91,9 +91,9 @@ extension ConversationManager {
         guard !trimmedBody.isEmpty else { return }
         switch mode {
         case .finishStep:
-            sendMidTurnSteering(trimmedBody, delivery: .afterStep)
+            sendMidTurnSteering(trimmedBody, delivery: .afterStep, typed: TypedMessage(text: trimmedBody))
         case .interruptImmediate:
-            sendMidTurnSteering(trimmedBody, delivery: .now)
+            sendMidTurnSteering(trimmedBody, delivery: .now, typed: TypedMessage(text: trimmedBody))
         case .auditOnly:
             let result = activeVMBridge?.recordUserAuditNote(trimmedBody) ?? .unavailable
             let noticeText: String

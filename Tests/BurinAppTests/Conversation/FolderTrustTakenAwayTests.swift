@@ -228,6 +228,34 @@ final class FolderTrustTakenAwayTests: XCTestCase {
         XCTAssertFalse(second.manager.isToldOfServers, "it used no tools")
     }
 
+    func testTighterPrivacyStopsEveryReplyAndLooserPrivacyWaitsForTheNextTurn() async throws {
+        let path = PrivacyProfile.configPath()
+        XCTAssertTrue(path.hasPrefix(NSTemporaryDirectory()))
+        guard path.hasPrefix(NSTemporaryDirectory()) else { return }
+        let original = try? Data(contentsOf: URL(fileURLWithPath: path))
+        defer {
+            if let original {
+                try? original.write(to: URL(fileURLWithPath: path), options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(atPath: path)
+            }
+        }
+        try PrivacyProfile.update { $0 = PrivacyProfile(inferenceReach: .hostedOpenWeight, allowTrainingDiscounts: true) }
+        let first = try await reply(in: "one")
+        try PrivacyProfile.update { $0.inferenceReach = .anyHosted }
+        try await expectRunning(first)
+        let second = try await reply(in: "two")
+        try PrivacyProfile.update { $0.inferenceReach = .hostedOpenWeight }
+        await expect("the reply with the wider limit stops", within: 2) { !second.manager.isProcessing }
+        XCTAssertTrue(first.manager.isProcessing)
+        XCTAssertEqual(second.manager.entries.filter { $0.text.contains("privacy settings changed") }.count, 1)
+        await expect("the second reply's tools stop", within: 2) { second.standIn.areProgramsGone }
+        try PrivacyProfile.update { $0.allowTrainingDiscounts = false }
+        await expect("the first reply stops after discounts are turned off", within: 2) { !first.manager.isProcessing }
+        XCTAssertEqual(first.manager.entries.filter { $0.text.contains("privacy settings changed") }.count, 1)
+        await expect("the first reply's tools stop", within: 2) { first.standIn.areProgramsGone }
+    }
+
     func testAFolderThatIsNoLongerRecordedIsNotTrusted() async throws {
         let forgotten = try await reply(in: "one")
         XCTAssertTrue(terminal.forget(projectRoot: project("one").path))

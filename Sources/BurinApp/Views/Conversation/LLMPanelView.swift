@@ -259,6 +259,9 @@ struct LLMPanelView: View {
                 }
             }
         }
+        .onChange(of: conversation.returnedMessages, initial: true) { _, _ in
+            composer.takeReturnedMessages(from: conversation)
+        }
         .onWindowCommand(.focusAIChatInput) { notification in
             focusInputIfNotificationTargetsThisPane(notification)
         }

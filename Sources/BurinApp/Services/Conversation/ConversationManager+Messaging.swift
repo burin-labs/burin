@@ -38,7 +38,9 @@ extension ConversationManager {
     /// a command, as when a plan change request begins with one.
     /// `displayText` is the short action label the bubble shows when the host,
     /// not the person, composed `text`; the model still receives `text`.
-    func sendMessage(_ text: String, literal: Bool = false, displayText: String? = nil) {
+    /// `typed` is what the message box held, which gets it back if the message
+    /// joins a running reply that ends before the agent reads it.
+    func sendMessage(_ text: String, literal: Bool = false, displayText: String? = nil, typed: TypedMessage? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // One-shot debug-launch interceptor (set by DebugTaskPromptSheet
@@ -69,7 +71,7 @@ extension ConversationManager {
             if handleBuiltInSlashCommand(trimmed) { return }
 
             // Handle custom slash commands
-            if handleCustomSlashCommand(trimmed) { return }
+            if handleCustomSlashCommand(trimmed, typed: typed) { return }
         }
 
         if let pending = pendingPlannerQuestion {
@@ -81,7 +83,7 @@ extension ConversationManager {
         // `session/prompt` steer joins the turn at its next safe point, as in
         // the TUI. Hard-cancel stays on the explicit Cancel button.
         if isProcessing, runtimeState.activeExecutionState == .local {
-            sendMidTurnSteering(trimmed, displayText: displayText)
+            sendMidTurnSteering(trimmed, displayText: displayText, typed: typed)
             return
         }
 
@@ -109,7 +111,8 @@ extension ConversationManager {
         entryID: UUID = UUID(),
         content: UserTurnContent? = nil,
         objective: String? = nil,
-        displayText: String? = nil
+        displayText: String? = nil,
+        typed: TypedMessage? = nil
     ) {
         var userEntry = ChatEntry(id: entryID, kind: .userMessage, text: text)
         userEntry.origin = .ideUser
@@ -131,38 +134,33 @@ extension ConversationManager {
             return
         }
         activeExecutionRequestIDs.insert(entryID)
-        appendMidTurnSteeringNotice(delivered: true)
-        deliverSteering(
-            entryId: entryID,
-            payload: content.map { .blocks($0.blocks) } ?? .text(text),
-            objective: objective,
-            interrupt: delivery == .now,
-            bridge: bridge
-        )
+        let noticeId = appendMidTurnSteeringNotice(delivered: true)
+        let steer = PendingSteer(entryId: entryID, noticeId: noticeId, typed: typed, bridge: bridge)
+        deliverSteering(steer, entry: userEntry, objective: objective, interrupt: delivery == .now)
     }
 
     /// One delivery attempt for a pending bubble. Its outcome is the single
     /// place the bubble's lifecycle settles, including a replacement re-send.
     private func deliverSteering(
-        entryId: UUID,
-        payload: SteeringPayload,
-        objective: String?,
-        interrupt: Bool,
-        bridge: HarnVMBridge
+        _ steer: PendingSteer, entry: ChatEntry, objective: String? = nil, interrupt: Bool = false
     ) {
+        let ownerDraft = draftConversationID
         let ownerGeneration = executionGeneration
-        let messageId = entryId.uuidString
+        let messageId = steer.entryId.uuidString
+        let content = entry.userTurnContent?.blocks
+        let text = entry.text
         Task { [weak self] in
+            guard self?.draftConversationID == ownerDraft else { return }
             let outcome: PromptDeliveryOutcome
             do {
-                switch payload {
-                case .blocks(let blocks):
-                    outcome = try await bridge.deliverUserMessage(
-                        content: .array(blocks), messageId: messageId,
+                guard self?.executionGeneration == ownerGeneration else { throw HarnVMError.cancelled }
+                if let content {
+                    outcome = try await steer.bridge.deliverUserMessage(
+                        content: .array(content), messageId: messageId,
                         objective: objective, interruptRunningTurn: interrupt
                     )
-                case .text(let text):
-                    outcome = try await bridge.deliverUserMessage(
+                } else {
+                    outcome = try await steer.bridge.deliverUserMessage(
                         text, messageId: messageId,
                         objective: objective, interruptRunningTurn: interrupt
                     )
@@ -170,41 +168,67 @@ extension ConversationManager {
             } catch {
                 outcome = .unavailable
             }
-            await MainActor.run {
-                guard let self, self.executionGeneration == ownerGeneration else { return }
-                self.settleSteering(entryId: entryId, outcome: outcome, bridge: bridge)
+            guard let self, self.draftConversationID == ownerDraft else { return }
+            if case .unavailable = outcome, self.executionGeneration == ownerGeneration, steer.bridge.savedPrivacyTightened {
+                self.stopForPrivacyChange()
             }
+            self.settleSteering(steer, outcome: outcome, stopped: self.executionGeneration != ownerGeneration)
         }
     }
 
-    private func settleSteering(entryId: UUID, outcome: PromptDeliveryOutcome, bridge: HarnVMBridge) {
+    private func settleSteering(_ steer: PendingSteer, outcome: PromptDeliveryOutcome, stopped: Bool) {
+        let entryId = steer.entryId
         let state = tree.nodes[entryId]?.entry.injectState
+        let replacement = runtimeState.pendingSteeringReplacements.removeValue(forKey: entryId)
+        let replacementDraft = replacement.map { TypedMessage(text: $0, mentions: steer.typed?.mentions ?? []) }
+        var unread: TypedMessage?
         switch outcome {
         case .inserted:
-            runtimeState.pendingSteeringReplacements.removeValue(forKey: entryId)
             updateInjectState(entryId: entryId, state: .delivered)
-        case .withdrawn:
-            if state == .replacing, let replacement = runtimeState.pendingSteeringReplacements.removeValue(forKey: entryId) {
-                let replacementContent = tree.nodes[entryId]?.entry.userTurnContent?
-                    .replacingPrompt(replacement)
-                tree.updateEntry(id: entryId) { entry in
-                    entry.text = replacement
-                    entry.userTurnContent = replacementContent
-                    entry.injectState = .pending
-                }
-                let payload = replacementContent.map { SteeringPayload.blocks($0.blocks) }
-                    ?? .text(replacement)
-                deliverSteering(entryId: entryId, payload: payload, objective: nil,
-                                interrupt: false, bridge: bridge)
-                return
+            // The agent has the first wording and never gets the new one.
+            if stopped { unread = replacementDraft }
+        case .unavailable where state == .delivered:
+            if stopped { unread = replacementDraft }
+        case .withdrawn where !stopped && state == .replacing:
+            guard let replacement, var entry = tree.nodes[entryId]?.entry else { return }
+            tree.updateEntry(id: entryId) { item in
+                item.text = replacement
+                item.userTurnContent = item.userTurnContent?.replacingPrompt(replacement)
+                item.injectState = .pending
+                entry = item
             }
-            updateInjectState(entryId: entryId, state: .revoked)
-            completeCanonicalAcceptance(messageID: entryId, accepted: false)
-        case .unavailable:
-            runtimeState.pendingSteeringReplacements.removeValue(forKey: entryId)
+            var revised = steer
+            revised.typed = replacementDraft
+            deliverSteering(revised, entry: entry)
+            return
+        case .unavailable where !stopped, .withdrawn where !stopped && state != .revoking:
             updateInjectState(entryId: entryId, state: .failed)
             completeCanonicalAcceptance(messageID: entryId, accepted: false)
+        case .withdrawn, .unavailable:
+            completeCanonicalAcceptance(messageID: entryId, accepted: false)
+            if state != .revoking { unread = replacementDraft ?? steer.typed }
+            if state == .revoking || unread != nil {
+                tree.remove(id: steer.noticeId)
+                tree.remove(id: entryId)
+            } else {
+                updateInjectState(entryId: entryId, state: .failed)
+            }
         }
+        handBack(unread, entryId: entryId)
+    }
+
+    /// Returns what the person typed to the message box. The messages of one
+    /// stop return together, so they keep their order however Harn answers.
+    private func handBack(_ message: TypedMessage?, entryId: UUID) {
+        guard let index = runtimeState.stoppedMessages.firstIndex(where: { $0.entryId == entryId }) else {
+            if let message { returnedMessages.append(message) }
+            return
+        }
+        runtimeState.stoppedMessages[index].typed = message
+        runtimeState.stoppedMessages[index].isSettled = true
+        guard runtimeState.stoppedMessages.allSatisfy(\.isSettled) else { return }
+        returnedMessages += runtimeState.stoppedMessages.compactMap(\.typed)
+        runtimeState.stoppedMessages = []
     }
 
     /// Update a pending bubble's delivery state. No-op when the entry can no
@@ -275,14 +299,15 @@ extension ConversationManager {
         return true
     }
 
-    private func appendMidTurnSteeringNotice(delivered: Bool) {
+    @discardableResult
+    private func appendMidTurnSteeringNotice(delivered: Bool) -> UUID {
         let notice = delivered
             ? "Sent to the running agent — it will see this at the next step."
             : "Added to the transcript, but the running agent is not ready for steering yet."
         var noticeEntry = ChatEntry(kind: .assistantText, text: notice)
         noticeEntry.origin = .system
         noticeEntry.stream = .activity
-        tree.append(entry: noticeEntry, parentId: nil)
+        return tree.append(entry: noticeEntry, parentId: nil)
     }
 
     /// Cancel the current agent operation
@@ -298,6 +323,10 @@ extension ConversationManager {
         runtimeState.activePresentationDelegate = nil
         pauseMonitorDelivery()
         deferredProjectPromptID = nil
+        let listed = Set(runtimeState.stoppedMessages.map(\.entryId))
+        for entry in pendingSteeringEntries where !listed.contains(entry.id) {
+            runtimeState.stoppedMessages.append(StoppedMessage(entryId: entry.id))
+        }
         // No transcript line: the reply ends where it stopped and the idle
         // composer says the turn is over.
         executionGeneration = UUID()
@@ -422,7 +451,9 @@ enum MidTurnDelivery: Equatable {
     case now
 }
 
-private enum SteeringPayload {
-    case text(String)
-    case blocks([ACPValue])
+private struct PendingSteer {
+    let entryId: UUID
+    let noticeId: UUID
+    var typed: TypedMessage?
+    let bridge: HarnVMBridge
 }

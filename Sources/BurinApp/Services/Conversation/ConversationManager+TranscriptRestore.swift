@@ -60,6 +60,9 @@ extension ConversationManager {
     /// The pane is about to show another chat, or none.
     func leaveChat() {
         draftConversationID = UUID()
+        runtimeState.stoppedMessages.removeAll()
+        runtimeState.pendingSteeringReplacements.removeAll()
+        returnedMessages.removeAll()
         activeSessionGoal = nil
     }
 

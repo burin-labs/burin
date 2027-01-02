@@ -12,6 +12,7 @@
 import SwiftUI
 import ViewInspector
 import XCTest
+import AcceptanceSupport
 @testable import BurinApp
 
 @MainActor
@@ -300,6 +301,207 @@ final class AgentModeComposerSteeringTests: XCTestCase {
         }
     }
 
+    func testStopReturnsUnreadMessagesToBothComposersInOrder() async throws {
+        for surface in [AdmissionComposerFixture.Surface.agent, .panel] {
+            try await withWaitingMessages(surface) { fixture, vm, log in
+                let manager = fixture.manager
+                for (index, text) in ["first", "read", "last"].enumerated() {
+                    fixture.post(insert: text, submit: true)
+                    await TestWait.until("the steer reached the agent") {
+                        steerDeliveries(in: log).count == index + 1
+                    }
+                }
+                XCTAssertEqual(manager.pendingSteeringEntries.map(\.text), ["first", "read", "last"])
+                fixture.post(insert: "draft", submit: false)
+                await TestWait.until("the draft before Stop") {
+                    fixture.layout()
+                    return fixture.containsDraft("draft")
+                }
+                manager.cancelCurrentOperation()
+                await TestWait.until("withdrawals before cancellation") {
+                    steerJSONRPCNotification(in: log, method: "session/cancel") != nil
+                }
+                XCTAssertEqual(steerLoggedMessages(in: log).filter { $0["method"] as? String == "$/cancel_request" }.count, 3)
+                fixture.layout()
+                XCTAssertTrue(fixture.containsDraft("draft"))
+                vm.sendNotification(method: "test/release", params: nil)
+                let restored = await fixture.waitForDraft("first\nlast\ndraft")
+                XCTAssertTrue(restored)
+                XCTAssertEqual(manager.entries.filter { $0.kind == .userMessage }.map(\.text), ["read"])
+                XCTAssertTrue(manager.pendingSteeringEntries.isEmpty)
+                XCTAssertEqual(steerDeliveries(in: log).count, 3)
+                XCTAssertFalse(manager.isProcessing)
+            }
+        }
+    }
+
+    func testPrivacyStopReturnsUnreadMessagesBeforeTheDraft() async throws {
+        try await checkPrivacyStop(betweenReplies: false)
+    }
+
+    func testPrivacyChangeBetweenRepliesReturnsTheMessageHarnStillHolds() async throws {
+        try await checkPrivacyStop(betweenReplies: true)
+    }
+
+    private func checkPrivacyStop(betweenReplies: Bool) async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("config.json").path
+        try PrivacyProfile.update(path: path) { $0.inferenceReach = .anyHosted }
+        try await withWaitingMessages(.agent, privacyPath: path) { fixture, vm, log in
+            let manager = fixture.manager
+            fixture.post(insert: "waiting", submit: true)
+            await TestWait.until("the steer reached the agent") { steerDeliveries(in: log).count == 1 }
+            if betweenReplies {
+                vm.sendNotification(method: "test/complete", params: nil)
+                await TestWait.until("Harn still holds a message between replies") { vm.isBetweenReplies }
+            }
+            let tighter = try PrivacyProfile.update(path: path) { $0.inferenceReach = .localOnly }
+            if betweenReplies {
+                XCTAssertTrue(manager.stopIfPrivacyTightened(to: tighter))
+            } else {
+                // The next send reaches the admission check before the watcher.
+                fixture.post(insert: "late", submit: true)
+                await TestWait.until("the blocked steer stops the reply") { !manager.isProcessing }
+            }
+            XCTAssertFalse(manager.isProcessing)
+            fixture.post(insert: "draft", submit: false)
+            vm.sendNotification(method: "test/release", params: nil)
+            let restored = await fixture.waitForDraft(betweenReplies ? "waiting\ndraft" : "waiting\nlate\ndraft")
+            XCTAssertTrue(restored)
+            XCTAssertTrue(manager.pendingSteeringEntries.isEmpty)
+            XCTAssertEqual(steerDeliveries(in: log).count, 1)
+            XCTAssertEqual(manager.entries.filter { $0.text.contains("privacy settings changed") }.count, betweenReplies ? 0 : 1)
+        }
+    }
+
+    func testStopHonorsReplacementAndWithdrawal() async throws {
+        try await withWaitingMessages(.agent) { fixture, vm, log in
+            let manager = fixture.manager
+            for (index, text) in ["replace", "withdraw", "read"].enumerated() {
+                fixture.post(insert: text, submit: true)
+                await TestWait.until("the steer reached the agent") {
+                    steerDeliveries(in: log).count == index + 1
+                }
+            }
+            let ids = manager.pendingSteeringEntries.map(\.id)
+            XCTAssertEqual(ids.count, 3)
+            manager.replacePendingUserMessage(entryId: try XCTUnwrap(ids.first), content: "changed")
+            manager.withdrawPendingUserMessage(entryId: try XCTUnwrap(ids.dropFirst().first))
+            manager.replacePendingUserMessage(entryId: try XCTUnwrap(ids.last), content: "new wording")
+            manager.cancelCurrentOperation()
+            vm.sendNotification(method: "test/release", params: nil)
+            let restored = await fixture.waitForDraft("changed\nnew wording")
+            XCTAssertTrue(restored)
+            XCTAssertEqual(manager.entries.filter { $0.kind == .userMessage }.map(\.text), ["read"])
+            XCTAssertEqual(steerDeliveries(in: log).count, 3)
+        }
+    }
+
+    func testLateWithdrawalCannotChangeAnotherChat() async throws {
+        try await withWaitingMessages(.panel) { fixture, vm, log in
+            let manager = fixture.manager
+            fixture.post(insert: "waiting", submit: true)
+            await TestWait.until("the steer reached the agent") { steerDeliveries(in: log).count == 1 }
+            let id = try XCTUnwrap(manager.pendingSteeringEntries.first?.id)
+            manager.cancelCurrentOperation()
+            manager.clearConversation()
+            manager.tree.append(entry: ChatEntry(id: id, kind: .userMessage, text: "new chat"), parentId: nil)
+            fixture.post(insert: "new chat", submit: false)
+            vm.sendNotification(method: "test/release", params: nil)
+            await TestWait.until("the bridge settled") { !vm.isPromptRequestPending }
+            XCTAssertTrue(fixture.containsDraft("new chat"))
+            XCTAssertEqual(manager.entries.map(\.text), ["new chat"])
+            XCTAssertTrue(manager.returnedMessages.isEmpty)
+        }
+    }
+
+    func testStopBeforeDispatchKeepsTheOriginalDraftAndAttachments() async throws {
+        try await withWaitingMessages(.agent) { fixture, _, log in
+            let manager = fixture.manager
+            let composer = ComposerState()
+            let mention = MentionAttachment(id: "note", displayName: "Note", kind: .file)
+            composer.mentions.attachedMentions = [mention]
+            composer.images = [Data([1, 2, 3])]
+            composer.draft.text = "  @Note  "
+            manager.sendMessage("  @Note  \nexpanded content", typed: composer.typedMessage)
+            composer.mentions.clearAttachments()
+            composer.draft.text = "draft"
+            manager.cancelCurrentOperation()
+            await TestWait.until("the typed message returned") {
+                composer.takeReturnedMessages(from: manager)
+                return composer.draft.text != "draft"
+            }
+            XCTAssertEqual(composer.draft.text, "  @Note  \ndraft")
+            XCTAssertEqual(composer.mentions.attachedMentions, [mention])
+            XCTAssertEqual(composer.images, [Data([1, 2, 3])])
+            XCTAssertTrue(steerDeliveries(in: log).isEmpty)
+            XCTAssertTrue(manager.pendingSteeringEntries.isEmpty)
+        }
+    }
+
+    func testManualWithdrawalRemovesOnlyTheUnreadBubble() async throws {
+        try await withWaitingMessages(.panel) { fixture, vm, log in
+            let manager = fixture.manager
+            fixture.post(insert: "withdraw", submit: false)
+            await TestWait.until("the text in the composer") {
+                fixture.layout()
+                return fixture.containsDraft("withdraw")
+            }
+            fixture.post(insert: nil, submit: true)
+            let entry = try XCTUnwrap(manager.pendingSteeringEntries.first)
+            XCTAssertEqual(entry.text, "withdraw")
+            await TestWait.until("the steer reached the agent") { steerDeliveries(in: log).count == 1 }
+            fixture.post(insert: "draft", submit: false)
+            manager.withdrawPendingUserMessage(entryId: entry.id)
+            await TestWait.until("the withdrawal reached the agent") {
+                steerJSONRPCNotification(in: log, method: "$/cancel_request") != nil
+            }
+            vm.sendNotification(method: "test/release", params: nil)
+            await TestWait.until("the bubble left the transcript") {
+                manager.entries.map(\.text) == [AdmissionComposerFixture.previousReply]
+            }
+            XCTAssertTrue(manager.pendingSteeringEntries.isEmpty)
+            XCTAssertTrue(manager.returnedMessages.isEmpty)
+            await TestWait.until("the new draft stayed in the composer") {
+                fixture.layout()
+                return fixture.containsDraft("draft")
+            }
+            XCTAssertFalse(fixture.containsDraft("withdraw"))
+        }
+    }
+
+    private func withWaitingMessages(
+        _ surface: AdmissionComposerFixture.Surface,
+        privacyPath: String = PrivacyProfile.configPath(),
+        check: @MainActor (AdmissionComposerFixture, HarnVMBridge, URL) async throws -> Void
+    ) async throws {
+        let fixture = try AdmissionComposerFixture(surface: surface, window: .preparing)
+        let manager = fixture.manager
+        let root = URL(fileURLWithPath: manager.projectRoot)
+        let script = root.appendingPathComponent("fake-harn.py")
+        let log = root.appendingPathComponent("stdin.jsonl")
+        let pipeline = root.appendingPathComponent("test.harn")
+        try "pipeline test() { }\n".write(to: pipeline, atomically: true, encoding: .utf8)
+        try steerFakeHarnScript().write(to: script, atomically: true, encoding: .utf8)
+        let vm = steerFakeHarnBridge(script: script, log: log, privacyPath: privacyPath)
+        defer { vm.close(); fixture.close() }
+        manager.admittingTurn = false
+        manager.isProcessing = true
+        manager.runtimeState.activeExecutionState = .localStarting
+        manager.activeVMBridge = vm
+        let turn = Task { try await vm.start(pipelinePath: pipeline.path, task: "test", projectRoot: root.path) }
+        await TestWait.until("the prompt reached the agent") { vm.isPromptRequestPending }
+        manager.markLocalExecutionReady(using: vm)
+        XCTAssertTrue(manager.canSteerActiveRun)
+        vm.sendNotification(method: "test/hold", params: nil)
+        try await check(fixture, vm, log)
+        vm.close()
+        _ = await vm.waitForExit(timeout: 5)
+        _ = try? await turn.value
+    }
+
     /// The inverse on the same seam: the Stop control's action does cancel, so
     /// the assertions above are about where cancel lives rather than a cancel
     /// that stopped working.
@@ -324,12 +526,31 @@ private func steerFakeHarnScript() -> String {
     log_path = os.environ["BURIN_APP_FAKE_HARN_LOG"]
     supports_steer = os.environ.get("BURIN_APP_FAKE_HARN_STEER") == "1"
     prompt_id = None
+    holding = False
+    waiting = {}
+    cancelled = set()
     with open(log_path, "a", encoding="utf-8") as log:
         for line in sys.stdin:
             log.write(line)
             log.flush()
             message = json.loads(line)
-            if message.get("method") == "test/complete" and prompt_id is not None:
+            method = message.get("method")
+            if method == "test/hold":
+                holding = True
+            if method == "$/cancel_request":
+                cancelled.add(message["params"]["requestId"])
+            if method == "test/release":
+                for key, params in reversed(list(waiting.items())):
+                    if key not in cancelled:
+                        continue
+                    response = {"jsonrpc": "2.0", "id": key}
+                    if params["prompt"][0]["text"] == "read":
+                        response["result"] = {"messageId": params["messageId"]}
+                    else:
+                        response["error"] = {"code": -32800, "message": "withdrawn"}
+                    print(json.dumps(response), flush=True)
+                    del waiting[key]
+            if method in ("test/complete", "test/release") and prompt_id is not None:
                 result = {
                     "stopReason": "end_turn",
                     "_meta": {
@@ -346,13 +567,15 @@ private func steerFakeHarnScript() -> String {
                 prompt_id = None
             if "id" not in message:
                 continue
-            method = message.get("method")
             if method == "initialize":
                 delivery = {"steer": {}, "queue": {}} if supports_steer else {}
                 result = {"agentCapabilities": {"promptCapabilities": {"delivery": delivery}}}
             elif method == "session/new":
                 result = {"sessionId": "app-session"}
             elif method == "session/prompt" and message["params"].get("delivery"):
+                if holding:
+                    waiting[message["id"]] = message["params"]
+                    continue
                 result = {"messageId": message["params"].get("messageId")}
             elif method == "session/prompt":
                 prompt_id = message["id"]
@@ -364,7 +587,9 @@ private func steerFakeHarnScript() -> String {
     """
 }
 
-private func steerFakeHarnBridge(script: URL, log: URL, supportsSteer: Bool = true) -> HarnVMBridge {
+private func steerFakeHarnBridge(
+    script: URL, log: URL, supportsSteer: Bool = true, privacyPath: String = PrivacyProfile.configPath()
+) -> HarnVMBridge {
     HarnAgentTurn(
         binaryPath: "/usr/bin/python3",
         config: HarnVMConfig(
@@ -373,7 +598,8 @@ private func steerFakeHarnBridge(script: URL, log: URL, supportsSteer: Bool = tr
             extraEnvironment: [
                 "BURIN_APP_FAKE_HARN_LOG": log.path,
                 "BURIN_APP_FAKE_HARN_STEER": supportsSteer ? "1" : "0"
-            ]
+            ],
+            privacyProfilePath: privacyPath
         )
     ).bridge
 }
@@ -409,7 +635,11 @@ private func steerLoggedMessages(in log: URL) -> [[String: Any]] {
 }
 
 private func steerDeliveryRequest(in log: URL) -> [String: Any]? {
-    steerLoggedMessages(in: log).first {
+    steerDeliveries(in: log).first
+}
+
+private func steerDeliveries(in log: URL) -> [[String: Any]] {
+    steerLoggedMessages(in: log).filter {
         $0["method"] as? String == "session/prompt" && ($0["params"] as? [String: Any])?["delivery"] != nil
     }
 }

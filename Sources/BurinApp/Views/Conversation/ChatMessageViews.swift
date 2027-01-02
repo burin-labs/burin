@@ -289,20 +289,13 @@ struct UserMessageView: View {
         UserMessageSegment.parse(text)
     }
 
-    /// Pending-inject lifecycle visual treatment. In-flight and
-    /// cancelled turns are visually distinct from delivered ones;
-    /// revoked also strikes through. Delivered and regular
-    /// (non-injected) turns render unchanged.
+    /// A message on its way to a running reply is paler than one that
+    /// arrived.
     private var bubbleOpacity: Double {
         switch injectState {
         case .pending, .replacing, .revoking: return 0.6
-        case .revoked: return 0.45
         default: return 1.0
         }
-    }
-
-    private var bubbleStrikethrough: Bool {
-        injectState == .revoked
     }
 
     private var canMutatePendingInject: Bool {
@@ -313,8 +306,8 @@ struct UserMessageView: View {
         canRewind && onPreviewTurnRewind != nil
     }
 
-    /// Accessibility label suffix that distinguishes pending / failed /
-    /// revoked from a normal delivered user turn without relying on color.
+    /// Accessibility label suffix that distinguishes pending / failed
+    /// from a normal delivered user turn without relying on color.
     private var accessibilityStateSuffix: String {
         switch injectState {
         case .pending:
@@ -325,8 +318,6 @@ struct UserMessageView: View {
             return ", revoking pending message"
         case .failed:
             return ", inject failed — running agent did not accept this steering"
-        case .revoked:
-            return ", revoked before delivery"
         case .delivered, .none:
             return isUnsent ? ", \(L10n.Chat.notSent)" : ""
         }
@@ -351,10 +342,6 @@ struct UserMessageView: View {
             Text("Failed")
                 .font(.burin(BurinFontSize.caption))
                 .foregroundColor(.red)
-        case .revoked:
-            Text("Revoked")
-                .font(.burin(BurinFontSize.caption))
-                .foregroundColor(BurinColors.textMuted)
         case .delivered, .none:
             EmptyView()
         }
@@ -369,7 +356,6 @@ struct UserMessageView: View {
                     case .text:
                         Text(segment.displayText)
                             .font(.burin(BurinFontSize.bodyLarge))
-                            .strikethrough(bubbleStrikethrough)
                             .textSelection(.enabled)
                             .padding(BurinSpacing.sm)
                             .background(BurinColors.diffChanged)

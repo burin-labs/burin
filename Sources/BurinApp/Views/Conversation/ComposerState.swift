@@ -25,6 +25,23 @@ final class ComposerState: ObservableObject {
     var textBinding: Binding<String> {
         Binding(get: { self.draft.text }, set: { self.draft.text = $0 })
     }
+
+    /// The draft as typed, without the contents of the files it mentions.
+    var typedMessage: TypedMessage {
+        TypedMessage(text: draft.text, mentions: mentions.attachedMentions)
+    }
+
+    /// Takes back messages the agent never read, in front of the draft.
+    func takeReturnedMessages(from conversation: ConversationManager) {
+        let messages = conversation.returnedMessages
+        guard !messages.isEmpty else { return }
+        conversation.returnedMessages = []
+        let draftText = draft.text.isEmpty ? [] : [draft.text]
+        draft.text = (messages.map(\.text) + draftText).joined(separator: "\n")
+        var seen = Set<String>()
+        let attachments = messages.flatMap(\.mentions) + mentions.attachedMentions
+        mentions.attachedMentions = attachments.filter { seen.insert($0.id).inserted }
+    }
 }
 
 /// The part of a pane that redraws as the draft changes.

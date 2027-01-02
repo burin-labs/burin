@@ -603,7 +603,7 @@ extension ConversationManager {
             pendingSideChatFork = nil
             pendingSideChatParentRegistryId = nil
             pendingSideChatForkEventIndex = nil
-            if isCancelling || Task.isCancelled {
+            if isCancelling || Task.isCancelled || (vmBridge.savedPrivacyTightened && stopForPrivacyChange()) {
                 Self.markAgentLoopStopped(harnSessionId)
                 return .cancelled
             }

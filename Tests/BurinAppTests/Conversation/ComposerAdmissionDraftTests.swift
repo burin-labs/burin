@@ -125,7 +125,7 @@ final class QuestionKeepsDraftTests: XCTestCase {
 }
 
 @MainActor
-private final class AdmissionComposerFixture {
+final class AdmissionComposerFixture {
     enum Surface { case agent, panel }
     enum Window { case idle, preparing }
     static let previousReply = "The previous answer is visible."

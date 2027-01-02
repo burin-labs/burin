@@ -9,6 +9,7 @@
 //
 
 import Foundation
+import BurinHostCoreBindings
 
 public enum InferenceReach: String, Codable, Equatable, Sendable, CaseIterable {
     case localOnly
@@ -55,6 +56,19 @@ public struct PrivacyProfile: Codable, Equatable, Sendable {
     public static let rootKey = "privacy"
 
     public static let hostBoundaryEnvironmentKey = "HARN_INFERENCE_BOUNDARY_JSON"
+
+    func isTighter(than launched: PrivacyProfile) -> Bool {
+        BurinHostCoreBindings.privacyTightened(saved: hostCore, launched: launched.hostCore)
+    }
+
+    private var hostCore: BurinHostCoreBindings.PrivacyProfile {
+        let reach: BurinHostCoreBindings.InferenceReach = switch inferenceReach {
+        case .localOnly: .localOnly
+        case .hostedOpenWeight: .hostedOpenWeight
+        case .anyHosted: .anyHosted
+        }
+        return .init(inferenceReach: reach, allowTrainingDiscounts: allowTrainingDiscounts)
+    }
 
     /// Harn owns admission, route facts, training controls, and nested ceilings.
     public var hostBoundaryJSON: String {
