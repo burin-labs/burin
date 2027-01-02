@@ -10,8 +10,7 @@ final class JumpToLineTests: XCTestCase {
     private var windows: [MountedEditorWindow] = []
     private var window: MountedEditorWindow { windows[0] }
 
-    override func setUp() async throws { try openWindow() }
-
+    /// Not from `setUp`, which is `async`: no file would open while it waits.
     private func openWindow() throws {
         let lines = (1...400).map { "line \($0)\n" }.joined()
         windows = [try MountedEditorWindow(files: ["one.txt": lines, "two.txt": lines, "three.txt": lines], opensProject: false)]
@@ -26,6 +25,7 @@ final class JumpToLineTests: XCTestCase {
 
     func testAProblemInAFileThatIsNotOpenIsShown() throws {
         AccessibilityProbe.enable(for: self)
+        try openWindow()
         let path = window.path("two.txt"), problems = DiagnosticsManager.shared
         problems.updateDiagnostics(forFile: path, entries: [DiagnosticEntry(
             filePath: path, line: 299, startCharacter: 0, endCharacter: 4, message: "wrong here", severity: .error, source: nil
@@ -47,7 +47,8 @@ final class JumpToLineTests: XCTestCase {
     }
 
     /// The same file again, another file, and one whose editor never came.
-    func testOnlyTheNewestJumpCounts() {
+    func testOnlyTheNewestJumpCounts() throws {
+        try openWindow()
         go("two.txt", 100)
         go("two.txt", 200)
         expectCaret("two.txt", line: 200)
@@ -60,6 +61,7 @@ final class JumpToLineTests: XCTestCase {
     }
 
     func testAJumpToAFileThatCannotBeOpenedIsForgotten() throws {
+        try openWindow()
         go("later.txt", 300)
         TestWait.until("the file refused") { self.window.services.selection.path == self.window.path("one.txt") }
         try (1...400).map { "line \($0)\n" }.joined()
@@ -68,7 +70,8 @@ final class JumpToLineTests: XCTestCase {
         expectCaret("later.txt", line: 1)
     }
 
-    func testAJumpIsForgottenWhenItsTabIsClosedFirst() {
+    func testAJumpIsForgottenWhenItsTabIsClosedFirst() throws {
+        try openWindow()
         // Sent before the window draws again, so no editor has taken the jump.
         go("two.txt", 300)
         window.services.selection.path = nil
@@ -78,6 +81,7 @@ final class JumpToLineTests: XCTestCase {
     }
 
     func testAJumpMovesOnlyItsOwnWindow() throws {
+        try openWindow()
         let second = try MountedEditorWindow(beside: window, opensProject: false)
         windows.append(second)
         second.open("one.txt")
@@ -95,7 +99,8 @@ final class JumpToLineTests: XCTestCase {
     }
 
     /// Another pane can be in use while the jump's file stays the chosen one.
-    func testAJumpInASplitGoesToThePaneThatShowsTheFile() {
+    func testAJumpInASplitGoesToThePaneThatShowsTheFile() throws {
+        try openWindow()
         let split = window.services.splitState
         let first = split.focusedPane
         split.split(direction: .horizontal)
