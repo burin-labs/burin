@@ -20,7 +20,8 @@ struct CodeReviewResultsView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         summaryCard(result.summary)
                         if result.groupedByFile.isEmpty {
-                            allDismissedView
+                            // Without a suggestion there was nothing to dismiss.
+                            if !result.suggestions.isEmpty { allDismissedView }
                         } else {
                             ForEach(result.groupedByFile, id: \.filePath) { group in
                                 fileSection(group.filePath, suggestions: group.suggestions)

@@ -59,16 +59,8 @@ pipeline test_tool_result_structs(harness: Harness) {
 
 pipeline test_one_shot_text_accepts_loose_result_envelopes() {
   assert_eq(one_shot_text({text: "done"}), "done", "one-shot text extracts model text")
-  assert_eq(
-    one_shot_text({}, "fallback"),
-    "fallback",
-    "one-shot text preserves fallback for empty envelopes",
-  )
-  assert_eq(
-    one_shot_text("raw", "fallback"),
-    "fallback",
-    "one-shot text tolerates non-dict results",
-  )
+  assert_eq(one_shot_text({}), "", "an empty envelope is no answer")
+  assert_eq(one_shot_text("raw"), "", "nor is a result of another form")
 }
 
 /** Host adapters normalize their concrete product envelopes before consumers read them. */

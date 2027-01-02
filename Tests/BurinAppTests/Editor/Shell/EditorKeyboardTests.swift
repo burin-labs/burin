@@ -302,17 +302,22 @@ final class EditorKeyboardTests: XCTestCase {
         )
         func typeAndWaitForTheAnswer(_ text: String) {
             editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
-            let answers = telemetry.snapshot.modelRequestCount
+            let answers = telemetry.snapshot.shownCount
             editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
-            TestWait.until("the answer") { telemetry.snapshot.modelRequestCount > answers }
-            window.settle(0.2)
+            // Counts only a real answer, not one that missed the time limit.
+            TestWait.until("the answer", lastSeen: "\(telemetry.snapshot)") { telemetry.snapshot.shownCount > answers }
+            // It goes to the editor through the main queue, ahead of this.
+            var hasArrived = false
+            DispatchQueue.main.async { hasArrived = true }
+            TestWait.until("the answer at the editor") { hasArrived }
         }
         editor.window?.makeFirstResponder(editor)
 
         typeAndWaitForTheAnswer("\n(")
-        XCTAssertEqual(coordinator.ghostText, "suggested")
+        XCTAssertEqual(coordinator.ghostText, "suggested", "the caret is at \(editor.selectedRange())")
         beforeTheAnswer = { editor.setSelectedRange(NSRange(location: 0, length: 0)) }
         typeAndWaitForTheAnswer("(")
+        XCTAssertEqual(editor.selectedRange().location, 0)
         XCTAssertNil(coordinator.ghostText, "the suggestion is where the caret was")
         XCTAssertNil(coordinator.ghostTextOverlay)
     }
@@ -462,7 +467,9 @@ private struct SuggestionProvider: GhostTextProvider {
     let beforeTheAnswer: @MainActor () -> Void
 
     func complete(prefix: String, suffix: String, language: String, path: String) async -> GhostTextCompletion? {
-        await beforeTheAnswer()
+        // Not awaited: on a busy main thread the editor's time limit would pass
+        // first. The answer needs that thread too, and comes after this.
+        DispatchQueue.main.async { beforeTheAnswer() }
         return GhostTextCompletion(suggestion: "suggested", provider: providerName, model: modelID, usage: .noInference)
     }
 }

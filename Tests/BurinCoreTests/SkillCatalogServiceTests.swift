@@ -12,6 +12,9 @@ final class SkillCatalogServiceTests: XCTestCase {
             .appendingPathComponent("burin-skill-catalog-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         projectRoot = base.appendingPathComponent("project", isDirectory: true)
+        // Trust is stored under the folder's real path, so the folder has to exist first.
+        try FileManager.default.createDirectory(at: projectRoot, withIntermediateDirectories: true)
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: projectRoot.path)
         userHome = base.appendingPathComponent("home", isDirectory: true)
         bundledRoot = base.appendingPathComponent("bundled", isDirectory: true)
 
@@ -76,6 +79,7 @@ final class SkillCatalogServiceTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        WorkspaceTrustStore.shared.forget(projectRoot: projectRoot.path)
         try? FileManager.default.removeItem(at: projectRoot.deletingLastPathComponent())
     }
 
@@ -92,6 +96,16 @@ final class SkillCatalogServiceTests: XCTestCase {
             bundledRoot: { [bundledRoot] in bundledRoot },
             burinUserDirectory: { [userHome] in userHome!.appendingPathComponent(".burin", isDirectory: true) }
         )
+    }
+
+    func testAFoldersSkillsAreListedOnceItIsTrusted() {
+        WorkspaceTrustStore.shared.forget(projectRoot: projectRoot.path)
+        let before = Set(makeService().enumerate().map(\.id))
+        XCTAssertFalse(before.contains("claude-project:analyze-feedback"))
+        XCTAssertFalse(before.contains("codex-project:project-review"))
+        XCTAssertTrue(before.contains("claude-user:global-helper"), "a person's own skills stay listed")
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: projectRoot.path)
+        XCTAssertTrue(makeService().enumerate().map(\.id).contains("claude-project:analyze-feedback"))
     }
 
     func testEnumeratesSkillsFromEverySource() {

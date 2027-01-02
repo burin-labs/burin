@@ -63,13 +63,14 @@ final class ProjectWindows: ObservableObject {
     var openNew: () -> Void = { LocalAgentAttachWindow.shared.openAction?(id: ProjectWindows.sceneID) }
 
     /// The window a request is for: the one with its project, for a file also
-    /// one with a folder around it, or else one without a project. A request
-    /// without a project is for the window in front.
+    /// one with a folder around it, or else one without a project. Any other
+    /// request without a project is for the window in front.
     func window(for request: SystemIntegrationAction) -> EditorServices? {
-        guard let project = request.projectPath else {
+        if let project = request.projectPath {
+            if let owner = open.last(where: { $0.projectPath == project }) { return owner }
+        } else if !request.opensSpecificFile {
             return entries.last { $0.window != nil && $0.window === front }?.services
         }
-        if let owner = open.last(where: { $0.projectPath == project }) { return owner }
         if case .openFile(let path, _) = request {
             let file = (path as NSString).standardizingPath
             let around = open.filter { window in window.projectPath.map { file.hasPrefix($0 + "/") } ?? false }

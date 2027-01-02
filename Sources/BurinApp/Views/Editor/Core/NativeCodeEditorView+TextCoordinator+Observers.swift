@@ -77,7 +77,7 @@ extension NativeCodeEditorView.Coordinator {
         if let first = changes.first, isGoingThroughHistory {
             // Show what it did. Other panes stay put.
             let firstChange = NSRange(location: first.range.location, length: first.text.utf16.count)
-            textView.setSelectedRange(NSRange(location: NSMaxRange(firstChange), length: 0))
+            textView.setBurinSelectedRanges(document?.restoredCarets ?? [NSRange(location: NSMaxRange(firstChange), length: 0)])
             textView.scrollRangeToVisible(firstChange)
         }
         invalidateHighlighting()
@@ -126,7 +126,7 @@ extension NativeCodeEditorView.Coordinator {
         documentText = content
         moveFolds(from: base)
         isUpdatingFromTextView = true
-        if let document { document.change(to: content, basedOn: base, by: lineIndex) } else { text = content }
+        if let document { document.change(to: content, basedOn: base, by: lineIndex, at: severalCarets) } else { text = content }
         isUpdatingFromTextView = false
         if let document, !document.content.isSameText(as: content) { catchUpSoon() }
     }

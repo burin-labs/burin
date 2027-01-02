@@ -3,7 +3,6 @@ import {
   native_catalog_copy_keys,
   native_catalog_errors,
   native_catalog_template,
-  native_guard_catalog_copy_keys,
   native_localized_lookup_census,
   native_settings_category_copy_keys,
   parse_native_catalog,
@@ -121,16 +120,6 @@ pipeline test_native_metadata_projection_preserves_names_and_accepts_absent_over
       "Quick responses.",
     ],
   )
-  assert_eq(
-    native_guard_catalog_copy_keys(
-      "model-id\n      Guard description.\n      License note.\n      Installation note.",
-    ),
-    ["Guard description.", "License note.", "Installation note."],
-  )
-  const absent = try {
-    native_guard_catalog_copy_keys("model-id")
-  }
-  assert(is_err(absent))
 }
 
 pipeline test_native_catalog_parser_reads_escaped_strings_and_rejects_duplicates() {

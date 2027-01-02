@@ -128,6 +128,8 @@ extension NativeCodeEditorView {
         private var keyboardRequests: AnyCancellable?
         /// While undo or redo, chosen in this editor, changes the document.
         var isGoingThroughHistory = false
+        /// While an edit at several carets goes to the document.
+        var severalCarets: DocumentHistory.SeveralCarets?
         /// While the text view takes a change made outside it.
         var isTakingOutsideChange = false
         var language: String = ""

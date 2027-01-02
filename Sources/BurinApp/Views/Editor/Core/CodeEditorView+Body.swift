@@ -101,10 +101,12 @@ extension CodeEditorView {
                 if let text = lineIndex.correction(of: document.content) { document.change(to: text, basedOn: document.content, by: lineIndex) }
             }
             .onWindowCommand(.findInFile) { _ in
+                guard isFocusedPane else { return }
                 find.isVisible = true
                 find.focusRequestToken = UUID()
             }
             .onWindowCommand(.goToLine) { _ in
+                guard isFocusedPane else { return }
                 goToLine.text = ""
                 goToLine.isVisible = true
             }

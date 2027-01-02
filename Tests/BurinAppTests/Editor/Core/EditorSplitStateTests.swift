@@ -1,6 +1,7 @@
 import XCTest
 @testable import BurinApp
 
+@MainActor
 final class EditorSplitStateTests: XCTestCase {
 
     // MARK: - Initial state
