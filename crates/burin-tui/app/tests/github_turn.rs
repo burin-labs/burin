@@ -43,6 +43,8 @@ struct Turn {
 async fn turn(answer: char) -> Turn {
     let _provider_environment =
         reasoning_provider::isolate_provider_environment(&common::bundled_pipelines_dir());
+    // The guard below clears what it names.
+    let host_path = std::env::var("PATH").unwrap_or_default();
     let env = EnvGuard::new(&[
         "PATH",
         "HOME",
@@ -69,7 +71,6 @@ async fn turn(answer: char) -> Turn {
     std::fs::create_dir_all(&project).unwrap();
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(project.join("harn.toml"), "").unwrap();
-    let host_path = std::env::var("PATH").unwrap_or_default();
     stand_in_gh::compile_stand_in(&bin, &workspace.path().join("reads"), &host_path);
     std::fs::write(
         home.join("config.json"),

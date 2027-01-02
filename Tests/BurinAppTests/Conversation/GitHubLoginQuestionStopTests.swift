@@ -65,13 +65,14 @@ final class GitHubLoginQuestionStopTests: XCTestCase {
         import json, sys
         def send(message):
             print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+        results = {"session/new": {"sessionId": "test"}, "session/prompt": {"stopReason": "end_turn"}}
         for line in sys.stdin:
             message = json.loads(line)
             method = message.get("method")
             if method == "session/prompt":
                 send({"method": "$/githubLoginUsed", "params": {}})
             if "id" in message:
-                send({"id": message["id"], "result": {"sessionId": "test"} if method == "session/new" else {}})
+                send({"id": message["id"], "result": results.get(method, {})})
         """.write(to: script, atomically: true, encoding: .utf8)
         try "pipeline test() { }\n".write(to: pipeline, atomically: true, encoding: .utf8)
 
