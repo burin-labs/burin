@@ -1011,7 +1011,13 @@ fn persist_folded_plan_result(harness: Harness, task: string, run: dict, plan: d
     "completed",
     metadata,
   )
-  return persisted + {tools: run?.tools ?? {}, transcript: run?.transcript ?? {}, source_run: run}
+  return persisted
+    + {
+      tools: run?.tools ?? {},
+      transcript: run?.transcript ?? {},
+      terminal: run?.terminal,
+      source_run: run,
+    }
 }
 
 fn finalize_plan_mode_run(harness: Harness, message: string, run: dict, visible: string) -> dict {

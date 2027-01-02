@@ -9,9 +9,8 @@ use burin_tui_util::{
 };
 
 use super::{AgentTurn, ControlSocketSpec, PromptResponseError, SessionCloseOutcome};
-use crate::terminal_outcome::{envelope_completed, terminal_completed_naturally, terminal_kind};
+use crate::terminal_outcome::{envelope_completed, terminal_completed_naturally};
 use burin_tui_host::{BurinHostResponder, QuestionObserver};
-use burin_tui_protocol::HarnAgentTerminalKind;
 
 pub(super) struct CoordinatorNotifications {
     project: String,
@@ -72,7 +71,6 @@ impl CoordinatorNotifications {
         responder: &BurinHostResponder,
         control: Option<&ControlSocketSpec>,
         result: &anyhow::Result<AgentTurn>,
-        spend_ceiling_usd: Option<f64>,
     ) {
         responder.set_question_observer(None);
         if let Some(control) = control {
@@ -84,7 +82,7 @@ impl CoordinatorNotifications {
                 .downcast_ref::<PromptResponseError>()
                 .and_then(|error| error.partial_turn.as_deref()),
         };
-        let (event, detail) = notification_message(result, spend_ceiling_usd);
+        let (event, detail) = notification_message(result);
         self.deliver(
             event,
             turn.map_or(0, |turn| turn.wall_clock_ms / 1000),
@@ -113,12 +111,9 @@ impl CoordinatorNotifications {
     }
 }
 
-fn notification_message(
-    result: &anyhow::Result<AgentTurn>,
-    spend_ceiling_usd: Option<f64>,
-) -> (NotificationEvent, &'static str) {
+fn notification_message(result: &anyhow::Result<AgentTurn>) -> (NotificationEvent, &'static str) {
     match result {
-        Ok(turn) => terminal_message(Some(turn), spend_ceiling_usd),
+        Ok(turn) => terminal_message(Some(turn)),
         Err(_) => (
             NotificationEvent::Failed,
             "assistant session stopped. Review the remaining work",
@@ -126,10 +121,7 @@ fn notification_message(
     }
 }
 
-fn terminal_message(
-    turn: Option<&AgentTurn>,
-    spend_ceiling_usd: Option<f64>,
-) -> (NotificationEvent, &'static str) {
+fn terminal_message(turn: Option<&AgentTurn>) -> (NotificationEvent, &'static str) {
     let Some(turn) = turn else {
         return (
             NotificationEvent::Failed,
@@ -153,22 +145,8 @@ fn terminal_message(
             kind: budget.kind.clone(),
             ..Default::default()
         };
-        let measured_legacy_spend = budget.kind.as_deref() == Some("budget_exhausted")
-            && terminal_kind(turn.terminal_outcome.as_ref())
-                == Some(HarnAgentTerminalKind::PolicyBudget)
-            && budget
-                .session_cost_usd
-                .or(budget.cost_usd)
-                .zip(spend_ceiling_usd)
-                .is_some_and(|(spent, ceiling)| {
-                    spent.is_finite()
-                        && ceiling.is_finite()
-                        && spent >= 0.0
-                        && ceiling >= 0.0
-                        && spent >= ceiling
-                });
         if !terminal_completed_naturally(turn.terminal_outcome.as_ref())
-            && (facts.ceiling() == BudgetCeiling::Spend || measured_legacy_spend)
+            && facts.ceiling() == BudgetCeiling::Spend
         {
             return (
                 NotificationEvent::Failed,
@@ -198,7 +176,7 @@ mod tests {
         );
         assert!(completed.is_ok());
         assert_eq!(
-            notification_message(&completed, None).0,
+            notification_message(&completed).0,
             NotificationEvent::TurnComplete
         );
         let outcome = super::super::runtime::combine_shutdown_result(
@@ -210,7 +188,7 @@ mod tests {
         );
         assert!(outcome.is_err());
         assert_eq!(
-            notification_message(&outcome, None),
+            notification_message(&outcome),
             (
                 NotificationEvent::Failed,
                 "assistant session stopped. Review the remaining work"
@@ -226,10 +204,7 @@ mod tests {
             },
         )
         .into());
-        assert_eq!(
-            notification_message(&partial, None).0,
-            NotificationEvent::Failed
-        );
+        assert_eq!(notification_message(&partial).0, NotificationEvent::Failed);
     }
 
     #[test]
@@ -239,7 +214,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            terminal_message(Some(&turn), None).0,
+            terminal_message(Some(&turn)).0,
             NotificationEvent::TurnComplete
         );
         turn.budget_exhausted = Some(super::super::BudgetExhaustedStatus {
@@ -247,67 +222,30 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(
-            terminal_message(Some(&turn), None).0,
+            terminal_message(Some(&turn)).0,
             NotificationEvent::TurnComplete,
             "a late budget event cannot override completed work"
         );
         turn.completed = false;
-        assert!(terminal_message(Some(&turn), None)
+        assert!(terminal_message(Some(&turn))
             .1
             .starts_with("spend limit reached"));
         turn.terminal_outcome = Some(json!({"kind": "natural"}));
-        assert!(!terminal_message(Some(&turn), None)
+        assert!(!terminal_message(Some(&turn))
             .1
             .starts_with("spend limit reached"));
         turn.terminal_outcome = None;
         turn.budget_exhausted = None;
         turn.completed = true;
         turn.completion_receipt = Some(json!({"stop_decision": {"accepted": false}}));
-        assert_eq!(
-            terminal_message(Some(&turn), None).0,
-            NotificationEvent::Failed
-        );
-        assert_eq!(terminal_message(None, None).0, NotificationEvent::Failed);
+        assert_eq!(terminal_message(Some(&turn)).0, NotificationEvent::Failed);
+        assert_eq!(terminal_message(None).0, NotificationEvent::Failed);
         turn.completion_receipt = None;
         turn.session_close = SessionCloseOutcome::Failed {
             reason: "fixture refused".to_string(),
         };
-        assert!(terminal_message(Some(&turn), None)
+        assert!(terminal_message(Some(&turn))
             .1
             .contains("commands may still be running"));
-    }
-
-    #[test]
-    fn a_legacy_budget_carrier_needs_measured_spend_and_the_actual_armed_ceiling() {
-        let mut turn = AgentTurn {
-            terminal_outcome: Some(json!({"kind": "policy_budget"})),
-            budget_exhausted: Some(super::super::BudgetExhaustedStatus {
-                kind: Some("budget_exhausted".to_string()),
-                session_cost_usd: Some(1.0),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        assert!(terminal_message(Some(&turn), Some(0.01))
-            .1
-            .starts_with("spend limit reached"));
-        for ceiling in [None, Some(2.0), Some(f64::NAN)] {
-            assert!(!terminal_message(Some(&turn), ceiling)
-                .1
-                .starts_with("spend limit reached"));
-        }
-        turn.budget_exhausted.as_mut().unwrap().session_cost_usd = None;
-        assert!(!terminal_message(Some(&turn), Some(0.01))
-            .1
-            .starts_with("spend limit reached"));
-        turn.budget_exhausted.as_mut().unwrap().session_cost_usd = Some(1.0);
-        turn.terminal_outcome = None;
-        assert!(!terminal_message(Some(&turn), Some(0.01))
-            .1
-            .starts_with("spend limit reached"));
-        turn.terminal_outcome = Some(json!({"kind": "natural"}));
-        assert!(!terminal_message(Some(&turn), Some(0.01))
-            .1
-            .starts_with("spend limit reached"));
     }
 }
