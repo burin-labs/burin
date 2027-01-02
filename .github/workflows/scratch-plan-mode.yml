@@ -70,11 +70,11 @@ jobs:
         include:
           - code: the change
             commit: HEAD
-            filter: TaskLinkTests
+            filter: TaskLinkTests/testAFastFirstKeyKeepsWhatIsTyped
             rounds: 1 2 3 4 5 6 7 8 9 10
-          - code: the old wait, which must fail
-            commit: 0b232efb
-            filter: TaskLinkTests/testAnEarlierCommandDoesNotEndTheWaitOfALaterOne
+          - code: a key that drops the caret move, which must fail
+            commit: 75d0c87b
+            filter: TaskLinkTests/testAFastFirstKeyKeepsWhatIsTyped
             rounds: 1 2 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
