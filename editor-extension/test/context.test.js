@@ -3,10 +3,7 @@ const test = require("node:test")
 
 const {
   collectEditorContext,
-  contextAsJson,
-  contextMessage,
   formatContextPrompt,
-  readConfig,
   shellQuote,
 } = require("../out/context.js")
 
@@ -79,40 +76,15 @@ test("collects current file, selected text, and visible tab paths", () => {
   })
 })
 
-test("formats context as Harn Agents API message parts", () => {
-  const context = collectEditorContext(fakeHost())
-  const prompt = formatContextPrompt(context)
-  const message = contextMessage(context)
-  const json = contextAsJson(context)
+test("formats the file and the selection as a prompt", () => {
+  const prompt = formatContextPrompt(collectEditorContext(fakeHost()))
 
   assert.match(prompt, /Current file: src\/app\.ts/)
   assert.match(prompt, /const selected = true/)
-  assert.equal(message.role, "user")
-  assert.equal(message.parts[0].type, "text")
-  assert.equal(message.parts[1].type, "json")
-  assert.equal(message.parts[1].value.editor_context.current_file_relative, "src/app.ts")
-  assert.equal(json.selection.text, "const selected = true")
 })
 
-test("quotes terminal fallback tasks for a POSIX shell", () => {
+test("quotes terminal tasks for a POSIX shell", () => {
   assert.equal(shellQuote("it's selected"), "'it'\\''s selected'")
-})
-
-test("defaults to the local agent server loopback port", () => {
-  const config = readConfig(fakeHost())
-
-  assert.equal(config.serverUrl, "http://127.0.0.1:8787")
-})
-
-test("falls back when status poll interval config is not finite", () => {
-  const host = fakeHost()
-  host.workspace.getConfiguration = () => ({
-    get: (key, fallback) => (key === "statusPollIntervalSeconds" ? "nope" : fallback),
-  })
-
-  const config = readConfig(host)
-
-  assert.equal(config.statusPollIntervalSeconds, 15)
 })
 
 test("keeps workspace-relative paths that start with two dots", () => {

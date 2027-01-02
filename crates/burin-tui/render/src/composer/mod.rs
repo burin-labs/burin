@@ -120,7 +120,7 @@ impl FileMentionChip {
     }
 }
 
-/// An image attached to the next prompt (clipboard paste or `/attach <path>`).
+/// An image attached to the next prompt (clipboard paste or `/image <path>`).
 ///
 /// Mirrors the Swift app's `attachedImages` strip (`ImageAttachmentStrip`):
 /// the bytes are held base64-encoded so the app can ship them as an ACP
@@ -138,7 +138,7 @@ pub struct ImageAttachment {
     pub data_base64: String,
     /// Decoded byte length, cached for the strip label.
     pub byte_len: usize,
-    /// Display source: a file name for `/attach`, or `clipboard` for a paste.
+    /// Display source: a file name for `/image`, or `clipboard` for a paste.
     pub source: String,
 }
 

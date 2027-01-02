@@ -4,9 +4,7 @@
 //
 //  macOS menu-bar status item showing "N agents running" — surfaces the
 //  live agent count persistently so users can confirm at a glance that
-//  the external `harn serve api` is making progress while the IDE is in
-//  the background. Replaces the debug-only inline counter the Sessions
-//  pane used to be the only home for.
+//  work goes on while the IDE is in the background.
 //
 //  Driven directly off `HarnSessionRegistry.shared.liveCount` via Combine.
 //  No-op on test runs (Process bundle missing) so unit tests don't paint
@@ -91,18 +89,6 @@ final class LiveSessionStatusItem {
 
     private func buildMenu(entries: [HarnSessionEntry]) -> NSMenu {
         let menu = NSMenu()
-        let runtimeMode = LocalAgentServerSettings.runtimeMode
-        let header = NSMenuItem(
-            title: runtimeMode == .externalServe
-                ? "External runtime: harn serve api"
-                : "In-process runtime: harn serve acp",
-            action: nil,
-            keyEquivalent: ""
-        )
-        header.isEnabled = false
-        menu.addItem(header)
-        menu.addItem(.separator())
-
         let liveEntries = entries.filter {
             $0.state == .running || $0.state == .paused || $0.state == .starting
         }.prefix(8)
@@ -115,19 +101,11 @@ final class LiveSessionStatusItem {
                 let title = "\(stateGlyph(entry.state)) \(entry.label)"
                 let item = NSMenuItem(title: title, action: #selector(openSession(_:)), keyEquivalent: "")
                 item.target = self
-                item.representedObject = entry.id.uuidString
+                item.representedObject = entry.projectRoot
                 item.toolTip = entry.task.isEmpty ? entry.projectRoot : entry.task
                 menu.addItem(item)
             }
         }
-        menu.addItem(.separator())
-        let openAttach = NSMenuItem(
-            title: String(localized: "Open agent attach…"),
-            action: #selector(openAttachWindow(_:)),
-            keyEquivalent: ""
-        )
-        openAttach.target = self
-        menu.addItem(openAttach)
         return menu
     }
 
@@ -143,16 +121,7 @@ final class LiveSessionStatusItem {
     }
 
     @objc private func openSession(_ sender: NSMenuItem) {
-        // Selecting a session from the menu bar focuses the IDE attach
-        // window; the attach view's session list does the actual focus
-        // (focusedSessionID is observed by ConversationManager). This
-        // keeps menu-bar selection on the same code path as the in-window
-        // session click, so we never need a parallel "open session by id"
-        // notification subscriber.
-        LocalAgentAttachWindow.open()
-    }
-
-    @objc private func openAttachWindow(_ sender: NSMenuItem) {
-        LocalAgentAttachWindow.open()
+        guard let project = sender.representedObject as? String else { return }
+        SystemIntegrationActionDispatcher.dispatch(.openProject(path: project))
     }
 }

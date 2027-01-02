@@ -1043,23 +1043,6 @@ fn slash_acp_sender_errors_without_session() {
 }
 
 #[test]
-fn slash_attach_help_uses_shared_local_agent_client() {
-    let (transport, _req_rx) = ChannelTransport::for_test();
-    let mut app = App::new();
-    let notice = run_command(&mut app, &transport, "/attach --help")
-        .expect("attach help")
-        .expect("notice");
-    assert!(notice.contains("Harn Agents API"));
-    assert!(!notice.contains("not yet wired"));
-    assert!(app
-        .background_rx
-        .as_mut()
-        .expect("background rx")
-        .try_recv()
-        .is_err());
-}
-
-#[test]
 fn slash_limit_without_session_seeds_next_harn_session() {
     let temp = crate::core::tests::canonical_tempdir().expect("temp config root");
     let config_path = temp.path().join("config.json");

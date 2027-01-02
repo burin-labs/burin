@@ -850,16 +850,6 @@ pub(super) const COMMANDS: &[SlashCommand] = &[
         dispatch_class: CommandDispatchClass::ConversationMutating,
     },
     SlashCommand {
-        name: "/attach",
-        aliases: &[],
-        summary: "Inspect an Agents API server, or submit a task to it.",
-        category: CommandCategory::Integrations,
-        usage: "/attach [--url <url>] [--task <text>]",
-        status: CommandStatus::Partial,
-        status_note: Some("Inspect and submit tasks to a local server."),
-        dispatch_class: CommandDispatchClass::ConversationMutating,
-    },
-    SlashCommand {
         name: "/image",
         aliases: &["/img"],
         summary: "Attach an image file to the next prompt (vision models).",

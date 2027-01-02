@@ -185,17 +185,6 @@ pub(crate) fn sdk_credential_environment(project_root: &Path) -> BTreeMap<String
     environment
 }
 
-pub(crate) fn harn_provider_in_process_env_keys() -> BTreeSet<String> {
-    let mut names = harn_provider_auth_env_keys();
-    for provider in harn_vm::llm_config::provider_names()
-        .into_iter()
-        .filter_map(|provider| harn_vm::llm_config::provider_config(&provider))
-    {
-        names.extend(provider.credential_env);
-    }
-    names
-}
-
 pub(crate) fn harn_provider_launch_env_keys() -> BTreeSet<String> {
     harn_vm::llm_config::provider_names()
         .into_iter()

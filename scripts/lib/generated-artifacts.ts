@@ -471,10 +471,9 @@ export const GENERATED_ARTIFACTS: GeneratedArtifactGroup[] = [
     checkJobLabel: "tool-side-effects",
   },
   {
-    // Harn's SDK and native protocol constants share the pinned OpenAPI owner.
+    // The Agents API version, from the pinned Harn's OpenAPI document.
     generator: "scripts/check-harn-agents-sdk-drift.ts",
     artifacts: [
-      "editor-extension/src/generated/harn-agents-api/",
       "Sources/BurinCore/Harn/HarnAgentsProtocol.generated.swift",
       "crates/burin-tui/protocol/src/harn_agents_protocol.generated.rs",
     ],

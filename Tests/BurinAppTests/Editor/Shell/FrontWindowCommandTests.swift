@@ -169,24 +169,6 @@ final class FrontWindowCommandTests: XCTestCase {
         XCTAssertEqual(two.fileSystem.rootPath, frontProject, "the project in front was switched")
     }
 
-    /// Attach Agent has a window of its own. It used to attach to the project
-    /// opened last, wherever that was. No server answers here.
-    func testAnAgentSessionIsAttachedToTheProjectInFront() throws {
-        let one = try openProject("one")
-        let two = try openProject("two")
-        let request = try XCTUnwrap(LocalAgentConversationAttachRequest(
-            sessionID: "session", baseURL: try XCTUnwrap(URL(string: "http://127.0.0.1:1"))
-        ))
-        func notices(_ window: MountedEditorWindow) -> Int {
-            window.services.conversation.entries.count { $0.text.contains("local agent session") }
-        }
-        one.bringToFront()
-        NotificationCenter.default.post(name: .attachLocalAgentSessionToConversation, object: nil, userInfo: request.userInfo)
-        TestWait.until("an answer in a chat") { notices(one) + notices(two) > 0 }
-        XCTAssertGreaterThan(notices(one), 0, "the project in front was not asked")
-        XCTAssertEqual(notices(two), 0, "the project opened last was attached")
-    }
-
     /// A split editor has one that was used last, and that one takes the code.
     func testCodeFromAReplyGoesIntoOneHalfOfASplitEditor() throws {
         let window = try openProject("one")

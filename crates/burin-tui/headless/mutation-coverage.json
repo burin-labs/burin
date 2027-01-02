@@ -79,8 +79,6 @@
     { "name": "resolve-model", "cases": [{ "argv": ["resolve-model", "--model", "ollama/devstral-small-2:24b"], "expect": "read-only" }] },
     { "name": "agent", "exempt": "runs a model turn; needs a provider catalog and mock fixture, and the agent loop has its own run-authority receipts" },
     { "name": "agents", "exempt": "delegates to a Harn agent-jobs surface that expects a live job store" },
-    { "name": "attach", "exempt": "connects to a running Agents API server; nothing to attach to in a sandbox" },
-    { "name": "serve", "exempt": "long-running server; never returns, so it cannot be bracketed by a before/after inventory" },
     { "name": "repl", "exempt": "interactive REPL; blocks on stdin" },
     { "name": "gui", "exempt": "emits a handoff link for a desktop app that is not present in a sandbox" },
 

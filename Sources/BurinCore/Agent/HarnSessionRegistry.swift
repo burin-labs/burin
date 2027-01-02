@@ -123,7 +123,11 @@ public struct HarnSessionEntry: Identifiable, Sendable {
 
 private enum HarnSessionRegistryMutations {
     static func liveCount(in entries: [HarnSessionEntry]) -> Int {
-        entries.filter { $0.state == .running || $0.state == .paused || $0.state == .starting }.count
+        entries.filter(isLive).count
+    }
+
+    private static func isLive(_ entry: HarnSessionEntry) -> Bool {
+        entry.state == .running || entry.state == .paused || entry.state == .starting
     }
 
     static func register(_ entry: HarnSessionEntry, in entries: inout [HarnSessionEntry]) {
@@ -170,11 +174,18 @@ private enum HarnSessionRegistryMutations {
         }
     }
 
-    static func terminateAll(in entries: inout [HarnSessionEntry]) {
-        for idx in entries.indices where entries[idx].state == .running || entries[idx].state == .paused {
-            entries[idx].state = .finished
-            entries[idx].endedAt = Date()
+    static func terminateAll(at end: Date = Date(), in entries: inout [HarnSessionEntry]) {
+        for idx in entries.indices where isLive(entries[idx]) {
+            entries[idx].state = .stopped
+            entries[idx].endedAt = end
         }
+    }
+
+    /// No chat outlives Burin, so one still at work in the saved list was cut off.
+    static func rehydrate(from snapshot: PersistentSessionSnapshot, in entries: inout [HarnSessionEntry]) {
+        var earlier = snapshot.records.compactMap(HarnSessionEntry.from)
+        terminateAll(at: snapshot.updatedAt, in: &earlier)
+        entries += earlier.filter { entry in !entries.contains { $0.id == entry.id } }
     }
 }
 
@@ -190,61 +201,20 @@ public final class HarnSessionRegistry: ObservableObject {
 
     public var liveCount: Int { HarnSessionRegistryMutations.liveCount(in: entries) }
 
-    /// Optional write-through cache that mirrors the in-memory entries to
-    /// disk so the IDE can render "N agents running" instantly on launch
-    /// before the live attach completes. The cache is best-effort — the
-    /// external `harn serve api`'s own `/v1/sessions` listing remains the
-    /// source of truth for cross-launch state.
+    /// Mirrors the entries to disk, so the sessions of an earlier launch are listed.
     public var persistentCache: PersistentSessionRegistry? {
         didSet { persist() }
     }
 
-    /// Anchor metadata describing where a registered session lives in the
-    /// external runtime. Keyed by the in-memory UUID. Empty for sessions
-    /// driven by the in-process bridge.
-    private struct ExternalAnchor {
-        let sessionID: String
-        let baseURL: String?
-    }
-    private var externalAnchors: [UUID: ExternalAnchor] = [:]
-
     init() {}
 
-    /// Restore entries persisted by a previous IDE launch. Idempotent — a
-    /// second call after live attach has populated the registry is a no-op
-    /// for entries already present.
+    /// Restore the entries of an earlier launch. Those already present stay as they are.
     public func rehydrate(from snapshot: PersistentSessionSnapshot) {
-        for record in snapshot.records {
-            guard let entry = HarnSessionEntry.from(persistent: record),
-                  !entries.contains(where: { $0.id == entry.id })
-            else { continue }
-            entries.append(entry)
-            if let externalID = record.externalSessionID {
-                externalAnchors[entry.id] = ExternalAnchor(
-                    sessionID: externalID,
-                    baseURL: record.externalRuntimeBaseURL
-                )
-            }
-        }
+        HarnSessionRegistryMutations.rehydrate(from: snapshot, in: &entries)
     }
 
     public func register(_ entry: HarnSessionEntry) {
         HarnSessionRegistryMutations.register(entry, in: &entries)
-        persist()
-    }
-
-    public func register(
-        _ entry: HarnSessionEntry,
-        externalSessionID: String?,
-        externalRuntimeBaseURL: String?
-    ) {
-        HarnSessionRegistryMutations.register(entry, in: &entries)
-        if let externalSessionID {
-            externalAnchors[entry.id] = ExternalAnchor(
-                sessionID: externalSessionID,
-                baseURL: externalRuntimeBaseURL
-            )
-        }
         persist()
     }
 
@@ -277,7 +247,6 @@ public final class HarnSessionRegistry: ObservableObject {
 
     public func remove(id: UUID) {
         entries.removeAll { $0.id == id }
-        externalAnchors.removeValue(forKey: id)
         persist()
     }
 
@@ -285,48 +254,16 @@ public final class HarnSessionRegistry: ObservableObject {
         entries.first { $0.id == id }
     }
 
-    public func externalSessionID(for id: UUID) -> String? {
-        externalAnchors[id]?.sessionID
-    }
-
-    /// Terminate any running entries (best-effort — the caller still has to
-    /// kill the underlying subprocess). Used by `applicationWillTerminate`
-    /// when the IDE is operating in `inProcess` runtime mode.
+    /// Marks every chat still at work as stopped, when Burin quits. The caller
+    /// ends the processes. Not finished: that would announce it as done.
     public func terminateAll() {
         HarnSessionRegistryMutations.terminateAll(in: &entries)
         persist()
     }
 
-    /// Detach the IDE from any externally-owned sessions without touching
-    /// their lifecycle. Used by `applicationWillTerminate` in
-    /// `externalServe` mode so the supervised `harn serve api` keeps
-    /// running and the long-running session keeps making progress while
-    /// the IDE is closed.
-    ///
-    /// Marks each anchored entry as `paused` from the IDE's perspective so
-    /// the live-count badge stops counting it as "running here"; the
-    /// external server's `/v1/sessions` listing remains authoritative on
-    /// re-launch and will flip the state back to `running` if the work is
-    /// still in-flight.
-    public func detachAllExternal() {
-        for idx in entries.indices where externalAnchors[entries[idx].id] != nil {
-            if entries[idx].state == .running {
-                entries[idx].state = .paused
-            }
-        }
-        persist()
-    }
-
     private func persist() {
         guard let cache = persistentCache else { return }
-        let records = entries.map { entry in
-            let anchor = externalAnchors[entry.id]
-            return entry.toPersistentRecord(
-                externalSessionID: anchor?.sessionID,
-                externalRuntimeBaseURL: anchor?.baseURL
-            )
-        }
-        cache.save(records)
+        cache.save(entries.map { $0.toPersistentRecord() })
     }
 }
 #else
@@ -334,7 +271,6 @@ public final class HarnSessionRegistry: @unchecked Sendable {
     public static let shared = HarnSessionRegistry()
     private struct State {
         var entries: [HarnSessionEntry] = []
-        var externalAnchors: [UUID: (sessionID: String, baseURL: String?)] = [:]
     }
     private let stateBox = MutexBox<State>(initialState: State())
     private let cacheBox = MutexBox<PersistentSessionRegistry?>(initialState: nil)
@@ -358,35 +294,11 @@ public final class HarnSessionRegistry: @unchecked Sendable {
     init() {}
 
     public func rehydrate(from snapshot: PersistentSessionSnapshot) {
-        stateBox.withLock { state in
-            for record in snapshot.records {
-                guard let entry = HarnSessionEntry.from(persistent: record),
-                      !state.entries.contains(where: { $0.id == entry.id })
-                else { continue }
-                state.entries.append(entry)
-                if let externalID = record.externalSessionID {
-                    state.externalAnchors[entry.id] = (externalID, record.externalRuntimeBaseURL)
-                }
-            }
-        }
+        stateBox.withLock { HarnSessionRegistryMutations.rehydrate(from: snapshot, in: &$0.entries) }
     }
 
     public func register(_ entry: HarnSessionEntry) {
         stateBox.withLock { HarnSessionRegistryMutations.register(entry, in: &$0.entries) }
-        persist()
-    }
-
-    public func register(
-        _ entry: HarnSessionEntry,
-        externalSessionID: String?,
-        externalRuntimeBaseURL: String?
-    ) {
-        stateBox.withLock { state in
-            HarnSessionRegistryMutations.register(entry, in: &state.entries)
-            if let externalSessionID {
-                state.externalAnchors[entry.id] = (externalSessionID, externalRuntimeBaseURL)
-            }
-        }
         persist()
     }
 
@@ -421,7 +333,6 @@ public final class HarnSessionRegistry: @unchecked Sendable {
     public func remove(id: UUID) {
         stateBox.withLock {
             $0.entries.removeAll { $0.id == id }
-            $0.externalAnchors.removeValue(forKey: id)
         }
         persist()
     }
@@ -430,38 +341,14 @@ public final class HarnSessionRegistry: @unchecked Sendable {
         stateBox.withLock { $0.entries.first { $0.id == id } }
     }
 
-    public func externalSessionID(for id: UUID) -> String? {
-        stateBox.withLock { $0.externalAnchors[id]?.sessionID }
-    }
-
     public func terminateAll() {
         stateBox.withLock { HarnSessionRegistryMutations.terminateAll(in: &$0.entries) }
         persist()
     }
 
-    public func detachAllExternal() {
-        stateBox.withLock { state in
-            for idx in state.entries.indices where state.externalAnchors[state.entries[idx].id] != nil {
-                if state.entries[idx].state == .running {
-                    state.entries[idx].state = .paused
-                }
-            }
-        }
-        persist()
-    }
-
     private func persist() {
         guard let cache = cacheBox.withLock({ $0 }) else { return }
-        let records = stateBox.withLock { state -> [PersistentSessionRecord] in
-            state.entries.map { entry in
-                let anchor = state.externalAnchors[entry.id]
-                return entry.toPersistentRecord(
-                    externalSessionID: anchor?.sessionID,
-                    externalRuntimeBaseURL: anchor?.baseURL
-                )
-            }
-        }
-        cache.save(records)
+        cache.save(stateBox.withLock { $0.entries.map { $0.toPersistentRecord() } })
     }
 }
 #endif
@@ -474,38 +361,6 @@ public enum HarnSessionRegistryAccess {
         }
         #else
         HarnSessionRegistry.shared.register(entry)
-        #endif
-    }
-
-    public static func register(
-        _ entry: HarnSessionEntry,
-        externalSessionID: String?,
-        externalRuntimeBaseURL: String?
-    ) async {
-        #if canImport(Combine)
-        await MainActor.run {
-            HarnSessionRegistry.shared.register(
-                entry,
-                externalSessionID: externalSessionID,
-                externalRuntimeBaseURL: externalRuntimeBaseURL
-            )
-        }
-        #else
-        HarnSessionRegistry.shared.register(
-            entry,
-            externalSessionID: externalSessionID,
-            externalRuntimeBaseURL: externalRuntimeBaseURL
-        )
-        #endif
-    }
-
-    public static func detachAllExternal() async {
-        #if canImport(Combine)
-        await MainActor.run {
-            HarnSessionRegistry.shared.detachAllExternal()
-        }
-        #else
-        HarnSessionRegistry.shared.detachAllExternal()
         #endif
     }
 

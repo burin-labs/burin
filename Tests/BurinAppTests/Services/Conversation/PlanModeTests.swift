@@ -210,6 +210,47 @@ final class PlanModeTests: XCTestCase {
         }
     }
 
+    /// An open question is the person's turn: nothing counts or says that Burin
+    /// thinks. After Stop the card says so and can no longer be answered.
+    func testAnOpenQuestionShowsNoProgressAndAStoppedOneSaysNoAnswer() async throws {
+        AccessibilityProbe.enable(for: self)
+        let pane = try MountedAssistantPane(messageCount: 2)
+        defer { pane.close() }
+        let manager = pane.manager
+        func ask() -> Task<String?, Never> {
+            Task { @MainActor in
+                await manager.requestPlannerQuestion(AgentQuestionRequest(question: "Use it?", options: ["Allow", "Not now"]))
+            }
+        }
+        func words() -> String {
+            pane.settle()
+            return AccessibilityProbe.texts(in: pane.host, inside: pane.window.frame).joined(separator: "\n")
+        }
+        manager.isProcessing = true
+        await TestWait.until("the progress row", limit: 10, lastSeen: words()) { words().contains("Thinking…") }
+
+        let answered = ask()
+        await TestWait.until("the question without progress", limit: 10, lastSeen: words()) {
+            let words = words()
+            return words.contains("Not now") && !words.contains("Thinking…")
+        }
+        XCTAssertFalse(words().contains(L10n.Chat.noAnswer))
+
+        let question = try XCTUnwrap(manager.pendingPlannerQuestion)
+        manager.submitPlannerAnswer(entryID: question.id, answer: "Allow")
+        _ = await answered.value
+        await TestWait.until("the progress row again", limit: 10, lastSeen: words()) { words().contains("Thinking…") }
+
+        let stopped = ask()
+        await TestWait.until("the second question", limit: 10, lastSeen: words()) { words().contains("Not now") }
+        manager.cancelCurrentOperation()
+        _ = await stopped.value
+        await TestWait.until("no answer and no buttons", limit: 10, lastSeen: words()) {
+            let words = words()
+            return words.contains(L10n.Chat.noAnswer) && !words.contains("Not now")
+        }
+    }
+
     /// A question that says which options mean yes takes those options only:
     /// its card offers no other way to answer, and other text does not count.
     func testAQuestionThatNamesItsYesTakesOnlyItsOptions() async throws {

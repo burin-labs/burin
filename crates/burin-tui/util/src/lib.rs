@@ -60,9 +60,6 @@
 //!   saved-session inspection.
 //! - [`harnpack_import`]: shared `.harnpack` preview/trust/run helper used by
 //!   interactive `/import-pack` and headless import-pack flows.
-//! - [`local_agent_attach`] (feature `local-agent-attach`): shared local
-//!   Agents API attach/inspect/task client used by interactive `/attach` and
-//!   `burin headless attach`.
 //! - [`local_endpoint`]: shared local-runtime endpoint parsing and TCP probing.
 //! - [`local_llama_server`]: shared llama.cpp server status, launcher, and
 //!   headless preflight helpers.
@@ -131,8 +128,6 @@ pub mod json;
 pub mod lane_config;
 pub mod legacy_env;
 pub mod lifecycle_hooks;
-#[cfg(feature = "local-agent-attach")]
-pub mod local_agent_attach;
 pub mod local_diff_context;
 pub mod local_endpoint;
 pub mod local_llama_server;

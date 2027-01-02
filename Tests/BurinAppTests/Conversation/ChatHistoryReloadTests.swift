@@ -651,7 +651,7 @@ extension ChatHistoryReloadTests {
             try await send("Say hello", in: manager)
             let side = panel(for: manager).makeBlankPane(index: 2).conversation
             try await send("Side question", in: side)
-            _ = try await CompanionWorkspaces.canonicalClient(projectRoot: shared.path).listSessions(limit: 1)
+            try await CompanionWorkspaces.canonicalClient(projectRoot: shared.path).openStore()
             try JSONEncoder().encode([manager.representedSessionID, side.representedSessionID]).write(to: record)
             // Each test process has its own settings, so these are carried over by hand.
             let settings = UserDefaults.standard.dictionary(forKey: "burin_lastOpenChatSessions") as? [String: String]
