@@ -258,17 +258,11 @@ fn a_read_uses_the_login_and_the_person_decides_about_refused_writes() {
     } = runtime.block_on(turn());
     let seen = format!("{results:#?} {messages:#?}");
     assert_eq!(cards, [ALLOWED_WRITE, DENIED_WRITE], "{seen}");
-    // The made-up `gh` prints whether it was given the login.
-    let login = |index: usize| {
-        let result = results.get(index).map(String::as_str).unwrap_or_default();
-        ["gh-grant=match", "gh-grant=absent"]
-            .into_iter()
-            .find(|line| result.contains(line))
-    };
-    assert_eq!(login(0), Some("gh-grant=match"), "{seen}");
-    assert_eq!(login(1), Some("gh-grant=absent"), "{seen}");
     assert_eq!(results.len(), 3, "{seen}");
-    assert_eq!(login(2), None, "the denied write ran: {seen}");
+    // The made-up `gh` always prints whether it was given the login.
+    assert!(results[0].contains("gh-grant=match"), "{seen}");
+    assert!(results[1].contains("gh-grant=absent"), "{seen}");
+    assert!(!results[2].contains("gh-grant="), "it ran: {seen}");
     let said = messages
         .iter()
         .filter(|text| text.as_str() == "GitHub access used your gh login");
