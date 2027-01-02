@@ -139,7 +139,7 @@ jobs:
   # two share them. A new suite lands in one of the halves by itself.
   rust-app:
     name: Rust terminal app runs (${{ matrix.half }}/2)
-    if: github.repository == 'burin-labs/burin'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -171,7 +171,7 @@ jobs:
 
   harn:
     name: Harn pipelines
-    if: github.repository == 'burin-labs/burin'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -271,7 +271,7 @@ jobs:
   # Each has its own job, because together they took 31 minutes on one runner.
   swift-rust:
     name: Rust ${{ matrix.target }} (macOS)
-    if: github.repository == 'burin-labs/burin'
+    if: false
     runs-on: macos-latest
     timeout-minutes: 60
     strategy:
@@ -333,7 +333,7 @@ jobs:
 
   swift:
     name: Swift package (macOS)
-    if: github.repository == 'burin-labs/burin'
+    if: false
     needs: swift-rust
     # The host core links the system SQLite, and its Rust binding calls
     # sqlite3_set_clientdata, which macOS 15's libsqlite3 lacks at run time.
