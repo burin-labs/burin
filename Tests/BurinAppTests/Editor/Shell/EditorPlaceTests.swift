@@ -72,7 +72,7 @@ final class EditorPlaceTests: XCTestCase {
         try openWindow()
         try scroll(toLine: 1_206)
         let left = try seen()
-        window.services.splitState.split(direction: .horizontal)
+        window.services.selection.splitState.split(direction: .horizontal)
         TestWait.until("two editors") { self.editors("long.swift").count == 2 }
         window.settle(0.5)
         for editor in editors("long.swift") { XCTAssertEqual(try seen(in: editor).top, left.top) }

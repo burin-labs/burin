@@ -71,7 +71,6 @@ extension EditorView {
             if let path = newPath {
                 // Not `openFile`, which would keep a preview tab for good.
                 ensureDocumentLoaded(for: path)
-                splitState.selectFile(path)
             }
             conversation.activeFilePath = newPath
             EditorStateProvider.shared.activeFilePath = newPath

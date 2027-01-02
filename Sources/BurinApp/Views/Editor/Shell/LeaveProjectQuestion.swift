@@ -62,6 +62,8 @@ enum LeaveProjectQuestion {
         services?.selection.path = draft.filePath
         defer { services?.selection.path = shown }
         services?.window?.makeKeyAndOrderFront(nil)
+        // At once, so that the panel never stands before another file's text.
+        services?.window?.contentView?.layoutSubtreeIfNeeded()
         return chooseLocation(draft)
     }
 
