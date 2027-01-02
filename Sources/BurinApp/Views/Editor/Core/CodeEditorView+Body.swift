@@ -100,11 +100,13 @@ extension CodeEditorView {
                 guard document.textSource === lineIndex else { return }
                 if let text = lineIndex.correction(of: document.content) { document.change(to: text, basedOn: document.content, by: lineIndex) }
             }
-            .onWindowCommand(.findInFile, when: isFocusedPane) { _ in
+            .onWindowCommand(.findInFile) { _ in
+                guard isFocusedPane else { return }
                 find.isVisible = true
                 find.focusRequestToken = UUID()
             }
-            .onWindowCommand(.goToLine, when: isFocusedPane) { _ in
+            .onWindowCommand(.goToLine) { _ in
+                guard isFocusedPane else { return }
                 goToLine.text = ""
                 goToLine.isVisible = true
             }
@@ -135,7 +137,8 @@ extension CodeEditorView {
                     document.readDiskChange()
                 }
             }
-            .onWindowCommand(.inlineAIEdit, when: isFocusedPane) { _ in
+            .onWindowCommand(.inlineAIEdit) { _ in
+                guard isFocusedPane else { return }
                 NotificationCenter.default.post(
                     name: .getEditorSelectionForInlineEdit,
                     object: nil,
