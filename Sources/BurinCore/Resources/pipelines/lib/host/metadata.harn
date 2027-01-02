@@ -278,33 +278,30 @@ pub fn host_metadata_directory_contract(
   }
 }
 
-/** Set metadata for a directory under a specific namespace. */
+/**
+ * Set metadata for a directory under a specific namespace. Throws when the host couldn't save it.
+ */
 pub fn host_metadata_set(
   project: HarnessProject,
   dir: string,
   namespace: string,
   value: MetadataValues,
 ) -> nil {
-  const _ = try {
-    project.metadata_set({dir: dir, namespace: namespace, value: value})
-  }
-  for alias in host_metadata_root_aliases(dir) {
-    const _ = try {
-      project.metadata_set({dir: alias, namespace: namespace, value: value})
-    }
-  }
   // A parent write can change the resolved view of every cached descendant.
   // Invalidate the small turn snapshot as a unit instead of maintaining a
-  // second ancestry model beside the metadata owner.
+  // second ancestry model beside the metadata owner. This comes first because
+  // a write that fails later can still have changed something.
   host_metadata_cache_reset()
+  project.metadata_set({dir: dir, namespace: namespace, value: value})
+  for alias in host_metadata_root_aliases(dir) {
+    project.metadata_set({dir: alias, namespace: namespace, value: value})
+  }
   return nil
 }
 
-/** Persist metadata to disk. */
+/** Persist metadata to disk. Throws when the host couldn't save it. */
 pub fn host_metadata_save(project: HarnessProject) -> nil {
-  const _ = try {
-    project.metadata_save({})
-  }
+  project.metadata_save({})
   return nil
 }
 

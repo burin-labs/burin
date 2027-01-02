@@ -483,6 +483,30 @@ mod tests {
         assert_eq!(result.envelope.created_at, "2026-04-24T03:06:40Z");
     }
 
+    /// The Mac app's `TaskLinkTests` follows this same link.
+    #[test]
+    fn makes_the_link_the_mac_app_is_tested_with() {
+        let project = temp_project("mac-app");
+        let summary = format!(
+            "Finish the parser.\n\n- keep \"quotes\", tabs\tand accents: é\n{}\nThe last line.",
+            "word ".repeat(800)
+        );
+        let args = vec!["--summary".to_string(), summary];
+        let mut options = parse_gui_handoff_args(
+            project.path().to_str().expect("utf8"),
+            Some("sess-1"),
+            &args,
+        )
+        .expect("parse");
+        options.created_at = fixed_time();
+        let mut envelope = build_gui_handoff(options).expect("handoff").envelope;
+        envelope.source_anchor.primary = "/PROJECT".to_string();
+        envelope.target_anchor.primary = "/PROJECT".to_string();
+
+        let fixture = include_str!("../../../../Tests/Fixtures/handoff-link-from-terminal.txt");
+        assert_eq!(deep_link_url(&envelope).expect("link"), fixture.trim());
+    }
+
     #[test]
     fn rejects_editor_files_outside_project_root() {
         let project = temp_project("escape");

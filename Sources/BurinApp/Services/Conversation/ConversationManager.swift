@@ -156,7 +156,6 @@ class ConversationManager: ObservableObject {
     var pendingSideChatFork: HarnSessionForkRequest?
     var pendingSideChatParentRegistryId: String?
     var pendingSideChatForkEventIndex: Int?
-    var pendingHandoffReminders: [ReminderSpec] = []
     @Published var pendingReminderSteers: [PendingSteeringReminder] = []
     var usesChatHistorySessionGoal = true
     /// Model used by the currently loaded or active transcript.

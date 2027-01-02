@@ -11,7 +11,7 @@ final class ProjectSidebarNavigationTests: XCTestCase {
     func testEveryOldTabNameStillLeadsSomewhereSensible() {
         let old: [String: ProjectSidebarTab] = [
             "Files": .files, "Tasks": .tasks, "Inbox": .inbox, "Slices": .slices, "Trust": .trust,
-            "Triggers": .triggers, "Runs": .runs, "Replay": .replay, "Failed work": .dlq,
+            "Triggers": .triggers, "Runs": .runs, "Replay": .files, "Failed work": .dlq,
             "Requests": .inbox, "Workflow Center": .workflows, "Workflows": .workflows
         ]
         for (name, page) in old {

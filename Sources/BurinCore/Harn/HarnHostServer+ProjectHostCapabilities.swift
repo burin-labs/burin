@@ -230,14 +230,27 @@ extension HarnHostServer {
         }
         return .null
     }
-    func handleProjectMetadataSave() -> ACPValue {
+    func handleProjectMetadataSave() throws -> ACPValue {
         if let manager = context.metadataManager {
-            try? manager.save()
+            do {
+                try manager.save()
+            } catch {
+                writeToStandardError("[metadata_save] FAILED via=manager \(error)\n")
+                throw MetadataNotSaved(cause: error)
+            }
             let store = manager.metadataStore
             let state = store.effectiveReadyState()
             writeToStandardError("[metadata_save] via=manager dirs=\(store.entries.count) readyState=\(state)\n")
         } else if let store = context.directoryMetadata {
-            try? store.save(to: environment.projectRoot)
+            do {
+                try store.save(to: environment.projectRoot)
+            } catch {
+                writeToStandardError("[metadata_save] FAILED via=store \(error)\n")
+                throw MetadataNotSaved(cause: error)
+            }
+            metadataFallbackLock.lock()
+            context.directoryMetadata?.markSaved(store.entries)
+            metadataFallbackLock.unlock()
             let state = store.effectiveReadyState()
             writeToStandardError("[metadata_save] via=store dirs=\(store.entries.count) readyState=\(state)\n")
         }

@@ -1882,7 +1882,6 @@
 "No conversation yet" = "Noch keine Unterhaltung";
 "No crystallization bundles" = "Keine Kristallisations-Bundles";
 "No custom themes imported yet." = "Noch keine benutzerdefinierten Designs importiert.";
-"No debug session" = "Keine Debug-Sitzung";
 "No definition found" = "Keine Definition gefunden";
 "No delegated tasks" = "Keine delegierten Aufgaben";
 "No diagnostics" = "Keine Diagnosen";
@@ -2858,7 +2857,6 @@
 "Session transcript format:" = "Sitzungs-Transkriptformat:";
 "Session tree" = "Sitzungsbaum";
 "Sessions" = "Sitzungen";
-"Set breakpoints in the gutter,\nthen run a debug configuration" = "Setzen Sie Haltepunkte im Seitenbereich,\ndann führen Sie eine Debug-Konfiguration aus";
 "Set or clear a breakpoint" = "Einen Haltepunkt setzen oder löschen";
 "Set the active canvas color to %@" = "Die aktive Zeichenflächenfarbe auf %1$@ setzen";
 "Settings" = "Einstellungen";
@@ -3223,7 +3221,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "Diese Modellauswahl und gespeicherten API-Schlüssel werden mit dem Burin-Terminal und headless Ausführungen auf diesem Mac gemeinsam verwendet.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "Dieses Modell ist aktiv, aber Burin konnte es nicht für zukünftige Sitzungen speichern: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "Dieses Modell läuft auf diesem Mac. Es werden keine Daten an einen Anbieter gesendet, und es fallen keine Kosten pro Token an.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "Dies entfernt die gespeicherten Sitzungen, Werkzeugergebnisse, Diffs und den Prompt-Verlauf dieses Projekts dauerhaft von diesem Mac. Antworten, die in diesem Projekt noch laufen, werden gestoppt.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Recorded runs stay. Replies still running in this project will be stopped." = "Dies entfernt die gespeicherten Sitzungen, Werkzeugergebnisse, Diffs und den Prompt-Verlauf dieses Projekts dauerhaft von diesem Mac. Aufgezeichnete Läufe bleiben erhalten. Antworten, die in diesem Projekt noch laufen, werden gestoppt.";
 "This persona produces no typed handoffs." = "Diese Persona erzeugt keine getippten Übergaben.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Diese Haltung lehnt das ausgewählte Modell ab: Der Katalog vermerkt, dass es mit API-Verkehr trainiert wird, und bietet keine Möglichkeit, das zu stoppen. Wähle ein anderes Modell, um Anfragen zu senden.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Dieses Projekt empfiehlt Erweiterungen (%1$lld): %2$@. Öffne Erweiterungen → Marketplace, um sie zu prüfen.";
@@ -3911,9 +3909,16 @@
 "Model call" = "Modellaufruf";
 "No call ran live, so there are no new answers to compare." = "Kein Aufruf lief live, daher gibt es keine neuen Antworten zum Vergleichen.";
 "Close the new run form" = "Formular für neuen Lauf schließen";
+"Recorded runs" = "Aufgezeichnete Läufe";
+"Delete run" = "Lauf löschen";
+"Delete this run?" = "Diesen Lauf löschen?";
+"This can't be undone." = "Dies kann nicht rückgängig gemacht werden.";
+"This run isn't in Burin's folder for this project, so Burin didn't delete it." = "Dieser Lauf liegt nicht in Burins Ordner für dieses Projekt, daher hat Burin ihn nicht gelöscht.";
+"Show Runs and Debugger" = "Läufe und Debugger anzeigen";
 "See every call, edit its prompt text, and replay with your edits." = "Sieh dir jeden Aufruf an, bearbeite seinen Prompt-Text und wiederhole den Lauf mit deinen Änderungen.";
 "Click prompt text below to edit it." = "Klicke unten auf Prompt-Text, um ihn zu bearbeiten.";
 "Open run" = "Lauf öffnen";
+"This run is still going. Refresh the list once it has ended." = "Dieser Lauf ist noch nicht beendet. Aktualisiere die Liste, sobald er beendet ist.";
 "This run has no model calls." = "Dieser Lauf hat keine Modellaufrufe.";
 "Call details" = "Aufrufdetails";
 "%lld prompt files" = "%lld Prompt-Dateien";

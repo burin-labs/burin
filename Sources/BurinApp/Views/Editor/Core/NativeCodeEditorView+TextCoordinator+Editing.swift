@@ -16,18 +16,37 @@ extension NativeCodeEditorView.Coordinator {
     @discardableResult
     func insertText(_ insertString: Any, replacementRange: NSRange, in textView: NSTextView) -> Bool {
         guard replacementRange.location == NSNotFound,
-              textView.burinSelectedRanges.count > 1,
               let string = insertedString(from: insertString),
               !string.isEmpty,
               !textView.hasMarkedText()
         else { return false }
-        return replaceSelections(in: textView, replacements: [string])
+        let selections = textView.burinSelectedRanges
+        if string.utf16.count == 1, let key = string.first, BracketPairs.keys.contains(key),
+           let text = textView.textStorage?.mutableString, let pairs = bracketPairs {
+            let edits = selections.map { pairs.typing(key, over: $0, in: text) }
+            if edits.contains(where: { $0 != nil }) {
+                let all = zip(edits, selections).map { $0 ?? .init(range: $1, text: string) }
+                return replaceSelections(
+                    in: textView, selections: all.map(\.range), replacements: all.map(\.text),
+                    endings: all.map { ($0.after, $0.selected) }
+                )
+            }
+        }
+        return selections.count > 1 && replaceSelections(in: textView, replacements: [string])
+    }
+
+    private var languageID: String { filePath.map(ProjectStateManager.shared.effectiveLanguageId(forPath:)) ?? "plaintext" }
+    private var isCode: Bool { !["plaintext", "markdown"].contains(languageID) }
+
+    private var bracketPairs: BracketPairs? {
+        guard UserDefaults.standard.object(forKey: "burin_autoCloseBrackets") as? Bool ?? true, isCode else { return nil }
+        return BracketPairs(language: languageID, commentPrefix: commentDelimitersForLanguage().prefix)
     }
 
     func insertNewline(in textView: NSTextView) -> Bool {
         guard !textView.hasMarkedText(), let text = textView.textStorage?.mutableString else { return false }
         let lines = textView.burinSelectedRanges.map { newLine(at: $0, in: text) }
-        return replaceSelections(in: textView, replacements: lines.map { $0.before + $0.after }, caretsBeforeEnd: lines.map(\.after.utf16.count))
+        return replaceSelections(in: textView, replacements: lines.map { $0.before + $0.after }, endings: lines.map { ($0.after.utf16.count, 0) })
     }
 
     /// A new line starts where its line does, or a step further after an opening
@@ -36,13 +55,23 @@ extension NativeCodeEditorView.Coordinator {
         let start = text.lineRange(for: NSRange(location: selection.location, length: 0)).location
         let line = text.substring(with: NSRange(location: start, length: selection.location - start))
         let same = "\n" + line.prefix { $0 == " " || $0 == "\t" }
-        let language = filePath.map(ProjectStateManager.shared.effectiveLanguageId(forPath:)) ?? "plaintext"
-        guard !["plaintext", "markdown"].contains(language), let last = line.last(where: { !$0.isWhitespace }) else { return (same, "") }
-        if last == ":", language == "python" { return (same + effectiveIndent, "") }
+        guard isCode, let last = line.last(where: { !$0.isWhitespace }) else { return (same, "") }
+        if last == ":", languageID == "python" { return (same + effectiveIndent, "") }
         guard let close = ["(": ")", "[": "]", "{": "}"][last] else { return (same, "") }
         let end = NSMaxRange(selection)
         let isBetween = end < text.length && text.substring(with: NSRange(location: end, length: 1)) == close
         return (same + effectiveIndent, isBetween ? same : "")
+    }
+
+    /// Inside a line's indent, Tab goes to the next step.
+    func insertTab(in textView: NSTextView) -> Bool {
+        guard !textView.hasMarkedText(), let text = textView.textStorage?.mutableString else { return false }
+        let indent = effectiveIndent
+        return replaceSelections(in: textView, replacements: textView.burinSelectedRanges.map { selection in
+            let start = text.lineRange(for: NSRange(location: selection.location, length: 0)).location
+            let before = text.substring(with: NSRange(location: start, length: selection.location - start))
+            return String(indent.dropFirst(before.allSatisfy { $0 == " " } ? before.count % indent.count : 0))
+        })
     }
 
     @discardableResult
@@ -58,12 +87,17 @@ extension NativeCodeEditorView.Coordinator {
     @discardableResult
     func deleteSelections(direction: NativeEditorDeleteDirection, in textView: NSTextView) -> Bool {
         let selections = textView.burinSelectedRanges
-        guard selections.count > 1 || selections.contains(where: { $0.length > 0 }) else { return false }
+        var pairs: [Int: NSRange] = [:]
+        if direction == .backward, selections.allSatisfy({ $0.length == 0 }), let text = textView.textStorage?.mutableString {
+            for caret in selections { pairs[caret.location] = BracketPairs.emptyPair(around: caret.location, in: text) }
+            if !pairs.isEmpty, bracketPairs == nil { pairs = [:] }
+        }
+        guard selections.count > 1 || !pairs.isEmpty || selections.contains(where: { $0.length > 0 }) else { return false }
         let ranges = NativeEditorSelectionEngine.deletionRanges(
             in: textView.string,
             selections: selections,
             direction: direction
-        )
+        ).map { pairs[NSMaxRange($0)] ?? $0 }
         guard !ranges.isEmpty else { return true }
         return replaceSelections(in: textView, selections: ranges, replacements: [""])
     }
@@ -105,14 +139,14 @@ extension NativeCodeEditorView.Coordinator {
         in textView: NSTextView,
         selections: [NSRange]? = nil,
         replacements: [String],
-        caretsBeforeEnd: [Int] = []
+        endings: [(after: Int, selected: Int)] = []
     ) -> Bool {
         let selectionRanges = selections ?? textView.burinSelectedRanges
         guard let plan = NativeEditorSelectionEngine.replacementPlan(
             textLength: textView.textStorage?.length ?? 0,
             selections: selectionRanges,
             replacements: replacements,
-            caretsBeforeEnd: caretsBeforeEnd
+            endings: endings
         ) else { return false }
 
         textView.undoManager?.beginUndoGrouping()
@@ -220,14 +254,11 @@ extension NativeCodeEditorView.Coordinator {
         let text = textView.string as NSString
         let lineRange = text.lineRange(for: range)
         let selectedText = text.substring(with: lineRange)
+        let indents = [effectiveIndent, FormatterService.shared.usualIndent(of: textView.string), "\t"]
         let outdented = selectedText.components(separatedBy: "\n")
-            .map { line -> String in
-                if line.hasPrefix(effectiveIndent) {
-                    return String(line.dropFirst(effectiveIndent.count))
-                } else if line.hasPrefix("\t") {
-                    return String(line.dropFirst(1))
-                }
-                return line
+            .map { line in
+                let indent = indents.first { line.hasPrefix($0) }
+                return String(line.dropFirst(indent?.count ?? 0))
             }
             .joined(separator: "\n")
 

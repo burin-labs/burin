@@ -11,6 +11,8 @@ import XCTest
 @MainActor
 final class EditorKeyboardTests: XCTestCase {
     private var window: MountedEditorWindow!
+    private var laterNames: [String] = []
+    private var beforeTheAnswer: () -> Void = {}
 
     override func tearDown() async throws {
         window?.close()
@@ -155,9 +157,13 @@ final class EditorKeyboardTests: XCTestCase {
             XCTAssertNotNil(chat.currentEditor(), message, line: line)
         }
 
-        // An agent's file never takes it, even from an empty field.
+        // An agent's file never takes it, even from an empty field. The status
+        // bar names that file's caret all the same.
+        try XCTUnwrap(editorShowing("main.go")).setSelectedRange(NSRange(location: 20, length: 0))
+        XCTAssertNotEqual(window.services.caret.position.line, 1)
         NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": window.path("other.go")])
         expectChatKeepsIt(while: "other.go", "the agent's file took the keyboard")
+        XCTAssertEqual(window.services.caret.position, .init(line: 1, column: 1))
 
         chat.currentEditor()?.insertText("half a message")
         XCTAssertTrue(AssistiveCommandRouter.route(try XCTUnwrap(URL(string: "burin://assistive/open-file?path=third.go"))))
@@ -214,19 +220,64 @@ final class EditorKeyboardTests: XCTestCase {
     func testALateAnswerOpensNoList() throws {
         try openWindow(showing: ["other.go", "main.go"])
         let server = window.directory.appendingPathComponent("bin/gopls").path
-        XCTAssertTrue(FileManager.default.createFile(atPath: server + ".holding", contents: nil))
         let editor = try XCTUnwrap(editorShowing("main.go"))
         let coordinator = try XCTUnwrap(editor.editorCoordinator)
-        typeTheStartOfAName(in: editor)
-        TestWait.until("the question at the server") { FileManager.default.fileExists(atPath: server + ".asked") }
+        func askWhileTheServerHolds() throws {
+            try? FileManager.default.removeItem(atPath: server + ".asked")
+            XCTAssertTrue(FileManager.default.createFile(atPath: server + ".holding", contents: nil))
+            typeTheStartOfAName(in: editor)
+            TestWait.until("the question at the server") { FileManager.default.fileExists(atPath: server + ".asked") }
+        }
 
+        // Accepting an entry would replace only the part of the word before the caret.
+        try askWhileTheServerHolds()
+        editor.setSelectedRange(NSRange(location: editor.selectedRange().location - 2, length: 0))
+        try FileManager.default.removeItem(atPath: server + ".holding")
+        // The server answers in order, so the list's answer is here before this one.
+        Task { laterNames = await LSPManager.shared.completions(path: window.path("main.go"), line: 0, character: 0).map(\.label) }
+        TestWait.until("a later answer") { !self.laterNames.isEmpty }
+        window.settle(0.2)
+        XCTAssertFalse(coordinator.autocompletePopup.isVisible, "the list opened for another place in the word")
+
+        try askWhileTheServerHolds()
         NotificationCenter.default.post(name: .nextTab, object: nil)
         TestWait.until("the other file") { self.editorShowing("other.go") != nil }
         try FileManager.default.removeItem(atPath: server + ".holding")
-        // The server answers in order, so the list's answer is here before these symbols.
         TestWait.until("a later answer") { !self.elements("Jump to symbol gamma").isEmpty }
         window.settle(0.2)
         XCTAssertFalse(coordinator.autocompletePopup.isVisible, "the old file's list opened over the new one")
+    }
+
+    func testALateSuggestionIsNotShownAwayFromTheCaret() throws {
+        let key = "enableGhostText"
+        let old = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.set(true, forKey: key)
+        defer { UserDefaults.standard.set(old, forKey: key) }
+        try openWindow()
+        let editor = try XCTUnwrap(editorShowing("main.go"))
+        let coordinator = try XCTUnwrap(editor.editorCoordinator)
+        let telemetry = GhostTextTelemetry()
+        let route = CompletionModelSettings.route()
+        coordinator.ghostTextService = GhostTextService(
+            telemetry: telemetry,
+            recorder: InlineCompletionReplayRecorder(sessionID: "late", eventStore: InlineCompletionEventStore()),
+            provider: SuggestionProvider(modelID: route.modelID, providerName: route.providerName) { [weak self] in self?.beforeTheAnswer() }
+        )
+        func typeAndWaitForTheAnswer(_ text: String) {
+            editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+            let answers = telemetry.snapshot.modelRequestCount
+            editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            TestWait.until("the answer") { telemetry.snapshot.modelRequestCount > answers }
+            window.settle(0.2)
+        }
+        editor.window?.makeFirstResponder(editor)
+
+        typeAndWaitForTheAnswer("\n(")
+        XCTAssertEqual(coordinator.ghostText, "suggested")
+        beforeTheAnswer = { editor.setSelectedRange(NSRange(location: 0, length: 0)) }
+        typeAndWaitForTheAnswer("(")
+        XCTAssertNil(coordinator.ghostText, "the suggestion is where the caret was")
+        XCTAssertNil(coordinator.ghostTextOverlay)
     }
 
     // MARK: -
@@ -365,5 +416,16 @@ final class EditorKeyboardTests: XCTestCase {
         typeTheStartOfAName(in: editor, line: line)
         TestWait.until("the completion list", line: line) { coordinator.autocompletePopup.isVisible }
         return coordinator
+    }
+}
+
+private struct SuggestionProvider: GhostTextProvider {
+    let modelID: String
+    let providerName: String
+    let beforeTheAnswer: @MainActor () -> Void
+
+    func complete(prefix: String, suffix: String, language: String, path: String) async -> GhostTextCompletion? {
+        await beforeTheAnswer()
+        return GhostTextCompletion(suggestion: "suggested", provider: providerName, model: modelID, usage: .noInference)
     }
 }

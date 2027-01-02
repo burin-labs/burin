@@ -19,11 +19,10 @@ enum ProjectSidebarTab: String, CaseIterable, Identifiable {
     case runs = "Runs"
     case dlq = "Failed work"
     case suggestions = "Learned from your sessions"
-    case replay = "Replay"
     case trust = "Trust"
 
     static let tabs: [Self] = [.files, .tasks, .inbox, .workflows, .slices]
-    static let workflowPages: [Self] = [.triggers, .runs, .dlq, .suggestions, .replay, .trust]
+    static let workflowPages: [Self] = [.triggers, .runs, .dlq, .suggestions, .trust]
 
     /// Finds a tab by name. Names of tabs that were merged lead to the tab that
     /// took them over, and an unknown name leads to the files.
@@ -54,7 +53,6 @@ enum ProjectSidebarTab: String, CaseIterable, Identifiable {
         case .runs: String(localized: "Runs")
         case .dlq: String(localized: "Failed work")
         case .suggestions: String(localized: "Learned from your sessions")
-        case .replay: String(localized: "Replay")
         case .trust: String(localized: "Trust")
         }
     }
@@ -62,7 +60,7 @@ enum ProjectSidebarTab: String, CaseIterable, Identifiable {
     var requiresOrchestratorRefresh: Bool {
         switch self {
         case .inbox, .trust, .triggers, .runs, .dlq, .workflows: true
-        case .files, .tasks, .slices, .replay, .suggestions: false
+        case .files, .tasks, .slices, .suggestions: false
         }
     }
 
@@ -77,7 +75,6 @@ enum ProjectSidebarTab: String, CaseIterable, Identifiable {
         case .runs: "Inspect workflow execution history"
         case .dlq: "Inspect failed work and choose a recovery action"
         case .suggestions: "Review suggested workflows learned from your sessions"
-        case .replay: "Replay a recorded run to inspect its behavior"
         case .trust: "Inspect agent permissions and trust decisions"
         }
     }
@@ -93,7 +90,6 @@ enum ProjectSidebarTab: String, CaseIterable, Identifiable {
         case .runs: "clock.arrow.circlepath"
         case .dlq: "exclamationmark.triangle"
         case .suggestions: "checkmark.rectangle.stack"
-        case .replay: "play.rectangle.on.rectangle"
         case .trust: "point.3.connected.trianglepath.dotted"
         }
     }
@@ -114,7 +110,6 @@ struct ProjectSidebarView: View {
     @ObservedObject var crystallizationStore: CrystallizationInboxStore
     @ObservedObject var sliceService: FlowSliceService
     @Binding var selectedTab: ProjectSidebarTab
-    @StateObject private var testbenchReplayStore = TestbenchReplayStore()
 
     var body: some View {
         let _: Void = BodyCounts.note(Self.self)
@@ -142,8 +137,6 @@ struct ProjectSidebarView: View {
                 HarnSidebarSectionView(store: orchestratorStore, proposalStore: proposalStore, section: .triggers)
             case .runs:
                 HarnSidebarSectionView(store: orchestratorStore, proposalStore: proposalStore, section: .runs)
-            case .replay:
-                TestbenchReplaySidebarView(store: testbenchReplayStore, fileSystem: fileSystem)
             case .dlq:
                 HarnSidebarSectionView(store: orchestratorStore, proposalStore: proposalStore, section: .dlq)
             case .workflows:
@@ -161,7 +154,6 @@ struct ProjectSidebarView: View {
             orchestratorStore.configure(projectRoot: fileSystem.rootPath)
             crystallizationStore.configure(projectRoot: fileSystem.rootPath)
             sliceService.configure(projectRoot: fileSystem.rootPath)
-            testbenchReplayStore.configure(projectRoot: fileSystem.rootPath)
             if let rootPath = fileSystem.rootPath {
                 proposalStore.bind(projectRoot: rootPath)
             }
@@ -170,7 +162,6 @@ struct ProjectSidebarView: View {
             orchestratorStore.configure(projectRoot: newValue)
             crystallizationStore.configure(projectRoot: newValue)
             sliceService.configure(projectRoot: newValue)
-            testbenchReplayStore.configure(projectRoot: newValue)
             if let newValue {
                 proposalStore.bind(projectRoot: newValue)
             }

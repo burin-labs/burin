@@ -1882,7 +1882,6 @@
 "No conversation yet" = "대화가 아직 없습니다";
 "No crystallization bundles" = "결정화 번들이 없습니다";
 "No custom themes imported yet." = "아직 가져온 사용자 지정 테마가 없습니다.";
-"No debug session" = "디버그 세션이 없습니다";
 "No definition found" = "정의를 찾을 수 없음";
 "No delegated tasks" = "위임된 작업이 없습니다";
 "No diagnostics" = "진단이 없습니다";
@@ -2858,7 +2857,6 @@
 "Session transcript format:" = "세션 대화 기록 형식:";
 "Session tree" = "세션 트리";
 "Sessions" = "세션";
-"Set breakpoints in the gutter,\nthen run a debug configuration" = "거터에 중단점을 설정한 다음,\n디버그 구성을 실행하세요";
 "Set or clear a breakpoint" = "중단점 설정 또는 해제";
 "Set the active canvas color to %@" = "활성 캔버스 색상을 %1$@로 설정";
 "Settings" = "설정";
@@ -3223,7 +3221,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "이 모델 선택과 저장된 API 키는 이 Mac의 Burin 터미널 및 헤드리스 실행과 공유됩니다.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "이 모델은 활성 상태이지만, Burin이 이후 세션을 위해 저장할 수 없었습니다: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "이 모델은 이 Mac에서 실행됩니다. 공급자에게는 아무것도 전송되지 않으며 토큰당 비용도 없습니다.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "이 Mac에서 이 프로젝트의 저장된 세션, 도구 결과, 차이점, 프롬프트 기록을 영구적으로 제거합니다. 이 프로젝트에서 아직 진행 중인 답변은 중지됩니다.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Recorded runs stay. Replies still running in this project will be stopped." = "이 Mac에서 이 프로젝트의 저장된 세션, 도구 결과, 차이점, 프롬프트 기록을 영구적으로 제거합니다. 기록된 실행은 유지됩니다. 이 프로젝트에서 아직 진행 중인 답변은 중지됩니다.";
 "This persona produces no typed handoffs." = "이 페르소나는 입력된 인계 내용을 생성하지 않습니다.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "이 설정은 선택한 모델을 거부합니다. 카탈로그에는 해당 모델이 API 트래픽으로 학습한다는 기록이 있으며, 이를 중지할 수 있는 제어 기능이 없습니다. 요청을 보내려면 다른 모델을 선택하세요.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "이 프로젝트는 확장(%1$lld)을 권장합니다: %2$@. 검토하려면 Extensions → Marketplace를 여세요.";
@@ -3911,9 +3909,16 @@
 "Model call" = "모델 호출";
 "No call ran live, so there are no new answers to compare." = "실시간으로 실행된 호출이 없어 비교할 새 답변이 없습니다.";
 "Close the new run form" = "새 실행 양식 닫기";
+"Recorded runs" = "기록된 실행";
+"Delete run" = "실행 삭제";
+"Delete this run?" = "이 실행을 삭제할까요?";
+"This can't be undone." = "이 작업은 되돌릴 수 없습니다.";
+"This run isn't in Burin's folder for this project, so Burin didn't delete it." = "이 실행은 이 프로젝트의 Burin 폴더에 없으므로 Burin이 삭제하지 않았습니다.";
+"Show Runs and Debugger" = "실행 및 디버거 표시";
 "See every call, edit its prompt text, and replay with your edits." = "각 호출을 보고 프롬프트 텍스트를 편집한 뒤 편집 내용으로 다시 실행합니다.";
 "Click prompt text below to edit it." = "아래 프롬프트 텍스트를 클릭해 편집하세요.";
 "Open run" = "실행 열기";
+"This run is still going. Refresh the list once it has ended." = "이 실행은 아직 진행 중입니다. 끝나면 목록을 새로 고치세요.";
 "This run has no model calls." = "이 실행에는 모델 호출이 없습니다.";
 "Call details" = "호출 세부 정보";
 "%lld prompt files" = "프롬프트 파일 %lld개";

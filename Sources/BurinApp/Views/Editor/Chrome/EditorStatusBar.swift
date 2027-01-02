@@ -148,11 +148,8 @@ struct CursorStatusButton: View {
     private var fileSummary: String {
         let content = document.content
         let lines = NativeEditorSelectionEngine.lineStarts(in: content as NSString).count
-        let formatter = FormatterService.shared
-        let (usesSpaces, size) = formatter.autoDetectIndentation
-            ? formatter.detectIndentation(in: content, fallbackTabSize: formatter.tabSize)
-            : (formatter.useSpacesForTabs, formatter.tabSize)
-        return "\(L10n.StatusBar.lineCount(lines)), \(usesSpaces ? "Spaces: \(size)" : "Tabs")"
+        let indent = FormatterService.shared.indent(of: content, at: document.filePath)
+        return "\(L10n.StatusBar.lineCount(lines)), \(indent == "\t" ? "Tabs" : "Spaces: \(indent.count)")"
     }
 }
 

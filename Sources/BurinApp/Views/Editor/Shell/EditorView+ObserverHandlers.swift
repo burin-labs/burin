@@ -514,8 +514,14 @@ extension EditorView {
         }
         store.compact()
         do {
-            try store.save(to: projectRoot)
+            // Away from the main thread, because a save waits while another program uses the files.
+            try await Task.detached { [store] in try store.save(to: projectRoot) }.value
         } catch {
+            await MainActor.run {
+                NotificationManager.shared.addNotification(
+                    .error("Burin couldn't save what it learned about this project. Analyze it again to retry.")
+                )
+            }
             contentViewObserversLogger.error("Failed to save enrichment metadata for \(projectRoot, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
     }

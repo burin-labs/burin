@@ -353,7 +353,15 @@ private struct StudioAnswerCompare: View {
     }
 
     private func diff(_ call: StudioRunComparison.Call) -> some View {
-        let lines = StudioAnswerDiff.lines(original: Self.answer(call.original), replay: Self.answer(call.replay))
+        let old = Self.answer(call.original).components(separatedBy: "\n")
+        let new = Self.answer(call.replay).components(separatedBy: "\n")
+        let lines = DiffEngine.editScript(old: old, new: new).map { operation -> (text: String, tint: Color) in
+            switch operation {
+            case .equal(_, let index): ("  " + new[index], .clear)
+            case .delete(let index): ("- " + old[index], BurinColors.diffRemoved)
+            case .insert(let index): ("+ " + new[index], BurinColors.diffAdded)
+            }
+        }
         // As tall as the answers, up to a limit; longer answers scroll.
         return ViewThatFits(in: .vertical) {
             diffLines(lines)
@@ -369,17 +377,17 @@ private struct StudioAnswerCompare: View {
         .accessibilityIdentifier("studio.replay.diff")
     }
 
-    private func diffLines(_ lines: [StudioAnswerDiff.Line]) -> some View {
+    private func diffLines(_ lines: [(text: String, tint: Color)]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(lines) { line in
-                Text(verbatim: Self.marker(line.kind) + line.text)
+            ForEach(lines.indices, id: \.self) { index in
+                Text(verbatim: lines[index].text)
                     .font(.burin(BurinFontSize.body, design: .monospaced))
-                    .foregroundColor(line.kind == .same ? .secondary : .primary)
+                    .foregroundColor(lines[index].tint == .clear ? .secondary : .primary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, BurinSpacing.sm)
                     .padding(.vertical, 1)
-                    .background(Self.tint(line.kind))
+                    .background(lines[index].tint)
             }
         }
         .padding(.vertical, BurinSpacing.xsm)
@@ -395,21 +403,5 @@ private struct StudioAnswerCompare: View {
 
     private static func answer(_ text: String?) -> String {
         text.map { $0.isEmpty ? String(localized: "(no text)") : $0 } ?? String(localized: "(no call)")
-    }
-
-    private static func marker(_ kind: StudioAnswerDiff.Kind) -> String {
-        switch kind {
-        case .same: return "  "
-        case .removed: return "- "
-        case .added: return "+ "
-        }
-    }
-
-    private static func tint(_ kind: StudioAnswerDiff.Kind) -> Color {
-        switch kind {
-        case .same: return .clear
-        case .removed: return Color.red.opacity(0.12)
-        case .added: return Color.green.opacity(0.14)
-        }
     }
 }

@@ -1882,7 +1882,6 @@
 "No conversation yet" = "Разговора пока нет";
 "No crystallization bundles" = "Пакеты кристаллизации отсутствуют";
 "No custom themes imported yet." = "Пользовательские темы ещё не импортированы.";
-"No debug session" = "Нет сеанса отладки";
 "No definition found" = "Определение не найдено";
 "No delegated tasks" = "Нет делегированных задач";
 "No diagnostics" = "Диагностика отсутствует";
@@ -2858,7 +2857,6 @@
 "Session transcript format:" = "Формат транскрипта сеанса:";
 "Session tree" = "Дерево сеанса";
 "Sessions" = "Сеансы";
-"Set breakpoints in the gutter,\nthen run a debug configuration" = "Установите точки останова в поле слева,\nзатем запустите конфигурацию отладки";
 "Set or clear a breakpoint" = "Установить или снять точку останова";
 "Set the active canvas color to %@" = "Установить активный цвет холста в %1$@";
 "Settings" = "Настройки";
@@ -3223,7 +3221,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "Этот выбор модели и сохранённые ключи API общие для терминала Burin и безэкранных запусков на этом Mac.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "Эта модель активна, но Burin не смог сохранить её для будущих сеансов: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "Эта модель работает на этом Mac. Ничего не отправляется провайдеру, и нет оплаты за токены.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "Это навсегда удалит сохранённые сеансы проекта, результаты инструментов, diff'ы и историю подсказок с этого Mac. Ответы, которые ещё выполняются в этом проекте, будут остановлены.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Recorded runs stay. Replies still running in this project will be stopped." = "Это навсегда удалит сохранённые сеансы проекта, результаты инструментов, diff'ы и историю подсказок с этого Mac. Записанные запуски сохранятся. Ответы, которые ещё выполняются в этом проекте, будут остановлены.";
 "This persona produces no typed handoffs." = "Эта персона не создаёт текстовых передаваний.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Этот режим отклоняет выбранную модель: в каталоге указано, что она обучается на API-трафике, и нет способа это отключить. Выберите другую модель для отправки запросов.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Этот проект рекомендует расширения (%1$lld): %2$@. Откройте Extensions → Marketplace, чтобы просмотреть их.";
@@ -3910,9 +3908,16 @@
 "Model call" = "Вызов модели";
 "No call ran live, so there are no new answers to compare." = "Ни один вызов не выполнялся вживую, поэтому новых ответов для сравнения нет.";
 "Close the new run form" = "Закрыть форму нового запуска";
+"Recorded runs" = "Записанные запуски";
+"Delete run" = "Удалить запуск";
+"Delete this run?" = "Удалить этот запуск?";
+"This can't be undone." = "Это нельзя отменить.";
+"This run isn't in Burin's folder for this project, so Burin didn't delete it." = "Этот запуск не находится в папке Burin для этого проекта, поэтому Burin его не удалил.";
+"Show Runs and Debugger" = "Показать запуски и отладчик";
 "See every call, edit its prompt text, and replay with your edits." = "Просматривайте каждый вызов, правьте текст промпта и повторяйте запуск со своими правками.";
 "Click prompt text below to edit it." = "Нажмите на текст промпта ниже, чтобы изменить его.";
 "Open run" = "Открыть запуск";
+"This run is still going. Refresh the list once it has ended." = "Этот запуск ещё выполняется. Обновите список, когда он завершится.";
 "This run has no model calls." = "В этом запуске нет вызовов модели.";
 "Call details" = "Сведения о вызове";
 "%lld prompt files" = "Файлов промптов: %lld";

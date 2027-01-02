@@ -2,8 +2,8 @@ import AppKit
 import XCTest
 @testable import BurinApp
 
-/// A task link only writes in the message box. A task the person starts, as in
-/// Shortcuts, is sent.
+/// A link never sends anything, and never replaces what is typed in the message
+/// box. A task the person starts, as in Shortcuts, is sent.
 @MainActor
 final class TaskLinkTests: XCTestCase {
     private var window: MountedEditorWindow!
@@ -12,6 +12,7 @@ final class TaskLinkTests: XCTestCase {
         window?.services.conversation.cancelCurrentOperation()
         window?.close()
         window = nil
+        HandoffLaunchStore.shared.resetForTesting()
         try await super.tearDown()
     }
 
@@ -28,6 +29,71 @@ final class TaskLinkTests: XCTestCase {
         window.settle(1)
         XCTAssertFalse(wasSent, "a link sent its text")
         XCTAssertEqual(window.services.conversation.assistantAccess, .readOnly, "a link changed what the assistant may do")
+    }
+
+    /// A new kind of link does not compile without a row here.
+    func testNoLinkSendsAnythingOrReplacesWhatIsTyped() throws {
+        try openProject()
+        var typed = "Mine"
+        window.services.fillMessageBox(typed)
+        assertBoxShows(typed)
+
+        for kind in BurinLink.allCases {
+            for (link, text) in try links(of: kind) {
+                try follow(link)
+                window.settle(0.2)
+                if let text { typed += "\n" + text }
+                assertBoxShows(typed, after: link)
+                XCTAssertFalse(wasSent, "\(link) sent something")
+            }
+        }
+        window.settle(1)
+        XCTAssertFalse(wasSent, "a link sent something later")
+    }
+
+    /// Links of a kind, each with the text it adds to the message box.
+    private func links(of kind: BurinLink) throws -> [(String, String?)] {
+        let project = window.directory.path
+        return switch kind {
+        case .open: [("burin://open?path=\(project)", nil)]
+        case .file, .openFile: [("burin://\(kind.rawValue)?path=\(project)/notes.txt&project=\(project)", nil)]
+        case .task, .run, .agent: [("burin://\(kind.rawValue)?prompt=\(kind.rawValue)", kind.rawValue)]
+        case .conversation: [("burin://conversation/\(UUID().uuidString)", nil)]
+        // The project is open already. `testAHandoffFromTheTerminal...` opens it.
+        case .handoff: [(try terminalLink(to: project), nil)]
+        case .assistive, .accessibility, .command:
+            AssistiveCommand.allCases.map { command in
+                let link = "burin://\(kind.rawValue)/\(command.rawValue)"
+                return switch command {
+                case .dictate: (link + "?text=Said&append=false&submit=true", "Said")
+                case .runLastBuild: (link, EditorServices.buildRequest)
+                case .openFile: (link + "?path=notes.txt", nil)
+                case .focusChat, .openCommandPalette, .openActionPalette, .openHome, .openSettings,
+                     .nextTab, .previousTab, .startPlan: (link, nil)
+                }
+            }
+        case .session, .attach: [("burin://\(kind.rawValue)/one", nil)]
+        case .mcp: [("burin://mcp/oauth?state=unknown&code=one", nil)]
+        }
+    }
+
+    func testAHandoffFromTheTerminalIsReadBeforeItIsSent() throws {
+        let services = EditorServices()
+        services.fillMessageBox("Mine")
+        window = try MountedEditorWindow(files: ["notes.txt": "notes"], services: services) { folder in
+            try self.follow(self.terminalLink(to: folder.path))
+        }
+        let summary = "Finish the parser.\n\n- keep \"quotes\", tabs\tand accents: é\n"
+            + String(repeating: "word ", count: 800) + "\nThe last line."
+        XCTAssertTrue(window.wait(60) { boxTexts.contains { $0.contains(summary) } }, "the handoff never showed whole")
+        let text = try XCTUnwrap(boxTexts.first { $0.contains(summary) })
+        XCTAssertTrue(text.hasPrefix("Mine\n"), "it replaced what was typed")
+        XCTAssertTrue(text.contains("- continue the current TUI session context"), "what it asks to allow is not shown")
+        window.settle(1)
+        XCTAssertFalse(wasSent, "a link sent its text")
+        let conversation = services.conversation
+        XCTAssertTrue(conversation.transcriptStore.entries.isEmpty, "the chat holds text nobody sent")
+        XCTAssertTrue(conversation.messageHistory.isEmpty, "the model would get text nobody sent")
     }
 
     func testATaskLinkOpensAClosedAssistantPane() throws {
@@ -62,11 +128,21 @@ final class TaskLinkTests: XCTestCase {
     }
 
     private func follow(_ link: String) throws {
-        let url = try XCTUnwrap(URL(string: link))
-        if AssistiveCommandRouter.route(url) { return }
-        SystemIntegrationActionDispatcher.dispatch(
-            try XCTUnwrap(SystemIntegrationURLRouter.action(for: url)), activateApp: false
-        )
+        BurinCodeApp.handleIncomingURL(try XCTUnwrap(URL(string: link)))
+    }
+
+    /// A link made by the terminal's own code, whose test checks the file.
+    private func terminalLink(to folder: String) throws -> String {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Fixtures/handoff-link-from-terminal.txt")
+        let link = try String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let (start, code) = (link.prefix { $0 != "=" } + "=", link.drop { $0 != "=" }.dropFirst())
+        var base64 = code.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
+        let envelope = try XCTUnwrap(Data(base64Encoded: base64).flatMap { String(bytes: $0, encoding: .utf8) })
+        let moved = Data(envelope.replacingOccurrences(of: "/PROJECT", with: folder).utf8).base64EncodedString()
+        return start + moved.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
     }
 
     private var wasSent: Bool {
@@ -78,11 +154,15 @@ final class TaskLinkTests: XCTestCase {
     private var hasBox: Bool { window.services.commandViews[.focusAIChatInput] != nil }
 
     /// Waits until the text field of the message box itself holds just `text`.
-    private func assertBoxShows(_ text: String, line: UInt = #line) {
+    private func assertBoxShows(_ text: String, after link: String = "", line: UInt = #line) {
+        XCTAssertTrue(window.wait { boxTexts.contains(text) }, "the message box never showed it \(link)", line: line)
+    }
+
+    private var boxTexts: [String] {
         func texts(in view: NSView) -> [String] {
             let own = (view as? NSTextField)?.stringValue ?? (view as? NSTextView)?.string
             return [own].compactMap { $0 } + view.subviews.flatMap(texts)
         }
-        XCTAssertTrue(window.wait { texts(in: window.hosting).contains(text) }, "the message box never showed it", line: line)
+        return texts(in: window.hosting)
     }
 }
