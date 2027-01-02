@@ -432,23 +432,36 @@ final class HarnVMBridgeIntegrationTests: XCTestCase {
         XCTAssertNotNil(result, "the native host must capture the pipeline result")
         XCTAssertTrue(result?.contains("repository captions") == true, result ?? "no result")
 
-        let refused = try await runner.run(
-            pipeline: "infra/model-path-blurbs",
-            input: .dict([
-                "paths": .list([.dict(["path": .string("README.md"), "kind": .string("file")])]),
-                "max_paths": .int(1),
-                "settings": .dict([
-                    "enabled": .bool(true),
-                    "model": .string("auto"),
-                    "daily_spend_cap_usd": .float(0.25)
-                ]),
-                "budget_status": .string("unavailable")
-            ])
+        let budgetInput: HarnValue = .dict([
+            "paths": .list([.dict(["path": .string("README.md"), "kind": .string("file")])]),
+            "max_paths": .int(1),
+            "repository_above": .bool(FileBlurbGenerationService.hasRepositoryAbove(projectRoot.path)),
+            "settings": .dict([
+                "enabled": .bool(true),
+                "model": .string("auto"),
+                "daily_spend_cap_usd": .float(0.25)
+            ]),
+            "budget_status": .string("unavailable")
+        ])
+        func checkRefusal(_ reason: String) async throws {
+            let refused = try await runner.run(pipeline: "infra/model-path-blurbs", input: budgetInput)
+            let data = try XCTUnwrap(refused?.data(using: .utf8), "the native host must capture the policy refusal")
+            let report = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(report["reason"] as? String, reason)
+            XCTAssertEqual(report["attempted"] as? Int, 0)
+        }
+
+        try await checkRefusal("off")
+        let sandbox = BurinPlatformPaths.testProcessSandboxDirectory(
+            temporaryDirectory: NSTemporaryDirectory(), processIdentifier: ProcessInfo.processInfo.processIdentifier
         )
-        let data = try XCTUnwrap(refused?.data(using: .utf8), "the native host must capture the policy refusal")
-        let report = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(report["reason"] as? String, "usage_unavailable")
-        XCTAssertEqual(report["attempted"] as? Int, 0, "no provider request may start without a readable budget")
+        let trust = WorkspaceTrustStore.shared
+        guard trust.path == (sandbox as NSString).appendingPathComponent("workspace-trust.json") else {
+            return XCTFail("The test needs its own workspace trust store")
+        }
+        _ = try XCTUnwrap(trust.setTrustLevel(.trusted, forProjectRoot: projectRoot.path))
+        defer { _ = trust.forget(projectRoot: projectRoot.path) }
+        try await checkRefusal("usage_unavailable")
     }
 
     func testLightweightPipelineRunnerExecutesRefreshContextPipeline() async throws {
