@@ -66,7 +66,9 @@ extension HarnVMBridge {
     }
 
     func acceptsNotification(method: String, params: ACPValue?) -> Bool {
-        guard keepsRuntimeAlive else { return true }
+        // A single-use runtime also carries helper sessions. Once the host
+        // knows its session, only that session can update the parent transcript.
+        if !keepsRuntimeAlive && sessionId == nil { return true }
         // Process diagnostics have no session presentation or authority.
         if method == "log" || method == "progress" { return true }
         guard turnAdmission.currentID != nil else { return false }

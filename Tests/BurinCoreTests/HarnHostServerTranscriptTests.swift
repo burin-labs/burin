@@ -497,20 +497,17 @@ final class HarnHostServerTranscriptTests: XCTestCase {
     }
 
     /// A chat keeps its runtime between replies.
-    @MainActor
     func testAHelpersStepsStayOutOfAChat() async throws {
         let transcript = try await transcriptOfARunWithAHelper(keepsRuntimeAlive: true)
         XCTAssertEqual(transcript, ["assistant: from the chat"])
     }
 
     /// A notebook cell starts a runtime of its own.
-    @MainActor
     func testAHelpersStepsStayOutOfANotebookCell() async throws {
         let transcript = try await transcriptOfARunWithAHelper(keepsRuntimeAlive: false)
         XCTAssertEqual(transcript, ["assistant: from the chat"])
     }
 
-    @MainActor
     private func transcriptOfARunWithAHelper(keepsRuntimeAlive: Bool) async throws -> [String] {
         let files = try makeFakeHarnFiles(for: self, prefix: "harn-helper-steps-")
         let sessionId = await registerSession()
