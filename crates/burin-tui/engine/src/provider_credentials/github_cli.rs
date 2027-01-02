@@ -196,7 +196,7 @@ impl GithubCliLogin {
     }
 
     /// Send the engine's frames one synthetic notice the first time a spawn
-    /// reads the login. It names no value; the TUI shows it as one quiet
+    /// reads the login. It names no value; both apps show it as one quiet
     /// transcript line. Held weakly, so it never keeps the response channel
     /// open past the engine it reports on.
     pub(crate) fn report_first_use_to(&self, frames: &tokio::sync::mpsc::UnboundedSender<String>) {

@@ -10,16 +10,13 @@
 import SwiftUI
 import AppKit
 
-/// Floating inline edit prompt that appears above a code selection
+/// Floating inline edit prompt that appears above a code selection. It keeps the
+/// keyboard until the answer is accepted or dropped.
 struct InlineEditOverlay: View {
-    @Binding var isPresented: Bool
-    @Binding var instruction: String
-    var selectedCode: String
-    var filePath: String
-    var selectionRange: NSRange
-    var onSubmit: (String, String, String, NSRange) -> Void  // instruction, selectedCode, filePath, range
-
-    @FocusState private var isFocused: Bool
+    @Binding var edit: InlineEditState
+    let code: String
+    let onSubmit: () -> Void
+    let onCancel: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -28,35 +25,27 @@ struct InlineEditOverlay: View {
                     .font(.burin(BurinFontSize.body))
                     .foregroundColor(BurinColors.accent)
 
-                TextField("Describe the edit...", text: $instruction)
-                    .textFieldStyle(.plain)
-                    .font(.burin(BurinFontSize.bodyLarge, design: .monospaced))
-                    .focused($isFocused)
-                    .onSubmit {
-                        if !instruction.isEmpty {
-                            onSubmit(instruction, selectedCode, filePath, selectionRange)
-                            instruction = ""
-                            isPresented = false
-                        }
-                    }
+                // SwiftUI's own field did not get the keyboard from the editor.
+                CommandPaletteTextField(
+                    text: edit.instruction, placeholder: String(localized: "Describe the edit..."),
+                    onTextChange: { edit.instruction = $0 },
+                    onSubmit: onSubmit, onMoveUp: {}, onMoveDown: {}, onCancel: onCancel
+                )
+                .id(edit.openings)
 
-                Button(action: {
-                    isPresented = false
-                    instruction = ""
-                                }, label: {
+                Button(action: onCancel) {
                     Image(systemName: "xmark")
                         .font(.burin(BurinFontSize.caption))
                         .foregroundColor(.gray)
-                })
+                }
                 .buttonStyle(.plain)
                 .plainButtonHover()
-                .keyboardShortcut(.escape, modifiers: [])
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
 
             // Show what's selected
-            Text("\(selectedCode.components(separatedBy: "\n").count) line(s) selected")
+            Text("\(code.components(separatedBy: "\n").count) line(s) selected")
                 .font(.burin(BurinFontSize.caption, design: .monospaced))
                 .foregroundColor(.gray.opacity(0.5))
                 .padding(.horizontal, 10)
@@ -72,7 +61,6 @@ struct InlineEditOverlay: View {
                 .stroke(BurinColors.accent.opacity(0.3), lineWidth: 1)
         )
         .frame(maxWidth: 400)
-        .onAppear { isFocused = true }
     }
 }
 
@@ -99,11 +87,9 @@ struct InlineEditResultView: View {
                 Button("Accept", action: onAccept)
                     .font(.burin(BurinFontSize.label, weight: .medium))
                     .foregroundColor(.green)
-                    .keyboardShortcut(.return, modifiers: [])
                 Button("Reject", action: onReject)
                     .font(.burin(BurinFontSize.label, weight: .medium))
                     .foregroundColor(.red)
-                    .keyboardShortcut(.escape, modifiers: [])
             }
 
             ScrollView {

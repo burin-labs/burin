@@ -11,24 +11,10 @@ import { host_project_root } from "../lib/host/workspace"
 import {
   agent_lane_for_task_with_options,
   lane_options_from_pipeline_input,
-  normalize_mode,
   tool_names_for_mode_and_task,
 } from "../lib/runtime/agent-loop"
+import { mode_from_input } from "../lib/runtime/agent-tool-vocabulary"
 import "../lib/runtime/one-shot"
-
-fn selected_preflight_mode(input: dict) -> string {
-  if input?.plan_only ?? false {
-    return "plan"
-  }
-  const selected = (input?.selected_mode ?? input?.chat_mode ?? "").trim().lower()
-  if selected == "plan" {
-    return "plan"
-  }
-  if selected == "ask" || selected == "research" {
-    return "ask"
-  }
-  return "agent"
-}
 
 fn intake_has_signal(intake: ProjectIntakeStatus) -> bool {
   return intake.execution_readiness != "" || intake.metadata_ready_state != ""
@@ -92,7 +78,7 @@ pipeline health_preflight(harness: Harness) {
     pipeline_result(harness, "Preflight failed: missing task input.")
     return
   }
-  const unified_mode = normalize_mode(selected_preflight_mode(input))
+  const unified_mode = mode_from_input(input)
   const lane_options = lane_options_from_pipeline_input(input) + {allow_llm: false}
   const agent_lane = if unified_mode == "agent" {
     agent_lane_for_task_with_options(harness, task, lane_options)

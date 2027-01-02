@@ -54,15 +54,6 @@ enum ChatEntryInjectState: String, Equatable, Codable {
     case revoked
 }
 
-struct ActiveLocalAgentSessionHandle {
-    let registryID = UUID()
-    let sessionID: String
-    let baseURL: URL
-    let apiKey: String?
-    let client: LocalAgentServerClient
-    var activeTaskID: String?
-}
-
 struct CanvasAgentContext {
     var canvasId: String
     var canvasName: String
@@ -188,6 +179,8 @@ struct ChatEntry: Identifiable {
     /// not the person, composed the prompt ("Fix with AI · calc.py:3"). `text`
     /// stays the full prompt the model receives.
     var displayText: String?
+    /// Harn refused the turn before it took this message, so no store holds it.
+    var isUnsent = false
     /// Pending-state machine for `injectMessageId`. See
     /// `ChatEntryInjectState` for the transition contract.
     var injectState: ChatEntryInjectState?

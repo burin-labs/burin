@@ -263,7 +263,7 @@ enum NativeEditorSelectionEngine {
         textLength: Int,
         selections: [NSRange],
         replacements: [String],
-        caretsBeforeEnd: [Int] = []
+        endings: [(after: Int, selected: Int)] = []
     ) -> NativeEditorReplacementPlan? {
         let ranges = normalizedRanges(selections, textLength: textLength)
         guard !ranges.isEmpty, !replacements.isEmpty else { return nil }
@@ -279,8 +279,9 @@ enum NativeEditorSelectionEngine {
         var resultingSelections: [NSRange] = []
         for (index, (range, replacement)) in zip(ranges, replacementStrings).enumerated() {
             let replacementLength = (replacement as NSString).length
-            let location = range.location + delta + replacementLength - (caretsBeforeEnd.indices.contains(index) ? caretsBeforeEnd[index] : 0)
-            resultingSelections.append(NSRange(location: location, length: 0))
+            let ending = endings.indices.contains(index) ? endings[index] : (after: 0, selected: 0)
+            let location = range.location + delta + replacementLength - ending.after - ending.selected
+            resultingSelections.append(NSRange(location: location, length: ending.selected))
             delta += replacementLength - range.length
         }
 
@@ -457,10 +458,16 @@ extension NSTextView {
         return ranges.isEmpty ? [selectedRange()] : ranges
     }
 
+    /// No selection ends inside an emoji or an accented letter: typing there would tear it apart.
     func setBurinSelectedRanges(_ ranges: [NSRange]) {
+        let text = string as NSString
+        func whole(_ place: Int) -> Int {
+            place > 0 && place < text.length ? text.rangeOfComposedCharacterSequence(at: place).location : place
+        }
+        let inText = NativeEditorSelectionEngine.normalizedRanges(ranges, textLength: text.length)
         let normalized = NativeEditorSelectionEngine.normalizedRanges(
-            ranges,
-            textLength: (string as NSString).length
+            inText.map { NSRange(location: whole($0.location), length: whole(NSMaxRange($0)) - whole($0.location)) },
+            textLength: text.length
         )
         let selections = normalized.isEmpty ? [NSRange(location: 0, length: 0)] : normalized
         if let editor = self as? NativeEditorTextView { return editor.select(selections) }

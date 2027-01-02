@@ -1,14 +1,30 @@
+"This link is for the local agent server, which Burin no longer has." = "このリンクはローカルエージェントサーバー用ですが、Burin にはもうありません。";
 "Trust this folder to use Git here." = "ここで Git を使うには、このフォルダを信頼してください。";
 "Trust this folder to run its code." = "コードを実行するには、このフォルダを信頼してください。";
 "Burin stopped debugging because the folder is no longer trusted." = "フォルダが信頼されなくなったため、Burinはデバッグを停止しました。";
 "Burin stopped this reply because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの返信を停止しました。";
 "The model returned no code for %@. Nothing was changed." = "モデルは %@ のコードを返しませんでした。何も変更されていません。";
 "Burin could not edit %@. Nothing was changed." = "Burin は %@ を編集できませんでした。何も変更されていません。";
+"The model gave no answer. Nothing was reviewed." = "モデルから回答がありませんでした。何もレビューされていません。";
+"Burin could not review these changes." = "Burin はこれらの変更をレビューできませんでした。";
+"Burin reviews up to %lld characters at a time. Not reviewed, or only in part: %@" = "Burin が一度にレビューするのは %1$lld 文字までです。未レビュー、または一部のみ: %2$@";
+"Burin stopped this review because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこのレビューを停止しました。";
 "Burin stopped this edit because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの編集を停止しました。";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin の処理中に %@ のコードが変更されました。何も置き換えられていません。";
-"Open %@ to accept this edit. Nothing was replaced." = "この編集を受け入れるには %@ を開いてください。何も置き換えられていません。";
 "A server it started in the background may still be running." = "バックグラウンドで起動したサーバーがまだ動作している可能性があります。";
 "Code intelligence is off until you trust it." = "信頼するまでコード支援はオフです。";
+"Replace your saved %@ key?" = "保存済みの %1$@ キーを置き換えますか?";
+"Burin could not check for a saved %@ key. Save this one anyway?" = "保存済みの %1$@ キーを確認できませんでした。このキーを保存しますか?";
+"A replaced key cannot be recovered from Burin." = "置き換えたキーは Burin から復元できません。";
+"Replace key" = "キーを置き換える";
+"Keep saved key" = "保存済みのキーを使う";
+"Resolve the open conflicts before you accept." = "承認する前に、未解決の競合を解決してください。";
+"Fix the blocked checks before you accept." = "承認する前に、ブロックされているチェックを修正してください。";
+"A required test failed. Fix it before you accept." = "必須テストが失敗しました。承認する前に修正してください。";
+"Edits: %lld" = "編集: %1$lld";
+"Cancel stops this task at its next safe point." = "「キャンセル」は、次の安全な時点でこのタスクを停止します。";
+"Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "「続行」はこのタスクに追加の指示を出します。「再タスク」は、このタスクの内容を引き継ぐ新しいタスクを開始します。";
+"Waiting for your answer" = "あなたの回答待ち";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "エージェントからの質問、承認、および完了、失敗、未実施のワークフローセッションがここに表示されます。";
 "Back to Workflows" = "ワークフローに戻る";
 "Burin could not save your key. Try again." = "キーを保存できませんでした。もう一度お試しください。";
@@ -28,8 +44,9 @@
 "See what agents were allowed to do in this project." = "このプロジェクトでエージェントに許可された操作を確認します。";
 "Show in sidebar" = "サイドバーに表示";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "巻き戻しで復元されるファイルを表示して先に確認するか、すぐに巻き戻します。ファイルが残る場合や元に戻せない操作がある場合は、引き続き確認します。";
+"GitHub access used your gh login" = "GitHub へのアクセスに gh のログインを使用しました";
 "Use your GitHub login for gh commands" = "gh コマンドで GitHub のログインを使う";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Issue の一覧表示など、読み取り専用の gh コマンドが非公開リポジトリを参照できるようになります。信頼済みフォルダのみが対象です。オンにすると次のメッセージから有効になり、オフにすると開いているチャットでもすぐに無効になります。";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "Issue の一覧表示など、読み取り専用の gh コマンドが非公開リポジトリを参照できるようになります。信頼済みフォルダのみが対象です。オンにすると次のメッセージから有効になり、オフにすると開いているチャットでもすぐに無効になります。サンドボックスがオフの場合、ここでの選択に関係なく gh は自身のログインを使用します。";
 "When you rewind to a message" = "メッセージまで巻き戻すとき";
 "\"Hello, \\(name)!\"" = "\"こんにちは、\\(name)！\"";
 "#%lld" = "#%1$lld";
@@ -177,7 +194,7 @@
 "%lldh ago" = "%1$lld時間前";
 "%lldm ago" = "%1$lld分前";
 "%lldms" = "%1$lldms";
-"%lldpt" = "%1$lldpt";
+"%@ pt" = "%1$@ pt";
 "%lld→%lld" = "%1$lld→%2$lld";
 "(%@)" = "(%1$@)";
 "(%lld)" = "(%1$lld)";
@@ -267,7 +284,6 @@
 "AI-assisted project creation" = "AI支援プロジェクト作成";
 "API key provider" = "APIキー提供元";
 "API keys" = "APIキー";
-"API token" = "APIトークン";
 "About" = "概要";
 "About Burin Code" = "Burin Code について";
 "Accept" = "受け入れる";
@@ -368,7 +384,7 @@
 "Agent sessions" = "エージェントセッション";
 "Agent timeline" = "Agent タイムライン";
 "Agent tokens" = "エージェントトークン";
-"Agent transcript" = "エージェントのトランスクリプト";
+"Chat text" = "チャットの文字";
 "Agent-first mode" = "エージェントファーストモード";
 "Agents will populate this timeline as they make autonomy decisions." = "エージェントは自律性に関する判断を行うにつれて、このタイムラインを埋めていきます。";
 "All" = "すべて";
@@ -413,9 +429,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "Anthropic APIキー";
 "Any configured hosted model" = "設定済みの任意のホスト型モデル";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0、制限なし。オプトインのローカルエンコーダー — インストール時に取得され、同梱はされません。";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0、制限なし。推奨の既定値 — アカウントやライセンスの制限はありません。";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0、制限なし。推奨の既定値。アカウントやライセンスの制限はありません。";
 "App version" = "アプリのバージョン";
 "Appearance" = "外観";
 "Appearance mode" = "外観モード";
@@ -474,14 +487,7 @@
 "Assistive commands" = "支援コマンド";
 "Atom A" = "Atom A";
 "Atom B" = "Atom B";
-"Atoms / Conflicts / Invariants / Tests" = "Atoms / 衝突 / 不変条件 / テスト";
-"Atoms: %lld" = "アトム: %1$lld";
 "Attach an image or mention a file" = "画像を添付するか、ファイルを指定してください";
-"Attach session to conversation" = "セッションを会話に添付";
-"Attach to Local Agent Server" = "Local Agent Server に接続";
-"Attach to Local Agent Server…" = "Local Agent Server に接続…";
-"Attach to a running burin serve instance to inspect sessions, events, and respond to permission requests as a peer client." = "実行中の burin serve インスタンスに接続し、セッションやイベントを確認し、ピアクライアントとして権限要求に応答します。";
-"Attached session %@" = "添付されたセッション %1$@";
 "Attachment" = "添付";
 "Attachments" = "添付ファイル";
 "Attempt" = "試行";
@@ -538,7 +544,6 @@
 "Blocked events" = "ブロックされたイベント";
 "Blocked label" = "ブロック済みラベル";
 "Blocked safety" = "ブロックされた安全性";
-"Blocking invariants must be resolved before this slice can be accepted." = "このスライスを受け入れる前に、ブロッキング不変条件を解決する必要があります。";
 "Blocking: %@" = "ブロック中: %1$@";
 "Body" = "本文";
 "Both" = "両方";
@@ -805,12 +810,10 @@
 "Connect" = "接続";
 "Connect all" = "すべて接続";
 "Connect or run an MCP server, then refresh the catalog." = "MCP サーバーに接続するか実行してから、カタログを更新してください。";
-"Connect to this Burin server?" = "この Burin サーバーに接続しますか？";
 "Connected" = "接続済み";
 "Connected as %@" = "%1$@ として接続済み";
 "Connected locally" = "ローカルで接続済み";
 "Connecting..." = "接続中...";
-"Connecting…" = "接続中…";
 "Connector bindings" = "コネクタバインディング";
 "Connector health" = "コネクタの健全性";
 "Connectors" = "コネクタ";
@@ -858,7 +861,6 @@
 "Copy as SVG" = "SVG としてコピー";
 "Copy atom id" = "atom id をコピー";
 "Copy code" = "コードをコピー";
-"Copy event JSON" = "イベント JSON をコピー";
 "Copy file path" = "ファイルパスをコピー";
 "Copy file reference" = "ファイル参照をコピー";
 "Copy install command" = "インストールコマンドをコピー";
@@ -867,7 +869,6 @@
 "Copy request ID %@" = "リクエスト ID %1$@ をコピー";
 "Copy row" = "行をコピー";
 "Copy run as JSON Lines" = "実行結果を JSON Lines としてコピー";
-"Copy session ID" = "セッション ID をコピー";
 "Cost" = "コスト";
 "Cost / 1,000" = "コスト / 1,000";
 "Cost budget" = "コスト予算";
@@ -891,7 +892,6 @@
 "Could not read privacy choices. Model requests cannot start until the privacy settings are repaired." = "プライバシー設定の選択を読み取れませんでした。プライバシー設定が修復されるまで、モデル要求を開始できません。";
 "Could not read theme file: %@" = "テーマファイルを読み取れませんでした: %1$@";
 "Could not read working copy of file." = "ファイルの作業用コピーを読み取れませんでした。";
-"Could not remove this window’s inputs from the attached session. Close that session on its server to revoke them." = "このウィンドウの入力をアタッチ済みセッションから削除できませんでした。そのセッションをサーバー側で閉じて、入力を取り消してください。";
 "Could not rename to \"%@\". An item with that name may already exist, or the location is not writable." = "\"%1$@\" に名前を変更できませんでした。同名の項目が既に存在するか、保存先に書き込みできない可能性があります。";
 "Could not resolve a GitHub origin repository for %@." = "%1$@ のGitHub originリポジトリを解決できませんでした。";
 "Could not save file caption settings. Check that your Burin settings file is writable." = "ファイルキャプションの設定を保存できませんでした。Burin の設定ファイルに書き込み可能であることを確認してください。";
@@ -1179,7 +1179,7 @@
 "Event" = "イベント";
 "Event %@" = "イベント %1$@";
 "Events" = "イベント";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Spotlight のすべてに加えて、未信頼のコンテンツを内蔵のヒューリスティックでインジェクションについて評価するオンデバイス分類器を備えています。フラグ付きスコアは injection->write 攻撃も制限します。";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "Spotlight のすべてに加えて、外部コンテンツに疑わしい文言がないか調べます。見つかった場合、エージェントはファイルを変更する前にも確認を求めます。よくある表現しか知らないため、見逃すことがあります。";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Spotlight のすべてに加えて、最も強力なフレーミングのために未信頼のコンテンツを行ごとにマーキングします。";
 "Evidence" = "証拠";
 "Evidence gap, %@" = "証拠のギャップ、%1$@";
@@ -1235,7 +1235,6 @@
 "Extend the column selection up" = "列選択を上に拡張";
 "Extending" = "拡張中";
 "Extensions" = "拡張機能";
-"External (default)" = "外部（デフォルト）";
 "External key" = "外部キー";
 "Extra high" = "非常に高い";
 "Failed" = "失敗しました";
@@ -1325,7 +1324,6 @@
 "Focus the AI Chat sidebar; your next chat submission becomes the debug task" = "AI Chat サイドバーにフォーカスします。次のチャット送信がデバッグタスクになります";
 "Focus the chat" = "チャットにフォーカス";
 "Focus this editor pane" = "このエディタペインにフォーカス";
-"Focused session" = "フォーカスされたセッション";
 "Fold" = "折りたたむ";
 "Fold %lld library frames" = "%1$lld 個のライブラリフレームを折りたたむ";
 "Fold lib/ and stdlib frames" = "lib/ と stdlib のフレームを折りたたむ";
@@ -1335,7 +1333,7 @@
 "Follow" = "追従";
 "Follow editor" = "エディタに追従";
 "Font" = "フォント";
-"Font scaling" = "フォントの拡大率";
+"Text sizes" = "文字サイズ";
 "Force push" = "強制プッシュ";
 "Forever" = "永久";
 "Forget" = "忘れる";
@@ -1405,7 +1403,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "プロジェクト設定によって管理されます。暗黙のコンテキストキャッシュは、提供リージョンで既定で有効です。";
 "Graph diff" = "グラフ差分";
 "Grounded read-only investigation" = "根拠に基づく読み取り専用の調査";
-"Prompt-injection protection models" = "プロンプトインジェクション保護モデル";
 "HEAD" = "HEAD";
 "HTML body" = "HTML 本文";
 "HTTP" = "HTTP";
@@ -1430,7 +1427,6 @@
 "Harn probe did not emit a JSON result: %@" = "HarnプローブがJSON結果を出力しませんでした: %1$@";
 "Harn probe emitted an invalid JSON result: %@" = "Harnプローブが無効なJSON結果を出力しました: %1$@";
 "Harn probe failed with exit code %d: %@" = "Harnプローブは終了コード %1$d で失敗しました: %2$@";
-"Harn runtime" = "Harn ランタイム";
 "Harn sessions live / total" = "Harn セッション数（ライブ / 合計）";
 "Harn skills" = "Harn スキル";
 "Harn tests" = "Harn のテスト";
@@ -1453,8 +1449,6 @@
 "Hide the inline diff preview" = "インライン差分プレビューを非表示";
 "Hide the replacement field" = "置換フィールドを隠す";
 "High" = "高";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "再現率は高いですが、制限ありです — Hugging Face アクセスと HF_TOKEN が必要です。";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "再現率は高いですが、Hugging Face アクセスと HF_TOKEN により制限されています。";
 "Hints" = "ヒント";
 "Home" = "ホーム";
 "Home / panel" = "ホーム / パネル";
@@ -1497,7 +1491,6 @@
 "Imported from" = "インポート元";
 "In" = "内";
 "In merge queue" = "マージキュー内";
-"In-process" = "進行中";
 "Inactive" = "非アクティブ";
 "Inbox" = "受信トレイ";
 "Include a screenshot of this window" = "このウィンドウのスクリーンショットを含める";
@@ -1608,12 +1601,10 @@
 "Last 24h" = "過去24時間";
 "Last 7 days" = "過去7日間";
 "Last hour" = "過去1時間";
-"Last refreshed" = "最終更新";
 "Last scanned: %@" = "最終スキャン: %1$@";
 "Latest file" = "最新のファイル";
 "Launch" = "起動";
 "Launch %@ debug session" = "%1$@ のデバッグセッションを起動";
-"Launch harn serve api for the current project. The server survives IDE quit so long-running agent loops keep making progress." = "現在のプロジェクトに対して harn serve api を起動します。サーバーはIDEを終了しても継続するため、長時間実行されるエージェントのループも進行を続けられます。";
 "Launch: scripts/local-mlx-qwen36-27b.sh start (port 8002). Set BURIN_AUTO_START_MLX=1 to auto-launch on first chat." = "起動: scripts/local-mlx-qwen36-27b.sh start (port 8002)。最初のチャット時に自動起動するには BURIN_AUTO_START_MLX=1 を設定してください。";
 "Layered Context Stack" = "レイヤー化コンテキストスタック";
 "Layers:" = "レイヤー:";
@@ -1655,7 +1646,6 @@
 "Loading execution evidence…" = "実行証跡を読み込み中…";
 "Loading fixes..." = "修正を読み込み中...";
 "Loading folder contents" = "フォルダの内容を読み込み中";
-"Loading guard catalog" = "ガードカタログを読み込み中";
 "Loading marketplace…" = "マーケットプレイスを読み込み中…";
 "Loading models…" = "モデルを読み込み中…";
 "Loading pull requests..." = "プルリクエストを読み込み中...";
@@ -1665,7 +1655,7 @@
 "Loading widget..." = "ウィジェットを読み込んでいます...";
 "Loading…" = "読み込み中…";
 "Local" = "ローカル";
-"Local ML" = "ローカルML";
+"Word check" = "文言チェック";
 "Local bundle" = "ローカルバンドル";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "ローカルエンドポイント。APIの文書では、第三者がリクエストを受け取らないため、保持や学習の制御については記載されていません。";
 "Local history" = "ローカル履歴";
@@ -1688,7 +1678,6 @@
 "Manage Worktrees" = "ワークツリーを管理";
 "Manage Worktrees..." = "ワークツリーを管理...";
 "Manage personas..." = "ペルソナを管理...";
-"Chats don't use these models yet, so none can be installed here." = "チャットはまだこれらのモデルを使用しないため、ここではインストールできません。";
 "Manifest" = "マニフェスト";
 "Manifest default (%@)" = "マニフェストのデフォルト (%1$@)";
 "Manifest file" = "マニフェストファイル";
@@ -1801,7 +1790,6 @@
 "Needs setup" = "セットアップが必要";
 "Needs setup." = "設定が必要です。";
 "Never" = "なし";
-"Never refreshed" = "未更新";
 "New" = "新規";
 "New Canvas" = "新しいキャンバス";
 "New commits arrived. Check that your line comments are still on the right lines." = "新しいコミットがあります。行コメントが正しい行に付いているか確認してください。";
@@ -1826,7 +1814,6 @@
 "Next" = "次へ";
 "Next Tab" = "次のタブ";
 "Next match" = "次の一致";
-"Next response variant" = "次の応答バリアント";
 "Next tab" = "次のタブ";
 "Nitpick" = "細かな指摘";
 "No" = "いいえ";
@@ -1848,7 +1835,6 @@
 "No activity yet" = "まだアクティビティはありません";
 "No agent sessions yet" = "まだエージェントセッションはありません";
 "No agent-authored workflow proposals waiting for review." = "レビュー待ちのエージェント作成ワークフロー提案はありません。";
-"No approval blockers or dead-lettered events." = "承認ブロッカーまたはデッドレター化したイベントはありません。";
 "No artifacts recorded for this delegated task." = "この委任タスクに記録された成果物はありません。";
 "No auto-learned preferences saved yet." = "まだ自動学習された設定は保存されていません。";
 "No automated install recipe for this OS. Install manually:" = "この OS 用の自動インストール手順はありません。手動でインストールしてください:";
@@ -1870,7 +1856,6 @@
 "No conversation yet" = "まだ会話はありません";
 "No crystallization bundles" = "結晶化バンドルはありません";
 "No custom themes imported yet." = "カスタムテーマはまだインポートされていません。";
-"No debug session" = "デバッグセッションはありません";
 "No definition found" = "定義が見つかりません";
 "No delegated tasks" = "委任されたタスクはありません";
 "No diagnostics" = "診断はありません";
@@ -1915,7 +1900,6 @@
 "No matching skills" = "一致するスキルはありません";
 "No messages yet" = "まだメッセージはありません";
 "No microphone input format is available." = "利用可能なマイク入力形式がありません。";
-"No missed trigger envelopes waiting for catchup." = "キャッチアップ待ちの見逃したトリガー封筒はありません。";
 "No models match that search." = "その検索に一致するモデルはありません。";
 "No notifications" = "通知はありません";
 "No orchestrator activity recorded for this event yet." = "このイベントについては、まだオーケストレータのアクティビティが記録されていません。";
@@ -1925,7 +1909,6 @@
 "No pending changes" = "保留中の変更はありません";
 "No pending fragments" = "保留中のフラグメントはありません";
 "No pending handoffs" = "保留中のハンドオフはありません";
-"No pending permission requests." = "保留中の権限要求はありません。";
 "No pending requests" = "保留中の要求はありません";
 "No personas available" = "利用可能なペルソナはありません";
 "No problems found" = "問題は見つかりませんでした";
@@ -1936,12 +1919,10 @@
 "No protected details saved" = "保護された詳細は保存されていません";
 "No pull requests" = "プルリクエストはありません";
 "No queued keys" = "キューに入っているキーはありません";
-"No recent events." = "最近のイベントはありません。";
 "No recorded model calls in this run." = "この実行では記録されたモデル呼び出しはありません。";
 "No recorded retry attempts." = "記録された再試行はありません。";
 "No recorded runs" = "記録された実行はありません";
 "No references found" = "参照が見つかりません";
-"No registered local triggers." = "登録済みのローカルトリガーはありません。";
 "No remembered rules at this layer yet." = "このレイヤーにはまだ記憶されたルールがありません。";
 "No repair workers dispatched for this repo this sweep." = "このリポジトリの今回のスイープでは、修復ワーカーは派遣されていません。";
 "No resolved skills found for this workspace." = "このワークスペースで解決済みのスキルは見つかりませんでした。";
@@ -1954,7 +1935,6 @@
 "No saved inputs" = "保存された入力はありません";
 "No secrets in this conversation" = "この会話に秘密情報はありません";
 "No sessions yet" = "まだセッションはありません";
-"No sessions yet. Use burin attach or send a task from another client." = "まだセッションはありません。burin attach を使うか、別のクライアントからタスクを送信してください。";
 "No settings found" = "設定が見つかりません";
 "No skills resolved. Install one above, or add a SKILL.md under .burin/skills/<name>/." = "解決されたスキルはありません。上のものをインストールするか、.burin/skills/<name>/ に SKILL.md を追加してください。";
 "No slices to review" = "レビューするスライスはありません";
@@ -1976,7 +1956,6 @@
 "No variables" = "変数はありません";
 "No variables in this conversation" = "この会話に変数はありません";
 "No widget runtimes" = "ウィジェットのランタイムはありません";
-"No worker queues have pending local jobs." = "ワーカーキューに保留中のローカルジョブはありません。";
 "No workflow notifications" = "ワークフロー通知はありません";
 "No workspace file changes" = "ワークスペースのファイル変更はありません";
 "No workspace is open — cannot export the fixture." = "ワークスペースが開かれていないため、fixture をエクスポートできません。";
@@ -1999,6 +1978,7 @@
 "Not reported" = "未報告";
 "Not selected" = "未選択";
 "Not selected for restore" = "復元用に未選択";
+"Not sent" = "未送信";
 "Not set" = "未設定";
 "Notebook cell" = "ノートブックセル";
 "Notes" = "メモ";
@@ -2074,7 +2054,6 @@
 "Open a side by side comparison for this conflict" = "この競合を左右並べて比較する";
 "Open a workspace before deploying." = "デプロイする前にワークスペースを開いてください。";
 "Open a workspace to see project-scoped rules." = "プロジェクトスコープのルールを表示するにはワークスペースを開いてください。";
-"Open agent attach…" = "エージェントのアタッチを開く…";
 "Open agent pane from here" = "ここからエージェントペインを開く";
 "Open all search results in a multibuffer for batch editing" = "検索結果をすべてマルチバッファで開いて一括編集する";
 "Open another terminal tab" = "別のターミナルタブを開く";
@@ -2167,14 +2146,12 @@
 "Opted out" = "オプトアウト済み";
 "Optional" = "任意";
 "Optional JSON input" = "任意のJSON入力";
-"Optional bearer token" = "任意のベアラートークン";
 "Optional label" = "任意のラベル";
 "Optional lists" = "任意のリスト";
 "Optional reason — recorded in the worker's instruction history." = "任意の理由 — worker の指示履歴に記録されます。";
 "Optional — recorded when produced." = "任意 — 生成時に記録されます。";
 "Options" = "オプション";
 "Orchestrator API key" = "Orchestrator APIキー";
-"Orchestrator running on %@" = "%1$@ で実行中のオーケストレーター";
 "Original task" = "元のタスク";
 "Other" = "その他";
 "Out" = "出力";
@@ -2244,7 +2221,6 @@
 "Pending approval requests" = "承認リクエスト保留中";
 "Pending changes: %lld" = "保留中の変更: %1$lld";
 "Pending comments: %lld" = "保留中のコメント: %1$lld";
-"Pending permission requests" = "権限リクエスト保留中";
 "Pending review" = "レビュー待ち";
 "Per-model breakdown" = "モデル別内訳";
 "Per-run audit" = "実行ごとの監査";
@@ -2256,7 +2232,6 @@
 "Persona packages are discovered locally. Reload to fetch them from disk." = "ペルソナパッケージはローカルで検出されます。再読み込みしてディスクから取得してください。";
 "Persona-to-persona and persona-to-human handoffs will appear here." = "ペルソナ間およびペルソナから人への引き継ぎがここに表示されます。";
 "Personas" = "ペルソナ";
-"Phase 0 — review Ship Captain proposals" = "フェーズ 0 — Ship Captain の提案をレビューする";
 "Picked from smaller readable files so your first glance is useful." = "より小さく読みやすいファイルから選んでいるため、最初の一瞥で役立ちます。";
 "Pin tab" = "タブを固定";
 "Pinned" = "固定済み";
@@ -2298,7 +2273,6 @@
 "Preview unavailable." = "プレビューは利用できません。";
 "Previous Tab" = "前のタブ";
 "Previous match" = "前の一致箇所";
-"Previous response variant" = "前の応答バリアント";
 "Previous tab" = "前のタブ";
 "Priority" = "優先度";
 "Privacy" = "プライバシー";
@@ -2334,7 +2308,6 @@
 "Prompts" = "プロンプト";
 "Proposed" = "提案済み";
 "Protected personal details" = "保護された個人情報";
-"Protocol" = "プロトコル";
 "Provenance" = "出所";
 "Provider" = "プロバイダ";
 "Provider credential is available." = "プロバイダーの認証情報を利用できます。";
@@ -2400,7 +2373,6 @@
 "Receipt (redacted)" = "受領書（伏せ字）";
 "Receipts" = "受領書";
 "Recent Projects" = "最近のプロジェクト";
-"Recent events" = "最近のイベント";
 "Recent files" = "最近のファイル";
 "Recent projects" = "最近のプロジェクト";
 "Recently opened" = "最近開いた項目";
@@ -2558,7 +2530,9 @@
 "Reset all-time" = "全期間をリセット";
 "Reset all-time stats?" = "全期間の統計をリセットしますか？";
 "Reset everything" = "すべてをリセット";
-"Reset font scaling" = "フォントスケーリングをリセット";
+"Reset text sizes" = "文字サイズをリセット";
+"Editor text" = "エディタの文字";
+"Editor and chat text sizes are relative to the whole app." = "エディタとチャットの文字サイズは、アプリ全体の大きさに対する割合です。";
 "Reset parse-time samples" = "解析時サンプルをリセット";
 "Reset session" = "セッションをリセット";
 "Reset session stats?" = "セッションの統計をリセットしますか？";
@@ -2575,7 +2549,6 @@
 "Resolve this conflict by keeping both versions" = "両方の版を保持してこの競合を解決";
 "Resolve this conflict using the current branch version" = "現在のブランチ版を使用してこの競合を解決";
 "Resolve this conflict using the incoming branch version" = "取り込み元ブランチ版を使用してこの競合を解決";
-"Resolve typed Flow conflicts before accepting this slice." = "このスライスを受け入れる前に、型付きFlowの競合を解決してください。";
 "Resolved" = "解決済み";
 "Resolved manifest secret environment variables: %lld." = "マニフェストのシークレット環境変数の解決件数：%1$lld。";
 "Resolved: %@" = "解決済み: %1$@";
@@ -2714,7 +2687,6 @@
 "Running..." = "実行中...";
 "Running…" = "実行中…";
 "Runs" = "実行";
-"Runs appear after a trigger dispatches." = "トリガーがディスパッチされると、実行が表示されます。";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "すべてを自動で実行します。確認はありません。最速モード — エージェントを完全に信頼します。";
 "Runs on %@, not on this Mac." = "このMacではなく%1$@で実行されます。";
 "Runs on the local %@ provider." = "ローカルの %1$@ プロバイダー上で動作します。";
@@ -2837,7 +2809,6 @@
 "Send the selection to chat" = "選択内容をチャットに送信";
 "Send this diagnostic to the AI assistant for a fix suggestion" = "修正提案のため、この診断をAIアシスタントに送信";
 "Send this suggested prompt to the agent" = "この提案プロンプトをエージェントに送信";
-"Server" = "サーバー";
 "Servers and toggles are saved to mcp.json." = "サーバーと切り替えは mcp.json に保存されます。";
 "Service command" = "サービスコマンド";
 "Service commands" = "サービスコマンド";
@@ -2851,7 +2822,6 @@
 "Session transcript format:" = "セッション書き起こし形式:";
 "Session tree" = "セッションツリー";
 "Sessions" = "セッション";
-"Set breakpoints in the gutter,\nthen run a debug configuration" = "ガターにブレークポイントを設定し、\nその後デバッグ構成を実行します";
 "Set or clear a breakpoint" = "ブレークポイントを設定または解除します";
 "Set the active canvas color to %@" = "アクティブなキャンバスの色を %1$@ に設定";
 "Settings" = "設定";
@@ -2957,12 +2927,10 @@
 "Skill trust registry" = "スキル信頼レジストリ";
 "Skills" = "スキル";
 "Skip" = "スキップ";
-"Skip / use default" = "スキップ / デフォルトを使用";
 "Skip secret sync" = "シークレット同期をスキップ";
 "Skip setup" = "セットアップをスキップ";
 "Skip the next match" = "次の一致をスキップ";
 "Skipped" = "スキップ済み";
-"Slice review" = "スライスレビュー";
 "Slices" = "スライス";
 "Slowest step" = "最も遅いステップ";
 "Snapshot" = "スナップショット";
@@ -3023,7 +2991,6 @@
 "Start debugging" = "デバッグを開始";
 "Start fresh" = "新規開始";
 "Start local server" = "ローカルサーバーを起動";
-"Start local server…" = "ローカルサーバーを起動…";
 "Start on-device dictation" = "デバイス上の音声入力を開始";
 "Start the local runtime for %@, then choose this model." = "%1$@ のローカルランタイムを起動してから、このモデルを選択してください。";
 "Start the orchestrator or load a workspace with registered manifest triggers." = "オーケストレーターを起動するか、登録済みのマニフェストトリガーを含むワークスペースを読み込んでください。";
@@ -3046,10 +3013,8 @@
 "Steps" = "手順";
 "Steps: %lld" = "ステップ数: %1$lld";
 "Stop" = "停止";
-"Stop %@. Active sessions will be terminated." = "%1$@ を停止します。アクティブなセッションは終了されます。";
 "Stop Generation" = "生成を停止";
 "Stop highlighting this failure" = "この失敗のハイライトを停止";
-"Stop local server" = "ローカルサーバーを停止";
 "Stop on entry" = "エントリで停止";
 "Stop on-device dictation" = "デバイス上の音声入力を停止";
 "Stop the current agent operation" = "現在のエージェント操作を停止";
@@ -3204,6 +3169,7 @@
 "Third-party extension — review its requested permissions before enabling." = "サードパーティ拡張機能 — 有効にする前に要求された権限を確認してください。";
 "This call's prompts have staged edits. The recording itself is unchanged." = "この呼び出しのプロンプトにはステージ済みの編集があります。記録自体は変更されていません。";
 "This candidate was mined from repeated Code Mode composition runs." = "この候補は、Code Mode の繰り返しの作成実行から抽出されました。";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "このチャットは別のウインドウまたはアプリで削除されたため、メッセージは送信されませんでした。「再試行」を押すと新しいチャットで送信します。";
 "This clears all messages in the current conversation. This can't be undone." = "現在の会話内のすべてのメッセージを消去します。これは元に戻せません。";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "トランスクリプト全体と開いているアーティファクトをすべて消去します。これは元に戻せません。";
 "This combination is unavailable" = "この組み合わせは利用できません";
@@ -3217,7 +3183,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "このモデルの選択と保存された API キーは、この Mac 上の Burin ターミナルおよびヘッドレス実行と共有されます。";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "このモデルは有効ですが、Burin は今後のセッション用に保存できませんでした: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "このモデルはこのMac上で実行されます。プロバイダには何も送信されず、トークンごとの費用もかかりません。";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "このプロジェクトの保存済みセッション、ツール結果、差分、プロンプト履歴をこの Mac から完全に削除します。このプロジェクトで実行中の返信は停止されます。";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Recorded runs stay. Replies still running in this project will be stopped." = "このプロジェクトの保存済みセッション、ツール結果、差分、プロンプト履歴をこの Mac から完全に削除します。記録された実行は残ります。このプロジェクトで実行中の返信は停止されます。";
 "This persona produces no typed handoffs." = "このペルソナは型付きの引き継ぎを生成しません。";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "このポスチャーは選択されたモデルを拒否します。カタログには API トラフィックで学習すると記録されており、それを停止する制御はありません。リクエストを送るには別のモデルを選択してください。";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "このプロジェクトでは拡張機能（%1$lld）を推奨しています: %2$@。確認するには Extensions → Marketplace を開いてください。";
@@ -3331,7 +3297,7 @@
 "Type to search symbols" = "シンボルを検索するには入力";
 "Type:" = "種類:";
 "Typed atom conflict" = "Typed atom の競合";
-"UI chrome" = "UI クローム";
+"Whole app" = "アプリ全体";
 "UI font:" = "UIフォント:";
 "URL" = "URL";
 "URL is required" = "URL は必須です";
@@ -3341,7 +3307,6 @@
 "Unassigned" = "未割り当て";
 "Unavailable" = "利用不可";
 "Unavailable for %@" = "%1$@ では利用できません";
-"Unavailable for this worker's current status" = "このワーカーの現在のステータスでは利用できません";
 "Under review" = "審査中";
 "Understand this project" = "このプロジェクトを理解する";
 "Undo" = "元に戻す";
@@ -3568,7 +3533,6 @@
 "hint=%@" = "ヒント=%1$@";
 "host" = "ホスト";
 "http://127.0.0.1:8000" = "http://127.0.0.1:8000";
-"http://127.0.0.1:8787" = "http://127.0.0.1:8787";
 "http://localhost:4318" = "http://localhost:4318";
 "iPad companion" = "iPad コンパニオン";
 "id: %@" = "ID: %1$@";
@@ -3578,8 +3542,6 @@
 "info" = "情報";
 "install from lockfile" = "ロックファイルからインストール";
 "installed" = "インストール済み";
-"installed, failed verification" = "インストール済み、検証失敗";
-"installed, verified" = "インストール済み、検証済み";
 "instructions from %@" = "%1$@ からの指示";
 "isolate per worktree" = "各 worktree ごとに分離";
 "kept" = "保持された";
@@ -3611,7 +3573,6 @@
 "needs key" = "キーが必要です";
 "new value" = "新しい値";
 "not available" = "利用不可";
-"not installed" = "未インストール";
 "note" = "メモ";
 "note: %@" = "注意: %1$@";
 "nothing new for %@" = "%1$@ には新しい内容はありません";
@@ -3692,7 +3653,6 @@
 "via %@, %@" = "%1$@ 経由、%2$@";
 "waiting for remote graph…" = "リモートグラフを待機中…";
 "warning" = "警告";
-"workspace, %@" = "ワークスペース、%1$@";
 "|" = "|";
 "~%lld min" = "約%1$lld分";
 "~/.harn/keys/release-signer.pem.pub or signer fingerprint" = "~/.harn/keys/release-signer.pem.pub または署名者のフィンガープリント";
@@ -3906,9 +3866,16 @@
 "Model call" = "モデル呼び出し";
 "No call ran live, so there are no new answers to compare." = "ライブで実行された呼び出しがないため、比較する新しい回答はありません。";
 "Close the new run form" = "新しい実行のフォームを閉じる";
+"Recorded runs" = "記録された実行";
+"Delete run" = "実行を削除";
+"Delete this run?" = "この実行を削除しますか？";
+"This can't be undone." = "これは元に戻せません。";
+"This run isn't in Burin's folder for this project, so Burin didn't delete it." = "この実行はこのプロジェクト用の Burin のフォルダーにないため、削除しませんでした。";
+"Show Runs and Debugger" = "実行とデバッガーを表示";
 "See every call, edit its prompt text, and replay with your edits." = "各呼び出しを確認し、プロンプトのテキストを編集して、編集内容で再実行します。";
 "Click prompt text below to edit it." = "下のプロンプトのテキストをクリックして編集します。";
 "Open run" = "実行を開く";
+"This run is still going. Refresh the list once it has ended." = "この実行はまだ続いています。終了したらリストを更新してください。";
 "This run has no model calls." = "この実行にはモデル呼び出しがありません。";
 "Call details" = "呼び出しの詳細";
 "%lld prompt files" = "%lld 個のプロンプトファイル";
@@ -3996,4 +3963,6 @@
 "The reply being written now will stop." = "作成中の返信は停止します。";
 "Stop Reply" = "返信を停止";
 "%@ is open with unsaved changes" = "%1$@ は未保存の変更がある状態で開いています";
+"%@ was not opened" = "%1$@ は開かれませんでした";
+"It is in no open project. Open its folder first with File > Open Folder..." = "開いているプロジェクトに含まれていません。先に「ファイル」>「フォルダを開く...」でそのフォルダを開いてください。";
 "Choose another name or folder, or cancel and save that file first." = "別の名前またはフォルダを選ぶか、キャンセルして先にそのファイルを保存してください。";

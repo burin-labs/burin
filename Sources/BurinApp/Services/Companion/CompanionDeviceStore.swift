@@ -14,6 +14,8 @@ struct CompanionDeviceStore: Sendable {
         var lastSeenAt: Date
     }
 
+    var credentials = CredentialService.shared
+
     /// Follows the IDE's state root, so a redirected `BURIN_HOME` or a test
     /// sandbox relocates pairings with everything else.
     private var url: URL {
@@ -37,7 +39,7 @@ struct CompanionDeviceStore: Sendable {
     /// The secret issued to `deviceID` at pairing, if it is still paired.
     func secret(deviceID: String) -> Data? {
         guard devices().contains(where: { $0.id == deviceID }),
-              let encoded = CredentialService.shared.get(Self.account(deviceID)) else { return nil }
+              let encoded = credentials.get(Self.account(deviceID)) else { return nil }
         return Data(base64Encoded: encoded)
     }
 
@@ -47,8 +49,8 @@ struct CompanionDeviceStore: Sendable {
         Self.writeLock.lock()
         defer { Self.writeLock.unlock() }
         let encoded = secret.base64EncodedString()
-        CredentialService.shared.set(Self.stagedAccount(deviceID), value: encoded)
-        return CredentialService.shared.get(Self.stagedAccount(deviceID)) == encoded
+        credentials.set(Self.stagedAccount(deviceID), value: encoded)
+        return credentials.get(Self.stagedAccount(deviceID)) == encoded
     }
 
     /// The device confirmed it kept `secret`: it replaces any earlier pairing.
@@ -60,12 +62,12 @@ struct CompanionDeviceStore: Sendable {
         Self.writeLock.lock()
         defer { Self.writeLock.unlock() }
         let encoded = secret.base64EncodedString()
-        guard CredentialService.shared.get(Self.stagedAccount(deviceID)) == encoded else { return false }
-        CredentialService.shared.delete(Self.stagedAccount(deviceID))
-        CredentialService.shared.set(Self.account(deviceID), value: encoded)
+        guard credentials.get(Self.stagedAccount(deviceID)) == encoded else { return false }
+        credentials.delete(Self.stagedAccount(deviceID))
+        credentials.set(Self.account(deviceID), value: encoded)
         var all = devices().filter { $0.id != deviceID }
         all.append(Device(id: deviceID, name: name, pairedAt: Date(), lastSeenAt: Date()))
-        guard CredentialService.shared.get(Self.account(deviceID)) == encoded,
+        guard credentials.get(Self.account(deviceID)) == encoded,
               write(all), devices().contains(where: { $0.id == deviceID }) else {
             unpair(deviceID)
             return false
@@ -77,8 +79,8 @@ struct CompanionDeviceStore: Sendable {
     func discardStaged(deviceID: String, secret: Data) {
         Self.writeLock.lock()
         defer { Self.writeLock.unlock() }
-        guard CredentialService.shared.get(Self.stagedAccount(deviceID)) == secret.base64EncodedString() else { return }
-        CredentialService.shared.delete(Self.stagedAccount(deviceID))
+        guard credentials.get(Self.stagedAccount(deviceID)) == secret.base64EncodedString() else { return }
+        credentials.delete(Self.stagedAccount(deviceID))
     }
 
     func touch(deviceID: String) {
@@ -94,13 +96,13 @@ struct CompanionDeviceStore: Sendable {
     func remove(deviceID: String) {
         Self.writeLock.lock()
         defer { Self.writeLock.unlock() }
-        CredentialService.shared.delete(Self.stagedAccount(deviceID))
+        credentials.delete(Self.stagedAccount(deviceID))
         unpair(deviceID)
     }
 
     /// Callers hold `writeLock`.
     private func unpair(_ deviceID: String) {
-        CredentialService.shared.delete(Self.account(deviceID))
+        credentials.delete(Self.account(deviceID))
         write(devices().filter { $0.id != deviceID })
     }
 

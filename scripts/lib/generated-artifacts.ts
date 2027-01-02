@@ -411,11 +411,6 @@ export const GENERATED_ARTIFACTS: GeneratedArtifactGroup[] = [
     checkJobLabel: "support-report",
   },
   {
-    generator: "scripts/generate-design-metrics.harn",
-    artifacts: ["Sources/BurinApp/Config/DesignSystem/DesignMetrics.generated.swift"],
-    checkJobLabel: "design-metrics",
-  },
-  {
     // Theme packs, rendered to Swift + Rust through the harn runtime.
     generator: "scripts/generate-theme-packs.harn",
     artifacts: [
@@ -476,10 +471,9 @@ export const GENERATED_ARTIFACTS: GeneratedArtifactGroup[] = [
     checkJobLabel: "tool-side-effects",
   },
   {
-    // Harn's SDK and native protocol constants share the pinned OpenAPI owner.
+    // The Agents API version, from the pinned Harn's OpenAPI document.
     generator: "scripts/check-harn-agents-sdk-drift.ts",
     artifacts: [
-      "editor-extension/src/generated/harn-agents-api/",
       "Sources/BurinCore/Harn/HarnAgentsProtocol.generated.swift",
       "crates/burin-tui/protocol/src/harn_agents_protocol.generated.rs",
     ],

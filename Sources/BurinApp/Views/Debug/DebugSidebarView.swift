@@ -6,6 +6,7 @@
 //  with a search filter), watches, LLM metadata, call stack, breakpoints.
 //  All sections share consistent typography and subtle separators so the
 //  pane reads as one cohesive surface instead of a stack of cards.
+//  While nothing is being debugged it shows the project's recorded runs.
 //
 
 import SwiftUI
@@ -13,6 +14,8 @@ import LSPClient
 
 struct DebugSidebarView: View {
     @ObservedObject var debugManager: DebugManager
+    let runs: TestbenchReplayStore
+    let fileSystem: FileSystemModel
     @Binding var selectedFilePath: String?
     @State var expandedScopes: Set<String> = ["Locals", "Local"]
     @State var newWatchExpression = ""
@@ -38,13 +41,13 @@ struct DebugSidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            debugToolbar
+            if debugManager.isDebugging {
+                debugToolbar
 
-            sectionDivider
+                sectionDivider
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if debugManager.isDebugging {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
                         variablesSection
                         sectionDivider
                         watchSection
@@ -56,10 +59,12 @@ struct DebugSidebarView: View {
                         callStackSection
                         sectionDivider
                         breakpointsSection
-                    } else {
-                        noSessionView
                     }
                 }
+            } else {
+                StudioRunList(store: runs, fileSystem: fileSystem)
+                    .onAppear { runs.configure(projectRoot: fileSystem.rootPath) }
+                    .onChange(in: fileSystem, of: \.rootPath) { runs.configure(projectRoot: $0) }
             }
         }
     }
@@ -68,81 +73,77 @@ struct DebugSidebarView: View {
 
     private var debugToolbar: some View {
         HStack(spacing: 2) {
-            if debugManager.isDebugging {
-                if debugManager.canInspectSelectedThread {
-                    toolbarButton(
-                        "play.fill",
-                        color: .green,
-                        help: HarnDebugThreadPresenter.controlHelp(
-                            for: .continueExecution,
-                            selectedThread: debugManager.selectedThread,
-                            fallback: L10n.withShortcut(L10n.Debug.continueExecution, for: .debugContinue)
-                        )
-                    ) {
-                        Task { await debugManager.continueExecution() }
-                    }
-                } else {
-                    toolbarButton(
-                        "pause.fill",
-                        color: .yellow,
-                        help: HarnDebugThreadPresenter.controlHelp(
-                            for: .pause,
-                            selectedThread: debugManager.selectedThread,
-                            fallback: L10n.withShortcut(L10n.Debug.pause, for: .debugPause)
-                        )
-                    ) {
-                        Task { await debugManager.pause() }
-                    }
-                }
-
-                toolbarButton("arrow.right", help: L10n.withShortcut(L10n.Debug.stepOver, for: .debugStepOver)) {
-                    Task { await debugManager.stepOver() }
-                }
-                .disabled(!debugManager.canInspectSelectedThread)
-
+            if debugManager.canInspectSelectedThread {
                 toolbarButton(
-                    "arrow.down.right",
+                    "play.fill",
+                    color: .green,
                     help: HarnDebugThreadPresenter.controlHelp(
-                        for: .stepIn,
+                        for: .continueExecution,
                         selectedThread: debugManager.selectedThread,
-                        fallback: L10n.withShortcut(L10n.Debug.stepInto, for: .debugStepIn)
+                        fallback: L10n.withShortcut(L10n.Debug.continueExecution, for: .debugContinue)
                     )
                 ) {
-                    Task { await debugManager.stepIn() }
+                    Task { await debugManager.continueExecution() }
                 }
-                .disabled(!debugManager.canInspectSelectedThread)
-
+            } else {
                 toolbarButton(
-                    "arrow.up.right",
+                    "pause.fill",
+                    color: .yellow,
                     help: HarnDebugThreadPresenter.controlHelp(
-                        for: .stepOut,
+                        for: .pause,
                         selectedThread: debugManager.selectedThread,
-                        fallback: L10n.withShortcut(L10n.Debug.stepOut, for: .debugStepOut)
+                        fallback: L10n.withShortcut(L10n.Debug.pause, for: .debugPause)
                     )
                 ) {
-                    Task { await debugManager.stepOut() }
+                    Task { await debugManager.pause() }
                 }
-                .disabled(!debugManager.canInspectSelectedThread)
+            }
 
-                Divider().frame(height: 14)
+            toolbarButton("arrow.right", help: L10n.withShortcut(L10n.Debug.stepOver, for: .debugStepOver)) {
+                Task { await debugManager.stepOver() }
+            }
+            .disabled(!debugManager.canInspectSelectedThread)
 
-                toolbarButton("arrow.counterclockwise", color: .green, help: L10n.Debug.restart) {
-                    Task { await debugManager.restart() }
-                }
+            toolbarButton(
+                "arrow.down.right",
+                help: HarnDebugThreadPresenter.controlHelp(
+                    for: .stepIn,
+                    selectedThread: debugManager.selectedThread,
+                    fallback: L10n.withShortcut(L10n.Debug.stepInto, for: .debugStepIn)
+                )
+            ) {
+                Task { await debugManager.stepIn() }
+            }
+            .disabled(!debugManager.canInspectSelectedThread)
 
-                toolbarButton("stop.fill", color: .red, help: L10n.withShortcut(L10n.Debug.stop, for: .debugStop)) {
-                    Task { await debugManager.stopSession() }
-                }
+            toolbarButton(
+                "arrow.up.right",
+                help: HarnDebugThreadPresenter.controlHelp(
+                    for: .stepOut,
+                    selectedThread: debugManager.selectedThread,
+                    fallback: L10n.withShortcut(L10n.Debug.stepOut, for: .debugStepOut)
+                )
+            ) {
+                Task { await debugManager.stepOut() }
+            }
+            .disabled(!debugManager.canInspectSelectedThread)
+
+            Divider().frame(height: 14)
+
+            toolbarButton("arrow.counterclockwise", color: .green, help: L10n.Debug.restart) {
+                Task { await debugManager.restart() }
+            }
+
+            toolbarButton("stop.fill", color: .red, help: L10n.withShortcut(L10n.Debug.stop, for: .debugStop)) {
+                Task { await debugManager.stopSession() }
             }
 
             Spacer()
 
-            if debugManager.isDebugging {
-                Text(debugManager.statusMessage.isEmpty ? "Running" : debugManager.statusMessage)
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
+            Text(debugManager.statusMessage.isEmpty ? "Running" : debugManager.statusMessage)
+                .font(.system(size: 10))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)

@@ -64,7 +64,6 @@ fn capabilities_advertise_only_host_owned_ops() {
     assert_eq!(
         manifest["project"],
         json!([
-            "file_index",
             "mcp_config",
             "metadata_get",
             "metadata_save",

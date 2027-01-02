@@ -3,7 +3,7 @@
 # lockfile, and every file that is generated from Harn. Ends with an error when
 # a place still names another version.
 #
-#   scripts/update-harn.sh v0.10.206
+#   scripts/update-harn.sh v0.10.207
 #
 # With the version Burin already has, it rewrites the generated files only.
 set -euo pipefail

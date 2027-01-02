@@ -166,6 +166,18 @@ pub fn begin_change_consent_turn(harness: Harness, session_id: string, message: 
   harness.runtime.store_set(request_key(session_id), agreed ? "yes" : "")
 }
 
+/**
+ * Ask the person to pick one of `choices`; those in `yes` agree. A host call,
+ * because `harness.interaction.ask` sends its argument as the question's text
+ * and the app would show a question without words or choices.
+ */
+fn ask_with_choices(question: string, choices: list<string>, yes: list<string>) -> any {
+  return host_call(
+    "interaction.ask",
+    {question: question, type: "approval", options: choices, yes_options: yes, multiple: false},
+  )
+}
+
 /** Whether files may change for an unclear request, asking the person if they have not said. */
 pub fn person_allows_changes(harness: Harness, session_id: string) -> bool {
   if harness.runtime.store_get(chat_key(session_id)) == "always" {
@@ -175,15 +187,12 @@ pub fn person_allows_changes(harness: Harness, session_id: string) -> bool {
   if known != "" {
     return known == "yes"
   }
-  const answer = harness.interaction.ask(
-    {
-      question: harness.fs.render_prompt("prompts/change-consent/question.harn.prompt", {}).trim(),
-      type: "approval",
-      options: [CHANGE_FILES, ONLY_ANSWER, ALWAYS_IN_THIS_CHAT],
-      multiple: false,
-    },
+  const answer = ask_with_choices(
+    harness.fs.render_prompt("prompts/change-consent/question.harn.prompt", {}).trim(),
+    [CHANGE_FILES, ONLY_ANSWER, ALWAYS_IN_THIS_CHAT],
+    [CHANGE_FILES, ALWAYS_IN_THIS_CHAT],
   )
-  // Only the two choices that say yes do. Skipping, closing or any other text is no answer.
+  // Only the two choices that say yes do. Closing the question is no answer.
   const allowed = answer == CHANGE_FILES || answer == ALWAYS_IN_THIS_CHAT
   if answer == ALWAYS_IN_THIS_CHAT {
     harness.runtime.store_set(chat_key(session_id), "always")

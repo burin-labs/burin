@@ -60,19 +60,10 @@ final class ComposerAdmissionDraftTests: XCTestCase {
         try await checkDraftDuringAdmission(surface: .panel)
     }
 
-    func testAgentComposerKeepsDraftWhileAttachedTaskIsStillRunning() async throws {
-        try await checkDraftDuringAdmission(surface: .agent, window: .attachedBusy)
-    }
-
-    func testPanelComposerKeepsDraftWhileAttachedTaskIsStillRunning() async throws {
-        try await checkDraftDuringAdmission(surface: .panel, window: .attachedBusy)
-    }
-
     private func checkDraftDuringAdmission(
-        surface: AdmissionComposerFixture.Surface,
-        window: AdmissionComposerFixture.Window = .preparing
+        surface: AdmissionComposerFixture.Surface
     ) async throws {
-        let fixture = try AdmissionComposerFixture(surface: surface, window: window)
+        let fixture = try AdmissionComposerFixture(surface: surface, window: .preparing)
         defer { fixture.close() }
         await Task.yield()
         let draft = "Keep this next message \(UUID().uuidString)"
@@ -80,12 +71,8 @@ final class ComposerAdmissionDraftTests: XCTestCase {
         let draftAppeared = await fixture.waitForDraft(draft)
         XCTAssertTrue(draftAppeared, "the real mounted composer must contain the draft before submit")
         guard draftAppeared else { return }
-        XCTAssertEqual(fixture.manager.admittingTurn, window == .preparing)
-        XCTAssertEqual(fixture.manager.isProcessing, window == .attachedBusy)
-        if window == .attachedBusy {
-            XCTAssertNil(fixture.manager.runtimeState.activeExecutionState)
-            XCTAssertEqual(fixture.manager.activeLocalAgentSession?.activeTaskID, "already-running")
-        }
+        XCTAssertTrue(fixture.manager.admittingTurn)
+        XCTAssertFalse(fixture.manager.isProcessing)
         XCTAssertTrue(fixture.manager.entries.contains { $0.text == AdmissionComposerFixture.previousReply })
 
         fixture.post(insert: nil, submit: true)
@@ -94,9 +81,45 @@ final class ComposerAdmissionDraftTests: XCTestCase {
 
         XCTAssertTrue(fixture.containsDraft(draft), "a refused submission must keep the actual composer text")
         XCTAssertFalse(fixture.manager.entries.contains { $0.kind == .userMessage && $0.text == draft })
-        XCTAssertEqual(fixture.manager.admittingTurn, window == .preparing)
-        if window == .attachedBusy {
-            XCTAssertEqual(fixture.manager.activeLocalAgentSession?.activeTaskID, "already-running")
+        XCTAssertTrue(fixture.manager.admittingTurn)
+    }
+}
+
+/// A class of its own, because GitHub's Macs leave out the one above.
+@MainActor
+final class QuestionKeepsDraftTests: XCTestCase {
+    func testTextWrittenWhileAQuestionTakesOnlyItsChoicesWaitsForTheAnswer() async throws {
+        for surface in [AdmissionComposerFixture.Surface.agent, .panel] {
+            let fixture = try AdmissionComposerFixture(surface: surface, window: .idle)
+            defer { fixture.close() }
+            let manager = fixture.manager
+            let reply = Task {
+                await manager.requestPlannerQuestion(AgentQuestionRequest(
+                    question: "May I change files?", options: ["Change files", "Only answer"], yesOptions: ["Change files"]
+                ))
+            }
+            await TestWait.until("the question") { manager.pendingPlannerQuestion != nil }
+            let question = try XCTUnwrap(manager.pendingPlannerQuestion)
+            let draft = "only look at src"
+            fixture.post(insert: draft, submit: false)
+            let appeared = await fixture.waitForDraft(draft)
+            XCTAssertTrue(appeared)
+
+            fixture.post(insert: nil, submit: true)
+            try await Task.sleep(nanoseconds: 100_000_000)
+            fixture.layout()
+            XCTAssertTrue(fixture.containsDraft(draft), "the text must stay in the field")
+            XCTAssertEqual(manager.pendingPlannerQuestion, question)
+
+            manager.submitPlannerAnswer(entryID: question.id, answer: "Only answer")
+            let answer = await reply.value
+            XCTAssertEqual(answer, "Only answer")
+            let before = manager.executionGeneration
+            fixture.post(insert: nil, submit: true)
+            await TestWait.until("the text sent") {
+                fixture.layout()
+                return !fixture.containsDraft(draft) && manager.executionGeneration != before
+            }
         }
     }
 }
@@ -104,7 +127,7 @@ final class ComposerAdmissionDraftTests: XCTestCase {
 @MainActor
 private final class AdmissionComposerFixture {
     enum Surface { case agent, panel }
-    enum Window { case idle, preparing, attachedBusy }
+    enum Window { case idle, preparing }
     static let previousReply = "The previous answer is visible."
     let manager: ConversationManager
     private let root: URL
@@ -156,14 +179,6 @@ private final class AdmissionComposerFixture {
             // Prompt hooks reserve the inputs before beginMessageExecution marks processing.
             manager.admittingTurn = true
             manager.isProcessing = false
-        case .attachedBusy:
-            let endpoint = URL(string: "http://127.0.0.1:1")!
-            manager.activeLocalAgentSession = ActiveLocalAgentSessionHandle(
-                sessionID: "attached-session", baseURL: endpoint, apiKey: nil,
-                client: LocalAgentServerClient(baseURL: endpoint, apiKey: nil),
-                activeTaskID: "already-running"
-            )
-            manager.isProcessing = true
         }
         let sidebar = HarnOrchestratorSidebarStore()
         let content: AnyView
@@ -229,7 +244,6 @@ private final class AdmissionComposerFixture {
     func close() {
         manager.cancelCurrentOperation()
         manager.workspaceRuntime.retire()
-        manager.activeLocalAgentSession = nil
         manager.isProcessing = false
         manager.admittingTurn = false
         window.contentView = nil

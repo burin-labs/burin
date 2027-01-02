@@ -249,6 +249,7 @@ struct ScratchSpace {
         root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("burin-patch-runner-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root.path)
     }
 
     func cleanup() { try? FileManager.default.removeItem(at: root) }

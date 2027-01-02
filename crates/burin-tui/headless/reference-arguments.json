@@ -112,6 +112,7 @@
         "--branch-from": 1,
         "--prompt-edits": 1,
         "--live-after": 1,
+        "--remove-unused-copies": 0,
         "--require-tool-call-events": 0,
         "--control-events": 1,
         "--control-socket": 1,
@@ -183,37 +184,6 @@
           "subcommands": {}
         }
       },
-      "publicVisible": true
-    },
-    "attach": {
-      "flags": {
-        "--json": 0,
-        "--wait": 0,
-        "--url": 1,
-        "--api-key": 1,
-        "--session": 1,
-        "--task": 1,
-        "--timeout-ms": 1,
-        "--remote": 0,
-        "--include-payload": 0,
-        "--no-include-payload": 0,
-        "--websocket": 0,
-        "--sse": 0,
-        "--streamable-http": 0,
-        "--share": 1,
-        "--viewer-role": 1,
-        "--requested-role": 1,
-        "--transport": 1,
-        "--project": 1,
-        "-p": 1,
-        "--print-json": 0,
-        "--trust-workspace": 0,
-        "--workspace-as-data": 0,
-        "--ignore-workspace-config": 0,
-        "--help": 0,
-        "-h": 0
-      },
-      "subcommands": {},
       "publicVisible": true
     },
     "agents": {
@@ -2643,33 +2613,6 @@
     },
     "scan": {
       "flags": {
-        "--project": 1,
-        "-p": 1,
-        "--print-json": 0,
-        "--trust-workspace": 0,
-        "--workspace-as-data": 0,
-        "--ignore-workspace-config": 0,
-        "--help": 0,
-        "-h": 0
-      },
-      "subcommands": {},
-      "publicVisible": true
-    },
-    "serve": {
-      "flags": {
-        "--bind": 1,
-        "--api-key": 1,
-        "--public-url": 1,
-        "--pipeline": 1,
-        "--transport": 1,
-        "--session-environment": 1,
-        "--json": 0,
-        "--dry-run": 0,
-        "--no-auth": 0,
-        "--no-web": 0,
-        "--runtime-child": 0,
-        "--web-bind": 1,
-        "--web-url": 1,
         "--project": 1,
         "-p": 1,
         "--print-json": 0,

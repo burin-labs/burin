@@ -62,7 +62,7 @@ extension EditorView {
     }
 
     var bodyWithEventObservers: some View {
-        bodyWithTerminationObserver
+        bodyWithPersistenceObservers
     }
 
     private var bodyWithSelectionObservers: some View {
@@ -71,7 +71,6 @@ extension EditorView {
             if let path = newPath {
                 // Not `openFile`, which would keep a preview tab for good.
                 ensureDocumentLoaded(for: path)
-                splitState.selectFile(path)
             }
             conversation.activeFilePath = newPath
             EditorStateProvider.shared.activeFilePath = newPath
@@ -110,11 +109,6 @@ extension EditorView {
         .onChange(of: fileSystem.workspaceTrustLevel) { _, _ in
             Task { await handleWorkspaceTrustChanged() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .workspaceTrustGranted)) { note in
-            // A turn's trust card was answered Trust; the window follows.
-            guard let root = note.object as? String, root == fileSystem.rootPath else { return }
-            fileSystem.trustCurrentWorkspace()
-        }
     }
 
     private var bodyWithPersistenceObservers: some View {
@@ -136,43 +130,14 @@ extension EditorView {
         .task { await handleContentAppear() }
     }
 
-    private var bodyWithTerminationObserver: some View {
-        bodyWithPersistenceObservers
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-            // Save conversation state on app quit
-            if let id = conversation.savedChatID {
-                conversation.chatHistory.flushPendingSave()
-                let children = SubagentCheckpointBuilder.checkpointChildren(
-                    trace: conversation.runtimeState.pipelineTrace,
-                    transcriptStore: conversation.transcriptStore,
-                    existing: conversation.chatHistory.conversation(id: id)?.children
-                )
-                conversation.chatHistory.saveEntriesImmediately(
-                    conversation.entries,
-                    for: id,
-                    tokenCount: conversation.runtimeState.estimatedTokensUsed,
-                    lastRunRecordPath: conversation.runtimeState.pipelineTrace?.runRecord?.absolutePath,
-                    children: children
-                )
-            }
-        }
-        .preferredColorScheme(themeManager.activeScheme.swiftUIColorScheme)
-    }
-
     var bodyWithObservers: some View {
         bodyWithReviewAndUtilityPresentation
     }
 
     private var bodyWithSetupPresentation: some View {
         bodyWithEventObservers
-        .sheet(isPresented: $showAbout) { AboutView() }
         .sheet(isPresented: onboardingSheetBinding) {
             onboardingSheet
-        }
-        .sheet(isPresented: $showNewProjectWizard) {
-            NewProjectWizardView(colors: colors) { projectPath in
-                fileSystem.openFolder(at: projectPath)
-            }
         }
         .sheet(isPresented: $showEnvironmentSetup) {
             EnvironmentSetupSheet(prerequisites: environmentIssuePrereqs, colors: colors)
@@ -278,20 +243,6 @@ extension EditorView {
         }
         .sheet(isPresented: $showWorktreeManager) {
             worktreeManagerSheet
-        }
-        // Captured here: read only inside the sheet, the list was still empty
-        // when the sheet came up, and there was nothing to restore.
-        .sheet(isPresented: Binding { !recoverableFiles.isEmpty } set: { if !$0 { recoverableFiles = [] } }) { [recoverableFiles] in
-            RecoveryPromptView(
-                files: recoverableFiles,
-                warning: { $0.warning(openDocuments: OpenDocuments.everywhere) },
-                onRestore: { restoreRecoveredFiles($0, of: recoverableFiles) },
-                onDiscard: { CrashCopies.shared.discard(recoverableFiles) }
-            )
-        }
-        // Also when another window on this project has answered.
-        .onReceive(CrashCopies.shared.answered) { answered in
-            recoverableFiles.removeAll { answered.contains($0.copy) }
         }
         .modifier(DiffReviewSheetModifier(reviewState: conversation.reviewState))
         .onWindowCommand(.openAgentReview) { _ in

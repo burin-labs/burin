@@ -323,17 +323,6 @@ pub fn native_copy_literal_fields(source: string, fields: list<string>) -> list<
     .to_list()
 }
 
-pub fn native_guard_catalog_copy_keys(source: string) -> list<string> {
-  const paragraphs = source.split("\n").filter({ line -> line.starts_with("      ") }).map(
-    { line -> line.trim() },
-  )
-    .to_list()
-  if len(paragraphs) < 3 {
-    throw "Canonical guard catalog copy is incomplete: ${len(paragraphs)} paragraphs"
-  }
-  return paragraphs
-}
-
 pub fn native_settings_category_copy_keys(source: string) -> list<string> {
   const properties = schema_expect(
     regex_captures(r"public var displayName: String \{([\s\S]*?)\n    \}", source),

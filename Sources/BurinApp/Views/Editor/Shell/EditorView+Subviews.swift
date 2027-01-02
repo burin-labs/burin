@@ -10,7 +10,6 @@ import BurinServices
 import CanvasCore
 
 struct EditorView: View {
-    var initialProjectPath: String?
     var launchOptions: FirstRunLaunchOptions
 
     /// Held, not observed: see `EditorServices`.
@@ -56,9 +55,8 @@ struct EditorView: View {
     /// branch — an agent-first toggle, say — is not a reason to run it again.
     @State var configuredConversationRoot: String?
 
-    // Unsaved changes confirmation for tab close
-    @State var activeEditorAlert: EditorAlert?
-    @State var tabCloseRequest: TabCloseRequest?
+    // Asks before spending tokens on the project's conventions
+    @State var asksToAnalyze = false
 
     // Crash recovery
     @State var recoverableFiles: [RecoverableFile] = []
@@ -86,7 +84,6 @@ struct EditorView: View {
     // History changes only drive the breadcrumb bar's back/forward controls. Keep
     // the reference in State so pushes do not invalidate the full editor tree.
     @State var navigationHistory = NavigationHistory()
-    @State var suppressSelectionHistoryTracking = false
     let workspaceManager = WorkspaceStateManager.shared
     @State var isAgentMode: Bool = SettingsRegistry.bool(for: SettingsRegistry.agentModeEnabled)
     @AppStorage(DispatcherModeSettings.enabledDefaultsKey) var dispatcherModeToggle: Bool = false
@@ -153,14 +150,12 @@ struct EditorView: View {
     var colors: ThemeColors { themeManager.colors }
 
     init(
-        initialProjectPath: String? = nil,
         launchOptions: FirstRunLaunchOptions = .current,
         services: @autoclosure @escaping () -> EditorServices = EditorServices(),
         fileSystem: @autoclosure @escaping () -> FileSystemModel = FileSystemModel()
     ) {
         self._services = StateObject(wrappedValue: services())
         self._fileSystem = StateObject(wrappedValue: fileSystem())
-        self.initialProjectPath = initialProjectPath
         self.launchOptions = launchOptions
         let shouldShowFirstRunWizard = launchOptions.demoRequested
             || launchOptions.welcomesNewUsers && FirstRunWizardStore.standard.shouldPresentOnLaunch
@@ -185,8 +180,6 @@ struct EditorView: View {
         )
     }
 
-    var unsavedAlertPath: String? { tabCloseRequest?.paths.first }
-
     #if DEBUG
     /// How often the window's root body ran. Tests assert that caret moves,
     /// streamed replies and divider drags leave it alone.
@@ -197,36 +190,16 @@ struct EditorView: View {
         #if DEBUG
         Self.bodyEvaluations += 1
         #endif
-        let alert = activeEditorAlert
-        let closingPath = unsavedAlertPath
         return editorContentWithLayoutPersistence
-        .alert(alert == .saveChanges
-               ? L10n.Dialog.saveChangesQuestion(closingPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "this file")
-               : "Analyze codebase conventions?",
-               isPresented: Binding(get: { activeEditorAlert != nil }, set: { if !$0 { activeEditorAlert = nil } })) {
-            if alert == .saveChanges {
-                Button(L10n.Dialog.save) {
-                    if let closingPath {
-                        // Once this alert is gone, because a save panel may open.
-                        RunLoop.main.perform {
-                            MainActor.assumeIsolated { saveDocument(at: closingPath, closeAfterSave: true) }
-                        }
-                    }
-                }
-                Button(L10n.Dialog.dontSave, role: .destructive, action: discardTabAndContinue)
-                Button(L10n.Dialog.cancel, role: .cancel, action: cancelTabClosures)
-            } else {
-                Button("Analyze") {
-                    guard let root = fileSystem.rootPath,
-                          let result = RepoScanner.shared.scanResult else { return }
-                    Task { await runEnrichment(scanResult: result, projectRoot: root) }
-                }
-                Button("Not now", role: .cancel) {}
+        .alert("Analyze codebase conventions?", isPresented: $asksToAnalyze) {
+            Button("Analyze") {
+                guard let root = fileSystem.rootPath,
+                      let result = RepoScanner.shared.scanResult else { return }
+                Task { await runEnrichment(scanResult: result, projectRoot: root) }
             }
+            Button("Not now", role: .cancel) {}
         } message: {
-            if alert == .saveChanges {
-                Text("Your changes will be lost if you don\u{2019}t save them.")
-            } else if let est = enrichmentEstimate {
+            if let est = enrichmentEstimate {
                 let total = est.inputTokens + est.outputTokens
                 let cost = Double(total) / 1_000_000 * 3.0
                 let parts = [
@@ -253,7 +226,10 @@ struct EditorView: View {
             documents: openDocuments,
             buttonSpace: services.windowButtonSpace,
             conversation: conversation,
-            didMove: { [weak services] in services?.window = $0 },
+            didMove: { [weak services, weak fileSystem] in
+                services?.fileSystem = fileSystem
+                services?.window = $0
+            },
             mayClose: { [weak services] in services?.mayCloseWindow() ?? true },
             willClose: { [weak services] in services?.windowWillClose() }
         ))
@@ -292,24 +268,80 @@ struct EditorView: View {
         }
     }
 
-    private var editorContentWithZoomCommands: some View {
+    /// What opens projects and keeps work, in the editor and in agent mode.
+    private var editorContentWithProjectCommands: some View {
         editorModeContainer
-        .onReceive(NotificationCenter.default.publisher(for: .zoomIn)) { _ in
-            themeManager.adjustAllFontScales(by: 1)
+        .preferredColorScheme(themeManager.activeScheme.swiftUIColorScheme)
+        .onWindowCommand(.openFolder) { _ in
+            fileSystem.openFolderDialog()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .zoomOut)) { _ in
-            themeManager.adjustAllFontScales(by: -1)
+        .onWindowCommand(.openRecentProject) { notification in
+            if let path = notification.userInfo?["path"] as? String {
+                fileSystem.openFolder(at: path)
+            }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .zoomReset)) { _ in
-            themeManager.resetAllFontScales()
+        .onWindowCommand(.newProject) { _ in
+            showNewProjectWizard = true
         }
+        .sheet(isPresented: $showNewProjectWizard) {
+            NewProjectWizardView(colors: colors) { projectPath in
+                fileSystem.openFolder(at: projectPath)
+            }
+        }
+        .sheet(isPresented: $showAbout) { AboutView() }
+        // Captured here: read only inside the sheet, the list was still empty
+        // when the sheet came up, and there was nothing to restore.
+        .sheet(isPresented: Binding { !recoverableFiles.isEmpty } set: { if !$0 { recoverableFiles = [] } }) { [recoverableFiles] in
+            RecoveryPromptView(
+                files: recoverableFiles,
+                warning: { $0.warning(openDocuments: OpenDocuments.everywhere) },
+                onRestore: {
+                    // Agent mode has no tabs to show them in.
+                    if isAgentMode { disableAgentMode() }
+                    restoreRecoveredFiles($0, of: recoverableFiles)
+                },
+                onDiscard: { CrashCopies.shared.discard(recoverableFiles) }
+            )
+        }
+        // Also when another window on this project has answered.
+        .onReceive(CrashCopies.shared.answered) { answered in
+            recoverableFiles.removeAll { answered.contains($0.copy) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .workspaceTrustGranted)) { note in
+            // A turn's trust card was answered Trust; the window follows.
+            guard let root = note.object as? String, root == fileSystem.rootPath else { return }
+            fileSystem.trustCurrentWorkspace()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            // Save conversation state on app quit
+            if let id = conversation.savedChatID {
+                conversation.chatHistory.flushPendingSave()
+                let children = SubagentCheckpointBuilder.checkpointChildren(
+                    trace: conversation.runtimeState.pipelineTrace,
+                    transcriptStore: conversation.transcriptStore,
+                    existing: conversation.chatHistory.conversation(id: id)?.children
+                )
+                conversation.chatHistory.saveEntriesImmediately(
+                    conversation.entries,
+                    for: id,
+                    tokenCount: conversation.runtimeState.estimatedTokensUsed,
+                    lastRunRecordPath: conversation.runtimeState.pipelineTrace?.runRecord?.absolutePath,
+                    children: children
+                )
+            }
+        }
+    }
+
+    private var editorContentWithHandoffCommand: some View {
+        editorContentWithProjectCommands
         .onWindowCommand(.openRepoWithHandoff) { _ in
             handleOpenHandoffCommandSelection()
         }
     }
 
     private var editorContentWithLayoutPersistence: some View {
-        editorContentWithZoomCommands
+        editorContentWithHandoffCommand
+        .environment(\.codeDestination, services.codeDestination)
         // Once per drag, after it settles: saving updates window state.
         .onReceive(paneSizes.objectWillChange.debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)) { _ in
             saveLayoutDimensions()
@@ -317,11 +349,6 @@ struct EditorView: View {
         .onChange(of: showFileSidebar) { saveLayoutDimensions() }
         .onChange(of: showTerminal) { saveLayoutDimensions() }
         .onChange(of: showLLMPanel) { saveLayoutDimensions() }
-        .onChange(of: projectSidebarTab) { _, newValue in
-            if newValue != .files {
-                paneSizes.fileTree = max(paneSizes.fileTree, 420)
-            }
-        }
         .onChange(of: selectedFilePath) { oldPath, newPath in
             handleSelectedFileSelectionChange(from: oldPath, to: newPath)
         }

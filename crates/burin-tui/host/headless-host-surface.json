@@ -44,7 +44,6 @@
       "schedule_iso"
     ],
     "project": [
-      "file_index",
       "mcp_config",
       "metadata_get",
       "metadata_save",
@@ -118,7 +117,6 @@
     "project.metadata_refresh_hashes": "The headless metadata store supports get/set only.",
     "project.metadata_stale": "The headless metadata store supports get/set only.",
     "project.symbol_index": "Code indexing is Harn-owned; no Swift scanner snapshot exists in headless.",
-    "project.symbol_rank": "Code indexing is Harn-owned; no Swift relevance scorer exists in headless.",
     "project.symbol_similarity": "Semantic symbol similarity is unavailable without the IDE scanner service.",
     "runtime.emit_response": "The headless driver consumes runtime.set_result instead.",
     "runtime.execute_hook": "Optional product hooks are absent unless injected by an embedding host.",
@@ -131,9 +129,6 @@
     "session.active_roots": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
     "session.changed_paths": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
     "session.load_skill": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
-    "session.preread_get": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
-    "session.preread_put": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
-    "session.preread_read_many": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
     "workspace.create_directory": "Deterministic filesystem writes are served by harn-hostlib.",
     "workspace.delete": "Deterministic filesystem writes are served by harn-hostlib.",
     "workspace.invalidate_caches": "The headless host has no IDE cache service.",

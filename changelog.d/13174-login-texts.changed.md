@@ -1,0 +1,1 @@
+- The question about your GitHub login says exactly when the login is used.

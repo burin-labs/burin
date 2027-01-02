@@ -1,14 +1,30 @@
+"This link is for the local agent server, which Burin no longer has." = "이 링크는 로컬 에이전트 서버용이며, Burin에는 더 이상 이 서버가 없습니다.";
 "Trust this folder to use Git here." = "여기서 Git을 사용하려면 이 폴더를 신뢰하세요.";
 "Trust this folder to run its code." = "코드를 실행하려면 이 폴더를 신뢰하세요.";
 "Burin stopped debugging because the folder is no longer trusted." = "폴더가 더 이상 신뢰되지 않아 Burin이 디버깅을 중지했습니다.";
 "Burin stopped this reply because the folder is no longer trusted." = "폴더를 더 이상 신뢰하지 않으므로 Burin이 이 답변을 중지했습니다.";
 "The model returned no code for %@. Nothing was changed." = "모델이 %@에 대한 코드를 반환하지 않았습니다. 변경된 내용은 없습니다.";
 "Burin could not edit %@. Nothing was changed." = "Burin이 %@ 파일을 편집하지 못했습니다. 변경된 내용은 없습니다.";
+"The model gave no answer. Nothing was reviewed." = "모델이 답변하지 않았습니다. 검토된 내용은 없습니다.";
+"Burin could not review these changes." = "Burin이 이 변경 사항을 검토하지 못했습니다.";
+"Burin reviews up to %lld characters at a time. Not reviewed, or only in part: %@" = "Burin은 한 번에 최대 %1$lld자까지 검토합니다. 검토되지 않았거나 일부만 검토된 파일: %2$@";
+"Burin stopped this review because the folder is no longer trusted." = "폴더를 더 이상 신뢰하지 않으므로 Burin이 이 검토를 중지했습니다.";
 "Burin stopped this edit because the folder is no longer trusted." = "폴더를 더 이상 신뢰하지 않으므로 Burin이 이 편집을 중지했습니다.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin이 작업하는 동안 %@의 코드가 변경되었습니다. 바뀐 내용은 없습니다.";
-"Open %@ to accept this edit. Nothing was replaced." = "이 편집을 수락하려면 %@ 파일을 여세요. 바뀐 내용은 없습니다.";
 "A server it started in the background may still be running." = "백그라운드에서 시작한 서버가 아직 실행 중일 수 있습니다.";
 "Code intelligence is off until you trust it." = "신뢰할 때까지 코드 지원이 꺼져 있습니다.";
+"Replace your saved %@ key?" = "저장된 %1$@ 키를 바꾸시겠습니까?";
+"Burin could not check for a saved %@ key. Save this one anyway?" = "저장된 %1$@ 키가 있는지 확인하지 못했습니다. 그래도 이 키를 저장하시겠습니까?";
+"A replaced key cannot be recovered from Burin." = "바꾼 키는 Burin에서 복구할 수 없습니다.";
+"Replace key" = "키 바꾸기";
+"Keep saved key" = "저장된 키 유지";
+"Resolve the open conflicts before you accept." = "수락하기 전에 열려 있는 충돌을 해결하세요.";
+"Fix the blocked checks before you accept." = "수락하기 전에 차단된 검사를 수정하세요.";
+"A required test failed. Fix it before you accept." = "필수 테스트가 실패했습니다. 수락하기 전에 수정하세요.";
+"Edits: %lld" = "편집: %1$lld";
+"Cancel stops this task at its next safe point." = "취소하면 다음 안전한 지점에서 이 작업이 중지됩니다.";
+"Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "계속은 이 작업에 추가 지시를 내립니다. 다시 지정은 이 작업의 내용을 아는 새 작업을 시작합니다.";
+"Waiting for your answer" = "답변을 기다리는 중";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "에이전트 질문, 승인, 완료되거나 실패하거나 놓친 워크플로 세션이 여기에 표시됩니다.";
 "Back to Workflows" = "워크플로로 돌아가기";
 "Burin could not save your key. Try again." = "Burin이 키를 저장하지 못했습니다. 다시 시도하세요.";
@@ -28,8 +44,9 @@
 "See what agents were allowed to do in this project." = "이 프로젝트에서 에이전트에 허용된 작업을 확인하세요.";
 "Show in sidebar" = "사이드바에 표시";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "되감기로 복원되는 파일을 보여 주고 먼저 확인하거나, 바로 되감습니다. 파일이 그대로 남거나 되돌릴 수 없는 작업이 있으면 계속 확인합니다.";
+"GitHub access used your gh login" = "GitHub 접근에 gh 로그인을 사용했습니다";
 "Use your GitHub login for gh commands" = "gh 명령에 GitHub 로그인 사용";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "이슈 목록 보기 같은 읽기 전용 gh 명령이 비공개 저장소를 볼 수 있게 됩니다. 신뢰하는 폴더에서만 적용됩니다. 켜면 다음 메시지부터 적용되고, 끄면 열려 있는 채팅에서도 즉시 중단됩니다.";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "이슈 목록 보기 같은 읽기 전용 gh 명령이 비공개 저장소를 볼 수 있게 됩니다. 신뢰하는 폴더에서만 적용됩니다. 켜면 다음 메시지부터 적용되고, 끄면 열려 있는 채팅에서도 즉시 중단됩니다. 샌드박스가 꺼져 있으면 여기서 무엇을 선택하든 gh는 자체 로그인을 사용합니다.";
 "When you rewind to a message" = "메시지로 되감을 때";
 "\"Hello, \\(name)!\"" = "\"Hello, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -177,7 +194,7 @@
 "%lldh ago" = "%1$lld시간 전";
 "%lldm ago" = "%1$lld분 전";
 "%lldms" = "%1$lldms";
-"%lldpt" = "%1$lldpt";
+"%@ pt" = "%1$@ pt";
 "%lld→%lld" = "%1$lld→%2$lld";
 "(%@)" = "(%1$@)";
 "(%lld)" = "(%1$lld)";
@@ -267,7 +284,6 @@
 "AI-assisted project creation" = "AI 지원 프로젝트 생성";
 "API key provider" = "API 키 제공자";
 "API keys" = "API 키";
-"API token" = "API 토큰";
 "About" = "정보";
 "About Burin Code" = "Burin Code 정보";
 "Accept" = "수락";
@@ -368,7 +384,7 @@
 "Agent sessions" = "에이전트 세션";
 "Agent timeline" = "에이전트 타임라인";
 "Agent tokens" = "에이전트 토큰";
-"Agent transcript" = "에이전트 대화 내용";
+"Chat text" = "채팅 텍스트";
 "Agent-first mode" = "에이전트 우선 모드";
 "Agents will populate this timeline as they make autonomy decisions." = "에이전트는 자율성 결정을 내릴 때 이 타임라인을 채울 것입니다.";
 "All" = "전체";
@@ -413,9 +429,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "Anthropic API 키";
 "Any configured hosted model" = "구성된 모든 호스티드 모델";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0, 제한 없음. 선택형 로컬 인코더 — 설치 시 가져오며, 번들로 포함되지 않습니다.";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0, 제한 없음. 권장 기본값 — 계정이나 라이선스 제한 없음.";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0, 제한 없음. 권장 기본값; 계정이나 라이선스 제한 없음.";
 "App version" = "앱 버전";
 "Appearance" = "모양";
 "Appearance mode" = "모양 모드";
@@ -474,14 +487,7 @@
 "Assistive commands" = "보조 명령";
 "Atom A" = "Atom A";
 "Atom B" = "Atom B";
-"Atoms / Conflicts / Invariants / Tests" = "원자 / 충돌 / 불변식 / 테스트";
-"Atoms: %lld" = "원자: %1$lld";
 "Attach an image or mention a file" = "이미지를 첨부하거나 파일을 언급하세요";
-"Attach session to conversation" = "세션을 대화에 첨부";
-"Attach to Local Agent Server" = "로컬 에이전트 서버에 연결";
-"Attach to Local Agent Server…" = "로컬 에이전트 서버에 연결…";
-"Attach to a running burin serve instance to inspect sessions, events, and respond to permission requests as a peer client." = "실행 중인 burin serve 인스턴스에 연결하여 세션과 이벤트를 검사하고, 동료 클라이언트로서 권한 요청에 응답하세요.";
-"Attached session %@" = "첨부된 세션 %1$@";
 "Attachment" = "첨부 파일";
 "Attachments" = "첨부 파일";
 "Attempt" = "시도";
@@ -538,7 +544,6 @@
 "Blocked events" = "차단된 이벤트";
 "Blocked label" = "차단된 레이블";
 "Blocked safety" = "차단된 안전성";
-"Blocking invariants must be resolved before this slice can be accepted." = "이 슬라이스를 수락하기 전에 차단 중인 불변 조건을 해결해야 합니다.";
 "Blocking: %@" = "차단됨: %1$@";
 "Body" = "본문";
 "Both" = "둘 다";
@@ -805,12 +810,10 @@
 "Connect" = "연결";
 "Connect all" = "모두 연결";
 "Connect or run an MCP server, then refresh the catalog." = "MCP 서버에 연결하거나 실행한 다음 카탈로그를 새로고침하세요.";
-"Connect to this Burin server?" = "이 Burin 서버에 연결하시겠습니까?";
 "Connected" = "연결됨";
 "Connected as %@" = "%1$@ 계정으로 연결됨";
 "Connected locally" = "로컬로 연결됨";
 "Connecting..." = "연결 중...";
-"Connecting…" = "연결 중…";
 "Connector bindings" = "커넥터 바인딩";
 "Connector health" = "커넥터 상태";
 "Connectors" = "커넥터";
@@ -858,7 +861,6 @@
 "Copy as SVG" = "SVG로 복사";
 "Copy atom id" = "atom id 복사";
 "Copy code" = "코드 복사";
-"Copy event JSON" = "이벤트 JSON 복사";
 "Copy file path" = "파일 경로 복사";
 "Copy file reference" = "파일 참조 복사";
 "Copy install command" = "설치 명령 복사";
@@ -867,7 +869,6 @@
 "Copy request ID %@" = "요청 ID %1$@ 복사";
 "Copy row" = "행 복사";
 "Copy run as JSON Lines" = "실행 결과를 JSON Lines로 복사";
-"Copy session ID" = "세션 ID 복사";
 "Cost" = "비용";
 "Cost / 1,000" = "비용 / 1,000";
 "Cost budget" = "비용 예산";
@@ -891,7 +892,6 @@
 "Could not read privacy choices. Model requests cannot start until the privacy settings are repaired." = "개인정보 보호 선택을 읽을 수 없습니다. 개인정보 보호 설정이 복구되기 전까지는 모델 요청을 시작할 수 없습니다.";
 "Could not read theme file: %@" = "테마 파일을 읽을 수 없습니다: %1$@";
 "Could not read working copy of file." = "파일의 작업 복사본을 읽을 수 없습니다.";
-"Could not remove this window’s inputs from the attached session. Close that session on its server to revoke them." = "이 창의 입력을 연결된 세션에서 제거할 수 없습니다. 해당 세션을 서버에서 닫아 취소하세요.";
 "Could not rename to \"%@\". An item with that name may already exist, or the location is not writable." = "\"%1$@\"로 이름을 바꿀 수 없습니다. 같은 이름의 항목이 이미 있거나, 위치에 쓸 수 없습니다.";
 "Could not resolve a GitHub origin repository for %@." = "%1$@에 대한 GitHub 원본 저장소를 확인할 수 없습니다.";
 "Could not save file caption settings. Check that your Burin settings file is writable." = "파일 캡션 설정을 저장할 수 없습니다. Burin 설정 파일에 쓰기 권한이 있는지 확인하세요.";
@@ -1179,7 +1179,7 @@
 "Event" = "이벤트";
 "Event %@" = "이벤트 %1$@";
 "Events" = "이벤트";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Spotlight의 모든 기능에 더해, 신뢰할 수 없는 콘텐츠를 내장 휴리스틱으로 주입에 대해 점수화하는 온디바이스 분류기가 포함됩니다. 플래그된 점수는 주입->쓰기 공격도 차단합니다.";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "Spotlight의 모든 기능에 더해, 외부 콘텐츠에서 의심스러운 문구를 찾습니다. 발견하면 에이전트는 파일을 변경하기 전에도 물어봐야 합니다. 흔한 표현만 알기 때문에 놓칠 수 있습니다.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Spotlight의 모든 기능에 더해, 가장 강력한 프레이밍을 위해 신뢰할 수 없는 콘텐츠를 줄 단위로 표시합니다.";
 "Evidence" = "증거";
 "Evidence gap, %@" = "증거 격차, %1$@";
@@ -1235,7 +1235,6 @@
 "Extend the column selection up" = "열 선택을 위로 확장";
 "Extending" = "확장 중";
 "Extensions" = "확장 프로그램";
-"External (default)" = "외부 (기본값)";
 "External key" = "외부 키";
 "Extra high" = "매우 높음";
 "Failed" = "실패함";
@@ -1325,7 +1324,6 @@
 "Focus the AI Chat sidebar; your next chat submission becomes the debug task" = "AI 채팅 사이드바에 포커스를 두세요. 다음 채팅 제출이 디버그 작업이 됩니다";
 "Focus the chat" = "채팅에 포커스";
 "Focus this editor pane" = "이 편집기 패널에 포커스";
-"Focused session" = "포커스된 세션";
 "Fold" = "접기";
 "Fold %lld library frames" = "%1$lld개의 라이브러리 프레임 접기";
 "Fold lib/ and stdlib frames" = "lib/ 및 stdlib 프레임 접기";
@@ -1335,7 +1333,7 @@
 "Follow" = "따라가기";
 "Follow editor" = "에디터 따라가기";
 "Font" = "글꼴";
-"Font scaling" = "글꼴 크기 조정";
+"Text sizes" = "텍스트 크기";
 "Force push" = "강제 푸시";
 "Forever" = "영구적으로";
 "Forget" = "잊기";
@@ -1405,7 +1403,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "프로젝트 구성에 의해 관리되며, 암묵적 컨텍스트 캐싱은 제공 지역에서 기본적으로 켜져 있습니다.";
 "Graph diff" = "그래프 diff";
 "Grounded read-only investigation" = "근거 기반 읽기 전용 조사";
-"Prompt-injection protection models" = "프롬프트 주입 보호 모델";
 "HEAD" = "HEAD";
 "HTML body" = "HTML 본문";
 "HTTP" = "HTTP";
@@ -1430,7 +1427,6 @@
 "Harn probe did not emit a JSON result: %@" = "Harn probe가 JSON 결과를 출력하지 않았습니다: %1$@";
 "Harn probe emitted an invalid JSON result: %@" = "Harn probe가 잘못된 JSON 결과를 출력했습니다: %1$@";
 "Harn probe failed with exit code %d: %@" = "Harn probe가 종료 코드 %1$d로 실패했습니다: %2$@";
-"Harn runtime" = "Harn 런타임";
 "Harn sessions live / total" = "Harn 세션 실시간 / 전체";
 "Harn skills" = "Harn 스킬";
 "Harn tests" = "Harn 테스트";
@@ -1453,8 +1449,6 @@
 "Hide the inline diff preview" = "인라인 차이점 미리보기 숨기기";
 "Hide the replacement field" = "대체 필드 숨기기";
 "High" = "높음";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "더 높은 재현율, 하지만 제한됨 — Hugging Face 액세스 + HF_TOKEN 필요.";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "더 높은 재현율, Hugging Face 액세스와 HF_TOKEN으로 제한됨.";
 "Hints" = "힌트";
 "Home" = "홈";
 "Home / panel" = "홈 / 패널";
@@ -1497,7 +1491,6 @@
 "Imported from" = "가져온 위치";
 "In" = "안";
 "In merge queue" = "병합 대기열에 있음";
-"In-process" = "진행 중";
 "Inactive" = "비활성";
 "Inbox" = "받은 편지함";
 "Include a screenshot of this window" = "이 창의 스크린샷 포함";
@@ -1608,12 +1601,10 @@
 "Last 24h" = "지난 24시간";
 "Last 7 days" = "지난 7일";
 "Last hour" = "지난 1시간";
-"Last refreshed" = "마지막 새로고침";
 "Last scanned: %@" = "마지막 스캔: %1$@";
 "Latest file" = "최신 파일";
 "Launch" = "실행";
 "Launch %@ debug session" = "%1$@ 디버그 세션 시작";
-"Launch harn serve api for the current project. The server survives IDE quit so long-running agent loops keep making progress." = "현재 프로젝트에 harn serve api를 실행합니다. 서버는 IDE를 종료해도 유지되므로 장시간 실행되는 에이전트 루프가 계속 진행됩니다.";
 "Launch: scripts/local-mlx-qwen36-27b.sh start (port 8002). Set BURIN_AUTO_START_MLX=1 to auto-launch on first chat." = "실행: scripts/local-mlx-qwen36-27b.sh start (포트 8002). 첫 채팅에서 자동 실행하려면 BURIN_AUTO_START_MLX=1로 설정하세요.";
 "Layered Context Stack" = "계층형 컨텍스트 스택";
 "Layers:" = "레이어:";
@@ -1655,7 +1646,6 @@
 "Loading execution evidence…" = "실행 증거를 로드하는 중…";
 "Loading fixes..." = "수정 사항을 로드하는 중...";
 "Loading folder contents" = "폴더 내용을 로드하는 중";
-"Loading guard catalog" = "가드 카탈로그를 로드하는 중";
 "Loading marketplace…" = "마켓플레이스를 로드하는 중…";
 "Loading models…" = "모델을 로드하는 중…";
 "Loading pull requests..." = "풀 리퀘스트를 로드하는 중...";
@@ -1665,7 +1655,7 @@
 "Loading widget..." = "위젯 로딩 중...";
 "Loading…" = "로딩 중…";
 "Local" = "로컬";
-"Local ML" = "로컬 ML";
+"Word check" = "문구 검사";
 "Local bundle" = "로컬 번들";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "로컬 엔드포인트. API 문서에는 요청을 받는 제3자가 없으므로 보존 또는 학습 제어가 언급되지 않습니다.";
 "Local history" = "로컬 기록";
@@ -1688,7 +1678,6 @@
 "Manage Worktrees" = "작업 트리 관리";
 "Manage Worktrees..." = "작업 트리 관리...";
 "Manage personas..." = "페르소나 관리...";
-"Chats don't use these models yet, so none can be installed here." = "채팅에서 아직 이 모델을 사용하지 않으므로 여기에서 설치할 수 없습니다.";
 "Manifest" = "매니페스트";
 "Manifest default (%@)" = "매니페스트 기본값 (%1$@)";
 "Manifest file" = "매니페스트 파일";
@@ -1801,7 +1790,6 @@
 "Needs setup" = "설정 필요";
 "Needs setup." = "설정이 필요합니다.";
 "Never" = "안 함";
-"Never refreshed" = "아직 새로고침되지 않음";
 "New" = "새로 만들기";
 "New Canvas" = "새 캔버스";
 "New commits arrived. Check that your line comments are still on the right lines." = "새 커밋이 있습니다. 줄 댓글이 올바른 줄에 있는지 확인하세요.";
@@ -1826,7 +1814,6 @@
 "Next" = "다음";
 "Next Tab" = "다음 탭";
 "Next match" = "다음 일치 항목";
-"Next response variant" = "다음 응답 변형";
 "Next tab" = "다음 탭";
 "Nitpick" = "세세한 지적";
 "No" = "아니요";
@@ -1848,7 +1835,6 @@
 "No activity yet" = "아직 활동 없음";
 "No agent sessions yet" = "아직 에이전트 세션이 없습니다.";
 "No agent-authored workflow proposals waiting for review." = "검토 대기 중인 에이전트 작성 워크플로 제안이 없습니다.";
-"No approval blockers or dead-lettered events." = "승인 차단 사유나 dead-letter 처리된 이벤트가 없습니다.";
 "No artifacts recorded for this delegated task." = "이 위임된 작업에 대해 기록된 아티팩트가 없습니다.";
 "No auto-learned preferences saved yet." = "아직 저장된 자동 학습 기본 설정이 없습니다.";
 "No automated install recipe for this OS. Install manually:" = "이 OS에 대한 자동 설치 레시피가 없습니다. 수동으로 설치하세요:";
@@ -1870,7 +1856,6 @@
 "No conversation yet" = "대화가 아직 없습니다";
 "No crystallization bundles" = "결정화 번들이 없습니다";
 "No custom themes imported yet." = "아직 가져온 사용자 지정 테마가 없습니다.";
-"No debug session" = "디버그 세션이 없습니다";
 "No definition found" = "정의를 찾을 수 없음";
 "No delegated tasks" = "위임된 작업이 없습니다";
 "No diagnostics" = "진단이 없습니다";
@@ -1915,7 +1900,6 @@
 "No matching skills" = "일치하는 기술이 없습니다";
 "No messages yet" = "아직 메시지가 없습니다";
 "No microphone input format is available." = "사용 가능한 마이크 입력 형식이 없습니다.";
-"No missed trigger envelopes waiting for catchup." = "따라잡기를 기다리는 놓친 트리거 봉투가 없습니다.";
 "No models match that search." = "해당 검색과 일치하는 모델이 없습니다.";
 "No notifications" = "알림이 없습니다";
 "No orchestrator activity recorded for this event yet." = "이 이벤트에 대해 아직 오케스트레이터 활동이 기록되지 않았습니다.";
@@ -1925,7 +1909,6 @@
 "No pending changes" = "보류 중인 변경 사항이 없습니다";
 "No pending fragments" = "보류 중인 조각이 없습니다";
 "No pending handoffs" = "보류 중인 전달이 없습니다";
-"No pending permission requests." = "보류 중인 권한 요청이 없습니다.";
 "No pending requests" = "보류 중인 요청이 없습니다";
 "No personas available" = "사용 가능한 페르소나가 없습니다";
 "No problems found" = "문제가 발견되지 않았습니다";
@@ -1936,12 +1919,10 @@
 "No protected details saved" = "저장된 보호된 세부정보가 없습니다";
 "No pull requests" = "풀 리퀘스트가 없음";
 "No queued keys" = "대기 중인 키가 없음";
-"No recent events." = "최근 이벤트가 없습니다.";
 "No recorded model calls in this run." = "이 실행에는 기록된 모델 호출이 없습니다.";
 "No recorded retry attempts." = "기록된 재시도 시도가 없습니다.";
 "No recorded runs" = "기록된 실행이 없음";
 "No references found" = "참조를 찾을 수 없음";
-"No registered local triggers." = "등록된 로컬 트리거가 없습니다.";
 "No remembered rules at this layer yet." = "이 계층에는 아직 기억된 규칙이 없습니다.";
 "No repair workers dispatched for this repo this sweep." = "이 저장소의 이번 스윕에 배포된 복구 작업자가 없습니다.";
 "No resolved skills found for this workspace." = "이 작업 공간에서 확인된 스킬이 없습니다.";
@@ -1954,7 +1935,6 @@
 "No saved inputs" = "저장된 입력이 없음";
 "No secrets in this conversation" = "이 대화에 비밀이 없음";
 "No sessions yet" = "아직 세션이 없음";
-"No sessions yet. Use burin attach or send a task from another client." = "아직 세션이 없습니다. burin attach를 사용하거나 다른 클라이언트에서 작업을 보내세요.";
 "No settings found" = "설정을 찾을 수 없음";
 "No skills resolved. Install one above, or add a SKILL.md under .burin/skills/<name>/." = "확인된 스킬이 없습니다. 위에서 하나를 설치하거나 .burin/skills/<name>/ 아래에 SKILL.md를 추가하세요.";
 "No slices to review" = "검토할 슬라이스가 없음";
@@ -1976,7 +1956,6 @@
 "No variables" = "변수가 없음";
 "No variables in this conversation" = "이 대화에 변수가 없음";
 "No widget runtimes" = "위젯 런타임이 없습니다";
-"No worker queues have pending local jobs." = "작업자 큐에 보류 중인 로컬 작업이 없습니다.";
 "No workflow notifications" = "워크플로 알림이 없음";
 "No workspace file changes" = "작업 공간 파일 변경 없음";
 "No workspace is open — cannot export the fixture." = "열려 있는 작업 공간이 없습니다 — fixture를 내보낼 수 없습니다.";
@@ -1999,6 +1978,7 @@
 "Not reported" = "보고되지 않음";
 "Not selected" = "선택되지 않음";
 "Not selected for restore" = "복원용으로 선택되지 않음";
+"Not sent" = "전송되지 않음";
 "Not set" = "설정되지 않음";
 "Notebook cell" = "노트북 셀";
 "Notes" = "메모";
@@ -2074,7 +2054,6 @@
 "Open a side by side comparison for this conflict" = "이 충돌에 대한 나란히 비교 열기";
 "Open a workspace before deploying." = "배포하기 전에 작업 공간을 여세요.";
 "Open a workspace to see project-scoped rules." = "프로젝트 범위 규칙을 보려면 작업공간을 여세요.";
-"Open agent attach…" = "에이전트 연결 열기…";
 "Open agent pane from here" = "여기서 에이전트 패널 열기";
 "Open all search results in a multibuffer for batch editing" = "모든 검색 결과를 다중 버퍼로 열어 일괄 편집하기";
 "Open another terminal tab" = "다른 터미널 탭 열기";
@@ -2167,14 +2146,12 @@
 "Opted out" = "선택 안 함";
 "Optional" = "선택 사항";
 "Optional JSON input" = "선택 사항인 JSON 입력";
-"Optional bearer token" = "선택 사항인 Bearer 토큰";
 "Optional label" = "선택 사항인 라벨";
 "Optional lists" = "선택 사항인 목록";
 "Optional reason — recorded in the worker's instruction history." = "선택 사항인 이유 — 작업자의 지침 기록에 기록됩니다.";
 "Optional — recorded when produced." = "선택 사항 — 생성 시 기록됩니다.";
 "Options" = "옵션";
 "Orchestrator API key" = "오케스트레이터 API 키";
-"Orchestrator running on %@" = "오케스트레이터가 %1$@에서 실행 중";
 "Original task" = "원본 작업";
 "Other" = "기타";
 "Out" = "아웃";
@@ -2244,7 +2221,6 @@
 "Pending approval requests" = "승인 요청 대기 중";
 "Pending changes: %lld" = "보류 중인 변경 사항: %1$lld";
 "Pending comments: %lld" = "보류 중인 댓글: %1$lld";
-"Pending permission requests" = "권한 요청 대기 중";
 "Pending review" = "검토 대기 중";
 "Per-model breakdown" = "모델별 세부 내역";
 "Per-run audit" = "실행별 감사";
@@ -2256,7 +2232,6 @@
 "Persona packages are discovered locally. Reload to fetch them from disk." = "페르소나 패키지는 로컬에서 검색됩니다. 디스크에서 가져오려면 다시 로드하세요.";
 "Persona-to-persona and persona-to-human handoffs will appear here." = "페르소나 간 및 페르소나에서 사람으로의 인계가 여기에 표시됩니다.";
 "Personas" = "페르소나";
-"Phase 0 — review Ship Captain proposals" = "0단계 — Ship Captain 제안 검토";
 "Picked from smaller readable files so your first glance is useful." = "더 작은 읽기 가능한 파일에서 선택되어 첫눈에 유용합니다.";
 "Pin tab" = "탭 고정";
 "Pinned" = "고정됨";
@@ -2298,7 +2273,6 @@
 "Preview unavailable." = "미리보기를 사용할 수 없습니다.";
 "Previous Tab" = "이전 탭";
 "Previous match" = "이전 일치 항목";
-"Previous response variant" = "이전 응답 변형";
 "Previous tab" = "이전 탭";
 "Priority" = "우선순위";
 "Privacy" = "개인정보";
@@ -2334,7 +2308,6 @@
 "Prompts" = "프롬프트";
 "Proposed" = "제안됨";
 "Protected personal details" = "보호된 개인 정보";
-"Protocol" = "프로토콜";
 "Provenance" = "출처";
 "Provider" = "제공자";
 "Provider credential is available." = "공급자 자격 증명을 사용할 수 있습니다.";
@@ -2400,7 +2373,6 @@
 "Receipt (redacted)" = "영수증(가림 처리됨)";
 "Receipts" = "영수증";
 "Recent Projects" = "최근 프로젝트";
-"Recent events" = "최근 이벤트";
 "Recent files" = "최근 파일";
 "Recent projects" = "최근 프로젝트";
 "Recently opened" = "최근에 연 항목";
@@ -2558,7 +2530,9 @@
 "Reset all-time" = "전체 기록 재설정";
 "Reset all-time stats?" = "전체 기록 통계를 재설정하시겠습니까?";
 "Reset everything" = "모든 항목 재설정";
-"Reset font scaling" = "글꼴 크기 조정 재설정";
+"Reset text sizes" = "텍스트 크기 재설정";
+"Editor text" = "에디터 텍스트";
+"Editor and chat text sizes are relative to the whole app." = "에디터와 채팅의 텍스트 크기는 앱 전체 크기를 기준으로 합니다.";
 "Reset parse-time samples" = "파싱 시간 샘플 재설정";
 "Reset session" = "세션 재설정";
 "Reset session stats?" = "세션 통계를 재설정하시겠습니까?";
@@ -2575,7 +2549,6 @@
 "Resolve this conflict by keeping both versions" = "두 버전을 모두 유지하여 이 충돌을 해결";
 "Resolve this conflict using the current branch version" = "현재 브랜치 버전을 사용하여 이 충돌을 해결";
 "Resolve this conflict using the incoming branch version" = "들어오는 브랜치 버전을 사용하여 이 충돌을 해결";
-"Resolve typed Flow conflicts before accepting this slice." = "이 조각을 수락하기 전에 입력된 Flow 충돌을 해결하세요.";
 "Resolved" = "해결됨";
 "Resolved manifest secret environment variables: %lld." = "확인된 매니페스트 비밀 환경 변수: %1$lld.";
 "Resolved: %@" = "해결됨: %1$@";
@@ -2714,7 +2687,6 @@
 "Running..." = "실행 중...";
 "Running…" = "실행 중…";
 "Runs" = "실행";
-"Runs appear after a trigger dispatches." = "트리거가 실행된 후 실행 항목이 나타납니다.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "모든 것을 자동으로 실행합니다. 확인 없음. 가장 빠른 모드 — 에이전트를 완전히 신뢰합니다.";
 "Runs on %@, not on this Mac." = "이 Mac이 아니라 %1$@에서 실행됩니다.";
 "Runs on the local %@ provider." = "로컬 %1$@ 제공자에서 실행됩니다.";
@@ -2837,7 +2809,6 @@
 "Send the selection to chat" = "선택 항목을 채팅으로 보내기";
 "Send this diagnostic to the AI assistant for a fix suggestion" = "수정 제안을 위해 이 진단 정보를 AI 어시스턴트에게 보내기";
 "Send this suggested prompt to the agent" = "이 추천 프롬프트를 에이전트에게 보내기";
-"Server" = "서버";
 "Servers and toggles are saved to mcp.json." = "서버와 토글은 mcp.json에 저장됩니다.";
 "Service command" = "서비스 명령";
 "Service commands" = "서비스 명령";
@@ -2851,7 +2822,6 @@
 "Session transcript format:" = "세션 대화 기록 형식:";
 "Session tree" = "세션 트리";
 "Sessions" = "세션";
-"Set breakpoints in the gutter,\nthen run a debug configuration" = "거터에 중단점을 설정한 다음,\n디버그 구성을 실행하세요";
 "Set or clear a breakpoint" = "중단점 설정 또는 해제";
 "Set the active canvas color to %@" = "활성 캔버스 색상을 %1$@로 설정";
 "Settings" = "설정";
@@ -2957,12 +2927,10 @@
 "Skill trust registry" = "기술 신뢰 레지스트리";
 "Skills" = "기술";
 "Skip" = "건너뛰기";
-"Skip / use default" = "건너뛰기 / 기본값 사용";
 "Skip secret sync" = "비밀 동기화 건너뛰기";
 "Skip setup" = "설정 건너뛰기";
 "Skip the next match" = "다음 일치 항목 건너뛰기";
 "Skipped" = "건너뜀";
-"Slice review" = "슬라이스 검토";
 "Slices" = "슬라이스";
 "Slowest step" = "가장 느린 단계";
 "Snapshot" = "스냅샷";
@@ -3023,7 +2991,6 @@
 "Start debugging" = "디버깅 시작";
 "Start fresh" = "새로 시작";
 "Start local server" = "로컬 서버 시작";
-"Start local server…" = "로컬 서버 시작…";
 "Start on-device dictation" = "기기 내 받아쓰기 시작";
 "Start the local runtime for %@, then choose this model." = "%1$@에 대한 로컬 런타임을 시작한 다음 이 모델을 선택하세요.";
 "Start the orchestrator or load a workspace with registered manifest triggers." = "오케스트레이터를 시작하거나 등록된 매니페스트 트리거가 있는 작업 공간을 불러옵니다.";
@@ -3046,10 +3013,8 @@
 "Steps" = "단계";
 "Steps: %lld" = "단계: %1$lld";
 "Stop" = "중지";
-"Stop %@. Active sessions will be terminated." = "%1$@ 중지. 활성 세션이 종료됩니다.";
 "Stop Generation" = "생성 중지";
 "Stop highlighting this failure" = "이 실패 강조 표시 중지";
-"Stop local server" = "로컬 서버 중지";
 "Stop on entry" = "진입 시 중지";
 "Stop on-device dictation" = "기기 내 받아쓰기 중지";
 "Stop the current agent operation" = "현재 에이전트 작업 중지";
@@ -3204,6 +3169,7 @@
 "Third-party extension — review its requested permissions before enabling." = "타사 확장 프로그램 — 활성화하기 전에 요청한 권한을 검토하세요.";
 "This call's prompts have staged edits. The recording itself is unchanged." = "이 호출의 프롬프트에는 준비된 편집이 있습니다. 녹화 자체는 변경되지 않았습니다.";
 "This candidate was mined from repeated Code Mode composition runs." = "이 후보는 반복된 Code Mode 작성 실행에서 추출되었습니다.";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "이 채팅은 다른 창이나 앱에서 삭제되어 메시지가 전송되지 않았습니다. ‘다시 시도’를 누르면 새 채팅에서 보냅니다.";
 "This clears all messages in the current conversation. This can't be undone." = "현재 대화의 모든 메시지를 지웁니다. 이 작업은 되돌릴 수 없습니다.";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "전체 대화 기록과 열려 있는 모든 아티팩트를 지웁니다. 이 작업은 되돌릴 수 없습니다.";
 "This combination is unavailable" = "이 조합은 사용할 수 없습니다";
@@ -3217,7 +3183,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "이 모델 선택과 저장된 API 키는 이 Mac의 Burin 터미널 및 헤드리스 실행과 공유됩니다.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "이 모델은 활성 상태이지만, Burin이 이후 세션을 위해 저장할 수 없었습니다: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "이 모델은 이 Mac에서 실행됩니다. 공급자에게는 아무것도 전송되지 않으며 토큰당 비용도 없습니다.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "이 Mac에서 이 프로젝트의 저장된 세션, 도구 결과, 차이점, 프롬프트 기록을 영구적으로 제거합니다. 이 프로젝트에서 아직 진행 중인 답변은 중지됩니다.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Recorded runs stay. Replies still running in this project will be stopped." = "이 Mac에서 이 프로젝트의 저장된 세션, 도구 결과, 차이점, 프롬프트 기록을 영구적으로 제거합니다. 기록된 실행은 유지됩니다. 이 프로젝트에서 아직 진행 중인 답변은 중지됩니다.";
 "This persona produces no typed handoffs." = "이 페르소나는 입력된 인계 내용을 생성하지 않습니다.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "이 설정은 선택한 모델을 거부합니다. 카탈로그에는 해당 모델이 API 트래픽으로 학습한다는 기록이 있으며, 이를 중지할 수 있는 제어 기능이 없습니다. 요청을 보내려면 다른 모델을 선택하세요.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "이 프로젝트는 확장(%1$lld)을 권장합니다: %2$@. 검토하려면 Extensions → Marketplace를 여세요.";
@@ -3331,7 +3297,7 @@
 "Type to search symbols" = "기호를 검색하려면 입력하세요";
 "Type:" = "유형:";
 "Typed atom conflict" = "입력된 원자 충돌";
-"UI chrome" = "인터페이스 요소";
+"Whole app" = "앱 전체";
 "UI font:" = "UI 글꼴:";
 "URL" = "URL";
 "URL is required" = "URL이 필요합니다";
@@ -3341,7 +3307,6 @@
 "Unassigned" = "할당 안 됨";
 "Unavailable" = "사용할 수 없음";
 "Unavailable for %@" = "%1$@에서는 사용할 수 없음";
-"Unavailable for this worker's current status" = "이 작업자의 현재 상태에서는 사용할 수 없음";
 "Under review" = "검토 중";
 "Understand this project" = "이 프로젝트를 이해하기";
 "Undo" = "실행 취소";
@@ -3568,7 +3533,6 @@
 "hint=%@" = "힌트=%1$@";
 "host" = "호스트";
 "http://127.0.0.1:8000" = "http://127.0.0.1:8000";
-"http://127.0.0.1:8787" = "http://127.0.0.1:8787";
 "http://localhost:4318" = "http://localhost:4318";
 "iPad companion" = "iPad 도우미";
 "id: %@" = "ID: %1$@";
@@ -3578,8 +3542,6 @@
 "info" = "정보";
 "install from lockfile" = "lockfile에서 설치";
 "installed" = "설치됨";
-"installed, failed verification" = "설치됨, 검증 실패";
-"installed, verified" = "설치됨, 검증됨";
 "instructions from %@" = "%1$@의 지침";
 "isolate per worktree" = "워크트리별로 분리";
 "kept" = "유지됨";
@@ -3611,7 +3573,6 @@
 "needs key" = "키 필요";
 "new value" = "새 값";
 "not available" = "사용할 수 없음";
-"not installed" = "설치되지 않음";
 "note" = "메모";
 "note: %@" = "메모: %1$@";
 "nothing new for %@" = "%1$@에 대한 새 항목 없음";
@@ -3692,7 +3653,6 @@
 "via %@, %@" = "via %1$@, %2$@";
 "waiting for remote graph…" = "원격 그래프를 기다리는 중…";
 "warning" = "경고";
-"workspace, %@" = "작업공간, %1$@";
 "|" = "|";
 "~%lld min" = "~%1$lld분";
 "~/.harn/keys/release-signer.pem.pub or signer fingerprint" = "~/.harn/keys/release-signer.pem.pub 또는 서명자 지문";
@@ -3906,9 +3866,16 @@
 "Model call" = "모델 호출";
 "No call ran live, so there are no new answers to compare." = "실시간으로 실행된 호출이 없어 비교할 새 답변이 없습니다.";
 "Close the new run form" = "새 실행 양식 닫기";
+"Recorded runs" = "기록된 실행";
+"Delete run" = "실행 삭제";
+"Delete this run?" = "이 실행을 삭제할까요?";
+"This can't be undone." = "이 작업은 되돌릴 수 없습니다.";
+"This run isn't in Burin's folder for this project, so Burin didn't delete it." = "이 실행은 이 프로젝트의 Burin 폴더에 없으므로 Burin이 삭제하지 않았습니다.";
+"Show Runs and Debugger" = "실행 및 디버거 표시";
 "See every call, edit its prompt text, and replay with your edits." = "각 호출을 보고 프롬프트 텍스트를 편집한 뒤 편집 내용으로 다시 실행합니다.";
 "Click prompt text below to edit it." = "아래 프롬프트 텍스트를 클릭해 편집하세요.";
 "Open run" = "실행 열기";
+"This run is still going. Refresh the list once it has ended." = "이 실행은 아직 진행 중입니다. 끝나면 목록을 새로 고치세요.";
 "This run has no model calls." = "이 실행에는 모델 호출이 없습니다.";
 "Call details" = "호출 세부 정보";
 "%lld prompt files" = "프롬프트 파일 %lld개";
@@ -3996,4 +3963,6 @@
 "The reply being written now will stop." = "작성 중인 답변이 중지됩니다.";
 "Stop Reply" = "답변 중지";
 "%@ is open with unsaved changes" = "%1$@이(가) 저장되지 않은 변경 사항이 있는 상태로 열려 있습니다";
+"%@ was not opened" = "%1$@을(를) 열지 않았습니다";
+"It is in no open project. Open its folder first with File > Open Folder..." = "열려 있는 프로젝트에 없는 파일입니다. 먼저 파일 > 폴더 열기...에서 해당 폴더를 여세요.";
 "Choose another name or folder, or cancel and save that file first." = "다른 이름이나 폴더를 선택하거나, 취소하고 해당 파일을 먼저 저장하세요.";

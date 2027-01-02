@@ -1056,8 +1056,7 @@ fn slash_apply_approves_and_executes_exact_canonical_revision() {
         .expect("execute approved revision");
     assert_eq!(app.runtime.mode(), AgentMode::Agent);
 
-    let mode_frame = req_rx.try_recv().expect("mode request");
-    assert_eq!(mode_frame["method"], json!("session/set_mode"));
+    assert_eq!(app.host_session_controls.turn_mode(), Some("agent"));
     let prompt_frame = req_rx.try_recv().expect("prompt request");
     assert_eq!(prompt_frame["method"], json!("session/prompt"));
     assert_eq!(prompt_frame["params"]["sessionId"], json!("sess-plan"));

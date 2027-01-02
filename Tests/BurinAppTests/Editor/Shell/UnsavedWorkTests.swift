@@ -15,6 +15,8 @@ final class UnsavedWorkTests: XCTestCase {
     private final class DockableWindow: NSWindow {
         var isInDock = false
         override var isMiniaturized: Bool { isInDock }
+        /// A question or a request from outside brings its window forward. A test's stays off the screen.
+        override func makeKeyAndOrderFront(_ sender: Any?) {}
     }
 
     @MainActor
@@ -111,13 +113,25 @@ final class UnsavedWorkTests: XCTestCase {
         XCTAssertEqual(asked.count, 2)
     }
 
+    func testAWindowThatStartedInAgentModeAsksToo() throws {
+        UserDefaults.standard.set(true, forKey: SettingsRegistry.agentModeEnabled.key)
+        let window = try open("one")
+        let document = try window.services.documents.open(path("one/notes.txt"))
+        document.change(to: "edited", basedOn: document.content)
+
+        XCTAssertFalse(window.files.openFolder(at: path("two")))
+        XCTAssertEqual(asked.map(\.files), [["notes.txt"]])
+        XCTAssertEqual(window.services.conversation.projectRoot, path("one"))
+        XCTAssertEqual(unsaved(window), ["edited"])
+    }
+
     func testSwitchingProjectsInAgentModeAsksToo() throws {
         let window = try open("one")
         try edit(window, "one/notes.txt")
         UserDefaults.standard.set(true, forKey: SettingsRegistry.agentModeEnabled.key)
         NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
         settle(0.5)
-        func openTwo() { _ = SystemIntegrationActionHandler.shared.handle(.openProject(path: path("two"))) }
+        func openTwo() { window.files.openFolder(at: path("two")) }
 
         openTwo()
         settle(1)
@@ -650,6 +664,62 @@ extension UnsavedWorkTests {
 
     // MARK: - Save and Save All
 
+    func testAWindowShowsTheFileItsSavePanelNames() throws {
+        let window = try open("one")
+        let first = try newFile(in: window)
+        NotificationCenter.default.post(name: .newFile, object: nil)
+        wait { window.services.documents.all.values.filter(\.isUntitledDraft).count == 2 }
+        let (untitled, inFront) = (first.filePath, try XCTUnwrap(window.services.selection.path))
+        XCTAssertNotEqual(inFront, untitled)
+        window.services.documents.all[inFront]?.change(to: "another draft", basedOn: "")
+        wait { self.editorTexts(window) == ["another draft"] }
+
+        var shown: [String?] = []
+        var named: [String?] = []
+        var read: [[String]] = []
+        var mounted: [String] = []
+        LeaveProjectQuestion.chooseLocation = { [unowned self] draft in
+            shown.append(window.services.selection.path)
+            named.append(draft.filePath)
+            read.append(editorTexts(window))
+            mounted.append("\(editors(window))")
+            return draft === first ? URL(fileURLWithPath: path("one/chosen.txt")) : nil
+        }
+        NotificationCenter.default.post(name: .saveAllFiles, object: nil)
+        XCTAssertEqual(named, [untitled, inFront])
+        XCTAssertEqual(shown, named)
+        XCTAssertEqual(read, [["a draft"], ["another draft"]], "the text in the window; all editors: \(mounted)")
+        XCTAssertEqual(window.services.selection.path, inFront, "the file from before did not come back")
+        wait { self.editors(window).count == 1 }
+        XCTAssertEqual(editors(window).map(\.text), ["another draft"], "an editor stayed behind: \(editors(window))")
+    }
+
+    func testAfterASavePanelEachHalfOfASplitEditorShowsItsOwnFile() throws {
+        let window = try open("one")
+        let draft = try newFile(in: window)
+        let split = window.services.selection.splitState
+        try openFile("one/notes.txt", in: window)
+        wait { split.fileInFocusedPane == self.path("one/notes.txt") }
+        let first = split.focusedPane
+        split.split(direction: .horizontal)
+        try openFile("one/more.txt", in: window)
+        wait { split.fileInFocusedPane == self.path("one/more.txt") }
+        settle(0.5)
+        split.focusedPane = first
+        let before = split.paneFiles
+        XCTAssertEqual(Set(before.values), [path("one/notes.txt"), path("one/more.txt")])
+
+        var during: String?
+        LeaveProjectQuestion.chooseLocation = { _ in
+            during = split.file(for: first)
+            return nil
+        }
+        NotificationCenter.default.post(name: .saveAllFiles, object: nil)
+        XCTAssertEqual(during, draft.filePath)
+        XCTAssertEqual(split.paneFiles, before)
+        XCTAssertEqual(window.services.selection.path, path("one/notes.txt"))
+    }
+
     /// The file is gone from disk, so its text is only in its tab.
     func testSavingANewFileNeverTakesThePlaceOfAnOpenFileDeletedOnDisk() throws {
         let window = try open("one")
@@ -697,18 +767,11 @@ extension UnsavedWorkTests {
     /// Home and the New Project window open a project with the call at the end.
     private func waysToAnotherProject(from window: TestWindow) -> [(name: String, open: () -> Void)] {
         let two = path("two")
-        func outside(_ action: SystemIntegrationAction) -> () -> Void {
-            { XCTAssertTrue(SystemIntegrationActionHandler.shared.handle(action)) }
-        }
         return [
             ("Recent Projects", {
                 NotificationCenter.default.post(name: .openRecentProject, object: nil, userInfo: ["path": two])
             }),
             ("Open Folder", { NotificationCenter.default.post(name: .openFolder, object: nil) }),
-            ("a folder from Finder or a link", outside(.openProject(path: two))),
-            ("a file from Finder or a link", outside(.openFile(path: two + "/notes.txt", projectPath: two))),
-            ("a task from Shortcuts", outside(.runAgentTask(prompt: "Go", projectPath: two, access: .readOnly))),
-            ("a task from a link", outside(.fillMessageBox(text: "Go", projectPath: two))),
             ("New Project", { window.files.openFolder(at: two) })
         ]
     }
@@ -759,6 +822,19 @@ extension UnsavedWorkTests {
         LeaveProjectQuestion.refuseLocation = { [unowned self] in refused.append($0) }
     }
 
+    /// What the person can see.
+    private func editorTexts(_ window: TestWindow) -> [String] { editors(window).filter { $0.alpha > 0 }.map(\.text) }
+
+    /// Until a command ends, SwiftUI keeps the editor it replaced in the window,
+    /// fully transparent and behind the new one.
+    private func editors(_ window: TestWindow) -> [(text: String, alpha: CGFloat)] {
+        func search(_ view: NSView, _ above: CGFloat) -> [(text: String, alpha: CGFloat)] {
+            let alpha = view.isHidden ? 0 : view.alphaValue * above
+            return (view as? NativeEditorTextView).map { [($0.string, alpha)] } ?? view.subviews.flatMap { search($0, alpha) }
+        }
+        return window.window.contentView.map { search($0, 1) } ?? []
+    }
+
     private func path(_ name: String) -> String { directory.appendingPathComponent(name).path }
     private func text(_ name: String) -> String? { try? String(contentsOfFile: path(name), encoding: .utf8) }
     private func unsaved(_ window: TestWindow) -> [String] {
@@ -773,13 +849,10 @@ extension UnsavedWorkTests {
     }
 
     private func open(_ project: String) throws -> TestWindow {
-        // A window takes requests from outside once it has started. Wait for
-        // that: a slow one would do so after the next, and get its files.
-        SystemIntegrationActionHandler.shared.unregister()
         let window = TestWindow()
         windows.append(window)
-        wait { SystemIntegrationActionHandler.shared.handle(.openProject(path: self.path(project))) }
-        XCTAssertNotNil(window.services.window)
+        wait { window.services.window != nil }
+        XCTAssertTrue(window.files.openFolder(at: path(project)))
         wait { window.services.conversation.projectRoot == self.path(project) }
         XCTAssertEqual(window.services.conversation.projectRoot, path(project))
         settle(1)
@@ -794,7 +867,7 @@ extension UnsavedWorkTests {
         return document
     }
 
-    /// Only the window opened last is asked, so the file opens in no other.
+    /// The last window with the project is asked, so the file opens in no other.
     @discardableResult
     private func openFile(_ name: String, in window: TestWindow) throws -> DocumentModel {
         XCTAssertTrue(window === windows.last)
@@ -813,7 +886,7 @@ extension UnsavedWorkTests {
     private func ask(for name: String, in project: String) -> FileRequest {
         let request = FileRequest(file: path(name), windows: windows.map(\.services))
         let action = SystemIntegrationAction.openFile(path: path(name), projectPath: path(project))
-        request.note(SystemIntegrationActionHandler.shared.handle(action) ? "a window took the request" : "no window took the request")
+        SystemIntegrationActionHandler.shared.handle(action)
         return request
     }
 

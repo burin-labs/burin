@@ -234,8 +234,8 @@ class DocumentModel: ObservableObject {
     /// Sent as soon as `content` has changed. Editors listen to this and do not
     /// wait to be redrawn: a covered window may not be for a long time.
     let didChange = PassthroughSubject<Void, Never>()
-    /// Where the caret was when this file's editor last left the screen.
-    var lastSelection: NSRange?
+    /// Where its editors were, for when its tab comes back.
+    let places = EditorPlaces()
 
     /// The syntax colors of `content`, shared by everything that shows it.
     let syntax = DocumentSyntax()
@@ -249,11 +249,18 @@ class DocumentModel: ObservableObject {
     /// `base` is the text the writer started from. If the document has moved on
     /// since, both changes are kept. An editor names itself, so that what is
     /// typed in it makes one undo step.
-    func change(to text: String, basedOn base: String, by editor: AnyObject? = nil) {
+    func change(
+        to text: String, basedOn base: String, by editor: AnyObject? = nil, at carets: DocumentHistory.SeveralCarets? = nil
+    ) {
         self.editor = editor
-        defer { self.editor = nil }
-        content = base.isSameText(as: content) ? text : TextMerge.merge(base: base, mine: text, theirs: content)
+        let isCurrent = base.isSameText(as: content)
+        history.carets = isCurrent ? carets : nil
+        defer { (self.editor, history.carets) = (nil, nil) }
+        content = isCurrent ? text : TextMerge.merge(base: base, mine: text, theirs: content)
     }
+
+    /// Where several carets go back to, while undo or redo changes `content`.
+    var restoredCarets: [NSRange]? { history.carets?.after }
 
     /// Formats the saved file. Where the person typed meanwhile, their text wins.
     func format(_ run: () async throws -> String?) async rethrows {
@@ -330,23 +337,6 @@ class DocumentModel: ObservableObject {
             content = edit(content)
         }
         if !diskReadFailed { startWatching() }
-    }
-
-    nonisolated func cleanUp() {
-        // Called when document is no longer needed
-    }
-
-    func loadFile() async {
-        do {
-            let data = try readFile()
-            self.content = data
-            self.savedContent = data
-            self.isUntitledDraft = false
-            self.isDeletedOnDisk = false
-            self.conflict = nil
-        } catch {
-            self.lastError = "Failed to load file: \(error.localizedDescription)"
-        }
     }
 
     /// Changes the text as one step. It is saved too if it had no unsaved edits

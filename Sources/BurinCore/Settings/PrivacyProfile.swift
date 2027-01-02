@@ -66,13 +66,6 @@ public struct PrivacyProfile: Codable, Equatable, Sendable {
         return "{\"reach\":\"\(reach)\",\"allow_training_discounts\":\(allowTrainingDiscounts)}"
     }
 
-    /// Unattested remote services cannot promise either destination or training restrictions.
-    public func requireUnattestedRemoteInference() throws {
-        guard inferenceReach == .anyHosted, allowTrainingDiscounts else {
-            throw PrivacyProfileError.remoteCeilingUnavailable
-        }
-    }
-
     public static func configPath() -> String {
         BurinPlatformPaths.burinFile("config.json")
     }
@@ -137,14 +130,11 @@ public enum HostedProviderDisclosure {
 
 public enum PrivacyProfileError: Error, LocalizedError {
     case invalidConfiguration
-    case remoteCeilingUnavailable
 
     public var errorDescription: String? {
         switch self {
         case .invalidConfiguration:
             "Burin's privacy settings could not be read. Repair the privacy profile before starting model requests."
-        case .remoteCeilingUnavailable:
-            "This remote service cannot confirm your privacy settings. Use a supervised local server, or allow all hosted inference and training discounts in Settings. Your prompt and code have not been sent."
         }
     }
 }

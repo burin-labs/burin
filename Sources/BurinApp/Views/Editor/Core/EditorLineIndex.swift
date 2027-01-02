@@ -112,6 +112,9 @@ final class EditorLineIndex {
         return NativeEditorSelectionEngine.lineStarts(in: text as NSString)
     }
 
+    /// The line `offset` is on, counted from 0.
+    func line(at offset: Int) -> Int { firstLine(startingAfter: offset) - 1 }
+
     /// How many lines start before `offset`.
     func lineCount(startingBefore offset: Int) -> Int {
         firstLine(startingAfter: offset - 1)

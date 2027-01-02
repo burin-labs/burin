@@ -96,7 +96,6 @@
   "project": {
     "operations": {
       "compute_content_hash": {},
-      "file_index": {},
       "generate_skills": {},
       "generate_templates": {},
       "intake_status": {},
@@ -115,7 +114,6 @@
         "optional": true
       },
       "symbol_index": {},
-      "symbol_rank": {},
       "symbol_similarity": {}
     }
   },
@@ -166,9 +164,6 @@
     "active_roots",
     "changed_paths",
     "load_skill",
-    "preread_get",
-    "preread_put",
-    "preread_read_many",
     "workspace_trusted"
   ],
   "session_inputs": [

@@ -3,8 +3,5 @@
   "entry": [
     "test/**/*.{ts,js}"
   ],
-  "project": ["src/**/*.ts"],
-  "ignore": [
-    "src/generated/**"
-  ]
+  "project": ["src/**/*.ts"]
 }

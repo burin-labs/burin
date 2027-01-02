@@ -84,11 +84,16 @@ extension HarnHostServer {
         )
     }
 
+    /// What a folder saved about itself counts once it is trusted.
+    private var trustedDirectoryMetadata: DirectoryMetadataStore? {
+        WorkspaceTrustStore.shared.allowsProjectPrograms(in: environment.projectRoot) ? context.directoryMetadata : nil
+    }
+
     func handleProjectMetadataGet(params: ACPValue) -> ACPValue {
         let dir = params.objectValue?["dir"]?.stringValue ?? ""
         let namespace = params.objectValue?["namespace"]?.stringValue
         let traceBuiltins = ProcessInfo.processInfo.environment["BURIN_TRACE_HARN_BUILTINS"] == "1"
-        guard let store = context.directoryMetadata else {
+        guard let store = trustedDirectoryMetadata else {
             // Missing store is expected for ad-hoc debug-launched scripts
             // that don't carry an enriched DirectoryMetadataStore — e.g.
             // when the user clicks Play on auto.harn outside an enriched
@@ -123,12 +128,12 @@ extension HarnHostServer {
         let dir = params.objectValue?["dir"]?.stringValue ?? ""
         let namespace = params.objectValue?["namespace"]?.stringValue ?? ""
         let key = params.objectValue?["key"]?.stringValue
-        let hasStore = context.directoryMetadata != nil
+        let hasStore = trustedDirectoryMetadata != nil
 
-        let store = context.directoryMetadata ?? DirectoryMetadataStore()
+        let store = trustedDirectoryMetadata ?? DirectoryMetadataStore()
         let metadataManager = MetadataManager(projectRoot: environment.projectRoot)
         metadataManager.metadataStore = store
-        let payload = ProjectRPC.metadataInspectPayload(
+        let payload = Self.metadataInspectPayload(
             dir: dir,
             namespace: namespace,
             key: key,
@@ -139,6 +144,63 @@ extension HarnHostServer {
         }
         return .object(payload)
     }
+
+    private static func metadataInspectPayload(
+        dir: String,
+        namespace: String,
+        key: String?,
+        metadataManager: MetadataManager
+    ) -> [String: ACPValue] {
+        let resolved = metadataManager.metadataStore.resolve(directory: dir)
+        let originDir = metadataManager.metadataStore.originDirectory(
+            for: dir,
+            namespace: namespace,
+            key: key
+        )
+        let inspectionDir = originDir ?? dir
+        let missingStructureHash = resolved.structureHash == nil
+        let missingContentHash = resolved.contentHash == nil
+        let changeTier: MetadataChangeTier
+        if !missingStructureHash && !missingContentHash {
+            changeTier = metadataManager.classifyChange(directory: inspectionDir)
+        } else {
+            changeTier = .none
+        }
+
+        var payload: [String: ACPValue] = [
+            "dir": .string(dir),
+            "namespace": .string(namespace),
+            "origin_dir": originDir.map(ACPValue.string) ?? .null,
+            "inspected_dir": .string(inspectionDir),
+            "missing_structure_hash": .bool(missingStructureHash),
+            "missing_content_hash": .bool(missingContentHash),
+            "stale_tier1": .bool(changeTier == .structure || changeTier == .content),
+            "stale_tier2": .bool(changeTier == .content),
+            "has_enriched_at": .bool(resolved.enrichedAt != nil),
+            "enriched_at_ms": resolved.enrichedAt.map {
+                .double($0.timeIntervalSince1970 * 1000)
+            } ?? .null,
+            "structure_hash": resolved.structureHash.map(ACPValue.string) ?? .null,
+            "content_hash": resolved.contentHash.map(ACPValue.string) ?? .null
+        ]
+
+        if !namespace.isEmpty {
+            let resolvedFields = resolved.namespace(namespace) ?? [:]
+            payload["resolved"] = .object(resolvedFields.mapValues(\.asACPValue))
+            if let originDir,
+               let originFields = metadataManager.metadataStore.entries[originDir]?.namespace(namespace) {
+                payload["origin"] = .object(originFields.mapValues(\.asACPValue))
+            } else {
+                payload["origin"] = .null
+            }
+        } else {
+            payload["resolved"] = .object(resolved.namespaces.mapValues { .object($0.mapValues(\.asACPValue)) })
+            payload["origin"] = .null
+        }
+
+        return payload
+    }
+
     func handleSessionChangedPaths() -> ACPValue {
         guard let toolExec = environment.toolExecutor else {
             return .array([])
@@ -150,16 +212,6 @@ extension HarnHostServer {
         }
         return .array(paths)
     }
-    func handleProjectFileIndex() -> ACPValue {
-        guard let scanResult = environment.scanResult else {
-            return .array([])
-        }
-        return .array(scanResult.files.map { file in
-            .object([
-                "path": .string(file.relativePath)
-            ])
-        })
-    }
 
     /// Raw symbol index — returns all symbols with their metadata unsorted.
     /// Harn decides ordering based on context.
@@ -170,33 +222,13 @@ extension HarnHostServer {
         return .array(scanResult.symbols.map { $0.projectHostPayload() })
     }
 
-    /// Task-ranked symbol index for candidate discovery and context assembly.
-    func handleProjectSymbolRank(params: ACPValue) -> ACPValue {
-        guard let scanResult = environment.scanResult else {
-            return .array([])
-        }
-        let object = params.objectValue ?? [:]
-        let task = object["task"]?.stringValue ?? ""
-        let maxResults = object["max_results"]?.intValue ?? 24
-        let deprioritizeTests = object["deprioritize_tests"]?.boolValue ?? true
-        let ranked = SymbolRelevance.rank(
-            task: task,
-            symbols: scanResult.symbols,
-            maxResults: max(1, maxResults),
-            deprioritizeTests: deprioritizeTests
-        )
-        return .array(ranked.map {
-            $0.symbol.projectHostPayload(score: $0.score, matchedKeywords: Array($0.matchedKeywords))
-        })
-    }
-
     /// Compute semantic similarity between two descriptive strings.
     /// Used by Harn lookup for embedding-based reranking of missing-symbol suggestions.
     func handleSymbolSimilarity(params: ACPValue) -> ACPValue {
         let a = params.objectValue?["a"]?.stringValue ?? ""
         let b = params.objectValue?["b"]?.stringValue ?? ""
         guard !a.isEmpty, !b.isEmpty else { return .double(0) }
-        return .double(SymbolRelevance.similarity(a, b))
+        return .double(TextSimilarity.cosine(a, b))
     }
 
     func handleProjectMetadataSet(params: ACPValue) -> ACPValue {

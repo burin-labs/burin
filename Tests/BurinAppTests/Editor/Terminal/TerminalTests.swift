@@ -1,6 +1,8 @@
 import Foundation
 import AppKit
 import Darwin
+import SwiftTerm
+import class SwiftUI.NSHostingView
 import XCTest
 @testable import BurinApp
 
@@ -37,6 +39,23 @@ final class TerminalTests: XCTestCase {
                 "TERM=xterm-256color"
             ]
         )
+    }
+
+    func testZoomKeepsTheTerminalsTextAndPlace() throws {
+        let terminal = TerminalView(frame: CGRect(x: 0, y: 0, width: 600, height: 300))
+        terminal.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        terminal.feed(text: (1...400).map { "line \($0)\r\n" }.joined())
+        let rows = terminal.terminalDimensions.rows
+
+        PTYTerminalViewRepresentable.change(terminal, to: .monospacedSystemFont(ofSize: 20.5, weight: .regular))
+        XCTAssertLessThan(terminal.terminalDimensions.rows, rows)
+        XCTAssertEqual(terminal.scrollPosition, 1, accuracy: 0.01, "The prompt scrolled out of view.")
+
+        terminal.scroll(toPosition: 0.5)
+        PTYTerminalViewRepresentable.change(terminal, to: .monospacedSystemFont(ofSize: 10.5, weight: .regular))
+        XCTAssertEqual(terminal.scrollPosition, 0.5, accuracy: 0.05, "The reader lost their place.")
+        let text = String(decoding: terminal.getBufferAsData(), as: UTF8.self)
+        XCTAssertTrue(text.contains("line 1\n") && text.contains("line 400\n"), "Text was lost.")
     }
 
     func testCleanZshPTYStartsWithSelfErasingPartialLineMarker() throws {
@@ -133,6 +152,43 @@ final class TerminalTests: XCTestCase {
         let firstId = manager.sessions[0].id
         manager.setActiveSession(id: firstId)
         XCTAssertEqual(manager.activeSessionId, firstId)
+    }
+
+    func testTheKeyboardStaysInItsTerminalThroughSplitAndRelaunch() {
+        let manager = TerminalTabManager(workingDirectory: "/tmp")
+        let first = manager.sessions[0]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 400), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: TerminalPaneView(tabManager: manager))
+        defer {
+            manager.endAll()
+            window.close()
+        }
+        func showAll(keyboardIn session: TerminalSession) {
+            let end = Date().addingTimeInterval(15)
+            while !manager.sessions.allSatisfy(\.terminal.hasStarted), Date() < end {
+                window.contentView?.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            XCTAssertTrue(manager.sessions.allSatisfy(\.terminal.hasStarted), "a terminal was never shown")
+            XCTAssertTrue(window.firstResponder === session.terminal, "the keyboard went to \(String(describing: window.firstResponder))")
+        }
+        showAll(keyboardIn: first)
+        manager.split(.vertical)
+        showAll(keyboardIn: first)
+        manager.split(.horizontal)
+        showAll(keyboardIn: first)
+        XCTAssertEqual(manager.shownSessions.map(\.id), [first.id, manager.sessions.last?.id])
+        XCTAssertEqual(manager.sessions.count, 2)
+
+        // A relaunched terminal is another view, which takes over the keyboard if the old one had it.
+        let second = manager.sessions[1]
+        second.relaunch()
+        showAll(keyboardIn: first)
+        window.makeFirstResponder(second.terminal)
+        second.relaunch()
+        showAll(keyboardIn: second)
     }
 
     func testSessionInheritsWorkingDirectory() {

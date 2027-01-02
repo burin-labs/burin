@@ -26,7 +26,7 @@ final class ProjectArtifactStoreTests: XCTestCase {
         let project = boundary.appendingPathComponent("project", isDirectory: true)
         try FileManager.default.createDirectory(at: project.appendingPathComponent(".git"), withIntermediateDirectories: true)
         let file = project.appendingPathComponent("nested/deep/file.swift").path
-        let resolved = ProjectArtifactStore.resolveProjectRoot(forFile: file, boundaryDirectory: boundary)
+        let resolved = ProjectArtifactStore.resolveProjectRoot(forFile: file, boundaries: [boundary.path])
         XCTAssertEqual(resolved, project.path)
         XCTAssertEqual(ProjectArtifactStore.relativePath(file, projectRoot: project.path), "nested/deep/file.swift")
     }
@@ -41,7 +41,7 @@ final class ProjectArtifactStoreTests: XCTestCase {
         try fm.createDirectory(at: nested, withIntermediateDirectories: true)
         let file = nested.appendingPathComponent("main.swift")
 
-        let root = ProjectArtifactStore.resolveProjectRoot(forFile: file.path, boundaryDirectory: boundary)
+        let root = ProjectArtifactStore.resolveProjectRoot(forFile: file.path, boundaries: [boundary.path])
         XCTAssertNil(root, "a `.burin` AT the temp boundary must not be treated as a project root")
     }
 
@@ -54,7 +54,7 @@ final class ProjectArtifactStoreTests: XCTestCase {
         let file = projectRoot.appendingPathComponent("src/main.swift")
         try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
 
-        let root = ProjectArtifactStore.resolveProjectRoot(forFile: file.path, boundaryDirectory: boundary)
+        let root = ProjectArtifactStore.resolveProjectRoot(forFile: file.path, boundaries: [boundary.path])
         XCTAssertNotNil(root, "a `.burin` below the boundary is a real project root")
         XCTAssertEqual(
             root.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path },
@@ -75,7 +75,7 @@ final class ProjectArtifactStoreTests: XCTestCase {
         XCTAssertEqual(chmod(scratch.path, 0o1777), 0, "test setup: chmod 1777 must succeed")
         let file = scratch.appendingPathComponent("main.swift")
 
-        let root = ProjectArtifactStore.resolveProjectRoot(forFile: file.path, boundaryDirectory: boundary)
+        let root = ProjectArtifactStore.resolveProjectRoot(forFile: file.path, boundaries: [boundary.path])
         XCTAssertNil(root, "a `.burin` on a sticky world-writable scratch dir must not resolve to a project root")
     }
 
@@ -86,7 +86,7 @@ final class ProjectArtifactStoreTests: XCTestCase {
         try fm.createDirectory(at: nested, withIntermediateDirectories: true)
         let file = nested.appendingPathComponent("main.swift")
 
-        let root = ProjectArtifactStore.resolveProjectRoot(forFile: file.path, boundaryDirectory: boundary)
+        let root = ProjectArtifactStore.resolveProjectRoot(forFile: file.path, boundaries: [boundary.path])
         XCTAssertNil(root, "no `.burin`/`.git` below the boundary must resolve to nil")
     }
 }

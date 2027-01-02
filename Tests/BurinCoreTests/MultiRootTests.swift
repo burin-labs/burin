@@ -176,9 +176,6 @@ final class MultiRootTests: XCTestCase {
                 newContent: "new"
             )
         ]
-        executor.lastSeenContent = ["Sources/App.swift": "old"]
-        executor.fileReadCache["Sources/App.swift"] = ("old", Date())
-        executor.cacheHits = 1
 
         executor.applyWorkspace(
             projectRoot: (nextRoot as NSString).appendingPathComponent("."),
@@ -189,9 +186,6 @@ final class MultiRootTests: XCTestCase {
         XCTAssertEqual(executor.additionalRoots, [(extraRoot as NSString).standardizingPath])
         XCTAssertTrue(executor.readOnlyAdditionalRoots.isEmpty)
         XCTAssertTrue(executor.changedFiles.isEmpty)
-        XCTAssertTrue(executor.lastSeenContent.isEmpty)
-        XCTAssertTrue(executor.fileReadCache.isEmpty)
-        XCTAssertEqual(executor.cacheHits, 0)
         XCTAssertNil(executor.pathRestrictionRoot)
         XCTAssertNil(executor.validatePathInProject((extraRoot as NSString).appendingPathComponent("lib.swift")))
     }
@@ -232,7 +226,6 @@ final class MultiRootTests: XCTestCase {
 // MARK: - Mock for testing AgentEnvironment defaults
 
 private final class MultiRootMockEnvironment: AgentEnvironment {
-    let provider: LLMProviderInfo? = nil
     let projectRoot: String
     let hasProjectOpen: Bool = true
     let webToolsEnabled: Bool = false

@@ -63,6 +63,7 @@ mod tool_result;
 mod tool_result_extent;
 mod transcript_follow;
 mod turn_failure;
+mod turn_mode;
 mod turn_reduction;
 mod workspace_trust_ask;
 
@@ -505,33 +506,6 @@ pub(super) fn fake_import_pack_harn_script(
         ),
     );
     (fake_harn, args_path)
-}
-
-#[tokio::test(flavor = "current_thread")]
-pub(super) async fn slash_attach_reports_background_completion() {
-    let (transport, _req_rx) = ChannelTransport::for_test();
-    let dir = crate::core::tests::canonical_tempdir().expect("temp project");
-    let mut app = App::new_with_project_root(dir.path().to_string_lossy().into_owned());
-
-    let notice = run_command(&mut app, &transport, "/attach")
-        .expect("attach starts")
-        .expect("notice");
-    assert!(notice.contains("Inspecting attach server"));
-    assert!(notice.contains(".burin/local-agent-server.json"));
-    assert!(!notice.contains("not yet wired"));
-
-    let rx = app.background_rx.as_mut().expect("background rx");
-    let update = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
-        .await
-        .expect("background attach completes")
-        .expect("background update");
-    match update {
-        BackgroundUpdate::Notice(message) => {
-            assert!(message.contains("Attach failed"));
-            assert!(message.contains("local-agent-server.json"));
-        }
-        other => panic!("expected a Notice background update, got {other:?}"),
-    }
 }
 
 pub(super) fn representative_ready_command_input(command: &str) -> String {

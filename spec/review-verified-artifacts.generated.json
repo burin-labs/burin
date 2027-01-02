@@ -137,11 +137,6 @@
       "check": "headless-cli-reference"
     },
     {
-      "path": "editor-extension/src/generated/harn-agents-api/",
-      "generator": "scripts/check-harn-agents-sdk-drift.ts",
-      "check": "harn-agents-sdk-drift"
-    },
-    {
       "path": "scripts/config/provider-egress-allowlist.txt",
       "generator": "scripts/generate-provider-egress-allowlist.harn",
       "check": "provider-egress-allowlist"
@@ -250,11 +245,6 @@
       "path": "Sources/BurinApp/Assets.xcassets/AppIcon.appiconset/icon_64x64.png",
       "generator": "scripts/generate-brand-assets.mjs",
       "check": "brand-assets"
-    },
-    {
-      "path": "Sources/BurinApp/Config/DesignSystem/DesignMetrics.generated.swift",
-      "generator": "scripts/generate-design-metrics.harn",
-      "check": "design-metrics"
     },
     {
       "path": "Sources/BurinApp/Config/Localization/CommandLabel.generated.swift",

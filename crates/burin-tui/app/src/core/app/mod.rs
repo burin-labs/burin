@@ -278,6 +278,9 @@ pub struct App {
     /// message never got in, the opener's own answer does. Holds that opener's
     /// request id when this client sent it.
     pub(crate) harn_opened_turn: Option<Option<u64>>,
+    /// The mode the latest turn started in. `runtime.mode()` is the one shown,
+    /// which the person may change while that turn runs.
+    pub(crate) turn_mode: burin_tui_state::AgentMode,
     /// Socket steers whose controller waits for Harn's insertion receipt.
     pub(crate) pending_session_control_steers:
         HashMap<u64, burin_tui_headless::control_socket::RemoteControl>,
@@ -685,6 +688,8 @@ pub struct PendingSteeringMessage {
     pub message_id: String,
     pub delivery: burin_tui_protocol::PromptDelivery,
     pub text: String,
+    /// The mode shown when it was sent.
+    pub mode: burin_tui_state::AgentMode,
     pub status: PendingSteeringStatus,
     /// The turn it was sent into ended before Harn inserted it. Harn still
     /// holds it: a steer no turn took, or a queued prompt, opens the next turn.
@@ -864,6 +869,7 @@ impl App {
             pending_steering: Vec::new(),
             prompt_deliveries: Default::default(),
             harn_opened_turn: None,
+            turn_mode: burin_tui_state::AgentMode::default(),
             pending_session_control_steers: HashMap::new(),
             prompt_replacements: HashMap::new(),
             queued_prompt_resends: Vec::new(),

@@ -86,6 +86,7 @@
     {"id": "burin.toggleDiffView", "label": "Show or hide the diff", "menuLabel": "Toggle Diff View", "section": "app-layout", "menu": "toggleDiffView"},
     {"id": "burin.cycleTranscriptDensity", "label": "Show more or less of the transcript", "menuLabel": "Cycle Transcript Density", "section": "app-assistant", "menu": "cycleTranscriptDensity"},
     {"id": "burin.toggleSessionPane", "label": "Show or hide agent sessions", "menuLabel": "Show Agent Sessions", "section": "app-layout", "menu": "toggleSessionPane"},
+    {"id": "burin.toggleDebugSidebar", "label": "Show Runs and Debugger", "menuLabel": "Show Runs and Debugger", "section": "app-layout", "menu": "toggleDebugSidebar"},
     {"id": "burin.showHarnLogs", "label": "Show the run log", "menuLabel": "Show Output", "section": "app-layout", "menu": "showHarnLogs"},
     {"id": "burin.togglePerformanceOverlay", "label": "Show or hide the performance overlay", "menuLabel": "Show Performance Overlay", "section": "app-layout", "menu": "togglePerformanceOverlay"},
     {"id": "burin.openHarnNotebook", "label": "Open the notebook", "menuLabel": "Pipeline Notebook", "section": "app-layout", "menu": "openHarnNotebook"},

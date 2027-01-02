@@ -426,7 +426,10 @@ impl App {
             self.rewind.branches = None;
         }
         let spend_limits = self.runtime.spend_limits();
-        let mode = mode_from_restore_result(result);
+        // Harn stores its own mode, not the one Burin shows, so the chat never
+        // opens in a looser mode than the person has on screen.
+        let shown = self.runtime.mode();
+        let mode = mode_from_restore_result(result).map_or(shown, |mode| shown.or_stricter(mode));
         self.session_id = Some(session_id.to_string());
         // The control endpoint advertises a session id and the shipped client
         // matches the caller's argument against it, so an endpoint left on the
@@ -471,9 +474,7 @@ impl App {
             self.runtime
                 .adopt_prior_session_cost_usd(micros as f64 / 1_000_000.0);
         }
-        if let Some(mode) = mode {
-            self.runtime.set_mode(mode);
-        }
+        self.runtime.set_mode(mode);
         self.transcript_cache.clear();
         self.scroll = FOLLOW_TRANSCRIPT_TAIL;
         self.clear_notices();

@@ -74,9 +74,6 @@ extension L10n {
         static func failedBecause(_ reason: String) -> String {
             String(localized: "Failed: \(reason)")
         }
-        static func attachedTitle(_ sessionID: String) -> String {
-            String(localized: "Attached session \(sessionID)")
-        }
         static func runRecord(_ path: String) -> String {
             String(localized: "Run record: \(path)")
         }

@@ -90,6 +90,8 @@ final class DebugThreadTreeSnapshotTests: XCTestCase {
 
         let view = DebugSidebarView(
             debugManager: manager,
+            runs: TestbenchReplayStore(),
+            fileSystem: FileSystemModel(),
             selectedFilePath: .constant(nil)
         )
 

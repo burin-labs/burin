@@ -289,6 +289,12 @@ impl ApprovalRequest {
         }
     }
 
+    /// Whether only the offered choices answer this question: it says which of
+    /// them mean yes, so some do not.
+    pub fn takes_only_choices(&self) -> bool {
+        self.options.iter().any(|option| !option.grants)
+    }
+
     /// Attach canonical ACP locations to the approval decision.
     pub fn with_locations(mut self, locations: Vec<String>) -> Self {
         self.locations = locations;
@@ -1095,6 +1101,9 @@ fn approval_lines_with_detail_limit(
             }
             (false, _) if question && request.options.is_empty() => {
                 "Type an answer, Enter send, Esc no answer"
+            }
+            (false, _) if question && request.takes_only_choices() => {
+                "Choose with \u{2191}/\u{2193} or a number, Enter send, Esc no answer"
             }
             (false, _) if question => {
                 "Choose with \u{2191}/\u{2193} or a number, or type an answer, Enter send, Esc no answer"
