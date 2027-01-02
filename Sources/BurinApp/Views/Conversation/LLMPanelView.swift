@@ -581,12 +581,10 @@ struct LLMPanelView: View {
         let canSteer = conversation.activeVMBridge?.promptDeliveryCapability.supportsSteer == true
         ChatEntryView(
             entry: entry,
-            branchInfo: conversation.branchCount(for: entry.id),
             projectRoot: conversation.projectRoot,
             onRollback: { id in conversation.rollbackTo(entryId: id) },
             onRetry: { conversation.retryLastResponse() },
             canRetryUnsent: conversation.canRetryUnsent(entry),
-            onSwitchBranch: { idx in conversation.switchBranch(nodeId: entry.id, childIndex: idx) },
             onStartSideChat: showsSideChatWorkspace && entry.historyAnchor != nil ? { startSideChat(from: entry.id) } : nil,
             onReplacePendingInject: canSteer ? { id, replacement in
                 conversation.replacePendingUserMessage(entryId: id, content: replacement)
