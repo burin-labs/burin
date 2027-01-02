@@ -2565,7 +2565,6 @@
 "Restore" = "恢复";
 "Restore Selected" = "恢复所选";
 "Restore checkpoint" = "恢复检查点";
-"Restore tool call" = "恢复工具调用";
 "Restore?" = "恢复？";
 "Result" = "结果";
 "Result:" = "结果：";
@@ -2587,7 +2586,6 @@
 "Retask…" = "重新指派…";
 "Retention is set by the account/project data_retention mode, not by the Converse request Harn sends. AWS documents store: false on its Responses surface as insufficient for guaranteed zero retention." = "保留由账户/项目 data_retention 模式决定，而不是由 Harn 发送的 Converse 请求决定。AWS 在其 Responses 界面上将 store: false 文档化为不足以保证零保留。";
 "Retry" = "重试";
-"Retry from here" = "从此处重试";
 "Retry gaps" = "重试间隙";
 "Retry requested for known context gaps." = "因已知上下文缺口请求重试。";
 "Reuse last debug prompt on play" = "播放时重用上次调试提示";
@@ -2623,10 +2621,7 @@
 "Revoked" = "已撤销";
 "Revoking" = "正在撤销";
 "Rewind" = "回退";
-"Rewind to Before This Turn..." = "回到本轮之前…";
 "Rewind to before a message" = "回到某条消息之前";
-"Rewind to before this turn" = "回到本轮之前";
-"Rewind to before turn" = "回到回合之前";
 "Richness" = "丰富度";
 "Right" = "右";
 "Right away" = "立即";
@@ -2634,7 +2629,6 @@
 "Risk / privacy notes" = "风险 / 隐私说明";
 "Risky capabilities" = "高风险功能";
 "Rollback target" = "回滚目标";
-"Rollback to here" = "回滚到此处";
 "Rollout policy" = "发布策略";
 "Room: %@\nToken shortDigest: %@\n\nOnce you accept, your edits and cursor position will stream to everyone in this room. Only join sessions you trust." = "房间：%1$@\n令牌 shortDigest：%2$@\n\n一旦你接受，你的编辑和光标位置将流式传输给此房间中的每个人。只加入你信任的会话。";
 "Routes one persistent chat input across saved sessions and hides the normal tab strip behind a session drawer." = "在已保存的会话之间路由一个持久聊天输入，并将常规标签栏隐藏在会话抽屉后面。";
@@ -3714,10 +3708,12 @@
 "Conversation only" = "仅对话";
 "Rewind with files" = "连同文件一起回退";
 "Rewind to before this message" = "回退到这条消息之前";
+"Undo this step's file changes" = "撤销此步骤的文件更改";
+"Only the files change. The chat stays as it is." = "只有文件会改变，聊天保持不变。";
+"This step can no longer be undone. Files were not changed." = "此步骤已无法撤销。文件未作更改。";
 "The current conversation stays available as its own branch." = "当前对话仍会保留在独立分支中。";
 "Ask first" = "先询问";
 "Wait for the rewind to finish before sending." = "请等待回退完成后再发送。";
-"Preview rewind to before this message" = "预览回退到这条消息之前";
 "Could not fork the conversation before that message (%@). Nothing was changed." = "无法在这条消息之前创建对话分支（%@）。未作任何更改。";
 "The rewind of “%@” finished in its own branch after you switched away." = "你切换对话后，“%@”的回退在独立分支中完成。";
 "%@ (rewound)" = "%@（已回退）";
@@ -3965,3 +3961,6 @@
 "%@ was not opened" = "未打开 %1$@";
 "It is in no open project. Open its folder first with File > Open Folder..." = "该文件不在任何已打开的项目中。请先通过“文件”>“打开文件夹...”打开其所在文件夹。";
 "Choose another name or folder, or cancel and save that file first." = "请选择其他名称或文件夹，或取消并先保存该文件。";
+"%@ has changed since. It was left alone." = "%1$@ 此后已更改，因此保持原样。";
+"%@ is not text. It was left alone." = "%1$@ 不是文本文件，因此保持原样。";
+"Other files changed too: %@" = "其他文件也已更改：%1$@";

@@ -61,6 +61,7 @@ extension ConversationManager {
     func leaveChat() {
         draftConversationID = UUID()
         activeSessionGoal = nil
+        (lastEditBatch, undoneEditBatch) = ([], [])
     }
 
     /// Asks for something and shows the answer, unless the pane has moved on to

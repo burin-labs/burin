@@ -16,88 +16,59 @@ extension ConversationManager {
     /// Where the assistant may write, and so where its edits are taken back.
     var editableRoots: [String] { toolExecutor?.writableRoots ?? [projectRoot] }
 
+    func fullPath(_ path: String, in root: String? = nil) -> String {
+        path.hasPrefix("/") ? path : ((root ?? projectRoot) as NSString).appendingPathComponent(path)
+    }
+
     func undoLastEdits() {
+        tree.append(entry: ChatEntry(kind: .userMessage, text: "/undo", origin: .ideUser), parentId: nil)
         guard !lastEditBatch.isEmpty else {
-            tree.append(entry: ChatEntry(kind: .userMessage, text: "/undo", origin: .ideUser), parentId: nil)
             tree.append(entry: ChatEntry(kind: .assistantText, text: "Nothing to undo — no recent edits."), parentId: nil)
             return
         }
-
-        tree.append(entry: ChatEntry(kind: .userMessage, text: "/undo", origin: .ideUser), parentId: nil)
-
-        var reverted: [String] = []
-        var failed: [String] = []
-
-        for change in lastEditBatch {
-            let resolvedPath = change.path.hasPrefix("/") ? change.path : (projectRoot as NSString).appendingPathComponent(change.path)
-            do {
-                try ProjectFile.write(change.oldContent, to: resolvedPath, by: .assistant(roots: editableRoots))
-                reverted.append(URL(fileURLWithPath: change.path).lastPathComponent)
-            } catch {
-                failed.append("\(URL(fileURLWithPath: change.path).lastPathComponent): \(error.localizedDescription)")
-            }
-        }
-
-        var message = ""
-        if !reverted.isEmpty {
-            message += "Reverted \(reverted.count) file(s): \(reverted.joined(separator: ", "))"
-        }
-        if !failed.isEmpty {
-            message += "\nFailed to revert: \(failed.joined(separator: ", "))"
-        }
-
-        tree.append(entry: ChatEntry(kind: .assistantText, text: message), parentId: nil)
-
-        // Notify editor to reload
-        let paths = lastEditBatch.map { $0.path }
-        NotificationCenter.default.post(
-            name: .agentFilesChanged,
-            object: nil,
-            userInfo: ["files": paths]
-        )
-
-        undoneEditBatch = lastEditBatch
-        lastEditBatch = []
+        let (done, left) = changeFiles(lastEditBatch, done: { "Reverted \($0.count) file(s): " }, with: { change, _, writer in
+            try ReviewedFile.undo(change, by: writer)
+        })
+        lastEditBatch = left
+        undoneEditBatch += done
     }
 
     func redoLastEdits() {
+        tree.append(entry: ChatEntry(kind: .userMessage, text: "/redo", origin: .ideUser), parentId: nil)
         guard !undoneEditBatch.isEmpty else {
-            tree.append(entry: ChatEntry(kind: .userMessage, text: "/redo", origin: .ideUser), parentId: nil)
             tree.append(entry: ChatEntry(kind: .assistantText, text: "Nothing to redo."), parentId: nil)
             return
         }
+        let (done, left) = changeFiles(undoneEditBatch, done: { _ in "Re-applied changes to: " }, with: { change, path, writer in
+            try ReviewedFile.replace(change.before, with: change.after, at: path, by: writer)
+        })
+        undoneEditBatch = left
+        lastEditBatch += done
+    }
 
-        tree.append(entry: ChatEntry(kind: .userMessage, text: "/redo", origin: .ideUser), parentId: nil)
-
-        var reapplied: [String] = []
-        var failed: [String] = []
-        for change in undoneEditBatch {
-            let resolvedPath = change.path.hasPrefix("/") ? change.path : (projectRoot as NSString).appendingPathComponent(change.path)
+    /// Changes each file it may, and names the others with the reason.
+    private func changeFiles(
+        _ batch: [ChangedFile], done title: ([ChangedFile]) -> String,
+        with change: (ChangedFile, String, ProjectFile.Writer) throws -> Bool
+    ) -> (done: [ChangedFile], left: [ChangedFile]) {
+        var (done, left, reasons): ([ChangedFile], [ChangedFile], [String]) = ([], [], [])
+        for file in batch {
             do {
-                try ProjectFile.write(change.newContent, to: resolvedPath, by: .assistant(roots: editableRoots))
-                reapplied.append(URL(fileURLWithPath: change.path).lastPathComponent)
+                // One that the review already took back is not /redo's to bring back.
+                if try change(file, fullPath(file.path), .assistant(roots: editableRoots)) { done.append(file) }
             } catch {
-                failed.append("\(URL(fileURLWithPath: change.path).lastPathComponent): \(error.localizedDescription)")
+                left.append(file)
+                reasons.append(error.localizedDescription)
             }
         }
-
-        var message = ""
-        if !reapplied.isEmpty {
-            message += "Re-applied changes to: \(reapplied.joined(separator: ", "))"
-        }
-        if !failed.isEmpty {
-            message += "\nFailed to redo: \(failed.joined(separator: ", "))"
-        }
-        tree.append(entry: ChatEntry(kind: .assistantText, text: message), parentId: nil)
-
+        let names = done.map { URL(fileURLWithPath: $0.path).lastPathComponent }.joined(separator: ", ")
+        let lines = (done.isEmpty ? [] : [title(done) + names]) + reasons
+        let text = lines.isEmpty ? "Nothing to change." : lines.joined(separator: "\n")
+        tree.append(entry: ChatEntry(kind: .assistantText, text: text), parentId: nil)
         NotificationCenter.default.post(
-            name: .agentFilesChanged,
-            object: nil,
-            userInfo: ["files": undoneEditBatch.map { $0.path }]
+            name: .agentFilesChanged, object: nil, userInfo: ["files": done.map { fullPath($0.path) }]
         )
-
-        lastEditBatch = undoneEditBatch
-        undoneEditBatch = []
+        return (done, left)
     }
 
     // MARK: - Plan Mode

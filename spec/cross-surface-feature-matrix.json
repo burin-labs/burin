@@ -556,10 +556,10 @@
     },
     {
       "name": "/restore",
-      "description": "Surgical per-tool-call workspace rollback via harn HQ2 FS snapshots",
+      "description": "Undo the file changes of one step in the running chat",
       "ide": {
         "status": "supported",
-        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+Restore.swift restoreToolCall over Sources/BurinCore/Harn/HarnVMBridge+Restore.swift, with tool-call row restore actions in AgentModeView+Subviews.swift"
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+Restore.swift uses the file review in Sources/BurinCore/Tools/CoreToolExecutor+FileOps.swift"
       },
       "tui": {
         "status": "supported",

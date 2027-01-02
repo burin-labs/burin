@@ -18,10 +18,4 @@ class ToolExecutor: CoreToolExecutor {
             readOnlyAdditionalRoots: workspace.readOnlyAdditionalRootPaths
         )
     }
-
-    /// Get structured file changes for diff preview
-    func getFileChanges() -> [ChangedFile] {
-        changedFiles
-    }
-
 }

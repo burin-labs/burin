@@ -178,8 +178,7 @@ struct OtherModelButton: View {
     var body: some View {
         let isSameModel = registry.selectedModelId == stoppedModel.id && registry.selectedProvider == stoppedModel.provider
         let isUnsent = conversation.entries.last { $0.kind == .userMessage }?.isUnsent == true
-        let next = isUnsent ? L10n.Chat.sendAgain : L10n.Chat.retryFromHere
-        let title = isSameModel ? L10n.Chat.chooseModel : next
+        let title = isSameModel ? L10n.Chat.chooseModel : L10n.Chat.sendAgain
         VStack {
             if isSameModel || !isUnsent {
                 BurinActionButton(title: title, isCompact: true) {
@@ -206,7 +205,8 @@ struct AgentToolCallView: View {
     let entry: ToolCallEntry
     let projectRoot: String
     let onApplyCodemodPreview: ((ToolCallEntry, RuleCodemodResult) -> Void)?
-    let onRestoreToolCall: ((ToolCallEntry, RestoreMode) -> Void)?
+    /// Nil when this step has no file changes, or they can't be undone any more.
+    let onUndoFileChanges: (() -> Void)?
     let onCancelCommand: ((String, String) -> Void)?
     let forceExpanded: Bool
     /// Persistent per-conversation expand/peek state. Owned by the conversation
@@ -214,8 +214,10 @@ struct AgentToolCallView: View {
     /// (TUI #2699 parity). When not supplied (previews, isolated tests), a fresh
     /// store is created so the view is still self-contained.
     @ObservedObject private var expansion: ToolCallExpansionStore
-    /// Restore is one hover away; a resting row carries no undo icon.
+    /// Undo is one hover away; a resting row carries no undo icon.
     @State private var isHovering = false
+    /// The undo being confirmed, kept so that a late yes still gets an answer.
+    @State private var undoToConfirm: (() -> Void)?
 
     init(
         entry: ToolCallEntry,
@@ -223,13 +225,13 @@ struct AgentToolCallView: View {
         expansion: ToolCallExpansionStore? = nil,
         forceExpanded: Bool = false,
         onApplyCodemodPreview: ((ToolCallEntry, RuleCodemodResult) -> Void)? = nil,
-        onRestoreToolCall: ((ToolCallEntry, RestoreMode) -> Void)? = nil,
+        onUndoFileChanges: (() -> Void)? = nil,
         onCancelCommand: ((String, String) -> Void)? = nil
     ) {
         self.entry = entry
         self.projectRoot = projectRoot
         self.onApplyCodemodPreview = onApplyCodemodPreview
-        self.onRestoreToolCall = onRestoreToolCall
+        self.onUndoFileChanges = onUndoFileChanges
         self.onCancelCommand = onCancelCommand
         self.forceExpanded = forceExpanded
         let store = expansion ?? ToolCallExpansionStore()
@@ -323,7 +325,7 @@ struct AgentToolCallView: View {
 
                 peekButton
 
-                restoreMenu
+                undoButton
                     .opacity(isHovering ? 1 : 0)
             }
 
@@ -344,6 +346,17 @@ struct AgentToolCallView: View {
         .background(rowBackground)
         .continuousCornerRadius(BurinCornerRadius.sm)
         .onHover { isHovering = $0 }
+        .confirmationDialog(
+            L10n.Rewind.undoStep,
+            isPresented: Binding(get: { undoToConfirm != nil }, set: { if !$0 { undoToConfirm = nil } }),
+            titleVisibility: .visible,
+            presenting: undoToConfirm
+        ) { undo in
+            Button(L10n.Rewind.undoStep, role: .destructive, action: undo)
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text(L10n.Rewind.undoStepWarning)
+        }
         .onChange(of: codemodPreviewToken) { _, token in
             if token != nil {
                 expansion.setExpanded(entry.id, true)
@@ -470,37 +483,16 @@ struct AgentToolCallView: View {
     }
 
     @ViewBuilder
-    private var restoreMenu: some View {
-        if entry.lifecycle.isTerminal, onRestoreToolCall != nil {
-            Menu {
-                restoreButton(.files)
-                restoreButton(.convo)
-                restoreButton(.both)
-            } label: {
+    private var undoButton: some View {
+        if let onUndoFileChanges {
+            Button { undoToConfirm = onUndoFileChanges } label: {
                 Image(systemName: "arrow.uturn.backward.circle")
                     .chromeIcon(font: AgentTypography.font(11, minimum: 10))
             }
-            .chromeIconMenu()
-            .help("Restore tool call")
-            .accessibilityLabel("Restore tool call")
-        }
-    }
-
-    private func restoreButton(_ mode: RestoreMode) -> some View {
-        // menu-item-ok: only placed inside the restore Menu.
-        Button {
-            onRestoreToolCall?(entry, mode)
-        } label: {
-            Label(mode.displayName, systemImage: restoreModeSymbol(mode))
-        }
-        .help(mode.explanation)
-    }
-
-    private func restoreModeSymbol(_ mode: RestoreMode) -> String {
-        switch mode {
-        case .files: return "doc.badge.arrow.up"
-        case .convo: return "text.bubble"
-        case .both: return "arrow.triangle.2.circlepath"
+            .buttonStyle(.plain)
+            .plainButtonHover()
+            .help(L10n.Rewind.undoStep)
+            .accessibilityLabel(L10n.Rewind.undoStep)
         }
     }
 

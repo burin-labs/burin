@@ -2,7 +2,7 @@
 //  ConversationManager+Retry.swift
 //  burin
 //
-//  Conversation retry and rollback helpers.
+//  Conversation retry helpers.
 //
 
 import Foundation
@@ -40,9 +40,15 @@ extension ConversationManager {
         }
     }
 
-    /// Only the newest message: a later one has moved the chat on.
-    func canRetryUnsent(_ entry: ChatEntry) -> Bool {
-        entry.isUnsent && !isProcessing && entries.last(where: { $0.kind == .userMessage })?.id == entry.id
+    /// A retry always sends the newest message again, so only that message has
+    /// it while it is unsent, and the newest answer otherwise.
+    func canRetry(_ entry: ChatEntry) -> Bool {
+        guard !isProcessing else { return false }
+        if let newest = entries.last(where: { $0.kind == .userMessage }), newest.isUnsent { return newest.id == entry.id }
+        return entry.kind == .assistantText && entry.id == tree.lastActiveNode {
+            $0.entry.kind == .assistantText && $0.entry.stream == .conversation && !$0.entry.isInternalStep
+                && $0.entry.advisoryKind == nil && !$0.entry.isUncheckedFinishNotice
+        }?.id
     }
 
     /// A turn can be refused before Harn takes its message, which is then in no
@@ -75,13 +81,6 @@ extension ConversationManager {
         func offersModel(_ entry: ChatEntry) -> Bool { entry.notice?.remedies.contains(.otherModel) == true }
         guard !isProcessing, offersModel(entry) else { return false }
         return entries.last { $0.kind == .userMessage || offersModel($0) }?.id == entry.id
-    }
-
-    /// Roll back the conversation to a specific entry, removing everything after it.
-    func rollbackTo(entryId: UUID) {
-        guard !isProcessing else { return }
-        tree.rollbackTo(nodeId: entryId)
-        rebuildMessageHistory()
     }
 
     /// Rebuild `messageHistory` from visible conversation entries.

@@ -362,7 +362,7 @@ struct LLMPanelView: View {
                             expansion: conversation.runtimeState.toolCallExpansion,
                             forceSingleCallDetail: forcesDetail,
                             onApplyCodemodPreview: codemodTranscriptApplyHandler,
-                            onRestoreToolCall: { conversation.restoreToolCall($0, mode: $1) },
+                            undoFileChanges: { conversation.undoFileChanges(of: $0) },
                             onCancelCommand: { conversation.cancelToolCall(toolCallId: $0, handleID: $1) }
                         )
                     case .reminder(let reminder):
@@ -561,9 +561,7 @@ struct LLMPanelView: View {
         ChatEntryView(
             entry: entry,
             projectRoot: conversation.projectRoot,
-            onRollback: { id in conversation.rollbackTo(entryId: id) },
-            onRetry: { conversation.retryLastResponse() },
-            canRetryUnsent: conversation.canRetryUnsent(entry),
+            onRetry: conversation.canRetry(entry) ? { conversation.retryLastResponse() } : nil,
             retries: conversation.offersRetry(at: entry) ? conversation : nil,
             onStartSideChat: showsSideChatWorkspace && entry.historyAnchor != nil ? { startSideChat(from: entry.id) } : nil,
             onReplacePendingInject: canSteer ? { id, replacement in

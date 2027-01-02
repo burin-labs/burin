@@ -2565,7 +2565,6 @@
 "Restore" = "Restaurar";
 "Restore Selected" = "Restaurar selecionados";
 "Restore checkpoint" = "Restaurar ponto de controle";
-"Restore tool call" = "Restaurar chamada da ferramenta";
 "Restore?" = "Restaurar?";
 "Result" = "Resultado";
 "Result:" = "Resultado:";
@@ -2587,7 +2586,6 @@
 "Retask…" = "Reatribuir…";
 "Retention is set by the account/project data_retention mode, not by the Converse request Harn sends. AWS documents store: false on its Responses surface as insufficient for guaranteed zero retention." = "A retenção é definida pelo modo data_retention da conta/projeto, não pela solicitação Converse enviada pelo Harn. A AWS documenta store: false em sua superfície Responses como insuficiente para retenção zero garantida.";
 "Retry" = "Tentar novamente";
-"Retry from here" = "Tentar novamente a partir daqui";
 "Retry gaps" = "Tentar novamente as lacunas";
 "Retry requested for known context gaps." = "Solicitada nova tentativa para lacunas de contexto conhecidas.";
 "Reuse last debug prompt on play" = "Reutilizar o último prompt de depuração ao executar";
@@ -2623,10 +2621,7 @@
 "Revoked" = "Revogado";
 "Revoking" = "Revogando";
 "Rewind" = "Retroceder";
-"Rewind to Before This Turn..." = "Retroceder para Antes Deste Turno...";
 "Rewind to before a message" = "Retroceder para antes de uma mensagem";
-"Rewind to before this turn" = "Retroceder para antes deste turno";
-"Rewind to before turn" = "Retroceder para antes do turno";
 "Richness" = "Riqueza";
 "Right" = "Direita";
 "Right away" = "Imediatamente";
@@ -2634,7 +2629,6 @@
 "Risk / privacy notes" = "Notas de risco / privacidade";
 "Risky capabilities" = "Capacidades arriscadas";
 "Rollback target" = "Destino da reversão";
-"Rollback to here" = "Reverter até aqui";
 "Rollout policy" = "Política de implementação";
 "Room: %@\nToken shortDigest: %@\n\nOnce you accept, your edits and cursor position will stream to everyone in this room. Only join sessions you trust." = "Sala: %1$@\nToken shortDigest: %2$@\n\nDepois que você aceitar, suas edições e a posição do cursor serão transmitidas para todos nesta sala. Entre apenas em sessões em que você confia.";
 "Routes one persistent chat input across saved sessions and hides the normal tab strip behind a session drawer." = "Encaminha uma única entrada persistente de chat entre sessões salvas e oculta a barra de abas normal atrás de uma gaveta de sessão.";
@@ -3714,10 +3708,12 @@
 "Conversation only" = "Somente a conversa";
 "Rewind with files" = "Retroceder com arquivos";
 "Rewind to before this message" = "Retroceder para antes desta mensagem";
+"Undo this step's file changes" = "Desfazer as alterações de arquivos desta etapa";
+"Only the files change. The chat stays as it is." = "Só os arquivos mudam. O chat continua como está.";
+"This step can no longer be undone. Files were not changed." = "Esta etapa não pode mais ser desfeita. Os arquivos não foram alterados.";
 "The current conversation stays available as its own branch." = "A conversa atual continua disponível em sua própria ramificação.";
 "Ask first" = "Perguntar antes";
 "Wait for the rewind to finish before sending." = "Aguarde o término do retrocesso antes de enviar.";
-"Preview rewind to before this message" = "Prévia do retrocesso para antes desta mensagem";
 "Could not fork the conversation before that message (%@). Nothing was changed." = "Não foi possível criar uma ramificação da conversa antes dessa mensagem (%@). Nada foi alterado.";
 "The rewind of “%@” finished in its own branch after you switched away." = "O retrocesso de “%@” terminou em sua própria ramificação depois que você mudou de conversa.";
 "%@ (rewound)" = "%@ (retrocedida)";
@@ -3965,3 +3961,6 @@
 "%@ was not opened" = "%1$@ não foi aberto";
 "It is in no open project. Open its folder first with File > Open Folder..." = "Ele não está em nenhum projeto aberto. Primeiro abra a pasta dele em Arquivo > Abrir pasta...";
 "Choose another name or folder, or cancel and save that file first." = "Escolha outro nome ou pasta, ou cancele e salve esse arquivo primeiro.";
+"%@ has changed since. It was left alone." = "%1$@ mudou desde então. O arquivo foi deixado como está.";
+"%@ is not text. It was left alone." = "%1$@ não é um arquivo de texto. Ele foi deixado como está.";
+"Other files changed too: %@" = "Outros arquivos também mudaram: %1$@";

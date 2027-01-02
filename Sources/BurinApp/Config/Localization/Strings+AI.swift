@@ -162,6 +162,13 @@ extension L10n {
         }
         static func pending(_ count: Int) -> String { String(localized: "\(count) pending") }
         static func accepted(_ count: Int) -> String { String(localized: "\(count) accepted") }
+        static func changedSince(_ path: String) -> String {
+            String(localized: "\(path) has changed since. It was left alone.")
+        }
+        static func notText(_ path: String) -> String { String(localized: "\(path) is not text. It was left alone.") }
+        static func otherFilesChanged(_ paths: [String]) -> String {
+            String(localized: "Other files changed too: \(paths.joined(separator: ", "))")
+        }
         static func rejected(_ count: Int) -> String { String(localized: "\(count) rejected") }
     }
 
@@ -177,7 +184,6 @@ extension L10n {
         static let thinking = String(localized: "Thinking")
         static let thinkingEllipsis = String(localized: "Thinking...")
         static let captureHypothesis = String(localized: "Capture hypothesis…")
-        static let retryFromHere = String(localized: "Retry from here")
         static let chooseModel = String(localized: "Choose a model")
         static let copy = String(localized: "Copy")
         static let notSent = String(localized: "Not sent")
@@ -187,7 +193,6 @@ extension L10n {
         static let deletedElsewhere = String(
             localized: "This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat."
         )
-        static let rollbackToHere = String(localized: "Rollback to here")
         static let collapseThinking = String(localized: "Collapse thinking details")
         static let expandThinking = String(localized: "Expand thinking details")
         /// Read out for a row Burin wrote about the run, so it is not mistaken

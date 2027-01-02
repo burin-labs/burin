@@ -127,16 +127,6 @@ class ConversationTree: ObservableObject {
         return nodeId
     }
 
-    /// Rollback: make this node the last in the active path by removing its children from the active path
-    func rollbackTo(nodeId: UUID) {
-        guard var node = nodes[nodeId] else { return }
-        // Clear children so this becomes the leaf of the active path
-        // We keep the child nodes in the dictionary but detach them
-        node.children = []
-        nodes[nodeId] = node
-        invalidate()
-    }
-
     /// Find the active leaf node
     private func activeLeaf() -> ChatNode? {
         let path = activePath()

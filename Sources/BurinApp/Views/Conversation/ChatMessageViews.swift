@@ -57,9 +57,7 @@ struct AgentProgressView: View {
 struct ChatEntryView: View {
     let entry: ChatEntry
     var projectRoot: String = ""
-    var onRollback: ((UUID) -> Void)?
     var onRetry: (() -> Void)?
-    var canRetryUnsent = false
     /// Set on the row of a stopped run that can be retried.
     var retries: ConversationManager?
     var onStartSideChat: (() -> Void)?
@@ -97,9 +95,8 @@ struct ChatEntryView: View {
                         entryId: entry.id,
                         injectState: entry.injectState,
                         isUnsent: entry.isUnsent,
-                        onRetryUnsent: canRetryUnsent ? onRetry : nil,
+                        onRetryUnsent: onRetry,
                         canRewind: entry.historyAnchor != nil && entry.callerMessageId != nil,
-                        onRollback: onRollback,
                         onStartSideChat: onStartSideChat,
                         onReplacePendingInject: onReplacePendingInject,
                         onRevokePendingInject: onRevokePendingInject,
@@ -141,8 +138,8 @@ struct ChatEntryView: View {
                         AssistantTextView(text: entry.text, isStreaming: entry.isStreaming, isPlanPhase: entry.isPlanPhase, entryId: entry.id, projectRoot: projectRoot)
                             .contextMenu {
                                 sideChatAction
+                                if let onRetry { Button(L10n.Chat.sendAgain, action: onRetry) }
                                 if !entry.isStreaming {
-                                    Button(L10n.Chat.retryFromHere) { onRetry?() }
                                     Button(L10n.Chat.captureHypothesis) {
                                         postHypothesisCapture(
                                             entry: entry,
@@ -275,7 +272,6 @@ struct UserMessageView: View {
     var onRetryUnsent: (() -> Void)?
     /// Harn's history holds this message, so the conversation can fork before it.
     var canRewind = false
-    var onRollback: ((UUID) -> Void)?
     var onStartSideChat: (() -> Void)?
     var onReplacePendingInject: ((UUID, String) -> Void)?
     var onRevokePendingInject: ((UUID) -> Void)?
@@ -392,8 +388,8 @@ struct UserMessageView: View {
                     })
                     .buttonStyle(.plain)
                     .plainButtonHover()
-                    .help(L10n.Rewind.messageHelp)
-                    .accessibilityLabel("Rewind to before this turn")
+                    .help(L10n.Rewind.toBeforeMessage)
+                    .accessibilityLabel(L10n.Rewind.toBeforeMessage)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -415,11 +411,8 @@ struct UserMessageView: View {
                         }
                     }
                 }
-                Button(L10n.Chat.rollbackToHere) {
-                    onRollback?(entryId)
-                }
                 if canPreviewTurnRewind {
-                    Button("Rewind to Before This Turn...") {
+                    Button(L10n.Rewind.toBeforeMessage) {
                         onPreviewTurnRewind?(entryId)
                     }
                 }

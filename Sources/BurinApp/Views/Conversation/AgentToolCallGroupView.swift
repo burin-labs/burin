@@ -29,7 +29,7 @@ struct AgentToolCallGroupView: View {
     let projectRoot: String
     let forceSingleCallDetail: Bool
     let onApplyCodemodPreview: ((ToolCallEntry, RuleCodemodResult) -> Void)?
-    let onRestoreToolCall: ((ToolCallEntry, RestoreMode) -> Void)?
+    let undoFileChanges: (ToolCallEntry) -> (() -> Void)?
     let onCancelCommand: ((String, String) -> Void)?
     /// Persistent per-conversation expand/peek state (TUI #2699 parity). The
     /// group's own expanded flag is keyed by a stable group id derived from the
@@ -51,7 +51,7 @@ struct AgentToolCallGroupView: View {
         isGroupExpanded: Bool = false,
         forceSingleCallDetail: Bool = false,
         onApplyCodemodPreview: ((ToolCallEntry, RuleCodemodResult) -> Void)? = nil,
-        onRestoreToolCall: ((ToolCallEntry, RestoreMode) -> Void)? = nil,
+        undoFileChanges: @escaping (ToolCallEntry) -> (() -> Void)? = { _ in nil },
         onCancelCommand: ((String, String) -> Void)? = nil
     ) {
         self.store = store
@@ -59,7 +59,7 @@ struct AgentToolCallGroupView: View {
         self.projectRoot = projectRoot
         self.forceSingleCallDetail = forceSingleCallDetail
         self.onApplyCodemodPreview = onApplyCodemodPreview
-        self.onRestoreToolCall = onRestoreToolCall
+        self.undoFileChanges = undoFileChanges
         self.onCancelCommand = onCancelCommand
         let resolved = expansion ?? ToolCallExpansionStore()
         self.expansion = resolved
@@ -104,7 +104,7 @@ struct AgentToolCallGroupView: View {
                 expansion: expansion,
                 forceExpanded: forceSingleCallDetail,
                 onApplyCodemodPreview: onApplyCodemodPreview,
-                onRestoreToolCall: onRestoreToolCall,
+                onUndoFileChanges: undoFileChanges(entry),
                 onCancelCommand: onCancelCommand
             )
         } else {
@@ -131,7 +131,7 @@ struct AgentToolCallGroupView: View {
                                 projectRoot: projectRoot,
                                 expansion: expansion,
                                 onApplyCodemodPreview: onApplyCodemodPreview,
-                                onRestoreToolCall: onRestoreToolCall,
+                                onUndoFileChanges: undoFileChanges(entry),
                                 onCancelCommand: onCancelCommand
                             )
                                 .padding(.leading, 16)

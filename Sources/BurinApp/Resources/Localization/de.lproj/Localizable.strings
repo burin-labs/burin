@@ -2565,7 +2565,6 @@
 "Restore" = "Wiederherstellen";
 "Restore Selected" = "Ausgewählte wiederherstellen";
 "Restore checkpoint" = "Prüfpunkt wiederherstellen";
-"Restore tool call" = "Tool-Aufruf wiederherstellen";
 "Restore?" = "Wiederherstellen?";
 "Result" = "Ergebnis";
 "Result:" = "Ergebnis:";
@@ -2587,7 +2586,6 @@
 "Retask…" = "Neu zuweisen…";
 "Retention is set by the account/project data_retention mode, not by the Converse request Harn sends. AWS documents store: false on its Responses surface as insufficient for guaranteed zero retention." = "Die Aufbewahrung wird durch den data_retention-Modus des Kontos/Projekts festgelegt, nicht durch die Converse-Anfrage, die Harn sendet. AWS dokumentiert store: false auf seiner Responses-Oberfläche als unzureichend für garantiertes Null-Aufbewahren.";
 "Retry" = "Erneut versuchen";
-"Retry from here" = "Von hier erneut versuchen";
 "Retry gaps" = "Lücken erneut versuchen";
 "Retry requested for known context gaps." = "Wiederholung für bekannte Kontextlücken angefordert.";
 "Reuse last debug prompt on play" = "Letzte Debug-Eingabe bei Wiedergabe wiederverwenden";
@@ -2623,10 +2621,7 @@
 "Revoked" = "Widerrufen";
 "Revoking" = "Widerruf läuft";
 "Rewind" = "Zurückspulen";
-"Rewind to Before This Turn..." = "Zurückspulen bis vor diesen Zug...";
 "Rewind to before a message" = "Zurückspulen bis vor eine Nachricht";
-"Rewind to before this turn" = "Zurückspulen bis vor diesen Zug";
-"Rewind to before turn" = "Zurückspulen bis vor den Zug";
 "Richness" = "Reichhaltigkeit";
 "Right" = "Rechts";
 "Right away" = "Sofort";
@@ -2634,7 +2629,6 @@
 "Risk / privacy notes" = "Risiko- / Datenschutzhinweise";
 "Risky capabilities" = "Riskante Fähigkeiten";
 "Rollback target" = "Rollback-Ziel";
-"Rollback to here" = "Bis hierher zurückrollen";
 "Rollout policy" = "Rollout-Richtlinie";
 "Room: %@\nToken shortDigest: %@\n\nOnce you accept, your edits and cursor position will stream to everyone in this room. Only join sessions you trust." = "Raum: %1$@\nToken shortDigest: %2$@\n\nSobald Sie akzeptieren, werden Ihre Änderungen und die Cursorposition an alle in diesem Raum gestreamt. Treten Sie nur Sitzungen bei, denen Sie vertrauen.";
 "Routes one persistent chat input across saved sessions and hides the normal tab strip behind a session drawer." = "Leitet ein dauerhaftes Chat-Eingabefeld über gespeicherte Sitzungen hinweg und blendet die normale Tab-Leiste hinter einer Sitzungs-Schublade aus.";
@@ -3714,10 +3708,12 @@
 "Conversation only" = "Nur Unterhaltung";
 "Rewind with files" = "Mit Dateien zurückspulen";
 "Rewind to before this message" = "Bis vor diese Nachricht zurückspulen";
+"Undo this step's file changes" = "Dateiänderungen dieses Schritts rückgängig machen";
+"Only the files change. The chat stays as it is." = "Nur die Dateien ändern sich. Der Chat bleibt, wie er ist.";
+"This step can no longer be undone. Files were not changed." = "Dieser Schritt kann nicht mehr rückgängig gemacht werden. Dateien wurden nicht geändert.";
 "The current conversation stays available as its own branch." = "Die aktuelle Unterhaltung bleibt als eigener Zweig verfügbar.";
 "Ask first" = "Zuerst fragen";
 "Wait for the rewind to finish before sending." = "Warte mit dem Senden, bis das Zurückspulen abgeschlossen ist.";
-"Preview rewind to before this message" = "Vorschau für das Zurückspulen bis vor diese Nachricht";
 "Could not fork the conversation before that message (%@). Nothing was changed." = "Vor dieser Nachricht konnte kein Unterhaltungszweig erstellt werden (%@). Es wurde nichts geändert.";
 "The rewind of “%@” finished in its own branch after you switched away." = "Das Zurückspulen von „%@“ wurde nach deinem Wechsel in einem eigenen Zweig abgeschlossen.";
 "%@ (rewound)" = "%@ (zurückgespult)";
@@ -3965,3 +3961,6 @@
 "%@ was not opened" = "%1$@ wurde nicht geöffnet";
 "It is in no open project. Open its folder first with File > Open Folder..." = "Die Datei liegt in keinem geöffneten Projekt. Öffnen Sie zuerst ihren Ordner mit „Ablage“ > „Ordner öffnen...“.";
 "Choose another name or folder, or cancel and save that file first." = "Wählen Sie einen anderen Namen oder Ordner, oder brechen Sie ab und sichern Sie zuerst diese Datei.";
+"%@ has changed since. It was left alone." = "%1$@ wurde seitdem geändert und daher nicht angetastet.";
+"%@ is not text. It was left alone." = "%1$@ ist keine Textdatei und wurde daher nicht angetastet.";
+"Other files changed too: %@" = "Weitere Dateien wurden ebenfalls geändert: %1$@";

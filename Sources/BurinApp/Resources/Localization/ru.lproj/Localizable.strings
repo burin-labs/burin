@@ -2565,7 +2565,6 @@
 "Restore" = "Восстановить";
 "Restore Selected" = "Восстановить выбранное";
 "Restore checkpoint" = "Восстановить контрольную точку";
-"Restore tool call" = "Восстановить вызов инструмента";
 "Restore?" = "Восстановить?";
 "Result" = "Результат";
 "Result:" = "Результат:";
@@ -2587,7 +2586,6 @@
 "Retask…" = "Переназначить…";
 "Retention is set by the account/project data_retention mode, not by the Converse request Harn sends. AWS documents store: false on its Responses surface as insufficient for guaranteed zero retention." = "Сохранение определяется режимом data_retention аккаунта/проекта, а не запросом Converse, который отправляет Harn. В документации AWS указано, что store: false в Responses недостаточно для гарантированного нулевого хранения.";
 "Retry" = "Повторить";
-"Retry from here" = "Повторить отсюда";
 "Retry gaps" = "Повторить пропуски";
 "Retry requested for known context gaps." = "Запрошен повтор из-за известных пробелов в контексте.";
 "Reuse last debug prompt on play" = "Повторно использовать последний отладочный запрос при запуске";
@@ -2623,10 +2621,7 @@
 "Revoked" = "Отозвано";
 "Revoking" = "Отзывается";
 "Rewind" = "Отмотать назад";
-"Rewind to Before This Turn..." = "Отмотать назад до этого хода...";
 "Rewind to before a message" = "Отмотать назад до сообщения";
-"Rewind to before this turn" = "Отмотать назад до этого хода";
-"Rewind to before turn" = "Отмотать назад до хода";
 "Richness" = "Насыщенность";
 "Right" = "Вправо";
 "Right away" = "Немедленно";
@@ -2634,7 +2629,6 @@
 "Risk / privacy notes" = "Примечания о рисках / конфиденциальности";
 "Risky capabilities" = "Рискованные возможности";
 "Rollback target" = "Цель отката";
-"Rollback to here" = "Откатить сюда";
 "Rollout policy" = "Политика развёртывания";
 "Room: %@\nToken shortDigest: %@\n\nOnce you accept, your edits and cursor position will stream to everyone in this room. Only join sessions you trust." = "Комната: %1$@\nКраткий отпечаток токена: %2$@\n\nПосле подтверждения ваши правки и позиция курсора будут транслироваться всем в этой комнате. Присоединяйтесь только к сессиям, которым доверяете.";
 "Routes one persistent chat input across saved sessions and hides the normal tab strip behind a session drawer." = "Перенаправляет одно постоянное поле ввода чата между сохранёнными сессиями и скрывает обычную вкладку за выдвижным меню сессий.";
@@ -3713,10 +3707,12 @@
 "Conversation only" = "Только диалог";
 "Rewind with files" = "Отмотать назад с файлами";
 "Rewind to before this message" = "Отмотать назад до этого сообщения";
+"Undo this step's file changes" = "Отменить изменения файлов на этом шаге";
+"Only the files change. The chat stays as it is." = "Изменятся только файлы. Чат останется прежним.";
+"This step can no longer be undone. Files were not changed." = "Этот шаг больше нельзя отменить. Файлы не изменены.";
 "The current conversation stays available as its own branch." = "Текущий диалог останется доступен в отдельной ветке.";
 "Ask first" = "Сначала спрашивать";
 "Wait for the rewind to finish before sending." = "Дождитесь завершения возврата перед отправкой.";
-"Preview rewind to before this message" = "Предпросмотр возврата к состоянию перед этим сообщением";
 "Could not fork the conversation before that message (%@). Nothing was changed." = "Не удалось создать ветку диалога перед этим сообщением (%@). Ничего не изменено.";
 "The rewind of “%@” finished in its own branch after you switched away." = "Возврат диалога «%@» завершился в отдельной ветке после переключения.";
 "%@ (rewound)" = "%@ (возврат)";
@@ -3964,3 +3960,6 @@
 "%@ was not opened" = "Файл %1$@ не открыт";
 "It is in no open project. Open its folder first with File > Open Folder..." = "Его нет ни в одном открытом проекте. Сначала откройте его папку: «Файл» > «Открыть папку...».";
 "Choose another name or folder, or cancel and save that file first." = "Выберите другое имя или папку либо отмените и сначала сохраните этот файл.";
+"%@ has changed since. It was left alone." = "Файл %1$@ с тех пор изменился. Он оставлен без изменений.";
+"%@ is not text. It was left alone." = "Файл %1$@ не является текстовым. Он оставлен без изменений.";
+"Other files changed too: %@" = "Также изменены другие файлы: %1$@";

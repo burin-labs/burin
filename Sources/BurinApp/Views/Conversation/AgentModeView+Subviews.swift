@@ -75,7 +75,7 @@ struct AgentModeView: View {
                 expansion: runtime.toolCallExpansion,
                 forceSingleCallDetail: forcesDetail,
                 onApplyCodemodPreview: codemodTranscriptApplyHandler,
-                onRestoreToolCall: { conversation.restoreToolCall($0, mode: $1) },
+                undoFileChanges: { conversation.undoFileChanges(of: $0) },
                 onCancelCommand: { conversation.cancelToolCall(toolCallId: $0, handleID: $1) }
             )
         case .reminder(let reminder):

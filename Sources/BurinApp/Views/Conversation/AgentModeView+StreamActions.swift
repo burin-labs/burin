@@ -27,7 +27,7 @@ extension AgentModeView {
         } else {
             AgentMessageBubble(
                 entry: entry,
-                onRetryUnsent: conversation.canRetryUnsent(entry) ? { conversation.retryLastResponse() } : nil,
+                onRetryUnsent: conversation.canRetry(entry) ? { conversation.retryLastResponse() } : nil,
                 retries: conversation.offersRetry(at: entry) ? conversation : nil
             )
         }
@@ -119,7 +119,7 @@ extension AgentModeView {
     /// Stop the running turn. This is the only cancel in agent mode; the
     /// composer's keyboard submit steers instead.
     func stopAgent() {
-        conversation.cancelCurrentOperation()
+        conversation.stopAndReview()
     }
 
     /// Fold the @-mention attachment text into the outgoing message and clear

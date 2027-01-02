@@ -162,7 +162,7 @@ struct TurnRewindPreviewSheet: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Label(L10n.Rewind.header, systemImage: "arrow.uturn.backward.circle")
+            Label(L10n.Rewind.toBeforeMessage, systemImage: "arrow.uturn.backward.circle")
                 .font(AgentTypography.font(13, weight: .semibold, minimum: 12))
             Text(preview.turnText)
                 .font(AgentTypography.font(12, minimum: 11))

@@ -117,6 +117,13 @@ struct UnifiedEditSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             fileHeader
+            if let refusal = edit.refusal {
+                Label(refusal, systemImage: "exclamationmark.triangle")
+                    .font(.burin(BurinFontSize.body))
+                    .foregroundColor(BurinColors.warning)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+            }
             if isExpanded {
                 if isEditing {
                     inlineEditor

@@ -39,27 +39,6 @@ final class ConversationTreeTests: XCTestCase {
         XCTAssertEqual(path[2].entry.text, "How are you?")
     }
 
-    // MARK: - testRollback
-
-    func testRollback() {
-        // Append 5 entries
-        let entries = (1...5).map { makeEntry(kind: $0 % 2 == 1 ? .userMessage : .assistantText, text: "Entry \($0)") }
-        var ids: [UUID] = []
-        for entry in entries {
-            let id = tree.append(entry: entry, parentId: nil)
-            ids.append(id)
-        }
-
-        XCTAssertEqual(tree.activePath().count, 5)
-
-        // Rollback to the 3rd entry (index 2)
-        tree.rollbackTo(nodeId: ids[2])
-
-        let path = tree.activePath()
-        XCTAssertEqual(path.count, 3, "After rollback, only 3 entries should be in active path")
-        XCTAssertEqual(path.last?.entry.text, "Entry 3")
-    }
-
     // MARK: - testClear
 
     func testClear() {

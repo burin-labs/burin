@@ -200,7 +200,10 @@ public final class HarnHostServer: Sendable {
         case "builtin_call":
             return try await handleBuiltinCall(params: request.params)
         case "host/call":
-            return try await handleHostCall(params: request.params)
+            let id = request.params?["_meta"]?["harn"]?["toolCallId"]?.stringValue
+            return try await HostRequest.$toolCallID.withValue(id) {
+                try await handleHostCall(params: request.params)
+            }
         case "host/capabilities":
             return handleHostCapabilities()
         case "host/has":

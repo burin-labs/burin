@@ -38,11 +38,15 @@ extension L10n {
         static let conversationOnly = String(localized: "Conversation only")
         static let withFiles = String(localized: "Rewind with files")
         static let rewind = String(localized: "Rewind")
-        static let header = String(localized: "Rewind to before this message")
+        static let toBeforeMessage = String(localized: "Rewind to before this message")
         static let branchAvailable = String(localized: "The current conversation stays available as its own branch.")
         static let askFirst = String(localized: "Ask first")
         static let waitBeforeSending = String(localized: "Wait for the rewind to finish before sending.")
-        static let messageHelp = String(localized: "Preview rewind to before this message")
+        static let undoStep = String(localized: "Undo this step's file changes")
+        static let undoStepWarning = String(
+            localized: "Only the files change. The chat stays as it is."
+        )
+        static let undoStepTooLate = String(localized: "This step can no longer be undone. Files were not changed.")
 
         static func forkFailed(_ detail: String) -> String {
             format(String(localized: "Could not fork the conversation before that message (%@). Nothing was changed."), detail)

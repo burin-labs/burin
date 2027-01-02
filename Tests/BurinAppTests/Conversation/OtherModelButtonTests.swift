@@ -43,7 +43,7 @@ final class OtherModelButtonTests: XCTestCase {
         for entry in [unsent, notice] { pane.manager.tree.append(entry: entry, parentId: nil) }
         pane.settle()
         XCTAssertEqual(buttons(choose, in: pane), 1)
-        XCTAssertTrue(pane.manager.canRetryUnsent(unsent), "the message lost its own retry")
+        XCTAssertTrue(pane.manager.canRetry(unsent), "the message lost its own retry")
 
         pane.manager.tree.updateEntry(id: notice.id) { $0.stoppedModel = self.otherModel }
         pane.settle()
