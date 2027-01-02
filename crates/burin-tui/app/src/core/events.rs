@@ -1361,25 +1361,17 @@ pub(super) fn cancel_turn(app: &mut App, transport: &dyn AcpClientTransport) -> 
     // the composer and say so. The checkpoint worker finishes on its own; its
     // callback carries a ticket no parked prompt holds, so it releases nothing,
     // not even a prompt the user submitted after this Esc.
+    app.put_back_deferred_conversation_command();
     let parked = super::actions::cancel_pending_checkpoint_submission(app);
     app.put_back_queued_prompts();
     let dropped_prompts = app.discard_queued_prompts();
     // Before the cancel: a message Harn still holds when the cancel lands
     // would survive it and open the next turn.
     app.withdraw_pending_deliveries(transport);
-    if let Some(cancelled) = parked {
-        let mut notice = match cancelled.deferred_command {
-            Some(command) => {
-                burin_tui_util::localized_format!(
-                    "Message cancelled before it was sent. Discarded queued {command}.",
-                    command = command
-                )
-            }
-            None => {
-                burin_tui_util::localization::translate("Message cancelled before it was sent.")
-                    .to_string()
-            }
-        };
+    if parked {
+        let mut notice =
+            burin_tui_util::localization::translate("Message cancelled before it was sent.")
+                .to_string();
         if let Some(suffix) = App::discarded_queued_prompts_notice(dropped_prompts) {
             notice.push_str(&suffix);
         }
@@ -1417,13 +1409,7 @@ pub(super) fn cancel_turn(app: &mut App, transport: &dyn AcpClientTransport) -> 
     finish_turn_inner(app, false, TurnOutcome::Cancelled);
     app.ignore_late_turn_frames = true;
     app.clear_follow_up_suggestions();
-    let mut notice = match app.discard_deferred_conversation_command() {
-        Some(command) => burin_tui_util::localized_format!(
-            "Turn cancelled. Discarded queued {command}.",
-            command = command
-        ),
-        None => burin_tui_util::localization::translate("Turn cancelled.").to_string(),
-    };
+    let mut notice = burin_tui_util::localization::translate("Turn cancelled.").to_string();
     if let Some(suffix) = App::discarded_queued_prompts_notice(dropped_prompts) {
         notice.push_str(&suffix);
     }

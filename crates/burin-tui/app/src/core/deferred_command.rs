@@ -9,8 +9,8 @@ use super::app::App;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DeferredConversationCommand {
     command: ParsedCommand,
-    /// The line as typed, to hand back if a stop catches what it sent.
-    line: Option<String>,
+    /// The line as typed, to hand back on a stop.
+    line: String,
 }
 
 impl App {
@@ -27,7 +27,7 @@ impl App {
                 name: name.to_string(),
                 args: args.to_vec(),
             },
-            line: self.command_line.clone(),
+            line: self.command_line.clone().unwrap_or_else(|| name.into()),
         };
         self.deferred_conversation_command
             .replace(queued)
@@ -38,8 +38,16 @@ impl App {
     /// made the session idle. Its line becomes the command line being run.
     pub(crate) fn take_deferred_conversation_command(&mut self) -> Option<ParsedCommand> {
         let queued = self.deferred_conversation_command.take()?;
-        self.command_line = queued.line;
+        self.command_line = Some(queued.line);
         Some(queued.command)
+    }
+
+    /// A stop hands the command back in front of the draft.
+    pub(crate) fn put_back_deferred_conversation_command(&mut self) {
+        if let Some(queued) = self.deferred_conversation_command.take() {
+            self.composer
+                .put_back(&queued.line, Vec::new(), Vec::new());
+        }
     }
 
     /// Discard deferred work during a lifecycle transition and return its

@@ -238,12 +238,10 @@ impl App {
     ) -> usize {
         for held in self.prompt_deliveries.iter() {
             let replacement = self.prompt_replacements.remove(&held.request_id);
-            // A controller is told that its steer was not delivered,
-            // `/withdraw` already took the message back for good, and what
-            // Burin sent of its own accord belongs to nobody's message box.
+            // A controller is told that its steer was not delivered, and
+            // `/withdraw` already took the message back for good.
             let wanted = replacement.is_some()
                 || !held.withdrawn
-                    && self.typed_text(&held.blocks).is_some()
                     && !self
                         .pending_session_control_steers
                         .contains_key(&held.request_id);
@@ -284,10 +282,12 @@ impl App {
         // Each goes in front, so the oldest ends up first.
         for message in std::mem::take(&mut self.stopped_messages).iter().rev() {
             let id = message.message_id.as_ref();
-            if let Some(echo_id) = id.and_then(|id| self.rewind.prompt_identities.get(id)) {
+            let echo_id = id.and_then(|id| self.rewind.prompt_identities.get(id));
+            let echo_id = echo_id.cloned();
+            if let Some(echo_id) = &echo_id {
                 self.timeline.retract_message(echo_id);
             }
-            crate::core::actions::put_back_in_composer(self, &message.blocks);
+            crate::core::actions::put_back_in_composer(self, echo_id.as_deref(), &message.blocks);
         }
     }
 
@@ -424,6 +424,10 @@ impl App {
                 transport.notify(method, params)
             }) {
             Some(Ok(withdrawn)) => {
+                // The new wording is the person's own, whatever it replaces.
+                if let Some(echo_id) = self.rewind.prompt_identities.get(&withdrawn.message_id) {
+                    self.typed_for.remove(echo_id);
+                }
                 self.prompt_replacements.insert(
                     withdrawn.request_id,
                     PromptReplacement {

@@ -115,8 +115,7 @@ pub async fn poll(app: &mut App, transport: &dyn AcpClientTransport) -> Result<b
         json!({"type": "text", "text": batch_reminder(&batch)["body"]}),
     ];
     app.monitor_delivery.in_flight = true;
-    app.note_burin_wrote(MONITOR_TASK);
-    app.submit_prompt_blocks(transport, MONITOR_TASK, blocks)?;
+    app.send_as_burin(|app| app.submit_prompt_blocks(transport, MONITOR_TASK, blocks))?;
     app.monitor_delivery.next_wake = None;
     Ok(true)
 }

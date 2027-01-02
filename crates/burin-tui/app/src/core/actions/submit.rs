@@ -365,20 +365,16 @@ pub(in crate::core) fn settle_pending_checkpoint_submission(
     deliver_pending_checkpoint_submission(app, transport, ticket, outcome)
 }
 
-/// Details about work cancelled alongside a prompt waiting on its checkpoint.
-pub(in crate::core) struct CancelledCheckpointSubmission {
-    pub deferred_command: Option<String>,
-}
-
-/// Discard a prompt that is still waiting on its checkpoint, returning the text
-/// to the composer and dropping work queued behind the prompt.
-pub(in crate::core) fn cancel_pending_checkpoint_submission(
-    app: &mut App,
-) -> Option<CancelledCheckpointSubmission> {
-    let pending = app.pending_checkpoint_submission.take()?;
-    let deferred_command = app.discard_deferred_conversation_command();
+/// Withdraw a prompt that is still waiting on its checkpoint. It goes back to
+/// the composer, in front of a command put off until after it. Returns whether
+/// there was one.
+pub(in crate::core) fn cancel_pending_checkpoint_submission(app: &mut App) -> bool {
+    let Some(pending) = app.pending_checkpoint_submission.take() else {
+        return false;
+    };
+    app.put_back_deferred_conversation_command();
     withdraw_echoed_prompt(app, &pending);
-    Some(CancelledCheckpointSubmission { deferred_command })
+    true
 }
 
 /// Undo the early echo of a prompt whose turn never started: drop its bubble,
@@ -388,7 +384,7 @@ fn withdraw_echoed_prompt(app: &mut App, pending: &PendingCheckpointSubmission) 
     app.timeline.retract_message(&pending.echoed_message_id);
     app.runtime.set_running_phase(None);
     app.runtime.set_status(AgentStatus::Idle);
-    put_back_in_composer(app, &pending.blocks);
+    put_back_in_composer(app, Some(&pending.echoed_message_id), &pending.blocks);
 }
 
 /// Run the one conversation-mutating command that the dispatcher deferred
@@ -657,10 +653,15 @@ fn composer_prompt_blocks(app: &App) -> Vec<Value> {
 }
 
 /// The reverse of [`composer_prompt_blocks`]: put a message nobody read back in
-/// front of the draft, with its images, pastes, and files.
-pub(in crate::core) fn put_back_in_composer(app: &mut App, blocks: &[Value]) {
-    let text = app.typed_text(blocks).unwrap_or_default();
-    let (mut pastes, mut files) = (Vec::new(), Vec::new());
+/// front of the draft, with its images, pastes, and files. When Burin wrote the
+/// chat message `echo_id`, what was typed for it goes back instead.
+pub(in crate::core) fn put_back_in_composer(
+    app: &mut App,
+    echo_id: Option<&str>,
+    blocks: &[Value],
+) {
+    let typed = echo_id.and_then(|id| app.typed_for.remove(id));
+    let (mut text, mut pastes, mut files) = ("", Vec::new(), Vec::new());
     // Images keep the order of the texts they came with.
     let later = app.composer.images().to_vec();
     app.composer.clear_images();
@@ -668,9 +669,8 @@ pub(in crate::core) fn put_back_in_composer(app: &mut App, blocks: &[Value]) {
         let source = block.get("resource").unwrap_or(block);
         let field = |name: &str| source[name].as_str().unwrap_or_default();
         if block["type"] == "text" {
-            continue;
-        }
-        if block["type"] == "image" {
+            text = field("text");
+        } else if block["type"] == "image" {
             let (mime, data) = (field("mimeType"), field("data"));
             app.composer
                 .attach_image(mime, data, data.len() / 4 * 3, "clipboard");
@@ -695,7 +695,8 @@ pub(in crate::core) fn put_back_in_composer(app: &mut App, blocks: &[Value]) {
             image.source,
         );
     }
-    app.composer.put_back(&text, pastes, files);
+    let text = typed.as_deref().unwrap_or(text);
+    app.composer.put_back(text, pastes, files);
 }
 
 /// An ACP `image` content block carrying base64 bytes. The shape matches

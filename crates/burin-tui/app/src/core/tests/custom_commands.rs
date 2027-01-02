@@ -121,13 +121,40 @@ fn a_stopped_command_comes_back_as_it_was_typed() {
     assert!(super::super::actions::run_deferred_conversation_command(
         &mut app, &transport
     ));
-    // Burin's own message goes to nobody's message box.
-    app.note_burin_wrote("carry on");
-    app.submit_text(&transport, "carry on").expect("queue");
-    assert_eq!(app.prompt_deliveries.len(), 3);
     super::super::events::cancel_turn(&mut app, &transport).expect("stop");
     app.forget_prompt_deliveries();
     assert_eq!(app.composer.text(), "first\n\n/plan tidy the parser");
+}
+
+/// The same text can come from a command, from Burin itself, and from the
+/// keyboard. Only what was typed comes back, each in its own form.
+#[test]
+fn a_stop_tells_equal_texts_apart_by_who_wrote_them() {
+    let (transport, _req_rx) = ChannelTransport::for_test();
+    let mut app = App::new_with_project_root("/burin-test/nonexistent-worktree");
+    app.session_id = Some("sess-1".into());
+    app.active_prompt_id = Some(7);
+    app.custom_commands = vec![custom("/tests", "make the tests pass")];
+    for line in ["/tests", "make the tests pass"] {
+        type_line(&mut app, line);
+        submit_prompt(&mut app, &transport).expect("steer");
+    }
+    app.send_as_burin(|app| app.submit_text(&transport, "carry on"))
+        .expect("steer");
+    type_line(&mut app, "carry on");
+    submit_prompt(&mut app, &transport).expect("steer");
+    // The steer a running turn gets for a new goal is part of the command.
+    type_line(&mut app, "/goal set ship it");
+    submit_prompt(&mut app, &transport).expect("defer");
+    assert_eq!(app.prompt_deliveries.len(), 5);
+    super::super::events::cancel_turn(&mut app, &transport).expect("stop");
+    assert_eq!(app.notice_text(), Some("Turn cancelled."));
+    app.forget_prompt_deliveries();
+    assert_eq!(
+        app.composer.text(),
+        "/tests\n\nmake the tests pass\n\ncarry on\n\n/goal set ship it"
+    );
+    assert!(app.typed_for.is_empty());
 }
 
 #[test]

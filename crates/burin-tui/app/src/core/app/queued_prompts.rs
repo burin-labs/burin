@@ -55,8 +55,23 @@ impl App {
                 return id.to_owned();
             }
         }
-        self.timeline
-            .append_message(burin_tui_state::MessageRole::User, text)
+        let typed = self
+            .command_line
+            .clone()
+            .or_else(|| self.typed_for.remove(existing?));
+        if self.queued_prompts.is_empty()
+            && self.prompt_deliveries.is_empty()
+            && self.stopped_messages.is_empty()
+        {
+            self.typed_for.clear();
+        }
+        let id = self
+            .timeline
+            .append_message(burin_tui_state::MessageRole::User, text);
+        if let Some(typed) = typed {
+            self.typed_for.insert(id.clone(), typed);
+        }
+        id
     }
 
     pub(super) fn enqueue_prompt(
@@ -122,22 +137,12 @@ impl App {
         Ok(true)
     }
 
-    /// Remember that Burin wrote `text`, for the command line being run or, when
-    /// there is none, of its own accord.
-    pub(crate) fn note_burin_wrote(&mut self, text: &str) {
-        self.typed_for
-            .insert(text.trim().to_string(), self.command_line.clone());
-    }
-
-    /// What the person typed to send these blocks; `None` when Burin sent them
-    /// of its own accord.
-    pub(crate) fn typed_text(&self, blocks: &[Value]) -> Option<String> {
-        let sent = blocks.iter().find(|block| block["type"] == "text");
-        let sent = sent.and_then(|block| block["text"].as_str()).unwrap_or("");
-        self.typed_for
-            .get(sent)
-            .cloned()
-            .unwrap_or_else(|| Some(sent.to_string()))
+    /// Send a message nobody typed, so that no stop puts it in the message box.
+    pub(crate) fn send_as_burin<T>(&mut self, send: impl FnOnce(&mut Self) -> T) -> T {
+        let command = self.command_line.replace(String::new());
+        let sent = send(self);
+        self.command_line = command;
+        sent
     }
 
     /// Put this conversation's messages back in the message box, oldest first.
@@ -149,12 +154,19 @@ impl App {
             .partition(|prompt| {
                 let target = &prompt.target_session_id;
                 (target.is_none() || *target == next || *target == self.session_id)
-                    && self.typed_text(&prompt.blocks).is_some()
+                    && self
+                        .typed_for
+                        .get(&prompt.echoed_message_id)
+                        .is_none_or(|typed| !typed.is_empty())
             });
         self.queued_prompts = rest;
         for prompt in here.iter().rev() {
             self.timeline.retract_message(&prompt.echoed_message_id);
-            crate::core::actions::put_back_in_composer(self, &prompt.blocks);
+            crate::core::actions::put_back_in_composer(
+                self,
+                Some(&prompt.echoed_message_id),
+                &prompt.blocks,
+            );
         }
     }
 

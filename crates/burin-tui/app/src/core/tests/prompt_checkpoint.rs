@@ -246,10 +246,10 @@ fn quit_withdraws_a_parked_prompt_without_cancelling_the_session() {
     );
 }
 
-/// A command deferred behind a parked prompt is discarded with that prompt,
+/// A command deferred behind a parked prompt comes back with that prompt,
 /// rather than running at the terminal boundary of a later turn.
 #[test]
-fn esc_discards_a_command_queued_behind_a_parked_prompt() {
+fn esc_hands_back_a_command_queued_behind_a_parked_prompt() {
     let repo = init_git_repo();
     let (transport, mut request_rx) = ChannelTransport::for_test();
     let mut app = app_in_repo(repo.path());
@@ -268,8 +268,9 @@ fn esc_discards_a_command_queued_behind_a_parked_prompt() {
     assert!(app.take_deferred_conversation_command().is_none());
     assert_eq!(
         app.ui.notice().map(|notice| notice.text.clone()),
-        Some("Message cancelled before it was sent. Discarded queued /compact.".to_string())
+        Some("Message cancelled before it was sent.".to_string())
     );
+    assert_eq!(app.composer.text(), "run the tests\n\n/compact");
 
     // A later turn reaching its terminal frame must not release the old command.
     app.ignore_late_turn_frames = false;
