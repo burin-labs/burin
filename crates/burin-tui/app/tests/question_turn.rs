@@ -113,9 +113,10 @@ async fn turn(
     )
     .expect("trust the made-up project");
     if !remembered.is_empty() {
+        let real_root = project.path().canonicalize().expect("real path");
         let paths: Vec<_> = remembered
             .iter()
-            .map(|file| project.path().join(file).to_string_lossy().into_owned())
+            .map(|file| real_root.join(file).to_string_lossy().into_owned())
             .collect();
         burin_tui_permissions::remember_path_approval(&root, "edit", &paths)
             .expect("remember the approval");
@@ -373,7 +374,7 @@ fn the_question_before_a_file_change_is_not_answered_for_another_file() {
         model.push(json!({
             "id": id, "scope": "agent.main", "consume": "once", "match": "*",
             "tool_calls": [{"name": "edit", "arguments": {
-                "action": "create", "path": path, "content": content, "overwrite": true
+                "action": "create", "path": path, "content": content
             }}]
         }));
     }
