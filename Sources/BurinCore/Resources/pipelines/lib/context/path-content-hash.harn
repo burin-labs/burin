@@ -1,11 +1,11 @@
-import { host_codeindex_file_hash } from "../../host/codeindex"
-import { host_compute_content_hash } from "../../host/enrichment"
-import { host_list_entries, host_resolve_workspace_path } from "../../host/workspace"
-import { normalize_runtime_path } from "../../lang/runtime"
+import { host_codeindex_file_hash } from "../host/codeindex"
+import { host_compute_content_hash } from "../host/enrichment"
+import { host_list_entries, host_resolve_workspace_path } from "../host/workspace"
+import { normalize_runtime_path } from "../lang/runtime"
 
 const MAX_EXACT_FILE_HASH_BYTES = 1048576
 
-fn repo_hud_normalize_path(path: string) -> string {
+fn normalize_path(path: string) -> string {
   const normalized = normalize_runtime_path(path)
   if normalized == "" {
     return "."
@@ -13,7 +13,7 @@ fn repo_hud_normalize_path(path: string) -> string {
   return normalized
 }
 
-fn repo_hud_file_content_hash(harness: Harness, path: string) -> string {
+fn file_content_hash(harness: Harness, path: string) -> string {
   const indexed = host_codeindex_file_hash(harness.code_index, path) ?? ""
   if indexed {
     return indexed
@@ -48,7 +48,7 @@ fn repo_hud_file_content_hash(harness: Harness, path: string) -> string {
   return ""
 }
 
-fn repo_hud_dir_listing_hash(harness: Harness, path: string) -> string {
+fn dir_listing_hash(harness: Harness, path: string) -> string {
   let parts: list = []
   for entry in host_list_entries(harness, path) {
     const name = entry.name
@@ -63,8 +63,8 @@ fn repo_hud_dir_listing_hash(harness: Harness, path: string) -> string {
 }
 
 /** Compute the current file content hash or directory scan hash for freshness checks. */
-pub fn repo_hud_current_path_hash(harness: Harness, path: string, kind: string) -> string {
-  const normalized = repo_hud_normalize_path(path)
+pub fn path_content_hash(harness: Harness, path: string, kind: string) -> string {
+  const normalized = normalize_path(path)
   const lookup_path = path ?? normalized
   if kind == "dir" {
     const content_hash = try {
@@ -75,15 +75,15 @@ pub fn repo_hud_current_path_hash(harness: Harness, path: string, kind: string) 
     if content_hash {
       return content_hash
     }
-    const listing_hash = repo_hud_dir_listing_hash(harness, lookup_path)
+    const listing_hash = dir_listing_hash(harness, lookup_path)
     if listing_hash {
       return listing_hash
     }
-    return repo_hud_dir_listing_hash(harness, normalized)
+    return dir_listing_hash(harness, normalized)
   }
-  const content_hash = repo_hud_file_content_hash(harness, lookup_path)
+  const content_hash = file_content_hash(harness, lookup_path)
   if content_hash {
     return content_hash
   }
-  return repo_hud_file_content_hash(harness, normalized)
+  return file_content_hash(harness, normalized)
 }
