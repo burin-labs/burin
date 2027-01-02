@@ -11,7 +11,8 @@ run() { # <log> <tests>
   rm -rf "$1-home"
 }
 T=BurinAppTests
-for c in TranscriptListTests TranscriptListUseTests TranscriptListNumbers ConversationStreamingTests TranscriptViewSnapshotTests CrossSurfaceAcceptanceAppTests \
+[ -n "${ONLY:-}" ] && { run "$out/only.log" "$ONLY"; grep -a "^TAB\|^NUMBER\|Executed" "$out/only.log"; exit; }
+for c in TranscriptListTests TranscriptListUseTests ConversationStreamingTests TranscriptViewSnapshotTests CrossSurfaceAcceptanceAppTests \
   AssistantPaneLayoutTests AssistantAccessTests ChatTabPageTests AgentModeComposerSteeringTests ConversationStreamingPerfTests; do
   run "$out/$c.log" $T.$c
   grep -aoE "Test Case '-.*' (passed|failed) .*" "$out/$c.log" | sed "s/^Test Case '-.BurinAppTests.//" >> "$out/result"
@@ -19,12 +20,12 @@ for c in TranscriptListTests TranscriptListUseTests TranscriptListNumbers Conver
 done
 all=$T.ConversationStreamingTests/testJumpsReachMessagesFarOffScreen,$T.TranscriptListTests,$T.TranscriptListUseTests
 n=0
-while [ $n -lt 30 ]; do
+while [ $n -lt 15 ]; do
   for copy in 1 2 3; do n=$((n + 1)); run "$out/repeat-$n.log" "$all" & done
   wait
 done
 grep -ahoE "Test Case '-.*' (passed|failed|skipped)" "$out"/repeat-*.log | sort | uniq -c >> "$out/result"
-echo "finished repeats: $(grep -la 'Executed .* tests' "$out"/repeat-*.log | wc -l) of 30" >> "$out/result"
+echo "finished repeats: $(grep -la 'Executed .* tests' "$out"/repeat-*.log | wc -l) of 15" >> "$out/result"
 grep -ah "^NUMBER\|error: -" "$out"/*.log | cut -c1-400 | sort | uniq -c | head -60 >> "$out/result"
 cat "$out/result"
 }

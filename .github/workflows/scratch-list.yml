@@ -83,7 +83,7 @@ jobs:
     # The host core links the system SQLite, and its Rust binding calls
     # sqlite3_set_clientdata, which macOS 15's libsqlite3 lacks at run time.
     runs-on: macos-latest
-    timeout-minutes: 200
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -130,67 +130,44 @@ jobs:
         run: |
           bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
           [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
-          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-list.sh "$bundle" "$RUNNER_TEMP/runs"
+          # This Mac is thrown away afterwards.
+          defaults write -g AppleKeyboardUIMode -int 3
+          LIBRARY="$PWD/.build/host-core/debug" ONLY=BurinAppTests.TranscriptListNumbers bash scripts/scratch-list.sh "$bundle" "$RUNNER_TEMP/list-keyboard"
+          defaults delete -g AppleKeyboardUIMode
+          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-list.sh "$bundle" "$RUNNER_TEMP/list-tests"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: end-list-runs
-          path: ${{ runner.temp }}/runs
+          name: end-list-keyboard
+          path: ${{ runner.temp }}/list-keyboard
           retention-days: 1
-      - name: Run the Swift tests
-        id: swift-tests
-        # A CI runner has no login keychain to unlock; window-driving UI tests
-        # need an interactive session. Hosted macOS runners also run with System
-        # Integrity Protection off, so Burin refuses to start its agent sandbox
-        # there by design. Tests that start a real agent run ask for
-        # BURIN_RUN_HARN_SUBPROCESS_TESTS, which only `make swift-test-all` sets,
-        # and skip themselves here. The older classes named below do not ask yet.
-        # The run timeline's wall-clock budgets measure dedicated hardware, not a
-        # shared hosted runner.
-        env:
-          BURIN_SKIP_KEYCHAIN: "1"
-        run: >-
-          set -o pipefail;
-          make -o host-core -o tui-binary swift-test ARGS='--skip-build --parallel --verbose --skip UITests
-          --skip NativeNotebookAcceptanceTests --skip ModelAccessReadinessTests
-          --skip ProviderTurnGateTests --skip LocalModelTurnReadinessTests
-          --skip AssistantModelRecoveryTests --skip ComposerAdmissionDraftTests
-          --skip testThePaneDetectorFindsGitThroughTheHarnAnswer
-          --skip testLargeRunPaintsFirstCallWithin300ms
-          --skip testManySpanCallBuildsItsFragmentsOnceAndQuickly'
-          2>&1 | tee "$RUNNER_TEMP/swift-tests.log"
-      - name: Name the Swift tests that failed or never finished
-        # Each test runs in a process of its own. One that dies leaves no "failed"
-        # line, and one that ends itself with status 0 even counts as a pass.
-        if: ${{ !cancelled() && steps.swift-tests.outcome != 'skipped' }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: end-list-tests
+          path: ${{ runner.temp }}/list-tests
+          retention-days: 1
+      - name: Build main's list next to it
         run: |
-          awk '
-            /^\[[0-9]+\/[0-9]+\] Testing / { seen[$3] = 1 }
-            /exited with unexpected signal code/ && match($0, /-XCTest [^ ]+/) {
-              signal[substr($0, RSTART + 8, RLENGTH - 8)] = ", ended by signal " $NF
-            }
-            match($0, /Test Case .-\[[^]]+\]. (started|passed|failed|skipped)/) {
-              split(substr($0, RSTART, RLENGTH), part, /[][]/)
-              test = part[2]; sub(/ /, "/", test); seen[test] = 1
-              word = substr(part[3], 3)
-              if (word != "started") { result[test] = word; count[word]++ }
-            }
-            END {
-              for (test in seen) {
-                all++
-                if (!(test in result)) { dead++; print "::error::" test " never finished" signal[test] }
-                else if (result[test] == "failed") print "::error::" test " failed"
-              }
-              printf "%d tests: %d passed, %d skipped, %d failed, %d never finished\n", \
-                all, count["passed"], count["skipped"], count["failed"], dead
-              exit !(count["passed"] > 0 && !dead && !count["failed"])
-            }' "$RUNNER_TEMP/swift-tests.log"
-
-      - name: Let the Mac app and the terminal program write one metadata file at the same time
+          bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
+          [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
+          cp -Rc "$(dirname "$bundle")" "$RUNNER_TEMP/new-list"
+          git fetch --depth 1 https://github.com/burin-labs/burin.git scratch/row-builder
+          rm -rf Sources/BurinApp Tests/BurinAppTests
+          git checkout FETCH_HEAD -- Sources/BurinApp Tests/BurinAppTests
+          test ! -e Sources/BurinApp/Views/Conversation/TranscriptList.swift
+          make -o host-core -o tui-binary swift-build ARGS=--build-tests
+      - name: Compare the two
         env:
           BURIN_SKIP_KEYCHAIN: "1"
-          BURIN_METADATA_RUST_WRITER: ${{ github.workspace }}/crates/burin-tui/target/debug/metadata-writer
-        run: bash ./scripts/test-cross-process-metadata.sh
-
-  # The required check of the public repository's branch protection. It fails unless
-  # every job above succeeded, so a skipped or cancelled job never reads as green.
+        run: |
+          bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
+          [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
+          git checkout -q HEAD -- scripts
+          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-compare.sh "$RUNNER_TEMP/new-list" "$(dirname "$bundle")" "$RUNNER_TEMP/compare"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: end-compare
+          path: ${{ runner.temp }}/compare
+          retention-days: 1

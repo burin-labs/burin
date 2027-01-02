@@ -1,53 +1,51 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import BurinApp
 
-/// Scratch branch only: numbers for the review.
+/// Scratch branch only.
 @MainActor
 final class TranscriptListNumbers: XCTestCase {
-    private func say(_ text: String) { FileHandle.standardError.write(Data("NUMBER \(text)\n".utf8)) }
-
-    private func megabytes() -> Double {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-        let result = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
-        }
-        XCTAssertEqual(result, KERN_SUCCESS)
-        return Double(info.phys_footprint) / 1_048_576
-    }
-
-    func testAHundredReplies() {
-        let pane = ListPane(ListChat(count: 10))
-        let start = megabytes()
-        for number in 1...100 {
-            autoreleasepool {
-                let reply = pane.chat.beginReply()
-                for chunk in AssistantPaneFixture.chunks(of: String(AssistantPaneFixture.longReply().prefix(3_000)), count: 10) {
-                    pane.chat.stream(chunk, to: reply)
-                    pane.step()
-                }
-                pane.chat.finish(reply)
-                pane.step()
-            }
-            if number % 25 == 0 { say(String(format: "after %d replies: %d hosts, %+.0f MB", number, pane.scrollView.hostCount, megabytes() - start)) }
-        }
-        pane.close()
-    }
-
-    func testVoiceOverAsksAbout500LongMessages() {
-        AccessibilityProbe.enable()
-        let chat = ListChat(count: 500)
-        for index in chat.entries.indices where chat.entries[index].kind == .assistantText { chat.entries[index].text = "Row \(index).\n\n" + AssistantPaneFixture.longReply() }
+    /// Where Tab goes when it also stops at buttons.
+    func testTabWithFullKeyboardAccess() {
+        let chat = ListChat(count: 120)
+        chat.fieldRows = Set((59...64).map { chat.entries[$0].id })
         let pane = ListPane(chat)
-        func milliseconds(_ action: () -> Void) -> Double {
-            let start = CACurrentMediaTime()
-            action()
-            return (CACurrentMediaTime() - start) * 1000
+        pane.jump(to: pane.id(66))
+        pane.wait()
+        pane.jump(to: pane.id(61))
+        pane.wait()
+        pane.focusField(in: pane.id(61))
+        var path = [pane.focus()]
+        for back in Array(repeating: false, count: 14) + Array(repeating: true, count: 20) {
+            pane.tab(back: back)
+            pane.settle(2)
+            path.append((back ? "<" : ">") + pane.focus())
         }
-        var children: [Any] = []
-        for turn in 1...4 { say(String(format: "VoiceOver asks, time %d: %.2f ms", turn, milliseconds { children = pane.scrollView.documentView?.accessibilityChildren() ?? [] })) }
-        say(String(format: "all %d labels: %.2f ms", children.count, milliseconds { for child in children { _ = (child as? NSAccessibilityElement)?.accessibilityLabel() } }))
+        FileHandle.standardError.write(Data("TAB access \(NSApp.isFullKeyboardAccessEnabled): \(path.joined(separator: " "))\n".utf8))
         pane.close()
+    }
+}
+
+extension ListPane {
+    /// What has the focus: its class, its row's number, and its top in the view.
+    func focus() -> String {
+        var view = window.firstResponder as? NSView
+        if let editor = view as? NSTextView, let field = editor.delegate as? NSView { view = field }
+        guard let view else { return "nothing" }
+        let clip = scrollView.contentView
+        let top = Int(view.convert(view.bounds, to: clip).minY - clip.bounds.minY)
+        let row = focusedRow()?.id ?? rowID(of: view)
+        let index = chat.entries.firstIndex { "entry-\($0.id.uuidString)" == row }.map(String.init) ?? "-"
+        return "\(String(describing: type(of: view)).prefix(20))@\(index):\(top)"
+    }
+
+    private func rowID(of view: NSView) -> String {
+        var pending = [view]
+        while let next = pending.popLast() {
+            if let marker = next as? RowMarker.Marker { return marker.id }
+            pending.append(contentsOf: next.subviews)
+        }
+        return ""
     }
 }
