@@ -16,7 +16,6 @@ final class EditorServices: ObservableObject {
     let sessionReadiness: BurinSessionReadiness
     let terminalTabManager = TerminalTabManager()
     let ambientAdvisor = AmbientAdvisorController()
-    let splitState = EditorSplitState()
     let harnSidebarStore = HarnOrchestratorSidebarStore()
     let workflowProposalStore = WorkflowProposalSidebarStore()
     let crystallizationInboxStore = CrystallizationInboxStore()
@@ -142,6 +141,8 @@ final class EditorServices: ObservableObject {
     let documents = OpenDocuments()
     let selection = SelectedFile()
     let caret = EditorCaret()
+    let codeDestination = CodeDestination()
+    private(set) lazy var inlineEdits = InlineEditService(documents: documents, split: selection.splitState)
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
 
@@ -210,7 +211,7 @@ extension EditorView {
     var gitHubService: GitHubService { services.gitHubService }
     var terminalTabManager: TerminalTabManager { services.terminalTabManager }
     var ambientAdvisor: AmbientAdvisorController { services.ambientAdvisor }
-    var splitState: EditorSplitState { services.splitState }
+    var splitState: EditorSplitState { services.selection.splitState }
     var harnSidebarStore: HarnOrchestratorSidebarStore { services.harnSidebarStore }
     var workflowProposalStore: WorkflowProposalSidebarStore { services.workflowProposalStore }
     var crystallizationInboxStore: CrystallizationInboxStore { services.crystallizationInboxStore }

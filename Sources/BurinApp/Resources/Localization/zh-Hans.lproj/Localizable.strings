@@ -6,7 +6,6 @@
 "Burin could not edit %@. Nothing was changed." = "Burin 无法编辑 %@。未做任何更改。";
 "Burin stopped this edit because the folder is no longer trusted." = "由于此文件夹不再受信任，Burin 已停止此次编辑。";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin 工作期间，%@ 中的代码发生了变化。未替换任何内容。";
-"Open %@ to accept this edit. Nothing was replaced." = "打开 %@ 以接受此编辑。未替换任何内容。";
 "A server it started in the background may still be running." = "在后台启动的服务器可能仍在运行。";
 "Code intelligence is off until you trust it." = "信任此文件夹之前，代码智能处于关闭状态。";
 "local agent server" = "本地智能体服务器";
@@ -430,9 +429,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "Anthropic API 密钥";
 "Any configured hosted model" = "任何已配置的托管模型";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0，未设限。可选的本地编码器——安装时下载，绝不随包捆绑。";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0，未设限。推荐默认值——无需账号或许可证门控。";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0，未设限。推荐默认值；无需账号或许可证门控。";
 "App version" = "应用版本";
 "Appearance" = "外观";
 "Appearance mode" = "外观模式";
@@ -1193,7 +1189,7 @@
 "Event" = "事件";
 "Event %@" = "事件 %1$@";
 "Events" = "事件";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "除了 Spotlight 的全部功能外，还包含一个设备端分类器，使用内置启发式方法评估不受信任内容的注入风险。被标记的分数也会阻止注入->写入攻击。";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "除了 Spotlight 的全部功能外，还会检查外部内容中的可疑措辞。发现可疑措辞时，代理在更改文件前也必须询问。它只认识常见说法，因此可能会有遗漏。";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "除了 Spotlight 外，还会对不受信任内容进行逐行标记，以获得最强的分帧效果。";
 "Evidence" = "证据";
 "Evidence gap, %@" = "证据缺口，%1$@";
@@ -1419,7 +1415,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "受项目配置约束；推送区域默认启用隐式上下文缓存。";
 "Graph diff" = "图形差异";
 "Grounded read-only investigation" = "有依据的只读调查";
-"Prompt-injection protection models" = "提示注入防护模型";
 "HEAD" = "HEAD";
 "HTML body" = "HTML 正文";
 "HTTP" = "HTTP";
@@ -1467,8 +1462,6 @@
 "Hide the inline diff preview" = "隐藏行内差异预览";
 "Hide the replacement field" = "隐藏替换字段";
 "High" = "高";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "召回率更高，但为受限版本——需要 Hugging Face 访问权限和 HF_TOKEN。";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "召回率更高，受 Hugging Face 访问权限和 HF_TOKEN 限制。";
 "Hints" = "提示";
 "Home" = "主页";
 "Home / panel" = "主页 / 面板";
@@ -1669,7 +1662,6 @@
 "Loading execution evidence…" = "正在加载执行证据…";
 "Loading fixes..." = "正在加载修复...";
 "Loading folder contents" = "正在加载文件夹内容";
-"Loading guard catalog" = "正在加载守卫目录";
 "Loading marketplace…" = "正在加载市场…";
 "Loading models…" = "正在加载模型…";
 "Loading pull requests..." = "正在加载拉取请求...";
@@ -1679,7 +1671,7 @@
 "Loading widget..." = "正在加载小组件...";
 "Loading…" = "正在加载…";
 "Local" = "本地";
-"Local ML" = "本地 ML";
+"Word check" = "措辞检查";
 "Local bundle" = "本地捆绑包";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "本地端点。API 文档未说明保留或训练控制，因为请求不会发送给任何第三方。";
 "Local history" = "本地历史记录";
@@ -1702,7 +1694,6 @@
 "Manage Worktrees" = "管理工作树";
 "Manage Worktrees..." = "管理工作树...";
 "Manage personas..." = "管理人格...";
-"Chats don't use these models yet, so none can be installed here." = "聊天尚未使用这些模型，因此无法在此安装。";
 "Manifest" = "清单";
 "Manifest default (%@)" = "清单默认值（%1$@）";
 "Manifest file" = "清单文件";
@@ -1840,7 +1831,6 @@
 "Next" = "下一步";
 "Next Tab" = "下一个标签页";
 "Next match" = "下一个匹配项";
-"Next response variant" = "下一个响应变体";
 "Next tab" = "下一个标签页";
 "Nitpick" = "挑刺";
 "No" = "否";
@@ -2306,7 +2296,6 @@
 "Preview unavailable." = "预览不可用。";
 "Previous Tab" = "上一个标签页";
 "Previous match" = "上一个匹配项";
-"Previous response variant" = "上一个响应变体";
 "Previous tab" = "上一个标签页";
 "Priority" = "优先级";
 "Privacy" = "隐私";
@@ -3583,8 +3572,6 @@
 "info" = "信息";
 "install from lockfile" = "从锁文件安装";
 "installed" = "已安装";
-"installed, failed verification" = "已安装，验证失败";
-"installed, verified" = "已安装，已验证";
 "instructions from %@" = "来自 %1$@ 的指令";
 "isolate per worktree" = "按工作树隔离";
 "kept" = "已保留";
@@ -3616,7 +3603,6 @@
 "needs key" = "需要密钥";
 "new value" = "新值";
 "not available" = "不可用";
-"not installed" = "未安装";
 "note" = "备注";
 "note: %@" = "注：%1$@";
 "nothing new for %@" = "%1$@ 没有新内容";

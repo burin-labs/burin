@@ -26,6 +26,8 @@ pub struct QueuedPrompt {
     /// None while startup or a clear has not selected a conversation yet.
     pub target_session_id: Option<String>,
     pub echoed_message_id: String,
+    /// The mode shown when it was sent.
+    pub mode: burin_tui_state::AgentMode,
 }
 
 pub(super) enum PromptQueueOrigin {
@@ -79,6 +81,7 @@ impl App {
         text: &str,
         blocks: Vec<Value>,
         existing: Option<String>,
+        mode: burin_tui_state::AgentMode,
         origin: PromptQueueOrigin,
     ) {
         let queued = QueuedPrompt {
@@ -86,6 +89,7 @@ impl App {
             blocks,
             target_session_id: self.queued_prompt_target(),
             echoed_message_id: self.ensure_prompt_echo(text, existing.as_deref()),
+            mode,
         };
         match origin {
             PromptQueueOrigin::New => self.queued_prompts.push(queued),

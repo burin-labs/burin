@@ -54,6 +54,8 @@ extension EditorView {
         }
 
         finishProjectBinding(newWorkspace)
+        // One that came while the project opened.
+        if let newWorkspace { seedPendingHandoffIfNeeded(for: newWorkspace) }
         drainPendingSystemIntegrationAction()
     }
 
@@ -78,6 +80,7 @@ extension EditorView {
 
     func resetEditorStateForWorkspaceSwitch() {
         openDocuments.closeAll()
+        splitState.paneFiles = [:]
         openTabPaths = []
         pinnedTabPaths = []
         previewTabPath = nil
@@ -92,7 +95,7 @@ extension EditorView {
         dashboardHomeViewModel.configure(projectRoot: nil)
         conversation.worktreeInfo = nil
         isEnriching = false
-        dismissEnrichmentPrompt()
+        asksToAnalyze = false
         enrichmentEstimate = nil
         enrichmentReadinessStatus = .hidden
         enrichmentPhase = "Analyzing conventions..."
@@ -407,7 +410,7 @@ extension EditorView {
     func reviewConventionAnalysis() {
         guard fileSystem.rootPath != nil else { return }
         if enrichmentEstimate != nil, !isEnriching {
-            activeEditorAlert = .enrichment
+            asksToAnalyze = true
         } else {
             showAgentContextWorkbench = true
         }
@@ -429,10 +432,6 @@ extension EditorView {
         .onChange(in: RepoScanner.shared, of: \.isScanning) { isScanning in
             if !isScanning { checkEnrichmentNeeded() }
         }
-    }
-
-    private func dismissEnrichmentPrompt() {
-        if activeEditorAlert == .enrichment { activeEditorAlert = nil }
     }
 
     func checkEnrichmentNeeded() {
@@ -460,7 +459,7 @@ extension EditorView {
         enrichmentReadinessStatus = check.map {
             ProjectContextReadinessStatus.resolve(intake: $0.intake, hasEstimate: true)
         } ?? .hidden
-        dismissEnrichmentPrompt()
+        asksToAnalyze = false
     }
 
     func analyzeContextNow(projectRoot: String) {

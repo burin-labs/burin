@@ -17,6 +17,7 @@ extension EditorView {
             splitState: splitState,
             themeManager: themeManager,
             openDocuments: openDocuments,
+            inlineEdits: services.inlineEdits,
             activeFilePath: selectedFilePath,
             selection: services.selection,
             onNavigate: { navPath, navLine in

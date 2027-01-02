@@ -12,7 +12,8 @@ use anyhow::Result;
 use burin_tui_engine::AcpClientTransport;
 use burin_tui_protocol::{method, session_cancel_params, PromptDelivery};
 use burin_tui_session_core::{DeliveryOutcome, PendingDelivery};
-use burin_tui_util::session_config::MidTurnPlan;
+use burin_tui_state::{AgentMode, MessageRole};
+use burin_tui_util::session_config::{MidTurnDelivery, MidTurnPlan};
 use serde_json::{json, Value};
 
 use super::*;
@@ -25,6 +26,8 @@ pub(crate) struct PromptReplacement {
     pub delivery: PromptDelivery,
     pub text: String,
     pub objective: Option<String>,
+    /// Shown when the person replaced the message.
+    pub mode: AgentMode,
 }
 
 impl PromptReplacement {
@@ -46,6 +49,7 @@ pub(crate) struct StoppedMessage {
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn deliver_mid_turn(
         &mut self,
         transport: &dyn AcpClientTransport,
@@ -53,6 +57,7 @@ impl App {
         text: &str,
         blocks: Vec<Value>,
         echoed_message_id: Option<String>,
+        mode: AgentMode,
         plan: MidTurnPlan,
     ) -> Result<()> {
         self.send_mid_turn_delivery(
@@ -63,6 +68,7 @@ impl App {
             echoed_message_id,
             None,
             None,
+            mode,
             plan,
         )
         .map(|_| ())
@@ -81,8 +87,17 @@ impl App {
         echoed_message_id: Option<String>,
         message_id: Option<String>,
         objective: Option<&str>,
+        mode: AgentMode,
         plan: MidTurnPlan,
     ) -> Result<u64> {
+        // A running turn can't take up a stricter mode, so a message sent in
+        // one stops that turn and opens its own.
+        let stricter = plan.delivery == PromptDelivery::Steer && self.stricter_than_turn(mode);
+        let plan = if stricter {
+            MidTurnDelivery::Interrupt.plan()
+        } else {
+            plan
+        };
         // Keep the person's text even if the engine rejects the handoff.
         let echo_id = self.ensure_prompt_echo(text, echoed_message_id.as_deref());
         let pending = self.prompt_deliveries.send(
@@ -99,12 +114,20 @@ impl App {
             message_id: pending.message_id,
             delivery: plan.delivery,
             text: text.to_string(),
+            mode,
             status: PendingSteeringStatus::Queued,
             turn_ended: false,
         });
         self.scroll = FOLLOW_TRANSCRIPT_TAIL;
         if plan.cancel_running_turn && self.is_turn_active() {
             transport.notify(method::SESSION_CANCEL, session_cancel_params(session_id))?;
+            if stricter {
+                let line = burin_tui_util::localized_format!(
+                    "The running answer was stopped: your message runs in {mode} mode.",
+                    mode = mode.as_str()
+                );
+                self.timeline.append_message(MessageRole::System, line);
+            }
             self.set_notice(burin_tui_util::localization::translate(
                 "Stopping the current step to deliver your message now.",
             ));
@@ -114,6 +137,11 @@ impl App {
             ));
         }
         Ok(pending.request_id)
+    }
+
+    /// Whether `mode` lets a turn do less than the running one may.
+    fn stricter_than_turn(&self, mode: AgentMode) -> bool {
+        self.is_turn_active() && mode.or_stricter(self.turn_mode) != self.turn_mode
     }
 
     /// Harn answered one of this client's delivery prompts.
@@ -318,16 +346,27 @@ impl App {
             .next_turn_opener()
             .map(|opener| (opener.request_id, opener.text.clone()));
         let (opener, task) = opener.unzip();
+        // Harn can hand this turn every steer that still waits, so the
+        // strictest of them counts.
+        let mode = self
+            .pending_steering
+            .iter()
+            .filter(|row| {
+                Some(row.request_id) == opener
+                    || (row.status == PendingSteeringStatus::Queued
+                        && row.delivery == PromptDelivery::Steer)
+            })
+            .fold(self.runtime.mode(), |mode, row| row.mode.or_stricter(mode));
         let identity = opener.and_then(|id| self.take_delivery_identity(id));
         self.timeline.finish_streaming();
         self.timeline.begin_turn();
         match task {
-            Some(task) => self.begin_turn_state(&task, identity),
+            Some(task) => self.begin_turn_state(&task, identity, mode),
             // Another client's prompt opened it: keep the last task rather
             // than blank it, which would drop the user turn (bc#9204).
             None => {
                 let task = self.host_session_controls.turn_task();
-                self.begin_turn_state(&task, None);
+                self.begin_turn_state(&task, None, mode);
             }
         }
         self.harn_opened_turn = Some(opener);
@@ -346,10 +385,16 @@ impl App {
             return Ok(false);
         };
         while let Some(replacement) = self.queued_prompt_resends.first().cloned() {
+            let mode = replacement.mode.or_stricter(self.runtime.mode());
+            let delivery = if self.stricter_than_turn(mode) {
+                PromptDelivery::Queue
+            } else {
+                replacement.delivery
+            };
             let pending = self.prompt_deliveries.send(
                 |method, params| transport.request(method, params),
                 &session_id,
-                replacement.delivery,
+                delivery,
                 replacement.blocks(),
                 Some(replacement.message_id.clone()),
                 replacement.objective.as_deref(),
@@ -362,6 +407,8 @@ impl App {
             {
                 let old_request_id = row.request_id;
                 row.request_id = pending.request_id;
+                row.delivery = delivery;
+                row.mode = mode;
                 row.text = replacement.text.clone();
                 row.status = PendingSteeringStatus::Queued;
                 Some(old_request_id)
@@ -435,6 +482,7 @@ impl App {
                         delivery: withdrawn.delivery,
                         text: text.trim().to_string(),
                         objective: withdrawn.objective,
+                        mode: self.runtime.mode(),
                     },
                 );
                 Ok(Some("Replacing your pending message.".to_string()))

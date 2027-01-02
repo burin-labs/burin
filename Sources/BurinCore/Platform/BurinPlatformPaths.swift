@@ -123,6 +123,13 @@ public enum BurinPlatformPaths {
         }
     }
 
+    /// Where looking upwards for a file's project ends.
+    public static func projectSearchBoundaries(
+        home: String = homeDirectory, burinHome: String = burinDirectory
+    ) -> [String] {
+        [FileManager.default.temporaryDirectory.path, home, (burinHome as NSString).deletingLastPathComponent, burinHome]
+    }
+
     /// Burin-owned root for user-scoped learned agent context.
     ///
     /// The embedded Harn runtime stores its session database beneath this

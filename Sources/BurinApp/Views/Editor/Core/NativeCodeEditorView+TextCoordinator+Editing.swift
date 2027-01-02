@@ -116,24 +116,6 @@ extension NativeCodeEditorView.Coordinator {
         return lines.count == selectionCount ? lines : [paste]
     }
 
-    /// Only where the code still is what the edit was made from. The person, or
-    /// another editor of the same document, may have changed it since.
-    func apply(_ acceptance: InlineEditService.Acceptance) {
-        let result = acceptance.result, range = result.selectionRange
-        guard let textView, result.filePath == filePath else { return }
-        acceptance.reachedEditor = true
-        let place = document.map { ObjectIdentifier($0) } ?? ObjectIdentifier(self)
-        let text = textView.string as NSString
-        guard !acceptance.documents.contains(place),
-              range.location <= text.length, range.length <= text.length - range.location,
-              text.substring(with: range).isSameText(as: result.originalCode),
-              textView.shouldChangeText(in: range, replacementString: result.editedCode) else { return }
-        // Before the change: the document's other editors see it at once.
-        acceptance.documents.insert(place)
-        textView.replaceCharacters(in: range, with: result.editedCode)
-        textView.didChangeText()
-    }
-
     @discardableResult
     private func replaceSelections(
         in textView: NSTextView,
@@ -141,7 +123,8 @@ extension NativeCodeEditorView.Coordinator {
         replacements: [String],
         endings: [(after: Int, selected: Int)] = []
     ) -> Bool {
-        let selectionRanges = selections ?? textView.burinSelectedRanges
+        let carets = textView.burinSelectedRanges
+        let selectionRanges = selections ?? carets
         guard let plan = NativeEditorSelectionEngine.replacementPlan(
             textLength: textView.textStorage?.length ?? 0,
             selections: selectionRanges,
@@ -159,7 +142,15 @@ extension NativeCodeEditorView.Coordinator {
             textView.replaceCharacters(in: operation.range, with: operation.string)
         }
         textView.setBurinSelectedRanges(plan.resultingSelections)
+        if carets.count > 1 {
+            severalCarets = .init(
+                isTyped: plan.operations.allSatisfy { $0.range.length == 0 && !$0.string.contains("\n") },
+                isDeleted: plan.operations.allSatisfy { $0.string.isEmpty },
+                before: carets, after: textView.burinSelectedRanges
+            )
+        }
         textView.didChangeText()
+        severalCarets = nil
         return true
     }
 

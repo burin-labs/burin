@@ -8,6 +8,7 @@ import * as llm_callers from "std/llm/caller"
 import { LlmCaller } from "std/llm/caller"
 import { with_cache, with_logging, with_retry } from "std/llm/handlers"
 import { safe_structured_call } from "std/llm/safe"
+import { host_folder_is_trusted } from "../host/folder-trust"
 import { host_project_root } from "../host/workspace"
 import { STRUCTURED_CALL_ROLE, with_call_role } from "./call-roles"
 import { sanitize_model_route_options } from "./model-selection"
@@ -139,6 +140,9 @@ fn __cache_db_path(harness: Harness) -> string {
  */
 pub fn project_cache_store(harness: Harness, namespace: string = CACHE_NAMESPACE) -> dict? {
   if cache_disabled(harness.env) {
+    return nil
+  }
+  if !host_folder_is_trusted(harness.env, host_project_root(harness)) {
     return nil
   }
   const path = __cache_db_path(harness)

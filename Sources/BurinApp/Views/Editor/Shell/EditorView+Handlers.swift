@@ -16,16 +16,13 @@ extension EditorView {
     func handleSelectedFileSelectionChange(from oldPath: String?, to newPath: String?) {
         guard oldPath != newPath else { return }
 
-        if suppressSelectionHistoryTracking {
-            suppressSelectionHistoryTracking = false
-        } else {
-            if navigationHistory.currentLocation?.filePath != newPath {
-                if let oldPath, navigationHistory.currentLocation?.filePath != oldPath {
-                    navigationHistory.push(NavigationLocation(filePath: oldPath, line: caret.line))
-                }
-                if let newPath {
-                    navigationHistory.push(NavigationLocation(filePath: newPath, line: nil))
-                }
+        // A step back or forward is the current location already.
+        if navigationHistory.currentLocation?.filePath != newPath, !services.selection.cameWithItsPane {
+            if let oldPath, navigationHistory.currentLocation?.filePath != oldPath {
+                navigationHistory.push(NavigationLocation(filePath: oldPath, line: caret.line))
+            }
+            if let newPath {
+                navigationHistory.push(NavigationLocation(filePath: newPath, line: nil))
             }
         }
 
@@ -57,10 +54,8 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .modelChanged)) { _ in
             configureConversation()
         }
-        .onWindowCommand(.applyCodeCreateNewFile) { notification in
-            guard let code = notification.userInfo?["code"] as? String else { return }
-            let language = notification.userInfo?["language"] as? String ?? ""
-            createNewFileWithContent(code, language: language)
+        .onReceive(services.codeDestination.newFiles) { file in
+            createNewFileWithContent(file.code, language: file.language)
         }
         .onWindowCommand(.restartCurrentLSP, when: selectedFilePath != nil) { _ in
             handleRestartCurrentLSP()
@@ -264,21 +259,17 @@ extension EditorView {
             NotificationCenter.default.post(name: .focusAIChatInput, object: services)
         }
         .onWindowCommand(.sendSelectionToAI, when: selectedFilePath != nil) { _ in
-            NotificationCenter.default.post(name: .getEditorSelection, object: nil)
+            guard let selection = services.codeDestination.selection() else { return }
+            let filePath = selection.filePath ?? ""
+            showLLMPanel = true
+            conversation.sendMessage(
+                aiExplanationMessage(selection: selection.text, filePath: filePath),
+                displayText: "Explain, \(URL(fileURLWithPath: filePath).lastPathComponent)"
+            )
         }
         .onWindowCommand(.runLastBuildCommand, when: fileSystem.rootPath != nil) { _ in
             if fileSystem.rootPath != nil, canLaunchProjectCommand() {
                 conversation.sendMessage(EditorServices.buildRequest)
-            }
-        }
-        .onWindowCommand(.editorSelectionResult) { notification in
-            if let selection = notification.userInfo?["selection"] as? String,
-               let filePath = notification.userInfo?["filePath"] as? String {
-                showLLMPanel = true
-                conversation.sendMessage(
-                    aiExplanationMessage(selection: selection, filePath: filePath),
-                    displayText: "Explain, \(URL(fileURLWithPath: filePath).lastPathComponent)"
-                )
             }
         }
     }

@@ -73,7 +73,6 @@ pub enum SettingsFieldId {
     Debug,
     // Guard (`tui.session.*`)
     SecurityMode,
-    GuardModel,
     // Session (`tui.session.*`)
     Language,
     GitCheckpoint,
@@ -96,8 +95,9 @@ impl SettingsFieldId {
             NotifEnabled | NotifTurnComplete | NotifNeedsInput | NotifFailed | NotifDesktop
             | NotifSound | NotifBell | NotifOnlyUnfocused | NotifMinTurnSeconds
             | NotifSummaryEnabled | NotifSummaryModel => SettingsSurface::Notifications,
-            SecurityMode | GuardModel | Language | GitCheckpoint | MidTurnDelivery
-            | SandboxProfile => SettingsSurface::Session,
+            SecurityMode | Language | GitCheckpoint | MidTurnDelivery | SandboxProfile => {
+                SettingsSurface::Session
+            }
             SessionNameMode | SessionNameModel => SettingsSurface::SessionTitles,
             // Density and the status line are applied to the live session and
             // then remembered in `~/.burin/config.json` by their own arm, the
@@ -121,9 +121,7 @@ impl SettingsFieldId {
     pub fn is_text(self) -> bool {
         matches!(
             self,
-            SettingsFieldId::NotifSummaryModel
-                | SettingsFieldId::SessionNameModel
-                | SettingsFieldId::GuardModel
+            SettingsFieldId::NotifSummaryModel | SettingsFieldId::SessionNameModel
         )
     }
 
@@ -151,7 +149,6 @@ impl SettingsFieldId {
             NotifSummaryModel => "summary.model",
             // tui.session.*
             SecurityMode => "securityMode",
-            GuardModel => "guardModel",
             Language => "conversationLanguage",
             GitCheckpoint => "gitCheckpoint",
             MidTurnDelivery => "midTurnDelivery",
@@ -605,7 +602,6 @@ impl SettingsPane {
             // Text / action / runtime handled above.
             SettingsFieldId::NotifSummaryModel
             | SettingsFieldId::SessionNameModel
-            | SettingsFieldId::GuardModel
             | SettingsFieldId::Mode
             | SettingsFieldId::Model
             | SettingsFieldId::ApplyMode
@@ -634,7 +630,6 @@ impl SettingsPane {
         let current = match id {
             SettingsFieldId::NotifSummaryModel => self.notifications.summary.model.clone(),
             SettingsFieldId::SessionNameModel => self.session_titles.model.clone(),
-            SettingsFieldId::GuardModel => self.session.guard_model.clone().unwrap_or_default(),
             _ => String::new(),
         };
         self.editing = Some(current);
@@ -681,14 +676,6 @@ impl SettingsPane {
                     trimmed
                 };
                 Some(SettingsSurface::SessionTitles)
-            }
-            SettingsFieldId::GuardModel => {
-                self.session.guard_model = if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed)
-                };
-                Some(SettingsSurface::Session)
             }
             _ => None,
         }
@@ -907,21 +894,11 @@ impl SettingsPane {
     }
 
     fn guard_rows(&self) -> Vec<SettingsRowView> {
-        vec![
-            enum_row(
-                SettingsFieldId::SecurityMode,
-                burin_tui_util::localization::translate("Security mode"),
-                optional_label(self.session.security_mode.as_deref(), "runtime default"),
-            ),
-            text_row(
-                SettingsFieldId::GuardModel,
-                burin_tui_util::localization::translate("Guard model"),
-                self.session
-                    .guard_model
-                    .clone()
-                    .unwrap_or_else(|| "default".to_string()),
-            ),
-        ]
+        vec![enum_row(
+            SettingsFieldId::SecurityMode,
+            burin_tui_util::localization::translate("Security mode"),
+            security_mode_label(self.session.security_mode.as_deref()),
+        )]
     }
 
     fn session_rows(&self) -> Vec<SettingsRowView> {
@@ -1023,10 +1000,13 @@ fn action_row(id: SettingsFieldId, label: &'static str, value: String) -> Settin
 
 // ---- value helpers -------------------------------------------------------
 
-fn optional_label(value: Option<&str>, default_label: &str) -> String {
-    match value {
-        Some(raw) if !raw.trim().is_empty() => raw.to_string(),
-        _ => default_label.to_string(),
+fn security_mode_label(value: Option<&str>) -> String {
+    match value.map(str::trim).unwrap_or_default() {
+        "" => "runtime default".to_string(),
+        "local-ml" => {
+            burin_tui_util::localization::translate("word check (can miss things)").to_string()
+        }
+        raw => raw.to_string(),
     }
 }
 

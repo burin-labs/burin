@@ -473,6 +473,7 @@ fn queued_submission_order_case(second_already_echoed: bool) {
             "second queued message",
             vec![json!({"type":"text", "text":"second queued message"})],
             id,
+            burin_tui_state::AgentMode::Agent,
         )
         .unwrap();
     } else {
