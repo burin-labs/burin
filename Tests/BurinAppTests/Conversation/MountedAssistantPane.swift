@@ -290,6 +290,16 @@ final class MountedAssistantPane {
         let list = try scrollView()
         let content = try XCTUnwrap(list.documentView)
         waitForAnimations()
+        func look() throws -> String {
+            let words = try visibleWords()
+            let seen = (0..<300).filter { words.contains($0 % 2 == 0 ? "Question \($0):" : "Answer \($0).") }
+            return "\(seen.first ?? -1)-\(seen.last ?? -1) at \(Int(list.contentView.bounds.minY)) of \(Int(content.frame.height))"
+        }
+        let early = try look()
+        defer {
+            let rest = (try? look()) ?? "nothing"
+            FileHandle.standardError.write(Data("REST \(early == rest ? "same" : "moved"): \(early) -> \(rest)\n".utf8))
+        }
         TestWait.steady("the chat list at rest", turns: 30, limit: 10) {
             settle(passes: 1)
             return [list.contentView.bounds.minY, content.frame.height]
