@@ -12,6 +12,9 @@ use burin_tui_engine::{
 };
 use burin_tui_host::{BurinHostResponder, HostConfig, PermissionPolicy};
 use burin_tui_input::KeyMap;
+use burin_tui_permissions::permission_policy::{
+    approval_rung_by_name, default_interactive_rung, ApprovalRung,
+};
 use burin_tui_util::test_env::EnvGuard;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{json, Value};
@@ -20,9 +23,18 @@ use std::time::Duration;
 use tokio::sync::mpsc::unbounded_channel;
 
 const NEW_FILE: &str = "colours.txt";
+const QUESTION: &str = "Your message doesn't say whether files should change. May I change them?";
 
 fn type_text(text: &str) -> impl Iterator<Item = KeyCode> + '_ {
     text.chars().map(KeyCode::Char)
+}
+
+/// Press the down arrow `down` times, then Enter. A question starts with no
+/// choice picked, a permission with its first one.
+fn choose(down: usize) -> Vec<KeyCode> {
+    let mut keys = vec![KeyCode::Down; down];
+    keys.push(KeyCode::Enter);
+    keys
 }
 
 /// A plain reply of the replayed model, which ends the turn.
@@ -34,18 +46,27 @@ fn say(id: &str, matches: &str, text: &str) -> Value {
 }
 
 struct Turn {
-    /// The question and the choices on the card, once per question shown.
+    /// The text and the choices on each card, in the order shown.
     cards: Vec<(String, Vec<String>)>,
     /// Every message on screen.
     messages: String,
-    /// Whether the model's file change reached the project.
-    changed_file: bool,
+    /// What `NEW_FILE` holds afterwards, nothing if it isn't there.
+    new_file: String,
 }
 
-/// One turn in a new session, with `model` as the replayed model.
-async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
+/// One turn in a new session, with `model` as the replayed model and the
+/// person's keys for each card. A card without keys is closed. `remembered` are
+/// the files whose changes the person approved for good before.
+async fn turn(
+    prompt: &str,
+    model: Vec<Value>,
+    approvals: ApprovalRung,
+    remembered: &[&str],
+    answers: Vec<Vec<KeyCode>>,
+) -> Turn {
     let env = EnvGuard::new(&[
         "BURIN_HOME",
+        "BURIN_TUI_CONFIG_DIR",
         "BURIN_SKIP_KEYCHAIN",
         "HARN_STATE_DIR",
         "HARN_PROJECT_ROOT",
@@ -55,6 +76,7 @@ async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
     let project = tempfile::tempdir().expect("private project");
     let home = tempfile::tempdir().expect("private home");
     env.set("BURIN_HOME", home.path());
+    env.set("BURIN_TUI_CONFIG_DIR", home.path());
     env.set("BURIN_SKIP_KEYCHAIN", "1");
     env.set("HARN_STATE_DIR", project.path().join(".harn"));
     env.set("HARN_PROJECT_ROOT", project.path());
@@ -90,6 +112,15 @@ async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
         },
     )
     .expect("trust the made-up project");
+    if !remembered.is_empty() {
+        let real_root = project.path().canonicalize().expect("real path");
+        let paths: Vec<_> = remembered
+            .iter()
+            .map(|file| real_root.join(file).to_string_lossy().into_owned())
+            .collect();
+        burin_tui_permissions::remember_path_approval(&root, "edit", &paths)
+            .expect("remember the approval");
+    }
     let pipeline = common::bundled_pipelines_dir().join("mode/auto.harn");
     let config = EngineConfig {
         llm_mock: burin_tui_engine::llm_mock::Mode::Replay(mock),
@@ -131,8 +162,7 @@ async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
     let mut app = App::new_with_project_root(&root);
     app.session_id = Some(opened.session_id);
     app.host_session_controls = responder.session_controls();
-    // The level a new session starts at, so an edit asks no permission of its own.
-    app.set_approval_rung(app.approval_rung);
+    app.set_approval_rung(approvals);
 
     let (keys, mut input) = unbounded_channel();
     let press = |keys: &tokio::sync::mpsc::UnboundedSender<AppInput>, code| {
@@ -143,6 +173,9 @@ async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
     }
     let mut keys = Some(keys);
     let mut cards = Vec::new();
+    let mut answers = answers.into_iter();
+    let mut shown = None;
+    let mut started = false;
     tokio::time::timeout(
         Duration::from_secs(120),
         run_core_with_mode(
@@ -154,20 +187,28 @@ async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
             Arc::clone(&responder),
             true,
             |app| {
-                if let Some(card) = &app.approval {
-                    if let Some(keys) = keys.take() {
-                        let choices = card.request.options.iter();
-                        cards.push((
-                            card.request.detail.clone().unwrap_or_default(),
-                            choices.map(|choice| choice.label.clone()).collect(),
-                        ));
-                        let answer = answer.clone();
+                let card = app.approval.as_ref();
+                let id = card.map(|card| card.wire_id.clone());
+                if let Some(card) = card.filter(|_| shown != id) {
+                    let choices = card.request.options.iter();
+                    cards.push((
+                        card.request.detail.clone().unwrap_or_default(),
+                        choices.map(|choice| choice.label.clone()).collect(),
+                    ));
+                    if let Some(keys) = keys.clone() {
+                        let answer = answers.next().unwrap_or(vec![KeyCode::Esc]);
                         // The card ignores keys for its first half second.
                         tokio::spawn(async move {
                             tokio::time::sleep(Duration::from_millis(700)).await;
                             answer.into_iter().for_each(|code| press(&keys, code));
                         });
                     }
+                }
+                shown = id;
+                started |= app.turn_in_flight();
+                if started && !app.turn_in_flight() {
+                    // Without keys to come, the app ends with the turn.
+                    keys.take();
                 }
                 Ok(())
             },
@@ -185,7 +226,7 @@ async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
     Turn {
         cards,
         messages: text.join("\n"),
-        changed_file: project.path().join(NEW_FILE).exists(),
+        new_file: std::fs::read_to_string(project.path().join(NEW_FILE)).unwrap_or_default(),
     }
 }
 
@@ -220,7 +261,13 @@ fn the_answer_to_a_question_decides_what_the_model_does_next() {
         (vec![KeyCode::Esc], "Stopping here until you choose."),
     ] {
         let prompt = "Ask me which colour to use, then name it. Do not edit files.";
-        let seen = runtime().block_on(turn(prompt, model.clone(), keys));
+        let seen = runtime().block_on(turn(
+            prompt,
+            model.clone(),
+            default_interactive_rung(),
+            &[],
+            vec![keys],
+        ));
         let messages = seen.messages;
         assert_eq!(seen.cards.len(), 1, "{messages}");
         assert!(messages.contains(expected), "{messages}");
@@ -228,11 +275,9 @@ fn the_answer_to_a_question_decides_what_the_model_does_next() {
     }
 }
 
-/// Burin's own question before the first file change of a request that leaves
-/// open whether files may change.
-#[test]
-fn the_question_before_a_file_change_shows_its_choices_and_obeys_the_answer() {
-    let _process_lane = common::acquire_headless_process_lane();
+/// A replayed model that changes a file for a request that leaves open whether
+/// files may change.
+fn changes_a_file_unasked() -> Vec<Value> {
     let unclear = json!({
         "deliverable": "answer",
         "requires_workspace_write": false,
@@ -246,7 +291,7 @@ fn the_question_before_a_file_change_shows_its_choices_and_obeys_the_answer() {
         "verification_profile": "none",
         "verification_scope": []
     });
-    let model = vec![
+    vec![
         json!({
             "id": "task-intent", "scope": "burin.classify.task_intent", "consume": "sticky",
             "match": "*", "text": unclear.to_string()
@@ -258,12 +303,24 @@ fn the_question_before_a_file_change_shows_its_choices_and_obeys_the_answer() {
             }}]
         }),
         say("finish", "*", "Finished."),
-    ];
-    for (choice, changed_file) in [('1', true), ('2', false)] {
-        let keys = vec![KeyCode::Char(choice), KeyCode::Enter];
-        let seen = runtime().block_on(turn("A list of colours.", model.clone(), keys));
-        let question =
-            "Your message doesn't say whether files should change. May I change them?".to_string();
+    ]
+}
+
+/// Burin's own question before the first file change of a request that leaves
+/// open whether files may change.
+#[test]
+fn the_question_before_a_file_change_shows_its_choices_and_obeys_the_answer() {
+    let _process_lane = common::acquire_headless_process_lane();
+    let model = changes_a_file_unasked();
+    for (choice, changed_file) in [(1, true), (2, false)] {
+        let keys = choose(choice);
+        let seen = runtime().block_on(turn(
+            "A list of colours.",
+            model.clone(),
+            default_interactive_rung(),
+            &[],
+            vec![keys],
+        ));
         let choices = [
             "Change files",
             "Only answer",
@@ -271,14 +328,88 @@ fn the_question_before_a_file_change_shows_its_choices_and_obeys_the_answer() {
         ];
         assert_eq!(
             seen.cards,
-            [(question, choices.map(String::from).to_vec())],
+            [(QUESTION.into(), choices.map(String::from).to_vec())],
             "{}",
             seen.messages
         );
         assert_eq!(
-            seen.changed_file, changed_file,
+            !seen.new_file.is_empty(),
+            changed_file,
             "choice {choice}: {}",
             seen.messages
         );
     }
+}
+
+/// At a level that asks for each change, the card with the change is enough.
+#[test]
+fn the_question_before_a_file_change_is_answered_by_its_permission() {
+    let _process_lane = common::acquire_headless_process_lane();
+    // The first choice allows, the last one rejects.
+    for (choice, changed_file) in [(0, true), (2, false)] {
+        let seen = runtime().block_on(turn(
+            "A list of colours.",
+            changes_a_file_unasked(),
+            approval_rung_by_name("prompt").expect("the level that asks each time"),
+            &[],
+            vec![choose(choice)],
+        ));
+        assert_eq!(seen.cards.len(), 1, "{:?}", seen.cards);
+        assert!(seen.cards[0].0.contains("+red"), "{:?}", seen.cards);
+        assert_eq!(!seen.new_file.is_empty(), changed_file, "{}", seen.messages);
+    }
+}
+
+/// "Approve this path" is a yes for that change, not for another file. The next
+/// change to the same file brings no card, so the question comes.
+#[test]
+fn the_question_before_a_file_change_is_not_answered_for_another_file() {
+    let _process_lane = common::acquire_headless_process_lane();
+    let mut model = changes_a_file_unasked();
+    let last = model.pop().expect("the closing reply");
+    for (id, path, content) in [
+        ("other", "shapes.txt", "round\n"),
+        ("again", NEW_FILE, "blue\n"),
+    ] {
+        model.push(json!({
+            "id": id, "scope": "agent.main", "consume": "once", "match": "*",
+            "tool_calls": [{"name": "edit", "arguments": {
+                "action": "create", "path": path, "content": content
+            }}]
+        }));
+    }
+    model.push(last);
+    let seen = runtime().block_on(turn(
+        "A list of colours.",
+        model,
+        approval_rung_by_name("prompt").expect("the level that asks each time"),
+        &[],
+        vec![choose(1), choose(2), choose(2)],
+    ));
+    assert_eq!(seen.cards.len(), 3, "{:?}", seen.cards);
+    assert!(seen.cards[1].0.contains("+round"), "{:?}", seen.cards);
+    assert_eq!(seen.cards[2].0, QUESTION);
+    assert_eq!(seen.new_file, "red\n", "{}", seen.messages);
+    assert!(
+        !seen.messages.contains("Wrote shapes.txt"),
+        "{}",
+        seen.messages
+    );
+}
+
+/// The app answers for a file the person approved on another day, without a card.
+/// A message that leaves it open is then asked about.
+#[test]
+fn the_question_before_a_file_change_comes_for_a_remembered_file() {
+    let _process_lane = common::acquire_headless_process_lane();
+    let seen = runtime().block_on(turn(
+        "A list of colours.",
+        changes_a_file_unasked(),
+        approval_rung_by_name("prompt").expect("the level that asks each time"),
+        &[NEW_FILE],
+        vec![choose(2)],
+    ));
+    assert_eq!(seen.cards.len(), 1, "{:?}", seen.cards);
+    assert_eq!(seen.cards[0].0, QUESTION);
+    assert_eq!(seen.new_file, "", "{}", seen.messages);
 }
