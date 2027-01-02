@@ -1,0 +1,1 @@
+- Trusting your home folder, or a folder above it, covers only that folder. Burin asks about each project inside it.

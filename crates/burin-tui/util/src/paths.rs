@@ -65,6 +65,24 @@ pub fn burin_home() -> Option<PathBuf> {
     home_dir().map(|home| home.join(".burin"))
 }
 
+/// Folders that hold projects without being one: the temporary folder, home and
+/// every folder above it, Burin's own folder and the one around it. Looking
+/// upwards for a file's project ends here, and trust in one covers only itself.
+pub fn folders_that_are_no_project(
+    temporary: &Path,
+    home: &Path,
+    burin_home: &Path,
+) -> Vec<PathBuf> {
+    // Walk the physical parent chain even when HOME names a link.
+    let home = canonical_project_root(home);
+    let burin_home = canonical_project_root(burin_home);
+    [canonical_project_root(temporary), burin_home.clone()]
+        .into_iter()
+        .chain(burin_home.parent().map(Path::to_path_buf))
+        .chain(home.ancestors().map(Path::to_path_buf))
+        .collect()
+}
+
 /// The Burin-owned root for user-scoped learned agent context.
 ///
 /// Harn appends its own session-store layout beneath this root. Keeping the

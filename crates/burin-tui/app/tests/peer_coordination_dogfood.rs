@@ -221,10 +221,12 @@ fn run_agent_b_with_inactivity(
         .env("BURIN_AGENT_SURFACE", "headless")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // Provisions the workspace-trust ledger as well as BURIN_HOME. A turn that
-    // drives a mutating tool without it is denied inside the replayed turn, and
-    // the symptom reads as "the model never called the tool" (bc#6599).
-    common::with_hermetic_burin_home(&mut command, project);
+    // An ordinary checkout has its own trust decision. Putting Burin's home
+    // inside it would make the checkout a boundary that cannot grant trust.
+    let home = project.parent().unwrap().join("user");
+    command
+        .envs(common::burin_home_outside(&home, project, true))
+        .env("CARGO_HOME", home.join("cargo-home"));
     process_lane.apply_isolation(&mut command);
     let output = command.output().expect("spawn burin headless");
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -507,7 +509,7 @@ fn the_isolation_worktree_is_trusted_so_the_relocated_agent_can_work() {
 
     // The user trusts their own checkout. That is the precondition the grant
     // derives from, and without it the grant correctly refuses.
-    let home = common::provision_hermetic_burin_home(&root);
+    let home = parent.path().join("user/burin-home");
 
     seed_live_peer_lease(&root, "agent-A", &["src/foo.txt"]);
     let stop = Arc::new(AtomicBool::new(false));
