@@ -433,8 +433,6 @@ extension HarnHostServer {
         [
             "write_text": { params in self.handleFSWriteFile(params: params) },
             "compare_swap_text": { params in self.handleFSCompareSwapText(params: params) },
-            // The Mac review does not use this yet; an error for each edit would be noise.
-            "keep_for_review": { _ in .null },
             "delete": { params in self.handleWorkspaceDelete(params: params) },
             "move": { params in self.handleWorkspaceMove(params: params) },
             "create_directory": { params in self.handleWorkspaceCreateDirectory(params: params) },
@@ -451,6 +449,7 @@ extension HarnHostServer {
             "search": { params in self.handleWorkspaceSearch(params: params) },
             "validate_structured": { params in self.handleWorkspaceValidateStructured(params: params) },
             "invalidate_caches": { params in self.handleWorkspaceInvalidateCaches(params: params) },
+            "keep_for_review": { params in self.handleWorkspaceKeepForReview(params: params) },
             "service_status": { _ in self.handleWorkspaceServiceStatus() },
             "service_stop": { _ in await self.handleWorkspaceServiceStop() },
             "metadata_summary": { _ in self.handleWorkspaceMetadataSummary() }

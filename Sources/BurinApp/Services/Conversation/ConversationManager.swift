@@ -428,9 +428,11 @@ class ConversationManager: ObservableObject {
     }
 
     /// Stores the last set of file changes for undo support
-    var lastEditBatch: [FileEditRecord] = []
+    var lastEditBatch: [ChangedFile] = []
     /// Stores undone edits so /redo can re-apply them
-    var undoneEditBatch: [FileEditRecord] = []
+    var undoneEditBatch: [ChangedFile] = []
+    /// What `executionGeneration` was after the person pressed Stop. Any new run changes it.
+    var stoppedByPerson: UUID?
 
     /// User-defined rules injected into the system prompt (from Settings)
     @Published var userRules: String = "" {

@@ -16,6 +16,8 @@ class PendingEditsManager: ObservableObject {
 
     @Published var pendingEdits: [PendingEdit] = []
     @Published var reviewChangeset: HarnReviewChangeset?
+    /// Files of the last answer that the review can't take back.
+    @Published var otherPaths: [String] = []
 
     /// User preference for diff review style (inline vs modal)
     @Published var diffReviewStyle: DiffReviewStyle {
@@ -46,44 +48,33 @@ class PendingEditsManager: ObservableObject {
         writer: ProjectFile.Writer,
         existedBefore: Bool = true
     ) {
-        var edit = PendingEdit(
-            filePath: filePath,
-            oldContent: oldContent,
-            newContent: newContent,
-            toolName: toolName,
-            writer: writer,
-            existedBefore: existedBefore
-        )
-        edit.initializeHunkStatuses()
-        pendingEdits.append(edit)
+        add(PendingEdit(
+            filePath: filePath, oldContent: oldContent, newContent: newContent,
+            toolName: toolName, writer: writer, existedBefore: existedBefore
+        ))
     }
 
-    /// Record an agent edit that stays applied without a decision, so the
-    /// review surface lists it as accepted instead of holding it pending. Disk
-    /// already holds `newContent`; nothing is written and no review decision is
-    /// logged, because nobody made one.
-    func recordKeptEdit(
-        filePath: String,
-        oldContent: String,
-        newContent: String,
-        toolName: String,
-        writer: ProjectFile.Writer,
-        existedBefore: Bool = true
-    ) {
-        var edit = PendingEdit(
-            filePath: filePath,
-            oldContent: oldContent,
-            newContent: newContent,
-            toolName: toolName,
-            writer: writer,
-            existedBefore: existedBefore
-        )
-        edit.initializeHunkStatuses()
-        for index in edit.hunkStatuses.indices {
-            edit.hunkStatuses[index].status = .accepted
+    /// An edit that is `kept` stays applied without a decision, so the review
+    /// lists it as accepted. Disk already holds it; nothing is written and no
+    /// decision is logged, because nobody made one.
+    ///
+    /// Otherwise it joins an undecided edit of the same file that it continues.
+    func add(_ edit: PendingEdit, kept: Bool = false) {
+        var edit = edit
+        if !kept, let index = pendingEdits.firstIndex(where: {
+            $0.filePath == edit.filePath && $0.writer == edit.writer && $0.status == .pending
+                && !$0.isEdited && $0.change.leadsTo(edit.change)
+        }) {
+            let change = pendingEdits.remove(at: index).change.followed(by: edit.change)
+            guard !change.changesNothing else { return }
+            edit = PendingEdit(filePath: edit.filePath, change: change, writer: edit.writer)
         }
-        edit.status = .accepted
-        edit.keptWithoutReview = true
+        edit.initializeHunkStatuses()
+        if kept {
+            edit.status = .accepted
+            edit.setHunks(.accepted)
+            edit.keptWithoutReview = true
+        }
         pendingEdits.append(edit)
     }
 
@@ -96,18 +87,12 @@ class PendingEditsManager: ObservableObject {
 
     func acceptEdit(id: UUID) {
         guard let index = pendingEdits.firstIndex(where: { $0.id == id }) else { return }
-        for h in pendingEdits[index].hunkStatuses.indices {
-            pendingEdits[index].hunkStatuses[h].status = .accepted
-        }
-        resolveEdit(editIdx: index)
+        resolveEdit(editIdx: index, all: .accepted)
     }
 
     func rejectEdit(id: UUID) {
         guard let index = pendingEdits.firstIndex(where: { $0.id == id }) else { return }
-        for h in pendingEdits[index].hunkStatuses.indices {
-            pendingEdits[index].hunkStatuses[h].status = .rejected
-        }
-        resolveEdit(editIdx: index)
+        resolveEdit(editIdx: index, all: .rejected)
     }
 
     /// Accept a single hunk within a pending edit.
@@ -135,49 +120,52 @@ class PendingEditsManager: ObservableObject {
     }
 
     /// Single resolution path for every accept/reject trigger. Computes the
-    /// content the file should end up with, enforces that on disk (reverting or
-    /// removing as needed), updates the edit's status, and records the decision.
-    private func resolveEdit(editIdx: Int) {
-        let edit = pendingEdits[editIdx]
+    /// content the file should end up with, puts it on disk, updates the edit's
+    /// status, and records the decision. An edit whose file can't be changed
+    /// stays as it was, with the reason.
+    private func resolveEdit(editIdx: Int, all answer: PendingEditStatus? = nil) {
+        var edit = pendingEdits[editIdx]
+        if let answer { edit.setHunks(answer) }
         let total = edit.hunkStatuses.count
         let accepted = edit.acceptedHunkCount
 
-        let result: String
+        var result: String?
         let decision: ReviewDecisionLog.Decision
-        if total > 0 && accepted == 0 {
+        if answer == .rejected || (total > 0 && accepted == 0) {
             // A full reject wins even if the reviewer had hand-edited the draft.
-            result = edit.oldContent
+            result = edit.change.before
             decision = .rejected
         } else if edit.isEdited {
-            result = edit.contentToAccept
+            let isGone = edit.contentToAccept.isEmpty && (edit.change.before == nil || edit.change.after == nil)
+            result = isGone ? nil : edit.contentToAccept
             decision = .edited
         } else if accepted == total {
-            result = edit.newContent
             decision = .accepted
         } else {
             result = applyAcceptedHunks(edit: edit)
             decision = .partial
         }
 
-        // An empty target means "no file" when the edit created the file or is
-        // a deletion; an empty `write_file` to a pre-existing file is a genuine
-        // truncation and keeps the (empty) file.
-        let removeWhenEmpty = !edit.existedBefore || edit.toolName == "delete_file"
-        let applied = enforceDiskState(
-            filePath: edit.filePath,
-            desired: result,
-            removeWhenEmpty: removeWhenEmpty,
-            writer: edit.writer
-        )
-        pendingEdits[editIdx].status = (decision == .rejected || !applied) ? .rejected : .accepted
-
-        guard applied else {
-            for hunkIndex in pendingEdits[editIdx].hunkStatuses.indices {
-                pendingEdits[editIdx].hunkStatuses[hunkIndex].status = .rejected
+        do {
+            if decision == .rejected, !edit.change.hadText {
+                throw ReviewedFile.Refusal.notText(ReviewedFile.shown(edit.filePath, by: edit.writer))
             }
-            emitDecision(for: pendingEdits[editIdx], decision: .rejected)
+            // Accepting leaves the file as it is, whoever wrote to it since.
+            if decision != .accepted {
+                try ReviewedFile.replace(
+                    edit.change.after, with: result, at: edit.filePath, hasOtherChanges: edit.change.hasOtherChanges,
+                    permissions: decision == .rejected ? edit.change.permissions : nil, by: edit.writer
+                )
+            }
+        } catch {
+            pendingEdits[editIdx].setHunks(edit.status)
+            pendingEdits[editIdx].refusal = error.localizedDescription
+            BurinAccessibilityAnnouncementCenter.announce(error.localizedDescription)
             return
         }
+        edit.status = decision == .rejected ? .rejected : .accepted
+        edit.refusal = nil
+        pendingEdits[editIdx] = edit
         NotificationCenter.default.post(
             name: .agentFilesChanged,
             object: nil,
@@ -186,40 +174,9 @@ class PendingEditsManager: ObservableObject {
         emitDecision(for: edit, decision: decision)
     }
 
-    /// Make the file at `filePath` hold exactly `desired`. When `desired` is
-    /// empty and `removeWhenEmpty` is set (a rejected new file, or an accepted
-    /// deletion), the file is removed rather than left as empty content. Writes
-    /// are skipped when the file already matches `desired`, avoiding needless
-    /// mtime churn / watcher noise when an accepted edit already matches the
-    /// applied bytes.
-    @discardableResult
-    private func enforceDiskState(
-        filePath: String, desired: String, removeWhenEmpty: Bool, writer: ProjectFile.Writer
-    ) -> Bool {
-        let isRemoval = desired.isEmpty && removeWhenEmpty
-        do {
-            if case .assistant(let roots) = writer {
-                let place = try ToolPath(filePath, roots: roots)
-                if isRemoval {
-                    if try place.exists { try place.remove() }
-                } else if try place.read() != Data(desired.utf8) {
-                    try place.write(Data(desired.utf8))
-                }
-            } else if isRemoval {
-                guard FileManager.default.fileExists(atPath: filePath) else { return true }
-                try FileManager.default.removeItem(atPath: filePath)
-            } else if (try? String(contentsOfFile: filePath, encoding: .utf8)) != desired {
-                try ProjectFile.write(desired, to: filePath, by: writer)
-            }
-            return true
-        } catch {
-            return false
-        }
-    }
-
     private func emitDecision(for edit: PendingEdit, decision: ReviewDecisionLog.Decision) {
         let filePath = edit.filePath
-        let toolName = edit.toolName
+        let toolName = edit.change.toolName
         let tally = ReviewDecisionLog.HunkTally(
             accepted: edit.acceptedHunkCount,
             rejected: edit.rejectedHunkCount,
@@ -330,13 +287,15 @@ class PendingEditsManager: ObservableObject {
     }
 
     func rejectAll() {
-        for edit in pendingEdits where edit.status == .pending {
+        // Newest first, so that each leaves what the one before it left.
+        for edit in pendingEdits.reversed() where edit.status == .pending {
             rejectEdit(id: edit.id)
         }
     }
 
+    /// An edit that was refused goes too: its reason was on screen.
     func clearResolved() {
-        pendingEdits.removeAll { $0.status != .pending }
+        pendingEdits.removeAll { $0.status != .pending || $0.refusal != nil }
     }
 
     func beginReviewTurn() {

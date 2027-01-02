@@ -3965,3 +3965,6 @@
 "%@ was not opened" = "%1$@ não foi aberto";
 "It is in no open project. Open its folder first with File > Open Folder..." = "Ele não está em nenhum projeto aberto. Primeiro abra a pasta dele em Arquivo > Abrir pasta...";
 "Choose another name or folder, or cancel and save that file first." = "Escolha outro nome ou pasta, ou cancele e salve esse arquivo primeiro.";
+"%@ has changed since. It was left alone." = "%1$@ mudou desde então. O arquivo foi deixado como está.";
+"%@ is not text. It was left alone." = "%1$@ não é um arquivo de texto. Ele foi deixado como está.";
+"Other files changed too: %@" = "Outros arquivos também mudaram: %1$@";

@@ -138,10 +138,12 @@ extension CoreToolExecutor {
     private func persistFile(path: String, place: ToolPath, content: String, previous: Data?) throws -> String {
         let written = try place.write(Data(content.utf8))
         let lineCount = OutputManager.lineCount(content)
-        record(ChangedFile(
-            path: path, toolName: "write_file", summary: "\(lineCount) lines written",
-            oldContent: Self.text(previous), newContent: content, existedBefore: previous != nil
-        ), at: place)
+        var change = ChangedFile(
+            path: path, fullPath: place.full, toolName: "write_file", summary: "\(lineCount) lines written",
+            oldContent: previous.flatMap(Self.text) ?? "", newContent: content, existedBefore: previous != nil
+        )
+        change.hadText = previous.map { Self.text($0) != nil } ?? true
+        record(change, at: place)
         return "Wrote \(lineCount) lines to \(path)\(written.note)"
     }
 
@@ -150,8 +152,50 @@ extension CoreToolExecutor {
         InvalidationCascade.invalidateCaches(path: place.full, projectRoot: projectRoot)
     }
 
-    private static func text(_ data: Data?) -> String {
-        data.flatMap { String(bytes: $0, encoding: .utf8) } ?? ""
+    /// Nil when the text would not give back the same bytes.
+    private static func text(_ data: Data) -> String? {
+        let text = String(decoding: data, as: UTF8.self)
+        return Data(text.utf8) == data ? text : nil
+    }
+
+    // MARK: - For the review
+
+    /// Everything changed since this was last asked.
+    public func takeChanges() -> (changes: [ChangedFile], otherPaths: [String]) {
+        Self.fileMutationLock.withLock { _ in
+            defer { (reviewedChanges, otherChangedPaths) = (changedFiles.count, []) }
+            return (Array(changedFiles.dropFirst(reviewedChanges)), otherChangedPaths)
+        }
+    }
+
+    /// Harn says that it is about to change a file, or has just done so. The
+    /// app's own writes are in `changedFiles` already. This adds what a
+    /// formatter made of them, and the files that Harn wrote without the app.
+    public func keepForReview(_ path: String, written: Bool) {
+        Self.fileMutationLock.withLock { _ in
+            let place: ToolPath, now: Data?
+            do {
+                place = try ToolPath(path, roots: writableRoots)
+                now = try place.read()
+            } catch { return }
+            guard written else {
+                announcedFiles.updateValue(now, forKey: place.full)
+                return
+            }
+            let announced = announcedFiles.removeValue(forKey: place.full)
+            if let announced, announced == now { return }
+            guard let index = changedFiles.dropFirst(reviewedChanges).lastIndex(where: { $0.fullPath == place.full }) else {
+                if !otherChangedPaths.contains(path) { otherChangedPaths.append(path) }
+                return
+            }
+            let left = ChangedFile.bytes(changedFiles[index].after)
+            guard left != now else { return }
+            if let announced, announced == left, let text = now.flatMap(Self.text) {
+                changedFiles[index].newContent = text
+            } else {
+                changedFiles[index].hasOtherChanges = true
+            }
+        }
     }
 
     // MARK: - Delete
@@ -167,7 +211,8 @@ extension CoreToolExecutor {
             let place = try ToolPath(path, roots: writableRoots, action: "delete")
             guard try place.exists else { return ("File not found: \(path)", true) }
             // Nothing for a link or a folder, which have no text of their own.
-            let previous = (try? place.read()) ?? nil
+            let previous = ((try? place.read()) ?? nil).flatMap(Self.text)
+            let permissions = try? fm.attributesOfItem(atPath: place.full)[.posixPermissions] as? Int
             #if canImport(AppKit)
             // Recoverable in Finder. `trashHandler` lets tests stay out of the
             // real Trash.
@@ -183,10 +228,12 @@ extension CoreToolExecutor {
             try place.stash(in: trash, as: "\(Int(Date().timeIntervalSince1970))-\(name)")
             let summary = "moved to .burin/trash/", message = "Moved to .burin/trash/: \(path)"
             #endif
-            record(ChangedFile(
-                path: path, toolName: "delete_file", summary: summary,
-                oldContent: Self.text(previous), newContent: "", existedBefore: true
-            ), at: place)
+            var change = ChangedFile(
+                path: path, fullPath: place.full, toolName: "delete_file", summary: summary,
+                oldContent: previous ?? "", newContent: ""
+            )
+            (change.hadText, change.permissions) = (previous != nil, permissions)
+            record(change, at: place)
             return (message, false)
         } catch {
             return (BlockingPathComponentError.message(error, context: "Failed to delete \(path)"), true)

@@ -3965,3 +3965,6 @@
 "%@ was not opened" = "%1$@ は開かれませんでした";
 "It is in no open project. Open its folder first with File > Open Folder..." = "開いているプロジェクトに含まれていません。先に「ファイル」>「フォルダを開く...」でそのフォルダを開いてください。";
 "Choose another name or folder, or cancel and save that file first." = "別の名前またはフォルダを選ぶか、キャンセルして先にそのファイルを保存してください。";
+"%@ has changed since. It was left alone." = "%1$@ はその後変更されたため、そのままにしました。";
+"%@ is not text. It was left alone." = "%1$@ はテキストファイルではないため、そのままにしました。";
+"Other files changed too: %@" = "ほかのファイルも変更されました: %1$@";
