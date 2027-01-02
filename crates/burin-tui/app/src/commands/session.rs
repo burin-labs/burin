@@ -389,23 +389,12 @@ impl AppCommandContext<'_> {
                 burin_tui_util::localization::translate("Usage: /plan <task title>").to_string(),
             ));
         }
-        let session_id = self.app.session_id.clone().ok_or_else(|| {
-            burin_tui_util::localization::translate(
+        if self.app.session_id.is_none() {
+            return Err(burin_tui_util::localization::translate(
                 "No active session yet — engine still starting.",
             )
-            .to_string()
-        })?;
-        self.transport
-            .request(
-                burin_tui_protocol::method::SESSION_SET_MODE,
-                burin_tui_protocol::session_set_mode_params(&session_id, "plan"),
-            )
-            .map_err(|error| {
-                burin_tui_util::localized_format!(
-                    "failed to switch Harn session to plan mode: {error}",
-                    error = error
-                )
-            })?;
+            .to_string());
+        }
         self.app.runtime.set_mode(AgentMode::Plan);
         let prompt = format!(
             "Create a collaborative implementation plan for: {title}. Use emit_plan/update_plan so Harn emits the canonical revisioned plan document. Include concrete verification commands and end after the plan is ready for review; do not execute it."

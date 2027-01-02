@@ -21,6 +21,7 @@ pub use local::{
     path_approval_is_remembered_from_paths, remember_path_approval, run_approvals,
     run_permissions_with_evaluator, run_trust, session_command_rule, trust_state_sentence,
     workspace_is_untrusted_read_only, workspace_trust_pending, PermissionEvaluator,
+    READ_ONLY_UNTIL_TRUSTED,
 };
 
 /// The shared environment lock, so these tests exclude every other

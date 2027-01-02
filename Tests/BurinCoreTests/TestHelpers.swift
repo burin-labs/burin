@@ -13,7 +13,6 @@ final class MockAgentEnvironment: AgentEnvironment {
     // MutexBox so the class is genuinely (checked) Sendable under Swift 6,
     // matching the `NotebookAgentDelegate` idiom in production.
     private struct State {
-        var provider: LLMProviderInfo?
         var toolExecutor: CoreToolExecutor?
         var agentMode: AgentMode = .agent
         var hasProjectOpen: Bool = true
@@ -27,10 +26,6 @@ final class MockAgentEnvironment: AgentEnvironment {
     private let state: MutexBox<State>
     let projectRoot: String
 
-    var provider: LLMProviderInfo? {
-        get { state.withLock { $0.provider } }
-        set { state.withLock { $0.provider = newValue } }
-    }
     var toolExecutor: CoreToolExecutor? {
         get { state.withLock { $0.toolExecutor } }
         set { state.withLock { $0.toolExecutor = newValue } }

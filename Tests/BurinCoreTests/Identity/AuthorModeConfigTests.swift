@@ -65,6 +65,21 @@ final class AuthorModeConfigTests: XCTestCase {
         XCTAssertEqual(config.agent.login, "acme-bot[bot]")
     }
 
+    func testTheFolderNamesItsAgentOnceItIsTrusted() throws {
+        let named = AuthorModeConfig(
+            mode: .bot,
+            agent: AuthorAgentIdentity(name: "Acme Bot", email: "bot@acme.example", login: "acme-bot[bot]")
+        )
+        try AuthorModeConfigStore.save(named, projectRoot: root)
+
+        let before = AuthorModeConfigStore.forCommit(projectRoot: root)
+        XCTAssertEqual(before.mode, .bot, "the mode the person chose stays")
+        XCTAssertEqual(before.agent, .default)
+
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root)
+        XCTAssertEqual(AuthorModeConfigStore.forCommit(projectRoot: root), named)
+    }
+
     func testSaveThenLoadRoundTrips() throws {
         let config = AuthorModeConfig(mode: .bot)
         try AuthorModeConfigStore.save(config, projectRoot: root)

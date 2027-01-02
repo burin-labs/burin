@@ -123,7 +123,8 @@ extension NativeCodeEditorView.Coordinator {
         replacements: [String],
         endings: [(after: Int, selected: Int)] = []
     ) -> Bool {
-        let selectionRanges = selections ?? textView.burinSelectedRanges
+        let carets = textView.burinSelectedRanges
+        let selectionRanges = selections ?? carets
         guard let plan = NativeEditorSelectionEngine.replacementPlan(
             textLength: textView.textStorage?.length ?? 0,
             selections: selectionRanges,
@@ -141,7 +142,15 @@ extension NativeCodeEditorView.Coordinator {
             textView.replaceCharacters(in: operation.range, with: operation.string)
         }
         textView.setBurinSelectedRanges(plan.resultingSelections)
+        if carets.count > 1 {
+            severalCarets = .init(
+                isTyped: plan.operations.allSatisfy { $0.range.length == 0 && !$0.string.contains("\n") },
+                isDeleted: plan.operations.allSatisfy { $0.string.isEmpty },
+                before: carets, after: textView.burinSelectedRanges
+            )
+        }
         textView.didChangeText()
+        severalCarets = nil
         return true
     }
 

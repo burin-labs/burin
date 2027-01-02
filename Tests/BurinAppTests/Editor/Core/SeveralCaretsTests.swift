@@ -48,6 +48,81 @@ final class SeveralCaretsTests: XCTestCase {
         XCTAssertEqual(textView.string, key)
     }
 
+    /// The same keys make the same steps at one caret and at three, and every caret comes back.
+    func testAWordIsOneStepAtOneCaretAndAtSeveral() throws {
+        let start = "one\ntwo\nsix\n"
+        for places in [[3], [3, 7, 11]] {
+            try open(start, file: "a.swift")
+            document.undoManager.removeAllActions()
+            textView.setBurinSelectedRanges(places.map { NSRange(location: $0, length: 0) })
+            func text(_ added: String, oneLetterBack: String) -> String {
+                places.reversed().reduce(into: start) { text, place in
+                    text.insert(contentsOf: added, at: text.index(text.startIndex, offsetBy: place))
+                    text.insert(contentsOf: oneLetterBack, at: text.index(text.startIndex, offsetBy: place - 1))
+                }
+            }
+            var steps = [(text: start, carets: places)]
+            func step(_ keys: () throws -> Void, _ added: String, oneLetterBack: String = "") throws {
+                try keys()
+                XCTAssertEqual(textView.string, text(added, oneLetterBack: oneLetterBack))
+                steps.append((textView.string, carets))
+                XCTAssertEqual(carets.count, places.count, added)
+            }
+            func move(_ distance: Int) {
+                textView.setBurinSelectedRanges(textView.burinSelectedRanges.map { NSRange(location: $0.location + distance, length: 0) })
+            }
+            try step({ try press("abcd") }, "abcd")
+            try step({ for _ in 0..<3 { textView.deleteBackward(nil) } }, "a")
+            try step({ try press("(b)c") }, "a(b)c")
+            // To a letter before the word. Inside it, one caret goes on with the same step.
+            move(-"a(b)c".count - 1)
+            steps[steps.count - 1].carets = carets
+            try step({ try press("xy") }, "a(b)c", oneLetterBack: "xy")
+            XCTAssertEqual(document.content, textView.string)
+
+            for step in steps.dropLast().reversed() {
+                textView.undo(nil)
+                XCTAssertEqual(textView.string, step.text)
+                if places.count > 1 { XCTAssertEqual(carets, step.carets, step.text) }
+                XCTAssertEqual(textView.extraCarets.count, places.count - 1, step.text)
+            }
+            XCTAssertFalse(document.undoManager.canUndo)
+            for step in steps.dropFirst() {
+                textView.redo(nil)
+                XCTAssertEqual(textView.string, step.text)
+                XCTAssertEqual(textView.extraCarets.count, places.count - 1, step.text)
+            }
+            XCTAssertEqual(carets, steps.last?.carets)
+            try press("z")
+            textView.undo(nil)
+            XCTAssertEqual(textView.string, steps.last?.text, "typing after a redo is a step of its own")
+        }
+    }
+
+    func testUndoSelectsAgainWhatWasTypedOver() throws {
+        try open("foo one\nfoo two\n")
+        let words = [NSRange(location: 0, length: 3), NSRange(location: 8, length: 3)]
+        textView.setBurinSelectedRanges(words)
+        try press("bar")
+        textView.undo(nil)
+        XCTAssertEqual(textView.string, "foo one\nfoo two\n")
+        XCTAssertEqual(textView.burinSelectedRanges, words)
+    }
+
+    /// An agent's change in between is a step of its own, and undo keeps to the order.
+    func testAnOutsideChangeEndsTheWord() throws {
+        try open("one\ntwo\n")
+        textView.setBurinSelectedRanges([NSRange(location: 3, length: 0), NSRange(location: 7, length: 0)])
+        try press("a")
+        document.change(to: "new\n" + document.content, basedOn: document.content)
+        try press("b")
+        for expected in ["new\nonea\ntwoa\n", "onea\ntwoa\n", "one\ntwo\n"] {
+            textView.undo(nil)
+            XCTAssertEqual(textView.string, expected)
+        }
+        XCTAssertEqual(carets, [3, 7])
+    }
+
     func testCaretsAboveAndBelow() throws {
         try open("one\ntwo\nthree\n")
         textView.setSelectedRange(NSRange(location: 5, length: 0))
@@ -66,6 +141,18 @@ final class SeveralCaretsTests: XCTestCase {
         pasteboard.setString("-", forType: .string)
         XCTAssertEqual(textView.editorCoordinator?.pasteAtSelections(in: textView, from: pasteboard), true)
         XCTAssertEqual(textView.string, "oab1-ne\ntab2-wo\ntab3-hree\n")
+    }
+
+    func testACaretBelowDoesNotLandInsideAnEmoji() throws {
+        try open("abc\n😀c\n")
+        textView.setSelectedRange(NSRange(location: 1, length: 0))
+        perform(.addCursorBelow)
+        try press("x")
+        XCTAssertEqual(textView.string, "axbc\nx😀c\n")
+        textView.undo(nil)
+        XCTAssertEqual(textView.string, "abc\n😀c\n")
+        textView.setBurinSelectedRanges([NSRange(location: 2, length: 0), NSRange(location: NSNotFound, length: 5)])
+        XCTAssertEqual(carets, [2, 8], "a place past the end is the end")
     }
 
     /// A caret that has nothing to delete stays where it is.
@@ -320,6 +407,16 @@ final class SeveralCaretsTests: XCTestCase {
 
     private func type(_ letters: String) {
         for letter in letters { textView.insertText(String(letter), replacementRange: NSRange(location: NSNotFound, length: 0)) }
+    }
+
+    /// A key event for every letter.
+    private func press(_ letters: String) throws {
+        for letter in letters.map(String.init) {
+            textView.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: 0
+            )))
+        }
     }
 
     private func perform(_ action: KeybindingAction) {

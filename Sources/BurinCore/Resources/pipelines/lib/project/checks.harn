@@ -32,6 +32,7 @@ import {
   agent_memories_live_project_records,
   agent_memories_upsert,
 } from "../context/learned-context"
+import { host_folder_is_trusted } from "../host/folder-trust"
 import { project_package_scripts } from "../host/package-scripts"
 import { host_project_root, host_resolve_workspace_path } from "../host/workspace"
 import { framework_catalog } from "../lang/catalog"
@@ -516,10 +517,15 @@ pub fn project_check_candidates(
   const here = relative_origin(root, owner_root, "")
   let checks = memory_user_checks(records)
   let found: list<ProjectCheck> = []
-  for file in INSTRUCTION_FILES {
+  const instruction_files = if host_folder_is_trusted(harness.env, store_root) {
+    INSTRUCTION_FILES
+  } else {
+    []
+  }
+  for file in instruction_files {
     found = found + file_stated_checks(harness.fs, root, owner_root, file)
   }
-  for learned in learned_project_checks(pick(harness, ["fs", "workspace"]), root) {
+  for learned in learned_project_checks(pick(harness, ["env", "fs", "workspace"]), root) {
     found = found + [check(learned.intent, learned.command, "learned", learned.origin)]
   }
   checks = checks + found.map({ item -> item + {cwd: here} }).to_list()

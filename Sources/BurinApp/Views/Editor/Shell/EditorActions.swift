@@ -147,9 +147,10 @@ extension EditorView {
         }
         guard ensureDocumentLoaded(for: path) else { return }
 
-        // Close existing preview tab if different
+        // Close the last preview, unless it has edits or another half shows it.
         if let existing = previewTabPath, existing != path {
-            if openDocuments[existing]?.hasUnsavedChanges == true {
+            if openDocuments[existing]?.hasUnsavedChanges == true
+                || splitState.paneFiles.contains(where: { $0.key != splitState.focusedPane && $0.value == existing }) {
                 promotePreviewTab()
             } else {
                 removeClosedTab(path: existing)
