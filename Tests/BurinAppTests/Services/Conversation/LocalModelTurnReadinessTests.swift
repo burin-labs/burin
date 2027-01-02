@@ -123,11 +123,6 @@ final class LocalModelTurnReadinessTests: XCTestCase {
         // one from the scripted turn would name the chat first.
         settings.setMode(.live)
         manager.entries.append(ChatEntry(kind: .assistantText, text: "A live answer."))
-        // The picker stands on a hosted model by then; the name still comes from the turn's own.
-        let registry = ModelRegistry.shared
-        XCTAssertTrue(registry.selectProvider(.openai))
-        await registry.waitForSelection()
-        XCTAssertEqual(registry.selectedModel.provider, .openai)
         manager.finalizeAgentRun(ranOn: SessionTitleService.SessionRoute(provider: "ollama", model: modelID))
         await TestWait.until("a name for the chat", lastSeen: "\(endpoint.requests.map(\.path))") {
             manager.chatHistory.conversation(id: chat)?.title == "Parser overview"

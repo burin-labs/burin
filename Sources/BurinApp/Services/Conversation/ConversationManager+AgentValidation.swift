@@ -123,7 +123,7 @@ extension ConversationManager {
                 try? await Task.sleep(for: .seconds(1))
             }
             guard !Task.isCancelled else { return }
-            if let title = await SessionTitleService.generate(SessionTitleService.Request(
+            if let title = await self.requestChatName(SessionTitleService.Request(
                 projectRoot: projectRoot,
                 firstPrompt: openingMessage,
                 recon: recon,
