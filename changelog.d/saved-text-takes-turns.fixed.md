@@ -1,0 +1,1 @@
+- Programs that start together in a project take turns when they discard outdated saved text.
