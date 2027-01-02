@@ -11,43 +11,45 @@ import SwiftUI
 
 extension BackgroundTaskSidebarView {
 
+    /// Offers only what this task allows now. A finished task that kept no
+    /// transcript allows nothing, so it has no section.
     @ViewBuilder
     func controlsSection(for task: BackgroundTaskSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            sectionTitleText(String(localized: "Controls"))
-            FlowLayout(spacing: 8) {
-                workerControlButton(
-                    label: String(localized: "Cancel"),
-                    icon: "stop.circle.fill",
-                    tint: .red,
-                    enabled: task.canCancel
-                ) {
-                    pendingCancelConfirmation = task
+        if task.canCancel || task.isResumable || task.canRetask {
+            VStack(alignment: .leading, spacing: 6) {
+                sectionTitleText(String(localized: "Controls"))
+                FlowLayout(spacing: 8) {
+                    if task.canCancel {
+                        workerControlButton(
+                            label: String(localized: "Cancel"), icon: "stop.circle.fill", tint: .red
+                        ) {
+                            pendingCancelConfirmation = task
+                        }
+                    }
+                    if task.isResumable {
+                        workerControlButton(
+                            label: String(localized: "Continue\u{2026}"),
+                            icon: "arrow.uturn.right.circle.fill", tint: .accentColor
+                        ) {
+                            pendingDirectiveSheet = WorkerDirectiveSheetContext(task: task, kind: .continue)
+                        }
+                    }
+                    if task.canRetask {
+                        workerControlButton(
+                            label: String(localized: "Retask\u{2026}"), icon: "rectangle.split.3x1", tint: .accentColor
+                        ) {
+                            pendingDirectiveSheet = WorkerDirectiveSheetContext(task: task, kind: .retask)
+                        }
+                    }
                 }
 
-                workerControlButton(
-                    label: String(localized: "Continue\u{2026}"),
-                    icon: "arrow.uturn.right.circle.fill",
-                    tint: .accentColor,
-                    enabled: task.isResumable
-                ) {
-                    pendingDirectiveSheet = WorkerDirectiveSheetContext(task: task, kind: .continue)
-                }
-
-                workerControlButton(
-                    label: String(localized: "Retask\u{2026}"),
-                    icon: "rectangle.split.3x1",
-                    tint: .accentColor,
-                    enabled: task.canRetask
-                ) {
-                    pendingDirectiveSheet = WorkerDirectiveSheetContext(task: task, kind: .retask)
-                }
+                Text(task.canCancel
+                    ? String(localized: "Cancel stops this task at its next safe point.")
+                    : String(localized: "Continue gives this task another instruction. Retask starts a new task that knows what this one did."))
+                    .font(.burin(BurinFontSize.caption))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-
-            Text(controlsHint(for: task))
-                .font(.burin(BurinFontSize.caption))
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -118,22 +120,11 @@ extension BackgroundTaskSidebarView {
         }
     }
 
-    private func controlsHint(for task: BackgroundTaskSnapshot) -> String {
-        if task.canCancel {
-            return "Cancel stops the running pipeline at its next safe checkpoint. Continue and Retask are available once the worker reaches a terminal state."
-        }
-        if task.isResumable {
-            return "Continue resumes the worker with a follow-up instruction. Retask spawns a related child task that inherits this worker's context."
-        }
-        return "Lifecycle controls become available once the worker reports a terminal status (completed, failed, or cancelled)."
-    }
-
     @ViewBuilder
     private func workerControlButton(
         label: String,
         icon: String,
         tint: Color,
-        enabled: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -145,14 +136,12 @@ extension BackgroundTaskSidebarView {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(tint.opacity(enabled ? 0.12 : 0.04))
-            .foregroundColor(enabled ? tint : .secondary)
+            .background(tint.opacity(0.12))
+            .foregroundColor(tint)
             .continuousCornerRadius(BurinCornerRadius.sm)
         }
         .buttonStyle(.plain)
         .plainButtonHover()
-        .disabled(!enabled)
-        .help(enabled ? "" : "Unavailable for this worker's current status")
     }
 
     private func sectionTitleText(_ title: String) -> some View {

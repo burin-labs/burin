@@ -1,3 +1,6 @@
+import AppKit
+import SwiftUI
+import ViewInspector
 import XCTest
 import CollaborationEngine
 @testable import BurinApp
@@ -47,6 +50,68 @@ final class FlowSliceServiceTests: XCTestCase {
         XCTAssertEqual(service.selectedProposal?.state, .approved)
         XCTAssertEqual(service.selectedProposal?.approvalChain.last?.role, .human)
         XCTAssertEqual(service.selectedProposal?.approvalChain.last?.decision, .accepted)
+    }
+
+    func testOnlyProposalsWaitingForThisPersonArePending() async throws {
+        let hub = HarnFlowSliceHub()
+        let service = FlowSliceService(hub: hub)
+        service.configure(projectRoot: "/tmp/project")
+        for id in ["accept", "changes", "later", "open"] {
+            hub.emitProposed(makeProposal(id: id, projectRoot: "/tmp/project", updatedAt: "2026-04-27T12:00:00Z"))
+        }
+        await Task.yield()
+        await Task.yield()
+        XCTAssertEqual(service.pendingProposals.count, 4)
+
+        service.selectedSliceID = "accept"
+        service.submitAccept()
+        service.selectedSliceID = "changes"
+        service.requestChangesDraft = "Split this up."
+        service.submitRequestChanges()
+        service.selectedSliceID = "later"
+        service.submitDeferReview()
+
+        XCTAssertEqual(service.pendingProposals.map(\.id), ["open"])
+
+        // The tab sits in the "..." menu, which has to say that something waits.
+        let sidebar = ProjectSidebarView(
+            fileSystem: FileSystemModel(), selection: SelectedFile(), highlightedDirectoryPath: .constant(nil),
+            orchestratorStore: HarnOrchestratorSidebarStore(), proposalStore: WorkflowProposalSidebarStore(),
+            taskStore: BackgroundTaskStore(), crystallizationStore: CrystallizationInboxStore(),
+            sliceService: service, selectedTab: .constant(.files))
+        let texts = try sidebar.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        XCTAssertTrue(texts.contains("1"), "The button shows no count.")
+        XCTAssertTrue(texts.contains("Recorded changes (1)"))
+    }
+
+    /// The person must be able to reach every button, whatever width they chose.
+    func testAProposalFitsTheNarrowestSidebar() async throws {
+        let hub = HarnFlowSliceHub()
+        let service = FlowSliceService(hub: hub)
+        service.configure(projectRoot: "/tmp/project")
+        hub.emitProposed(makeProposal(
+            id: "s-1", projectRoot: "/tmp/project", updatedAt: "2026-04-27T12:00:00Z", conflicts: [makeConflict()]))
+        await Task.yield()
+        await Task.yield()
+        XCTAssertNotNil(service.selectedProposal)
+
+        let hosting = NSHostingView(rootView: FlowSliceView(service: service))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 220, height: 760),
+                              styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.contentView = nil }
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(hosting.fittingSize.width, 220)
+
+        // Accept is off, and both the page and VoiceOver say why.
+        let page = try FlowSliceView(service: service).inspect()
+        let reason = L10n.FlowSliceReview.conflictsBlockAcceptHint
+        XCTAssertNoThrow(try page.find(text: reason))
+        XCTAssertNoThrow(try page.find(text: "Conflicts: 1"), "The row must name what it counts.")
+        let accept = try page.find(viewWithAccessibilityIdentifier: "flow.accept")
+        XCTAssertTrue(accept.isDisabled())
+        XCTAssertEqual(try accept.accessibilityHint().string(), reason)
     }
 
     func testConfigureClearsPendingDecisionFromPreviousProject() async throws {
