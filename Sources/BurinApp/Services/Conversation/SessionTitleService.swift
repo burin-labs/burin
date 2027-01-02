@@ -37,10 +37,9 @@ enum SessionTitleService {
 
     /// The provider and model the session itself runs on.
     ///
-    /// The pipeline tries this route first when its provider has a credential
-    /// (`session_route_from_input` in `auto-model-ladder.harn`), so a session
-    /// keyed only for a provider the naming ladder does not list still gets a
-    /// name. The TUI sends the same two keys.
+    /// Without it, and without a local model, the pipeline asks nobody
+    /// (`auto-model-ladder.harn`). Names and notification summaries both send
+    /// it, here and in the TUI.
     struct SessionRoute: Equatable {
         let provider: String
         let model: String
@@ -55,6 +54,11 @@ enum SessionTitleService {
 
         init?(_ model: LLMModel) {
             self.init(provider: model.provider.harnName, model: model.id)
+        }
+
+        func add(to input: inout [String: HarnValue]) {
+            input["session_provider"] = .string(provider)
+            input["session_model"] = .string(model)
         }
     }
 
@@ -89,10 +93,7 @@ enum SessionTitleService {
             if let recon = recon?.trimmingCharacters(in: .whitespacesAndNewlines), !recon.isEmpty {
                 input["recon"] = .string(String(recon.prefix(maxContextCharacters)))
             }
-            if let sessionRoute {
-                input["session_provider"] = .string(sessionRoute.provider)
-                input["session_model"] = .string(sessionRoute.model)
-            }
+            sessionRoute?.add(to: &input)
             return input
         }
     }

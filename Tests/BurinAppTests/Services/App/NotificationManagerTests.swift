@@ -352,7 +352,8 @@ final class NotificationManagerTests: XCTestCase {
             projectRoot: "",
             sessionTitle: "session",
             detail: "did some work",
-            model: "auto"
+            model: "auto",
+            sessionRoute: nil
         )
         XCTAssertNil(headline)
     }

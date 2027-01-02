@@ -10,7 +10,11 @@ import { text_to_show } from "../lib/host/file-access"
 import { host_folder_trusted } from "../lib/host/process"
 import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
 import { host_project_root, host_resolve_workspace_path } from "../lib/host/workspace"
-import { AutoModelRoute, resolve_auto_model_route_live } from "../lib/runtime/auto-model-ladder"
+import {
+  AutoModelRoute,
+  cheap_cloud_route,
+  resolve_auto_model_route_live,
+} from "../lib/runtime/auto-model-ladder"
 import { FILE_BLURB_CALL_ROLE, with_call_role } from "../lib/runtime/call-roles"
 import { cached_structured_call } from "../lib/runtime/llm-caller"
 import { apply_model_role_defaults, apply_selected_model } from "../lib/runtime/model-selection"
@@ -794,6 +798,7 @@ pub fn fill_model_path_blurbs_with_route(
   const route = if model_enabled {
     route_override
       ?? resolve_auto_model_route_live(pick(harness, ["env", "llm"]), policy?.model)
+      ?? cheap_cloud_route(harness.llm)
   } else {
     nil
   }

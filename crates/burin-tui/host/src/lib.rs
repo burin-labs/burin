@@ -242,6 +242,12 @@ impl SelectedModel {
         (!self.provider.is_empty() && !self.model.is_empty())
             .then(|| format!("{}:{}", self.provider, self.model))
     }
+
+    /// Provider and model, or `None` while the chat has no model.
+    pub fn route(&self) -> Option<(String, String)> {
+        let (provider, model) = (self.provider.trim(), self.model.trim());
+        (!provider.is_empty() && !model.is_empty()).then(|| (provider.into(), model.into()))
+    }
 }
 
 #[derive(Debug)]

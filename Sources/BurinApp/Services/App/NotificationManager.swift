@@ -348,7 +348,8 @@ class NotificationManager: ObservableObject {
                 projectRoot: projectRoot,
                 sessionTitle: sessionTitle,
                 detail: detail,
-                model: model
+                model: model,
+                sessionRoute: SessionTitleService.SessionRoute(ModelRegistry.shared.selectedModel)
             )
         }
     ) {
