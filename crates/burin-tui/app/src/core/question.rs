@@ -61,9 +61,10 @@ impl App {
         let yes = texts("yes_options");
         let options: Vec<_> = texts("options")
             .into_iter()
-            .map(|option| ApprovalOption {
-                grants: yes.is_empty() || yes.contains(&option),
-                ..ApprovalOption::approve(option, option)
+            .map(|name| {
+                let mut option = ApprovalOption::approve(name, name);
+                option.grants = yes.is_empty() || yes.contains(&name);
+                option
             })
             .collect();
         let multiple = options.len() > 1 && args.get("multiple") == Some(&Value::Bool(true));
