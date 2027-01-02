@@ -127,7 +127,7 @@ final class FolderTrustTakenAwayTests: XCTestCase {
             if let files {
                 let host = HarnHostServer(
                     context: AgentContext(projectRoot: project.path, task: "test"),
-                    environment: IDEAgentEnvironment(projectRoot: project.path, toolExecutor: files, provider: nil),
+                    environment: IDEAgentEnvironment(projectRoot: project.path, toolExecutor: files),
                     delegate: MinimalAgentDelegate(), pipelineBridge: HarnPipelineBridge(agentDelegate: nil)
                 )
                 host.attach(to: bridge)

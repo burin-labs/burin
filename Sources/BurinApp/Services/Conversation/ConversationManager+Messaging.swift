@@ -16,10 +16,6 @@ extension ConversationManager {
         guard !admittingTurn, !isBeingDeleted else { return false }
         // The draft stays in the field until such a question is answered.
         if let question = pendingPlannerQuestion?.request, !question.yesOptions.isEmpty { return false }
-        if activeLocalAgentSession?.activeTaskID != nil,
-           !(isProcessing && runtimeState.activeExecutionState == .local) {
-            return false
-        }
         return !isProcessing || canSteerActiveRun
     }
 
@@ -90,11 +86,6 @@ extension ConversationManager {
         }
 
         if isProcessing, runtimeState.activeExecutionState == .localStarting {
-            return
-        }
-
-        if activeLocalAgentSession != nil {
-            sendMessageToAttachedLocalAgent(trimmed, displayText: displayText)
             return
         }
 
@@ -325,18 +316,6 @@ extension ConversationManager {
         if isProcessing { runtimeState.activeTranscriptHost?.requestTranscriptStop() }
         runtimeState.activeTranscriptHost = nil
         activeVMBridge?.cancel()
-        if let taskID = activeLocalAgentSession?.activeTaskID {
-            let client = activeLocalAgentSession?.client
-            Task {
-                try? await client?.cancelTask(
-                    taskID: taskID,
-                    reason: "User cancelled from Burin"
-                )
-            }
-        }
-        activeLocalAgentTaskMonitor?.cancel()
-        activeLocalAgentTaskMonitor = nil
-        activeLocalAgentSession?.activeTaskID = nil
         runtimeState.activeExecutionState = nil
         agentTask?.cancel()
         abandonTurnAdmission()
@@ -400,7 +379,6 @@ extension ConversationManager {
               !isBeingDeleted,
               pendingPlannerQuestion == nil,
               pendingChatDebugLaunch == nil,
-              activeLocalAgentSession == nil,
               !trimmed.isEmpty || !images.isEmpty,
               !trimmed.hasPrefix("/") else { return false }
         pendingImages = images

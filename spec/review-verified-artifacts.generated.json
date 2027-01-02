@@ -137,11 +137,6 @@
       "check": "headless-cli-reference"
     },
     {
-      "path": "editor-extension/src/generated/harn-agents-api/",
-      "generator": "scripts/check-harn-agents-sdk-drift.ts",
-      "check": "harn-agents-sdk-drift"
-    },
-    {
       "path": "scripts/config/provider-egress-allowlist.txt",
       "generator": "scripts/generate-provider-egress-allowlist.harn",
       "check": "provider-egress-allowlist"

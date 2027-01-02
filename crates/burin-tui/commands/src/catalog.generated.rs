@@ -110,16 +110,6 @@ pub(super) const COMMANDS: &[SlashCommand] = &[
         dispatch_class: CommandDispatchClass::InstantRead,
     },
     SlashCommand {
-        name: "/guard",
-        aliases: &[],
-        summary: "Manage prompt-injection guard mode and local guard models.",
-        category: CommandCategory::Runtime,
-        usage: "/guard",
-        status: CommandStatus::Supported,
-        status_note: None,
-        dispatch_class: CommandDispatchClass::InstantConfig,
-    },
-    SlashCommand {
         name: "/ollama",
         aliases: &[],
         summary: "Inspect or unload local Ollama models.",
@@ -857,16 +847,6 @@ pub(super) const COMMANDS: &[SlashCommand] = &[
         usage: "/side [turn] [title]",
         status: CommandStatus::Supported,
         status_note: None,
-        dispatch_class: CommandDispatchClass::ConversationMutating,
-    },
-    SlashCommand {
-        name: "/attach",
-        aliases: &[],
-        summary: "Inspect an Agents API server, or submit a task to it.",
-        category: CommandCategory::Integrations,
-        usage: "/attach [--url <url>] [--task <text>]",
-        status: CommandStatus::Partial,
-        status_note: Some("Inspect and submit tasks to a local server."),
         dispatch_class: CommandDispatchClass::ConversationMutating,
     },
     SlashCommand {

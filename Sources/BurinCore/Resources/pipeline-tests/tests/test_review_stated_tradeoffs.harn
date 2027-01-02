@@ -117,7 +117,6 @@ pipeline test_any_protected_change_keeps_a_policy_finding_blocking() {
 pipeline test_native_identity_and_permission_callers_keep_tradeoffs_blocking() {
   for path in [
     "Sources/BurinApp/Services/Security/ProtectedProfileReauthenticator.swift",
-    "Sources/BurinApp/Services/Conversation/ConversationManager+LocalAgentAttach.swift",
     "Sources/BurinApp/Services/Conversation/ConversationManager+HostCallbacks.swift",
     "Sources/BurinApp/Views/Settings/ProtectedProfileEditorView.swift",
     "Sources/BurinApp/Views/Settings/SettingsView+Permissions.swift",

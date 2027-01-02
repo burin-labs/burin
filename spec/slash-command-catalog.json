@@ -235,24 +235,6 @@
       "dispatch_class": "instant_read"
     },
     {
-      "name": "/guard",
-      "aliases": [],
-      "summary": "Manage prompt-injection guard mode and local guard models.",
-      "category": "runtime",
-      "surfaces": {
-        "tui": {
-          "status": "supported"
-        },
-        "ide": {
-          "status": "non_goal"
-        },
-        "headless": {
-          "status": "non_goal"
-        }
-      },
-      "dispatch_class": "instant_config"
-    },
-    {
       "name": "/ollama",
       "aliases": [],
       "summary": "Inspect or unload local Ollama models.",
@@ -1781,27 +1763,6 @@
         },
         "headless": {
           "status": "non_goal"
-        }
-      },
-      "dispatch_class": "conversation_mutating"
-    },
-    {
-      "name": "/attach",
-      "aliases": [],
-      "summary": "Inspect an Agents API server, or submit a task to it.",
-      "category": "integrations",
-      "usage": "/attach [--url <url>] [--task <text>]",
-      "surfaces": {
-        "tui": {
-          "status": "partial",
-          "note": "Inspect and submit tasks to a local server."
-        },
-        "ide": {
-          "status": "non_goal"
-        },
-        "headless": {
-          "status": "supported",
-          "command": "attach"
         }
       },
       "dispatch_class": "conversation_mutating"

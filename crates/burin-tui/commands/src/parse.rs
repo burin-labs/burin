@@ -189,7 +189,7 @@ mod tests {
 
     #[test]
     fn bug_regression_paths_and_quoted_regular_expressions_keep_their_backslashes() {
-        let parsed = parse(r#"/attach C:\Users\dev\image.png 'src\file.rs' "\d+\.rs""#).unwrap();
+        let parsed = parse(r#"/image C:\Users\dev\image.png 'src\file.rs' "\d+\.rs""#).unwrap();
         assert_eq!(
             parsed.args,
             [r"C:\Users\dev\image.png", r"src\file.rs", r"\d+\.rs"]

@@ -16,16 +16,13 @@ extension EditorView {
     func handleSelectedFileSelectionChange(from oldPath: String?, to newPath: String?) {
         guard oldPath != newPath else { return }
 
-        if suppressSelectionHistoryTracking {
-            suppressSelectionHistoryTracking = false
-        } else {
-            if navigationHistory.currentLocation?.filePath != newPath {
-                if let oldPath, navigationHistory.currentLocation?.filePath != oldPath {
-                    navigationHistory.push(NavigationLocation(filePath: oldPath, line: caret.line))
-                }
-                if let newPath {
-                    navigationHistory.push(NavigationLocation(filePath: newPath, line: nil))
-                }
+        // A step back or forward is the current location already.
+        if navigationHistory.currentLocation?.filePath != newPath, !services.selection.cameWithItsPane {
+            if let oldPath, navigationHistory.currentLocation?.filePath != oldPath {
+                navigationHistory.push(NavigationLocation(filePath: oldPath, line: caret.line))
+            }
+            if let newPath {
+                navigationHistory.push(NavigationLocation(filePath: newPath, line: nil))
             }
         }
 
@@ -110,11 +107,6 @@ extension EditorView {
         }
         .onWindowCommand(.openTrustRecords) { _ in
             openSidebar(.trust)
-        }
-        .onWindowCommand(.attachLocalAgentSessionToConversation) { notification in
-            guard let request = LocalAgentConversationAttachRequest(notification: notification) else { return }
-            showLLMPanel = true
-            Task { await conversation.attachLocalAgentSession(request) }
         }
     }
 

@@ -7,7 +7,7 @@ import {
 } from "../lib/context/path-blurbs"
 import { git_inventory } from "../lib/context/workspace-inventory"
 import { text_to_show } from "../lib/host/file-access"
-import { host_folder_trusted } from "../lib/host/process"
+import { host_folder_trusted } from "../lib/host/folder-trust"
 import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
 import { host_project_root, host_resolve_workspace_path } from "../lib/host/workspace"
 import { AutoModelRoute, resolve_auto_model_route_live } from "../lib/runtime/auto-model-ladder"

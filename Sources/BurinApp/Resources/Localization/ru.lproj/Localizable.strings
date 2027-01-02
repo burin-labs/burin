@@ -1,17 +1,18 @@
+"This link is for the local agent server, which Burin no longer has." = "Эта ссылка относится к локальному серверу агентов, которого в Burin больше нет.";
 "Trust this folder to use Git here." = "Чтобы использовать здесь Git, отметьте папку как доверенную.";
 "Trust this folder to run its code." = "Чтобы запускать код папки, отметьте её как доверенную.";
 "Burin stopped debugging because the folder is no longer trusted." = "Burin остановил отладку, потому что папка больше не является доверенной.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin остановил этот ответ, потому что папка больше не доверенная.";
 "The model returned no code for %@. Nothing was changed." = "Модель не вернула код для %@. Ничего не изменено.";
 "Burin could not edit %@. Nothing was changed." = "Burin не удалось изменить %@. Ничего не изменено.";
+"The model gave no answer. Nothing was reviewed." = "Модель не дала ответа. Ничего не проверено.";
+"Burin could not review these changes." = "Burin не удалось проверить эти изменения.";
+"Burin reviews up to %lld characters at a time. Not reviewed, or only in part: %@" = "Burin проверяет до %1$lld символов за раз. Не проверено или проверено частично: %2$@";
+"Burin stopped this review because the folder is no longer trusted." = "Burin остановил эту проверку, потому что папка больше не доверенная.";
 "Burin stopped this edit because the folder is no longer trusted." = "Burin остановил это изменение, потому что папка больше не доверенная.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Код в %@ изменился, пока Burin работал. Ничего не заменено.";
 "A server it started in the background may still be running." = "Сервер, запущенный в фоновом режиме, возможно, ещё работает.";
 "Code intelligence is off until you trust it." = "Помощь с кодом выключена, пока папка не отмечена как доверенная.";
-"local agent server" = "локального сервера агентов";
-"Using the token from %@. It is not saved." = "Используется токен из %1$@. Он не сохраняется.";
-"Burin could not check for a saved token. Nothing was changed." = "Burin не удалось проверить, сохранён ли токен. Ничего не изменено.";
-"Remove saved token" = "Удалить сохранённый токен";
 "Replace your saved %@ key?" = "Заменить сохранённый ключ %1$@?";
 "Burin could not check for a saved %@ key. Save this one anyway?" = "Burin не удалось проверить, сохранён ли ключ %1$@. Всё равно сохранить этот?";
 "A replaced key cannot be recovered from Burin." = "Заменённый ключ нельзя восстановить из Burin.";
@@ -282,7 +283,6 @@
 "AI-assisted project creation" = "Создание проекта с помощью ИИ";
 "API key provider" = "Поставщик API-ключа";
 "API keys" = "API-ключи";
-"API token" = "API-токен";
 "About" = "О программе";
 "About Burin Code" = "О Burin Code";
 "Accept" = "Принять";
@@ -428,9 +428,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "API-ключ Anthropic";
 "Any configured hosted model" = "Любая настроенная размещённая модель";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0, без ограничений. Локальный энкодер по желанию — загружается при установке, никогда не включается в поставку.";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0, без ограничений. Рекомендуемый вариант по умолчанию — без учётной записи и без проверки лицензии.";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0, без ограничений. Рекомендуемый вариант по умолчанию; без учётной записи и без проверки лицензии.";
 "App version" = "Версия приложения";
 "Appearance" = "Оформление";
 "Appearance mode" = "Режим оформления";
@@ -490,11 +487,6 @@
 "Atom A" = "Атом A";
 "Atom B" = "Атом B";
 "Attach an image or mention a file" = "Прикрепите изображение или укажите файл";
-"Attach session to conversation" = "Прикрепить сеанс к разговору";
-"Attach to Local Agent Server" = "Подключиться к локальному серверу агента";
-"Attach to Local Agent Server…" = "Подключиться к локальному серверу агента…";
-"Attach to a running burin serve instance to inspect sessions, events, and respond to permission requests as a peer client." = "Подключитесь к запущенному экземпляру burin serve, чтобы просматривать сеансы, события и отвечать на запросы разрешений как равноправный клиент.";
-"Attached session %@" = "Подключённый сеанс %1$@";
 "Attachment" = "Вложение";
 "Attachments" = "Вложения";
 "Attempt" = "Попытка";
@@ -817,12 +809,10 @@
 "Connect" = "Подключить";
 "Connect all" = "Подключить все";
 "Connect or run an MCP server, then refresh the catalog." = "Подключите или запустите MCP-сервер, затем обновите каталог.";
-"Connect to this Burin server?" = "Подключиться к этому серверу Burin?";
 "Connected" = "Подключено";
 "Connected as %@" = "Подключено как %1$@";
 "Connected locally" = "Подключено локально";
 "Connecting..." = "Подключение...";
-"Connecting…" = "Подключение…";
 "Connector bindings" = "Привязки коннекторов";
 "Connector health" = "Состояние коннектора";
 "Connectors" = "Коннекторы";
@@ -870,7 +860,6 @@
 "Copy as SVG" = "Копировать как SVG";
 "Copy atom id" = "Копировать ID атома";
 "Copy code" = "Копировать код";
-"Copy event JSON" = "Копировать JSON события";
 "Copy file path" = "Копировать путь к файлу";
 "Copy file reference" = "Копировать ссылку на файл";
 "Copy install command" = "Копировать команду установки";
@@ -879,7 +868,6 @@
 "Copy request ID %@" = "Копировать ID запроса %1$@";
 "Copy row" = "Копировать строку";
 "Copy run as JSON Lines" = "Копировать запуск как JSON Lines";
-"Copy session ID" = "Копировать ID сессии";
 "Cost" = "Стоимость";
 "Cost / 1,000" = "Стоимость / 1 000";
 "Cost budget" = "Бюджет расходов";
@@ -903,7 +891,6 @@
 "Could not read privacy choices. Model requests cannot start until the privacy settings are repaired." = "Не удалось прочитать настройки конфиденциальности. Запросы к модели не смогут запускаться, пока настройки конфиденциальности не будут исправлены.";
 "Could not read theme file: %@" = "Не удалось прочитать файл темы: %1$@";
 "Could not read working copy of file." = "Не удалось прочитать рабочую копию файла.";
-"Could not remove this window’s inputs from the attached session. Close that session on its server to revoke them." = "Не удалось удалить ввод этого окна из подключённой сессии. Закройте эту сессию на её сервере, чтобы отозвать их.";
 "Could not rename to \"%@\". An item with that name may already exist, or the location is not writable." = "Не удалось переименовать в \"%1$@\". Элемент с таким именем уже может существовать, либо в это расположение нельзя записывать.";
 "Could not resolve a GitHub origin repository for %@." = "Не удалось определить origin-репозиторий GitHub для %1$@.";
 "Could not save file caption settings. Check that your Burin settings file is writable." = "Не удалось сохранить настройки подписей файлов. Проверьте, что файл настроек Burin доступен для записи.";
@@ -1191,7 +1178,7 @@
 "Event" = "Событие";
 "Event %@" = "Событие %1$@";
 "Events" = "События";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Всё из Spotlight, плюс классификатор на устройстве, который оценивает недоверенный контент на предмет инъекций встроенной эвристикой. Помеченная оценка также блокирует атаки injection->write.";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "Всё из Spotlight, плюс проверка, которая ищет подозрительные формулировки во внешнем контенте. Если они найдены, агент должен также спрашивать перед изменением файлов. Она знает только распространённые фразы, поэтому может что-то пропустить.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Всё из Spotlight, плюс пометка недоверенного контента по каждой строке для максимально строгого фрейминга.";
 "Evidence" = "Доказательства";
 "Evidence gap, %@" = "Разрыв в доказательствах, %1$@";
@@ -1247,7 +1234,6 @@
 "Extend the column selection up" = "Расширить выделение столбца вверх";
 "Extending" = "Расширение";
 "Extensions" = "Расширения";
-"External (default)" = "Внешний (по умолчанию)";
 "External key" = "Внешний ключ";
 "Extra high" = "Очень высокий";
 "Failed" = "Не удалось";
@@ -1337,7 +1323,6 @@
 "Focus the AI Chat sidebar; your next chat submission becomes the debug task" = "Сфокусируйте боковую панель AI Chat; следующая отправка чата станет отладочной задачей";
 "Focus the chat" = "Сфокусировать чат";
 "Focus this editor pane" = "Сфокусировать эту панель редактора";
-"Focused session" = "Сфокусированная сессия";
 "Fold" = "Свернуть";
 "Fold %lld library frames" = "Свернуть кадры библиотеки (%1$lld)";
 "Fold lib/ and stdlib frames" = "Свернуть фреймы lib/ и stdlib";
@@ -1417,7 +1402,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "Управляется конфигурацией проекта; неявное кэширование контекста по умолчанию включено в регионе обслуживания.";
 "Graph diff" = "Граф diff";
 "Grounded read-only investigation" = "Основанное на фактах только для чтения исследование";
-"Prompt-injection protection models" = "Модели защиты от внедрения промптов";
 "HEAD" = "HEAD";
 "HTML body" = "Тело HTML";
 "HTTP" = "HTTP";
@@ -1442,7 +1426,6 @@
 "Harn probe did not emit a JSON result: %@" = "Проба Harn не вывела JSON-результат: %1$@";
 "Harn probe emitted an invalid JSON result: %@" = "Проба Harn вывела недопустимый JSON-результат: %1$@";
 "Harn probe failed with exit code %d: %@" = "Проба Harn завершилась с кодом %1$d: %2$@";
-"Harn runtime" = "Среда выполнения Harn";
 "Harn sessions live / total" = "Активные / всего сеансов Harn";
 "Harn skills" = "Навыки Harn";
 "Harn tests" = "Тесты Harn";
@@ -1465,8 +1448,6 @@
 "Hide the inline diff preview" = "Скрыть встроенный предварительный просмотр diff";
 "Hide the replacement field" = "Скрыть поле замены";
 "High" = "Высокий";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "Более высокая полнота, но доступ ограничен — нужен доступ к Hugging Face и HF_TOKEN.";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "Более высокая полнота, доступ ограничен доступом к Hugging Face и HF_TOKEN.";
 "Hints" = "Подсказки";
 "Home" = "Главная";
 "Home / panel" = "Главная / панель";
@@ -1509,7 +1490,6 @@
 "Imported from" = "Импортировано из";
 "In" = "В";
 "In merge queue" = "В очереди на слияние";
-"In-process" = "В процессе";
 "Inactive" = "Неактивно";
 "Inbox" = "Входящие";
 "Include a screenshot of this window" = "Включить снимок экрана этого окна";
@@ -1621,12 +1601,10 @@
 "Last 24h" = "Последние 24 ч";
 "Last 7 days" = "Последние 7 дней";
 "Last hour" = "Последний час";
-"Last refreshed" = "Последнее обновление";
 "Last scanned: %@" = "Последнее сканирование: %1$@";
 "Latest file" = "Последний файл";
 "Launch" = "Запустить";
 "Launch %@ debug session" = "Запустить сеанс отладки %1$@";
-"Launch harn serve api for the current project. The server survives IDE quit so long-running agent loops keep making progress." = "Запустите harn serve api для текущего проекта. Сервер продолжит работать после закрытия IDE, чтобы длительные циклы агента могли двигаться дальше.";
 "Launch: scripts/local-mlx-qwen36-27b.sh start (port 8002). Set BURIN_AUTO_START_MLX=1 to auto-launch on first chat." = "Запуск: scripts/local-mlx-qwen36-27b.sh start (port 8002). Установите BURIN_AUTO_START_MLX=1, чтобы автоматически запускать при первом чате.";
 "Layered Context Stack" = "Многоуровневый стек контекста";
 "Layers:" = "Слои:";
@@ -1668,7 +1646,6 @@
 "Loading execution evidence…" = "Загрузка доказательств выполнения…";
 "Loading fixes..." = "Загрузка исправлений...";
 "Loading folder contents" = "Загрузка содержимого папки";
-"Loading guard catalog" = "Загрузка каталога guard";
 "Loading marketplace…" = "Загрузка маркетплейса…";
 "Loading models…" = "Загрузка моделей…";
 "Loading pull requests..." = "Загрузка pull request'ов...";
@@ -1678,7 +1655,7 @@
 "Loading widget..." = "Загрузка виджета...";
 "Loading…" = "Загрузка…";
 "Local" = "Локально";
-"Local ML" = "Локальный ML";
+"Word check" = "Проверка слов";
 "Local bundle" = "Локальный пакет";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "Локальная конечная точка. В документации API не указаны хранение или контроль обучения, поскольку запрос не передаётся третьей стороне.";
 "Local history" = "Локальная история";
@@ -1701,7 +1678,6 @@
 "Manage Worktrees" = "Управление рабочими деревьями";
 "Manage Worktrees..." = "Управление рабочими деревьями...";
 "Manage personas..." = "Управление персонами...";
-"Chats don't use these models yet, so none can be installed here." = "Чаты пока не используют эти модели, поэтому установить их здесь нельзя.";
 "Manifest" = "Манифест";
 "Manifest default (%@)" = "Манифест по умолчанию (%1$@)";
 "Manifest file" = "Файл манифеста";
@@ -1814,7 +1790,6 @@
 "Needs setup" = "Требует настройки";
 "Needs setup." = "Требует настройки.";
 "Never" = "Никогда";
-"Never refreshed" = "Никогда не обновлялось";
 "New" = "Новое";
 "New Canvas" = "Новый Canvas";
 "New commits arrived. Check that your line comments are still on the right lines." = "Появились новые коммиты. Проверьте, что комментарии всё ещё стоят на нужных строках.";
@@ -1934,7 +1909,6 @@
 "No pending changes" = "Нет ожидающих изменений";
 "No pending fragments" = "Нет ожидающих фрагментов";
 "No pending handoffs" = "Нет ожидающих передач";
-"No pending permission requests." = "Нет ожидающих запросов на разрешение.";
 "No pending requests" = "Нет ожидающих запросов";
 "No personas available" = "Нет доступных персон.";
 "No problems found" = "Проблем не найдено";
@@ -1945,7 +1919,6 @@
 "No protected details saved" = "Защищённые данные не сохранены";
 "No pull requests" = "Нет запросов на слияние";
 "No queued keys" = "Нет ожидающих ключей";
-"No recent events." = "Нет недавних событий.";
 "No recorded model calls in this run." = "В этом запуске не зафиксировано вызовов модели.";
 "No recorded retry attempts." = "Не зафиксировано попыток повторного запроса.";
 "No recorded runs" = "Нет записанных запусков";
@@ -1962,7 +1935,6 @@
 "No saved inputs" = "Нет сохранённых вводов";
 "No secrets in this conversation" = "В этом разговоре нет секретов";
 "No sessions yet" = "Сеансов пока нет";
-"No sessions yet. Use burin attach or send a task from another client." = "Сеансов пока нет. Используйте burin attach или отправьте задачу из другого клиента.";
 "No settings found" = "Настройки не найдены";
 "No skills resolved. Install one above, or add a SKILL.md under .burin/skills/<name>/." = "Не удалось определить навыки. Установите один выше или добавьте SKILL.md в .burin/skills/<name>/.";
 "No slices to review" = "Нет фрагментов для проверки";
@@ -2082,7 +2054,6 @@
 "Open a side by side comparison for this conflict" = "Открыть сравнение рядом для этого конфликта";
 "Open a workspace before deploying." = "Откройте рабочую область перед развёртыванием.";
 "Open a workspace to see project-scoped rules." = "Откройте рабочую область, чтобы увидеть правила для проекта.";
-"Open agent attach…" = "Открыть подключение агента…";
 "Open agent pane from here" = "Открыть панель агента отсюда";
 "Open all search results in a multibuffer for batch editing" = "Открыть все результаты поиска в мультибуфере для пакетного редактирования";
 "Open another terminal tab" = "Открыть ещё одну вкладку терминала";
@@ -2175,7 +2146,6 @@
 "Opted out" = "Отказ от участия";
 "Optional" = "Необязательно";
 "Optional JSON input" = "Необязательный ввод JSON";
-"Optional bearer token" = "Необязательный bearer-токен";
 "Optional label" = "Необязательная метка";
 "Optional lists" = "Необязательные списки";
 "Optional reason — recorded in the worker's instruction history." = "Необязательная причина — записывается в историю инструкций воркера.";
@@ -2251,7 +2221,6 @@
 "Pending approval requests" = "Ожидающие запросы на утверждение";
 "Pending changes: %lld" = "Ожидающие изменения: %1$lld";
 "Pending comments: %lld" = "Ожидающие комментарии: %1$lld";
-"Pending permission requests" = "Ожидающие запросы разрешений";
 "Pending review" = "Ожидание проверки";
 "Per-model breakdown" = "Разбивка по моделям";
 "Per-run audit" = "Аудит по каждому запуску";
@@ -2339,7 +2308,6 @@
 "Prompts" = "Промпты";
 "Proposed" = "Предложено";
 "Protected personal details" = "Защищенные персональные данные";
-"Protocol" = "Протокол";
 "Provenance" = "Происхождение";
 "Provider" = "Провайдер";
 "Provider credential is available." = "Учетные данные провайдера доступны.";
@@ -2405,7 +2373,6 @@
 "Receipt (redacted)" = "Квитанция (скрыта)";
 "Receipts" = "Квитанции";
 "Recent Projects" = "Недавние проекты";
-"Recent events" = "Недавние события";
 "Recent files" = "Недавние файлы";
 "Recent projects" = "Недавние проекты";
 "Recently opened" = "Недавно открытые";
@@ -2842,7 +2809,6 @@
 "Send the selection to chat" = "Отправить выделение в чат";
 "Send this diagnostic to the AI assistant for a fix suggestion" = "Отправить эту диагностику ИИ-ассистенту, чтобы получить предложение по исправлению";
 "Send this suggested prompt to the agent" = "Отправить этот предложенный промпт агенту";
-"Server" = "Сервер";
 "Servers and toggles are saved to mcp.json." = "Серверы и переключатели сохраняются в mcp.json.";
 "Service command" = "Команда службы";
 "Service commands" = "Команды службы";
@@ -3025,7 +2991,6 @@
 "Start debugging" = "Начать отладку";
 "Start fresh" = "Начать заново";
 "Start local server" = "Запустить локальный сервер";
-"Start local server…" = "Запустить локальный сервер…";
 "Start on-device dictation" = "Начать диктовку на устройстве";
 "Start the local runtime for %@, then choose this model." = "Запустите локальную среду выполнения для %1$@, затем выберите эту модель.";
 "Start the orchestrator or load a workspace with registered manifest triggers." = "Запустите оркестратор или загрузите рабочее пространство с зарегистрированными триггерами манифеста.";
@@ -3048,10 +3013,8 @@
 "Steps" = "Шаги";
 "Steps: %lld" = "Шаги: %1$lld";
 "Stop" = "Остановить";
-"Stop %@. Active sessions will be terminated." = "Остановить %1$@. Активные сеансы будут завершены.";
 "Stop Generation" = "Остановить генерацию";
 "Stop highlighting this failure" = "Перестать подсвечивать эту ошибку";
-"Stop local server" = "Остановить локальный сервер";
 "Stop on entry" = "Останавливать при входе";
 "Stop on-device dictation" = "Остановить диктовку на устройстве";
 "Stop the current agent operation" = "Остановить текущее действие агента";
@@ -3569,7 +3532,6 @@
 "hint=%@" = "подсказка=%1$@";
 "host" = "хост";
 "http://127.0.0.1:8000" = "http://127.0.0.1:8000";
-"http://127.0.0.1:8787" = "http://127.0.0.1:8787";
 "http://localhost:4318" = "http://localhost:4318";
 "iPad companion" = "Приложение-компаньон для iPad";
 "id: %@" = "id: %1$@";
@@ -3579,8 +3541,6 @@
 "info" = "инфо";
 "install from lockfile" = "установить из lockfile";
 "installed" = "установлено";
-"installed, failed verification" = "установлено, проверка не пройдена";
-"installed, verified" = "установлено, проверка пройдена";
 "instructions from %@" = "инструкции от %1$@";
 "isolate per worktree" = "изолировать для каждого worktree";
 "kept" = "сохранено";
@@ -3612,7 +3572,6 @@
 "needs key" = "требуется ключ";
 "new value" = "новое значение";
 "not available" = "недоступно";
-"not installed" = "не установлено";
 "note" = "заметка";
 "note: %@" = "заметка: %1$@";
 "nothing new for %@" = "для %1$@ ничего нового";
@@ -3693,7 +3652,6 @@
 "via %@, %@" = "через %1$@, %2$@";
 "waiting for remote graph…" = "ожидание удалённого графа…";
 "warning" = "предупреждение";
-"workspace, %@" = "рабочая область, %1$@";
 "|" = "|";
 "~%lld min" = "~%1$lld мин";
 "~/.harn/keys/release-signer.pem.pub or signer fingerprint" = "~/.harn/keys/release-signer.pem.pub или отпечаток ключа подписанта";

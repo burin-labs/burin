@@ -102,6 +102,16 @@ public enum AuthorModeConfigStore {
         return parse(toml: source)
     }
 
+    /// The settings a commit uses. The folder names its agent once it is trusted.
+    public static func forCommit(projectRoot: String?) -> AuthorModeConfig {
+        let config = load(projectRoot: projectRoot)
+        guard let projectRoot,
+              WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot) else {
+            return AuthorModeConfig(mode: config.mode)
+        }
+        return config
+    }
+
     /// Persist the chosen `mode` (and any agent override) to the per-repo
     /// config, creating `.burin/` if needed. Throws on I/O failure so the
     /// UI can surface a save error.

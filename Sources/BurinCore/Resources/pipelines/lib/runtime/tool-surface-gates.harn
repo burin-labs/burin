@@ -124,16 +124,16 @@ pub fn product_gated_tool_names(
   harness: Harness,
   names: list,
   input: dict,
-  read_only: bool = false,
+  mode: string = "agent",
 ) -> list {
   const selected = workspace_gated_tool_names(
     with_computer_tools(harness, web_gated_tool_names(names, input)),
     input,
-    read_only,
+    mode,
     web_gated_tool_names(["web_search", "web_fetch"], input),
     assistant_workers_available(harness.runtime),
   )
-  if !read_only {
+  if mode != "ask" {
     return selected
   }
   const annotations = tool_annotations_registry()

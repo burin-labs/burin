@@ -308,7 +308,38 @@ final class TemplateDiscoveryTests: XCTestCase {
         XCTAssertEqual(directories.first?.1, ["internal/daemon/handlers/list.go"])
     }
 
-    func testDiscoverGeneratesCategoryAwareSourceTemplatesFromSmallDirectories() async {
+    func testExtractPlaceholdersReturnsSortedUniqueValues() {
+        let placeholders = TemplateDiscovery(projectRoot: NSTemporaryDirectory()).extractPlaceholders(from: """
+        func {name}() {
+            let x = {value}
+            print({value})
+        }
+        """)
+
+        XCTAssertEqual(placeholders, ["name", "value"])
+    }
+
+    func testTemplateChecksWaitForTrust() throws {
+        let projectRoot = NSTemporaryDirectory() + "template-discovery-trust-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: projectRoot, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: projectRoot) }
+        let discovery = TemplateDiscovery(projectRoot: projectRoot)
+        let library = TemplateLibrary(projectRoot: projectRoot)
+        try library.add(template: Template(
+            id: "sh-script", label: "Script", description: "", category: "script",
+            language: "sh", scope: .file, fileName: "sh-script.tmpl"
+        ), content: "echo {name}")
+        let scan = ScanResult.empty(projectRoot: projectRoot)
+
+        discovery.validateAllTemplates(library: library, scanResult: scan)
+        XCTAssertEqual(library.manifest.templates.map(\.compilable), [false])
+
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: projectRoot)
+        discovery.validateAllTemplates(library: library, scanResult: scan)
+        XCTAssertEqual(library.manifest.templates.map(\.compilable), [true])
+    }
+
+    func testDiscoverGeneratesCategoryAwareSourceTemplatesFromSmallDirectories() {
         let projectRoot = NSTemporaryDirectory() + "template-discovery-\(UUID().uuidString)"
         try? FileManager.default.createDirectory(atPath: projectRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: projectRoot) }
@@ -353,7 +384,7 @@ final class TemplateDiscoveryTests: XCTestCase {
         let library = TemplateLibrary(projectRoot: projectRoot)
         let discovery = TemplateDiscovery(projectRoot: projectRoot)
 
-        await discovery.discover(scanResult: scanResult, library: library, mode: .deterministicOnly)
+        discovery.discover(scanResult: scanResult, library: library)
 
         let match = library.bestMatch(
             language: "go",
@@ -366,7 +397,7 @@ final class TemplateDiscoveryTests: XCTestCase {
         XCTAssertEqual(match?.template.sampleFile, "internal/daemon/handlers/status.go")
     }
 
-    func testDiscoverSynthesizesMetadataBackedTestTemplateWhenNoExactTemplateExists() async throws {
+    func testDiscoverSynthesizesMetadataBackedTestTemplateWhenNoExactTemplateExists() throws {
         let projectRoot = NSTemporaryDirectory() + "template-discovery-metadata-\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: projectRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: projectRoot) }
@@ -413,7 +444,7 @@ final class TemplateDiscoveryTests: XCTestCase {
 
         let library = TemplateLibrary(projectRoot: projectRoot)
         let discovery = TemplateDiscovery(projectRoot: projectRoot)
-        await discovery.discover(scanResult: scanResult, library: library, mode: .deterministicOnly)
+        discovery.discover(scanResult: scanResult, library: library)
 
         let template = try XCTUnwrap(library.manifest.templates.first(where: { $0.id.contains("metadata") }))
         let content = try XCTUnwrap(library.get(id: template.id)?.content)

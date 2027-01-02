@@ -205,7 +205,7 @@ fn resolve_provider_tool_surface(
     harness,
     with_agent_dynamic_tools(harness, repo_agent_narrowed_tool_names(base_names, input), input),
     input,
-    mode == "ask",
+    mode,
   )
   const contracts = tool_contract_options_for_input(
     harness,
@@ -434,11 +434,7 @@ fn build_system_prompt_parts_for_turn(
     harness,
     FLOOR_LANE_GENERAL,
     floor_tool_surface_for_mode(harness, mode, agent_lane),
-    {
-      footer_lane: to_string(agent_lane?.lane ?? ""),
-      task: agent_lane?.task ?? "",
-      read_only: mode == "ask",
-    },
+    {footer_lane: to_string(agent_lane?.lane ?? ""), task: agent_lane?.task ?? "", mode: mode},
   )
   const preamble = join(
     [
@@ -744,12 +740,7 @@ fn build_loop_options(
       }
     if delegated_lane_kind == "" {
       model_policy = model_policy
-        + assistant_continuation_options(
-          harness,
-          input,
-          model_policy.post_turn_callback,
-          mode == "ask",
-        )
+        + assistant_continuation_options(harness, input, model_policy.post_turn_callback, mode)
     }
   }
   if mode == "plan" || mode == "architect" {

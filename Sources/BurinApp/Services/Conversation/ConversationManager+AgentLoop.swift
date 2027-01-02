@@ -5,7 +5,7 @@ import BurinCore
 private let agentLog = BurinLogger(subsystem: "com.burin.code", category: "AgentLoop")
 
 extension ConversationManager {
-    private func localAgentSessionStart() -> HarnSessionStart {
+    private func harnSessionStart() -> HarnSessionStart {
         if let fork = pendingSideChatFork { return .fork(fork) }
         if let representedSessionID { return .resume(representedSessionID) }
         return .new
@@ -41,7 +41,7 @@ extension ConversationManager {
         }
         let userContent = userEntry?.userTurnContent
         var promptMessageId = userEntry?.id.uuidString
-        var sessionStart = localAgentSessionStart()
+        var sessionStart = harnSessionStart()
         let historyContext = chatHistory.isFor(ownerRoot) ? chatHistory.bindingContext(for: savedChatID) : nil
         let modelRegistry = ModelRegistry.shared
         // The reply writes to the store, which a clean-up keeps for itself.
