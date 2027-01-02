@@ -115,6 +115,31 @@ final class TaskLinkTests: XCTestCase {
         assertBoxShows("Hi")
     }
 
+    func testCommandLKeepsWhatIsTyped() throws {
+        try openProject()
+        NotificationCenter.default.post(name: .focusAIChat, object: nil)
+        typeIntoTheBox("Hi")
+        assertBoxShows("Hi")
+        window.hosting.window?.makeFirstResponder(nil)
+        NotificationCenter.default.post(name: .focusAIChat, object: nil)
+        typeIntoTheBox(" there")
+        assertBoxShows("Hi there")
+    }
+
+    func testCommandLKeepsTheSelectionWhileTheBoxHasTheKeyboard() throws {
+        try openProject()
+        NotificationCenter.default.post(name: .focusAIChat, object: nil)
+        typeIntoTheBox("Hi there")
+        assertBoxShows("Hi there")
+        window.settle(1.5)
+        let field = try XCTUnwrap(window.hosting.window?.firstResponder as? NSTextView)
+        field.setSelectedRange(NSRange(location: 0, length: 2))
+        NotificationCenter.default.post(name: .focusAIChat, object: nil)
+        window.settle(0.5)
+        typeIntoTheBox("Hello")
+        assertBoxShows("Hello there")
+    }
+
     func testCommandLShowsAChatThatHasNoRoom() throws {
         try openProject()
         window.hosting.window?.setContentSize(MainWindowFramePolicy.minimumContentSize)

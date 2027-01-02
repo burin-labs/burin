@@ -102,7 +102,7 @@ final class EditorServices: ObservableObject {
 
     /// A text field selects its text when it gets the keyboard, and the first
     /// key would replace it all. Nothing to do if the box has the keyboard already.
-    private func putCaretAtEndOfMessageBox() {
+    func putCaretAtEndOfMessageBox() {
         messageBoxCaret = window?.publisher(for: \.firstResponder, options: .new)
             .compactMap { ($0 as? NSTextView).flatMap { $0.isFieldEditor ? $0 : nil } }
             .first()
