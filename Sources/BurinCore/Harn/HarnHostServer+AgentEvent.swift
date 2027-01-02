@@ -45,9 +45,12 @@ extension HarnHostServer {
             applyReviewActivity(event)
         case .progressReported:
             applyProgressReported(event)
+        case .turnPhaseChanged:
+            if case .turnPhaseChanged(let turn) = event.payload {
+                showTurnPhase(turn)
+            }
         // Diagnostics and presentation metadata: a purpose heading only groups
-        // tool calls, health is observational, and the IDE does not consume
-        // turn phases yet. None has an activity, ledger, or banner effect.
+        // tool calls and health is observational.
         case .codeLibrarianQueryNlFallback, .agentLoopStallWarning,
              .cacheHit, .cacheMiss, .semanticCacheHit, .semanticCacheMiss, .capabilityGap,
              .llmCallLog, .llmFallbackAttempt, .llmRoutingDecision, .llmShadowDiff, .providerUsage,
@@ -57,7 +60,7 @@ extension HarnHostServer {
              .loopControlDecision, .controlOutcome, .hostAttachment,
              .hostToolResult, .purposeLabel,
              .repairOutputContractApplied, .sessionClosed, .sessionHealth,
-             .toolFormatOverride, .turnPhaseChanged, .mcpNotification:
+             .toolFormatOverride, .mcpNotification:
             break
         case .typedCheckpoint:
             handleTypedCheckpoint(event)
@@ -71,6 +74,18 @@ extension HarnHostServer {
         default:
             break
         }
+    }
+
+    /// The status line may show a check in progress without revealing its draft.
+    private func showTurnPhase(_ turn: HarnAgentEventTurnPhaseChanged) {
+        let description: String
+        switch turn.phase {
+        case "generating": description = Self.turnRunningDescription
+        case "verifying": description = "Checking the answer..."
+        case "idle": description = "Waiting for a message"
+        default: return
+        }
+        pipelineBridge.pipelineDidProgress(description: description, current: nil, total: nil)
     }
 
     /// Projects an agent iteration's start or end onto the pipeline trace as

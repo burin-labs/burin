@@ -73,13 +73,29 @@ final class InferenceSpeedDisplayTests: XCTestCase {
             ]))
         }
 
+        let old = Date(timeIntervalSince1970: 0)
+        manager.agentProgress = AgentProgress(currentStep: 2, description: HarnHostServer.turnRunningDescription,
+                                              startTime: old, lastActivityAt: old)
         for stage in stages {
+            manager.agentProgress?.lastActivityAt = old
             send(stage)
             await withCheckedContinuation { continuation in
                 DispatchQueue.main.async { continuation.resume() }
             }
             let sample = try XCTUnwrap(manager.runtimeState.inferenceSpeed)
             XCTAssertEqual(sample.callId, "speed-call")
+            let progress = try XCTUnwrap(manager.agentProgress)
+            XCTAssertEqual(progress.currentStep, 2)
+            XCTAssertEqual(progress.startTime, old)
+            if !stage.final {
+                XCTAssertGreaterThan(progress.lastActivityAt, old)
+                XCTAssertEqual(progress.description, "Writing an answer...")
+                send(stage)
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.main.async { continuation.resume() }
+                }
+                XCTAssertEqual(manager.agentProgress?.lastActivityAt, progress.lastActivityAt)
+            }
             let chip = InferenceSpeedChip(speed: sample, detail: detail)
             guard let expected = stage.label else {
                 XCTAssertThrowsError(try chip.inspect().find(ViewType.Text.self))
