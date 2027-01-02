@@ -65,11 +65,13 @@ struct SplitEditorView: View {
                     document: doc,
                     themeManager: themeManager,
                     filePath: path,
+                    pane: splitState.editorPane(paneID),
                     selection: isFocused ? selection : nil,
                     onNavigate: onNavigate,
                     onFixWithAI: onFixWithAI,
                     isFocusedPane: isFocused,
-                    onFocus: { if splitState.focusedPane != paneID { splitState.focusedPane = paneID } }
+                    onFocus: { if splitState.focusedPane != paneID { splitState.focusedPane = paneID } },
+                    foldingState: CodeFoldingState(doc.places.place(in: splitState.editorPane(paneID), for: doc.content))
                 )
                 .background(themeManager.colors.editorBackground)
                 .id("\(paneID.id)-\(path)")
