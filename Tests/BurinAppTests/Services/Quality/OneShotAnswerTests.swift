@@ -135,6 +135,23 @@ final class OneShotAnswerTests: XCTestCase {
         XCTAssertEqual(runs.count, 9)
     }
 
+    /// The pipeline decides from these whether the file is protected.
+    func testAnEditInAFolderOfTheProjectGetsTheProjectsRules() async throws {
+        try useStandInProgram()
+        setenv("BURIN_TEST_ANSWER", "marker-answer", 1)
+        for folder in [".burin", "team"] {
+            try FileManager.default.createDirectory(at: project.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        try write(
+            #"{"version": 1, "rules": [{"id": "marker-rule", "action": "deny", "match": {"path": "team/**"}}]}"#,
+            to: ".burin/permission-policy.json"
+        )
+        _ = try await ask(.inlineEdit, editing: "team/plan.txt")
+        let input = try XCTUnwrap(runs.last?.input)
+        XCTAssertTrue(input.contains("marker-rule"), input)
+        XCTAssertTrue(input.contains(#""filePath": "\#(project.path)/team/plan.txt""#), input)
+    }
+
     /// The person and the model both read which files are missing.
     func testAReviewOfTooMuchNamesWhatItLeftOut() async throws {
         try useStandInProgram()
@@ -187,13 +204,19 @@ final class OneShotAnswerTests: XCTestCase {
                 XCTAssertFalse(sent.contains("marker-secret"), what)
                 XCTAssertEqual(sent.contains(#""high""#), provider == .groq, "\(what): the effort chosen by hand")
             }
+            let before = try requests()
+            let (shown, said) = try await ask(.inlineEdit, editing: ".env")
+            XCTAssertEqual(try requests(), before, "an edit in a protected file")
+            XCTAssertNil(shown)
+            XCTAssertEqual(said.map(\.message), ["Burin could not edit .env. Nothing was changed."])
+            XCTAssertTrue(said.first?.detail?.contains("A path rule protects `.env`") == true, said.first?.detail ?? "no reason")
         }
     }
 
     // MARK: -
 
     /// What the person sees of an answer, and what they are told.
-    private func ask(_ feature: Feature) async throws -> (shown: String?, said: [AppNotification]) {
+    private func ask(_ feature: Feature, editing file: String = "open.txt") async throws -> (shown: String?, said: [AppNotification]) {
         let before = Set(NotificationManager.shared.notifications.map(\.id))
         let shown: String?
         switch feature {
@@ -216,7 +239,8 @@ final class OneShotAnswerTests: XCTestCase {
             let service = InlineEditService.shared
             service.requestEdit(
                 instruction: "Change it", selectedCode: "marker-changed",
-                filePath: project.appendingPathComponent("open.txt").path, selectionRange: NSRange(location: 0, length: 14)
+                filePath: project.appendingPathComponent(file).path, selectionRange: NSRange(location: 0, length: 14),
+                openProject: project.path
             )
             await TestWait.until("the edit's end") { !service.isProcessing }
             shown = service.pendingResult?.editedCode

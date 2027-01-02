@@ -9,15 +9,21 @@ import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspac
 import { code_review } from "../../pipelines/oneshot/code-review"
 import { inline_edit } from "../../pipelines/oneshot/inline-edit"
 import { pair_review } from "../../pipelines/oneshot/pair-review"
+import { sh } from "./repository_commit_checks_test_helpers"
 
 fn changed(path: string, line: string) -> string {
   return "diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+${line}\n"
 }
 
-/** What `run` asks the model for `input`. The host must get `answer` as the model gave it. */
-fn question(harness: Harness, root: string, input: dict, run: any, answer: string) -> dict {
+/** A file that got another name, and a changed line. */
+fn renamed(old: string, new: string, line: string) -> string {
+  return "diff --git a/${old} b/${new}\nsimilarity index 50%\nrename from ${old}\nrename to ${new}\n--- a/${old}\n+++ b/${new}\n@@ -1 +1 @@\n-${line}\n+${line}\n"
+}
+
+/** What one run sent to the model, what it gave the host, and why it stopped. */
+fn attempt(harness: Harness, root: string, input: dict, run: any, answer: string) -> dict {
   host_project_root_reset_cache()
-  const calls = with_capability_fixtures(
+  const done = with_capability_fixtures(
     harness.testing,
     [
       {
@@ -41,25 +47,41 @@ fn question(harness: Harness, root: string, input: dict, run: any, answer: strin
         harness.llm,
         [llm_text(answer)],
         { _ ->
-          run(harness)
+          const end = try {
+            run(harness)
+          }
           const results = harness.testing.calls().filter(
             { call -> call?.operation == "set_result" },
           )
+            .map({ call -> call?.params?.text })
             .to_list()
-          assert_eq(len(results), 1, "one result")
-          assert_eq(results[0]?.params?.text, answer, "the host gets what the model said")
-          return llm_calls(harness.llm)
+          return {
+            calls: llm_calls(harness.llm),
+            results: results,
+            error: is_err(end) ? to_string(unwrap_err(end)) : "",
+          }
         },
       )
     },
   )
   host_project_root_reset_cache()
-  assert_eq(len(calls), 1, "one question")
-  return calls[0]
+  return done
+}
+
+/** What `run` asks the model for `input`. The host must get `answer` as the model gave it. */
+fn question(harness: Harness, root: string, input: dict, run: any, answer: string) -> dict {
+  const done = attempt(harness, root, {filePath: path_join(root, "open.txt")} + input, run, answer)
+  assert_eq(done.error, "", "it runs to its end")
+  assert_eq(done.results, [answer], "the host gets what the model said")
+  assert_eq(len(done.calls), 1, "one question")
+  return done.calls[0]
 }
 
 pipeline test_every_one_shot_question_carries_what_it_is_about(harness: Harness) {
   const diff = changed("marker-open.txt", "marker-diff") + changed(".env", "marker-secret")
+    + renamed(".env.local", "marker-new.txt", "marker-secret")
+    + renamed("marker-old.txt", ".env.test", "marker-secret")
+    + renamed("one.txt", "two.txt", "marker-moved")
   const cases = [
     {
       name: "inline edit",
@@ -81,13 +103,29 @@ pipeline test_every_one_shot_question_carries_what_it_is_about(harness: Harness)
         baseBranch: "marker-base",
         commitsAhead: "2",
       },
-      markers: ["marker-branch", "marker-base", "marker-open.txt", "marker-diff", "marker-note"],
+      markers: [
+        "marker-branch",
+        "marker-base",
+        "marker-open.txt",
+        "marker-diff",
+        "marker-new.txt",
+        "marker-old.txt",
+        "marker-moved",
+        "marker-note",
+      ],
     },
     {
       name: "pair review",
       run: pair_review,
       input: {diff: diff, note: "marker-note"},
-      markers: ["marker-open.txt", "marker-diff", "marker-note"],
+      markers: [
+        "marker-open.txt",
+        "marker-diff",
+        "marker-new.txt",
+        "marker-old.txt",
+        "marker-moved",
+        "marker-note",
+      ],
     },
   ]
   with_temp_dir(
@@ -108,6 +146,50 @@ pipeline test_every_one_shot_question_carries_what_it_is_about(harness: Harness)
         question(harness, root, item.input, item.run, "")
       }
       assert_eq(wrong, [], "each question carries its content and nothing protected")
+    },
+  )
+}
+
+pipeline test_an_inline_edit_sends_nothing_from_a_protected_file(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      for name in [".env", "open.txt"] {
+        harness.fs.write_text(path_join(root, name), "marker-code\n")
+      }
+      harness.fs.mkdir(path_join(root, "team"))
+      harness.fs.write_text(path_join(root, "team/plan.txt"), "marker-code\n")
+      sh(harness, root, "ln -s .env link.txt && ln -s open.txt open-link.txt")
+      const policy = {rules: [{id: "team", action: "deny", match: {path: "team/**"}}]}
+      for item in [
+        {file: ".env", says: "A path rule protects `.env`"},
+        {file: "link.txt", says: "A path rule protects `link.txt`"},
+        {file: "team/plan.txt", says: "A path rule protects `plan.txt`"},
+        {file: "", says: "couldn't be checked"},
+        {file: "open.txt", says: ""},
+        {file: "open-link.txt", says: ""},
+      ] {
+        const done = attempt(
+          harness,
+          root,
+          {
+            approval_policy: policy,
+            fileName: basename(item.file),
+            filePath: item.file == "" ? "" : path_join(root, item.file),
+            instruction: "change it",
+            selectedCode: "marker-code",
+          },
+          inline_edit,
+          "answer",
+        )
+        const open = item.says == ""
+        assert_eq(len(done.calls), open ? 1 : 0, "${item.file}: questions to the model")
+        assert_eq(done.results, open ? ["answer"] : [], "${item.file}: what the host gets")
+        assert(
+          open ? done.error == "" : done.error.contains(item.says),
+          "${item.file}: ${done.error}",
+        )
+      }
     },
   )
 }

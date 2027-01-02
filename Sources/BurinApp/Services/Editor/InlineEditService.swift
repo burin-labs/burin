@@ -29,14 +29,16 @@ final class InlineEditService: ObservableObject {
         instruction: String,
         selectedCode: String,
         filePath: String,
-        selectionRange: NSRange
+        selectionRange: NSRange,
+        openProject: String?
     ) {
         isProcessing = true
         streamingPreview = ""
 
-        let fileName = URL(fileURLWithPath: filePath).lastPathComponent
-        let projectRoot = URL(fileURLWithPath: filePath)
-            .deletingLastPathComponent().path
+        let file = URL(fileURLWithPath: filePath).standardizedFileURL
+        let fileName = file.lastPathComponent
+        // The project's path rules count from its own folder.
+        let folder = openProject.flatMap { file.path.hasPrefix($0 + "/") ? $0 : nil } ?? file.deletingLastPathComponent().path
 
         Task {
             do {
@@ -44,11 +46,12 @@ final class InlineEditService: ObservableObject {
                     "oneshot/inline-edit",
                     about: [
                         "fileName": .string(fileName),
+                        "filePath": .string(file.path),
                         "instruction": .string(instruction),
                         "selectedCode": .string(selectedCode)
                     ],
-                    in: projectRoot,
-                    project: WorkspaceTrustStore.shared.trustedProject(containing: projectRoot)
+                    in: folder,
+                    project: WorkspaceTrustStore.shared.trustedProject(containing: folder)
                 )
                 let cleaned = stripMarkdownFences(answer ?? "")
                 // Accepting an empty answer would delete the code.

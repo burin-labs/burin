@@ -218,7 +218,8 @@ struct CodeEditorView: View {
                                             instruction: instruction,
                                             selectedCode: code,
                                             filePath: path,
-                                            selectionRange: range
+                                            selectionRange: range,
+                                            openProject: projectWindow?.projectPath
                                         )
                                     }
                                 )

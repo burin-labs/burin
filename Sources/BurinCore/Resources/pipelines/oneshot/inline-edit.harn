@@ -1,3 +1,4 @@
+import { select_files_to_show } from "../lib/host/file-access"
 import "../lib/runtime/one-shot"
 
 /** Inline code editing. */
@@ -7,6 +8,15 @@ pub pipeline inline_edit(harness: Harness) {
   guard ctx else {
     pipeline_result(harness, "")
     return
+  }
+  // The lines come from the editor, so nothing else asks whether their file may be shown.
+  const path = to_string(ctx?.filePath ?? "")
+  const selection = select_files_to_show(harness, [path])
+  if path == "" || selection.unchecked {
+    throw "The path rules couldn't be checked, so no code was sent to a model."
+  }
+  if len(selection.withheld) > 0 {
+    throw "A path rule protects `${ctx?.fileName}`, so its code wasn't sent to a model."
   }
   const result: unknown = run_one_shot(
     harness,

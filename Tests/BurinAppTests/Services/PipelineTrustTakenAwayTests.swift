@@ -131,7 +131,7 @@ final class PipelineTrustTakenAwayTests: XCTestCase {
         let service = InlineEditService.shared
         service.requestEdit(
             instruction: "Remove it", selectedCode: "text", filePath: inside.appendingPathComponent(file).path,
-            selectionRange: NSRange(location: 0, length: 4)
+            selectionRange: NSRange(location: 0, length: 4), openProject: project.path
         )
         await expect("the edit starts") { self.programs(of: name).count == 2 }
         meanwhile()
