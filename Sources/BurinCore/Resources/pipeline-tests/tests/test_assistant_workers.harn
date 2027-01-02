@@ -1,5 +1,6 @@
 import { CapabilityFixture, with_capability_fixtures } from "std/testing"
 import { prompt_floor_segments } from "../../pipelines/lib/agent/prompt-floor"
+import { tool_names_for_mode } from "../../pipelines/lib/runtime/agent-loop"
 import {
   WORKER_TOOL_NAMES,
   WorkerRecord,
@@ -10,6 +11,7 @@ import {
   define_assistant_tools,
   workspace_gated_tool_names,
 } from "../../pipelines/lib/runtime/assistant"
+import { product_gated_tool_names } from "../../pipelines/lib/runtime/tool-surface-gates"
 
 const COORDINATOR_INPUT = {
   workspace: {mode: "assistant", projectToolsEnabled: true, root: "/work/app"},
@@ -408,7 +410,7 @@ pipeline test_continuation_is_a_daemon_only_for_a_coordinator(harness: Harness) 
 pipeline test_the_coordinator_surface_uses_workers_not_dispatch(harness: Harness) {
   const names = ["look", "edit", "run", "dispatch"]
   assert_eq(
-    workspace_gated_tool_names(names, COORDINATOR_INPUT, false, [], true),
+    workspace_gated_tool_names(names, COORDINATOR_INPUT, "agent", [], true),
     [
       "look",
       "edit",
@@ -423,12 +425,7 @@ pipeline test_the_coordinator_surface_uses_workers_not_dispatch(harness: Harness
     ],
   )
   assert_eq(
-    workspace_gated_tool_names(names, COORDINATOR_INPUT, true, [], true),
-    ["look", "edit", "run", "dispatch", "remember"],
-    "a read-only turn starts no workers",
-  )
-  assert_eq(
-    workspace_gated_tool_names(names, {workspace: {mode: "project"}}, false, [], true),
+    workspace_gated_tool_names(names, {workspace: {mode: "project"}}, "agent", [], true),
     names,
     "Agent mode keeps `dispatch` as its fanout",
   )
@@ -449,14 +446,17 @@ pipeline test_the_coordinator_surface_uses_workers_not_dispatch(harness: Harness
 
 /**
  * The persona, the tool definitions and the coordinator's idling follow whether
- * the gate offers the worker tools, not the mode name. A private workspace and
- * a read-only turn on a workers host get no worker guidance and no daemon.
+ * the gate offers the worker tools. A private workspace and every mode but
+ * Agent get no worker tools, no worker guidance and no daemon.
  */
 pipeline test_worker_guidance_follows_the_offered_tools(harness: Harness) {
   const private_input = {workspace: {mode: "assistant", projectToolsEnabled: false}}
   const cases = [
-    {name: "private workspace", input: private_input, read_only: false},
-    {name: "read-only turn", input: COORDINATOR_INPUT, read_only: true},
+    {name: "private workspace", input: private_input, mode: "agent"},
+    {name: "Ask", input: COORDINATOR_INPUT, mode: "ask"},
+    {name: "Plan", input: COORDINATOR_INPUT, mode: "plan"},
+    {name: "Architect", input: COORDINATOR_INPUT, mode: "architect"},
+    {name: "Review", input: COORDINATOR_INPUT, mode: "review"},
   ]
   for case in cases {
     const fixtures = [
@@ -467,25 +467,21 @@ pipeline test_worker_guidance_follows_the_offered_tools(harness: Harness) {
       harness.testing,
       fixtures,
       fn() { return {
-        floor: prompt_floor_segments(
+        floor: prompt_floor_segments(harness, "general", ["look"], pick(case, ["input", "mode"])),
+        continuation: assistant_continuation_options(harness, case.input, nil, case.mode),
+        gated: product_gated_tool_names(
           harness,
-          "general",
-          ["look"],
-          pick(case, ["input", "read_only"]),
-        ),
-        continuation: assistant_continuation_options(harness, case.input, nil, case.read_only),
-        gated: workspace_gated_tool_names(
-          ["look", "dispatch"],
+          tool_names_for_mode(case.mode),
           case.input,
-          case.read_only,
-          [],
-          true,
+          case.mode,
         ),
       } },
     )
     assert(!seen.floor.persona.contains("`start_worker`"), case.name + ": " + seen.floor.persona)
     assert_eq(seen.continuation, {}, case.name + " never idles as a coordinator")
-    assert(!seen.gated.contains("start_worker"), case.name + ": " + json_stringify(seen.gated))
+    for name in WORKER_TOOL_NAMES {
+      assert(!seen.gated.contains(name), case.name + ": " + json_stringify(seen.gated))
+    }
   }
 }
 

@@ -32,14 +32,12 @@ struct GutterStateParams {
     let showBlame: Bool
     let blameLines: [BlameLine]
     let diffHighlightLines: [Int: DiffLineHighlight]
-    let testLines: [Int: TestItem]
     let breakpointLines: Set<Int>
     let verifiedBreakpointLines: Set<Int>
     let currentExecutionLine: Int?
     let allowsBreakpointInteraction: Bool
     let breakpointSuppressionReason: String?
     let onFoldToggle: ((Int) -> Void)?
-    let onRunTest: ((TestItem) -> Void)?
     let onBreakpointToggle: ((Int) -> Void)?
 
     init(
@@ -50,14 +48,12 @@ struct GutterStateParams {
         showBlame: Bool,
         blameLines: [BlameLine],
         diffHighlightLines: [Int: DiffLineHighlight],
-        testLines: [Int: TestItem],
         breakpointLines: Set<Int>,
         verifiedBreakpointLines: Set<Int>,
         currentExecutionLine: Int?,
         allowsBreakpointInteraction: Bool = true,
         breakpointSuppressionReason: String? = nil,
         onFoldToggle: ((Int) -> Void)?,
-        onRunTest: ((TestItem) -> Void)?,
         onBreakpointToggle: ((Int) -> Void)?
     ) {
         self.diagnostics = diagnostics
@@ -67,14 +63,12 @@ struct GutterStateParams {
         self.showBlame = showBlame
         self.blameLines = blameLines
         self.diffHighlightLines = diffHighlightLines
-        self.testLines = testLines
         self.breakpointLines = breakpointLines
         self.verifiedBreakpointLines = verifiedBreakpointLines
         self.currentExecutionLine = currentExecutionLine
         self.allowsBreakpointInteraction = allowsBreakpointInteraction
         self.breakpointSuppressionReason = breakpointSuppressionReason
         self.onFoldToggle = onFoldToggle
-        self.onRunTest = onRunTest
         self.onBreakpointToggle = onBreakpointToggle
     }
 }
@@ -134,6 +128,8 @@ extension NativeCodeEditorView {
         private var keyboardRequests: AnyCancellable?
         /// While undo or redo, chosen in this editor, changes the document.
         var isGoingThroughHistory = false
+        /// While an edit at several carets goes to the document.
+        var severalCarets: DocumentHistory.SeveralCarets?
         /// While the text view takes a change made outside it.
         var isTakingOutsideChange = false
         var language: String = ""
@@ -147,7 +143,7 @@ extension NativeCodeEditorView {
         var foldedLines: Set<Int> = []
         var lastAppliedFoldedLines: Set<Int> = []
         var editorActionHandler: ((EditorAction) -> Void)?
-        var isFocusedPane = true
+        var isFocusedPane = false
         var onFocus: (() -> Void)?
         var breakpointCommandHandler: ((Int) -> Void)?
         let syntax: DocumentSyntax
@@ -218,6 +214,17 @@ extension NativeCodeEditorView {
         private nonisolated(unsafe) var boundsObserver: NSObjectProtocol?
         private nonisolated(unsafe) var frameObserver: NSObjectProtocol?
         nonisolated(unsafe) var notificationObservers: [NSObjectProtocol] = []
+        weak var codeDestination: CodeDestination?
+
+        func wasFocused() {
+            guard let textView else { return }
+            codeDestination?.use(textView)
+            // SwiftUI can give out the focus while it updates its views, when
+            // they may not be told of a change.
+            RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                MainActor.assumeIsolated { self?.onFocus?() }
+            }
+        }
 
         init(
             text: Binding<String>,
@@ -387,7 +394,6 @@ extension NativeCodeEditorView {
             gutterData.foldableLines = Set(params.foldRanges.map(\.startLine))
             gutterData.foldedLines = params.foldedLines
             gutterData.diffHighlightLines = params.diffHighlightLines
-            gutterData.testLines = params.testLines
             self.foldRanges = params.foldRanges
             self.foldedLines = params.foldedLines
 
@@ -402,7 +408,6 @@ extension NativeCodeEditorView {
             gutterView?.allowsBreakpointInteraction = params.allowsBreakpointInteraction
             gutterView?.breakpointSuppressionReason = params.breakpointSuppressionReason
             gutterView?.onFoldToggle = params.onFoldToggle
-            gutterView?.onRunTest = params.onRunTest
             gutterView?.onBreakpointToggle = params.onBreakpointToggle
             gutterView?.needsDisplay = true
 

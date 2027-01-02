@@ -10,10 +10,10 @@ import BurinCore
 extension ConversationManager {
     // MARK: - Agent run finalization
 
-    func finalizeAgentRun() {
+    func finalizeAgentRun(ranOn sessionRoute: SessionTitleService.SessionRoute? = nil) {
         finalizePlannerPlanIfNeeded()
         appendActivitySummaryIfNeeded()
-        generateConversationTitle()
+        generateConversationTitle(sessionRoute: sessionRoute)
         let (changes, others) = toolExecutor?.takeChanges() ?? ([], [])
         let files = changes.perFile()
         if !files.isEmpty { (lastEditBatch, undoneEditBatch) = (files, []) }
@@ -106,7 +106,7 @@ extension ConversationManager {
     /// was 40 characters or shorter, which is exactly the case where names
     /// collide: five sessions opened with "Complete task .../5001..5005" all
     /// took that branch and all came out near-identical (bc#6905).
-    private func generateConversationTitle() {
+    private func generateConversationTitle(sessionRoute: SessionTitleService.SessionRoute?) {
         guard let convId = savedChatID,
               let firstUserMsg = entries.first(where: { $0.kind == .userMessage })?.text else { return }
         let settings = SessionTitleSettings.load()
@@ -126,7 +126,6 @@ extension ConversationManager {
         titledConversationIDs.insert(convId)
 
         let projectRoot = projectRoot
-        let sessionRoute = SessionTitleService.SessionRoute(ModelRegistry.shared.selectedModel)
 
         Task { [weak self, projectRoot, openingMessage, recon, siblings, settings, sessionRoute, convId] in
             guard let self else { return }
@@ -150,7 +149,7 @@ extension ConversationManager {
                 try? await Task.sleep(for: .seconds(1))
             }
             guard !Task.isCancelled else { return }
-            if let title = await SessionTitleService.generate(SessionTitleService.Request(
+            if let title = await self.requestChatName(SessionTitleService.Request(
                 projectRoot: projectRoot,
                 firstPrompt: openingMessage,
                 recon: recon,

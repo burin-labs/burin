@@ -55,9 +55,9 @@ final class MenuCommandTests: XCTestCase {
 
         window.open("a.swift")
         NotificationCenter.default.post(name: .focusAIChat, object: nil)
-        // Nothing takes Plan Mode, and the others wait for the debugger.
+        // These wait for a recent project or the debugger.
         let waiting: Set = [
-            L10n.Menu.planMode, L10n.Menu.noRecentProjects, L10n.Debug.restart,
+            L10n.Menu.noRecentProjects, L10n.Debug.restart,
             "Continue", "Pause", "Step Over", "Step Into", "Step Out", "Stop"
         ]
         func dim() -> [String] {
@@ -68,7 +68,7 @@ final class MenuCommandTests: XCTestCase {
         XCTAssertEqual(missing, ["quickSteer"], "the palette leaves these out; only agent mode can steer")
 
         // Each half of a split editor can be searched, and one is enough.
-        let split = window.services.splitState
+        let split = window.services.selection.splitState
         NotificationCenter.default.post(name: .splitEditorRight, object: nil)
         TestWait.until("both halves") { window.textViews.count == 2 }
         split.closePane(split.focusedPane)

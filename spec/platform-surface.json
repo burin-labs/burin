@@ -131,7 +131,6 @@
         "crates/burin-tui/headless/src/cli.rs",
         "crates/burin-tui/headless/src/cli_forwarded.rs",
         "crates/burin-tui/headless/src/control_socket.rs",
-        "crates/burin-tui/headless/src/subcommands/agent_server/serve.rs",
         "crates/burin-tui/headless/src/surface_disposition.rs",
         "crates/burin-tui/input/src/defaults.rs",
         "crates/burin-tui/permissions/src/local.rs",

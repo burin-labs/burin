@@ -18,7 +18,7 @@ class ConversationManager: ObservableObject {
     let userDefaults: UserDefaults
     let workspaceTrustResolver: (String) -> WorkspaceTrustLevel
 
-    /// Tree-based conversation model supporting branching (retry creates siblings)
+    /// The entries of this chat.
     let tree = ConversationTree()
     /// Session-lived notice deduplication shared by every turn delegate.
     let guidanceNoticeTracker = GuidanceNoticeTracker()
@@ -58,7 +58,12 @@ class ConversationManager: ObservableObject {
     lazy var needsInputNotifier = NeedsInputNotifier(
         approvalObserver: approvalObserver,
         questionState: questionState,
-        projectRoot: { [weak self] in self?.projectRoot ?? "" }
+        projectRoot: { [weak self] in self?.projectRoot ?? "" },
+        sessionRoute: { [weak self] in
+            self?.currentHarnRegistrySessionId.flatMap {
+                SessionTitleService.SessionRoute(HarnSessionRegistry.shared.entry(id: $0))
+            }
+        }
     )
     /// Canonical tool-call transcript. Phase B7 (#346): the agent sidebar reads
     /// from this store instead of the legacy `ChatEntry` path for real Harn tool calls.
@@ -84,11 +89,7 @@ class ConversationManager: ObservableObject {
     var sessionGoalRun = ConversationManager.runSessionGoal
 
     var canSteerActiveRun: Bool {
-        guard isProcessing else { return false }
-        if let destination = runtimeState.activeExecutionState {
-            return destination == .local
-        }
-        return activeLocalAgentSession != nil
+        isProcessing && runtimeState.activeExecutionState == .local
     }
 
     var estimatedTokensUsed: Int {
@@ -165,6 +166,10 @@ class ConversationManager: ObservableObject {
     private(set) var requestModelWindowCompaction: Bool = false
     var pendingManualCompactionPolicy: ManualCompactionPolicy?
     var titledConversationIDs: Set<UUID> = []
+    /// Asks a model for a chat's name.
+    var requestChatName: @MainActor (SessionTitleService.Request) async -> String? = {
+        await SessionTitleService.generate($0)
+    }
 
     /// Settings > Developer > Debug mode. Reveals agent-facing content (internal
     /// pipeline steps, reminders injected into the model's context, skill
@@ -386,19 +391,11 @@ class ConversationManager: ObservableObject {
     var monitorDeliveryTask: Task<Void, Never>?
     let workspaceRuntime = HarnWorkspaceRuntime()
     var activeVMGeneration: UUID?
-    var activeLocalAgentSession: ActiveLocalAgentSessionHandle?
-    var activeLocalAgentAttachTask: Task<Void, Never>?
-    var activeLocalAgentStream: HarnAgentsTaskStreamBridge?
-    var activeLocalAgentHostServer: HarnHostServer?
-    var activeLocalAgentTaskMonitor: Task<Void, Never>?
 
     /// Set when the Harn pipeline explicitly publishes a final result.
     var pipelineDidSetResult: Bool = false
     /// Final result text published through `host.runtime.set_result`.
     var pipelineResultText: String?
-
-    /// When retrying, new nodes are appended as children of this parent (creating a sibling branch)
-    var currentRetryParentId: UUID?
 
     /// Internal for testability (accessed via @testable import in tests)
     var messageHistory: [[String: Any]] = []
@@ -609,24 +606,10 @@ class ConversationManager: ObservableObject {
         self.userRules = defaults.string(forKey: "burin_userRules") ?? ""
         self.worktreePerPane = defaults.bool(forKey: "burin_worktreePerPane")
         sessionInputs.onWindowClose = { [weak self] in self?.cancelCurrentOperation() }
-        sessionInputs.onReset = { [weak self] inputs in
-            guard let attached = self?.activeLocalAgentSession else { return }
-            Task { [weak controller = self?.sessionInputs] in
-                do {
-                    try await attached.client.synchronizeSessionInputs(inputs, sessionID: attached.sessionID)
-                } catch {
-                    controller?.notice = L10n.SessionInputs.remoteRemovalFailed
-                }
-            }
-        }
         sessionInputs.synchronize = { [weak self] inputs in
             guard let self else { return }
             do {
-                if let bridge = self.activeVMBridge {
-                    try await bridge.synchronizeSessionInputs(inputs)
-                } else if let attached = self.activeLocalAgentSession {
-                    try await attached.client.synchronizeSessionInputs(inputs, sessionID: attached.sessionID)
-                }
+                try await self.activeVMBridge?.synchronizeSessionInputs(inputs)
             } catch {
                 self.cancelCurrentOperation()
                 throw error
@@ -661,8 +644,6 @@ class ConversationManager: ObservableObject {
     deinit {
         notebookMilestoneTask?.cancel()
         monitorDeliveryTask?.cancel()
-        activeLocalAgentTaskMonitor?.cancel()
-        activeLocalAgentStream?.cancel()
         if let token = workerControlObserverToken {
             NotificationCenter.default.removeObserver(token)
         }

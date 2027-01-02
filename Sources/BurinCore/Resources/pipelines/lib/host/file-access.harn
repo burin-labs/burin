@@ -48,22 +48,24 @@ fn tool_rules(harness: Harness, tool_name: string) -> ToolRules {
   }
 }
 
-fn rule_action(runtime: HarnessRuntime, rules: ToolRules, arguments: dict) -> string {
+fn rule_decision(runtime: HarnessRuntime, rules: ToolRules, arguments: dict) -> dict {
   return try {
-    to_string(
-      runtime.evaluate_approval_policy(
-        rules.policy,
-        {
-          tool_name: rules.tool_name,
-          arguments: arguments,
-          tool_annotations: rules.annotations,
-          workspace_boundary: {root: rules.root},
-        },
-      ).action,
+    runtime.evaluate_approval_policy(
+      rules.policy,
+      {
+        tool_name: rules.tool_name,
+        arguments: arguments,
+        tool_annotations: rules.annotations,
+        workspace_boundary: {root: rules.root},
+      },
     )
   } catch {
-    UNCHECKED
+    {action: UNCHECKED}
   }
+}
+
+fn rule_action(runtime: HarnessRuntime, rules: ToolRules, arguments: dict) -> string {
+  return to_string(rule_decision(runtime, rules, arguments).action)
 }
 
 /**
@@ -73,6 +75,40 @@ fn rule_action(runtime: HarnessRuntime, rules: ToolRules, arguments: dict) -> st
  */
 pub fn path_rule_action(harness: Harness, tool_name: string, arguments: dict) -> string {
   return rule_action(harness.runtime, tool_rules(harness, tool_name), arguments)
+}
+
+/**
+ * Whether the person is about to see a card with this exact call: the rules
+ * leave it to them, and the app, which knows what it was told to remember,
+ * says that it will show one. An app that can't say so shows none.
+ */
+pub fn person_sees_card(
+  harness: Harness,
+  tool_name: string,
+  arguments: dict,
+  paths: list<string>,
+) -> bool {
+  const rules = tool_rules(harness, tool_name)
+  const decision = rule_decision(harness.runtime, rules, arguments)
+  if decision.action != "ask" {
+    return false
+  }
+  // The shape of the permission request that would follow.
+  const request = {
+    toolCall: {
+      title: tool_name,
+      rawInput: arguments,
+      locations: paths.map({ path -> {path: path} }),
+      _meta: {
+        harn: {toolName: tool_name, toolAnnotations: rules.annotations, policyDecision: decision},
+      },
+    },
+  }
+  return try {
+    host_call("permission.shows_card", request) == true
+  } catch {
+    false
+  }
 }
 
 /** A project path as written, without links followed. Nil means outside the project. */
@@ -249,6 +285,8 @@ const OWN_PROJECTS: dict<string, int> = {
   "demo-projects": 2,
   // Where the assistant works when no project is open.
   "assistant-workspace": 1,
+  // The copy a recorded run or a replay works in: seeds/<name>/workspace.
+  studio: 4,
 }
 
 /**
@@ -322,6 +360,7 @@ fn own_places(harness: Harness) -> OwnPlaces {
   const parts = (inner ?? "").split("/")
   const depth = OWN_PROJECTS[parts[0]]
   const kept = depth != nil && len(parts) >= depth && !(parts[depth - 1] ?? ".").starts_with(".")
+    && (parts[0] != "studio" || parts[1] == "seeds")
   return {folder: own, closed: [place(settings)], root: root, project: kept ? root : nil}
 }
 

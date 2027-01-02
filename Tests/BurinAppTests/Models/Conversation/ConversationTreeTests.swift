@@ -39,29 +39,6 @@ final class ConversationTreeTests: XCTestCase {
         XCTAssertEqual(path[2].entry.text, "How are you?")
     }
 
-    // MARK: - testSwitchBranch
-
-    func testSwitchBranch() {
-        let user = makeEntry(kind: .userMessage, text: "Hello")
-        let userId = tree.append(entry: user, parentId: nil)
-
-        let a1 = makeEntry(kind: .assistantText, text: "Response A")
-        tree.append(entry: a1, parentId: nil)
-
-        let a2 = makeEntry(kind: .assistantText, text: "Response B")
-        tree.append(entry: a2, parentId: userId)
-
-        // Active path should show the latest sibling (Response B)
-        var path = tree.activePath()
-        XCTAssertEqual(path.last?.entry.text, "Response B")
-
-        // Switch back to first branch
-        tree.switchBranch(nodeId: userId, childIndex: 0)
-
-        path = tree.activePath()
-        XCTAssertEqual(path.last?.entry.text, "Response A")
-    }
-
     // MARK: - testRollback
 
     func testRollback() {
@@ -131,7 +108,6 @@ final class ConversationTreeTests: XCTestCase {
             if let idx = parent.children.firstIndex(of: emptyId) {
                 parent.children.replaceSubrange(idx...idx, with: orphanedChildren)
             }
-            parent.activeChildIndex = max(0, parent.children.count - 1)
             tree.nodes[parentId] = parent
         }
         tree.nodes.removeValue(forKey: emptyId)

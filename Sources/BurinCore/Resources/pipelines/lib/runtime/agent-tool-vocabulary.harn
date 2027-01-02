@@ -63,22 +63,31 @@ pub const AGENT_TOOL_NAMES: list = [
 
 const AGENT_PROGRESS_TOOL_NAME: string = "agent_progress"
 
-/** Normalize caller-selected modes into the unified loop's supported surfaces. */
+/**
+ * Normalize caller-selected modes into the unified loop's supported surfaces.
+ *
+ * No mode means the working agent: a headless run or another caller without
+ * modes may leave it out, the two apps send one with every turn. A mode this
+ * loop doesn't know gets the surface that changes nothing, so a typo or a
+ * newer app never widens a turn.
+ */
 pub fn normalize_mode(mode: string) -> string {
   const trimmed = (mode ?? "").trim().lower()
-  if trimmed == "plan" {
+  if trimmed == "" {
+    return "agent"
+  }
+  if ["agent", "plan", "architect", "review"].contains(trimmed) {
+    return trimmed
+  }
+  return "ask"
+}
+
+/** The mode the host chose for this turn. */
+pub fn mode_from_input(input: dict) -> string {
+  if input?.plan_only ?? false {
     return "plan"
   }
-  if trimmed == "ask" {
-    return "ask"
-  }
-  if trimmed == "architect" {
-    return "architect"
-  }
-  if trimmed == "review" {
-    return "review"
-  }
-  return "agent"
+  return normalize_mode(input?.selected_mode ?? input?.chat_mode ?? "")
 }
 
 /** Return progress-tool metadata when agent progress narration is enabled. */

@@ -159,6 +159,61 @@ fn native_branch_projects_the_declared_verifier_binding_before_validation() {
     );
 }
 
+/// A recorded run works in its own copy of the project, in Burin's folder. The
+/// file tools may use that copy, and the project itself stays as it was.
+#[test]
+fn a_recorded_run_reads_and_edits_its_own_copy() {
+    let _environment =
+        reasoning_provider::isolate_provider_environment(&common::bundled_pipelines_dir());
+    let provider = reasoning_provider::Provider::start_with_tools(vec![
+        ("look", serde_json::json!({"file": "notes.txt"})),
+        (
+            "edit",
+            serde_json::json!({
+                "action": "exact_patch", "path": "notes.txt",
+                "old_string": "before\n", "new_string": "after\n",
+            }),
+        ),
+    ]);
+    let [project, home, artifacts] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let original = project.path().join("notes.txt");
+    std::fs::write(&original, "before\n").unwrap();
+    let config = provider.host_config(artifacts.path()).display().to_string();
+    let recording = artifacts.path().join("recording");
+    let (stdout, _) = common::run_headless_with_env(
+        project.path(),
+        &[
+            "agent",
+            "--print-json",
+            "--model",
+            "groq/openai/gpt-oss-120b",
+            "--approve",
+            "auto",
+            "--trust-workspace",
+            "--no-web",
+            "--needs-link",
+            "false",
+            "--timeout",
+            common::AGENT_TEST_TIMEOUT_SECONDS,
+            "--record-tape",
+            recording.to_str().unwrap(),
+            "--task",
+            "Change before to after in notes.txt.",
+        ],
+        None,
+        &environment(&provider, config, home.path(), project.path(), true),
+    );
+    let report: Value = serde_json::from_str(&stdout).unwrap();
+    let calls = report["transcript"]["tool_calls"].as_array().unwrap();
+    let looked = calls
+        .iter()
+        .any(|call| call["name"] == "look" && call["output"].to_string().contains("before"));
+    assert!(looked, "{report}");
+    let notes = std::fs::read_to_string(workspace(&report).join("notes.txt")).unwrap();
+    assert_eq!(notes, "after\n", "{report}");
+    assert_eq!(std::fs::read_to_string(original).unwrap(), "before\n");
+}
+
 fn environment(
     provider: &reasoning_provider::Provider,
     config: String,

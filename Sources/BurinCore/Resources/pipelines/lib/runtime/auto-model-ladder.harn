@@ -7,7 +7,7 @@ pub struct AutoModelRoute {
   is_local?: bool
 }
 
-/** Providers considered for credentialed, low-cost cloud fallback. */
+/** Cloud providers a file caption may use, in this order. */
 const CLOUD_PREFERENCES = ["openrouter", "together", "anthropic", "openai"]
 
 fn healthcheck_ok(result: any) -> bool {
@@ -73,9 +73,12 @@ fn available_cloud_providers(llm: HarnessLlm) -> dict {
   return available
 }
 
-fn cheap_cloud_routes(llm: HarnessLlm) -> list {
+/**
+ * The first low-cost cloud provider with a key, whatever the chat runs on.
+ * Only for file captions, which have their own budget and local-only rule.
+ */
+pub fn cheap_cloud_route(llm: HarnessLlm) -> AutoModelRoute? {
   const available = available_cloud_providers(llm)
-  let routes = []
   for provider in CLOUD_PREFERENCES {
     if available[provider] ?? false {
       const model = try {
@@ -83,15 +86,15 @@ fn cheap_cloud_routes(llm: HarnessLlm) -> list {
       } catch {
         nil
       }
-      routes = routes + [{provider: provider, model: model}]
+      return AutoModelRoute {provider: provider, model: model}
     }
   }
-  return routes
+  return nil
 }
 
 /**
  * The calling session's own provider and model, with whether that provider is
- * credentialed here. It is the one route known to work for this person.
+ * credentialed here.
  */
 fn session_route_fact(llm: HarnessLlm, session: AutoModelRoute?) -> dict {
   const provider = to_string(session?.provider ?? "").trim()
@@ -108,23 +111,15 @@ pub fn collect_auto_model_facts(
   harness: {env: HarnessEnv, llm: HarnessLlm},
   session: AutoModelRoute? = nil,
 ) -> dict {
-  return {
-    session: session_route_fact(harness.llm, session),
-    local: probe_local(harness),
-    cloud: cheap_cloud_routes(harness.llm),
-  }
+  return {session: session_route_fact(harness.llm, session), local: probe_local(harness)}
 }
 
 /**
  * Resolve the shared lightweight-call ladder from injectable facts.
  *
  * Concrete alias -> reachable on-device local -> the calling session's own
- * credentialed route -> first credentialed low-cost cloud QC default -> nil.
- * Callers degrade without dispatch when nil is returned.
- *
- * The session route comes first because the fixed cloud list cannot name every
- * provider a person may be keyed for: a person keyed only for the session's
- * provider otherwise got no route at all (bc#9419).
+ * credentialed route -> nil. Callers degrade without dispatch when nil is
+ * returned: a chat's text goes to no provider the chat does not use.
  */
 pub fn resolve_auto_model_route(requested_model: string?, facts: dict) -> AutoModelRoute? {
   const requested = to_string(requested_model ?? "").trim()
@@ -132,9 +127,7 @@ pub fn resolve_auto_model_route(requested_model: string?, facts: dict) -> AutoMo
     return AutoModelRoute {provider: nil, model: requested}
   }
   // A healthy on-device model stays first so title and summary text does not
-  // leave the machine when it need not. The session's own keyed route comes
-  // next, ahead of the fixed cloud list, so a provider that list never names
-  // still gets a route.
+  // leave the machine when it need not.
   const local = facts?.local ?? {}
   if local?.healthy ?? false {
     return AutoModelRoute {
@@ -146,11 +139,6 @@ pub fn resolve_auto_model_route(requested_model: string?, facts: dict) -> AutoMo
   const session = facts?.session ?? {}
   if session?.available ?? false {
     return AutoModelRoute {provider: session?.provider, model: session?.model}
-  }
-  for route in facts?.cloud ?? [] {
-    if route?.provider {
-      return AutoModelRoute {provider: route?.provider, model: route?.model}
-    }
   }
   return nil
 }

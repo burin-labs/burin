@@ -1,0 +1,1 @@
+- When Burin asks whether it may change files, the question now shows its text and its three choices. It was empty, so you could not agree to the change.

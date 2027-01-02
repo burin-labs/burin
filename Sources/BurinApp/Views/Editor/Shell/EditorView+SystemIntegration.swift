@@ -92,7 +92,11 @@ extension EditorView {
     private func performSystemIntegrationAction(_ action: SystemIntegrationAction) {
         switch action {
         case .openProject(let path):
-            if !isCurrentProject(path) { fileSystem.openFolder(at: path) }
+            if !isCurrentProject(path) {
+                fileSystem.openFolder(at: path)
+            } else if isProjectReady(path), let workspace = fileSystem.workspace {
+                seedPendingHandoffIfNeeded(for: workspace)
+            }
 
         case .openFile(let path, _):
             let normalizedPath = (path as NSString).standardizingPath
@@ -190,7 +194,7 @@ extension EditorView {
                 return
             }
             DispatcherConversationController.restore(conversation: conversation, chatHistory: history, id: id)
-            NotificationCenter.default.post(name: .focusAIChatInput, object: services)
+            services.focusMessageBox()
         }
     }
 

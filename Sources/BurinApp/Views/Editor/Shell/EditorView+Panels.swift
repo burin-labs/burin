@@ -17,6 +17,7 @@ extension EditorView {
             splitState: splitState,
             themeManager: themeManager,
             openDocuments: openDocuments,
+            inlineEdits: services.inlineEdits,
             activeFilePath: selectedFilePath,
             selection: services.selection,
             onNavigate: { navPath, navLine in
@@ -73,6 +74,13 @@ extension EditorView {
         showFileSidebar = true
         paneSizes.askedFor = .fileTree
         projectSidebarTab = tab
+    }
+
+    /// Shows the chat, also where pull requests or other panes took its place.
+    func openChat() {
+        showLLMPanel = true
+        showPRPanel = false
+        paneSizes.askedFor = .agent
     }
 
     private var fileTreePanel: some View {

@@ -4,7 +4,7 @@ const prettier = require("eslint-config-prettier")
 
 module.exports = tseslint.config(
   {
-    ignores: ["out/", "node_modules/", "src/generated/"],
+    ignores: ["out/", "node_modules/"],
   },
   js.configs.recommended,
   ...tseslint.configs.strictTypeChecked,

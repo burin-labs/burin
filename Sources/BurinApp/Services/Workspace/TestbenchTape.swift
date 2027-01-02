@@ -7,6 +7,7 @@
 //
 
 import BurinCore
+import Crypto
 import Foundation
 
 public struct TestbenchTapeSummary: Identifiable, Sendable, Equatable {
@@ -41,7 +42,9 @@ public enum TestbenchTapeDiscovery {
     /// that moved starts a new list.
     public static func folder(projectRoot: String) -> URL {
         let project = URL(fileURLWithPath: projectRoot).resolvingSymlinksInPath()
-        let name = "\(project.lastPathComponent.prefix(40))-\(ExternalHarnRuntime.workspaceHash(project.path))"
+        let path = (project.path as NSString).standardizingPath
+        let hash = SHA256.hash(data: Data(path.utf8)).prefix(6).hexEncodedString()
+        let name = "\(project.lastPathComponent.prefix(40))-\(hash)"
         return URL(fileURLWithPath: BurinPlatformPaths.burinFile("studio/runs"), isDirectory: true)
             .appendingPathComponent(name, isDirectory: true)
     }

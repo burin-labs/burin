@@ -50,8 +50,6 @@ final class PrivacyProfileTests: XCTestCase {
         try Data(#"{"unrelated":true}"#.utf8).write(to: config)
         XCTAssertNil(try PrivacyProfile.loadSaved(path: config.path))
         XCTAssertEqual(try PrivacyProfile.loadValidated(path: config.path).inferenceReach, .localOnly)
-        XCTAssertThrowsError(try PrivacyProfile.loadValidated(path: config.path).requireUnattestedRemoteInference(),
-                             "missing consent must not admit hosted inference")
         _ = try PrivacyProfile.update(path: config.path) { $0.allowTrainingDiscounts = true }
         XCTAssertEqual(try PrivacyProfile.loadValidated(path: config.path).inferenceReach, .localOnly,
                        "changing training permission must not choose a hosted destination")

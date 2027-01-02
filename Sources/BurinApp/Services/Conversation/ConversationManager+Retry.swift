@@ -8,7 +8,7 @@
 import Foundation
 
 extension ConversationManager {
-    /// Retry the last assistant response: creates a sibling branch instead of deleting.
+    /// Send the newest message again. The new answer follows the old one.
     func retryLastResponse() {
         guard !isProcessing, !isBeingDeleted else { return }
 
@@ -20,7 +20,6 @@ extension ConversationManager {
             messageHistory.removeLast()
         }
 
-        currentRetryParentId = lastUserNode.id
         tree.updateEntry(id: lastUserNode.id) { $0.isUnsent = false }
 
         // Clear the previous turn's sitrep card so the retry starts fresh.
@@ -38,7 +37,6 @@ extension ConversationManager {
             await keepIfUnsent(lastUserNode.id)
             guard ownerGeneration == executionGeneration else { return }
             isProcessing = false
-            currentRetryParentId = nil
         }
     }
 
@@ -70,6 +68,13 @@ extension ConversationManager {
         restoreCanonicalTranscript(entries, sessionID: nil, conversationID: savedChatID)
         rebuildMessageHistory()
         updateContextUsage()
+    }
+
+    /// A retry repeats the last message, so only the newest stop offers one.
+    func offersRetry(at entry: ChatEntry) -> Bool {
+        func offersModel(_ entry: ChatEntry) -> Bool { entry.notice?.remedies.contains(.otherModel) == true }
+        guard !isProcessing, offersModel(entry) else { return false }
+        return entries.last { $0.kind == .userMessage || offersModel($0) }?.id == entry.id
     }
 
     /// Roll back the conversation to a specific entry, removing everything after it.

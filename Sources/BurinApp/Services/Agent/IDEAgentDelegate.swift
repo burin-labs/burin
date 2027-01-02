@@ -50,9 +50,9 @@ final class IDEAgentDelegate: AgentDelegate {
         weak var manager: ConversationManager?
         var pipelineBridge: HarnPipelineBridge?
         var injectedAutomationStreamingBurst = false
-        /// The turn finished but nothing checked its changes; the caveat
-        /// line follows the reply when the turn completes.
-        var finishedUnchecked = false
+        /// The line that follows the reply of a finished turn whose changes
+        /// were not checked, or did not pass.
+        var finishNotice: ChatEntry?
     }
     private let state = MutexBox(initialState: State())
     private let guidanceNoticeTracker: GuidanceNoticeTracker
@@ -64,6 +64,8 @@ final class IDEAgentDelegate: AgentDelegate {
     private let conversationLogService: ConversationLogService
     private let conversationLogContext: ConversationLogService.BindingContext?
     private let initialLogEntryIDs: Set<UUID>
+    /// The model this turn runs on, also after the person picks another.
+    private let model: LLMModel
 
     /// Weak back-reference to the owning conversation manager.
     private var manager: ConversationManager? { state.withLock { $0.manager } }
@@ -103,6 +105,7 @@ final class IDEAgentDelegate: AgentDelegate {
         self.conversationLogService = conversationLogService
         self.conversationLogContext = conversationLogContext
         initialLogEntryIDs = Set(tree.nodes.keys)
+        model = ModelRegistry.shared.selectedModel
         ownerDraft = manager?.draftConversationID
         ownerGeneration = manager?.executionGeneration
         self.guidanceNoticeTracker = guidanceNoticeTracker
@@ -425,21 +428,25 @@ final class IDEAgentDelegate: AgentDelegate {
         }
     }
 
-    /// Done, but no test or verifier checked the changes.
-    func noteUncheckedFinish() {
-        state.withLock { $0.finishedUnchecked = true }
+    func noteFinish(_ end: HarnNaturalTurnEnd) {
+        let notice: ChatEntry? = switch end {
+        case .unchecked: .uncheckedFinishNotice()
+        case .unverified(let text): .turnOutcomeNotice(text, level: .warn, remedies: [.otherModel], model: model)
+        case .completed, .notFinished: nil
+        }
+        state.withLock { $0.finishNotice = notice }
     }
 
     func agentDidComplete(summary: String?) {
-        let unchecked = state.withLock { state -> Bool in
-            defer { state.finishedUnchecked = false }
-            return state.finishedUnchecked
+        let notice = state.withLock { state -> ChatEntry? in
+            defer { state.finishNotice = nil }
+            return state.finishNotice
         }
         enqueueUpdate { [weak self] in
             self?.releaseCardApprovalsAtTurnEnd()
             self?.flushPendingStreamingUpdates()
             self?.tree.finishStreamingEntries()
-            if unchecked { self?.tree.append(entry: .uncheckedFinishNotice(), parentId: nil) }
+            if let notice { self?.tree.append(entry: notice, parentId: nil) }
             self?.appendSettledTurnToLog()
             self?.manager?.isProcessing = false
             self?.manager?.agentProgress = nil
@@ -487,7 +494,7 @@ final class IDEAgentDelegate: AgentDelegate {
 
     func agentDidFail(_ failure: HarnTurnFailure) {
         let entry = ChatEntry.turnOutcomeNotice(
-            "Error: \(failure.message)", level: .error, remedy: failure.remedy
+            "Error: \(failure.message)", level: .error, remedies: failure.remedies, model: model
         )
         enqueueUpdate { [weak self] in
             self?.releaseCardApprovalsAtTurnEnd()
@@ -545,6 +552,12 @@ final class IDEAgentDelegate: AgentDelegate {
             return AgentToolApprovalDecision(approved: true)
         }
         return await manager.approvalQueue.request(request)
+    }
+
+    @MainActor
+    func agentShowsCard(for request: PermissionApprovalRequest) async -> Bool {
+        guard ownsTurn, let manager else { return false }
+        return await manager.approvalQueue.sessionCachedAction(for: request) == nil
     }
 
     @MainActor

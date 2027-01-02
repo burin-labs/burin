@@ -74,21 +74,4 @@ final class HostPromptDisplayTextTests: XCTestCase {
         XCTAssertEqual(entry?.displayText, "Review PR #7")
         XCTAssertEqual(entry?.text, "full prompt")
     }
-
-    /// With no VM and no attached session the attached-agent route falls back
-    /// to a normal turn, which must still carry the label.
-    func testAttachedRouteFallbackKeepsTheLabel() async throws {
-        let manager = ConversationManager()
-        manager.provider = LLMProviderInfo(providerName: "stub", modelId: "stub-model")
-        defer { manager.agentTask?.cancel() }
-
-        manager.sendMessageToAttachedLocalAgent("full prompt", displayText: "Explain, calc.py")
-
-        var entry: ChatEntry?
-        for _ in 0..<200 where entry == nil {
-            entry = manager.entries.first { $0.kind == .userMessage }
-            if entry == nil { try await Task.sleep(nanoseconds: 25_000_000) }
-        }
-        XCTAssertEqual(entry?.displayText, "Explain, calc.py")
-    }
 }

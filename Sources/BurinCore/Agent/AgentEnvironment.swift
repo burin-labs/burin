@@ -23,9 +23,6 @@ public struct WorktreeContext {
 
 /// What the agent loop needs from its host environment.
 public protocol AgentEnvironment: AnyObject, Sendable {
-    /// The LLM provider info (name + model ID) for this turn
-    var provider: LLMProviderInfo? { get }
-
     /// The tool executor
     var toolExecutor: CoreToolExecutor? { get }
 

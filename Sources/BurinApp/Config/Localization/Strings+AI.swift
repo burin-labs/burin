@@ -185,15 +185,16 @@ extension L10n {
         static let thinkingEllipsis = String(localized: "Thinking...")
         static let captureHypothesis = String(localized: "Capture hypothesis…")
         static let retryFromHere = String(localized: "Retry from here")
+        static let chooseModel = String(localized: "Choose a model")
         static let copy = String(localized: "Copy")
         static let notSent = String(localized: "Not sent")
+        static let noAnswer = String(localized: "No answer")
+        static let waitingForAnswer = String(localized: "Waiting for your answer")
         static let sendAgain = String(localized: "Retry")
         static let deletedElsewhere = String(
             localized: "This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat."
         )
         static let rollbackToHere = String(localized: "Rollback to here")
-        static let previousVariant = String(localized: "Previous response variant")
-        static let nextVariant = String(localized: "Next response variant")
         static let collapseThinking = String(localized: "Collapse thinking details")
         static let expandThinking = String(localized: "Expand thinking details")
         /// Read out for a row Burin wrote about the run, so it is not mistaken
@@ -302,12 +303,6 @@ extension L10n {
         }
         static func llamaServerModelNotServedWithAlternative(_ model: String, _ available: String) -> String {
             String(localized: "The local llama-server is not serving \(model). It is serving \(available) — choose that instead.")
-        }
-        static func localRuntimeFallback(_ requested: String, _ substitute: String) -> String {
-            String(localized: "\(requested) is not available on this Mac; using \(substitute) instead.")
-        }
-        static func localRuntimeFallbackNotice(_ requested: String, _ substitute: String) -> String {
-            String(localized: "\(requested) could not start on this Mac, so this run uses \(substitute). Start it and reselect \(requested) for the higher-quality local model.")
         }
         static let mlxServerHint = String(
             localized: "The MLX model server is not running. Start it, or choose a different model."

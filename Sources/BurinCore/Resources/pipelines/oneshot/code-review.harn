@@ -1,4 +1,3 @@
-import { section } from "std/context"
 import { bundled_skill_registry } from "../lib/host/adapter"
 import { diff_to_show } from "../lib/host/file-access"
 import "../lib/runtime/one-shot"
@@ -16,24 +15,18 @@ pub fn code_review_system_prompt(harness: Harness) -> string {
   return procedure + "\n\n" + output_contract
 }
 
-/** Branch code review via structured workflow. */
-pipeline code_review(harness: Harness) {
+/** Branch code review. */
+pub pipeline code_review(harness: Harness) {
   const _ = prepare_one_shot(harness)
   const ctx = pipeline_input(harness.env)
   guard ctx else {
-    pipeline_result(harness, "{\"summary\": \"No review context available\", \"suggestions\": []}")
+    pipeline_result(harness, "")
     return
   }
   const commits: string = ctx?.commitsAhead ?? "0"
   const suffix: string = commits == "1" ? "" : "s"
   const diff_text: string =
-    "Review this diff of branch `${ctx?.branch}` against `${ctx?.baseBranch}` (${commits} commit${suffix} ahead):\n\n```diff\n${diff_to_show(harness, to_string(ctx?.diff ?? ""))}\n```"
-  const result: unknown = run_one_shot(
-    harness,
-    "code-review",
-    "Review the code changes",
-    code_review_system_prompt(harness),
-    [section("diff", diff_text)],
-  )
+    "Review this diff of branch `${ctx?.branch}` against `${ctx?.baseBranch}` (${commits} commit${suffix} ahead):\n\n```diff\n${diff_to_show(harness, to_string(ctx?.diff ?? ""))}\n```\n\n${ctx?.note ?? ""}"
+  const result: unknown = run_one_shot(harness, code_review_system_prompt(harness), diff_text)
   pipeline_result(harness, one_shot_text(result))
 }

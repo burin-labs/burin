@@ -137,6 +137,9 @@ pub struct App {
     /// silently dropped (burin#3762). Mirrors the headless driver's
     /// `responder.take_result()`. Reset at each fresh turn start.
     pub turn_final_reply: Option<Value>,
+    /// Provider and model the running or last turn started with. A model picked
+    /// since then does not write that turn's name or notification summary.
+    pub(crate) turn_route: Option<(String, String)>,
     pub composer: Composer,
     /// Project-local prompt input history (#4051): submitted prompts, oldest
     /// first / newest last. Seeded at startup, appended on submit, and read by
@@ -278,6 +281,9 @@ pub struct App {
     /// message never got in, the opener's own answer does. Holds that opener's
     /// request id when this client sent it.
     pub(crate) harn_opened_turn: Option<Option<u64>>,
+    /// The mode the latest turn started in. `runtime.mode()` is the one shown,
+    /// which the person may change while that turn runs.
+    pub(crate) turn_mode: burin_tui_state::AgentMode,
     /// Socket steers whose controller waits for Harn's insertion receipt.
     pub(crate) pending_session_control_steers:
         HashMap<u64, burin_tui_headless::control_socket::RemoteControl>,
@@ -285,6 +291,14 @@ pub struct App {
     pub(crate) prompt_replacements: HashMap<u64, prompt_deliveries::PromptReplacement>,
     /// Replacements Harn confirmed withdrawn, waiting for a transport to resend.
     pub(crate) queued_prompt_resends: Vec<prompt_deliveries::PromptReplacement>,
+    /// Messages on their way back to the message box after a stop.
+    pub(crate) stopped_messages: Vec<prompt_deliveries::StoppedMessage>,
+    /// The command line being run, or empty while Burin sends a message of its
+    /// own accord. Either way, what goes out is not what was typed.
+    pub(crate) command_line: Option<String>,
+    /// The `command_line` behind each chat message that has one, by message id,
+    /// for as long as messages are waiting.
+    pub(crate) typed_for: HashMap<String, String>,
     /// What a mid-turn submit does: redirect the running turn, interrupt it, or
     /// wait for it. Read once from `~/.burin/config.json` (`tui.session
     /// .midTurnDelivery`); absent means steer, which is what every build before
@@ -685,6 +699,8 @@ pub struct PendingSteeringMessage {
     pub message_id: String,
     pub delivery: burin_tui_protocol::PromptDelivery,
     pub text: String,
+    /// The mode shown when it was sent.
+    pub mode: burin_tui_state::AgentMode,
     pub status: PendingSteeringStatus,
     /// The turn it was sent into ended before Harn inserted it. Harn still
     /// holds it: a steer no turn took, or a queued prompt, opens the next turn.
@@ -810,6 +826,7 @@ impl App {
             lane,
             turn_acc: TurnAccumulator::default(),
             turn_final_reply: None,
+            turn_route: None,
             composer: Composer::new(),
             input_history,
             history_recall_cursor: None,
@@ -864,9 +881,13 @@ impl App {
             pending_steering: Vec::new(),
             prompt_deliveries: Default::default(),
             harn_opened_turn: None,
+            turn_mode: burin_tui_state::AgentMode::default(),
             pending_session_control_steers: HashMap::new(),
             prompt_replacements: HashMap::new(),
             queued_prompt_resends: Vec::new(),
+            stopped_messages: Vec::new(),
+            command_line: None,
+            typed_for: HashMap::new(),
             mid_turn_delivery: MidTurnDelivery::default(),
             queued_prompts: Vec::new(),
             theme: "auto".to_string(),

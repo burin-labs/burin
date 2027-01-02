@@ -93,7 +93,6 @@ fn parses_every_subcommand() {
         &["echo", "hi"],
         &["agent", "do a thing"],
         &["checkpoint", "list"],
-        &["attach", "status"],
         &["agents", "list"],
         &["approvals", "list"],
         &["check"],
@@ -122,7 +121,6 @@ fn parses_every_subcommand() {
         &["sandbox", "probe", "--path", "/tmp"],
         &["scan"],
         &["resolve-model", "--model", "openai/gpt-5.6-luna"],
-        &["serve"],
         &[
             "session",
             "status",
@@ -503,81 +501,6 @@ fn subagents_control_flags_stay_with_their_action() {
             Cli::try_parse_from(std::iter::once("burin headless").chain(args.iter().copied()))
                 .is_err(),
             "accepted invalid subagents invocation: {args:?}"
-        );
-    }
-}
-
-#[test]
-fn serve_declares_network_and_auth_controls() {
-    let parsed = parse(&[
-        "serve",
-        "--transport",
-        "acp-websocket",
-        "--bind",
-        "127.0.0.1:8789",
-        "--dry-run",
-    ]);
-    let Command::Serve(args) = parsed.command else {
-        panic!("expected serve command");
-    };
-    assert_eq!(
-        args.to_passthrough().args,
-        [
-            "--bind",
-            "127.0.0.1:8789",
-            "--transport",
-            "acp-websocket",
-            "--dry-run"
-        ]
-    );
-    for args in [
-        &["serve", "--invented"][..],
-        &["serve", "--transport", "unknown"][..],
-        &["serve", "unexpected"][..],
-    ] {
-        assert!(
-            Cli::try_parse_from(std::iter::once("burin headless").chain(args.iter().copied()))
-                .is_err(),
-            "accepted invalid serve invocation: {args:?}"
-        );
-    }
-}
-
-#[test]
-fn attach_declares_task_controls() {
-    let parsed = parse(&[
-        "attach",
-        "https://example.invalid",
-        "--task",
-        "smoke",
-        "--wait",
-        "--timeout-ms",
-        "250",
-    ]);
-    let Command::Attach(args) = parsed.command else {
-        panic!("expected attach command");
-    };
-    assert_eq!(
-        args.to_passthrough().args,
-        [
-            "https://example.invalid",
-            "--task",
-            "smoke",
-            "--timeout-ms",
-            "250",
-            "--wait"
-        ]
-    );
-    for args in [
-        &["attach", "--invented"][..],
-        &["attach", "--task"][..],
-        &["attach", "https://example.invalid", "extra"][..],
-        &["attach", "--hosted"][..],
-    ] {
-        assert!(
-            Cli::try_parse_from(std::iter::once("burin headless").chain(args.iter().copied()))
-                .is_err(),
-            "accepted invalid attach invocation: {args:?}"
         );
     }
 }

@@ -29,7 +29,7 @@ public actor ProjectSessionServer {
         let launch: Launch
         let process: Process
         let lifeline: Pipe
-        let client: LocalAgentServerClient
+        let client: ProjectSessionClient
         let use: ServerUse
     }
 
@@ -38,17 +38,15 @@ public actor ProjectSessionServer {
     /// Mac. A server that exits ends the wait at once.
     private let readyLimit: TimeInterval
     private var running: [String: Server] = [:]
-    private var starting: [String: (id: UUID, task: Task<LocalAgentServerClient, Error>)] = [:]
+    private var starting: [String: (id: UUID, task: Task<ProjectSessionClient, Error>)] = [:]
 
     public init(idleLimit: TimeInterval = 120, readyLimit: TimeInterval = 30) {
         self.idleLimit = idleLimit
         self.readyLimit = readyLimit
     }
 
-    /// A client for the project's sessions. A server the person started for
-    /// this project is reused when it runs the same Harn under the same
-    /// privacy limits; it is never stopped from here.
-    public func client(for launch: Launch) async throws -> LocalAgentServerClient {
+    /// A client for the project's sessions.
+    public func client(for launch: Launch) async throws -> ProjectSessionClient {
         let root = launch.projectRoot
         if let server = running[root] {
             if server.process.isRunning, server.launch.privacyProfile == launch.privacyProfile {
@@ -59,7 +57,7 @@ public actor ProjectSessionServer {
         }
         if let pending = starting[root] { return try await pending.task.value }
         let id = UUID()
-        let task = Task { try await self.attachOrStart(launch) }
+        let task = Task { try await self.start(launch) }
         starting[root] = (id, task)
         defer { if starting[root]?.id == id { starting[root] = nil } }
         return try await task.value
@@ -83,33 +81,14 @@ public actor ProjectSessionServer {
 
     var startingProjects: Set<String> { Set(starting.keys) }
 
-    private func attachOrStart(_ launch: Launch) async throws -> LocalAgentServerClient {
-        if let existing = await Self.existingServer(for: launch) { return existing }
-        return try await start(launch)
-    }
-
-    private static func existingServer(for launch: Launch) async -> LocalAgentServerClient? {
-        guard let handle = try? await ExternalHarnRuntime().attachIfHealthy(
-            workspaceRoot: launch.projectRoot, requiring: launch.privacyProfile
-        ), handle.state.harnBinaryPath == launch.harnBinaryPath,
-        // The same file, unchanged since the server started, is the same version.
-        let changed = (try? FileManager.default.attributesOfItem(atPath: launch.harnBinaryPath))?[.modificationDate] as? Date,
-        changed < handle.state.startedAt else { return nil }
-        return handle.client
-    }
-
-    private func start(_ launch: Launch) async throws -> LocalAgentServerClient {
+    private func start(_ launch: Launch) async throws -> ProjectSessionClient {
         let host = "127.0.0.1"
         guard let port = (0..<16).lazy.map({ _ in Int.random(in: 49_152...65_535) })
-            .first(where: { ExternalHarnRuntime.isPortAvailable(host: host, port: $0) }),
+            .first(where: { ProjectSessionServerStartup.isPortAvailable(host: host, port: $0) }),
             let baseURL = URL(string: "http://\(host):\(port)") else {
-            throw ExternalHarnRuntimeError.launchFailed("no free port")
+            throw ProjectSessionServerStartup.Failure.launchFailed("no free port")
         }
         let key = UUID().uuidString + UUID().uuidString
-        let plan = ExternalHarnRuntime.LaunchPlan(
-            workspaceRoot: launch.projectRoot, pipelinePath: launch.pipelinePath,
-            harnBinaryPath: launch.harnBinaryPath, bindHost: host, apiKey: key, privacyProfile: launch.privacyProfile
-        )
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = [
@@ -121,7 +100,10 @@ public actor ProjectSessionServer {
         process.currentDirectoryURL = URL(fileURLWithPath: launch.pipelinePath).deletingLastPathComponent()
         // The key travels here and nowhere else: arguments are public.
         process.environment = ProcessInfo.processInfo.environment.merging(
-            ExternalHarnRuntime.harnLaunchEnvironment(for: plan), uniquingKeysWith: { _, prepared in prepared }
+            ProjectSessionServerStartup.environment(
+                projectRoot: launch.projectRoot, apiKey: key, privacyProfile: launch.privacyProfile
+            ),
+            uniquingKeysWith: { _, prepared in prepared }
         )
         let lifeline = Pipe()
         _ = fcntl(lifeline.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC)
@@ -133,10 +115,10 @@ public actor ProjectSessionServer {
         try ChildProcessLaunch.launch(process, lifetime: .outlivesHost)
 
         let deadline = Date().addingTimeInterval(readyLimit)
-        while await !ExternalHarnRuntime.defaultHealthProbe(baseURL, key).ok {
+        while await !ProjectSessionServerStartup.isReady(baseURL: baseURL, apiKey: key) {
             guard process.isRunning, Date() < deadline, !Task.isCancelled else {
                 Self.close(lifeline)
-                throw ExternalHarnRuntimeError.healthProbeFailed("the session server did not start")
+                throw ProjectSessionServerStartup.Failure.notReady("the session server did not start")
             }
             try? await Task.sleep(for: .milliseconds(15))
         }
@@ -146,7 +128,7 @@ public actor ProjectSessionServer {
             throw CancellationError()
         }
         let use = ServerUse()
-        let client = LocalAgentServerClient(baseURL: baseURL, apiKey: key, httpClient: CountingHTTPClient(use: use))
+        let client = ProjectSessionClient(baseURL: baseURL, apiKey: key, httpClient: CountingHTTPClient(use: use))
         running[launch.projectRoot] = Server(launch: launch, process: process, lifeline: lifeline, client: client, use: use)
         stopWhenIdle(launch.projectRoot, use: use)
         return client
@@ -207,11 +189,5 @@ private struct CountingHTTPClient: HarnAgentsHTTPClient {
         use.begin()
         defer { use.end() }
         return try await base.data(for: request)
-    }
-
-    func privateInputData(for request: URLRequest) async throws -> (Data, URLResponse) {
-        use.begin()
-        defer { use.end() }
-        return try await base.privateInputData(for: request)
     }
 }

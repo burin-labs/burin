@@ -26,20 +26,12 @@ struct BurinCodeApp: App {
                     minHeight: MainWindowFramePolicy.minimumContentSize.height
                 )
                 .toggleStyle(.burinCheckbox)
-                .background(LocalAgentAttachWindowBootstrap())
+                .background(WindowOpener())
                 .onOpenURL { Self.open($0) }
                 // Without this, macOS makes a window of its own for each link and folder.
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
         .defaultSize(width: 1280, height: 800)
-
-        Window(L10n.LocalAgentAttach.windowTitle, id: LocalAgentAttachWindow.id) {
-            LocalAgentAttachView()
-                .toggleStyle(.burinCheckbox)
-                .onOpenURL { Self.open($0) }
-        }
-        .defaultSize(width: 920, height: 620)
-
         .commands {
             // File menu
             CommandGroup(replacing: .newItem) {
@@ -136,11 +128,8 @@ struct BurinCodeApp: App {
                 SystemIntegrationActionDispatcher.dispatch(action)
             }
         case .session, .attach:
-            if let locator = LocalAgentSessionLocator(url: url),
-               !LocalAgentSessionLocatorTrustGate.requiresConfirmation(locator)
-                || LocalAgentSessionLocatorTrustGate.confirm(locator: locator) {
-                LocalAgentAttachWindow.open(with: locator)
-            }
+            // Nothing of the link is shown.
+            NotificationManager.shared.addNotification(.error(String(localized: "This link is for the local agent server, which Burin no longer has.")))
         case .mcp:
             Task {
                 switch await HarnMCPOAuthCallbackRegistry.shared.complete(redirectURL: url) {
@@ -338,7 +327,6 @@ struct AIMenuItems: View {
 
         Divider()
 
-        LocalAgentAttachMenuButton()
         if FeatureFlags.shared.isVisible(.ipadCompanion) {
             CompanionMenuButton()
         }
@@ -455,59 +443,14 @@ struct DebugMenuItems: View {
     }
 }
 
-/// Bridge for opening the singleton native attach window. Holds the
-/// SwiftUI `OpenWindowAction` registered by `LocalAgentAttachWindowBootstrap`
-/// so non-View call sites (the burin:// URL handler, AppDelegate hooks)
-/// can trigger the window without an Environment binding. Pending
-/// session locators are queued on `pendingLocator`; the attach view's
-/// `onAppear`/`onChange` drains them, so we don't have to race the
-/// post against window presentation.
-@MainActor
-final class LocalAgentAttachWindow: ObservableObject {
-    static let id = "burin.localAgentAttach"
-    static let shared = LocalAgentAttachWindow()
-
-    var openAction: OpenWindowAction?
-    @Published var pendingLocator: LocalAgentSessionLocator?
-
-    /// Opens the attach window. If a locator is supplied, the view
-    /// adopts it (base URL, token, focused session) on its next appear.
-    static func open(with locator: LocalAgentSessionLocator? = nil) {
-        Task { @MainActor in
-            if let locator {
-                shared.pendingLocator = locator
-            }
-            shared.openAction?(id: LocalAgentAttachWindow.id)
-        }
-    }
-}
-
-/// Captures the `OpenWindowAction` Environment value so off-View call
-/// sites can trigger the singleton attach window. Sits in the main
-/// WindowGroup's view tree as a zero-size invisible view.
-struct LocalAgentAttachWindowBootstrap: View {
+/// Gives code outside a view SwiftUI's way to open a window.
+struct WindowOpener: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Color.clear
             .frame(width: 0, height: 0)
-            .onAppear {
-                LocalAgentAttachWindow.shared.openAction = openWindow
-            }
-    }
-}
-
-/// SwiftUI menu button that opens the attach window via the
-/// environment-injected `OpenWindowAction`. Keeps the App body free of
-/// the bridge singleton lookup.
-struct LocalAgentAttachMenuButton: View {
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Button(L10n.LocalAgentAttach.menuLabel) {
-            openWindow(id: LocalAgentAttachWindow.id)
-        }
-        .keyboardShortcut("a", modifiers: [.command, .option])
+            .onAppear { ProjectWindows.shared.openNew = { openWindow(id: ProjectWindows.sceneID) } }
     }
 }
 
@@ -627,11 +570,6 @@ extension Notification.Name {
     static let addRootToWorkspace = Notification.Name("burin.addRootToWorkspace")
     static let reanchorWorkspace = Notification.Name("burin.reanchorWorkspace")
     static let openRepoWithHandoff = Notification.Name("burin.openRepoWithHandoff")
-    static let getEditorSelection = Notification.Name("burin.getEditorSelection")
-    static let editorSelectionResult = Notification.Name("burin.editorSelectionResult")
-    static let getEditorSelectionForInlineEdit = Notification.Name("burin.getEditorSelectionForInlineEdit")
-    static let editorSelectionForInlineEdit = Notification.Name("burin.editorSelectionForInlineEdit")
-    static let applyInlineEdit = Notification.Name("burin.applyInlineEdit")
 
     // MARK: - Menu names for editor and debugger commands
     // `MenuCommand` sends these to the focused editor or the debugger. Nothing
@@ -650,11 +588,6 @@ extension Notification.Name {
     static let debugStepIn = Notification.Name("burin.debugStepIn")
     static let debugStepOut = Notification.Name("burin.debugStepOut")
     static let debugStop = Notification.Name("burin.debugStop")
-
-    // MARK: - Code Application
-    static let applyCodeReplaceSelection = Notification.Name("burin.applyCodeReplaceSelection")
-    static let applyCodeInsertAtCursor = Notification.Name("burin.applyCodeInsertAtCursor")
-    static let applyCodeCreateNewFile = Notification.Name("burin.applyCodeCreateNewFile")
 
     // MARK: - Git & Version Control
     static let gitCommit = Notification.Name("burin.gitCommit")
@@ -796,11 +729,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             }
         }
 
-        // Wire the on-disk session registry cache before rehydrating, so
-        // any subsequent writes are persisted. Then rehydrate the in-memory
-        // registry from the cache so the menu-bar live count reflects
-        // sessions that were already running when the IDE was last quit —
-        // before the live `harn serve api` re-attach completes.
+        // Connect the saved list first, so later changes are kept too.
         let persistentRegistry = PersistentSessionRegistry()
         let cachedSnapshot = persistentRegistry.load()
         HarnSessionRegistry.shared.persistentCache = persistentRegistry
@@ -867,29 +796,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         LiveSessionStatusItem.shared.teardown()
 
-        // In external_serve mode the supervised `harn serve api` is its
-        // own process group and stays running across IDE quits, so an
-        // active 20+ minute agent loop keeps making progress. We only
-        // detach the in-IDE view of those sessions — the external server's
-        // `/v1/sessions` listing remains the source of truth and the next
-        // IDE launch re-attaches via `ExternalHarnRuntime.attachIfHealthy`.
-        //
-        // In in_process mode there is no external runtime to inherit the
-        // work, so the legacy `terminateAll()` semantics apply.
-        //
-        // Called synchronously: the registry is `@MainActor` and we're
-        // already on the main thread inside `applicationWillTerminate`,
-        // so dispatching to a Task here would race the actual process
-        // exit and the disk flush in `PersistentSessionRegistry` might
-        // never complete. The shared cache uses `saveSync` underneath via
-        // a serial queue, but the queue submission itself must happen
-        // before we return from this delegate method.
-        switch LocalAgentServerSettings.runtimeMode {
-        case .externalServe:
-            HarnSessionRegistry.shared.detachAllExternal()
-        case .inProcess:
-            HarnSessionRegistry.shared.terminateAll()
-        }
+        // Every chat in the list runs in this app and ends with it. Called here
+        // and now, so the last save below still holds it.
+        HarnSessionRegistry.shared.terminateAll()
         // Block briefly to make sure the background queue used by
         // PersistentSessionRegistry has fsync'd the final snapshot before
         // we return from this delegate method and the process exits.

@@ -1143,6 +1143,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_launcher_reached_through_a_link_waits_for_the_folders_trust() {
+        let _environment =
+            crate::test_env::EnvGuard::new(&[crate::workspace_authority::WORKSPACE_AUTHORITY_ENV]);
         use std::os::unix::fs::{symlink, PermissionsExt};
         let base = tempfile::tempdir().unwrap();
         let base = base.path().canonicalize().unwrap();

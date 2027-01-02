@@ -121,7 +121,6 @@ fn slash_replacement(command: &str) -> String {
             | "/connectors"
             | "/keys"
             | "/session"
-            | "/attach"
             | "/add-root"
             | "/reanchor"
             | "/show-paste"

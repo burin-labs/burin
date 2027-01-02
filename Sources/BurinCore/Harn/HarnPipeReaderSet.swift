@@ -107,8 +107,9 @@ final class HarnPipeReaderSet: @unchecked Sendable {
         let semaphores = finishedSemaphores
         lock.unlock()
         let deadline = DispatchTime.now() + timeout
-        for semaphore in semaphores {
-            _ = semaphore.wait(timeout: deadline)
+        for semaphore in semaphores where semaphore.wait(timeout: deadline) == .success {
+            // For the next one who waits.
+            semaphore.signal()
         }
     }
 

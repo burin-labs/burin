@@ -108,6 +108,8 @@ mod tests {
 
     #[test]
     fn notice_surfaces_session_artifacts_and_skill() {
+        let _environment =
+            crate::test_env::EnvGuard::new(&[crate::workspace_authority::WORKSPACE_AUTHORITY_ENV]);
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         crate::workspace_trust::declare_trusted_for_run(&root.to_string_lossy());
@@ -135,6 +137,8 @@ mod tests {
 
     #[test]
     fn finds_project_opencode_analysis_skill() {
+        let _environment =
+            crate::test_env::EnvGuard::new(&[crate::workspace_authority::WORKSPACE_AUTHORITY_ENV]);
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         crate::workspace_trust::declare_trusted_for_run(&root.to_string_lossy());

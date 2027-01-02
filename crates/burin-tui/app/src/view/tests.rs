@@ -418,6 +418,7 @@ fn pending_steering_draws_a_visible_turn_queue() {
         message_id: "m-42".to_string(),
         delivery: burin_tui_protocol::PromptDelivery::Steer,
         text: "actually use auth_v2.go before editing".to_string(),
+        mode: Default::default(),
         status: PendingSteeringStatus::Queued,
         turn_ended: false,
     });

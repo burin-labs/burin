@@ -243,7 +243,7 @@ extension LLMPanelView {
 
     var inputPlaceholder: String {
         if conversation.pendingPlannerQuestion != nil {
-            return "Answer the question above to continue."
+            return L10n.Chat.waitingForAnswer
         }
         // Only claim "open a folder" when no folder is actually open; a missing
         // API key has its own message (and the status banner names the provider).

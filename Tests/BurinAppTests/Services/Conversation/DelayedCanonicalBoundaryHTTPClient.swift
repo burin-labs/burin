@@ -31,8 +31,4 @@ final class DelayedCanonicalBoundaryHTTPClient: HarnAgentsHTTPClient, @unchecked
         }
         return try await underlying.data(for: request)
     }
-
-    func privateInputData(for request: URLRequest) async throws -> (Data, URLResponse) {
-        try await underlying.privateInputData(for: request)
-    }
 }

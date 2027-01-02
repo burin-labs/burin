@@ -12,7 +12,8 @@ use anyhow::Result;
 use burin_tui_engine::AcpClientTransport;
 use burin_tui_protocol::{method, session_cancel_params, PromptDelivery};
 use burin_tui_session_core::{DeliveryOutcome, PendingDelivery};
-use burin_tui_util::session_config::MidTurnPlan;
+use burin_tui_state::{AgentMode, MessageRole};
+use burin_tui_util::session_config::{MidTurnDelivery, MidTurnPlan};
 use serde_json::{json, Value};
 
 use super::*;
@@ -25,9 +26,30 @@ pub(crate) struct PromptReplacement {
     pub delivery: PromptDelivery,
     pub text: String,
     pub objective: Option<String>,
+    /// Shown when the person replaced the message.
+    pub mode: AgentMode,
+}
+
+impl PromptReplacement {
+    fn blocks(&self) -> Vec<Value> {
+        vec![json!({ "type": "text", "text": self.text })]
+    }
+}
+
+/// A message a stop withdrew before the agent read it.
+#[derive(Clone, Debug)]
+pub(crate) struct StoppedMessage {
+    /// The request Harn still has to answer.
+    awaits: Option<u64>,
+    /// The message to take out of the chat, unless the agent has it.
+    message_id: Option<String>,
+    blocks: Vec<Value>,
+    /// The blocks are `/replace`'s new wording, which the agent never gets.
+    replaced: bool,
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn deliver_mid_turn(
         &mut self,
         transport: &dyn AcpClientTransport,
@@ -35,6 +57,7 @@ impl App {
         text: &str,
         blocks: Vec<Value>,
         echoed_message_id: Option<String>,
+        mode: AgentMode,
         plan: MidTurnPlan,
     ) -> Result<()> {
         self.send_mid_turn_delivery(
@@ -45,6 +68,7 @@ impl App {
             echoed_message_id,
             None,
             None,
+            mode,
             plan,
         )
         .map(|_| ())
@@ -63,8 +87,17 @@ impl App {
         echoed_message_id: Option<String>,
         message_id: Option<String>,
         objective: Option<&str>,
+        mode: AgentMode,
         plan: MidTurnPlan,
     ) -> Result<u64> {
+        // A running turn can't take up a stricter mode, so a message sent in
+        // one stops that turn and opens its own.
+        let stricter = plan.delivery == PromptDelivery::Steer && self.stricter_than_turn(mode);
+        let plan = if stricter {
+            MidTurnDelivery::Interrupt.plan()
+        } else {
+            plan
+        };
         // Keep the person's text even if the engine rejects the handoff.
         let echo_id = self.ensure_prompt_echo(text, echoed_message_id.as_deref());
         let pending = self.prompt_deliveries.send(
@@ -81,12 +114,20 @@ impl App {
             message_id: pending.message_id,
             delivery: plan.delivery,
             text: text.to_string(),
+            mode,
             status: PendingSteeringStatus::Queued,
             turn_ended: false,
         });
         self.scroll = FOLLOW_TRANSCRIPT_TAIL;
         if plan.cancel_running_turn && self.is_turn_active() {
             transport.notify(method::SESSION_CANCEL, session_cancel_params(session_id))?;
+            if stricter {
+                let line = burin_tui_util::localized_format!(
+                    "The running answer was stopped: your message runs in {mode} mode.",
+                    mode = mode.as_str()
+                );
+                self.timeline.append_message(MessageRole::System, line);
+            }
             self.set_notice(burin_tui_util::localization::translate(
                 "Stopping the current step to deliver your message now.",
             ));
@@ -96,6 +137,11 @@ impl App {
             ));
         }
         Ok(pending.request_id)
+    }
+
+    /// Whether `mode` lets a turn do less than the running one may.
+    fn stricter_than_turn(&self, mode: AgentMode) -> bool {
+        self.is_turn_active() && mode.or_stricter(self.turn_mode) != self.turn_mode
     }
 
     /// Harn answered one of this client's delivery prompts.
@@ -115,6 +161,24 @@ impl App {
                     undelivered_reason(other)
                 )),
             });
+        }
+        let awaits = Some(pending.request_id);
+        if let Some(index) = self
+            .stopped_messages
+            .iter()
+            .position(|m| m.awaits == awaits)
+        {
+            let message = &mut self.stopped_messages[index];
+            message.awaits = None;
+            if outcome == DeliveryOutcome::Inserted {
+                message.message_id = None;
+                if !message.replaced {
+                    // The agent has it; putting it back would send it twice.
+                    self.stopped_messages.remove(index);
+                }
+            }
+            self.put_back_stopped_messages();
+            return;
         }
         if let Some(replacement) = self.prompt_replacements.remove(&pending.request_id) {
             match outcome {
@@ -194,24 +258,74 @@ impl App {
     /// Withdraw every message Harn still holds and drop its row. Sent before
     /// a stop's `session/cancel`, because a pending steer survives the cancel
     /// and would open the next turn. Returns how many rows were dropped.
+    ///
+    /// The messages return to the message box once Harn answers.
     pub(crate) fn withdraw_pending_deliveries(
         &mut self,
         transport: &dyn AcpClientTransport,
     ) -> usize {
+        for held in self.prompt_deliveries.iter() {
+            let replacement = self.prompt_replacements.remove(&held.request_id);
+            // A controller is told that its steer was not delivered, and
+            // `/withdraw` already took the message back for good.
+            let wanted = replacement.is_some()
+                || !held.withdrawn
+                    && !self
+                        .pending_session_control_steers
+                        .contains_key(&held.request_id);
+            let listed = |stopped: &StoppedMessage| stopped.awaits == Some(held.request_id);
+            if wanted && !self.stopped_messages.iter().any(listed) {
+                self.stopped_messages.push(StoppedMessage {
+                    awaits: Some(held.request_id),
+                    message_id: Some(held.message_id.clone()),
+                    replaced: replacement.is_some(),
+                    blocks: replacement.map_or_else(|| held.blocks.clone(), |new| new.blocks()),
+                });
+            }
+        }
+        for resend in self.queued_prompt_resends.drain(..) {
+            self.stopped_messages.push(StoppedMessage {
+                awaits: None,
+                blocks: resend.blocks(),
+                message_id: Some(resend.message_id),
+                replaced: true,
+            });
+        }
         let _ = self
             .prompt_deliveries
             .withdraw_all(None, |method, params| transport.notify(method, params));
-        self.prompt_replacements.clear();
-        self.queued_prompt_resends.clear();
+        self.put_back_stopped_messages();
         let before = self.pending_steering.len();
         self.pending_steering
             .retain(|row| row.status != PendingSteeringStatus::Queued);
         before - self.pending_steering.len()
     }
 
+    /// Put the messages a stop withdrew back in the message box, all at once,
+    /// so that they keep their order however Harn answers.
+    fn put_back_stopped_messages(&mut self) {
+        if self.stopped_messages.iter().any(|m| m.awaits.is_some()) {
+            return;
+        }
+        // Each goes in front, so the oldest ends up first.
+        for message in std::mem::take(&mut self.stopped_messages).iter().rev() {
+            let id = message.message_id.as_ref();
+            let echo_id = id.and_then(|id| self.rewind.prompt_identities.get(id));
+            let echo_id = echo_id.cloned();
+            if let Some(echo_id) = &echo_id {
+                self.timeline.retract_message(echo_id);
+            }
+            crate::core::actions::put_back_in_composer(self, echo_id.as_deref(), &message.blocks);
+        }
+    }
+
     /// The runtime or session these prompts went to is gone; no answer will
     /// come, and a new runtime reuses request ids.
     pub(crate) fn forget_prompt_deliveries(&mut self) {
+        for message in &mut self.stopped_messages {
+            message.awaits = None;
+        }
+        self.put_back_stopped_messages();
         self.prompt_deliveries = Default::default();
         self.prompt_replacements.clear();
         self.queued_prompt_resends.clear();
@@ -232,16 +346,27 @@ impl App {
             .next_turn_opener()
             .map(|opener| (opener.request_id, opener.text.clone()));
         let (opener, task) = opener.unzip();
+        // Harn can hand this turn every steer that still waits, so the
+        // strictest of them counts.
+        let mode = self
+            .pending_steering
+            .iter()
+            .filter(|row| {
+                Some(row.request_id) == opener
+                    || (row.status == PendingSteeringStatus::Queued
+                        && row.delivery == PromptDelivery::Steer)
+            })
+            .fold(self.runtime.mode(), |mode, row| row.mode.or_stricter(mode));
         let identity = opener.and_then(|id| self.take_delivery_identity(id));
         self.timeline.finish_streaming();
         self.timeline.begin_turn();
         match task {
-            Some(task) => self.begin_turn_state(&task, identity),
+            Some(task) => self.begin_turn_state(&task, identity, mode),
             // Another client's prompt opened it: keep the last task rather
             // than blank it, which would drop the user turn (bc#9204).
             None => {
                 let task = self.host_session_controls.turn_task();
-                self.begin_turn_state(&task, None);
+                self.begin_turn_state(&task, None, mode);
             }
         }
         self.harn_opened_turn = Some(opener);
@@ -260,11 +385,17 @@ impl App {
             return Ok(false);
         };
         while let Some(replacement) = self.queued_prompt_resends.first().cloned() {
+            let mode = replacement.mode.or_stricter(self.runtime.mode());
+            let delivery = if self.stricter_than_turn(mode) {
+                PromptDelivery::Queue
+            } else {
+                replacement.delivery
+            };
             let pending = self.prompt_deliveries.send(
                 |method, params| transport.request(method, params),
                 &session_id,
-                replacement.delivery,
-                vec![json!({ "type": "text", "text": replacement.text })],
+                delivery,
+                replacement.blocks(),
                 Some(replacement.message_id.clone()),
                 replacement.objective.as_deref(),
             )?;
@@ -276,6 +407,8 @@ impl App {
             {
                 let old_request_id = row.request_id;
                 row.request_id = pending.request_id;
+                row.delivery = delivery;
+                row.mode = mode;
                 row.text = replacement.text.clone();
                 row.status = PendingSteeringStatus::Queued;
                 Some(old_request_id)
@@ -338,6 +471,10 @@ impl App {
                 transport.notify(method, params)
             }) {
             Some(Ok(withdrawn)) => {
+                // The new wording is the person's own, whatever it replaces.
+                if let Some(echo_id) = self.rewind.prompt_identities.get(&withdrawn.message_id) {
+                    self.typed_for.remove(echo_id);
+                }
                 self.prompt_replacements.insert(
                     withdrawn.request_id,
                     PromptReplacement {
@@ -345,6 +482,7 @@ impl App {
                         delivery: withdrawn.delivery,
                         text: text.trim().to_string(),
                         objective: withdrawn.objective,
+                        mode: self.runtime.mode(),
                     },
                 );
                 Ok(Some("Replacing your pending message.".to_string()))

@@ -17,13 +17,9 @@
 //!   `approvals`/`permissions` (the permission-policy rule engine over on-disk
 //!   policy documents, in `burin-tui-permissions`); `channels`
 //!   (reads receipts from Harn's canonical project session store,
-//!   with a harn-delegated `emit` action); `workflow` (uses the shared
-//!   `burin-tui-util` workflow supervisor runner); and the local-agent-server
-//!   HTTP/discovery subsystem `serve`/`attach` in [`agent_server`] (`serve` spawns
-//!   `harn serve api` + writes a discovery handle; `attach` is a `reqwest` HTTP
-//!   client). No subcommand is stubbed anymore.
+//!   with a harn-delegated `emit` action); and `workflow` (uses the shared
+//!   `burin-tui-util` workflow supervisor runner).
 
-mod agent_server;
 mod channels;
 mod checkpoints;
 mod delegated;
@@ -44,7 +40,6 @@ mod setup;
 mod triage;
 mod workflow;
 
-pub use agent_server::{run_attach, run_serve};
 pub use channels::run_channels;
 pub use checkpoints::run_checkpoint;
 pub use delegated::{

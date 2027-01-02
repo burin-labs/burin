@@ -23,6 +23,8 @@ final class EditorPlaceTests: XCTestCase {
         XCTAssertEqual(left.top, "func name402() {")
         let picture = try picture()
 
+        // Also when the parser is busy and has nothing ready.
+        try syntax().longestWait = 0
         try showOther()
         try showLong()
         XCTAssertEqual(try self.picture(), picture, "the same picture at once")
@@ -52,9 +54,6 @@ final class EditorPlaceTests: XCTestCase {
         let changed = ("// new\n// lines\n" + document.content)
             .replacingOccurrences(of: "func name301() {\n    a()", with: "func name301() {\n    a()\n    b()")
         document.change(to: changed, basedOn: document.content)
-        // The text is at its place at once. Its new colors may come later, when
-        // the parser needs longer than an editor waits.
-        document.syntax.longestWait = 30
         try showLong()
 
         XCTAssertEqual(try self.picture(), picture, "the same picture at once")
@@ -72,7 +71,7 @@ final class EditorPlaceTests: XCTestCase {
         try openWindow()
         try scroll(toLine: 1_206)
         let left = try seen()
-        window.services.splitState.split(direction: .horizontal)
+        window.services.selection.splitState.split(direction: .horizontal)
         TestWait.until("two editors") { self.editors("long.swift").count == 2 }
         window.settle(0.5)
         for editor in editors("long.swift") { XCTAssertEqual(try seen(in: editor).top, left.top) }
@@ -206,7 +205,14 @@ final class EditorPlaceTests: XCTestCase {
         TestWait.until("the project") { self.window.services.conversation.projectRoot == self.window.directory.path }
         try showOther()
         try showLong()
+        // Colors may come later when the parser needs longer than an editor waits.
+        // A picture to compare with must have them.
+        try syntax().longestWait = 30
         try waitForTheWholeFile(blocks: blocks)
+    }
+
+    private func syntax() throws -> DocumentSyntax {
+        try XCTUnwrap(window.services.documents[window.path("long.swift")]).syntax
     }
 
     private func showLong() throws { show("long.swift") }

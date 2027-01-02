@@ -153,15 +153,15 @@ fn append_unique_tool_names(names: list<string>, extra: list<string>) -> list<st
  *
  * A project session is unchanged. The assistant adds `remember` and the tools
  * of every connected service; in its private workspace it first narrows to the
- * built-ins that need no project. `web_names` is the host-gated web pair a
- * read-only private turn still gets. With a project and a host that runs
+ * built-ins that need no project. `web_names` is the host-gated web pair an
+ * Ask turn there still gets. In Agent mode with a project and a host that runs
  * workers (`workers_available`), the worker tools replace `dispatch`: the
  * coordinator's parallel work runs as full agents, never as in-process lanes.
  */
 pub fn workspace_gated_tool_names(
   names: list,
   input: dict = {},
-  read_only: bool = false,
+  mode: string = "agent",
   web_names: list = [],
   workers_available: bool = false,
 ) -> list {
@@ -170,7 +170,7 @@ pub fn workspace_gated_tool_names(
     return names
   }
   let selected = names ?? []
-  if workers_offered(workspace, read_only, workers_available) {
+  if workers_offered(workspace, mode, workers_available) {
     selected = append_unique_tool_names(
       selected.filter({ name -> name != DISPATCH_TOOL }).to_list(),
       WORKER_TOOL_NAMES,
@@ -178,7 +178,7 @@ pub fn workspace_gated_tool_names(
   }
   if !workspace.project_tools_enabled {
     selected = selected.filter({ name -> PRIVATE_WORKSPACE_BUILTIN_TOOLS.contains(name) }).to_list()
-    if read_only {
+    if mode == "ask" {
       selected = append_unique_tool_names(selected, web_names)
     }
     if computer_enabled(input) && names.contains("computer") {
@@ -448,22 +448,22 @@ pub fn assistant_workers_available(runtime: HarnessRuntime) -> bool {
 
 /**
  * Whether the worker tools reach the model: an assistant session with a
- * project open, not read-only, on a host whose pool can start a worker. The
- * one rule behind the tool gate, the tool definitions, the persona's worker
- * guidance and the coordinator's idling, so none of them follows a mode name
- * while the gate strips the tools.
+ * project open, in Agent mode, on a host whose pool can start a worker. A
+ * worker changes files on its own, so no other mode may start one. The one
+ * rule behind the tool gate, the tool definitions, the persona's worker
+ * guidance and the coordinator's idling.
  */
-fn workers_offered(workspace: HostWorkspace, read_only: bool, available: bool) -> bool {
-  return workspace.assistant && workspace.project_tools_enabled && !read_only && available
+fn workers_offered(workspace: HostWorkspace, mode: string, available: bool) -> bool {
+  return workspace.assistant && workspace.project_tools_enabled && mode == "agent" && available
 }
 
 /** `workers_offered` for this session, reading the host's pool availability. */
 pub fn assistant_offers_workers(
   runtime: HarnessRuntime,
   input: dict,
-  read_only: bool = false,
+  mode: string = "agent",
 ) -> bool {
-  return workers_offered(host_workspace(input), read_only, assistant_workers_available(runtime))
+  return workers_offered(host_workspace(input), mode, assistant_workers_available(runtime))
 }
 
 fn int_or_zero(value: unknown) -> int {
@@ -1057,9 +1057,9 @@ pub fn assistant_continuation_options(
   harness: Harness,
   input: dict,
   post_turn_callback: unknown,
-  read_only: bool = false,
+  mode: string = "agent",
 ) -> dict {
-  if !assistant_offers_workers(harness.runtime, input, read_only) {
+  if !assistant_offers_workers(harness.runtime, input, mode) {
     return {}
   }
   return {

@@ -10,12 +10,12 @@ enum StoredChats {
         let root = HarnCanonicalSessionStore(projectRoot: folder).projectRoot.path
         let client = try await CompanionWorkspaces.canonicalClient(projectRoot: root)
         let session = UUID().uuidString.lowercased()
-        _ = try await client.requestJSON(method: "POST", path: "/v1/session-store/sessions", payload: .object([
-            "id": .string(session), "session_type": .string("user"), "cwd": .string(root), "project_scope": .string(root)
-        ]))
+        let row = ["id": session, "session_type": "user", "cwd": root, "project_scope": root]
+        _ = try await client.sendRaw(method: "POST", path: "/v1/session-store/sessions", body: JSONEncoder().encode(row))
         for (role, text) in [("user", question), ("assistant", reply)] {
-            _ = try await client.requestJSON(
-                method: "POST", path: "/v1/session-store/sessions/\(session)/events", payload: message(text, from: role, in: session)
+            _ = try await client.sendRaw(
+                method: "POST", path: "/v1/session-store/sessions/\(session)/events",
+                body: JSONEncoder().encode(message(text, from: role, in: session))
             )
         }
         return session

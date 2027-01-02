@@ -40,8 +40,6 @@
 //!   snapshot + transcript ACP methods
 //! - harnpack import (`/import-pack`) -> shared Harn workflow preview/run +
 //!   trust-file helper
-//! - local Agents API attach (`/attach`) -> shared attach inspect/task client,
-//!   with completion reported through background updates
 //! - Harn lifecycle (`/restart-harn`) -> in-process ACP supervisor restart +
 //!   current-session reload
 //! - ACP senders (`/fork`,`/side`,`/compact`) -> `transport.request(...)`
@@ -78,7 +76,7 @@ use burin_tui_commands::{CommandResult, Overlay as CmdOverlay};
 use burin_tui_engine::AcpClientTransport;
 use burin_tui_host::ProviderCredentialStore;
 use burin_tui_state::Overlay as UiOverlay;
-use burin_tui_util::{connectors, session_config};
+use burin_tui_util::connectors;
 #[cfg(test)]
 use std::path::Path;
 use std::path::PathBuf;
@@ -86,7 +84,6 @@ use std::path::PathBuf;
 use crate::core::{App, InterruptOutcome};
 
 use connector_credentials::{apply_burin_connector_credentials, connector_api_key_target};
-use services::run_native_harn_command;
 use util::model_selector_arg;
 
 pub(crate) use util::budget_rearm_params;
@@ -420,82 +417,12 @@ impl<'a> AppCommandContext<'a> {
             .to_string()),
         }
     }
-
-    fn guard_action(&mut self, args: &[String]) -> CommandResult {
-        let action = args.first().map(String::as_str).unwrap_or("status");
-        match action {
-            "status" | "inspect" => {
-                let local = session_config::guard_status(&session_config::load());
-                let harn_status = run_native_harn_command(
-                    &self.app.project_root,
-                    vec!["guard".to_string(), "status".to_string()],
-                    false,
-                )?;
-                Ok(Some(format!("{local}\n\n{harn_status}")))
-            }
-            "mode" | "model" | "off" | "disable" => {
-                Ok(Some(session_config::run_guard_config_command(args)?))
-            }
-            "list" | "catalog" => Ok(Some(run_native_harn_command(
-                &self.app.project_root,
-                vec![
-                    "guard".to_string(),
-                    "list".to_string(),
-                    "--catalog".to_string(),
-                ],
-                false,
-            )?)),
-            "install" => {
-                if !args.iter().any(|arg| arg == "--accept-license") {
-                    return Err(burin_tui_util::localization::translate(
-                        "Usage: /guard install [model] --accept-license [--force]",
-                    )
-                    .to_string());
-                }
-                let mut native_args = vec!["guard".to_string(), "install".to_string()];
-                if args
-                    .get(1)
-                    .is_some_and(|model| !model.starts_with("--") && !model.trim().is_empty())
-                {
-                    native_args.push(args[1].clone());
-                    native_args.extend(args[2..].iter().cloned());
-                } else {
-                    native_args.push(session_config::DEFAULT_GUARD_MODEL.to_string());
-                    native_args.extend(args[1..].iter().cloned());
-                }
-                Ok(Some(run_native_harn_command(
-                    &self.app.project_root,
-                    native_args,
-                    false,
-                )?))
-            }
-            "remove" => {
-                let Some(model) = args.get(1).filter(|model| !model.trim().is_empty()) else {
-                    return Err(burin_tui_util::localization::translate(
-                        "Usage: /guard remove <model>",
-                    )
-                    .to_string());
-                };
-                Ok(Some(run_native_harn_command(
-                    &self.app.project_root,
-                    vec!["guard".to_string(), "remove".to_string(), model.clone()],
-                    false,
-                )?))
-            }
-            "verify" => Ok(Some(run_native_harn_command(
-                &self.app.project_root,
-                vec!["guard".to_string(), "status".to_string()],
-                false,
-            )?)),
-            _ => Err(session_config::guard_usage()),
-        }
-    }
 }
 
 /// Shared `/cancel`/`/clear` stand-down wording. Warns gently when cancel could
 /// not reach harn instead of leaking the wire error.
 fn stand_down_prefix(outcome: &InterruptOutcome) -> String {
-    let mut notice = if outcome.parked_prompt_withdrawn && !outcome.turn_was_active {
+    if outcome.parked_prompt_withdrawn && !outcome.turn_was_active {
         burin_tui_util::localization::translate("Cancelled the message before it was sent.")
             .to_string()
     } else {
@@ -513,14 +440,7 @@ fn stand_down_prefix(outcome: &InterruptOutcome) -> String {
                     .to_string()
             }
         }
-    };
-    if let Some(command) = &outcome.discarded_deferred_command {
-        notice.push_str(&burin_tui_util::localized_format!(
-            " Discarded queued {command}.",
-            command = command
-        ));
     }
-    notice
 }
 
 fn format_custom_commands_help(

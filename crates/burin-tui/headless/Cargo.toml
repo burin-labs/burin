@@ -35,9 +35,8 @@ burin-tui-protocol = { path = "../protocol" }
 # depends only on protocol + serde_json, so it does not widen the already-heavy
 # harn build path.
 burin-tui-host = { path = "../host" }
-# Shared leaf helpers, including the local Agents API attach client. Leaf, no
-# harn — does not widen this crate's already-heavy build path.
-burin-tui-util = { path = "../util", features = ["local-agent-attach", "notifications"] }
+# Shared leaf helpers. Leaf, no harn — does not widen this crate's already-heavy build path.
+burin-tui-util = { path = "../util", features = ["notifications"] }
 # Shared local permission/approval policy commands. Leaf, no harn.
 burin-tui-permissions = { path = "../permissions" }
 burin-tui-external-actions = { path = "../external-actions" }

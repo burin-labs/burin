@@ -10,7 +10,9 @@ extension HarnVMBridge {
         for frame in try inputs.privateControlFrames(sessionId: sessionId, nowMs: now) {
             let params = try JSONDecoder().decode(ACPValue.self, from: Data(frame.utf8))
             let response = try await sendRequest(method: ACPAgentMethod.sessionInputs.rawValue, params: params)
-            try SessionInputTransfer.validate(response)
+            guard case .object(let fields) = response, case .some(.bool) = fields["applied"] else {
+                throw HarnVMError.sessionInputTransferFailed
+            }
         }
     }
 }

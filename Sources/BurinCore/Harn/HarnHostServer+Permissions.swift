@@ -97,6 +97,15 @@ extension HarnHostServer {
         return permissionRejected(reason: decision.reason ?? "Denied by user", options: options)
     }
 
+    /// Whether the person would see a card about this very call. A card about
+    /// trusting the folder is not one.
+    func permissionShowsCard(params: ACPValue) async -> Bool {
+        let request = PermissionApprovalRequest(params: params)
+        let policyStore = PermissionPolicyStore(projectRoot: environment.projectRoot)
+        guard !request.isWorkspaceTrustAsk, policyStore.rememberedDecision(for: request) == nil else { return false }
+        return await delegate.agentShowsCard(for: request)
+    }
+
     private func answerWorkspaceTrustAsk(
         _ request: PermissionApprovalRequest,
         options: ACPPermissionOptions

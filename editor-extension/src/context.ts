@@ -1,5 +1,4 @@
 import path from "node:path"
-import type { MessageInput } from "./generated/harn-agents-api/types.gen"
 
 import type {
   BurinExtensionConfig,
@@ -7,22 +6,13 @@ import type {
   EditorContext,
   EditorContextRange,
   HostSelection,
-  JsonObject,
 } from "./types"
 
 export function readConfig(host: BurinExtensionHost): BurinExtensionConfig {
   const config = host.workspace.getConfiguration("burin")
-  const defaultServerUrl = "http://127.0.0.1:8787"
-  const serverUrl = trimTrailingSlash(config.get("serverUrl", defaultServerUrl).trim())
   return {
-    serverUrl: serverUrl || defaultServerUrl,
-    serverToken: config.get("serverToken", ""),
     command: config.get("command", "burin").trim() || "burin",
     nativeUriScheme: config.get("nativeUriScheme", "burin").trim() || "burin",
-    statusPollIntervalSeconds: nonNegativeFiniteNumber(
-      config.get("statusPollIntervalSeconds", 15),
-      15,
-    ),
     includeOpenTabPaths: config.get("includeOpenTabPaths", true),
   }
 }
@@ -49,31 +39,6 @@ export function collectEditorContext(
     languageId: editor?.document.languageId ?? null,
     selection,
     visibleFiles,
-  }
-}
-
-export function contextAsJson(context: EditorContext): JsonObject {
-  return {
-    workspace_root: context.workspaceRoot,
-    current_file: context.currentFile,
-    current_file_relative: context.currentFileRelative,
-    language_id: context.languageId,
-    selection: context.selection
-      ? {
-          text: context.selection.text,
-          range: {
-            start: {
-              line: context.selection.range.start.line,
-              character: context.selection.range.start.character,
-            },
-            end: {
-              line: context.selection.range.end.line,
-              character: context.selection.range.end.character,
-            },
-          },
-        }
-      : null,
-    visible_files: context.visibleFiles,
   }
 }
 
@@ -110,31 +75,6 @@ export function formatContextPrompt(context: EditorContext): string {
     lines.push(fence)
   }
   return lines.join("\n")
-}
-
-export function contextMessage(context: EditorContext): MessageInput {
-  return {
-    role: "user",
-    parts: [
-      {
-        type: "text",
-        text: formatContextPrompt(context),
-        visibility: "public",
-      },
-      {
-        type: "json",
-        value: {
-          source: "burin-vscode-extension",
-          editor_context: contextAsJson(context),
-        },
-        visibility: "internal",
-      },
-    ],
-    metadata: {
-      source: "burin-vscode-extension",
-      kind: "editor_context",
-    },
-  }
 }
 
 export function shellQuote(value: string): string {
@@ -190,12 +130,4 @@ function relativePathInside(root: string, file: string): string {
     return file
   }
   return relative.split(path.sep).join("/")
-}
-
-function trimTrailingSlash(value: string): string {
-  return value.replace(/\/+$/, "")
-}
-
-function nonNegativeFiniteNumber(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : fallback
 }

@@ -56,12 +56,12 @@ struct AgentProgressView: View {
 
 struct ChatEntryView: View {
     let entry: ChatEntry
-    var branchInfo: (current: Int, total: Int) = (1, 1)
     var projectRoot: String = ""
     var onRollback: ((UUID) -> Void)?
     var onRetry: (() -> Void)?
     var canRetryUnsent = false
-    var onSwitchBranch: ((Int) -> Void)?
+    /// Set on the row of a stopped run that can be retried.
+    var retries: ConversationManager?
     var onStartSideChat: (() -> Void)?
     var onReplacePendingInject: ((UUID, String) -> Void)?
     var onRevokePendingInject: ((UUID) -> Void)?
@@ -155,7 +155,7 @@ struct ChatEntryView: View {
                                     NSPasteboard.general.setString(entry.text, forType: .string)
                                 }
                             }
-                        NoticeActions(entry: entry)
+                        NoticeActions(entry: entry, retries: retries)
                     }
                 case .plannerQuestion:
                     PlannerQuestionBubbleView(
@@ -218,58 +218,8 @@ struct ChatEntryView: View {
                     .padding(.leading, BurinSpacing.xl)
                     .padding(.top, BurinSpacing.xxs)
             }
-
-            // Branch navigation — shown for assistant responses with siblings
-            if branchInfo.total > 1 && entry.kind == .assistantText {
-                BranchNavigatorView(
-                    current: branchInfo.current,
-                    total: branchInfo.total,
-                    onSwitch: { onSwitchBranch?($0) }
-                )
-                .padding(.leading, BurinSpacing.xl)
-                .padding(.top, BurinSpacing.xxs)
-            }
         }
         .countingEvaluations(.messageRow)
-    }
-}
-
-// MARK: - Branch Navigator View
-
-struct BranchNavigatorView: View {
-    let current: Int
-    let total: Int
-    var onSwitch: (Int) -> Void
-
-    @State private var isHovering = false
-
-    var body: some View {
-        HStack(spacing: BurinSpacing.xs) {
-                        Button(action: { onSwitch(current - 2) }, label: {
-                Image(systemName: "chevron.left")
-                    .font(.burin(BurinFontSize.micro, weight: .medium))
-            })
-            .buttonStyle(.plain)
-            .plainButtonHover()
-            .disabled(current <= 1)
-            .help(L10n.Chat.previousVariant)
-            .accessibilityLabel(L10n.Chat.previousVariant)
-
-            Text("\(current)/\(total)")
-                .font(AgentTypography.font(10, weight: .medium, minimum: 9))
-
-                        Button(action: { onSwitch(current) }, label: {
-                Image(systemName: "chevron.right")
-                    .font(.burin(BurinFontSize.micro, weight: .medium))
-            })
-            .buttonStyle(.plain)
-            .plainButtonHover()
-            .disabled(current >= total)
-            .help(L10n.Chat.nextVariant)
-            .accessibilityLabel(L10n.Chat.nextVariant)
-        }
-        .foregroundColor(isHovering ? .secondary : .gray.opacity(0.5))
-        .onHover { isHovering = $0 }
     }
 }
 

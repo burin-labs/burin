@@ -5,10 +5,9 @@
 //  Filesystem mutation primitives used by `HarnHostServer`'s
 //  `workspace.write_text` / `workspace.delete` / `workspace.move` /
 //  `workspace.create_directory` host capabilities. These integrate with
-//  the executor's IDE state — change tracking in `changedFiles`, LSP diagnostic injection via
-//  `appendDiagnostics`, and cache invalidation through
-//  `InvalidationCascade` — so the agent loop and IDE timeline stay in
-//  sync after every mutation.
+//  the executor's IDE state — change tracking in `changedFiles` and cache
+//  invalidation through `InvalidationCascade` — so the agent loop and IDE
+//  timeline stay in sync after every mutation.
 //
 //  Read-side primitives (read_file, list_directory) and the read-only
 //  outline / search / git tools migrated to Harn pipelines. They reach
@@ -145,11 +144,10 @@ extension CoreToolExecutor {
         )
         change.hadText = previous.map { Self.text($0) != nil } ?? true
         record(change, at: place)
-        return appendDiagnostics(to: "Wrote \(lineCount) lines to \(path)\(written.note)", forFile: path)
+        return "Wrote \(lineCount) lines to \(path)\(written.note)"
     }
 
     private func record(_ change: ChangedFile, at place: ToolPath) {
-        fileReadCache = fileReadCache.filter { !$0.key.hasPrefix(place.full) }
         changedFiles.append(change)
         InvalidationCascade.invalidateCaches(path: place.full, projectRoot: projectRoot)
     }
