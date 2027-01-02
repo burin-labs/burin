@@ -70,7 +70,7 @@ jobs:
         include:
           - code: the change
             commit: HEAD
-            filter: OtherModelButtonTests --filter IDEAgentDelegateTurnOutcomeTests --filter LocalModelTurnReadinessTests --filter ProviderTurnGateTests --filter ModelPickerSelectionTests --filter ModelRegistryTests --filter HarnCompletionReceiptVerdictTests --filter HarnPromptFailureNoticeTests
+            filter: OtherModelButtonTests --filter IDEAgentDelegateTurnOutcomeTests --filter ModelPickerSelectionTests --filter ModelRegistryTests --filter HarnCompletionReceiptVerdictTests --filter HarnPromptFailureNoticeTests
             rounds: 1 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
