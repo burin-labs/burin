@@ -36,6 +36,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
     /// The open file, if this editor shows one. It then gets every edit, and
     /// `text` is only read.
     var document: DocumentModel?
+    /// Nil where an editor has no place of its own to come back to.
+    var pane: EditorPane?
     var font: NSFont
     var textColor: NSColor
     var backgroundColor: NSColor
@@ -57,6 +59,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var allowsBreakpointInteraction: Bool = true
     var breakpointSuppressionReason: String?
     var onFoldToggle: ((Int) -> Void)?
+    var onFoldsMoved: (([FoldRange], Set<Int>) -> Void)?
     var onRunTest: ((TestItem) -> Void)?
     var onBreakpointToggle: ((Int) -> Void)?
     var onBreakpointCommand: ((Int) -> Void)?
@@ -139,15 +142,15 @@ struct NativeCodeEditorView: NSViewRepresentable {
         textView.layoutManager?.delegate = context.coordinator
         textView.string = text
         // Setting the text leaves the caret after its last character.
-        let length = (text as NSString).length
-        let start = min(document?.lastSelection?.location ?? 0, length)
-        textView.setSelectedRange(NSRange(location: start, length: min(document?.lastSelection?.length ?? 0, length - start)))
+        let place = pane.flatMap { document?.places.place(in: $0, for: text) }
+        textView.setBurinSelectedRanges(place?.selections ?? [NSRange(location: 0, length: 0)])
         textView.setAccessibilityLabel(editorAccessibilityLabel)
         textView.setAccessibilityHelp(String(localized: "Edit source code. Multi-cursor selections are announced as they change."))
 
         let gutterView = GutterView(textView: textView, scrollView: scrollView)
         gutterView.lineNumberColor = .secondaryLabelColor
         gutterView.currentLineColor = textColor
+        gutterView.zoom = font.pointSize / BurinFontSize.code
 
         let documentView = NativeEditorDocumentView(
             scrollView: scrollView,
@@ -160,6 +163,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.textView = textView
         context.coordinator.documentText = text
         context.coordinator.document = document
+        context.coordinator.pane = pane
         context.coordinator.scrollView = scrollView
         context.coordinator.documentView = documentView
         context.coordinator.gutterView = gutterView
@@ -172,8 +176,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.diagnostics = diagnostics
         context.coordinator.diffHighlightLines = diffHighlightLines
         context.coordinator.editorActionHandler = onEditorAction
-        context.coordinator.isFocusedPane = isFocusedPane
-        context.coordinator.onFocus = onFocus
+        context.coordinator.onFoldsMoved = onFoldsMoved
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
         context.coordinator.applyGutterState(GutterStateParams(
@@ -195,17 +198,31 @@ struct NativeCodeEditorView: NSViewRepresentable {
             onBreakpointToggle: onBreakpointToggle
         ))
         context.coordinator.selection = selection
+        updateUse(in: context)
         context.coordinator.installObservers()
         context.coordinator.setupEventMonitors()
+        // Before the first layout, which then has to be done only once.
+        if let place { context.coordinator.begin(at: place) }
+        if let pane { document?.places.didOpen(textView, in: pane) }
 
         DispatchQueue.main.async {
             documentView.syncLayoutToViewport()
-            if start > 0 { textView.scrollRangeToVisible(textView.selectedRange()) }
             context.coordinator.applyHighlighting()
             gutterView.needsDisplay = true
         }
 
         return scrollView
+    }
+
+    /// An editor is in use once its pane is, also before anyone clicks in it.
+    private func updateUse(in context: Context) {
+        let coordinator = context.coordinator
+        coordinator.codeDestination = context.environment.codeDestination
+        coordinator.onFocus = onFocus
+        if isFocusedPane, !coordinator.isFocusedPane, let textView = coordinator.textView {
+            coordinator.codeDestination?.use(textView)
+        }
+        coordinator.isFocusedPane = isFocusedPane
     }
 
     // swiftlint:disable:next function_body_length
@@ -222,6 +239,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         let didDiffHighlightsChange = context.coordinator.diffHighlightLines != diffHighlightLines
         let didTextColorChange = context.coordinator.defaultTextColor != textColor
 
+        updateUse(in: context)
         context.coordinator.filePath = filePath
         context.coordinator.language = language
         context.coordinator.themeColors = themeColors
@@ -231,13 +249,18 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.diagnostics = diagnostics
         context.coordinator.diffHighlightLines = diffHighlightLines
         context.coordinator.editorActionHandler = onEditorAction
-        context.coordinator.isFocusedPane = isFocusedPane
-        context.coordinator.onFocus = onFocus
+        context.coordinator.onFoldsMoved = onFoldsMoved
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
 
         // Each of these restyles the whole document, even when nothing changed.
-        if didFontChange { documentView.keepingPlace { textView.font = font; return [] } }
+        if didFontChange {
+            documentView.keepingPlace {
+                textView.font = font
+                documentView.gutterView.zoom = font.pointSize / BurinFontSize.code
+                return []
+            }
+        }
         if didTextColorChange {
             textView.textColor = textColor
             context.coordinator.gutterView?.currentLineColor = textColor
@@ -301,6 +324,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
 
         DispatchQueue.main.async {
             if needsViewportSync {
+                // Not inside `keepingPlace` above: there it loses the reader's place.
                 documentView.syncLayoutToViewport()
             }
             if needsHighlightRefresh {
@@ -315,7 +339,9 @@ struct NativeCodeEditorView: NSViewRepresentable {
     static func dismantleNSView(_: NSScrollView, coordinator: Coordinator) {
         coordinator.closeFloatingViews()
         coordinator.stopColoring()
-        if let textView = coordinator.textView { coordinator.document?.lastSelection = textView.selectedRange() }
+        guard let textView = coordinator.textView else { return }
+        coordinator.codeDestination?.remove(textView)
+        if let pane = coordinator.pane { coordinator.document?.places.willClose(textView, in: pane) }
     }
 
     private var editorAccessibilityLabel: String {
@@ -374,7 +400,7 @@ final class NativeEditorTextView: NSTextView {
             didChangeResponder = super.becomeFirstResponder()
         }
         if didChangeResponder {
-            editorCoordinator?.onFocus?()
+            editorCoordinator?.wasFocused()
             editorCoordinator?.postCaret(hasMoved: false)
         }
         return didChangeResponder
@@ -389,8 +415,19 @@ final class NativeEditorTextView: NSTextView {
         return didChangeResponder
     }
 
+    var place: EditorPlace? {
+        guard let coordinator = editorCoordinator else { return nil }
+        return EditorPlace(
+            text: coordinator.documentText,
+            selections: burinSelectedRanges,
+            top: coordinator.documentView?.top,
+            folds: coordinator.folds
+        )
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        editorCoordinator?.codeDestination?.refresh()
         // Not now: SwiftUI is still putting the window together.
         guard window != nil else { return }
         DispatchQueue.main.async { [weak self] in self?.editorCoordinator?.postCaret(hasMoved: false) }
@@ -447,7 +484,7 @@ final class NativeEditorTextView: NSTextView {
     }
 
     override func insertTab(_ sender: Any?) {
-        if editorCoordinator?.insertText("\t", replacementRange: NSRange(location: NSNotFound, length: 0), in: self) == true { return }
+        if editorCoordinator?.insertTab(in: self) == true { return }
         super.insertTab(sender)
     }
 
@@ -917,6 +954,13 @@ final class NativeEditorDocumentView: NSView {
         }
     }
 
+    /// What is at the top of the view, as an `EditorPlace` keeps it. Setting it
+    /// works only before the text is laid out.
+    var top: (character: Int, offset: CGFloat)? {
+        get { (hasTextWithoutLayout ? heldLine : topVisibleLine()).map { ($0.character, $0.offset) } }
+        set { heldLine = newValue.map { HeldLine(character: $0.character, offset: $0.offset, position: nil) } }
+    }
+
     /// Keeps the held line on the same text when an edit moves that text.
     func textDidChange(in editedRange: NSRange, changeInLength delta: Int) {
         guard let character = heldLine?.character, editedRange.location <= character else { return }
@@ -932,7 +976,7 @@ final class NativeEditorDocumentView: NSView {
     func keepingPlace(_ change: () -> [TextReplacement]) {
         guard let coordinator = textView.editorCoordinator else { return _ = change() }
         let top = hasTextWithoutLayout ? heldLine : topVisibleLine()
-        let line = top.map { max(0, coordinator.lineIndex.lineCount(startingBefore: $0.character + 1) - 1) }
+        let line = top.map { coordinator.lineIndex.line(at: $0.character) }
         let oldStarts = coordinator.currentLineStarts
         let column = top.flatMap { top in line.map { top.character - oldStarts[$0] } }
         placeText {
@@ -941,7 +985,7 @@ final class NativeEditorDocumentView: NSView {
             var offset = top.offset
             let starts = coordinator.currentLineStarts
             @MainActor func newLine(at character: Int) -> Int {
-                max(0, coordinator.lineIndex.lineCount(startingBefore: character + 1) - 1)
+                coordinator.lineIndex.line(at: character)
             }
             func moved(_ character: Int) -> Int {
                 replaced.reversed().reduce(NSRange(location: character, length: 0)) { $0.moved(by: $1) }.location

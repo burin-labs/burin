@@ -432,7 +432,7 @@ public enum SettingsRegistry {
         key: "githubCliLogin.decision",
         category: .agent,
         title: "Use your GitHub login for gh commands",
-        help: "Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats.",
+        help: "Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here.",
         keywords: ["github", "gh", "login", "sign in", "issues", "pull requests", "private repositories"],
         valueType: .bool,
         defaultValue: .bool(false)
@@ -479,7 +479,6 @@ public enum SettingsRegistry {
     ]
 
     public static let legacyUnnamespacedKeys: Set<String> = [
-        "fontSizeAdjustment",
         "editorFontFamily",
         "uiFontFamily",
         "enableGhostText"

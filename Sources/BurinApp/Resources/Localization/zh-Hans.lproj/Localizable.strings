@@ -6,9 +6,24 @@
 "Burin could not edit %@. Nothing was changed." = "Burin 无法编辑 %@。未做任何更改。";
 "Burin stopped this edit because the folder is no longer trusted." = "由于此文件夹不再受信任，Burin 已停止此次编辑。";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin 工作期间，%@ 中的代码发生了变化。未替换任何内容。";
-"Open %@ to accept this edit. Nothing was replaced." = "打开 %@ 以接受此编辑。未替换任何内容。";
 "A server it started in the background may still be running." = "在后台启动的服务器可能仍在运行。";
 "Code intelligence is off until you trust it." = "信任此文件夹之前，代码智能处于关闭状态。";
+"local agent server" = "本地智能体服务器";
+"Using the token from %@. It is not saved." = "正在使用 %1$@ 中的令牌。它不会被保存。";
+"Burin could not check for a saved token. Nothing was changed." = "Burin 无法检查是否已保存令牌。未做任何更改。";
+"Remove saved token" = "移除已保存的令牌";
+"Replace your saved %@ key?" = "要替换已保存的 %1$@ 密钥吗？";
+"Burin could not check for a saved %@ key. Save this one anyway?" = "Burin 无法检查是否已保存 %1$@ 密钥。仍要保存此密钥吗？";
+"A replaced key cannot be recovered from Burin." = "被替换的密钥无法从 Burin 恢复。";
+"Replace key" = "替换密钥";
+"Keep saved key" = "保留已保存的密钥";
+"Resolve the open conflicts before you accept." = "接受前请先解决未解决的冲突。";
+"Fix the blocked checks before you accept." = "接受前请先修复被阻止的检查。";
+"A required test failed. Fix it before you accept." = "一项必需测试失败。接受前请先修复。";
+"Edits: %lld" = "编辑：%1$lld";
+"Cancel stops this task at its next safe point." = "取消会在下一个安全点停止此任务。";
+"Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "继续会给此任务追加指令。重新指派会启动一个了解此任务内容的新任务。";
+"Waiting for your answer" = "等待你的回答";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "智能体的问题、审批以及已完成、失败或错过的工作流会话将显示在此处。";
 "Back to Workflows" = "返回工作流";
 "Burin could not save your key. Try again." = "Burin未能保存您的密钥。请重试。";
@@ -28,8 +43,9 @@
 "See what agents were allowed to do in this project." = "查看智能体在此项目中获准执行的操作。";
 "Show in sidebar" = "在边栏中显示";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "显示回退会恢复哪些文件并先询问，或直接回退。如果回退会保留某个文件或无法撤销某些操作，仍会询问。";
+"GitHub access used your gh login" = "GitHub 访问使用了你的 gh 登录";
 "Use your GitHub login for gh commands" = "为 gh 命令使用你的 GitHub 登录";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "只读的 gh 命令（例如列出 issue）将可以查看你的私有仓库。仅限受信任的文件夹。开启后从你的下一条消息起生效。关闭后立即失效，已打开的聊天也一样。";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "只读的 gh 命令（例如列出 issue）将可以查看你的私有仓库。仅限受信任的文件夹。开启后从你的下一条消息起生效。关闭后立即失效，已打开的聊天也一样。沙盒关闭时，无论你在此如何选择，gh 都会使用自己的登录信息。";
 "When you rewind to a message" = "回退到某条消息时";
 "\"Hello, \\(name)!\"" = "\"Hello, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -177,7 +193,7 @@
 "%lldh ago" = "%1$lld 小时前";
 "%lldm ago" = "%1$lld 分钟前";
 "%lldms" = "%1$lldms";
-"%lldpt" = "%1$lldpt";
+"%@ pt" = "%1$@ pt";
 "%lld→%lld" = "%1$lld→%2$lld";
 "(%@)" = "(%1$@)";
 "(%lld)" = "(%1$lld)";
@@ -368,7 +384,7 @@
 "Agent sessions" = "代理会话";
 "Agent timeline" = "代理时间线";
 "Agent tokens" = "代理 tokens";
-"Agent transcript" = "代理转录";
+"Chat text" = "聊天文字";
 "Agent-first mode" = "智能体优先模式";
 "Agents will populate this timeline as they make autonomy decisions." = "代理将在做出自主决策时填充此时间线。";
 "All" = "全部";
@@ -474,8 +490,6 @@
 "Assistive commands" = "辅助命令";
 "Atom A" = "Atom A";
 "Atom B" = "Atom B";
-"Atoms / Conflicts / Invariants / Tests" = "原子 / 冲突 / 不变式 / 测试";
-"Atoms: %lld" = "原子数：%1$lld";
 "Attach an image or mention a file" = "附加图片或提及文件";
 "Attach session to conversation" = "将会话附加到对话";
 "Attach to Local Agent Server" = "连接到本地代理服务器";
@@ -538,7 +552,6 @@
 "Blocked events" = "被阻止的事件";
 "Blocked label" = "阻止标签";
 "Blocked safety" = "阻止的安全检查";
-"Blocking invariants must be resolved before this slice can be accepted." = "在接受此切片之前，必须先解决阻塞性不变量。";
 "Blocking: %@" = "阻塞：%1$@";
 "Body" = "正文";
 "Both" = "两者";
@@ -1335,7 +1348,7 @@
 "Follow" = "跟随";
 "Follow editor" = "跟随编辑器";
 "Font" = "字体";
-"Font scaling" = "字体缩放";
+"Text sizes" = "文字大小";
 "Force push" = "强制推送";
 "Forever" = "永久";
 "Forget" = "忘记";
@@ -1826,7 +1839,6 @@
 "Next" = "下一步";
 "Next Tab" = "下一个标签页";
 "Next match" = "下一个匹配项";
-"Next response variant" = "下一个响应变体";
 "Next tab" = "下一个标签页";
 "Nitpick" = "挑刺";
 "No" = "否";
@@ -1848,7 +1860,6 @@
 "No activity yet" = "尚无活动";
 "No agent sessions yet" = "尚无代理会话";
 "No agent-authored workflow proposals waiting for review." = "没有等待审核的代理撰写的工作流提案。";
-"No approval blockers or dead-lettered events." = "没有批准阻塞项或已死信的事件。";
 "No artifacts recorded for this delegated task." = "此委派任务没有记录的工件。";
 "No auto-learned preferences saved yet." = "尚未保存任何自动学习的偏好设置。";
 "No automated install recipe for this OS. Install manually:" = "此操作系统没有自动安装方案。请手动安装：";
@@ -1870,7 +1881,6 @@
 "No conversation yet" = "暂无对话";
 "No crystallization bundles" = "暂无结晶捆绑包";
 "No custom themes imported yet." = "尚未导入自定义主题。";
-"No debug session" = "无调试会话";
 "No definition found" = "未找到定义";
 "No delegated tasks" = "暂无委派任务";
 "No diagnostics" = "没有诊断信息";
@@ -1915,7 +1925,6 @@
 "No matching skills" = "无匹配技能";
 "No messages yet" = "暂无消息";
 "No microphone input format is available." = "没有可用的麦克风输入格式。";
-"No missed trigger envelopes waiting for catchup." = "没有等待补获的错过触发信封。";
 "No models match that search." = "没有模型符合该搜索。";
 "No notifications" = "无通知";
 "No orchestrator activity recorded for this event yet." = "尚未记录此事件的 orchestrator 活动。";
@@ -1941,7 +1950,6 @@
 "No recorded retry attempts." = "没有记录的重试尝试。";
 "No recorded runs" = "没有记录的运行";
 "No references found" = "未找到引用";
-"No registered local triggers." = "没有已注册的本地触发器。";
 "No remembered rules at this layer yet." = "此层级尚未记住任何规则。";
 "No repair workers dispatched for this repo this sweep." = "本次扫描未为此仓库派遣修复工作线程。";
 "No resolved skills found for this workspace." = "未找到此工作区已解析的技能。";
@@ -1976,7 +1984,6 @@
 "No variables" = "没有变量";
 "No variables in this conversation" = "此对话中没有变量";
 "No widget runtimes" = "没有小组件运行时";
-"No worker queues have pending local jobs." = "没有工作队列有待处理的本地任务。";
 "No workflow notifications" = "没有工作流通知";
 "No workspace file changes" = "没有工作区文件更改";
 "No workspace is open — cannot export the fixture." = "当前未打开工作区 — 无法导出 fixture。";
@@ -1999,6 +2006,7 @@
 "Not reported" = "未报告";
 "Not selected" = "未选择";
 "Not selected for restore" = "未选择恢复项";
+"Not sent" = "未发送";
 "Not set" = "未设置";
 "Notebook cell" = "笔记本单元";
 "Notes" = "笔记";
@@ -2174,7 +2182,6 @@
 "Optional — recorded when produced." = "可选 — 在生成时记录。";
 "Options" = "选项";
 "Orchestrator API key" = "Orchestrator API 密钥";
-"Orchestrator running on %@" = "编排器正在 %1$@ 上运行";
 "Original task" = "原始任务";
 "Other" = "其他";
 "Out" = "输出";
@@ -2256,7 +2263,6 @@
 "Persona packages are discovered locally. Reload to fetch them from disk." = "persona 包会在本地发现。重新加载以从磁盘获取它们。";
 "Persona-to-persona and persona-to-human handoffs will appear here." = "persona 到 persona 以及 persona 到人类的交接将显示在此处。";
 "Personas" = "Persona";
-"Phase 0 — review Ship Captain proposals" = "第 0 阶段 — 审核 Ship Captain 提案";
 "Picked from smaller readable files so your first glance is useful." = "从较小的可读文件中挑选，以便你第一眼看到的内容更有用。";
 "Pin tab" = "固定标签页";
 "Pinned" = "已固定";
@@ -2298,7 +2304,6 @@
 "Preview unavailable." = "预览不可用。";
 "Previous Tab" = "上一个标签页";
 "Previous match" = "上一个匹配项";
-"Previous response variant" = "上一个响应变体";
 "Previous tab" = "上一个标签页";
 "Priority" = "优先级";
 "Privacy" = "隐私";
@@ -2558,7 +2563,9 @@
 "Reset all-time" = "重置全部时间";
 "Reset all-time stats?" = "重置全部时间统计？";
 "Reset everything" = "重置所有内容";
-"Reset font scaling" = "重置字体缩放";
+"Reset text sizes" = "重置文字大小";
+"Editor text" = "编辑器文字";
+"Editor and chat text sizes are relative to the whole app." = "编辑器和聊天的文字大小以整个应用为基准。";
 "Reset parse-time samples" = "重置解析时样本";
 "Reset session" = "重置会话";
 "Reset session stats?" = "重置会话统计？";
@@ -2575,7 +2582,6 @@
 "Resolve this conflict by keeping both versions" = "通过保留两个版本解决此冲突";
 "Resolve this conflict using the current branch version" = "使用当前分支版本解决此冲突";
 "Resolve this conflict using the incoming branch version" = "使用传入分支版本解决此冲突";
-"Resolve typed Flow conflicts before accepting this slice." = "在接受此片段之前，请解决已类型化的 Flow 冲突。";
 "Resolved" = "已解决";
 "Resolved manifest secret environment variables: %lld." = "已解析的清单机密环境变量数量：%1$lld。";
 "Resolved: %@" = "已解决：%1$@";
@@ -2714,7 +2720,6 @@
 "Running..." = "正在运行...";
 "Running…" = "运行中…";
 "Runs" = "运行";
-"Runs appear after a trigger dispatches." = "触发器分发后才会出现运行。";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "自动运行所有内容。无确认。最快模式——完全信任该代理。";
 "Runs on %@, not on this Mac." = "在 %1$@ 上运行，不在这台 Mac 上。";
 "Runs on the local %@ provider." = "运行在本地 %1$@ 提供方上。";
@@ -2851,7 +2856,6 @@
 "Session transcript format:" = "会话记录格式：";
 "Session tree" = "会话树";
 "Sessions" = "会话";
-"Set breakpoints in the gutter,\nthen run a debug configuration" = "在边栏设置断点，\n然后运行调试配置";
 "Set or clear a breakpoint" = "设置或清除断点";
 "Set the active canvas color to %@" = "将当前画布颜色设置为 %1$@";
 "Settings" = "设置";
@@ -2957,12 +2961,10 @@
 "Skill trust registry" = "技能信任注册表";
 "Skills" = "技能";
 "Skip" = "跳过";
-"Skip / use default" = "跳过 / 使用默认值";
 "Skip secret sync" = "跳过密钥同步";
 "Skip setup" = "跳过设置";
 "Skip the next match" = "跳过下一个匹配项";
 "Skipped" = "已跳过";
-"Slice review" = "切片审查";
 "Slices" = "切片";
 "Slowest step" = "最慢步骤";
 "Snapshot" = "快照";
@@ -3204,6 +3206,7 @@
 "Third-party extension — review its requested permissions before enabling." = "第三方扩展 — 启用前请查看其请求的权限。";
 "This call's prompts have staged edits. The recording itself is unchanged." = "此调用的提示词已有已暂存的编辑。录制本身未被更改。";
 "This candidate was mined from repeated Code Mode composition runs." = "此候选项是从重复的 Code Mode 组合运行中挖掘出来的。";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "此聊天已在其他窗口或应用中删除，因此你的消息未发送。“重试”会在新聊天中发送它。";
 "This clears all messages in the current conversation. This can't be undone." = "这会清除当前对话中的所有消息。此操作无法撤销。";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "这会清除整个转录以及所有打开的工件。此操作无法撤销。";
 "This combination is unavailable" = "此组合不可用";
@@ -3217,7 +3220,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "此模型选择和已保存的 API 密钥会与 Burin 终端以及这台 Mac 上的无头运行共享。";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "此模型当前处于活动状态，但 Burin 无法将其保存以供将来会话使用：%1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "此模型在这台 Mac 上运行。不会向提供方发送任何内容，也没有按令牌计费。";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "这将从此 Mac 上永久移除此项目保存的会话、工具结果、差异和提示词历史。此项目中仍在进行的回复将被停止。";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Recorded runs stay. Replies still running in this project will be stopped." = "这将从此 Mac 上永久移除此项目保存的会话、工具结果、差异和提示词历史。录制的运行会保留。此项目中仍在进行的回复将被停止。";
 "This persona produces no typed handoffs." = "此角色不会生成键入式交接内容。";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "此姿态拒绝所选模型：目录记录显示它会使用 API 流量进行训练，而且没有提供停止该行为的控制项。请选择其他模型发送请求。";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "此项目推荐扩展（%1$lld）：%2$@。打开“扩展”→“市场”以查看。";
@@ -3331,7 +3334,7 @@
 "Type to search symbols" = "搜索符号";
 "Type:" = "类型：";
 "Typed atom conflict" = "已输入原子冲突";
-"UI chrome" = "UI 装饰";
+"Whole app" = "整个应用";
 "UI font:" = "界面字体：";
 "URL" = "URL";
 "URL is required" = "需要 URL";
@@ -3341,7 +3344,6 @@
 "Unassigned" = "未分配";
 "Unavailable" = "不可用";
 "Unavailable for %@" = "对 %1$@ 不可用";
-"Unavailable for this worker's current status" = "此工作线程当前状态不可用";
 "Under review" = "审核中";
 "Understand this project" = "了解这个项目";
 "Undo" = "撤销";
@@ -3906,9 +3908,16 @@
 "Model call" = "模型调用";
 "No call ran live, so there are no new answers to compare." = "没有调用实时运行，因此没有可比较的新回答。";
 "Close the new run form" = "关闭新运行表单";
+"Recorded runs" = "录制的运行";
+"Delete run" = "删除运行";
+"Delete this run?" = "要删除此运行吗？";
+"This can't be undone." = "此操作无法撤销。";
+"This run isn't in Burin's folder for this project, so Burin didn't delete it." = "此运行不在 Burin 为此项目保存的文件夹中，因此 Burin 未删除它。";
+"Show Runs and Debugger" = "显示运行和调试器";
 "See every call, edit its prompt text, and replay with your edits." = "查看每个调用，编辑其提示文本，并使用你的修改重放。";
 "Click prompt text below to edit it." = "点击下方的提示文本即可编辑。";
 "Open run" = "打开运行";
+"This run is still going. Refresh the list once it has ended." = "此运行仍在进行。结束后请刷新列表。";
 "This run has no model calls." = "此运行没有模型调用。";
 "Call details" = "调用详情";
 "%lld prompt files" = "%lld 个提示文件";
@@ -3996,4 +4005,6 @@
 "The reply being written now will stop." = "正在撰写的回复将停止。";
 "Stop Reply" = "停止回复";
 "%@ is open with unsaved changes" = "%1$@ 已打开，且有未保存的更改";
+"%@ was not opened" = "未打开 %1$@";
+"It is in no open project. Open its folder first with File > Open Folder..." = "该文件不在任何已打开的项目中。请先通过“文件”>“打开文件夹...”打开其所在文件夹。";
 "Choose another name or folder, or cancel and save that file first." = "请选择其他名称或文件夹，或取消并先保存该文件。";

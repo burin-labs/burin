@@ -117,9 +117,10 @@ public enum ProjectHousekeeping {
         let (path, rest) = start(names, in: projectRoot)
         if creating { try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true) }
         var folder = try ProjectFolder(path: path)
-        /// For `.burin` itself and every folder in it.
+        let isOwn = isSame(projectRoot, BurinPlatformPaths.burinDirectory)
+        /// For `.burin` itself and every folder in it, also in Burin's own.
         func protect(_ folder: ProjectFolder, isBurin: Bool) {
-            guard creating, names.first == ".burin" else { return }
+            guard creating, isOwn || names.first == ".burin" else { return }
             folder.restrictToOwner()
             if isBurin, !isBrief { BurinGitignoreManager.writeMarkerIfOwned(in: folder) }
         }
@@ -127,7 +128,7 @@ public enum ProjectHousekeeping {
         if startsInBurin { protect(folder, isBurin: true) }
         for (depth, name) in rest.enumerated() {
             folder = try folder.open(name, creating: creating)
-            protect(folder, isBurin: depth == 0 && !startsInBurin)
+            protect(folder, isBurin: depth == 0 && !startsInBurin && !isOwn)
         }
         return folder
     }
@@ -138,9 +139,12 @@ public enum ProjectHousekeeping {
     private static func start(_ names: [String], in projectRoot: String) -> (path: String, names: [String]) {
         let own = BurinPlatformPaths.burinDirectory
         guard names.first == ".burin",
-              URL(fileURLWithPath: projectRoot).appendingPathComponent(".burin").standardizedFileURL.path
-                == URL(fileURLWithPath: own).standardizedFileURL.path else { return (projectRoot, names) }
+              isSame((projectRoot as NSString).appendingPathComponent(".burin"), own) else { return (projectRoot, names) }
         return (own, Array(names.dropFirst()))
+    }
+
+    private static func isSame(_ one: String, _ other: String) -> Bool {
+        URL(fileURLWithPath: one).standardizedFileURL.path == URL(fileURLWithPath: other).standardizedFileURL.path
     }
 
     /// Without a slash at the end, which would be followed through a link.

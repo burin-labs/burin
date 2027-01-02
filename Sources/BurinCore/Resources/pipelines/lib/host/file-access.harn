@@ -249,6 +249,8 @@ const OWN_PROJECTS: dict<string, int> = {
   "demo-projects": 2,
   // Where the assistant works when no project is open.
   "assistant-workspace": 1,
+  // The copy a recorded run or a replay works in: seeds/<name>/workspace.
+  studio: 4,
 }
 
 /**

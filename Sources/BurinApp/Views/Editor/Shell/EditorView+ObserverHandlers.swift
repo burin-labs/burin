@@ -54,6 +54,8 @@ extension EditorView {
         }
 
         finishProjectBinding(newWorkspace)
+        // One that came while the project opened.
+        if let newWorkspace { seedPendingHandoffIfNeeded(for: newWorkspace) }
         drainPendingSystemIntegrationAction()
     }
 
@@ -71,6 +73,7 @@ extension EditorView {
     func handleWorkspaceTrustChanged() async {
         guard let workspace = fileSystem.workspace else { return }
         conversation.stopIfTrustWasTakenAway()
+        harnSidebarStore.stopIfTrustWasTakenAway()
         configureConversation()
         configureServices(for: workspace)
     }
@@ -172,17 +175,11 @@ extension EditorView {
 
     var bodyWithWorkspaceFileHandlers: some View {
         bodyWithObservers
-        .onWindowCommand(.openFolder) { _ in
-            fileSystem.openFolderDialog()
-        }
         .onWindowCommand(.addRootToWorkspace) { notification in
             handleAddRootCommandSelection(scopeAlert: ScopeAlertReminderContext.request(from: notification))
         }
         .onWindowCommand(.reanchorWorkspace) { notification in
             handleReanchorCommandSelection(scopeAlert: ScopeAlertReminderContext.request(from: notification))
-        }
-        .onWindowCommand(.newProject) { _ in
-            showNewProjectWizard = true
         }
     }
 
@@ -241,11 +238,6 @@ extension EditorView {
                         highlightedDirectoryPath = nil
                     }
                 }
-            }
-        }
-        .onWindowCommand(.openRecentProject) { notification in
-            if let path = notification.userInfo?["path"] as? String {
-                fileSystem.openFolder(at: path)
             }
         }
     }

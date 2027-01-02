@@ -553,8 +553,8 @@ fn budget_exhausted_message(turn: &AgentTurn) -> String {
     .ceiling()
     {
         BudgetCeiling::Iteration => Some("Stopped at the step limit."),
-        BudgetCeiling::Time => Some("Stopped at the session time limit."),
-        BudgetCeiling::Tokens => Some("Stopped at the session token limit."),
+        BudgetCeiling::Time => Some("Stopped at the time limit for one message."),
+        BudgetCeiling::Tokens => Some("Stopped at the token limit for one message."),
         _ => None,
     };
     if let Some(limit) = limit {

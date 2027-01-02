@@ -312,6 +312,57 @@ final class EditorLineIndexTests: XCTestCase {
         XCTAssertFalse(document.hasUnsavedChanges)
     }
 
+    // MARK: - Commands on the caret's line
+
+    /// A text, a caret position in it, and the line that is on, counted from 0.
+    private static let carets: [(text: String, caret: Int, line: Int)] = [
+        ("one\ntwo\n\nfour", 0, 0),
+        ("one\ntwo\n\nfour", 2, 0),
+        ("one\ntwo\n\nfour", 3, 0),
+        ("one\ntwo\n\nfour", 4, 1),
+        ("one\ntwo\n\nfour", 6, 1),
+        ("one\ntwo\n\nfour", 7, 1),
+        ("one\ntwo\n\nfour", 8, 2), // an empty line
+        ("one\ntwo\n\nfour", 13, 3), // the end, without a line break
+        ("one\ntwo\n", 8, 2), // the end, after a line break
+        ("one\r\ntwo\r\n\r\nfour\r\n", 3, 0),
+        ("one\r\ntwo\r\n\r\nfour\r\n", 5, 1),
+        ("one\r\ntwo\r\n\r\nfour\r\n", 7, 1),
+        ("one\r\ntwo\r\n\r\nfour\r\n", 8, 1),
+        ("one\r\ntwo\r\n\r\nfour\r\n", 10, 2),
+        ("one\r\ntwo\r\n\r\nfour\r\n", 16, 3),
+        ("one\r\ntwo\r\n\r\nfour\r\n", 18, 4),
+        ("", 0, 0)
+    ]
+
+    func testABreakpointGoesOnTheCaretsLine() {
+        for (text, caret, line) in Self.carets {
+            open(text)
+            textView.setSelectedRange(NSRange(location: caret, length: 0))
+            var lines: [Int] = []
+            coordinator.breakpointCommandHandler = { lines.append($0) }
+            XCTAssertTrue(coordinator.perform(.toggleBreakpoint, in: textView))
+            XCTAssertEqual(lines, [line + 1], "\(caret) in \(text.debugDescription)")
+        }
+    }
+
+    func testFoldingActsOnTheCaretsLine() {
+        for (text, caret, line) in Self.carets {
+            open(text)
+            let gutter = GutterView(textView: textView, scrollView: NSScrollView())
+            var lines: [Int] = []
+            gutter.onFoldToggle = { lines.append($0) }
+            coordinator.gutterView = gutter
+            let count = coordinator.lineIndex.starts.count
+            coordinator.foldRanges = (0..<count).map { FoldRange(startLine: $0, endLine: $0 + 1, kind: .braces) }
+            textView.setSelectedRange(NSRange(location: caret, length: 0))
+            XCTAssertTrue(coordinator.perform(.foldAtCursor, in: textView))
+            coordinator.foldedLines = [line]
+            XCTAssertTrue(coordinator.perform(.unfoldAtCursor, in: textView))
+            XCTAssertEqual(lines, [line, line], "\(caret) in \(text.debugDescription)")
+        }
+    }
+
     // MARK: - Support
 
     private func open(_ content: String) {

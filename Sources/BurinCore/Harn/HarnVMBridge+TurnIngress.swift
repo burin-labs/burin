@@ -82,6 +82,9 @@ extension HarnVMBridge {
             // Harn's shared host envelope owner stamps these existing
             // extensions too. Missing identity is never inherited from a turn.
             return matchesSession(incoming) && matchesPrompt(params)
+        case HarnHostServer.gitHubLoginUsedMethod:
+            // Sent by the program that holds the login, so it names no session.
+            return true
         default:
             return false
         }

@@ -114,12 +114,12 @@ pipeline test_acp_method_callbacks_are_not_exempt_from_the_declared_surface() {
 
 pipeline test_headless_surface_rejects_a_declared_operation_with_no_disposition() {
   const surface = {
-    supported: {project: ["file_index"]},
+    supported: {project: ["skills"]},
     unsupportedCapabilities: {},
     unsupportedOperations: {},
   }
   assert(
-    undisposed_headless_operations({"project.file_index": [], "project.future_fact": []}, surface)
+    undisposed_headless_operations({"project.skills": [], "project.future_fact": []}, surface)
       == ["project.future_fact"],
     "every declared host operation requires a supported or explicitly unsupported headless disposition",
   )

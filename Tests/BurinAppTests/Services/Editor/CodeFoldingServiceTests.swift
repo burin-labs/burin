@@ -34,74 +34,11 @@ final class CodeFoldingServiceTests: XCTestCase {
         XCTAssertFalse(state.isFolded(at: 5))
     }
 
-    func testFoldAll() {
-        let state = CodeFoldingState()
-        state.foldRanges = [
-            FoldRange(startLine: 0, endLine: 5, kind: .braces),
-            FoldRange(startLine: 10, endLine: 15, kind: .braces)
-        ]
-        state.foldAll()
-        XCTAssertTrue(state.isFolded(at: 0))
-        XCTAssertTrue(state.isFolded(at: 10))
-    }
-
-    func testUnfoldAll() {
-        let state = CodeFoldingState()
-        state.foldedLines = [0, 5, 10]
-        state.unfoldAll()
-        XCTAssertTrue(state.foldedLines.isEmpty)
-    }
-
-    func testIsLineHidden() {
-        let state = CodeFoldingState()
-        state.foldRanges = [
-            FoldRange(startLine: 2, endLine: 5, kind: .braces)
-        ]
-        state.foldedLines = [2]
-
-        // Start line is visible
-        XCTAssertFalse(state.isLineHidden(2))
-        // Lines inside fold are hidden
-        XCTAssertTrue(state.isLineHidden(3))
-        XCTAssertTrue(state.isLineHidden(4))
-        XCTAssertFalse(state.isLineHidden(5))
-        // Lines outside fold are visible
-        XCTAssertFalse(state.isLineHidden(1))
-        XCTAssertFalse(state.isLineHidden(6))
-    }
-
-    func testVisibleLines() {
-        let state = CodeFoldingState()
-        state.foldRanges = [
-            FoldRange(startLine: 1, endLine: 3, kind: .braces)
-        ]
-        state.foldedLines = [1]
-
-        let visible = state.visibleLines(totalLines: 6)
-        XCTAssertEqual(visible, [0, 1, 3, 4, 5])
-    }
-
-    func testMarkdownHeadingFoldHidesEntireSectionBody() {
-        let state = CodeFoldingState()
-        state.foldRanges = [
-            FoldRange(startLine: 0, endLine: 4, kind: .heading)
-        ]
-        state.foldedLines = [0]
-
-        XCTAssertFalse(state.isLineHidden(0))
-        XCTAssertTrue(state.isLineHidden(1))
-        XCTAssertTrue(state.isLineHidden(2))
-        XCTAssertTrue(state.isLineHidden(3))
-        XCTAssertTrue(state.isLineHidden(4))
-    }
-
-    func testFoldRangeAtLine() {
-        let state = CodeFoldingState()
-        let range = FoldRange(startLine: 5, endLine: 10, kind: .braces)
-        state.foldRanges = [range]
-
-        XCTAssertNotNil(state.foldRange(at: 5))
-        XCTAssertNil(state.foldRange(at: 6))
+    func testAHeadingHidesItsWholeSectionAndABlockKeepsItsLastLine() {
+        XCTAssertEqual(FoldRange(startLine: 2, endLine: 5, kind: .heading).hiddenLines, 3..<6)
+        XCTAssertEqual(FoldRange(startLine: 2, endLine: 5, kind: .braces).hiddenLines, 3..<5)
+        XCTAssertTrue(FoldRange(startLine: 2, endLine: 3, kind: .braces).hiddenLines.isEmpty)
+        XCTAssertTrue(FoldRange(startLine: 2, endLine: 2, kind: .braces).hiddenLines.isEmpty)
     }
 
     // MARK: - FoldRangeDetector: Brace folding

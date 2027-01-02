@@ -361,6 +361,10 @@ pub fn run_agent(
     args: &AgentArgs,
     explicit_trust: Option<TrustLevel>,
 ) -> Result<Value> {
+    if args.remove_unused_copies {
+        burin_tui_engine::run_tape::remove_unused_copies()?;
+        return Ok(serde_json::json!({ "ok": true }));
+    }
     validate_agent_args(args)?;
     if let Some(preview) = crate::studio_run::preview(args, project_root)? {
         return Ok(preview);

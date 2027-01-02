@@ -273,6 +273,12 @@ fn seed_storage() -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Remove every copy of a project that no run uses any more. The Mac app asks
+/// for this after it deletes a run.
+pub fn remove_unused_copies() -> Result<()> {
+    seed_storage().map(drop)
+}
+
 fn claim_record_directory(dir: &Path) -> Result<()> {
     if let Some(parent) = dir.parent().filter(|path| !path.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)

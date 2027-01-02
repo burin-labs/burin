@@ -38,7 +38,7 @@ const PAGE = [
   .join("\n")
 
 fn near(actual: float, expected: float) -> bool {
-  return actual - expected < 0.000000001 && expected - actual < 0.000000001
+  return actual - expected < 1e-9 && expected - actual < 1e-9
 }
 
 pipeline test_score_counts_prose_only(harness: Harness) {

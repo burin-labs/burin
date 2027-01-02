@@ -5,9 +5,6 @@
 
 import BurinCore
 import SwiftUI
-import os
-
-private let agentModeSubviewsLogger = Logger(subsystem: "com.burin.code", category: "AgentModeSubviews")
 
 // MARK: - Agent Mode View
 
@@ -19,7 +16,6 @@ struct AgentModeView: View {
     /// Observed so tool call group rendering re-renders on every mutation.
     @ObservedObject var transcriptStore: TranscriptStore
     @AppStorage(ConversationManager.debugModeDefaultsKey) var debugModeEnabled = false
-    @StateObject var artifactManager = ArtifactManager.shared
     @StateObject var modelRegistry = ModelRegistry.shared
     @StateObject var sessionReadiness = BurinSessionReadiness.shared
     @StateObject var secrets = SecretsManager.shared
@@ -68,8 +64,6 @@ struct AgentModeView: View {
             || LocalLLMSettings.isConfigured()
     }
 
-    @State private var artifactDockHeight: CGFloat = 280
-
     var body: some View {
         VStack(spacing: 0) {
             // Minimal header
@@ -89,7 +83,7 @@ struct AgentModeView: View {
                 entries: conversation.entries,
                 isProcessing: runtime.isProcessing,
                 pipelineTrace: runtime.pipelineTrace,
-                showsWelcome: conversation.entries.isEmpty && artifactManager.artifacts.isEmpty,
+                showsWelcome: conversation.entries.isEmpty,
                 rowSpacing: 8,
                 contentPadding: EdgeInsets(top: 16, leading: 0, bottom: 16, trailing: 0),
                 toolCallExpansion: runtime.toolCallExpansion,
@@ -202,12 +196,6 @@ struct AgentModeView: View {
                     .padding(.horizontal, 12)
                     .padding(.bottom, 12)
                     .transition(.opacity.animation(BurinMotion.standard))
-            }
-
-            // Pinned artifact dock at the bottom (only visible when artifacts exist)
-            if !artifactManager.artifacts.isEmpty {
-                Divider()
-                artifactDock
             }
 
             Divider()
@@ -374,62 +362,6 @@ struct AgentModeView: View {
             .opacity(0)
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
-    }
-
-    // MARK: - Artifact Dock (pinned at bottom)
-
-    private var artifactDock: some View {
-        VStack(spacing: 0) {
-            // Dock header with close-all button
-            HStack(spacing: 8) {
-                Image(systemName: "rectangle.split.2x1")
-                    .font(.burin(BurinFontSize.label))
-                    .foregroundColor(BurinColors.accent.opacity(0.6))
-                Text("Open files: \(artifactManager.artifacts.count)")
-                    .font(.burin(BurinFontSize.label, weight: .medium))
-                    .foregroundColor(.secondary)
-                Spacer()
-                                Button(action: { artifactManager.clearAll() }, label: {
-                    Text(L10n.AgentMode.closeAll)
-                        .font(.burin(BurinFontSize.caption))
-                        .foregroundColor(.gray)
-                })
-                .buttonStyle(.plain)
-                .plainButtonHover()
-                .help(L10n.AgentMode.closeAll)
-                .accessibilityLabel(L10n.AgentMode.closeAll)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-            .background(BurinColors.surfaceSubtle)
-
-            // Artifact cards side-by-side
-            HStack(spacing: 6) {
-                ForEach(artifactManager.artifacts.prefix(4)) { artifact in
-                    ArtifactCardView(
-                        artifact: artifact,
-                        onClose: { artifactManager.removeArtifact(id: artifact.id) },
-                        onEdit: { newContent in
-                            artifactManager.updateContent(id: artifact.id, content: newContent)
-                            do {
-                                try ProjectFile.write(
-                                    newContent, to: artifact.filePath,
-                                    by: .assistant(roots: conversation.editableRoots)
-                                )
-                            } catch {
-                                agentModeSubviewsLogger.error(
-                                    "Failed to persist artifact edit to \(artifact.filePath, privacy: .public): \(error.localizedDescription, privacy: .public)"
-                                )
-                            }
-                        }
-                    )
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-        }
-        .frame(height: artifactDockHeight)
-        .background(BurinColors.sectionBackground)
     }
 
     // MARK: - Input Area

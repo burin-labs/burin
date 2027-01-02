@@ -19,6 +19,8 @@ public struct TestbenchTapeSummary: Identifiable, Sendable, Equatable {
     let studioRun: StudioRunFile?
     /// The run's check, cost and wall time, once it has ended.
     let studioResult: StudioRunResult?
+    /// Whether the run was still going when it was listed.
+    let isRunning: Bool
 
     /// From the file system alone: listing runs never parses a recording.
     public init(url: URL) {
@@ -28,6 +30,7 @@ public struct TestbenchTapeSummary: Identifiable, Sendable, Equatable {
         modifiedAt = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         studioRun = StudioRunFile.load(tapePath: url.path)
         studioResult = StudioRunResult.load(tapePath: url.path)
+        isRunning = studioRun?.isRunning == true
     }
 }
 
@@ -41,6 +44,16 @@ public enum TestbenchTapeDiscovery {
         let name = "\(project.lastPathComponent.prefix(40))-\(ExternalHarnRuntime.workspaceHash(project.path))"
         return URL(fileURLWithPath: BurinPlatformPaths.burinFile("studio/runs"), isDirectory: true)
             .appendingPathComponent(name, isDirectory: true)
+    }
+
+    /// The folder to delete for the run at `tapePath`: one directly among the
+    /// project's recorded runs, with no link in the way that leads elsewhere.
+    static func deletableRun(tapePath: String, projectRoot: String) -> URL? {
+        let run = URL(fileURLWithPath: tapePath).deletingLastPathComponent()
+        let home = URL(fileURLWithPath: BurinPlatformPaths.burinDirectory, isDirectory: true).resolvingSymlinksInPath()
+        let expected = home.appendingPathComponent("studio/runs/\(folder(projectRoot: projectRoot).lastPathComponent)")
+            .appendingPathComponent(run.lastPathComponent)
+        return run.resolvingSymlinksInPath().path == expected.path ? expected : nil
     }
 
     public static func discover(projectRoot: String) -> [TestbenchTapeSummary] {
@@ -101,17 +114,6 @@ public enum TestbenchPayloadRedactor {
 
     public static func redact(_ value: HarnValue) -> HarnValue {
         redact(value, key: nil)
-    }
-
-    public static func prettyJSON(_ payload: [String: HarnValue]) -> String {
-        let redacted = HarnValue.dict(payload)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(redacted),
-              let text = String(data: data, encoding: .utf8) else {
-            return String(describing: payload)
-        }
-        return text
     }
 
     fileprivate static func redact(_ value: HarnValue, key: String?) -> HarnValue {

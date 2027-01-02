@@ -59,7 +59,7 @@ final class PreviewTabTests: XCTestCase {
     }
 
     private func openWindow(saved: [String] = ["a.txt"], preview: String? = nil) throws {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         window = try MountedEditorWindow(files: ["a.txt": "a", "b.txt": "b", "c.txt": "c"]) { directory in
             var state = WorkspaceState.empty
             state.openTabPaths = saved.map { directory.appendingPathComponent($0).path }

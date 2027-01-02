@@ -363,13 +363,20 @@ extension SettingsView {
                     SecureField("\(row.name) key", text: credentialInput, prompt: Text("\(row.name) key").foregroundStyle(.secondary))
                         .textFieldStyle(.burin)
                     Button("Save securely") {
-                        let credential = connectorCredentialInputs.removeValue(forKey: row.id) ?? ""
-                        Task {
+                        let credential = credentialInput.wrappedValue
+                        let account = mcpConnections.pendingConnectorCredentialAccount(for: row.id)?.rawValue
+                        let submit: @MainActor () async -> Void = {
+                            connectorCredentialInputs.removeValue(forKey: row.id)
                             _ = await mcpConnections.submitConnectorCredential(
                                 connector: row.id,
                                 value: credential,
                                 projectRoot: conversation.projectRoot
                             )
+                        }
+                        Task {
+                            // Without an account nothing can be saved, and submitting shows the row's error.
+                            guard let account else { return await submit() }
+                            await keyGuard.save(credential, account: account, name: row.name, store: submit)
                         }
                     }
                     .disabled(credentialInput.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

@@ -98,47 +98,14 @@ enum AssistiveCommandRouter {
               !path.isEmpty else {
             return
         }
-        // F5 mitigation: scope open-file URLs to the currently opened project
-        // root. Without this an attacker-supplied burin://assistive/open-file
-        // link can navigate the editor to /etc/passwd, ~/.ssh/id_rsa, etc.
-        // Refuse paths outside the project root entirely.
-        guard let resolved = resolveProjectScopedPath(path) else {
-            return
+        guard let file = FileLink.find(path, in: [projectRootProvider()].compactMap { $0 }) else {
+            return FileLink.sayNotOpened(path)
         }
-        var userInfo: [String: Any] = ["filePath": resolved, Notification.isFromPerson: true]
+        var userInfo: [String: Any] = ["filePath": file.path, Notification.isFromPerson: true]
         if let lineText = components.queryItems?.first(where: { $0.name == "line" })?.value,
            let line = Int(lineText) {
             userInfo["line"] = line
         }
         notificationCenter.post(name: .openFileInEditor, object: nil, userInfo: userInfo)
-    }
-
-    // MARK: - Project scoping
-
-    /// Resolve `path` against the current project root, refusing anything
-    /// that lands outside that root. Returns nil when there's no project
-    /// open (we can't determine scope) or when the resolved path escapes
-    /// the root.
-    static func resolveProjectScopedPath(_ path: String) -> String? {
-        guard let root = projectRootProvider(), !root.isEmpty else {
-            return nil
-        }
-        let normalizedRoot = (root as NSString).standardizingPath
-        let rootURL = URL(fileURLWithPath: normalizedRoot).standardizedFileURL
-
-        let candidate: URL
-        if path.hasPrefix("/") || path.hasPrefix("~") {
-            let expanded = (path as NSString).expandingTildeInPath
-            candidate = URL(fileURLWithPath: expanded).standardizedFileURL
-        } else {
-            candidate = rootURL.appendingPathComponent(path).standardizedFileURL
-        }
-
-        let rootPath = rootURL.path
-        let candidatePath = candidate.path
-        guard candidatePath == rootPath || candidatePath.hasPrefix(rootPath + "/") else {
-            return nil
-        }
-        return candidatePath
     }
 }
