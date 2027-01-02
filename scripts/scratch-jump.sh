@@ -8,6 +8,7 @@ test=testWhatIsDrawnAtTheEnd; [ "$way" = shrink ] && test=testWhatIsDrawnWhenThe
 only=BurinAppTests.ConversationStreamingTests/$test
 [ "$way" = cost ] && only=BurinAppTests.ConversationStreamingTests/testWhatBothWaysCost
 [ "$way" = busy ] && only=BurinAppTests.ConversationStreamingTests/testJumpsWhileBusy
+[ "$way" = triggers ] && only=BurinAppTests.ConversationStreamingTests/testJumpTriggers
 [ "$way" = far ] && only=BurinAppTests.ConversationStreamingTests/testAFarJumpStaysOnItsMessageUntilTheReaderMoves
 [ "$way" = tests ] && only=BurinAppTests.ConversationStreamingTests/testFinishedParagraphsAndCodeAreNotProcessedAgain,BurinAppTests.ConversationStreamingTests/testStreamedTextRedrawsOnlyItsOwnRow,BurinAppTests.ConversationStreamingTests/testTypingRedrawsTheComposerOnly,BurinAppTests.ConversationStreamingTests/testStreamedReplyDrawsTheSameAsTheWholeReply,BurinAppTests.ConversationStreamingTests/testAGrowingReplyStaysInViewForAReaderAtTheEnd,BurinAppTests.ConversationStreamingTests/testAChatOpensAtItsEndWhileTheMainQueueIsHeldUp,BurinAppTests.ConversationStreamingTests/testAReaderWhoScrolledUpIsNeverMoved,BurinAppTests.ConversationStreamingTests/testScrollingBackToTheEndOrSendingAMessageFollowsAgain,BurinAppTests.ConversationStreamingTests/testAFarJumpStaysOnItsMessageUntilTheReaderMoves,BurinAppTests.AssistantPaneLayoutTests,BurinAppTests.TranscriptViewDensityTests,BurinAppTests.TranscriptViewSnapshotTests
 sw_vers >> "$out/result"

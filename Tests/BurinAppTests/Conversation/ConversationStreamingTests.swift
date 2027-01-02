@@ -227,6 +227,30 @@ final class ConversationStreamingTests: XCTestCase {
         try check("while a reply streamed", "Question 40:")
     }
 
+    /// SCRATCH. The height changes before the jump (-1), right after it (0) or some frames later.
+    func testJumpTriggers() throws {
+        AccessibilityProbe.enable(for: self)
+        for way in ["box", "lower"] {
+            for frames in [-1, 0, 1, 2, 4] {
+                let pane = try MountedAssistantPane(messageCount: 300)
+                defer { pane.close() }
+                try pane.waitUntilListRests()
+                let change = { way == "box" ? pane.type("one\ntwo\nthree\nfour") : pane.makeLower(by: 45) }
+                if frames < 0 { change() }
+                try pane.jumpNow(to: pane.manager.entries[40])
+                if frames >= 0 {
+                    pane.settle(passes: frames)
+                    change()
+                }
+                try pane.waitUntilListRests()
+                let words = try pane.visibleWords()
+                let first = words.split(separator: "\n").first { $0.contains("Answer") || $0.contains("Question") } ?? "nothing"
+                let list = try pane.scrollView().documentView?.frame.height ?? 0
+                FileHandle.standardError.write(Data("TRIGGER \(way) \(frames) \(words.contains("Question 40:") ? "arrived" : "WRONG at \(first.prefix(14))") list \(Int(list))\n".utf8))
+            }
+        }
+    }
+
     func testTheEndIsThereAfterAFarJump() throws {
         // A real fault, hidden on GitHub only until 2027-01-06: the list can be empty at its end after such a jump.
         // https://github.com/burin-labs/burin/issues/187

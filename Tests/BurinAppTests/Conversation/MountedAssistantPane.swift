@@ -173,6 +173,15 @@ final class MountedAssistantPane {
     }
 
     /// The jump the VoiceOver timeline makes.
+    /// SCRATCH. The jump alone, without a frame after it.
+    func jumpNow(to entry: ChatEntry) throws {
+        let jump = try XCTUnwrap(jump)
+        try follower().hold { jump("entry-\(entry.id.uuidString)") }
+    }
+
+    /// SCRATCH. As a bar that appears above the list.
+    func makeLower(by points: CGFloat) { host.setFrameSize(NSSize(width: host.frame.width, height: host.frame.height - points)) }
+
     func jump(to entry: ChatEntry) throws {
         let jump = try XCTUnwrap(jump)
         try follower().hold { jump("entry-\(entry.id.uuidString)") }
