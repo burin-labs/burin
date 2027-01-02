@@ -317,35 +317,21 @@ fn render_structural_file_view_snapshot(
     "## Current file after latest whole-file write: ${path} (${line_count} lines, ${byte_count} bytes) ${nc}"
       .trim(),
   ]
-  if line_count <= 120 && byte_count <= 12000 {
+  // The head and tail below are 100 lines together, so a file that short is
+  // numbered whole. The stored view has its own size limit and marks its cut.
+  if line_count <= 100 || (line_count <= 120 && byte_count <= 12000) {
     lines = lines + ["```", render_numbered_lines(file_lines, 1), "```"]
   } else {
-    const head_lines = file_lines[0:min(line_count, 60)]
-    const tail_start = if line_count > 100 {
-      max(1, line_count - 40 + 1)
-    } else {
-      1
-    }
-    const tail_lines = if line_count > 100 {
-      file_lines[line_count - 40:line_count]
-    } else {
-      []
-    }
     lines = lines
       + [
         "## Current file preview (first 60 + last 40 of ${to_string(line_count)} lines)",
         "```",
-        render_numbered_lines(head_lines, 1),
+        render_numbered_lines(file_lines[0:60], 1),
+        "\n... (${to_string(line_count - 100)} lines omitted) ...\n",
+        render_numbered_lines(file_lines[line_count - 40:line_count], line_count - 39),
+        "```",
+        "Full file: use `look({ file: \"${path}\", intent: \"full_text\" })`.",
       ]
-    if len(tail_lines) > 0 {
-      const omitted = max(0, line_count - 60 - 40)
-      lines = lines
-        + [
-          "\n... (${to_string(omitted)} lines omitted) ...\n",
-          render_numbered_lines(tail_lines, tail_start),
-        ]
-    }
-    lines = lines + ["```", "Full file: use `look({ file: \"${path}\", intent: \"full_text\" })`."]
   }
   return join(lines, "\n")
 }
