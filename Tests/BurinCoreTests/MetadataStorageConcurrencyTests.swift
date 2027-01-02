@@ -10,6 +10,8 @@ final class MetadataStorageConcurrencyTests: XCTestCase {
               let start = environment["BURIN_METADATA_INTEROP_START"] else {
             throw XCTSkip("Only exercised by scripts/test-cross-process-metadata.sh")
         }
+        // The first save in a project prepares its state folder. Done before the two writers meet.
+        try ShardedMetadataStorage().save(DirectoryMetadataStore(), to: root)
         for index in 0..<32 {
             try Data().write(to: URL(fileURLWithPath: "\(ready)-\(index)"))
             try waitForFile("\(start)-\(index)")

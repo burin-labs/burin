@@ -29,10 +29,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$proof_root/project/.harn/metadata/facts"
-chmod 755 "$proof_root/project/.harn/metadata/facts"
-touch "$proof_root/project/.harn/metadata/facts/entries.json.lock.sqlite3"
-chmod 644 "$proof_root/project/.harn/metadata/facts/entries.json.lock.sqlite3"
+mkdir -p "$proof_root/project"
 (
   cd "$repo_root"
   BURIN_METADATA_INTEROP_ROOT="$proof_root/project" \
@@ -58,6 +55,13 @@ for round in {0..31}; do
     sleep 0.01
   done
   [[ -e "$swift_ready-$round" && -e "$rust_ready-$round" ]]
+  if [[ "$round" == 0 ]]; then
+    # Not earlier: the Swift writer prepares the project first.
+    mkdir -p "$proof_root/project/.harn/metadata/facts"
+    chmod 755 "$proof_root/project/.harn/metadata/facts"
+    touch "$proof_root/project/.harn/metadata/facts/entries.json.lock.sqlite3"
+    chmod 644 "$proof_root/project/.harn/metadata/facts/entries.json.lock.sqlite3"
+  fi
   touch "$start_gate-$round"
   for _ in {1..6000}; do
     if [[ -e "$swift_ready-done-$round" && -e "$rust_ready-done-$round" ]]; then
