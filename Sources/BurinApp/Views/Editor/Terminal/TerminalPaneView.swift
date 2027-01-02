@@ -55,14 +55,23 @@ class TerminalTabManager: ObservableObject {
         defaultWorkingDirectory = dir
     }
 
-    func addSession() {
+    func addSession() { activeSessionId = newSession().id }
+
+    /// The chosen tab stays in front, so it is also the one left after the split.
+    func split(_ mode: SplitMode) {
+        splitMode = mode
+        splitSessionId = splitSessionId ?? (sessions.first { $0.id != activeSessionId } ?? newSession()).id
+        focusActiveTerminal()
+    }
+
+    private func newSession() -> TerminalSession {
         let index = sessions.count + 1
         let session = TerminalSession(
             name: String(localized: "Terminal \(index)"),
             workingDirectory: defaultWorkingDirectory
         )
         sessions.append(session)
-        activeSessionId = session.id
+        return session
     }
 
     /// Returns false when the request's folder may not run its code.
@@ -168,12 +177,12 @@ struct TerminalPaneView: View {
                             Label(L10n.Terminal.splitSingle, systemImage: "rectangle")
                         }
                         Button {
-                            enableSplit(.horizontal)
+                            tabManager.split(.horizontal)
                         } label: {
                             Label(L10n.Terminal.splitHorizontal, systemImage: "rectangle.split.1x2")
                         }
                         Button {
-                            enableSplit(.vertical)
+                            tabManager.split(.vertical)
                         } label: {
                             Label(L10n.Terminal.splitVertical, systemImage: "rectangle.split.2x1")
                         }
@@ -291,16 +300,6 @@ struct TerminalPaneView: View {
         case .single: return "rectangle"
         case .horizontal: return "rectangle.split.1x2"
         case .vertical: return "rectangle.split.2x1"
-        }
-    }
-
-    private func enableSplit(_ mode: SplitMode) {
-        tabManager.splitMode = mode
-        if tabManager.splitSessionId == nil {
-            if tabManager.sessions.count < 2 {
-                tabManager.addSession()
-            }
-            tabManager.splitSessionId = tabManager.sessions.first(where: { $0.id != tabManager.activeSessionId })?.id
         }
     }
 }

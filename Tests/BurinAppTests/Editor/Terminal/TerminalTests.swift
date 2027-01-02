@@ -153,6 +153,15 @@ final class TerminalTests: XCTestCase {
         XCTAssertEqual(manager.activeSessionId, firstId)
     }
 
+    func testSplittingTheOnlyTerminalKeepsItInFront() {
+        let manager = TerminalTabManager(workingDirectory: "/tmp")
+        let first = manager.sessions[0].id
+        manager.split(.vertical)
+        manager.split(.horizontal)
+        XCTAssertEqual(manager.shownSessions.map(\.id), [first, manager.sessions.last?.id])
+        XCTAssertEqual(manager.sessions.count, 2)
+    }
+
     func testSessionInheritsWorkingDirectory() {
         let manager = TerminalTabManager(workingDirectory: "/Users/test/project")
         XCTAssertEqual(manager.sessions[0].workingDirectory, "/Users/test/project")
