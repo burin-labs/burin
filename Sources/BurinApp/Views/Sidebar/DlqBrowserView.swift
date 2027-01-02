@@ -88,7 +88,7 @@ struct DlqBrowserView: View {
 
             Divider().padding(.top, BurinSpacing.sm)
 
-            SidebarListDetail {
+            SidebarListDetail(page: "failed") {
                 listColumn
             } detail: {
                 detailColumn

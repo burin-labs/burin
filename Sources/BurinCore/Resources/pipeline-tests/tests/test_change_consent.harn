@@ -44,7 +44,8 @@ fn dispatched(harness: Harness, session_id: string, setup: dict, calls: list<dic
         }
       }
       const asked = harness.testing.calls().filter({ made -> made?.capability == "interaction" })
-      return {ran: ran, said: said, asked: len(asked.to_list())}
+        .to_list()
+      return {ran: ran, said: said, asked: len(asked), question: asked.first()?.params}
     },
   )
 }
@@ -66,7 +67,8 @@ pipeline test_an_unclear_request_is_asked_about_once(harness: Harness) {
   )
   assert_eq(yes.ran, ["edit", "edit"])
   assert_eq(yes.asked, 1, "one question for the request, not one per change")
-  // The Mac app's Skip button sends its own words; they are not a yes.
+  assert_eq(yes.question?.yes_options, ["Change files", "Always change files in this chat"])
+  // A host that answers in its own words gives no yes.
   for answer in ["Only answer", "whatever you think", "", nil] {
     const no = dispatched(
       harness,

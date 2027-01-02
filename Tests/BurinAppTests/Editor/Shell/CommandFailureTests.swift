@@ -28,7 +28,7 @@ final class CommandFailureTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // Git runs only in a trusted folder.
         WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: folder.path)
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
     }
 
     override func tearDown() async throws {

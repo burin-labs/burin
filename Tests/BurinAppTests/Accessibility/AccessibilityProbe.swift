@@ -1,12 +1,19 @@
 import AppKit
+import XCTest
 
 /// Reads what an offscreen SwiftUI view tells assistive clients.
 @MainActor
 enum AccessibilityProbe {
     /// SwiftUI builds its accessibility tree only once an assistive client asks for it.
-    static func enable() {
+    /// This asks, and takes it back when `test` ends, so later tests run without it.
+    static func enable(for test: XCTestCase? = nil) {
+        setEnabled(true)
+        test?.addTeardownBlock { @MainActor in setEnabled(false) }
+    }
+
+    private static func setEnabled(_ enabled: Bool) {
         _ = NSApplication.shared.perform(
-            NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: true, with: "AXEnhancedUserInterface")
+            NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: enabled, with: "AXEnhancedUserInterface")
     }
 
     /// Plain SwiftUI text gives its words as its value, not as its label.
