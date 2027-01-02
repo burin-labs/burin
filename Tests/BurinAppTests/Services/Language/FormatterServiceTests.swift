@@ -121,32 +121,20 @@ final class FormatterServiceTests: XCTestCase {
         service.formatterConfigs = original
     }
 
-    // MARK: - Indent String
-
-    func testIndentStringSpaces() {
+    func testTheIndentOfAFile() {
         let service = FormatterService(defaults: defaults)
-        let origSpaces = service.useSpacesForTabs
-        let origSize = service.tabSize
-
-        service.useSpacesForTabs = true
         service.tabSize = 2
-        XCTAssertEqual(service.indentString, "  ")
-
-        service.tabSize = 4
-        XCTAssertEqual(service.indentString, "    ")
-
-        service.useSpacesForTabs = origSpaces
-        service.tabSize = origSize
-    }
-
-    func testIndentStringTabs() {
-        let service = FormatterService(defaults: defaults)
-        let origSpaces = service.useSpacesForTabs
-
+        XCTAssertEqual(service.indent(of: "a\n", at: "/a.swift"), "  ", "from Settings")
+        XCTAssertEqual(service.indent(of: "a\n    b\n", at: "/a.swift"), "    ", "from the text")
+        for name in ["a.go", "Makefile", "GNUmakefile", "rules.mk", "a.tsv"] {
+            XCTAssertEqual(service.indent(of: "a\n    b\n", at: "/" + name), "\t", name)
+        }
+        service.autoDetectIndentation = false
+        XCTAssertEqual(service.indent(of: "a\n    b\n", at: "/a.swift"), "  ", "not from the text")
         service.useSpacesForTabs = false
-        XCTAssertEqual(service.indentString, "\t")
-
-        service.useSpacesForTabs = origSpaces
+        XCTAssertEqual(service.indent(of: "a\n    b\n", at: "/a.swift"), "\t")
+        (service.useSpacesForTabs, service.tabSize) = (true, 0)
+        XCTAssertEqual(service.indent(of: "a\n", at: nil), " ", "never empty")
     }
 
     // MARK: - Resolve Command
