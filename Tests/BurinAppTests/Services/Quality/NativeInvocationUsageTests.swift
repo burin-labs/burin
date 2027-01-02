@@ -158,12 +158,11 @@ final class NativeInvocationUsageTests: XCTestCase {
         let loader: HarnRunSessionViewLoader
         let manager: ConversationManager
         let tracker: CostTracker
-        let provider: Process
+        let provider: TestModelServer
         let suite: String
 
         func close() {
-            provider.terminate()
-            provider.waitUntilExit()
+            provider.close()
             UserDefaults.standard.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: root)
         }
@@ -187,12 +186,11 @@ final class NativeInvocationUsageTests: XCTestCase {
         if let plan, let responsePlan {
             try JSONSerialization.data(withJSONObject: responsePlan).write(to: plan)
         }
-        let provider = try startProvider(fixture: fixtures, root: root, responsePlan: plan)
+        let provider = try TestModelServer(receipt: root.appendingPathComponent("requests.json"), responsePlan: plan)
         var retained = false
         defer {
             if !retained {
-                provider.process.terminate()
-                provider.process.waitUntilExit()
+                provider.close()
                 try? FileManager.default.removeItem(at: root)
             }
         }
@@ -223,32 +221,9 @@ final class NativeInvocationUsageTests: XCTestCase {
         let context = Context(binary: binary, config: config, root: root, pipeline: pipeline,
                        loader: HarnRunSessionViewLoader(config: config),
                        manager: ConversationManager(defaults: defaults, workspaceSideEffectsEnabled: false),
-                       tracker: CostTracker(defaults: defaults), provider: provider.process, suite: suite)
+                       tracker: CostTracker(defaults: defaults), provider: provider, suite: suite)
         retained = true
         return context
-    }
-
-    private func startProvider(fixture: URL, root: URL, responsePlan: URL? = nil) throws -> (process: Process, endpoint: String) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", fixture.appendingPathComponent("privacy-model-server.py").path,
-                             root.appendingPathComponent("requests.json").path,
-                             String(ProcessInfo.processInfo.processIdentifier)]
-        if let responsePlan { process.arguments?.append(responsePlan.path) }
-        let output = Pipe()
-        process.standardOutput = output
-        try process.run()
-        var endpoint = Data()
-        while let byte = try output.fileHandleForReading.read(upToCount: 1), !byte.isEmpty {
-            if byte == Data([10]) { break }
-            endpoint.append(byte)
-        }
-        guard let address = String(data: endpoint, encoding: .utf8), address.hasPrefix("http://127.0.0.1:") else {
-            process.terminate()
-            process.waitUntilExit()
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        return (process, address)
     }
 
     private func attempt(

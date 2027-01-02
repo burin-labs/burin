@@ -297,22 +297,9 @@ final class OneShotAnswerTests: XCTestCase {
 
     private func startProvider() throws -> (endpoint: String, receipt: URL) {
         let receipt = root.appendingPathComponent("requests.json")
-        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/privacy-model-server.py")
-        let server = Process(), output = Pipe()
-        server.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        server.arguments = ["python3", fixture.path, receipt.path, String(ProcessInfo.processInfo.processIdentifier)]
-        server.standardOutput = output
-        try server.run()
-        addTeardownBlock {
-            server.terminate()
-            server.waitUntilExit()
-        }
-        var address = Data()
-        while let byte = try output.fileHandleForReading.read(upToCount: 1), !byte.isEmpty, byte != Data([10]) { address.append(byte) }
-        let endpoint = try XCTUnwrap(String(data: address, encoding: .utf8))
-        XCTAssertTrue(endpoint.hasPrefix("http://127.0.0.1:"), endpoint)
-        return (endpoint, receipt)
+        let server = try TestModelServer(receipt: receipt)
+        addTeardownBlock { server.close() }
+        return (server.endpoint, receipt)
     }
 
     private func set(_ name: String, to value: String) {

@@ -37,24 +37,9 @@ final class FileCaptionTrustIntegrationTests: XCTestCase {
         }
 
         let receipt = project.appendingPathComponent(".requests.json")
-        let server = Process()
-        let output = Pipe()
-        server.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Fixtures/privacy-model-server.py")
-        server.arguments = ["python3", fixture.path, receipt.path, String(ProcessInfo.processInfo.processIdentifier)]
-        server.standardOutput = output
-        try server.run()
-        defer {
-            server.terminate()
-            server.waitUntilExit()
-        }
-        var address = Data()
-        while let byte = try output.fileHandleForReading.read(upToCount: 1), !byte.isEmpty, byte != Data([10]) {
-            address.append(byte)
-        }
-        let endpoint = try XCTUnwrap(String(data: address, encoding: .utf8))
-        XCTAssertTrue(endpoint.hasPrefix("http://127.0.0.1:"))
+        let server = try TestModelServer(receipt: receipt)
+        defer { server.close() }
+        let endpoint = server.endpoint
         // Ollama needs no key. The host keeps a key from the environment away from the script.
         let previous = ProcessInfo.processInfo.environment["OLLAMA_HOST"]
         setenv("OLLAMA_HOST", endpoint, 1)
