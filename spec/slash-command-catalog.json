@@ -474,9 +474,9 @@
     {
       "name": "/restore",
       "aliases": [],
-      "summary": "Restore the workspace/conversation to before a tool call.",
+      "summary": "Undo a step's file changes. The chat stays as it is.",
       "category": "workspace",
-      "usage": "/restore <tool-call-id|latest>",
+      "usage": "/restore [latest|<tool-call-id|index|name>] [path ...]",
       "surfaces": {
         "tui": {
           "status": "supported"

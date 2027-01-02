@@ -13,7 +13,6 @@ pub const SESSION_RESUME: &str = AGENT_METHOD_NAMES.session_resume;
 pub const SESSION_FORK: &str = "session/fork";
 pub const SESSION_HISTORY_BOUNDARIES: &str =
     crate::harn_protocol_generated::ACP_DISPATCHED_METHOD_HARN_SESSION_HISTORY_BOUNDARIES;
-pub const SESSION_TRUNCATE: &str = "session/truncate";
 pub const SESSION_ROLLBACK: &str = "session/rollback";
 pub const SESSION_REDO: &str = "session/redo";
 pub const SESSION_SET_MODE: &str = AGENT_METHOD_NAMES.session_set_mode;
@@ -82,7 +81,6 @@ pub const ALL: &[&str] = &[
     SESSION_RESUME,
     SESSION_FORK,
     SESSION_HISTORY_BOUNDARIES,
-    SESSION_TRUNCATE,
     SESSION_ROLLBACK,
     SESSION_REDO,
     SESSION_SET_MODE,

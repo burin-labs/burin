@@ -4,9 +4,7 @@ use burin_tui_commands::{CommandContext, CommandResult};
 use burin_tui_state::{MessageRole, Overlay as UiOverlay};
 use burin_tui_util::format::format_bytes;
 
-use super::super::review::{
-    restore_tool_call_args, rewind_usage, RestoreMode, RestoreToolCallArgs,
-};
+use super::super::review::{restore_args, rewind_usage};
 use super::super::util::{self, parse_toggle_arg, ToggleArg};
 use super::super::AppCommandContext;
 use super::{
@@ -256,11 +254,7 @@ pub(in crate::commands) fn run(
             Ok(Some(burin_tui_util::localized_format!("{notice}\n\nDiff peek pinned in the transcript. Use /peek none to collapse, or /peek open to read a very large diff in your pager.", notice = notice)))
         }
         "/restore" => {
-            let RestoreToolCallArgs {
-                target,
-                mode,
-                paths,
-            } = restore_tool_call_args(args)?;
+            let (target, paths) = restore_args(args)?;
             let Some(session_id) = context.app.session_id.clone() else {
                 return Err(burin_tui_util::localization::translate(
                     "No active session yet — engine still starting.",
@@ -268,7 +262,7 @@ pub(in crate::commands) fn run(
                 .to_string());
             };
             let target_label = target.as_deref().unwrap_or("latest");
-            let (tool_call_id, tool_name, row_key) = {
+            let (tool_call_id, tool_name) = {
                 let entry = resolve_tool_call(
                     &context.app.timeline,
                     target.as_deref(),
@@ -285,89 +279,41 @@ pub(in crate::commands) fn run(
                         )
                     }
                 })?;
-                (entry.id.clone(), entry.name.clone(), entry.row_key)
+                (entry.id.clone(), entry.name.clone())
             };
-            let keep_first = if mode.truncates_conversation() {
-                Some(
-                    context
-                        .app
-                        .timeline
-                        .message_count_before_tool_call(row_key)
-                        .ok_or_else(|| {
-                            burin_tui_util::localized_format!(
-                                "Could not find transcript prefix for tool call {tool_call_id}.",
-                                tool_call_id = tool_call_id
-                            )
-                        })?,
+            let request_id = context
+                .transport
+                .request(
+                    burin_tui_protocol::method::SESSION_RESTORE_TOOL_CALL,
+                    burin_tui_protocol::session_restore_tool_call_params(
+                        &session_id,
+                        &tool_call_id,
+                        &paths,
+                    ),
                 )
+                .map_err(|error| {
+                    burin_tui_util::localized_format!(
+                        "failed to restore Harn tool call: {error}",
+                        error = error
+                    )
+                })?;
+            context.app.track_command_response(
+                request_id,
+                PendingCommandResponse::RestoreToolCall {
+                    tool_call_id: tool_call_id.clone(),
+                },
+            );
+            let scope = if paths.is_empty() {
+                burin_tui_util::localization::translate("all captured paths").to_string()
             } else {
-                None
+                burin_tui_util::localized_format!("{} selected path(s)", paths.len())
             };
-            if mode.restores_files() {
-                let request_id = context
-                    .transport
-                    .request(
-                        burin_tui_protocol::method::SESSION_RESTORE_TOOL_CALL,
-                        burin_tui_protocol::session_restore_tool_call_params(
-                            &session_id,
-                            &tool_call_id,
-                            &paths,
-                        ),
-                    )
-                    .map_err(|error| {
-                        burin_tui_util::localized_format!(
-                            "failed to restore Harn tool call: {error}",
-                            error = error
-                        )
-                    })?;
-                context.app.track_command_response(
-                    request_id,
-                    PendingCommandResponse::RestoreToolCall {
-                        tool_call_id: tool_call_id.clone(),
-                    },
-                );
-            }
-            if let Some(keep_first) = keep_first {
-                context
-                    .transport
-                    .request(
-                        burin_tui_protocol::method::SESSION_TRUNCATE,
-                        burin_tui_protocol::session_truncate_params(
-                            &session_id,
-                            keep_first,
-                            "restore_tool_call",
-                        ),
-                    )
-                    .map_err(|error| {
-                        burin_tui_util::localized_format!(
-                            "failed to truncate Harn session: {error}",
-                            error = error
-                        )
-                    })?;
-            }
-            let scope = match mode {
-                RestoreMode::Files | RestoreMode::Both if paths.is_empty() => {
-                    burin_tui_util::localization::translate("all captured paths").to_string()
-                }
-                RestoreMode::Files | RestoreMode::Both => {
-                    burin_tui_util::localized_format!("{} selected path(s)", paths.len())
-                }
-                RestoreMode::Convo => {
-                    burin_tui_util::localization::translate("conversation transcript").to_string()
-                }
-            };
-            let completion = match mode {
-                RestoreMode::Files => {
-                    burin_tui_util::localization::translate("restored and skipped paths")
-                }
-                RestoreMode::Convo => {
-                    burin_tui_util::localization::translate("transcript truncation")
-                }
-                RestoreMode::Both => burin_tui_util::localization::translate(
-                    "restored paths and transcript truncation",
-                ),
-            };
-            Ok(Some(burin_tui_util::localized_format!("Requested {mode} restore of {tool_name} ({tool_call_id}) for {scope}. Harn will report {completion} when it completes.", completion = completion, mode = mode, scope = scope, tool_call_id = tool_call_id, tool_name = tool_name)))
+            Ok(Some(burin_tui_util::localized_format!(
+                "Undoing file changes from {tool_name} ({tool_call_id}): {scope}.",
+                tool_name = tool_name,
+                tool_call_id = tool_call_id,
+                scope = scope
+            )))
         }
         "/rewind" => {
             // One rewind flow: the same message picker Esc Esc opens.
