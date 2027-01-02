@@ -14,6 +14,8 @@ final class JumpToLineTests: XCTestCase {
     private func openWindow() throws {
         let lines = (1...400).map { "line \($0)\n" }.joined()
         windows = [try MountedEditorWindow(files: ["one.txt": lines, "two.txt": lines, "three.txt": lines], opensProject: false)]
+        // Until the window is on screen nothing in it listens.
+        window.settle(1)
         window.open("one.txt")
         TestWait.until("the first file") { self.editor("one.txt") != nil }
     }
@@ -84,6 +86,7 @@ final class JumpToLineTests: XCTestCase {
         try openWindow()
         let second = try MountedEditorWindow(beside: window, opensProject: false)
         windows.append(second)
+        second.settle(1)
         second.open("one.txt")
         TestWait.until("the file in the second window") { self.editor("one.txt", in: second) != nil }
 
