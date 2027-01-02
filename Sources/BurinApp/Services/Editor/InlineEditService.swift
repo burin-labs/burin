@@ -35,10 +35,10 @@ final class InlineEditService: ObservableObject {
         isProcessing = true
         streamingPreview = ""
 
-        let file = URL(fileURLWithPath: filePath).standardizedFileURL
-        let fileName = file.lastPathComponent
+        let fileName = (filePath as NSString).lastPathComponent
         // The project's path rules count from its own folder.
-        let folder = openProject.flatMap { file.path.hasPrefix($0 + "/") ? $0 : nil } ?? file.deletingLastPathComponent().path
+        let (folder, path) = openProject.flatMap { root in FileTreePath.spelled(filePath, from: root).map { (root, $0) } }
+            ?? ((filePath as NSString).deletingLastPathComponent, filePath)
 
         Task {
             do {
@@ -46,7 +46,7 @@ final class InlineEditService: ObservableObject {
                     "oneshot/inline-edit",
                     about: [
                         "fileName": .string(fileName),
-                        "filePath": .string(file.path),
+                        "filePath": .string(path),
                         "instruction": .string(instruction),
                         "selectedCode": .string(selectedCode)
                     ],
