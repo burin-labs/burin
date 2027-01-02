@@ -39,7 +39,7 @@ struct Turn {
 
 /// One turn in a new chat at the default approval level. The reviewing model
 /// approves the read and turns the write down. `answer` is what the person
-/// presses on a card.
+/// presses with Ctrl on a card.
 async fn turn(answer: char) -> Turn {
     let _provider_environment =
         reasoning_provider::isolate_provider_environment(&common::bundled_pipelines_dir());
@@ -157,19 +157,20 @@ async fn turn(answer: char) -> Turn {
     app.set_approval_rung(app.approval_rung);
 
     let (keys, mut input) = unbounded_channel();
-    let press = |keys: &UnboundedSender<AppInput>, code| {
-        let _ = keys.send(AppInput::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+    let press = |keys: &UnboundedSender<AppInput>, code, modifiers| {
+        let _ = keys.send(AppInput::Key(KeyEvent::new(code, modifiers)));
     };
     for code in "Look after my issues."
         .chars()
         .map(KeyCode::Char)
         .chain([KeyCode::Enter])
     {
-        press(&keys, code);
+        press(&keys, code, KeyModifiers::NONE);
     }
     let mut keys = Some(keys);
     let mut cards = Vec::new();
-    tokio::time::timeout(
+    let (mut last_card, mut started) = (String::new(), false);
+    let settled = tokio::time::timeout(
         Duration::from_secs(180),
         run_core_with_mode(
             &mut app,
@@ -180,13 +181,20 @@ async fn turn(answer: char) -> Turn {
             Arc::clone(&responder),
             true,
             |app| {
-                if let Some(card) = &app.approval {
-                    if let Some(keys) = keys.take() {
+                started |= app.active_prompt_id.is_some();
+                if started && app.active_prompt_id.is_none() {
+                    // The turn is over, and the app ends with its input.
+                    keys = None;
+                }
+                if let (Some(card), Some(keys)) = (&app.approval, &keys) {
+                    if card.request.request_id != last_card {
+                        last_card.clone_from(&card.request.request_id);
                         cards.push(card.session_command.clone().unwrap_or_default());
+                        let keys = keys.clone();
                         // The card ignores keys for its first half second.
                         tokio::spawn(async move {
                             tokio::time::sleep(Duration::from_millis(700)).await;
-                            press(&keys, KeyCode::Char(answer));
+                            press(&keys, KeyCode::Char(answer), KeyModifiers::CONTROL);
                         });
                     }
                 }
@@ -194,14 +202,17 @@ async fn turn(answer: char) -> Turn {
             },
         ),
     )
-    .await
-    .expect("the turn settles")
-    .expect("the turn");
-    let messages = app
+    .await;
+    let messages: Vec<String> = app
         .timeline
         .messages()
         .map(|message| message.text.to_string())
         .collect();
+    assert!(
+        matches!(settled, Ok(Ok(()))),
+        "the turn never ended: {settled:?} {cards:?} {messages:#?} {:#?}",
+        app.approval.map(|card| card.request)
+    );
     transport.shutdown().unwrap();
     let requests = provider.requests();
     let results = requests
