@@ -10,16 +10,23 @@ final class CreateWorktreeTests: XCTestCase {
     private var window: MountedEditorWindow!
     private var savedFolder = ""
     private var savedHarn: String?
+    private let openNew = ProjectWindows.shared.openNew
+    private var newWindows = 0
     private var worktree: URL { URL(fileURLWithPath: window.directory.path + "-feature") }
 
     override func setUp() async throws {
         savedFolder = FileManager.default.currentDirectoryPath
         savedHarn = ProcessInfo.processInfo.environment["BURIN_HARN_BINARY"]
+        _ = SystemIntegrationActionHandler.shared.takeWaiting()
+        ProjectWindows.shared.isStarting = false
+        ProjectWindows.shared.openNew = { [unowned self] in newWindows += 1 }
     }
 
     override func tearDown() async throws {
         XCTAssertTrue(FileManager.default.changeCurrentDirectoryPath(savedFolder))
         if let savedHarn { setenv("BURIN_HARN_BINARY", savedHarn, 1) } else { unsetenv("BURIN_HARN_BINARY") }
+        ProjectWindows.shared.openNew = openNew
+        _ = SystemIntegrationActionHandler.shared.takeWaiting()
         if let window {
             try? FileManager.default.removeItem(at: worktree)
             window.close()
@@ -31,6 +38,8 @@ final class CreateWorktreeTests: XCTestCase {
         try openForm(savedSettings: true)
         try create()
         TestWait.until("the worktree", lastSeen: texts().joined(separator: " | ")) { worktreeExists }
+        TestWait.until("a window for it") { newWindows == 1 }
+        XCTAssertEqual(SystemIntegrationActionHandler.shared.takeWaiting(), [.openProject(path: worktree.path)])
     }
 
     func testAProjectWithoutSettingsNeedsNoCheck() throws {
