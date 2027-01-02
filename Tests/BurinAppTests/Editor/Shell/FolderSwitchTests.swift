@@ -98,7 +98,11 @@ final class FolderSwitchTests: XCTestCase {
         WorkspaceStateManager.shared.saveImmediately(state: state, for: Workspace(primaryPath: other))
         TestWait.until("the first folder") { window.fileSystem.rootPath == window.directory.path }
         window.open("small.c")
-        window.settle(1)
+        // Burin keeps a project's tabs only from the time its last ones are back.
+        TestWait.until("the first folder's tabs kept") {
+            WorkspaceStateManager.shared.load(for: Workspace(primaryPath: window.directory.path))?.openTabPaths
+                == [window.path("small.c")]
+        }
     }
 
     private func text(_ path: String) -> String? { try? String(contentsOfFile: path, encoding: .utf8) }
