@@ -657,19 +657,24 @@ extension UnsavedWorkTests {
         let first = try newFile(in: window)
         NotificationCenter.default.post(name: .newFile, object: nil)
         wait { window.services.documents.all.values.filter(\.isUntitledDraft).count == 2 }
-        let (untitled, inFront) = (first.filePath, window.services.selection.path)
+        let (untitled, inFront) = (first.filePath, try XCTUnwrap(window.services.selection.path))
         XCTAssertNotEqual(inFront, untitled)
+        window.services.documents.all[inFront]?.change(to: "another draft", basedOn: "")
+        wait { self.editorTexts(window) == ["another draft"] }
 
         var shown: [String?] = []
         var named: [String?] = []
+        var read: [[String]] = []
         LeaveProjectQuestion.chooseLocation = { [unowned self] draft in
             shown.append(window.services.selection.path)
             named.append(draft.filePath)
+            read.append(editorTexts(window))
             return draft === first ? URL(fileURLWithPath: path("one/chosen.txt")) : nil
         }
         NotificationCenter.default.post(name: .saveAllFiles, object: nil)
         XCTAssertEqual(named, [untitled, inFront])
         XCTAssertEqual(shown, named)
+        XCTAssertEqual(read, [["a draft"], ["another draft"]], "the text in the window")
         XCTAssertEqual(window.services.selection.path, inFront, "the file from before did not come back")
     }
 
@@ -773,6 +778,13 @@ extension UnsavedWorkTests {
             self.places.removeFirst().map { URL(fileURLWithPath: $0) }
         }
         LeaveProjectQuestion.refuseLocation = { [unowned self] in refused.append($0) }
+    }
+
+    private func editorTexts(_ window: TestWindow) -> [String] {
+        func search(_ view: NSView) -> [String] {
+            (view as? NativeEditorTextView).map { [$0.string] } ?? view.subviews.flatMap(search)
+        }
+        return window.window.contentView.map(search) ?? []
     }
 
     private func path(_ name: String) -> String { directory.appendingPathComponent(name).path }
