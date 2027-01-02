@@ -1236,16 +1236,19 @@ pub fn dispatch_handler_result(harness: Harness, params: dict) -> ToolHandlerDis
   }
   const receipt = dispatch_build_receipt(harness, snapshot_items, results)
   dispatch_emit_progress(harness, snapshot_items, results, {dispatch_receipt: receipt})
-  const report = format_dispatch_report(harness, snapshot_items, results)
+  let report = format_dispatch_report(harness, snapshot_items, results)
+  if len(scope_warnings) > 0 {
+    let warn_lines: list = ["## dispatch scope warnings (fan-out proceeded)"]
+    for warning in scope_warnings {
+      warn_lines = warn_lines + ["- ${warning}"]
+    }
+    report = join(warn_lines, "\n") + "\n\n" + report
+  }
   const mutation = dispatch_receipt_mutation(receipt)
-  guard len(scope_warnings) > 0 else {
+  if receipt.children.any({ child -> child.ok }) {
     return tool_handler_completed(report, mutation)
   }
-  let warn_lines: list = ["## dispatch scope warnings (fan-out proceeded)"]
-  for warning in scope_warnings {
-    warn_lines = warn_lines + ["- ${warning}"]
-  }
-  return tool_handler_completed(join(warn_lines, "\n") + "\n\n" + report, mutation)
+  return tool_handler_rejected(report, "tool_error", mutation)
 }
 
 import {

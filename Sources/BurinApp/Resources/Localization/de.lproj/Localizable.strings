@@ -6,7 +6,6 @@
 "Burin could not edit %@. Nothing was changed." = "Burin konnte %@ nicht bearbeiten. Es wurde nichts geändert.";
 "Burin stopped this edit because the folder is no longer trusted." = "Burin hat diese Bearbeitung angehalten, weil dem Ordner nicht mehr vertraut wird.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Der Code in %@ hat sich geändert, während Burin gearbeitet hat. Es wurde nichts ersetzt.";
-"Open %@ to accept this edit. Nothing was replaced." = "Öffne %@, um diese Bearbeitung zu übernehmen. Es wurde nichts ersetzt.";
 "A server it started in the background may still be running." = "Ein im Hintergrund gestarteter Server läuft möglicherweise noch.";
 "Code intelligence is off until you trust it." = "Code-Unterstützung ist aus, bis du ihm vertraust.";
 "local agent server" = "den lokalen Agent-Server";
@@ -1840,7 +1839,6 @@
 "Next" = "Weiter";
 "Next Tab" = "Nächster Tab";
 "Next match" = "Nächste Übereinstimmung";
-"Next response variant" = "Nächste Antwortvariante";
 "Next tab" = "Nächster Tab";
 "Nitpick" = "Kleinliche Anmerkung";
 "No" = "Nein";
@@ -2306,7 +2304,6 @@
 "Preview unavailable." = "Vorschau nicht verfügbar.";
 "Previous Tab" = "Vorheriger Tab";
 "Previous match" = "Vorherige Übereinstimmung";
-"Previous response variant" = "Vorherige Antwortvariante";
 "Previous tab" = "Vorheriger Tab";
 "Priority" = "Priorität";
 "Privacy" = "Datenschutz";

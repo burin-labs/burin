@@ -17,8 +17,8 @@ struct CodeBlockView: View {
     let code: String
     var isStreaming = false
     @State private var isCopied = false
-    @State private var isApplied = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.codeDestination) private var codeDestination
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -28,7 +28,7 @@ struct CodeBlockView: View {
                     .font(.burin(BurinFontSize.caption, weight: .medium, design: .monospaced))
                     .foregroundColor(.gray)
                 Spacer()
-                applyButton
+                if let codeDestination { ApplyCodeMenu(code: code, language: language, destination: codeDestination) }
                 Button(action: copyCode) {
                     HStack(spacing: 3) {
                         Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
@@ -60,26 +60,49 @@ struct CodeBlockView: View {
         )
     }
 
-    private var applyButton: some View {
+    private var displayLanguage: String {
+        language.isEmpty ? "code" : language.lowercased()
+    }
+
+    private func copyCode() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(code, forType: .string)
+        isCopied = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { isCopied = false }
+    }
+}
+
+// MARK: - Apply Menu
+
+/// A view of its own, so that only the menu is drawn again when the selection
+/// in the editor comes or goes.
+private struct ApplyCodeMenu: View {
+    let code: String
+    let language: String
+    @ObservedObject var destination: CodeDestination
+    @State private var isApplied = false
+
+    var body: some View {
         Menu {
             Button {
-                applyCode(action: .replaceSelection)
+                showApplied(destination.replaceSelection(with: trimmedCode))
             } label: {
                 Label("Replace Selection", systemImage: "arrow.left.arrow.right")
             }
-            .disabled(!hasActiveFileWithSelection)
+            .disabled(!destination.canReplace)
 
             Button {
-                applyCode(action: .insertAtCursor)
+                showApplied(destination.insert(trimmedCode))
             } label: {
                 Label("Insert at Cursor", systemImage: "text.insert")
             }
-            .disabled(!hasActiveFile)
+            .disabled(!destination.canInsert)
 
             Divider()
 
             Button {
-                applyCode(action: .createNewFile)
+                destination.newFiles.send((trimmedCode, language))
+                showApplied(true)
             } label: {
                 Label("Create New File", systemImage: "doc.badge.plus")
             }
@@ -97,55 +120,12 @@ struct CodeBlockView: View {
         .accessibilityLabel(L10n.Accessibility.applyCode)
     }
 
-    private var hasActiveFile: Bool {
-        EditorStateProvider.shared.activeFilePath != nil
-    }
+    private var trimmedCode: String { code.trimmingCharacters(in: .newlines) }
 
-    private var hasActiveFileWithSelection: Bool {
-        hasActiveFile && !EditorStateProvider.shared.selectedText.isEmpty
-    }
-
-    private enum ApplyAction {
-        case replaceSelection
-        case insertAtCursor
-        case createNewFile
-    }
-
-    private func applyCode(action: ApplyAction) {
-        let trimmedCode = code.trimmingCharacters(in: .newlines)
-        switch action {
-        case .replaceSelection:
-            NotificationCenter.default.post(
-                name: .applyCodeReplaceSelection,
-                object: nil,
-                userInfo: ["code": trimmedCode]
-            )
-        case .insertAtCursor:
-            NotificationCenter.default.post(
-                name: .applyCodeInsertAtCursor,
-                object: nil,
-                userInfo: ["code": trimmedCode]
-            )
-        case .createNewFile:
-            NotificationCenter.default.post(
-                name: .applyCodeCreateNewFile,
-                object: nil,
-                userInfo: ["code": trimmedCode, "language": language]
-            )
-        }
+    private func showApplied(_ wasApplied: Bool) {
+        guard wasApplied else { return }
         isApplied = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { isApplied = false }
-    }
-
-    private var displayLanguage: String {
-        language.isEmpty ? "code" : language.lowercased()
-    }
-
-    private func copyCode() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(code, forType: .string)
-        isCopied = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { isCopied = false }
     }
 }
 
