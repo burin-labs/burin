@@ -163,7 +163,6 @@ fn tui_session_subtree_matches_the_registry() {
         &SessionConfig {
             conversation_language: Some("fr".to_string()),
             security_mode: Some("strict".to_string()),
-            guard_model: Some("guard".to_string()),
             git_checkpoint: Some(true),
             mid_turn_delivery: Some(MidTurnDeliverySetting::Known(MidTurnDelivery::Steer)),
             sandbox_profile: Some(SandboxProfileSetting::Text("unrestricted".to_string())),
