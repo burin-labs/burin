@@ -30,10 +30,6 @@ public struct AgentPipelineConfig {
     /// Stop after the first-order plan is produced.
     public var planOnly: Bool
 
-    /// Optional approval handler: pauses after planning for user approval.
-    /// Returns true to proceed, false to abort. When nil, auto-approves.
-    public var approvalHandler: (@Sendable (PlanResult) async -> Bool)?
-
     /// Optional workflow-owned verification command.
     public var verifyCommand: String?
 
@@ -89,7 +85,6 @@ public struct AgentPipelineConfig {
         dryRun: Bool = false,
         enableReflection: Bool = false,
         planOnly: Bool = false,
-        approvalHandler: (@Sendable (PlanResult) async -> Bool)? = nil,
         verifyCommand: String? = nil,
         resumeSessionId: String? = nil,
         resumeStatePath: String? = nil,
@@ -111,7 +106,6 @@ public struct AgentPipelineConfig {
         self.dryRun = dryRun
         self.enableReflection = enableReflection
         self.planOnly = planOnly
-        self.approvalHandler = approvalHandler
         self.verifyCommand = verifyCommand
         self.resumeSessionId = resumeSessionId
         self.resumeStatePath = resumeStatePath
