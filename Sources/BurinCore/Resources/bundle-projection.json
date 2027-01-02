@@ -688,16 +688,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/mod.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/verification-command.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/context/project-learning.harn"
     },
     {
@@ -1374,11 +1364,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/host/test-result-summary.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/host/testing.harn"
     },
     {
       "kind": "resource",

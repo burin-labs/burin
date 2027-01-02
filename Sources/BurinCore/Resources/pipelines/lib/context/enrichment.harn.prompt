@@ -63,7 +63,6 @@ Respond with a JSON object:
 {
   "frameworks": ["major frameworks/libraries used (e.g. hono, react, pytest, gin)"],
   "lintCommand": "lint command if detectable (e.g. eslint src/, ruff check .)",
-  "verificationCommand": "end-to-end test or build command a developer on this project would run. Use the project's dependency runner: 'uv run pytest' for uv, 'poetry run pytest' for poetry, 'cargo test' for Rust, 'go test ./...' for Go, 'npm test' / 'pnpm test' / 'yarn test' for JS/TS. Never grep / sed / awk. Omit if unsure.",
   "languageServers": [{"languageId": "language identifier", "command": "bare LSP executable name", "arguments": ["explicit launch flag"], "fileExtensions": ["extensions without dots"]}]
 }
 Only include languageServers when the manifest explicitly names a language-server executable or dependency. Never infer a server from the language alone. Give a bare executable name with no path or shell syntax. Include arguments only when the manifest explicitly declares the server's launch flags; otherwise omit that field. Omit uncertain fields.

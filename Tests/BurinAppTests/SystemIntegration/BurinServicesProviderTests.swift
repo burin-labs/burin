@@ -10,15 +10,13 @@ final class BurinServicesProviderTests: XCTestCase {
         try await super.setUp()
         previousProvider = AssistiveCommandRouter.projectRootProvider
         AssistiveCommandRouter.projectRootProvider = { nil }
-        SystemIntegrationActionHandler.shared.unregister()
-        _ = SystemIntegrationActionQueue.shared.drain()
+        _ = SystemIntegrationActionHandler.shared.takeWaiting()
     }
 
     override func tearDown() async throws {
         if let previousProvider { AssistiveCommandRouter.projectRootProvider = previousProvider }
         previousProvider = nil
-        SystemIntegrationActionHandler.shared.unregister()
-        _ = SystemIntegrationActionQueue.shared.drain()
+        _ = SystemIntegrationActionHandler.shared.takeWaiting()
         try await super.tearDown()
     }
 
@@ -90,7 +88,7 @@ final class BurinServicesProviderTests: XCTestCase {
         NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApplication.shared)
 
         var handled: [SystemIntegrationAction] = []
-        SystemIntegrationActionHandler.shared.register { handled.append($0) }
+        windows[0].services.startTakingRequests { handled.append($0) }
         let pasteboard = NSPasteboard(name: NSPasteboard.Name(UUID().uuidString))
         pasteboard.clearContents()
         pasteboard.setString("Explain this code", forType: .string)
@@ -104,16 +102,11 @@ final class BurinServicesProviderTests: XCTestCase {
         _ call: (BurinServicesProvider, AutoreleasingUnsafeMutablePointer<NSString?>) -> Void
     ) async throws -> [SystemIntegrationAction] {
         let provider = BurinServicesProvider()
-        var handled: [SystemIntegrationAction] = []
-        SystemIntegrationActionHandler.shared.register { action in
-            handled.append(action)
-        }
-
         var error: NSString?
         call(provider, &error)
         await Task.yield()
 
         XCTAssertNil(error)
-        return handled
+        return SystemIntegrationActionHandler.shared.takeWaiting()
     }
 }

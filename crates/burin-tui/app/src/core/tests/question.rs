@@ -12,9 +12,15 @@ fn press(code: KeyCode) -> AppInput {
 }
 
 fn ask(app: &mut App, transport: &ChannelTransport, multiple: bool) {
-    let question = json!({
-        "question": "Which folder?", "options": ["src", "docs", "tests"], "multiple": multiple
-    });
+    ask_with(app, transport, json!({ "multiple": multiple }));
+}
+
+fn ask_with(app: &mut App, transport: &ChannelTransport, fields: Value) {
+    let mut question = json!({ "question": "Which folder?", "options": ["src", "docs", "tests"] });
+    question
+        .as_object_mut()
+        .expect("an object")
+        .extend(fields.as_object().expect("fields").clone());
     request(
         app,
         transport,
@@ -39,14 +45,14 @@ fn request(app: &mut App, transport: &ChannelTransport, method: &str, params: Va
 
 /// Ask with three choices over a half-written message, send `inputs`, and
 /// return the answer Harn gets. The last input must close the card.
-async fn answer(multiple: bool, inputs: Vec<AppInput>) -> String {
+async fn answer(fields: Value, inputs: Vec<AppInput>) -> String {
     let (transport, mut replies) = ChannelTransport::for_test();
     let responder = LocalHostResponder::new();
     let mut app = App::new();
     app.session_id = Some("s1".into());
     app.active_prompt_id = Some(5);
     app.composer.insert_str("half a message");
-    ask(&mut app, &transport, multiple);
+    ask_with(&mut app, &transport, fields);
     assert!(app.approval.is_some() && app.composer.is_empty());
     assert!(app.approval_ignores_keys(), "typing goes on for a moment");
     tokio::time::advance(std::time::Duration::from_millis(500)).await;
@@ -138,8 +144,23 @@ async fn a_question_sends_only_what_the_person_chose_or_typed() {
             none,
         ),
     ] {
-        assert_eq!(answer(multiple, inputs).await, expected, "{case}");
+        let fields = json!({ "multiple": multiple });
+        assert_eq!(answer(fields, inputs).await, expected, "{case}");
     }
+}
+
+/// A question that says which choices mean yes takes no other text.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_question_that_names_its_yes_takes_only_a_choice() {
+    use KeyCode::{Char, Enter};
+    let inputs = vec![
+        AppInput::Paste("yes please".into()),
+        press(Enter),
+        press(Char('2')),
+        press(Enter),
+    ];
+    let fields = json!({ "yes_options": ["src"] });
+    assert_eq!(answer(fields, inputs).await, "docs");
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

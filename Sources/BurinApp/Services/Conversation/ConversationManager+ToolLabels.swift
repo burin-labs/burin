@@ -92,7 +92,6 @@ extension ConversationManager {
         pendingSideChatFork = nil
         pendingSideChatParentRegistryId = nil
         pendingSideChatForkEventIndex = nil
-        pendingHandoffReminders = []
         pendingReminderSteers = []
         pendingResourceContent = nil
         loadedSkillNames.removeAll()

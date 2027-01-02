@@ -268,7 +268,7 @@ extension EditorView {
         }
         .onWindowCommand(.runLastBuildCommand, when: fileSystem.rootPath != nil) { _ in
             if fileSystem.rootPath != nil, canLaunchProjectCommand() {
-                conversation.sendMessage("Run the build command for this project and report any errors.")
+                conversation.sendMessage(EditorServices.buildRequest)
             }
         }
         .onWindowCommand(.editorSelectionResult) { notification in
@@ -414,9 +414,6 @@ extension EditorView {
         if root != configuredConversationRoot {
             configuredConversationRoot = root
             configureConversation()
-        }
-        if let path = initialProjectPath, fileSystem.rootPath == nil {
-            fileSystem.openFolder(at: path)
         }
         registerSystemIntegrationHandler()
     }

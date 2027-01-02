@@ -28,10 +28,10 @@ extension EditorView {
         guard let envelope = HandoffLaunchStore.shared.consume(for: workspace) else { return }
         let targetName = URL(fileURLWithPath: envelope.targetPrimaryPath, isDirectory: true).lastPathComponent
         let chat = conversation.chatHistory.createConversation(title: "Handoff: \(targetName)")
-        conversation.seedHandoff(envelope)
+        conversation.clearConversation()
         conversation.savedChatID = chat
+        services.fillMessageBox(envelope.message)
         openEditorLocation(from: envelope, in: workspace)
-        showLLMPanel = true
     }
 
     private func launchHandoff(_ envelope: HandoffEnvelope) {

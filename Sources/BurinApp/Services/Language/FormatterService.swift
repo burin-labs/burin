@@ -142,12 +142,19 @@ final class FormatterService: ObservableObject {
         static let formatterConfigs = "burin_formatter_configs"
     }
 
-    /// The indentation string to insert when pressing Tab (respecting settings).
-    var indentString: String {
-        if useSpacesForTabs {
-            return String(repeating: " ", count: tabSize)
-        }
-        return "\t"
+    /// What Tab, Return and Indent add in this file. Never empty. Some kinds of
+    /// file need tab characters, whatever is in them.
+    func indent(of content: String, at path: String?) -> String {
+        let name = (path as NSString?)?.lastPathComponent.lowercased() ?? ""
+        return ["makefile", ".mk", ".tsv", ".go"].contains(where: name.hasSuffix) ? "\t" : usualIndent(of: content)
+    }
+
+    /// The indent the text itself uses, or else the one from Settings.
+    func usualIndent(of content: String) -> String {
+        let (usesSpaces, size) = autoDetectIndentation
+            ? detectIndentation(in: content, fallbackTabSize: tabSize)
+            : (useSpacesForTabs, tabSize)
+        return usesSpaces ? String(repeating: " ", count: max(1, size)) : "\t"
     }
 
     /// Detect indentation style from file content. Returns (usesSpaces, size).

@@ -84,12 +84,13 @@ final class PermissionPolicyNativeCallbackTests: XCTestCase {
             let reply = try await server.handleRequest(ACPRequest(
                 id: 1, method: "burin/githubLoginQuestion", params: .object([
                     "question": .string("Use it?"), "type": .string("approval"),
-                    "options": .array([.string("Allow"), .string("Not now")])
+                    "options": .array([.string("Allow"), .string("Not now")]),
+                    "yes_options": .array([.string("Allow")])
                 ])
             ))
             XCTAssertEqual(reply, answer.map(ACPValue.string) ?? .null)
             XCTAssertEqual(delegate.lastQuestion, AgentQuestionRequest(
-                question: "Use it?", type: "approval", options: ["Allow", "Not now"]
+                question: "Use it?", type: "approval", options: ["Allow", "Not now"], yesOptions: ["Allow"]
             ))
         }
     }
