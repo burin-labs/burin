@@ -213,10 +213,17 @@ final class ConversationStreamingTests: XCTestCase {
             }
             let words = try MountedAssistantPane.words(in: list)
             let seen = (0..<300).filter { words.contains($0 % 2 == 0 ? "Question \($0):" : "Answer \($0).") }
-            let arrived = wants.map { words.contains($0 % 2 == 0 ? "Question \($0)" : "Answer \($0)") } ?? true
-            let line = "SEE \(arrived ? "ok" : "MISSING") \(way) \(name): \(seen.first ?? -1)-\(seen.last ?? -1)"
-                + " drawn \(drawn * 1000 / max(all, 1))/1000 at \(Int(try pane.offset())) left \(Int(try pane.distanceFromEnd()))"
-                + " of \(Int(list.documentView?.frame.height ?? -1))\n"
+            var arrived = true
+            if let wants { arrived = words.contains(wants % 2 == 0 ? "Question \(wants)" : "Answer \(wants)") }
+            let offset = Int(try pane.offset())
+            let left = Int(try pane.distanceFromEnd())
+            let height = Int(list.documentView?.frame.height ?? -1)
+            let first = seen.first ?? -1
+            let last = seen.last ?? -1
+            let share = drawn * 1000 / max(all, 1)
+            let verdict = arrived ? "ok" : "MISSING"
+            var line = "SEE \(verdict) \(way) \(name): \(first)-\(last)"
+            line += " drawn \(share)/1000 at \(offset) left \(left) of \(height)\n"
             FileHandle.standardError.write(Data(line.utf8))
             if !arrived || pictures == 0, let log = environment["BURIN_JUMP_LOG"] {
                 pictures += 1
@@ -227,7 +234,8 @@ final class ConversationStreamingTests: XCTestCase {
         func goBack(_ name: String) throws {
             try pane.follower().follow()
             try pane.waitUntilListRests()
-            guard try !look("end after \(name)", wants: 299) else { return }
+            let arrived = try look("end after \(name)", wants: 299)
+            if arrived { return }
             if way == "probe" {
                 let told = try pane.visibleWords().contains("Answer 299")
                 FileHandle.standardError.write(Data("SEE told to VoiceOver: \(told)\n".utf8))
