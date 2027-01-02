@@ -74,10 +74,13 @@ final class OpeningGate: @unchecked Sendable {
     private let lock = NSLock()
     private var waits = false
     private var isOpen = false
+    private var returned = false
     var isWaiting: Bool { lock.withLock { waits } }
+    var hasReturned: Bool { lock.withLock { returned } }
     func letGo() { lock.withLock { isOpen = true } }
     func pass() {
         lock.withLock { waits = true }
         while !lock.withLock({ isOpen }) { usleep(5000) }
+        lock.withLock { returned = true }
     }
 }
