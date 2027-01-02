@@ -93,7 +93,7 @@ struct TriggerTimelineView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("\(row.node.label) — \(row.node.kind.rawValue)")
+        .help("\(row.node.title) — \(row.node.kind.rawValue)")
 
         remoteSegment(for: row.node)
     }
@@ -118,16 +118,18 @@ struct TriggerTimelineView: View {
     private func nodeBody(row: TriggerTimelineRow) -> some View {
         VStack(alignment: .leading, spacing: BurinSpacing.xxs) {
             HStack(alignment: .firstTextBaseline) {
-                Text(row.node.label.isEmpty ? row.node.id : row.node.label)
+                Text(row.node.title)
                     .font(.burin(BurinFontSize.body, weight: .medium))
                     .lineLimit(1)
                 Spacer(minLength: BurinSpacing.sm)
                 statusPill(for: row.node)
             }
             HStack(spacing: BurinSpacing.xs) {
-                Text(row.node.kind.displayName)
-                    .font(.burin(BurinFontSize.micro, weight: .semibold))
-                    .foregroundColor(row.node.kind.iconTint(for: row.node))
+                if !row.node.label.isEmpty {
+                    Text(row.node.kind.displayName)
+                        .font(.burin(BurinFontSize.micro, weight: .semibold))
+                        .foregroundColor(row.node.kind.iconTint(for: row.node))
+                }
                 if !row.node.outcome.isEmpty {
                     Text(row.node.outcome)
                         .font(.burin(BurinFontSize.micro))
@@ -309,23 +311,6 @@ struct TriggerTimelineView: View {
 }
 
 private extension TriggerTimelineNodeKind {
-    var displayName: String {
-        switch self {
-        case .run: return String(localized: "Run")
-        case .trigger: return String(localized: "Trigger")
-        case .predicate, .triggerPredicate: return String(localized: "Predicate")
-        case .stage: return String(localized: "Stage")
-        case .worker: return String(localized: "Worker")
-        case .dispatch: return String(localized: "Dispatch")
-        case .a2aHop: return String(localized: "A2A hop")
-        case .handoff: return String(localized: "Handoff")
-        case .workerEnqueue: return String(localized: "Enqueue")
-        case .retry: return String(localized: "Retry")
-        case .dlq: return String(localized: "DLQ")
-        case .unknown: return String(localized: "Node")
-        }
-    }
-
     var iconName: String {
         switch self {
         case .run: return "play.circle.fill"
@@ -339,6 +324,7 @@ private extension TriggerTimelineNodeKind {
         case .workerEnqueue: return "tray.and.arrow.down"
         case .retry: return "arrow.clockwise.circle.fill"
         case .dlq: return "exclamationmark.octagon.fill"
+        case .approval: return "hand.raised"
         case .unknown: return "circle.dashed"
         }
     }
@@ -388,11 +374,13 @@ private struct TriggerTimelineNodeInspector: View {
             VStack(alignment: .leading, spacing: BurinSpacing.md) {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: BurinSpacing.xs) {
-                        Text(node.label.isEmpty ? node.id : node.label)
+                        Text(node.title)
                             .font(.burin(BurinFontSize.headline, weight: .semibold))
-                        Text(node.kind.displayName)
-                            .font(.burin(BurinFontSize.body))
-                            .foregroundColor(.secondary)
+                        if !node.label.isEmpty {
+                            Text(node.kind.displayName)
+                                .font(.burin(BurinFontSize.body))
+                                .foregroundColor(.secondary)
+                        }
                     }
                     Spacer()
                     Text(node.status.uppercased())

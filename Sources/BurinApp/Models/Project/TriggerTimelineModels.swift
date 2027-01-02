@@ -23,11 +23,30 @@ enum TriggerTimelineNodeKind: String, Codable, CaseIterable, Equatable, Sendable
     case workerEnqueue = "worker_enqueue"
     case retry
     case dlq
+    case approval
     case unknown
 
     init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
         self = TriggerTimelineNodeKind(rawValue: raw) ?? .unknown
+    }
+
+    var displayName: String {
+        switch self {
+        case .run: return String(localized: "Run")
+        case .trigger: return String(localized: "Trigger")
+        case .predicate, .triggerPredicate: return String(localized: "Predicate")
+        case .stage: return String(localized: "Stage")
+        case .worker: return String(localized: "Worker")
+        case .dispatch: return String(localized: "Dispatch")
+        case .a2aHop: return String(localized: "A2A hop")
+        case .handoff: return String(localized: "Handoff")
+        case .workerEnqueue: return String(localized: "Enqueue")
+        case .retry: return String(localized: "Retry")
+        case .dlq: return String(localized: "DLQ")
+        case .approval: return String(localized: "Approval")
+        case .unknown: return String(localized: "Node")
+        }
     }
 }
 
@@ -72,6 +91,10 @@ struct TriggerTimelineNode: Identifiable, Equatable, Codable, Sendable {
         case id, label, kind, status, outcome, traceID, stageID, nodeID, workerID, runID, runPath,
             occurredAtMs, metadata
     }
+
+    /// What the timeline calls this step. Harn records a label only when it is a
+    /// short name, so a step without one is named after its kind.
+    var title: String { label.isEmpty ? kind.displayName : label }
 
     var isTerminal: Bool {
         kind == .dlq || ["succeeded", "success", "failed", "error", "completed"].contains(status.lowercased())
