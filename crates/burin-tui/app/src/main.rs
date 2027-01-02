@@ -948,6 +948,7 @@ async fn run_ui_with_input(
     let (_, unrecognized_wildcard_rules) =
         burin_tui_util::permissions_config::load().wildcard_rules();
     app.host_session_controls = responder.session_controls();
+    app.host_session_controls.start_keeping_for_review();
     app.session_inputs = responder.session_inputs();
     // Start in the standing approval rung the person chose, then project BOTH
     // of its axes before the first turn (bc#6486, bc#8752). The host controls

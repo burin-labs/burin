@@ -45,6 +45,7 @@ mod presence_lease;
 mod private_file_transaction;
 mod project_builtins;
 mod protected_profile;
+mod review_files;
 mod run_floor;
 mod runtime_builtins;
 pub mod session_control_endpoint;
@@ -65,6 +66,7 @@ pub use env_diagnosis::StartupGrounding;
 pub use peer_coordination::{release_presence_lease, PeerCoordinationVerdict};
 pub use project_builtins::project_files;
 pub use protected_profile::ProtectedProfileManager;
+pub use review_files::{FileState, LeftAlone, ReviewedFile};
 
 pub use mcp_secrets::McpClientSecretStore;
 pub(crate) use run_floor::{floor_denial_for_run, is_run_like_tool, permission_floor_denied};
@@ -366,6 +368,7 @@ struct HostSessionState {
     /// A folder-list edit landed this turn; the client reconnects at the turn
     /// end so the session mounts the new list.
     folders_changed: AtomicBool,
+    review: Mutex<review_files::ReviewFiles>,
 }
 
 impl Default for HostSessionState {
@@ -389,6 +392,7 @@ impl Default for HostSessionState {
             run_spend_usd: Mutex::new(None),
             typed_words: Mutex::new(Vec::new()),
             folders_changed: AtomicBool::new(false),
+            review: Mutex::default(),
         }
     }
 }

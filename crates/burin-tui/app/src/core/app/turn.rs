@@ -443,7 +443,7 @@ impl App {
         self.turn_final_reply = None;
         self.turn_route = self.host_session_controls.selected_model().route();
         // A new turn starts a fresh review window (mirrors the TS `clearTurn`).
-        self.overlay_data.review.clear_turn();
+        self.clear_review();
         self.runtime.mark_running(None);
         self.ignore_late_turn_frames = false;
         self.stopped_tool_calls.clear();
