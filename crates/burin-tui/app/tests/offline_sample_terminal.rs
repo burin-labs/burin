@@ -110,6 +110,8 @@ impl SampleTerminal {
                     self.output.extend_from_slice(&buffer[..count]);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                // Linux: the product is gone. Its exit and last words follow.
+                Err(error) if error.raw_os_error() == Some(libc::EIO) => break,
                 Err(error) => panic!("read terminal: {error}"),
             }
         }
@@ -699,7 +701,7 @@ fn open_folder(project: &Path, trusted: bool, replies: Option<&str>) -> SampleTe
         std::fs::write(&script, replies).unwrap();
         std::fs::write(
             burin.join("config.json"),
-            r#"{"privacy":{"inferenceReach":"localOnly"},"tui":{"session":{"approvalRung":"auto"}}}"#,
+            r#"{"privacy":{"inferenceReach":"localOnly","allowTrainingDiscounts":false},"tui":{"session":{"approvalRung":"auto"}}}"#,
         )
         .unwrap();
         environment = vec![
