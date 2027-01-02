@@ -146,7 +146,7 @@ final class SeveralCaretsTests: XCTestCase {
         XCTAssertEqual(textView.string, "axbc\nx😀c\n")
         textView.undo(nil)
         XCTAssertEqual(textView.string, "abc\n😀c\n")
-        textView.setBurinSelectedRanges([NSRange(location: 2, length: 0), NSRange(location: 90, length: 5)])
+        textView.setBurinSelectedRanges([NSRange(location: 2, length: 0), NSRange(location: NSNotFound, length: 5)])
         XCTAssertEqual(carets, [2, 8], "a place past the end is the end")
     }
 

@@ -464,8 +464,9 @@ extension NSTextView {
         func whole(_ place: Int) -> Int {
             place > 0 && place < text.length ? text.rangeOfComposedCharacterSequence(at: place).location : place
         }
+        let inText = NativeEditorSelectionEngine.normalizedRanges(ranges, textLength: text.length)
         let normalized = NativeEditorSelectionEngine.normalizedRanges(
-            ranges.map { NSRange(location: whole($0.location), length: whole(NSMaxRange($0)) - whole($0.location)) },
+            inText.map { NSRange(location: whole($0.location), length: whole(NSMaxRange($0)) - whole($0.location)) },
             textLength: text.length
         )
         let selections = normalized.isEmpty ? [NSRange(location: 0, length: 0)] : normalized
