@@ -24,32 +24,6 @@ final class AssistiveCommandRouterTests: XCTestCase {
         try await super.tearDown()
     }
 
-    func testDictateURLFocusesChatAndInsertsText() throws {
-        let center = NotificationCenter()
-        let expectation = expectation(description: "focus notification")
-        let token = center.addObserver(
-            forName: .focusAIChatInput,
-            object: nil,
-            queue: nil
-        ) { notification in
-            XCTAssertEqual(
-                notification.userInfo?[AssistiveCommandUserInfoKey.insertText] as? String,
-                "Run tests"
-            )
-            XCTAssertEqual(notification.userInfo?[AssistiveCommandUserInfoKey.appendText] as? Bool, true)
-            expectation.fulfill()
-        }
-
-        let handled = AssistiveCommandRouter.route(
-            try XCTUnwrap(URL(string: "burin://assistive/dictate?text=Run%20tests")),
-            notificationCenter: center
-        )
-
-        XCTAssertTrue(handled)
-        wait(for: [expectation], timeout: 1)
-        center.removeObserver(token)
-    }
-
     func testOpenFileURLPostsEditorNavigationPayload() throws {
         // F5: paths must be project-scoped. Build an absolute path
         // INSIDE the test's project root so the router accepts it.

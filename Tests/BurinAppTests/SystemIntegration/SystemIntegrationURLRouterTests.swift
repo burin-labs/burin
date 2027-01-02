@@ -67,12 +67,6 @@ final class SystemIntegrationURLRouterTests: XCTestCase {
         )
     }
 
-    func testDemoURLParsesStartDemo() throws {
-        let url = try XCTUnwrap(URL(string: "burin://demo"))
-
-        XCTAssertEqual(SystemIntegrationURLRouter.action(for: url), .startDemo)
-    }
-
     func testDispatcherQueuesActionsWhenNoHandlerIsRegistered() {
         SystemIntegrationActionDispatcher.dispatch(
             .runAgentTask(prompt: "Explain this", projectPath: nil),

@@ -34,7 +34,7 @@ final class ProjectWindows: ObservableObject {
         return windows.last { !$0.isMiniaturized } ?? windows.last
     }
 
-    private var frontServices: EditorServices? {
+    var frontServices: EditorServices? {
         guard let front else { return nil }
         return entries.last { $0.window === front }?.services
     }
