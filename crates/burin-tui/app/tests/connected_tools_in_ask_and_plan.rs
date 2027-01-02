@@ -127,7 +127,7 @@ fn turn(mode: &str, annotations: &str, rules: &[Value], answers: Vec<Value>) -> 
         None,
         &[
             (
-                "BURIN_PIPELINE_INPUT_JSON",
+                "BURIN_HEADLESS_PIPELINE_INPUT_JSON",
                 json!({"chat_mode": mode}).to_string(),
             ),
             ("HOME", base.join("empty").display().to_string()),
@@ -137,6 +137,10 @@ fn turn(mode: &str, annotations: &str, rules: &[Value], answers: Vec<Value>) -> 
             ),
             ("BURIN_PROVIDER_CATALOG", catalog.display().to_string()),
         ],
+    );
+    assert!(
+        stdout.contains(&format!("unified loop active mode={mode}\"")),
+        "{mode}: the turn ran in another mode: {stdout}"
     );
     let arrived = std::fs::read_to_string(&calls).unwrap_or_default();
     (arrived.lines().count(), stdout)
