@@ -90,9 +90,8 @@ final class NativeRewindAcceptanceTests: XCTestCase {
         try SubprocessIntegrationTestSupport.requireOptIn()
         let project = try makeGitProject()
         let manager = try await makeManager(project)
-        let review = PendingEditsManager.shared
-        review.pendingEdits = []
-        defer { manager.cancelCurrentOperation(); review.pendingEdits = [] }
+        let review = reviewThatHoldsEdits()
+        defer { manager.cancelCurrentOperation() }
         func text(_ name: String) -> String? { try? String(contentsOf: project.appendingPathComponent(name), encoding: .utf8) }
         let readme = try XCTUnwrap(text("README.md"))
 
@@ -131,9 +130,8 @@ final class NativeRewindAcceptanceTests: XCTestCase {
         try SubprocessIntegrationTestSupport.requireOptIn()
         let project = try makeGitProject()
         let manager = try await makeManager(project)
-        let review = PendingEditsManager.shared
-        review.pendingEdits = []
-        defer { manager.cancelCurrentOperation(); review.pendingEdits = [] }
+        let review = reviewThatHoldsEdits()
+        defer { manager.cancelCurrentOperation() }
         let notes = project.appendingPathComponent("notes.txt")
 
         try script(manager, project: project, rows: [
@@ -151,6 +149,19 @@ final class NativeRewindAcceptanceTests: XCTestCase {
         try await waitUntil("the review", timeout: 20) { review.hasPendingEdits }
         review.rejectAll()
         XCTAssertFalse(FileManager.default.fileExists(atPath: notes.path))
+    }
+
+    /// By default edits are kept without waiting for a decision.
+    private func reviewThatHoldsEdits() -> PendingEditsManager {
+        let review = PendingEditsManager.shared
+        let style = review.diffReviewStyle
+        review.diffReviewStyle = .inline
+        review.pendingEdits = []
+        addTeardownBlock { @MainActor in
+            review.diffReviewStyle = style
+            review.pendingEdits = []
+        }
+        return review
     }
 
     private func toolCalls(of manager: ConversationManager) -> [ToolCallEntry] {
