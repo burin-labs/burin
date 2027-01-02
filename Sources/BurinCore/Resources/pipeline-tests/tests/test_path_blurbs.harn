@@ -24,7 +24,7 @@ import {
   REPO_BLURB_VERSION,
   path_blurb_record,
 } from "../../pipelines/lib/context/path-blurbs"
-import { repo_hud_current_path_hash } from "../../pipelines/lib/context/repo-hud/path-facts"
+import { path_content_hash } from "../../pipelines/lib/context/path-content-hash"
 import { host_process_run } from "../../pipelines/lib/host/process"
 import {
   host_fs_cache_invalidate_all,
@@ -288,7 +288,7 @@ pipeline test_model_folder_caption_restores_with_shared_freshness_hash(harness: 
                 "an authored dot-directory remains eligible for repository captions",
               )
               assert(
-                before?.content_hash != repo_hud_current_path_hash(harness, "sample", "dir"),
+                before?.content_hash != path_content_hash(harness, "sample", "dir"),
                 "negative control: the folder model hash includes child-caption evidence beyond the raw listing hash",
               )
               const restored = refresh_repo_path_blurbs(harness, [{path: "sample", kind: "dir"}])

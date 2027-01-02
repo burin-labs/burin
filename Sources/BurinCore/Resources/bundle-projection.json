@@ -683,6 +683,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/context/path-content-hash.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/context/pattern_learning.harn"
     },
     {
@@ -749,11 +754,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/context/provenance.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/repo-hud/path-facts.harn"
     },
     {
       "kind": "resource",
