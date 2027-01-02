@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import Darwin
 import SwiftTerm
+import class SwiftUI.NSHostingView
 import XCTest
 @testable import BurinApp
 
@@ -153,12 +154,32 @@ final class TerminalTests: XCTestCase {
         XCTAssertEqual(manager.activeSessionId, firstId)
     }
 
-    func testSplittingTheOnlyTerminalKeepsItInFront() {
+    func testSplittingTheOnlyTerminalKeepsItInFrontWithTheKeyboard() {
         let manager = TerminalTabManager(workingDirectory: "/tmp")
-        let first = manager.sessions[0].id
+        let first = manager.sessions[0]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 400), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: TerminalPaneView(tabManager: manager))
+        defer {
+            manager.endAll()
+            window.close()
+        }
+        func showAll() {
+            let end = Date().addingTimeInterval(15)
+            while !manager.sessions.allSatisfy(\.terminal.hasStarted), Date() < end {
+                window.contentView?.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            XCTAssertTrue(manager.sessions.allSatisfy(\.terminal.hasStarted), "a terminal was never shown")
+            XCTAssertTrue(window.firstResponder === first.terminal, "the keyboard went to \(String(describing: window.firstResponder))")
+        }
+        showAll()
         manager.split(.vertical)
+        showAll()
         manager.split(.horizontal)
-        XCTAssertEqual(manager.shownSessions.map(\.id), [first, manager.sessions.last?.id])
+        showAll()
+        XCTAssertEqual(manager.shownSessions.map(\.id), [first.id, manager.sessions.last?.id])
         XCTAssertEqual(manager.sessions.count, 2)
     }
 
