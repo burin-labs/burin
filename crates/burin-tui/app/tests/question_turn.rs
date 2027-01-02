@@ -69,6 +69,7 @@ fn intent(writes_forbidden: bool) -> Value {
 async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
     let env = EnvGuard::new(&[
         "BURIN_HOME",
+        "BURIN_TUI_CONFIG_DIR",
         "BURIN_SKIP_KEYCHAIN",
         "HARN_STATE_DIR",
         "HARN_PROJECT_ROOT",
@@ -78,6 +79,7 @@ async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
     let project = tempfile::tempdir().expect("private project");
     let home = tempfile::tempdir().expect("private home");
     env.set("BURIN_HOME", home.path());
+    env.set("BURIN_TUI_CONFIG_DIR", home.path());
     env.set("BURIN_SKIP_KEYCHAIN", "1");
     env.set("HARN_STATE_DIR", project.path().join(".harn"));
     env.set("HARN_PROJECT_ROOT", project.path());
