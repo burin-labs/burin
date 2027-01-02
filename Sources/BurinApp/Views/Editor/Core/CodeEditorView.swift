@@ -27,6 +27,7 @@ struct CodeEditorView: View {
     /// The user clicked into the text, which the pane around it can't see.
     var onFocus: (() -> Void)?
 
+    @Environment(\.codeDestination) var codeDestination
     @ObservedObject var lspManager = LSPManager.shared
     @ObservedObject var diagnosticsManager = DiagnosticsManager.shared
     @ObservedObject var gitGutter = GitGutterService.shared
@@ -62,7 +63,7 @@ struct CodeEditorView: View {
     @State var probeInlineState: EditorProbeInlineState?
 
     @State var inlineEdit = InlineEditState()
-    @ObservedObject var inlineEditService = InlineEditService.shared
+    @ObservedObject var inlineEdits: InlineEditService
 
     var language: String {
         ProjectStateManager.shared.effectiveLanguageId(forPath: filePath)
@@ -211,16 +212,8 @@ struct CodeEditorView: View {
                                     isPresented: $inlineEdit.isVisible,
                                     instruction: $inlineEdit.instruction,
                                     selectedCode: inlineEdit.selectedCode,
-                                    filePath: filePath,
                                     selectionRange: inlineEdit.selectionRange ?? NSRange(location: 0, length: 0),
-                                    onSubmit: { instruction, code, path, range in
-                                        inlineEditService.requestEdit(
-                                            instruction: instruction,
-                                            selectedCode: code,
-                                            filePath: path,
-                                            selectionRange: range
-                                        )
-                                    }
+                                    onSubmit: { inlineEdits.request($0, in: pane.id, of: document) }
                                 )
                                 Spacer()
                             }
@@ -229,21 +222,21 @@ struct CodeEditorView: View {
                         }
 
                         // Inline edit result diff preview
-                        if let result = inlineEditService.pendingResult {
+                        if case .ready(let result) = inlineEdits.state(in: pane.id, of: document) {
                             VStack {
                                 Spacer()
                                 InlineEditResultView(
                                     original: result.originalCode,
                                     edited: result.editedCode,
-                                    onAccept: { inlineEditService.acceptResult() },
-                                    onReject: { inlineEditService.rejectResult() }
+                                    onAccept: { inlineEdits.accept(result, in: pane.id, of: document) },
+                                    onReject: { inlineEdits.discard(in: pane.id, of: document) }
                                 )
                             }
                             .padding(20)
                         }
 
                         // Processing indicator
-                        if inlineEditService.isProcessing {
+                        if inlineEdits.state(in: pane.id, of: document) == .writing {
                             VStack {
                                 Spacer()
                                 HStack(spacing: 8) {

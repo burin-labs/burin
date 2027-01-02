@@ -6,7 +6,6 @@
 "Burin could not edit %@. Nothing was changed." = "Burin は %@ を編集できませんでした。何も変更されていません。";
 "Burin stopped this edit because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの編集を停止しました。";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin の処理中に %@ のコードが変更されました。何も置き換えられていません。";
-"Open %@ to accept this edit. Nothing was replaced." = "この編集を受け入れるには %@ を開いてください。何も置き換えられていません。";
 "A server it started in the background may still be running." = "バックグラウンドで起動したサーバーがまだ動作している可能性があります。";
 "Code intelligence is off until you trust it." = "信頼するまでコード支援はオフです。";
 "local agent server" = "ローカルエージェントサーバー";

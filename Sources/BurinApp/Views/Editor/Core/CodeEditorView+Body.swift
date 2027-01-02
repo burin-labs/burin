@@ -136,22 +136,10 @@ extension CodeEditorView {
                 }
             }
             .onWindowCommand(.inlineAIEdit) { _ in
-                NotificationCenter.default.post(
-                    name: .getEditorSelectionForInlineEdit,
-                    object: nil,
-                    userInfo: ["filePath": filePath]
-                )
-            }
-            .onWindowCommand(.editorSelectionForInlineEdit) { notification in
-                if let selection = notification.userInfo?["selection"] as? String,
-                   let range = notification.userInfo?["range"] as? NSRange,
-                   let sourcePath = notification.userInfo?["filePath"] as? String,
-                   sourcePath == filePath,
-                   !selection.isEmpty {
-                    inlineEdit.selectedCode = selection
-                    inlineEdit.selectionRange = range
-                    inlineEdit.isVisible = true
-                }
+                guard let selection = codeDestination?.selection(in: lineIndex) else { return }
+                inlineEdit.selectedCode = selection.text
+                inlineEdit.selectionRange = selection.range
+                inlineEdit.isVisible = true
             }
             .onWindowCommand(.probeTypecheckSelection) { _ in
                 guard EditorStateProvider.shared.activeFilePath == filePath else { return }

@@ -93,7 +93,9 @@ final class LocalModelTurnReadinessTests: XCTestCase {
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: false)
         let manager = try await makeManager(project: project)
         defer { manager.cancelCurrentOperation(); manager.workspaceRuntime.retire() }
-        let chat = manager.chatHistory.createConversation(title: "New chat")
+        // A chat only in the list is not the pane's: its turn would begin another one.
+        manager.startNewChat()
+        let chat = try XCTUnwrap(manager.savedChatID)
         let script = root.appendingPathComponent("reply.jsonl")
         try """
         {"schemaVersion":1,"strictScopes":false}
