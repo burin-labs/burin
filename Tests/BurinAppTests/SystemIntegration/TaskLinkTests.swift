@@ -98,13 +98,55 @@ final class TaskLinkTests: XCTestCase {
 
     func testATaskLinkOpensAClosedAssistantPane() throws {
         try openProject()
-        NotificationCenter.default.post(name: .toggleSidebar, object: window.services)
-        XCTAssertTrue(window.wait { !hasBox }, "the pane never closed")
-
+        try closePane()
         try follow("burin://task?prompt=One")
         assertBoxShows("One")
         window.settle(1)
         XCTAssertFalse(wasSent, "a link sent its text")
+    }
+
+    /// The box is not on screen yet when these come.
+    func testCommandLGivesAClosedChatTheKeyboard() throws {
+        try openProject()
+        try closePane()
+        NotificationCenter.default.post(name: .focusAIChat, object: nil)
+        typeIntoTheBox("Hi")
+        assertBoxShows("Hi")
+    }
+
+    func testPlanModeStartsAPlanOnlyInAnEmptyBox() throws {
+        try openProject()
+        try closePane()
+        NotificationCenter.default.post(name: .startPlanMode, object: nil)
+        assertBoxShows("/plan ")
+        typeIntoTheBox("tests")
+        assertBoxShows("/plan tests")
+
+        // What is typed stays, and the keyboard comes back from elsewhere.
+        window.hosting.window?.makeFirstResponder(nil)
+        try follow("burin://assistive/start-plan")
+        typeIntoTheBox(nil)
+        window.settle(0.5)
+        assertBoxShows("/plan tests")
+        XCTAssertFalse(wasSent, "Plan Mode sent something")
+    }
+
+    func testPlanModeWorksInAgentMode() throws {
+        let setting = SettingsRegistry.agentModeEnabled.key
+        let before = UserDefaults.standard.object(forKey: setting)
+        defer { UserDefaults.standard.set(before, forKey: setting) }
+        try openProject()
+        UserDefaults.standard.set(true, forKey: setting)
+        NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
+        XCTAssertTrue(window.wait { window.services.commandViews[.saveAllFiles] == nil && hasBox }, "no agent mode")
+
+        NotificationCenter.default.post(name: .startPlanMode, object: nil)
+        assertBoxShows("/plan ")
+        typeIntoTheBox("tests")
+        assertBoxShows("/plan tests")
+        window.hosting.window?.makeFirstResponder(nil)
+        NotificationCenter.default.post(name: .focusAIChat, object: nil)
+        typeIntoTheBox(nil)
     }
 
     func testATaskFromShortcutsIsSent() throws {
@@ -125,6 +167,22 @@ final class TaskLinkTests: XCTestCase {
             conversation.projectRoot == window.directory.path && conversation.openingWorkspace == nil && hasBox
         }, "the project never finished opening")
         window.bringToFront()
+    }
+
+    private func closePane() throws {
+        NotificationCenter.default.post(name: .toggleSidebar, object: window.services)
+        XCTAssertTrue(window.wait { !hasBox }, "the pane never closed")
+    }
+
+    /// Waits for the keyboard to be in the message box, then types as a key
+    /// does: at the caret, and over whatever is selected.
+    private func typeIntoTheBox(_ text: String?, line: UInt = #line) {
+        var field: NSTextView? {
+            let view = window.hosting.window?.firstResponder as? NSTextView
+            return view is NativeEditorTextView ? nil : view
+        }
+        XCTAssertTrue(window.wait(10) { field != nil }, "the message box never got the keyboard", line: line)
+        if let text { field?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0)) }
     }
 
     private func follow(_ link: String) throws {
