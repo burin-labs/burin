@@ -373,17 +373,25 @@ fn a_stopped_replay_blames_trust_only_when_it_was_taken_away() {
     replay_with_an_edit(true, true, true);
 }
 
-/// The bundled resources with pipelines that do not tell the app about an edit,
-/// as they were before the review read the files. Returns the pipelines.
+/// The checkout with pipelines that do not tell the app about an edit, as they
+/// were before the review read the files. Returns the pipelines.
 fn pipelines_without_review_calls(copy: &Path) -> PathBuf {
+    use std::os::unix::fs::symlink;
     let bundled = common::bundled_pipelines_dir();
-    for entry in std::fs::read_dir(bundled.parent().unwrap()).unwrap() {
+    let resources = bundled.parent().unwrap();
+    let checkout = resources.ancestors().nth(3).unwrap();
+    for name in ["harn.toml", "harn.lock", ".harn"] {
+        symlink(checkout.join(name), copy.join(name)).unwrap();
+    }
+    let copied_resources = copy.join(resources.strip_prefix(checkout).unwrap());
+    std::fs::create_dir_all(&copied_resources).unwrap();
+    for entry in std::fs::read_dir(resources).unwrap() {
         let entry = entry.unwrap();
         if entry.path() != bundled {
-            std::os::unix::fs::symlink(entry.path(), copy.join(entry.file_name())).unwrap();
+            symlink(entry.path(), copied_resources.join(entry.file_name())).unwrap();
         }
     }
-    let pipelines = copy.join("pipelines");
+    let pipelines = copied_resources.join("pipelines");
     let copied = std::process::Command::new("cp")
         .arg("-R")
         .args([&bundled, &pipelines])
@@ -392,7 +400,7 @@ fn pipelines_without_review_calls(copy: &Path) -> PathBuf {
     assert!(copied.success());
     let workspace = pipelines.join("lib/host/workspace.harn");
     let now = std::fs::read_to_string(&workspace).unwrap();
-    let call = "    workspace.keep_for_review({path: path, written: written})\n";
+    let call = "    host_call(\"workspace.keep_for_review\", {path: path, written: written})\n";
     assert_eq!(now.matches(call).count(), 1);
     std::fs::write(&workspace, now.replace(call, "    nil\n")).unwrap();
     pipelines
