@@ -116,7 +116,6 @@ pub fn source_sample_evidence_card(sample: dict) -> string {
 fn source_directory_facts_card(project: HarnessProject, dir: string) -> string {
   const facts = source_directory_facts_from_value(host_metadata_get(project, dir, "facts"))
   const codebase = host_metadata_get(project, dir, "codebase") ?? {}
-  const classification = host_metadata_get(project, dir, "classification") ?? {}
   let lines: list = []
   if facts.source_imports {
     lines = lines + ["Resolved import examples:"]
@@ -132,9 +131,6 @@ fn source_directory_facts_card(project: HarnessProject, dir: string) -> string {
   }
   if codebase?.buildCommand {
     lines = lines + ["Build command: ${codebase?.buildCommand}"]
-  }
-  if classification?.compileCheckCommand {
-    lines = lines + ["Compile check: ${classification?.compileCheckCommand}"]
   }
   if (lines.count ?? 0) == 0 {
     return ""
