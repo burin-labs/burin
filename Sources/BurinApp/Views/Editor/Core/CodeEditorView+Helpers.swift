@@ -408,6 +408,7 @@ extension CodeEditorView {
             NotificationManager.shared.addNotification(.warning("Open a project before running a probe"))
             return
         }
+        guard ProjectPrograms.mayRun(in: projectRoot) else { return }
 
         let preview = trimmed
             .split(whereSeparator: \.isNewline)

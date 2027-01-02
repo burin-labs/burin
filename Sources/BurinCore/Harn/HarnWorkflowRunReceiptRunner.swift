@@ -138,7 +138,13 @@ public enum HarnWorkflowRunReceiptError: Error, LocalizedError, Equatable {
 }
 
 public final class HarnWorkflowRunReceiptRunner: Sendable {
-    public init() {}
+    private let requireTrust: @Sendable (String) throws -> Void
+
+    public init(
+        requireTrust: @escaping @Sendable (String) throws -> Void = WorkspaceTrustStore.shared.requireProjectPrograms(in:)
+    ) {
+        self.requireTrust = requireTrust
+    }
 
     public func runBundle(
         at bundlePath: String,
@@ -146,6 +152,7 @@ public final class HarnWorkflowRunReceiptRunner: Sendable {
         options: HarnWorkflowRunReceiptOptions = HarnWorkflowRunReceiptOptions(),
         config: HarnVMConfig = HarnVMConfig()
     ) throws -> HarnWorkflowRunReceiptResult {
+        try requireTrust(projectRoot)
         guard let binaryPath = HarnVMBridge.findHarnBinary(config: config) else {
             throw HarnWorkflowRunReceiptError.harnBinaryNotFound
         }

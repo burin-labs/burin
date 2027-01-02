@@ -27,7 +27,7 @@ extension HarnOrchestratorSidebarStore {
         respondingHitlRequestIDs.insert(request.id)
         defer { respondingHitlRequestIDs.remove(request.id) }
 
-        guard let binaryPath = binaryResolver(projectRoot) else {
+        guard let binaryPath = installedHarn(projectRoot) else {
             restoreHitlRequestIfNeeded(removedRequest)
             notificationManager.addNotification(.error("No Harn binary found for HITL response delivery."))
             return
