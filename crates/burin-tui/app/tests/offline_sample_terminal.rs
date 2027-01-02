@@ -653,6 +653,31 @@ fn conversation_only_rewind_leaves_the_sample_file_edited() {
     rewind_fork(&terminal);
 }
 
+#[test]
+fn restore_undoes_the_files_of_a_step_and_leaves_the_chat() {
+    let mut terminal = run_sample(true);
+    terminal.wait_for("the idle finished sample", |screen| {
+        screen.contains("The sample file's title changed") && screen.contains(" idle ")
+    });
+    let sessions = user_sessions(&terminal);
+    let edits = edit_calls_in(&terminal, &sessions[0].0);
+    terminal.send(b"/restore edit\r");
+    let screen = terminal.wait_for("the restored file", |screen| {
+        screen.contains("Restored 1 path(s)")
+    });
+    assert_eq!(
+        std::fs::read_to_string(terminal.sample.join("README.md")).unwrap(),
+        SAMPLE_BEFORE,
+        "the step's file is back on disk"
+    );
+    assert!(
+        screen.contains("The sample file's title changed"),
+        "the answer stays on screen: {screen}"
+    );
+    assert_eq!(user_sessions(&terminal), sessions, "no branch was made");
+    assert_eq!(edit_calls_in(&terminal, &sessions[0].0), edits);
+}
+
 /// Opening a folder reads its Git state for the startup note. Until the person
 /// answers the trust question, that must run nothing the folder names.
 #[test]

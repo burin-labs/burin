@@ -42,7 +42,7 @@ fragment are fine.
 Example: `changelog.d/1492.fixed.md`
 
 ```markdown
-- `/restore both` partial failures now surface a recoverable summary instead of
+- `/restore` partial failures now surface a recoverable summary instead of
   a bare error (#1492).
 ```
 

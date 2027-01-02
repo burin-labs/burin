@@ -171,26 +171,6 @@ impl TimelineStore {
         self.tool_entry_by_key(row_key)
     }
 
-    /// Count transcript messages before the tool row with `row_key`. This is the
-    /// `session/truncate.keepFirst` value that restores the conversation to the
-    /// prefix before that row. Keyed on the stable row identity so a rewind
-    /// targets the exact resolved row, not the first same-`id` row from an
-    /// earlier turn.
-    pub fn message_count_before_tool_call(&self, row_key: u64) -> Option<usize> {
-        let mut messages = 0;
-        for item in &self.items {
-            if let TimelineKind::ToolCall(entry) = &item.kind {
-                if entry.row_key == row_key {
-                    return Some(messages);
-                }
-            }
-            if matches!(item.kind, TimelineKind::Message(_)) {
-                messages += 1;
-            }
-        }
-        None
-    }
-
     /// Append a finalized message and return its id.
     pub fn append_message(&mut self, role: MessageRole, text: impl Into<String>) -> String {
         self.append_message_at(role, text, SystemTime::now())
@@ -1192,22 +1172,6 @@ mod tests {
             item_labels(&store),
             vec!["User:hi", "tool:edit", "Assistant:working"]
         );
-    }
-
-    #[test]
-    fn message_count_before_tool_call_targets_transcript_prefix() {
-        let mut store = TimelineStore::new();
-        store.append_message(MessageRole::User, "first");
-        store.append_message(MessageRole::Assistant, "answer");
-        store.begin_tool_call("t1", "read");
-        store.append_message(MessageRole::User, "second");
-        store.begin_tool_call("t2", "edit");
-
-        let t1 = store.tool_call("t1").unwrap().row_key;
-        let t2 = store.tool_call("t2").unwrap().row_key;
-        assert_eq!(store.message_count_before_tool_call(t1), Some(2));
-        assert_eq!(store.message_count_before_tool_call(t2), Some(3));
-        assert_eq!(store.message_count_before_tool_call(u64::MAX), None);
     }
 
     #[test]

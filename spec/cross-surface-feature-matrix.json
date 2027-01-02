@@ -595,7 +595,7 @@
         "status": "supported",
         "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/restore) + crates/burin-tui/protocol/src/lib.rs session/restore_tool_call",
         "headless_supported": false,
-        "headless_reason": "/restore mutates the active session transcript/workspace from an interactive tool-call target; headless runs are atomic batch jobs."
+        "headless_reason": "/restore undoes the file changes of a tool call picked in an open session; headless runs are atomic batch jobs."
       }
     },
     {

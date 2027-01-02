@@ -138,7 +138,6 @@ fn method_names_are_namespaced() {
     assert_eq!(method::SESSION_LOAD, "session/load");
     assert_eq!(method::SESSION_PROMPT, "session/prompt");
     assert_eq!(method::SESSION_SET_BUDGET, "session/set_budget");
-    assert_eq!(method::SESSION_TRUNCATE, "session/truncate");
     assert_eq!(method::HARN_SESSION_VIEW_QUERY, "harn.session_view.query");
     assert_eq!(
         method::SESSION_RESTORE_TOOL_CALL,
@@ -277,14 +276,6 @@ fn builds_staged_filesystem_params() {
     assert_eq!(
         session_fs_discard_staged_params("s1", &["src/main.rs".to_string()]),
         json!({ "sessionId": "s1", "paths": ["src/main.rs"] }),
-    );
-    assert_eq!(
-        session_truncate_params("s1", 2, "restore_tool_call"),
-        json!({
-            "sessionId": "s1",
-            "keepFirst": 2,
-            "reason": "restore_tool_call",
-        }),
     );
     assert_eq!(session_checkpoint_params("s1"), json!({"sessionId": "s1"}));
     assert_eq!(

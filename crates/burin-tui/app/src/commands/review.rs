@@ -263,122 +263,31 @@ pub(super) fn review_usage() -> String {
     .to_string()
 }
 
-pub(super) struct RestoreToolCallArgs {
-    pub(super) target: Option<String>,
-    pub(super) mode: RestoreMode,
-    pub(super) paths: Vec<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RestoreMode {
-    Files,
-    Convo,
-    Both,
-}
-
-impl RestoreMode {
-    pub(super) fn parse(value: &str) -> Option<Self> {
-        match value {
-            "files" | "file" | "fs" => Some(Self::Files),
-            "convo" | "conversation" | "transcript" => Some(Self::Convo),
-            "both" | "all" => Some(Self::Both),
-            _ => None,
-        }
-    }
-
-    pub(super) fn restores_files(self) -> bool {
-        matches!(self, Self::Files | Self::Both)
-    }
-
-    pub(super) fn truncates_conversation(self) -> bool {
-        matches!(self, Self::Convo | Self::Both)
-    }
-}
-
-impl std::fmt::Display for RestoreMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Files => f.write_str("files"),
-            Self::Convo => f.write_str("convo"),
-            Self::Both => f.write_str("both"),
-        }
-    }
-}
-
-pub(super) fn restore_tool_call_args(args: &[String]) -> Result<RestoreToolCallArgs, String> {
-    let mut target = None;
-    let mut mode = RestoreMode::Files;
-    let mut paths = Vec::new();
-    let mut index = 0;
-
-    while index < args.len() {
-        let arg = &args[index];
+/// The tool call whose file changes to undo, and the paths to limit it to.
+pub(super) fn restore_args(args: &[String]) -> Result<(Option<String>, Vec<String>), String> {
+    for arg in args {
         match arg.as_str() {
             "--help" | "-h" | "help" => return Err(restore_usage()),
-            "--mode" => {
-                let Some(value) = args.get(index + 1) else {
-                    return Err(burin_tui_util::localization::translate(
-                        "Missing value for /restore --mode.",
-                    )
-                    .to_string());
-                };
-                mode = parse_restore_mode(value)?;
-                index += 2;
-            }
-            option if option.starts_with("--mode=") => {
-                let value = option.trim_start_matches("--mode=");
-                mode = parse_restore_mode(value)?;
-                index += 1;
-            }
-            option if option.starts_with("mode=") => {
-                let value = option.trim_start_matches("mode=");
-                mode = parse_restore_mode(value)?;
-                index += 1;
-            }
-            option if option.starts_with('-') => {
+            // `mode=` is refused too, or it would pass for a tool call or a path.
+            option if option.starts_with('-') || option.starts_with("mode=") => {
                 return Err(burin_tui_util::localized_format!(
                     "Unknown /restore option '{option}'. {}",
                     restore_usage(),
                     option = option
                 ));
             }
-            _ if target.is_none() => {
-                target = Some(arg.clone());
-                index += 1;
-            }
-            _ => {
-                paths.push(arg.clone());
-                index += 1;
-            }
+            _ => {}
         }
     }
-
-    if mode == RestoreMode::Convo && !paths.is_empty() {
-        return Err(burin_tui_util::localization::translate(
-            "/restore --mode convo does not accept path filters.",
-        )
-        .to_string());
-    }
-
-    Ok(RestoreToolCallArgs {
-        target,
-        mode,
-        paths,
-    })
-}
-
-pub(super) fn parse_restore_mode(value: &str) -> Result<RestoreMode, String> {
-    RestoreMode::parse(value).ok_or_else(|| {
-        burin_tui_util::localized_format!(
-            "Unknown /restore mode '{value}'. Use files, convo, or both.",
-            value = value
-        )
-    })
+    let mut args = args.iter().cloned();
+    Ok((args.next(), args.collect()))
 }
 
 pub(super) fn restore_usage() -> String {
-    burin_tui_util::localization::translate("Usage: /restore [latest|<tool-call-id|index|name>] [path ...] [--mode <files|convo|both>|mode=<files|convo|both>]")
-        .to_string()
+    burin_tui_util::localization::translate(
+        "Usage: /restore [latest|<tool-call-id|index|name>] [path ...]",
+    )
+    .to_string()
 }
 
 pub(super) fn rewind_usage() -> String {

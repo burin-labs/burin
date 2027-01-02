@@ -90,49 +90,16 @@ fn slash_restore_sends_harn_restore_tool_call() {
     assert_eq!(frame["params"]["sessionId"], json!("sess-1"));
     assert_eq!(frame["params"]["toolCallId"], json!("read-1"));
     assert_eq!(frame["params"]["paths"], json!(["src/lib.rs", "README.md"]));
-}
 
-#[test]
-fn slash_restore_modes_orchestrate_files_and_conversation() {
-    let (transport, mut req_rx) = ChannelTransport::for_test();
-    let mut app = App::new();
-    app.session_id = Some("sess-1".into());
-    app.timeline.append_message(MessageRole::User, "inspect");
-    app.timeline.begin_tool_call("read-1", "read");
-    app.timeline
-        .finish_tool_call("read-1", ToolStatus::Ok, None);
-    app.timeline
-        .append_message(MessageRole::Assistant, "inspected");
-    app.timeline.append_message(MessageRole::User, "edit");
-    app.timeline.begin_tool_call("edit-1", "edit");
-    app.timeline
-        .finish_tool_call("edit-1", ToolStatus::Ok, None);
-
-    let notice = run_command(&mut app, &transport, "/restore edit-1 --mode convo")
-        .expect("restore convo")
-        .expect("notice");
-    assert!(notice.contains("convo restore"));
-    let frame = req_rx.try_recv().expect("truncate request");
-    assert_eq!(frame["method"], json!("session/truncate"));
-    assert_eq!(frame["params"]["sessionId"], json!("sess-1"));
-    assert_eq!(frame["params"]["keepFirst"], json!(3));
-    assert_eq!(frame["params"]["reason"], json!("restore_tool_call"));
-    assert!(
-        req_rx.try_recv().is_err(),
-        "convo mode should not restore files"
-    );
-
-    let notice = run_command(&mut app, &transport, "/restore mode=both edit-1 src/lib.rs")
-        .expect("restore both")
-        .expect("notice");
-    assert!(notice.contains("both restore"));
-    let frame = req_rx.try_recv().expect("file restore request");
-    assert_eq!(frame["method"], json!("session/restore_tool_call"));
-    assert_eq!(frame["params"]["toolCallId"], json!("edit-1"));
-    assert_eq!(frame["params"]["paths"], json!(["src/lib.rs"]));
-    let frame = req_rx.try_recv().expect("truncate request");
-    assert_eq!(frame["method"], json!("session/truncate"));
-    assert_eq!(frame["params"]["keepFirst"], json!(3));
+    for command in [
+        "/restore edit-1 --mode convo",
+        "/restore edit-1 --mode=both",
+        "/restore mode=files edit-1",
+    ] {
+        let error = run_command(&mut app, &transport, command).expect_err(command);
+        assert!(error.contains("Unknown /restore option"), "{error}");
+    }
+    assert!(req_rx.try_recv().is_err(), "a refused option sends nothing");
 }
 
 #[test]
@@ -165,14 +132,6 @@ fn slash_restore_queues_during_an_active_turn_and_rejects_other_unavailable_stat
     empty_app.session_id = Some("sess-1".into());
     let error = run_command(&mut empty_app, &transport, "/restore").expect_err("empty timeline");
     assert!(error.contains("No tool call to restore"));
-
-    let error = run_command(
-        &mut app,
-        &transport,
-        "/restore edit-1 --mode convo src/lib.rs",
-    )
-    .expect_err("convo path filters");
-    assert!(error.contains("does not accept path filters"));
 }
 
 /// `/rewind` is the Esc Esc rewind, not a second rollback request.

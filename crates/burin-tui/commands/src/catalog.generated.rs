@@ -232,9 +232,9 @@ pub(super) const COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "/restore",
         aliases: &[],
-        summary: "Restore the workspace/conversation to before a tool call.",
+        summary: "Undo a step's file changes. The chat stays as it is.",
         category: CommandCategory::Workspace,
-        usage: "/restore <tool-call-id|latest>",
+        usage: "/restore [latest|<tool-call-id|index|name>] [path ...]",
         status: CommandStatus::Supported,
         status_note: None,
         dispatch_class: CommandDispatchClass::ConversationMutating,

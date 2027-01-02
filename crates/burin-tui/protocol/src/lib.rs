@@ -970,16 +970,6 @@ pub fn session_fs_discard_staged_params(session_id: &str, paths: &[String]) -> V
     })
 }
 
-/// `session/truncate` keeps the first `keep_first` transcript messages and
-/// drops everything after them from the active ACP session.
-pub fn session_truncate_params(session_id: &str, keep_first: usize, reason: &str) -> Value {
-    json!({
-        "sessionId": session_id,
-        "keepFirst": keep_first,
-        "reason": reason,
-    })
-}
-
 /// `session/rollback` and `session/redo` operate on the active ACP session's
 /// last completed turn checkpoint. The server owns transcript mutation and
 /// file snapshot restore; the client only supplies the session id.
