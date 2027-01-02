@@ -120,12 +120,16 @@ pub fn tool_handler_completed(
   return validated == nil ? result : result + {proof: validated}
 }
 
-/** Record a handler that could not perform the requested operation. */
+/**
+ * Record a handler that could not perform the requested operation. `mutation`
+ * names what it changed all the same.
+ */
 pub fn tool_handler_rejected(
   text: string,
   error_category: AgentToolLifecycleErrorCategory = "tool_error",
+  mutation: ToolHandlerMutation? = nil,
 ) -> ToolHandlerDispatchResult {
-  return {text: text, status: "rejected", error_category: error_category, mutation: nil}
+  return {text: text, status: "rejected", error_category: error_category, mutation: mutation}
 }
 
 /** Construct a typed rejection for a handler implementation to throw. */

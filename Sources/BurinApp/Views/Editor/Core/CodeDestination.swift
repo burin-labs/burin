@@ -87,6 +87,11 @@ final class CodeDestination: ObservableObject {
         )
     }
 
+    /// The editor `lines` belongs to, for a field over it.
+    func editor(with lines: EditorLineIndex) -> NativeEditorTextView? {
+        editors.last { $0.view?.window != nil && $0.view?.editorCoordinator?.lineIndex === lines }?.view
+    }
+
     private func put(_ code: String, at place: () -> NSRange, in editor: NativeEditorTextView) -> Bool {
         guard editor.isEditable else { return false }
         // What an input method is composing stays, as text.
