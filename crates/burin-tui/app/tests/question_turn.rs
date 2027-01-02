@@ -81,6 +81,15 @@ async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
     std::fs::write(&mock, fixture.join("\n") + "\n").expect("replies");
 
     let root = project.path().to_string_lossy().into_owned();
+    // An edit in a folder nobody has trusted asks about the folder first.
+    burin_tui_permissions::run_trust(
+        &root,
+        &burin_tui_permissions::ActionArgs {
+            action: Some("grant".into()),
+            ..Default::default()
+        },
+    )
+    .expect("trust the made-up project");
     let pipeline = common::bundled_pipelines_dir().join("mode/auto.harn");
     let config = EngineConfig {
         llm_mock: burin_tui_engine::llm_mock::Mode::Replay(mock),
