@@ -6,7 +6,6 @@
 "Burin could not edit %@. Nothing was changed." = "Burin не удалось изменить %@. Ничего не изменено.";
 "Burin stopped this edit because the folder is no longer trusted." = "Burin остановил это изменение, потому что папка больше не доверенная.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Код в %@ изменился, пока Burin работал. Ничего не заменено.";
-"Open %@ to accept this edit. Nothing was replaced." = "Откройте %@, чтобы принять это изменение. Ничего не заменено.";
 "A server it started in the background may still be running." = "Сервер, запущенный в фоновом режиме, возможно, ещё работает.";
 "Code intelligence is off until you trust it." = "Помощь с кодом выключена, пока папка не отмечена как доверенная.";
 "local agent server" = "локального сервера агентов";
@@ -1840,7 +1839,6 @@
 "Next" = "Далее";
 "Next Tab" = "Следующая вкладка";
 "Next match" = "Следующее совпадение";
-"Next response variant" = "Следующий вариант ответа";
 "Next tab" = "Следующая вкладка";
 "Nitpick" = "Придирка";
 "No" = "Нет";
@@ -2306,7 +2304,6 @@
 "Preview unavailable." = "Предпросмотр недоступен.";
 "Previous Tab" = "Предыдущая вкладка";
 "Previous match" = "Предыдущее совпадение";
-"Previous response variant" = "Предыдущий вариант ответа";
 "Previous tab" = "Предыдущая вкладка";
 "Priority" = "Приоритет";
 "Privacy" = "Конфиденциальность";

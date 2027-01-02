@@ -2,9 +2,8 @@
 //  CoreToolExecutor.swift
 //  BurinCore
 //
-//  Base tool executor: handles all file ops, commands, and refactoring tools
-//  that don't require @MainActor singletons. ToolExecutor in BurinApp subclasses
-//  this to add LSP, MCP, and project context tools.
+//  Changes files for the assistant, inside the open folders, and keeps the list
+//  of what it changed. ToolExecutor in BurinApp sets the folders from a workspace.
 //
 
 import Foundation
@@ -15,11 +14,6 @@ open class CoreToolExecutor {
 
     /// Tracks files changed during this executor's lifetime
     public var changedFiles: [ChangedFile] = []
-
-    /// In-session cache for file reads
-    public var fileReadCache: [String: (content: String, timestamp: Date)] = [:]
-    public var cacheHits: Int = 0
-    public let cacheMaxAge: TimeInterval = 30
 
     /// Serializes every in-process executor and approval mutation boundary.
     static let fileMutationLock = MutexBox<Void>(initialState: ())
@@ -37,12 +31,6 @@ open class CoreToolExecutor {
     public var writableRoots: [String] {
         pathRestrictionRoot.map { [$0] } ?? ([projectRoot] + additionalRoots)
     }
-
-    /// Tracks raw file content for diff-based re-reads
-    public var lastSeenContent: [String: String] = [:]
-
-    /// Optional LSP manager for auto-injecting diagnostics after edits.
-    public var lspManager: (any LSPRPCManaging)?
 
     #if canImport(AppKit)
     /// Strategy used by `delete_file` to move a file to the system Trash on
@@ -73,18 +61,12 @@ open class CoreToolExecutor {
             .filter { !$0.isEmpty && $0 != newRoot }
         let newReadOnlyAdditionalRoots = Self.uniqueWorkspacePaths(readOnlyAdditionalRoots)
             .filter { !$0.isEmpty && $0 != newRoot && !newAdditionalRoots.contains($0) }
-        let rootChanged = self.projectRoot != newRoot
-        let rootsChanged = self.additionalRoots != newAdditionalRoots
-            || self.readOnlyAdditionalRoots != newReadOnlyAdditionalRoots
+        if self.projectRoot != newRoot {
+            changedFiles.removeAll()
+        }
         self.projectRoot = newRoot
         self.additionalRoots = newAdditionalRoots
         self.readOnlyAdditionalRoots = newReadOnlyAdditionalRoots
-        if rootChanged || rootsChanged {
-            clearFileCache()
-        }
-        if rootChanged {
-            clearWorkspaceScopedState()
-        }
         if let restriction = pathRestrictionRoot {
             let normalizedRestriction = Self.normalizedWorkspacePath(restriction)
             if Self.validateResolvedPath(normalizedRestriction, roots: [newRoot] + newAdditionalRoots) == nil {
@@ -93,16 +75,6 @@ open class CoreToolExecutor {
                 pathRestrictionRoot = nil
             }
         }
-    }
-
-    public func clearFileCache() {
-        fileReadCache.removeAll()
-        cacheHits = 0
-    }
-
-    private func clearWorkspaceScopedState() {
-        changedFiles.removeAll()
-        lastSeenContent.removeAll()
     }
 
     private static func normalizedWorkspacePath(_ path: String) -> String {
@@ -115,186 +87,6 @@ open class CoreToolExecutor {
             .map(normalizedWorkspacePath)
             .filter { seen.insert($0).inserted }
     }
-
-    /// After a file is modified, notify LSP and wait briefly for diagnostics.
-    /// Uses async with a hard 1.5s timeout — fast enough to not feel slow, long enough
-    /// for most LSP servers to respond with initial diagnostics.
-    public func appendDiagnosticsAsync(to result: String, forFile path: String) async -> String {
-        guard let lsp = lspManager else { return result }
-
-        let resolved = resolvePath(path)
-        let version = nextDocumentVersion(for: resolved)
-
-        // Send the updated content to LSP
-        if let content = try? String(contentsOfFile: resolved, encoding: .utf8) {
-            await lsp.updateDocument(path: resolved, content: content, version: version)
-            await lsp.diagnostics(path: resolved)
-        }
-
-        // Wait briefly for diagnostics to arrive (LSP publishes them asynchronously)
-        // Poll up to 1.5s in 100ms intervals, reject stale diagnostics from older versions
-        for _ in 0..<15 {
-            try? await Task.sleep(nanoseconds: 100_000_000) // 100ms
-            if let collected = currentDiagnostics(forFile: resolved),
-               !collected.isEmpty,
-               collected.first?.documentVersion == version {
-                break
-            }
-        }
-
-        return formatDiagnostics(result: result, forFile: resolved)
-    }
-
-    /// Synchronous variant — checks already-collected diagnostics without waiting.
-    /// Use when LSP diagnostics may have arrived from a prior edit.
-    public func appendDiagnostics(to result: String, forFile path: String) -> String {
-        guard let lsp = lspManager else { return result }
-
-        let resolved = resolvePath(path)
-
-        // Compute the document version synchronously on the calling thread so
-        // the detached task below captures only `Sendable` values (the LSP
-        // manager, the version, the path) and never `self`. That also removes
-        // a version-ordering race: previously each fire-and-forget task read
-        // `nextDocumentVersion` whenever it happened to run, so overlapping
-        // pushes could deliver versions out of order.
-        let version = nextDocumentVersion(for: resolved)
-
-        // Fire-and-forget: notify LSP about the change. `openDocument` is a
-        // no-op once the document is already open, so on the 2nd+ edit it
-        // would never push the new content and diagnostics would reflect the
-        // stale server-side copy. Open (idempotent, ensures the server) *and*
-        // send a versioned `didChange` so subsequent edits actually propagate.
-        Task {
-            if let content = try? String(contentsOfFile: resolved, encoding: .utf8) {
-                await lsp.openDocument(path: resolved, content: content)
-                await lsp.updateDocument(path: resolved, content: content, version: version)
-                await lsp.diagnostics(path: resolved)
-            }
-        }
-
-        return formatDiagnostics(result: result, forFile: resolved)
-    }
-
-    private func formatDiagnostics(result: String, forFile resolved: String) -> String {
-        guard let collected = currentDiagnostics(forFile: resolved), !collected.isEmpty else {
-            return result
-        }
-
-        let errors = collected.filter { $0.severity <= 2 } // errors + warnings
-        guard !errors.isEmpty else { return result }
-
-        var text = "\n\nLSP diagnostics (\(errors.count) issue\(errors.count == 1 ? "" : "s")):"
-        for diag in errors.prefix(5) {
-            let severity = diag.severity == 1 ? "error" : "warning"
-            text += "\n  L\(diag.line + 1): \(severity): \(diag.message)"
-        }
-        if errors.count > 5 {
-            text += "\n  ... and \(errors.count - 5) more"
-        }
-        collectedDiagnostics.removeValue(forKey: resolved)
-
-        return result + text
-    }
-
-    private func currentDiagnostics(forFile path: String) -> [DiagnosticInfo]? {
-        if let collected = collectedDiagnostics[path], !collected.isEmpty {
-            return collected
-        }
-        guard let lsp = lspManager else {
-            return nil
-        }
-        let version = documentVersions[path] ?? 1
-        let diagnostics = lsp.diagnosticsForFile(path: path).map { diagnostic in
-            DiagnosticInfo(
-                line: diagnostic.range.start.line,
-                severity: diagnostic.severity ?? 4,
-                message: diagnostic.message,
-                documentVersion: version
-            )
-        }
-        guard !diagnostics.isEmpty else {
-            return nil
-        }
-        collectedDiagnostics[path] = diagnostics
-        diagnosticTimestamps[path] = Date()
-        return diagnostics
-    }
-
-    /// Storage for diagnostics received from LSP. Keyed by absolute file path.
-    public struct DiagnosticInfo {
-        public let line: Int
-        public let severity: Int // 1=error, 2=warning, 3=info, 4=hint
-        public let message: String
-        public let documentVersion: Int
-    }
-
-    /// Versioned diagnostic snapshot for a single file.
-    public struct DiagnosticSnapshot {
-        public let diagnostics: [DiagnosticInfo]
-        public let documentVersion: Int
-        public let timestamp: Date
-
-        public var isStale: Bool {
-            Date().timeIntervalSince(timestamp) > 10.0
-        }
-
-        public var issues: [DiagnosticInfo] {
-            diagnostics.filter { $0.severity <= 2 }
-        }
-    }
-
-    public var collectedDiagnostics: [String: [DiagnosticInfo]] = [:]
-
-    /// Per-file document version counter, incremented on each open/update.
-    public var documentVersions: [String: Int] = [:]
-
-    /// Timestamps for when diagnostics were last received per file.
-    private var diagnosticTimestamps: [String: Date] = [:]
-
-    /// Increment and return the next document version for a file path.
-    public func nextDocumentVersion(for path: String) -> Int {
-        let version = (documentVersions[path] ?? 0) + 1
-        documentVersions[path] = version
-        return version
-    }
-
-    /// Diagnostic input from LSP callback (before version tagging).
-    public struct RawDiagnostic {
-        public let line: Int
-        public let severity: Int
-        public let message: String
-
-        public init(line: Int, severity: Int, message: String) {
-            self.line = line
-            self.severity = severity
-            self.message = message
-        }
-    }
-
-    /// Call this from LSP diagnostics handler to feed diagnostics into the executor.
-    public func receiveDiagnostics(forFile path: String, diagnostics: [RawDiagnostic]) {
-        let version = documentVersions[path] ?? 1
-        collectedDiagnostics[path] = diagnostics.map {
-            DiagnosticInfo(line: $0.line, severity: $0.severity, message: $0.message, documentVersion: version)
-        }
-        diagnosticTimestamps[path] = Date()
-    }
-
-    /// Get a versioned snapshot of diagnostics for a file. Returns nil if no diagnostics collected.
-    public func diagnosticSnapshot(for path: String) -> DiagnosticSnapshot? {
-        guard let diags = collectedDiagnostics[path] else { return nil }
-        return DiagnosticSnapshot(
-            diagnostics: diags,
-            documentVersion: documentVersions[path] ?? 0,
-            timestamp: diagnosticTimestamps[path] ?? .distantPast
-        )
-    }
-
-    // MARK: - Template Infrastructure
-
-    /// Template discovery/validation infrastructure. Runtime tool behavior lives in Harn.
-    public var templateLibrary: TemplateLibrary?
 
     // MARK: - Helpers
 

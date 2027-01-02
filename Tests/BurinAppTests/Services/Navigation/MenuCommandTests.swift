@@ -68,7 +68,7 @@ final class MenuCommandTests: XCTestCase {
         XCTAssertEqual(missing, ["quickSteer"], "the palette leaves these out; only agent mode can steer")
 
         // Each half of a split editor can be searched, and one is enough.
-        let split = window.services.splitState
+        let split = window.services.selection.splitState
         NotificationCenter.default.post(name: .splitEditorRight, object: nil)
         TestWait.until("both halves") { window.textViews.count == 2 }
         split.closePane(split.focusedPane)

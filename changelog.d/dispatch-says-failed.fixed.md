@@ -1,0 +1,1 @@
+- When none of the helpers a chat starts together finishes its part, the chat now shows that step as failed.

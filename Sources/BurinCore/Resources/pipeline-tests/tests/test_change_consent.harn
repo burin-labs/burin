@@ -67,7 +67,17 @@ pipeline test_an_unclear_request_is_asked_about_once(harness: Harness) {
   )
   assert_eq(yes.ran, ["edit", "edit"])
   assert_eq(yes.asked, 1, "one question for the request, not one per change")
-  assert_eq(yes.question?.yes_options, ["Change files", "Always change files in this chat"])
+  // Both apps read exactly these fields (AgentQuestionRequest, App::open_question).
+  assert_eq(
+    yes.question,
+    {
+      question: "Your message doesn't say whether files should change. May I change them?",
+      type: "approval",
+      options: ["Change files", "Only answer", "Always change files in this chat"],
+      yes_options: ["Change files", "Always change files in this chat"],
+      multiple: false,
+    },
+  )
   // A host that answers in its own words gives no yes.
   for answer in ["Only answer", "whatever you think", "", nil] {
     const no = dispatched(

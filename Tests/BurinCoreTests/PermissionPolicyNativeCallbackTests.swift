@@ -90,6 +90,22 @@ final class PermissionPolicyNativeCallbackTests: XCTestCase {
         XCTAssertTrue(questionNoAnswer().contains("This is not permission."))
     }
 
+    /// The fields `ask_with_choices` in change-consent.harn sends, which its own
+    /// test pins word for word.
+    func testTheQuestionBeforeAFileChangeKeepsItsTextAndChoices() {
+        let choices = ["Change files", "Only answer", "Always change files in this chat"]
+        let text = "Your message doesn't say whether files should change. May I change them?"
+        let question = AgentQuestionRequest(arguments: [
+            "question": .string(text), "type": .string("approval"),
+            "options": .array(choices.map(ACPValue.string)),
+            "yes_options": .array([.string(choices[0]), .string(choices[2])]),
+            "multiple": .bool(false)
+        ])
+        XCTAssertEqual(question, AgentQuestionRequest(
+            question: text, type: "approval", options: choices, yesOptions: [choices[0], choices[2]]
+        ))
+    }
+
     /// Burin's program asks about the GitHub login while a chat opens. The app
     /// shows its words and hands back the answer, or null when there is none.
     func testTheGitHubLoginQuestionReachesThePersonAndTheirAnswerGoesBack() async throws {

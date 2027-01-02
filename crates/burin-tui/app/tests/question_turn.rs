@@ -19,15 +19,31 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::unbounded_channel;
 
-const PROMPT: &str = "Ask me which colour to use, then name it. Do not edit files.";
+const NEW_FILE: &str = "colours.txt";
 
 fn type_text(text: &str) -> impl Iterator<Item = KeyCode> + '_ {
     text.chars().map(KeyCode::Char)
 }
 
-/// One turn in a new session. Returns how many questions were shown and every
-/// message on screen.
-async fn turn(answer: Vec<KeyCode>) -> (usize, String) {
+/// A plain reply of the replayed model, which ends the turn.
+fn say(id: &str, matches: &str, text: &str) -> Value {
+    json!({
+        "id": id, "scope": "agent.main", "consume": "sticky", "match": matches,
+        "text": format!("{text}\n\n<done>##DONE##</done>")
+    })
+}
+
+struct Turn {
+    /// The question and the choices on the card, once per question shown.
+    cards: Vec<(String, Vec<String>)>,
+    /// Every message on screen.
+    messages: String,
+    /// Whether the model's file change reached the project.
+    changed_file: bool,
+}
+
+/// One turn in a new session, with `model` as the replayed model.
+async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
     let env = EnvGuard::new(&[
         "BURIN_HOME",
         "BURIN_SKIP_KEYCHAIN",
@@ -51,30 +67,13 @@ async fn turn(answer: Vec<KeyCode>) -> (usize, String) {
     )
     .expect("private consent fixture");
 
-    let say = |id: &str, matches: &str, text: &str| {
-        json!({
-            "id": id, "scope": "agent.main", "consume": "sticky", "match": matches,
-            "text": format!("{text}\n\n<done>##DONE##</done>")
-        })
-    };
     let rows = common::with_completion_judge(
         [
             common::mock_header(),
             json!({"id": "aux", "scope": "default", "consume": "sticky", "match": "*", "text": "generic"}),
-            json!({
-                "id": "ask", "scope": "agent.main", "consume": "once", "match": "*",
-                "tool_calls": [{"name": "ask_user", "arguments": {
-                    "question": "Which colour?", "options": ["red", "blue"]
-                }}]
-            }),
-            say("teal", "*teal*", "Going with the colour you typed."),
-            say(
-                "closed",
-                "*closed the question without an answer*",
-                "Stopping here until you choose.",
-            ),
-            say("other", "*", "Nothing I recognise came back."),
-        ],
+        ]
+        .into_iter()
+        .chain(model),
         "The person's answer was respected.",
     );
     let mock = project.path().join("reply.jsonl");
@@ -82,6 +81,15 @@ async fn turn(answer: Vec<KeyCode>) -> (usize, String) {
     std::fs::write(&mock, fixture.join("\n") + "\n").expect("replies");
 
     let root = project.path().to_string_lossy().into_owned();
+    // An edit in a folder nobody has trusted asks about the folder first.
+    burin_tui_permissions::run_trust(
+        &root,
+        &burin_tui_permissions::ActionArgs {
+            action: Some("grant".into()),
+            ..Default::default()
+        },
+    )
+    .expect("trust the made-up project");
     let pipeline = common::bundled_pipelines_dir().join("mode/auto.harn");
     let config = EngineConfig {
         llm_mock: burin_tui_engine::llm_mock::Mode::Replay(mock),
@@ -121,16 +129,18 @@ async fn turn(answer: Vec<KeyCode>) -> (usize, String) {
     let mut app = App::new_with_project_root(&root);
     app.session_id = Some(opened.session_id);
     app.host_session_controls = responder.session_controls();
+    // The level a new session starts at, so an edit asks no permission of its own.
+    app.set_approval_rung(app.approval_rung);
 
     let (keys, mut input) = unbounded_channel();
     let press = |keys: &tokio::sync::mpsc::UnboundedSender<AppInput>, code| {
         let _ = keys.send(AppInput::Key(KeyEvent::new(code, KeyModifiers::NONE)));
     };
-    for code in type_text(PROMPT).chain([KeyCode::Enter]) {
+    for code in type_text(prompt).chain([KeyCode::Enter]) {
         press(&keys, code);
     }
     let mut keys = Some(keys);
-    let mut questions = 0;
+    let mut cards = Vec::new();
     tokio::time::timeout(
         Duration::from_secs(120),
         run_core_with_mode(
@@ -142,9 +152,13 @@ async fn turn(answer: Vec<KeyCode>) -> (usize, String) {
             Arc::clone(&responder),
             true,
             |app| {
-                if app.approval.is_some() {
+                if let Some(card) = &app.approval {
                     if let Some(keys) = keys.take() {
-                        questions += 1;
+                        let choices = card.request.options.iter();
+                        cards.push((
+                            card.request.detail.clone().unwrap_or_default(),
+                            choices.map(|choice| choice.label.clone()).collect(),
+                        ));
                         let answer = answer.clone();
                         // The card ignores keys for its first half second.
                         tokio::spawn(async move {
@@ -166,24 +180,103 @@ async fn turn(answer: Vec<KeyCode>) -> (usize, String) {
         .map(|message| message.text.to_string())
         .collect();
     transport.shutdown().expect("engine shutdown");
-    (questions, text.join("\n"))
+    Turn {
+        cards,
+        messages: text.join("\n"),
+        changed_file: project.path().join(NEW_FILE).exists(),
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
 }
 
 #[test]
 fn the_answer_to_a_question_decides_what_the_model_does_next() {
     let _process_lane = common::acquire_headless_process_lane();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
+    let model = vec![
+        json!({
+            "id": "ask", "scope": "agent.main", "consume": "once", "match": "*",
+            "tool_calls": [{"name": "ask_user", "arguments": {
+                "question": "Which colour?", "options": ["red", "blue"]
+            }}]
+        }),
+        say("teal", "*teal*", "Going with the colour you typed."),
+        say(
+            "closed",
+            "*closed the question without an answer*",
+            "Stopping here until you choose.",
+        ),
+        say("other", "*", "Nothing I recognise came back."),
+    ];
     let typed = type_text("teal").chain([KeyCode::Enter]).collect();
     for (keys, expected) in [
         (typed, "Going with the colour you typed."),
         (vec![KeyCode::Esc], "Stopping here until you choose."),
     ] {
-        let (questions, messages) = runtime.block_on(turn(keys));
-        assert_eq!(questions, 1, "{messages}");
+        let prompt = "Ask me which colour to use, then name it. Do not edit files.";
+        let seen = runtime().block_on(turn(prompt, model.clone(), keys));
+        let messages = seen.messages;
+        assert_eq!(seen.cards.len(), 1, "{messages}");
         assert!(messages.contains(expected), "{messages}");
         assert!(!messages.contains("Nothing I recognise"), "{messages}");
+    }
+}
+
+/// Burin's own question before the first file change of a request that leaves
+/// open whether files may change.
+#[test]
+fn the_question_before_a_file_change_shows_its_choices_and_obeys_the_answer() {
+    let _process_lane = common::acquire_headless_process_lane();
+    let unclear = json!({
+        "deliverable": "answer",
+        "requires_workspace_write": false,
+        "forbids_workspace_write": false,
+        "should_use_read_only_agent": false,
+        "confidence": 0.99,
+        "language": "en",
+        "reasons": ["fixture"],
+        "required_tool_directives": [],
+        "execution_requirements": {"delegation": "unspecified", "parallelism": "unspecified"},
+        "verification_profile": "none",
+        "verification_scope": []
+    });
+    let model = vec![
+        json!({
+            "id": "task-intent", "scope": "burin.classify.task_intent", "consume": "sticky",
+            "match": "*", "text": unclear.to_string()
+        }),
+        json!({
+            "id": "change", "scope": "agent.main", "consume": "once", "match": "*",
+            "tool_calls": [{"name": "edit", "arguments": {
+                "action": "create", "path": NEW_FILE, "content": "red\n"
+            }}]
+        }),
+        say("finish", "*", "Finished."),
+    ];
+    for (choice, changed_file) in [('1', true), ('2', false)] {
+        let keys = vec![KeyCode::Char(choice), KeyCode::Enter];
+        let seen = runtime().block_on(turn("A list of colours.", model.clone(), keys));
+        let question =
+            "Your message doesn't say whether files should change. May I change them?".to_string();
+        let choices = [
+            "Change files",
+            "Only answer",
+            "Always change files in this chat",
+        ];
+        assert_eq!(
+            seen.cards,
+            [(question, choices.map(String::from).to_vec())],
+            "{}",
+            seen.messages
+        );
+        assert_eq!(
+            seen.changed_file, changed_file,
+            "choice {choice}: {}",
+            seen.messages
+        );
     }
 }
