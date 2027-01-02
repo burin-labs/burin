@@ -63,9 +63,12 @@ final class EditorServices: ObservableObject {
     /// Texts for the message box, which may not be on screen yet.
     private var textsForMessageBox: [String] = []
 
-    /// Adds to what is in the message box. Only the person sends it.
+    static let buildRequest = "Run the build command for this project and report any errors."
+
+    /// Opens the chat and adds to what is in its message box. Only the person sends it.
     func fillMessageBox(_ text: String) {
         textsForMessageBox.append(text)
+        NotificationCenter.default.post(name: .focusAIChat, object: self)
         insertWaitingTexts()
     }
 

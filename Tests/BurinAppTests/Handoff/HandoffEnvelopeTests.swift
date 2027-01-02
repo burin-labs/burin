@@ -19,22 +19,23 @@ final class HandoffEnvelopeTests: XCTestCase {
         try await super.tearDown()
     }
 
-    func testSeedMessageContainsReadableSummaryAndStructuredJSON() throws {
+    func testMessageShowsEverythingItHandsOver() throws {
         let targetDir = tempDir.appendingPathComponent("sibling", isDirectory: true)
         let envelope = HandoffEnvelope(
             summary: "Continue the migration",
             filesTouched: [tempDir.appendingPathComponent("source/App.swift").path],
+            evidenceRefs: [HandoffEvidenceRef(kind: "run_record", label: "The last run", path: "/tmp/run.json")],
             sourceSessionID: "session-2",
             sourceAnchor: HandoffWorkspaceAnchor(primary: tempDir.path),
             targetAnchor: HandoffWorkspaceAnchor(primary: targetDir.path)
         )
 
-        let message = envelope.seedMessage()
+        let message = envelope.message
 
         XCTAssertTrue(message.contains("Continue the migration"))
         XCTAssertTrue(message.contains(targetDir.path))
-        XCTAssertTrue(message.contains("Structured handoff envelope JSON"))
-        XCTAssertTrue(message.contains("\"source_session_id\""))
+        XCTAssertTrue(message.contains("source/App.swift"))
+        XCTAssertTrue(message.contains("- The last run, /tmp/run.json"))
     }
 
     func testACPValueUsesCloudEnvelopeCodingKeysAndISODate() throws {
@@ -75,7 +76,7 @@ final class HandoffEnvelopeTests: XCTestCase {
         let decoded = try XCTUnwrap(HandoffEnvelope.decode(fromDeepLink: try envelope.deepLinkURL()))
 
         XCTAssertEqual(decoded.editorLocation, envelope.editorLocation)
-        XCTAssertTrue(decoded.seedMessage().contains("Sources/App.swift:12:5"))
+        XCTAssertTrue(decoded.message.contains("Sources/App.swift:12:5"))
     }
 
     func testEditorLocationReanchorsRelativePathsAndRejectsEscapes() throws {

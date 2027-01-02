@@ -111,8 +111,6 @@ extension EditorView {
             performAgentTask(prompt: prompt, access: access)
 
         case .fillMessageBox(let text, _):
-            showLLMPanel = true
-            layoutPreference.showLLMPanel = true
             services.fillMessageBox(text)
 
         case .openConversation(let id, _):

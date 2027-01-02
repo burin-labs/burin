@@ -39,7 +39,7 @@ struct BurinCodeApp: App {
                 .background(LocalAgentAttachWindowBootstrap())
                 .background(HandoffWindowBootstrap())
                 .onOpenURL { url in
-                    handleIncomingURL(url)
+                    Self.handleIncomingURL(url)
                 }
         }
         .defaultSize(width: 1280, height: 800)
@@ -48,7 +48,7 @@ struct BurinCodeApp: App {
             LocalAgentAttachView()
                 .toggleStyle(.burinCheckbox)
                 .onOpenURL { url in
-                    handleIncomingURL(url)
+                    Self.handleIncomingURL(url)
                 }
         }
         .defaultSize(width: 920, height: 620)
@@ -111,67 +111,47 @@ struct BurinCodeApp: App {
         }
     }
 
-    /// Dispatches `burin://` URLs to the right surface. Known
-    /// shapes today: open project (`burin://open?path=...`),
-    /// workspace handoff (`burin://handoff/?envelope=...`), MCP OAuth
-    /// callback (`burin://mcp/oauth?...`), and local agent session
-    /// locator (`burin://session/<id>?...` or `burin://attach/...`),
-    /// plus assistive commands (`burin://assistive/...`).
-    private func handleIncomingURL(_ url: URL) {
+    static func handleIncomingURL(_ url: URL) {
         // SwiftUI delivers a document opened through LaunchServices (Finder,
         // the Dock, `open -a`) to `onOpenURL`, so the app delegate's
         // `application(_:openFiles:)` never sees it (bc#9439).
-        if url.isFileURL {
-            if let action = BurinFileOpenResolver.action(for: url) {
+        if url.isFileURL, let action = BurinFileOpenResolver.action(for: url) {
+            return SystemIntegrationActionDispatcher.dispatch(action)
+        }
+        guard url.scheme == "burin", let link = BurinLink(rawValue: url.host ?? "") else { return }
+        switch link {
+        case .assistive, .accessibility, .command:
+            AssistiveCommandRouter.route(url)
+        case .handoff:
+            do {
+                if let envelope = try HandoffEnvelope.decode(fromDeepLink: url) {
+                    HandoffLaunchStore.shared.launch(envelope)
+                }
+            } catch {
+                NotificationManager.shared.addNotification(
+                    .error("Could not open handoff link", detail: error.localizedDescription)
+                )
+            }
+        case .open, .file, .openFile, .task, .run, .agent, .conversation:
+            if let action = SystemIntegrationURLRouter.action(for: url) {
                 SystemIntegrationActionDispatcher.dispatch(action)
             }
-            return
-        }
-        guard url.scheme == "burin" else { return }
-        if AssistiveCommandRouter.route(url) {
-            return
-        }
-        do {
-            if let envelope = try HandoffEnvelope.decode(fromDeepLink: url) {
-                HandoffLaunchStore.shared.launch(envelope)
-                return
-            }
-        } catch {
-            NotificationManager.shared.addNotification(
-                .error("Could not open handoff link", detail: error.localizedDescription)
-            )
-            return
-        }
-        if let action = SystemIntegrationURLRouter.action(for: url) {
-            SystemIntegrationActionDispatcher.dispatch(action)
-            return
-        }
-        if let locator = LocalAgentSessionLocator(url: url) {
-            // F4 security guard: a burin:// session locator can carry a
-            // remote `server=` and/or an attacker-supplied `token=`. Silent
-            // adoption would let any browser link aim the attach window at
-            // an attacker-controlled host and steal subsequent prompts/code.
-            // Require explicit user confirmation when the URL points off
-            // loopback OR carries a token at all.
-            if LocalAgentSessionLocatorTrustGate.requiresConfirmation(locator) {
-                LocalAgentSessionLocatorTrustGate.confirm(locator: locator) { approved in
-                    if approved {
-                        LocalAgentAttachWindow.open(with: locator)
-                    }
-                }
-            } else {
+        case .session, .attach:
+            guard let locator = LocalAgentSessionLocator(url: url) else { return }
+            if !LocalAgentSessionLocatorTrustGate.requiresConfirmation(locator)
+                || LocalAgentSessionLocatorTrustGate.confirm(locator: locator) {
                 LocalAgentAttachWindow.open(with: locator)
             }
-            return
-        }
-        Task {
-            switch await HarnMCPOAuthCallbackRegistry.shared.complete(redirectURL: url) {
-            case .completed:
-                break
-            case .failed(_, let message):
-                NotificationManager.shared.addNotification(.error("MCP authorization failed", detail: message))
-            case .notHandled:
-                _ = await MCPConnectionService.shared.handleOAuthCallback(url: url)
+        case .mcp:
+            Task {
+                switch await HarnMCPOAuthCallbackRegistry.shared.complete(redirectURL: url) {
+                case .completed:
+                    break
+                case .failed(_, let message):
+                    NotificationManager.shared.addNotification(.error("MCP authorization failed", detail: message))
+                case .notHandled:
+                    _ = await MCPConnectionService.shared.handleOAuthCallback(url: url)
+                }
             }
         }
     }
