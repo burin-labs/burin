@@ -365,11 +365,14 @@ public final class HarnVMBridge: @unchecked Sendable {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
         process.terminationHandler = { [weak self] terminatedProcess in
-            DispatchQueue.global().async {
+            DispatchQueue.global().async { [weak self] in
+                guard let self else { return }
                 // What it wrote last, an answer or its reason for ending, can
-                // still be in the pipes.
-                self?.pipeReaders.joinAll(timeout: Self.lastOutputTimeout)
-                self?.handleProcessTermination(terminatedProcess)
+                // still be in the pipes. After a stop nobody needs that.
+                if turnAdmission.accepts(turnAdmission.currentID) {
+                    pipeReaders.joinAll(timeout: Self.lastOutputTimeout)
+                }
+                handleProcessTermination(terminatedProcess)
             }
         }
 
