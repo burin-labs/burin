@@ -268,7 +268,7 @@ extension EditorView {
         }
         .onWindowCommand(.runLastBuildCommand, when: fileSystem.rootPath != nil) { _ in
             if fileSystem.rootPath != nil, canLaunchProjectCommand() {
-                conversation.sendMessage("Run the build command for this project and report any errors.")
+                conversation.sendMessage(EditorServices.buildRequest)
             }
         }
         .onWindowCommand(.editorSelectionResult) { notification in
@@ -371,10 +371,10 @@ extension EditorView {
             submitAutomationPromptOnProjectOpen(workspace)
         }
         .onChange(of: fileSystem.workspace) { oldWorkspace, newWorkspace in
-            Task { await handleWorkspaceChange(from: oldWorkspace, to: newWorkspace) }
+            Task { await handleWorkspaceChanged(oldWorkspace: oldWorkspace, newWorkspace: newWorkspace) }
         }
         .onChange(of: fileSystem.workspaceTrustLevel) { _, _ in
-            Task { await handleWorkspaceChange(from: fileSystem.workspace, to: fileSystem.workspace) }
+            Task { await handleWorkspaceTrustChanged() }
         }
         .onChange(in: secrets, of: \.anthropicAPIKey) { _ in configureConversation() }
         .onChange(in: modelRegistry, of: \.selectedModelId) { _ in configureConversation() }

@@ -8,7 +8,6 @@
  */
 pub import "../completion-judge"
 pub import "../completion-judge-flags"
-pub import "checkpoints"
 pub import "execute"
 pub import "graph"
 pub import "plan-readiness"

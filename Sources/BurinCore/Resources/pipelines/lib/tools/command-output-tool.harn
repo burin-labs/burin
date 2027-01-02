@@ -25,34 +25,20 @@ pub fn define_command_output_tool(registry: ToolRegistry, tools: HarnessTools) -
         },
         handle_id: {
           type: "string",
-          description: "Background command handle returned by `run({ background: true })`.",
+          description: "From `run({ background: true })`.",
           required: false,
         },
-        command_id: {
-          type: "string",
-          description: "Command id returned by a prior run result.",
-          required: false,
-        },
-        offset: {
-          type: "number",
-          description: "1-based start line. Defaults to 1.",
-          required: false,
-        },
+        command_id: {type: "string", description: "From a prior `run` result.", required: false},
+        offset: {type: "number", description: "1-based start line (default 1).", required: false},
         limit: {
           type: "number",
-          description: "Number of lines to read, capped at 500. Defaults to 120.",
+          description: "Lines to read (default 120, max 500).",
           required: false,
         },
-        byte_offset: {
-          type: "number",
-          description:
-            "Zero-based byte offset for a byte-range read, including within a long line.",
-          required: false,
-        },
+        byte_offset: {type: "number", description: "0-based byte offset.", required: false},
         byte_limit: {
           type: "number",
-          description:
-            "Bytes to read, capped at 16000. Partial UTF-8 characters at range edges may be replaced; overlap pages by 3 bytes to recover them.",
+          description: "Max 16000. Overlap pages by 3 bytes so no character is cut.",
           required: false,
         },
       },

@@ -688,46 +688,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/mod.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/oracle-context.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/path-evidence-core.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/path-evidence-discovery.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/path-evidence-resolution.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/path-evidence.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/prompts/path-evidence-discovery/task-candidate-areas-return-a-json.harn.prompt"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/verification-command.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/context/project-learning.harn"
     },
     {
@@ -1404,11 +1364,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/host/test-result-summary.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/host/testing.harn"
     },
     {
       "kind": "resource",
@@ -2678,11 +2633,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/runtime/workflow/checkpoints.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/runtime/workflow/corrective-lifecycle.harn"
     },
     {
@@ -3079,11 +3029,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/tools/command-output-tool.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/tools/compact-edit-schema.harn"
     },
     {
       "kind": "resource",
@@ -3653,6 +3598,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface/edit.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/tools/prompts/surface/run.harn.prompt"
     },
     {
@@ -3928,16 +3878,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/types/evidence.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/types/execution.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/types/feature-flags.harn"
     },
     {
@@ -4019,11 +3959,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/types/verifier-evidence.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/types/workflow-checkpoint.harn"
     },
     {
       "kind": "resource",
@@ -4254,11 +4189,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/partials/deliverable-completeness.harn.prompt"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/partials/edit-schema-compact.harn.prompt"
     },
     {
       "kind": "resource",

@@ -28,6 +28,8 @@
 "See what agents were allowed to do in this project." = "Consulta lo que los agentes pudieron hacer en este proyecto.";
 "Show in sidebar" = "Mostrar en la barra lateral";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Muestra qué archivos restaura el rebobinado y pregunta primero, o rebobina directamente. Si el rebobinado conservaría un archivo o no puede deshacer algo, siempre pregunta.";
+"Use your GitHub login for gh commands" = "Usar tu sesión de GitHub en los comandos gh";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Los comandos gh de solo lectura, como listar issues, podrán ver tus repositorios privados. Solo en carpetas de confianza. Al activarlo, cuenta desde tu próximo mensaje. Al desactivarlo, termina al momento, también en los chats abiertos.";
 "When you rewind to a message" = "Al rebobinar a un mensaje";
 "\"Hello, \\(name)!\"" = "\"¡Hola, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -1546,7 +1548,7 @@
 "Instructions" = "Instrucciones";
 "Intent" = "Intención";
 "Interaction" = "Interacción";
-"Interval" = "Intervalo";
+"Longest wait" = "Espera máxima";
 "Invalid" = "Inválido";
 "Invalid GitHub API URL" = "URL de la API de GitHub no válida";
 "Invalid HITL MCP response payload." = "Carga útil de respuesta MCP HITL no válida.";
@@ -2030,7 +2032,7 @@
 "Ollama performance" = "Rendimiento de Ollama";
 "Omitted" = "Omitido";
 "On" = "Activado";
-"On a timer" = "Con temporizador";
+"While typing" = "Al escribir";
 "On another computer" = "En otro ordenador";
 "On this Mac" = "En este Mac";
 "On this Mac only" = "Solo en este Mac";

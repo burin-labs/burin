@@ -28,6 +28,8 @@
 "See what agents were allowed to do in this project." = "このプロジェクトでエージェントに許可された操作を確認します。";
 "Show in sidebar" = "サイドバーに表示";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "巻き戻しで復元されるファイルを表示して先に確認するか、すぐに巻き戻します。ファイルが残る場合や元に戻せない操作がある場合は、引き続き確認します。";
+"Use your GitHub login for gh commands" = "gh コマンドで GitHub のログインを使う";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Issue の一覧表示など、読み取り専用の gh コマンドが非公開リポジトリを参照できるようになります。信頼済みフォルダのみが対象です。オンにすると次のメッセージから有効になり、オフにすると開いているチャットでもすぐに無効になります。";
 "When you rewind to a message" = "メッセージまで巻き戻すとき";
 "\"Hello, \\(name)!\"" = "\"こんにちは、\\(name)！\"";
 "#%lld" = "#%1$lld";
@@ -1546,7 +1548,7 @@
 "Instructions" = "指示";
 "Intent" = "意図";
 "Interaction" = "対話";
-"Interval" = "間隔";
+"Longest wait" = "最長待ち時間";
 "Invalid" = "無効";
 "Invalid GitHub API URL" = "無効なGitHub API URL";
 "Invalid HITL MCP response payload." = "無効なHITL MCPレスポンスペイロードです。";
@@ -2030,7 +2032,7 @@
 "Ollama performance" = "Ollama のパフォーマンス";
 "Omitted" = "省略";
 "On" = "オン";
-"On a timer" = "タイマーで";
+"While typing" = "入力中";
 "On another computer" = "別のコンピュータ上";
 "On this Mac" = "このMac上";
 "On this Mac only" = "この Mac のみ";

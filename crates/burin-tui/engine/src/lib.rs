@@ -100,6 +100,7 @@ mod session_projection;
 mod sign_in_check;
 mod startup_observation;
 pub use burin_monitor as signal_dispatch;
+mod acp_stdio;
 mod transport;
 
 // The public surface stays flat: callers keep addressing
@@ -109,6 +110,7 @@ use sandbox::{
     acp_sandbox_config, load_sandbox_config_from_process, withhold_unsupported_loopback,
 };
 
+pub use acp_stdio::{run_acp_stdio_server, serve_acp_lines};
 pub use auth_required::AcpAuthRequired;
 pub use budget::{parse_positive_f64 as parse_positive_usd, spend_ceiling_report, BudgetConfig};
 pub use capability::{
@@ -156,7 +158,7 @@ pub use session_projection::{install_process_session_store_backend, SessionRunRe
 pub use sign_in_check::{check_sign_in, provider_runs_here, SignInCheck};
 pub use startup_observation::WorkspaceIndexPreparation;
 pub use transport::{
-    await_response, run_acp_stdio_server, CapturedRuntimeRoots, ChannelTransport, EngineNotifier,
+    await_response, CapturedRuntimeRoots, ChannelTransport, EngineNotifier,
     EngineRuntimeProjection, PreparedEngineLaunch, SessionEnvironmentDeclaration,
     WebSocketTransport, WebSocketTransportConfig,
 };

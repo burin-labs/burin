@@ -67,6 +67,19 @@ pub fn collect_per_dir_failures(
   return dirs
 }
 
+/**
+ * Save between phases. A failure is only logged: the host keeps the unsaved
+ * results, and the save at the end includes them or fails the analysis.
+ */
+fn save_progress(harness: {obs: HarnessObs, project: HarnessProject}) -> nil {
+  try {
+    host_metadata_save(harness.project)
+  } catch (error) {
+    harness.obs.log_info("ENRICH: results not saved yet: ${to_string(error)}")
+  }
+  return nil
+}
+
 /** 4. Save — flush to disk */
 pipeline enrich(harness: Harness) {
   const targets = host_enrichment_targets(harness)
@@ -124,7 +137,7 @@ pipeline enrich(harness: Harness) {
       failure_dirs,
     )
   }
-  host_metadata_save(harness.project)
+  save_progress(pick(harness, ["obs", "project"]))
   harness.obs.log_info(
     "ENRICH: Phase 1 complete (test dirs, batch=${batch_size} fanout=${concurrency})",
   )
@@ -153,7 +166,7 @@ pipeline enrich(harness: Harness) {
       failure_dirs,
     )
   }
-  host_metadata_save(harness.project)
+  save_progress(pick(harness, ["obs", "project"]))
   harness.obs.log_info("ENRICH: Phase 1b complete (test_conventions)")
   // ── Phase 2: Manifest extraction (parallel across directories) ──────
   // Keep a directory's manifests in one task so their language servers can
@@ -181,7 +194,7 @@ pipeline enrich(harness: Harness) {
       }
     }
   }
-  host_metadata_save(harness.project)
+  save_progress(pick(harness, ["obs", "project"]))
   harness.obs.log_info("ENRICH: Phase 2 complete (manifests)")
   // ── Phase 3: Source directories (batched + parallel) ────────
   harness.stdio.progress("enrichment", "Enriching source directories", 4, 7)
@@ -211,7 +224,7 @@ pipeline enrich(harness: Harness) {
       failure_dirs,
     )
   }
-  host_metadata_save(harness.project)
+  save_progress(pick(harness, ["obs", "project"]))
   harness.obs.log_info("ENRICH: Phase 3 complete (source dirs)")
   // ── Phase 3b: Source conventions (per-facet, batched + parallel) ─
   // Independent LLM pass for `facts.source_conventions` covering
@@ -239,7 +252,7 @@ pipeline enrich(harness: Harness) {
       failure_dirs,
     )
   }
-  host_metadata_save(harness.project)
+  save_progress(pick(harness, ["obs", "project"]))
   harness.obs.log_info("ENRICH: Phase 3b complete (source_conventions)")
   // ── Phase 3c: Cross-file conventions (repo-root, single LLM call) ─
   // One pass at repo root distilling layering rules, dependency
@@ -255,7 +268,7 @@ pipeline enrich(harness: Harness) {
       )
     }
   }
-  host_metadata_save(harness.project)
+  save_progress(pick(harness, ["obs", "project"]))
   harness.obs.log_info("ENRICH: Phase 3c complete (cross_file_conventions)")
   // ── Phase 4: Detect entry points ────────────────────────────
   detect_entry_points(harness, ".")

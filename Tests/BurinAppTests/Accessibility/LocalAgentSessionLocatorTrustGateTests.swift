@@ -2,9 +2,8 @@
 //  LocalAgentSessionLocatorTrustGateTests.swift
 //  BurinAppTests
 //
-//  F4: a burin:// session locator that carries a remote `server=` and/or
-//  a `token=` parameter must require explicit user confirmation before
-//  the attach window adopts it.
+//  A link that names a server or carries a token connects only after the
+//  person says yes.
 //
 
 import XCTest
@@ -33,13 +32,13 @@ final class LocalAgentSessionLocatorTrustGateTests: XCTestCase {
         XCTAssertFalse(LocalAgentSessionLocatorTrustGate.requiresConfirmation(locator))
     }
 
-    func testLoopbackServerNoTokenSkipsConfirmation() {
+    func testServerOnThisMacTriggersConfirmation() {
         let locator = LocalAgentSessionLocator(
             sessionID: "sess-1",
             serverURL: URL(string: "http://127.0.0.1:8787"),
             apiKey: nil
         )
-        XCTAssertFalse(LocalAgentSessionLocatorTrustGate.requiresConfirmation(locator))
+        XCTAssertTrue(LocalAgentSessionLocatorTrustGate.requiresConfirmation(locator))
     }
 
     func testRemoteServerTriggersConfirmation() {

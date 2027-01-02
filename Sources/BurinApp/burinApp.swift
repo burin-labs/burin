@@ -46,6 +46,12 @@ struct BurinCodeApp: App {
                 FileMenuItems()
             }
 
+            CommandGroup(replacing: .saveItem) {
+                Button(L10n.Common.close) { NSApp.keyWindow?.performClose(nil) }
+                Button(L10n.TabBarExt.closeAll) { ProjectWindows.shared.closeAll() }
+                    .keyboardShortcut("w", modifiers: [.command, .option])
+            }
+
             // Edit menu additions
             CommandGroup(after: .pasteboard) {
                 EditMenuItems()
@@ -105,64 +111,44 @@ struct BurinCodeApp: App {
         DispatchQueue.main.async { handleIncomingURL(url) }
     }
 
-    /// Dispatches `burin://` URLs to the right surface. Known
-    /// shapes today: open project (`burin://open?path=...`),
-    /// workspace handoff (`burin://handoff/?envelope=...`), MCP OAuth
-    /// callback (`burin://mcp/oauth?...`), and local agent session
-    /// locator (`burin://session/<id>?...` or `burin://attach/...`),
-    /// plus assistive commands (`burin://assistive/...`).
-    private static func handleIncomingURL(_ url: URL) {
-        if url.isFileURL {
-            if let action = BurinFileOpenResolver.action(for: url) {
+    static func handleIncomingURL(_ url: URL) {
+        if url.isFileURL, let action = BurinFileOpenResolver.action(for: url) {
+            return SystemIntegrationActionDispatcher.dispatch(action)
+        }
+        guard url.scheme == "burin", let link = BurinLink(rawValue: url.host ?? "") else { return }
+        switch link {
+        case .assistive, .accessibility, .command:
+            AssistiveCommandRouter.route(url)
+        case .handoff:
+            do {
+                if let envelope = try HandoffEnvelope.decode(fromDeepLink: url) {
+                    HandoffLaunchStore.shared.launch(envelope)
+                }
+            } catch {
+                NotificationManager.shared.addNotification(
+                    .error("Could not open handoff link", detail: error.localizedDescription)
+                )
+            }
+        case .open, .file, .openFile, .task, .run, .agent, .conversation:
+            if let action = SystemIntegrationURLRouter.action(for: url) {
                 SystemIntegrationActionDispatcher.dispatch(action)
             }
-            return
-        }
-        guard url.scheme == "burin" else { return }
-        if AssistiveCommandRouter.route(url) {
-            return
-        }
-        do {
-            if let envelope = try HandoffEnvelope.decode(fromDeepLink: url) {
-                HandoffLaunchStore.shared.launch(envelope)
-                return
-            }
-        } catch {
-            NotificationManager.shared.addNotification(
-                .error("Could not open handoff link", detail: error.localizedDescription)
-            )
-            return
-        }
-        if let action = SystemIntegrationURLRouter.action(for: url) {
-            SystemIntegrationActionDispatcher.dispatch(action)
-            return
-        }
-        if let locator = LocalAgentSessionLocator(url: url) {
-            // F4 security guard: a burin:// session locator can carry a
-            // remote `server=` and/or an attacker-supplied `token=`. Silent
-            // adoption would let any browser link aim the attach window at
-            // an attacker-controlled host and steal subsequent prompts/code.
-            // Require explicit user confirmation when the URL points off
-            // loopback OR carries a token at all.
-            if LocalAgentSessionLocatorTrustGate.requiresConfirmation(locator) {
-                LocalAgentSessionLocatorTrustGate.confirm(locator: locator) { approved in
-                    if approved {
-                        LocalAgentAttachWindow.open(with: locator)
-                    }
-                }
-            } else {
+        case .session, .attach:
+            guard let locator = LocalAgentSessionLocator(url: url) else { return }
+            if !LocalAgentSessionLocatorTrustGate.requiresConfirmation(locator)
+                || LocalAgentSessionLocatorTrustGate.confirm(locator: locator) {
                 LocalAgentAttachWindow.open(with: locator)
             }
-            return
-        }
-        Task {
-            switch await HarnMCPOAuthCallbackRegistry.shared.complete(redirectURL: url) {
-            case .completed:
-                break
-            case .failed(_, let message):
-                NotificationManager.shared.addNotification(.error("MCP authorization failed", detail: message))
-            case .notHandled:
-                _ = await MCPConnectionService.shared.handleOAuthCallback(url: url)
+        case .mcp:
+            Task {
+                switch await HarnMCPOAuthCallbackRegistry.shared.complete(redirectURL: url) {
+                case .completed:
+                    break
+                case .failed(_, let message):
+                    NotificationManager.shared.addNotification(.error("MCP authorization failed", detail: message))
+                case .notHandled:
+                    _ = await MCPConnectionService.shared.handleOAuthCallback(url: url)
+                }
             }
         }
     }
@@ -788,7 +774,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             logger.info("Skipping UserNotifications setup because Burin is not running from an app bundle")
         }
 
-        // Start periodic auto-save
         AutoSaveService.shared.start()
 
         NSApplication.shared.servicesProvider = servicesProvider
@@ -906,6 +891,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         // PersistentSessionRegistry has fsync'd the final snapshot before
         // we return from this delegate method and the process exits.
         HarnSessionRegistry.shared.persistentCache?.flush()
+        // What was learned about a project may still be on its way to disk.
+        MetadataStorage.shared.waitForOpenSaves(upTo: 1)
         // A Harn child keeps running a busy turn after its stdin closes, so
         // stop every child this IDE launched instead of orphaning it.
         ChildProcessLaunch.terminateLiveChildren()

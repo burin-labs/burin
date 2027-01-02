@@ -22,33 +22,26 @@ struct BreadcrumbsView: View {
 
     @State private var activeDropdownSegmentID: String?
 
-    private var segments: [BreadcrumbSegment] {
+    var segments: [BreadcrumbSegment] {
         var result: [BreadcrumbSegment] = []
+        // A file from elsewhere is shown in its own folder, not in the project.
+        let isInProject = filePath.hasPrefix(projectRoot + "/")
+        let root = isInProject ? projectRoot : (filePath as NSString).deletingLastPathComponent
 
         // Project name
         result.append(BreadcrumbSegment(
             kind: .project,
-            label: projectName,
+            label: isInProject ? projectName : (root as NSString).lastPathComponent,
             icon: "folder.fill",
             iconColor: BurinColors.accent,
-            fullPath: projectRoot
+            fullPath: root
         ))
 
-        // Derive relative path
-        let relativePath: String
-        if filePath.hasPrefix(projectRoot) {
-            var trimmed = String(filePath.dropFirst(projectRoot.count))
-            if trimmed.hasPrefix("/") { trimmed = String(trimmed.dropFirst()) }
-            relativePath = trimmed
-        } else {
-            relativePath = (filePath as NSString).lastPathComponent
-        }
-
-        let components = relativePath.split(separator: "/").map(String.init)
+        let components = filePath.dropFirst(root.count).split(separator: "/").map(String.init)
 
         // Folder segments (everything except the last component)
         if components.count > 1 {
-            var currentPath = projectRoot
+            var currentPath = root
             for folder in components.dropLast() {
                 currentPath = (currentPath as NSString).appendingPathComponent(folder)
                 result.append(BreadcrumbSegment(

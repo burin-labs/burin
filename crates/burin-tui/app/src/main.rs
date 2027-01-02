@@ -311,7 +311,7 @@ fn main() -> Result<()> {
                 .map(|mapped| mapped.to_string_lossy().into_owned())
                 .unwrap_or(path)
         });
-        burin_tui_engine::run_acp_stdio_server(pipeline, engine_config)?;
+        burin_tui_engine::run_acp_stdio_server(pipeline, engine_config, request.github_login)?;
         return Ok(());
     }
 

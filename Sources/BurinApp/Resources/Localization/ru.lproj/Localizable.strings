@@ -34,6 +34,8 @@
 "See what agents were allowed to do in this project." = "Посмотрите, что агентам было разрешено делать в этом проекте.";
 "Show in sidebar" = "Показать на боковой панели";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Показывать, какие файлы восстановит откат, и сначала спрашивать, или откатывать сразу. Если откат оставит файл как есть или не сможет что-то отменить, вопрос всё равно задаётся.";
+"Use your GitHub login for gh commands" = "Использовать ваш вход в GitHub для команд gh";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Команды gh только для чтения, например вывод списка задач, смогут видеть ваши закрытые репозитории. Только в доверенных папках. Включение действует со следующего сообщения. Выключение действует сразу, в том числе в открытых чатах.";
 "When you rewind to a message" = "Когда вы отматываете назад к сообщению";
 "\"Hello, \\(name)!\"" = "\"Привет, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -1545,7 +1547,7 @@
 "Instructions" = "Инструкции";
 "Intent" = "Назначение";
 "Interaction" = "Взаимодействие";
-"Interval" = "Интервал";
+"Longest wait" = "Максимальное ожидание";
 "Invalid" = "Недействительно";
 "Invalid GitHub API URL" = "Неверный URL API GitHub";
 "Invalid HITL MCP response payload." = "Недопустимая полезная нагрузка ответа HITL MCP.";
@@ -2030,7 +2032,7 @@
 "Ollama performance" = "Производительность Ollama";
 "Omitted" = "Опущено";
 "On" = "Вкл.";
-"On a timer" = "По таймеру";
+"While typing" = "При вводе текста";
 "On another computer" = "На другом компьютере";
 "On this Mac" = "На этом Mac";
 "On this Mac only" = "Только на этом Mac";

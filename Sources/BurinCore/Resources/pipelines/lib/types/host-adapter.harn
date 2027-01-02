@@ -1,10 +1,4 @@
 import { as_dict, as_list } from "coerce"
-import {
-  WorkflowArtifactSummary,
-  WorkflowStageSummary,
-  workflow_artifact_summary_from_value,
-  workflow_stage_summary_from_value,
-} from "workflow-checkpoint"
 
 /**
  * An intentionally open, independently-versioned key/value payload.
@@ -49,141 +43,35 @@ pub struct ScanResult {
   files: list<ScanFileFact>
 }
 
-/** Closed tool-bearing event projection retained from a workflow transcript. */
-pub struct WorkflowTranscriptEvent {
-  kind: string
-  tool_name: string
-  status: string
-  rejected: bool
-  metadata: HostValueMap
-  arguments: HostValueMap
-  result: unknown
-}
-
-/** Transcript fields consumed by durable workflow checkpoint projection. */
-pub struct WorkflowTranscript {
-  events: list<WorkflowTranscriptEvent>
-}
-
-/** Closed tool-call span projection retained from a durable workflow run. */
-pub struct WorkflowTraceSpan {
-  kind: string
-  name: string
-  status: string
-  rejected: bool
-  metadata: HostValueMap
-  arguments: HostValueMap
-  result: unknown
-}
-
-/** Closed recorded tool-call projection retained from a durable workflow run. */
-pub struct WorkflowToolRecording {
-  tool_name: string
-  name: string
-  status: string
-  rejected: bool
-  arguments: HostValueMap
-  result: unknown
+/** The name and outcome of one stage in a workflow run record. */
+pub struct WorkflowStage {
+  node_id: string
+  outcome: string
 }
 
 /** Durable workflow run record fields the Harn adapter reads. */
 pub struct WorkflowRunRecord {
   path: string
-  persisted_path: string
-  id: string
-  run_id: string
   status: string
-  stages: list<WorkflowStageSummary>
-  artifacts: list<WorkflowArtifactSummary>
+  stages: list<WorkflowStage>
+  artifact_count: int
   metadata: HostValueMap
-  usage: HostValueMap
-  transcript: WorkflowTranscript
-  trace_spans: list<WorkflowTraceSpan>
-  tool_recordings: list<WorkflowToolRecording>
-  verification_result: unknown
-  test_result: unknown
-  visible_text: string
-  text: string
   raw: HostValueMap
 }
 
-fn workflow_stages_from_value(raw: unknown) -> list<WorkflowStageSummary> {
-  let stages: list<WorkflowStageSummary> = []
-  for stage in as_list(raw) {
-    stages = stages + [workflow_stage_summary_from_value(stage)]
+fn workflow_stages_from_value(raw: unknown) -> list<WorkflowStage> {
+  let stages: list<WorkflowStage> = []
+  for value in as_list(raw) {
+    const stage = as_dict(value)
+    stages = stages
+      + [
+        WorkflowStage {
+          node_id: to_string(stage?.node_id ?? stage?.name ?? stage?.node ?? stage?.stage ?? ""),
+          outcome: to_string(stage?.outcome ?? ""),
+        },
+      ]
   }
   return stages
-}
-
-fn workflow_artifacts_from_value(raw: unknown) -> list<WorkflowArtifactSummary> {
-  let artifacts: list<WorkflowArtifactSummary> = []
-  for artifact in as_list(raw) {
-    artifacts = artifacts + [workflow_artifact_summary_from_value(artifact)]
-  }
-  return artifacts
-}
-
-fn workflow_transcript_event_from_value(raw: unknown) -> WorkflowTranscriptEvent {
-  const source = as_dict(raw)
-  return WorkflowTranscriptEvent {
-    kind: to_string(source?.kind ?? ""),
-    tool_name: to_string(source?.tool_name ?? ""),
-    status: to_string(source?.status ?? ""),
-    rejected: source?.rejected == true,
-    metadata: as_dict(source?.metadata),
-    arguments: as_dict(source?.arguments),
-    result: source?.result,
-  }
-}
-
-fn workflow_transcript_from_value(raw: unknown) -> WorkflowTranscript {
-  const source = as_dict(raw)
-  let events: list<WorkflowTranscriptEvent> = []
-  for event in as_list(source?.events) {
-    events = events + [workflow_transcript_event_from_value(event)]
-  }
-  return WorkflowTranscript {events: events}
-}
-
-fn workflow_trace_span_from_value(raw: unknown) -> WorkflowTraceSpan {
-  const source = as_dict(raw)
-  return WorkflowTraceSpan {
-    kind: to_string(source?.kind ?? ""),
-    name: to_string(source?.name ?? ""),
-    status: to_string(source?.status ?? ""),
-    rejected: source?.rejected == true,
-    metadata: as_dict(source?.metadata),
-    arguments: as_dict(source?.arguments),
-    result: source?.result,
-  }
-}
-
-fn workflow_trace_spans_from_value(raw: unknown) -> list<WorkflowTraceSpan> {
-  let spans: list<WorkflowTraceSpan> = []
-  for span in as_list(raw) {
-    spans = spans + [workflow_trace_span_from_value(span)]
-  }
-  return spans
-}
-
-fn workflow_tool_recording_from_value(raw: unknown) -> WorkflowToolRecording {
-  const source = as_dict(raw)
-  return WorkflowToolRecording {
-    tool_name: to_string(source?.tool_name ?? ""),
-    name: to_string(source?.name ?? ""),
-    status: to_string(source?.status ?? ""),
-    rejected: source?.rejected == true,
-    arguments: as_dict(source?.arguments),
-    result: source?.result,
-  }
-}
-
-fn workflow_tool_recordings_from_value(raw: unknown) -> list<WorkflowToolRecording> {
-  let recordings: list<WorkflowToolRecording> = []
-  for recording in as_list(raw) {
-    recordings = recordings + [workflow_tool_recording_from_value(recording)]
-  }
-  return recordings
 }
 
 fn host_string_map(raw: unknown) -> HostCommandMap {
@@ -279,21 +167,10 @@ pub fn workflow_run_record_from_value(raw: unknown) -> WorkflowRunRecord {
   const source = as_dict(raw)
   return WorkflowRunRecord {
     path: to_string(source?.path ?? ""),
-    persisted_path: to_string(source?.persisted_path ?? ""),
-    id: to_string(source?.id ?? ""),
-    run_id: to_string(source?.run_id ?? ""),
     status: to_string(source?.status ?? ""),
     stages: workflow_stages_from_value(source?.stages),
-    artifacts: workflow_artifacts_from_value(source?.artifacts),
+    artifact_count: len(as_list(source?.artifacts)),
     metadata: as_dict(source?.metadata ?? {}),
-    usage: as_dict(source?.usage ?? {}),
-    transcript: workflow_transcript_from_value(source?.transcript),
-    trace_spans: workflow_trace_spans_from_value(source?.trace_spans),
-    tool_recordings: workflow_tool_recordings_from_value(source?.tool_recordings),
-    verification_result: source?.verification_result,
-    test_result: source?.test_result,
-    visible_text: to_string(source?.visible_text ?? ""),
-    text: to_string(source?.text ?? ""),
     raw: source,
   }
 }

@@ -1,7 +1,6 @@
 import { host_runtime_paths } from "../../pipelines/lib/host/runtime"
 import { tool_bundle } from "../../pipelines/lib/index/bundle"
 import { one_shot_text } from "../../pipelines/lib/runtime/one-shot"
-import { execution_contract_from_intake } from "../../pipelines/lib/runtime/pipeline"
 import {
   build_tool_summary_from_trace_spans,
   reflection_profile_for_run,
@@ -18,20 +17,7 @@ import {
   edit_failure_receipt_from_value,
 } from "../../pipelines/lib/types/edit-dispatch"
 import {
-  EvidenceItem,
-  evidence_item_from_value,
-  make_evidence_item,
-  make_evidence_provenance,
-} from "../../pipelines/lib/types/evidence"
-import {
-  execution_frame_from_value,
-  task_intake_from_value,
-} from "../../pipelines/lib/types/execution"
-import {
   WorkflowRunRecord,
-  WorkflowToolRecording,
-  WorkflowTraceSpan,
-  WorkflowTranscriptEvent,
   workflow_run_record_from_value,
 } from "../../pipelines/lib/types/host-adapter"
 import {
@@ -44,64 +30,6 @@ import {
   bundle_tool_call_from_value,
   tool_call_result,
 } from "../../pipelines/lib/types/tool-call"
-import {
-  workflow_artifact_summary_from_value,
-  workflow_checkpoint_options_from_value,
-  workflow_stage_summary_from_value,
-} from "../../pipelines/lib/types/workflow-checkpoint"
-
-pipeline test_execution_frame_and_lane_contract_are_structs(harness: Harness) {
-  const contract = execution_contract_from_intake(
-    harness,
-    task_intake_from_value(
-      {
-        task_type: "bugfix",
-        tier: "standard",
-        operations: [{type: "edit", file: "Sources/Foo.swift"}],
-        effective_paths: ["Sources/Foo.swift"],
-        source_paths: ["Sources/Foo.swift"],
-        target_role: "source",
-      },
-    ),
-    "Fix Sources/Foo.swift",
-  )
-  assert_eq(type_of(contract), "struct", "execution_contract_from_intake returns LaneContract")
-  assert_eq(contract.lane, "grounded_patch", "lane field remains accessible")
-  const frame = execution_frame_from_value(
-    {
-      task_type: "bugfix",
-      complexity: "standard",
-      contract: contract,
-      paths: ["Sources/Foo.swift"],
-      lane: contract.lane,
-      output_role: contract.output_role,
-      read_only: contract.read_only,
-      execution_mode: contract.execution_mode,
-    },
-  )
-  assert_eq(type_of(frame), "struct", "execution frame helper returns ExecutionFrame")
-  assert_eq(frame.contract.lane, frame.lane, "nested LaneContract round-trips")
-  const rebuilt = execution_frame_from_value(json_parse(json_stringify(frame)))
-  assert_eq(rebuilt.contract.lane, frame.contract.lane, "ExecutionFrame survives JSON round-trip")
-  assert_eq(rebuilt.paths[0], "Sources/Foo.swift", "ExecutionFrame preserves path list")
-}
-
-pipeline test_evidence_item_is_struct(harness: Harness) {
-  const provenance = make_evidence_provenance(harness.clock, "struct-test", ["upstream"])
-  const item: EvidenceItem = make_evidence_item(
-    "target_file",
-    "Sources/Foo.swift",
-    "tier1_scan",
-    provenance,
-    "fresh",
-  )
-  assert_eq(type_of(item), "struct", "make_evidence_item returns EvidenceItem")
-  assert(item.confidence == nil, "EvidenceItem confidence preserves the provider-owned scale")
-  assert_eq(item.provenance.source, "struct-test", "nested provenance is typed")
-  const rebuilt = evidence_item_from_value(harness.clock, json_parse(json_stringify(item)))
-  assert_eq(rebuilt.kind, item.kind, "EvidenceItem kind round-trips")
-  assert_eq(rebuilt.provenance.upstream_ids[0], "upstream", "Evidence provenance round-trips")
-}
 
 pipeline test_tool_result_structs(harness: Harness) {
   const call = bundle_tool_call_from_value({tool: "look", args: {file: "Sources"}}, 0)
@@ -258,178 +186,17 @@ pipeline test_edit_host_and_checkpoint_shapes_are_structs() {
     {
       path: "/tmp/repo/.harn-runs/run-1.json",
       status: "completed",
-      stages: [
-        {
-          node_id: "verify_0",
-          kind: "verify",
-          verify: {command: "swift test"},
-          result: {exit_code: 0},
-        },
-      ],
-      artifacts: [
-        {kind: "plan", title: "Plan", text: "Patch Foo", source: "workflow", relevance: 0.9},
-      ],
-      transcript: {
-        events: [
-          {
-            kind: "tool_execution",
-            metadata: {tool_name: "look", status: "ok", result: {content: "read"}},
-          },
-        ],
-      },
-      trace_spans: [
-        {
-          kind: "tool_call",
-          name: "edit",
-          arguments: {path: "Sources/Foo.swift"},
-          result: {status: "applied"},
-        },
-      ],
-      tool_recordings: [
-        {tool_name: "verify", arguments: {command: "swift test"}, result: {exit_code: 0}},
-      ],
+      stages: [{node_id: "verify_0", outcome: "completed", result: {exit_code: 0}}],
+      artifacts: [{kind: "plan", title: "Plan", text: "Patch Foo"}],
       metadata: {lane: "grounded_patch"},
-      usage: {input_tokens: 12},
-      verification_result: {status: "passed"},
-      test_result: {framework: "swift"},
     },
   )
   assert_eq(type_of(run), "struct", "workflow run records are typed")
-  const stage = workflow_stage_summary_from_value(run.stages[0])
-  assert_eq(stage.command, "swift test", "stage summaries normalize verify commands")
-  assert_eq(stage.result.exit_code, 0, "stage results expose typed checkpoint authority")
-  const artifact = workflow_artifact_summary_from_value(run.artifacts[0])
-  assert_eq(artifact.text, "Patch Foo", "artifact summaries normalize text payloads")
-  assert_eq(artifact.relevance, 0.9, "artifact relevance is a typed optional score")
-  const event: WorkflowTranscriptEvent? = run.transcript.events[0]
-  assert_eq(event?.metadata?.["tool_name"], "look", "transcript metadata stays tool-owned")
-  const span: WorkflowTraceSpan? = run.trace_spans[0]
-  assert_eq(span?.arguments?.["path"], "Sources/Foo.swift", "trace arguments stay tool-owned")
-  const recording: WorkflowToolRecording? = run.tool_recordings[0]
-  assert(
-    json_stringify(recording?.result).contains("\"exit_code\":0"),
-    "recording results preserve tool-owned payloads",
-  )
+  assert_eq(run.stages[0]?.node_id, "verify_0", "a stage keeps its name")
+  assert_eq(run.stages[0]?.outcome, "completed", "a stage keeps its outcome")
+  assert_eq(run.artifact_count, 1, "the record counts its artifacts")
   assert_eq(run.metadata["lane"], "grounded_patch", "run metadata stays provider-owned")
-  assert_eq(run.usage["input_tokens"], 12, "run usage stays provider-owned")
-  assert(
-    json_stringify(run.verification_result).contains("\"status\":\"passed\""),
-    "verification result remains opaque",
-  )
-  assert(
-    json_stringify(run.test_result).contains("\"framework\":\"swift\""),
-    "test result remains opaque",
-  )
   assert_eq(run.raw["path"], "/tmp/repo/.harn-runs/run-1.json", "raw provenance is retained")
-  const frame = execution_frame_from_value(
-    {
-      task_type: "bugfix",
-      contract: {
-        lane: "grounded_patch",
-        output_role: "source",
-        execution_mode: "write_from_context",
-      },
-      lane: "grounded_patch",
-      output_role: "source",
-      read_only: false,
-      execution_mode: "write_from_context",
-    },
-  )
-  const checkpoint_options = workflow_checkpoint_options_from_value(
-    {
-      execution_frame: frame,
-      checkpoint_state: {
-        task: "Fix Foo",
-        execution_targets: ["Sources/Foo.swift", 7],
-        parsed_plan: {
-          mode: "fast_execute",
-          tasks: ["Patch Foo"],
-          verification: ["swift test"],
-          ready: true,
-        },
-        evidence: [{kind: "target_file", value: "Sources/Foo.swift"}, "malformed"],
-        agenda: {item_count: 2, blocking_count: 1},
-      },
-    },
-  )
-  assert_eq(type_of(checkpoint_options), "struct", "checkpoint options are typed")
-  assert_eq(
-    checkpoint_options.execution_frame.lane,
-    "grounded_patch",
-    "checkpoint frame stays typed",
-  )
-  assert_eq(
-    checkpoint_options.checkpoint_state.execution_targets,
-    ["Sources/Foo.swift"],
-    "checkpoint target authority rejects malformed collection rows",
-  )
-  assert_eq(
-    checkpoint_options.checkpoint_state.parsed_plan?.verification,
-    ["swift test"],
-    "checkpoint plan authority is normalized once",
-  )
-  assert_eq(
-    checkpoint_options.checkpoint_state.evidence[0]?.value,
-    "Sources/Foo.swift",
-    "checkpoint evidence is a closed durable projection",
-  )
-  assert_eq(
-    checkpoint_options.checkpoint_state.agenda?.blocking_count,
-    1,
-    "checkpoint agenda authority is typed",
-  )
-}
-
-pipeline test_workflow_checkpoint_authority_contracts() {
-  const stage = workflow_stage_summary_from_value(
-    {node_id: "verify_0", kind: "verify", result: {exit_code: 0, stdout: "ok"}},
-  )
-  assert_eq(stage.result.exit_code, 0, "checkpoint stage result is typed authority")
-  assert_eq(stage.result.stdout, "ok", "checkpoint stage output normalizes once")
-  const artifact = workflow_artifact_summary_from_value(
-    {kind: "plan", title: "Plan", relevance: 0.9, text: "Patch Foo"},
-  )
-  assert_eq(artifact.relevance, 0.9, "checkpoint artifact relevance is a typed score")
-  const options = workflow_checkpoint_options_from_value(
-    {
-      checkpoint_state: {
-        task: "Fix Foo",
-        execution_targets: ["Sources/Foo.swift", 7],
-        parsed_plan: {
-          mode: "fast_execute",
-          tasks: ["Patch Foo"],
-          verification: ["swift test"],
-          ready: true,
-        },
-        evidence: [{kind: "target_file", value: "Sources/Foo.swift"}, "malformed"],
-        agenda: {
-          item_count: 1,
-          blocking_count: 1,
-          items: [{id: "a1", status: "answered", question_text: "Which file?"}],
-        },
-      },
-    },
-  )
-  assert_eq(
-    options.checkpoint_state.execution_targets,
-    ["Sources/Foo.swift"],
-    "malformed checkpoint target rows do not cross the owner boundary",
-  )
-  assert_eq(
-    options.checkpoint_state.parsed_plan?.verification,
-    ["swift test"],
-    "checkpoint plan authority is a named contract",
-  )
-  assert_eq(
-    options.checkpoint_state.evidence[0]?.value,
-    "Sources/Foo.swift",
-    "checkpoint evidence is a closed durable projection",
-  )
-  assert_eq(
-    options.checkpoint_state.agenda?.items?.[0]?.id,
-    "a1",
-    "checkpoint agenda collections retain typed items",
-  )
 }
 
 pipeline test_reflection_summary_structs() {

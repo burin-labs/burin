@@ -25,48 +25,16 @@ extension EditorView {
         opening == mine && fileSystem.workspace?.primary.path == root
     }
 
-    /// Agent mode's counterpart of `handleWorkspaceChanged`. Both are the same
-    /// project when only its trust or its folders changed.
-    func handleWorkspaceChange(from oldWorkspace: Workspace?, to newWorkspace: Workspace?) async {
-        if oldWorkspace?.primary.path != newWorkspace?.primary.path { leaveProjectTabs(of: oldWorkspace) }
-        let opening = beginOpening(newWorkspace?.primary.path)
-        defer { finishOpening(opening) }
-        configureConversation()
-        configuredConversationRoot = newWorkspace?.primary.path
-        guard let workspace = newWorkspace else { return }
-        let root = workspace.primary.path
-        let trustLevel = WorkspaceTrustStore.effectiveTrustLevel(projectRoot: root)
-        gitService.refresh(projectRoot: root)
-        projectState.configure(workspace: workspace)
-        if trustLevel.allowsProjectCapabilities {
-            WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
+    /// Tells the agent when the project is a linked git worktree.
+    func detectWorktree(of root: String) async {
+        let found = await gitService.detectWorktreeContext(at: root)
+        guard fileSystem.workspace?.primary.path == root else { return }
+        conversation.worktreeInfo = found.mainRepoPath.map { mainPath in
+            WorktreeContext(
+                isWorktree: true, mainRepoPath: mainPath, baseBranch: found.baseBranch,
+                worktreeBranch: found.worktreeBranch ?? gitService.currentBranch
+            )
         }
-        conversation.chatHistory.loadInBackground()
-        RepoScanner.shared.configure(projectRoot: root)
-        RepoScanner.shared.scan()
-        recentProjects.recordProject(
-            path: root,
-            name: workspace.primary.displayName
-        )
-
-        // Detect worktree context and propagate to agent
-        Task {
-            let ctx = await gitService.detectWorktreeContext(at: root)
-            guard fileSystem.workspace?.primary.path == root else { return }
-            if ctx.isWorktree, let mainPath = ctx.mainRepoPath {
-                conversation.worktreeInfo = WorktreeContext(
-                    isWorktree: true,
-                    mainRepoPath: mainPath,
-                    baseBranch: ctx.baseBranch,
-                    worktreeBranch: ctx.worktreeBranch ?? gitService.currentBranch
-                )
-            } else {
-                conversation.worktreeInfo = nil
-            }
-        }
-        bringBackProjectTabs(of: root) // for when the user leaves agent mode
-        finishProjectBinding(workspace)
-        drainPendingSystemIntegrationAction()
     }
 
     // MARK: - PR Panel

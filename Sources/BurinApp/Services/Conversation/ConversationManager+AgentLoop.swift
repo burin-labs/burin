@@ -120,7 +120,8 @@ extension ConversationManager {
             providerName: provider.harnProviderName,
             modelName: provider.modelId,
             modelSource: modelSource,
-            projectRoot: ownerRoot
+            projectRoot: ownerRoot,
+            requestLimitSeconds: 180
         )
         guard ownsTurn() else { return }
 
@@ -191,6 +192,9 @@ extension ConversationManager {
             executionPlan: executionPlan
         )
         vmConfig.folderIsTrusted = trust.isTrusted
+        if executionPlan.mode == .live {
+            vmConfig.gitHubLoginLanguage = Bundle.main.preferredLocalizations.first ?? "en"
+        }
         guard let runtimeLauncher = HarnVMBridge.findRuntimeLauncher() else {
             // Same condition the bridge reports mid-turn, so it says the same
             // thing: one translator, not a preflight sentence that names a
