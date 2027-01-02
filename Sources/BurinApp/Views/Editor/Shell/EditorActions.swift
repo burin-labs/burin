@@ -193,10 +193,12 @@ extension EditorView {
             let drafts = unsaved.filter(\.isUntitledDraft)
             let untitled = Set(drafts.map(\.filePath))
             guard drafts.allSatisfy({ saveUntitled($0) }) else { return }
+            let named = paths.filter { !untitled.contains($0) } + drafts.map(\.filePath)
             Task {
                 for doc in unsaved { await saveWithFormatting(doc: doc, path: doc.filePath) }
-                guard !unsaved.contains(where: \.hasUnsavedChanges) else { return }
-                removeClosedTabs(paths.filter { !untitled.contains($0) } + drafts.map(\.filePath))
+                // Meanwhile someone can type in any of them, or pin one.
+                guard !named.contains(where: { openDocuments[$0]?.hasUnsavedChanges == true }) else { return }
+                removeClosedTabs(named.filter { !pinnedTabPaths.contains($0) })
             }
         }
     }
