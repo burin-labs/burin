@@ -26,6 +26,7 @@ mod approvals;
 mod bang;
 mod cancellation;
 mod cancellation_disclosure;
+mod chat_model;
 mod completion_judge_draft;
 mod consent_session_scope;
 mod custom_commands;

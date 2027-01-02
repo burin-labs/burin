@@ -124,7 +124,7 @@ extension ChatHistoryTests {
         let selected = service.activeConversationId
         let golden = try loadSessionTimelineGoldenFixture()
         let stub = CanonicalHydrationHTTPClient(timeline: try JSONEncoder().encode(golden), history: service)
-        let client = LocalAgentServerClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: stub)
+        let client = ProjectSessionClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: stub)
 
         await service.hydrateCanonicalSessionTimelines(client: client, projectRoot: projectRoot.path)
 
@@ -159,7 +159,7 @@ extension ChatHistoryTests {
         XCTAssertTrue(manager.entries.isEmpty)
         let golden = try loadSessionTimelineGoldenFixture()
         let stub = CanonicalHydrationHTTPClient(timeline: try JSONEncoder().encode(golden))
-        let client = LocalAgentServerClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: stub)
+        let client = ProjectSessionClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: stub)
 
         await service.hydrateCanonicalSessionTimelines(client: client, projectRoot: projectRoot.path)
         let deadline = Date().addingTimeInterval(5)
@@ -213,7 +213,7 @@ extension ChatHistoryTests {
             }
             try await Task.sleep(for: .milliseconds(100))
         }
-        let client = LocalAgentServerClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: stub)
+        let client = ProjectSessionClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: stub)
         await service.hydrateCanonicalSessionTimelines(client: client, projectRoot: projectRoot.path)
         XCTAssertEqual(stub.paths.count, 2)
         XCTAssertEqual(manager.entries.first?.historyAnchor, anchor)
@@ -245,12 +245,12 @@ extension ChatHistoryTests {
                        "refreshing the session list must retain validated rows until their replacement arrives")
         let older = CanonicalHydrationHTTPClient(timeline: timelineData) {
             let newer = CanonicalHydrationHTTPClient(timeline: timelineData, boundaries: boundaries)
-            let newerClient = LocalAgentServerClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: newer)
+            let newerClient = ProjectSessionClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: newer)
             await service.hydrateCanonicalSessionTimelines(client: newerClient, projectRoot: projectRoot.path)
             XCTAssertEqual(newer.paths.count, 2)
             XCTAssertEqual(manager.entries.first?.historyAnchor, checkpointID)
         }
-        let olderClient = LocalAgentServerClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: older)
+        let olderClient = ProjectSessionClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: older)
         await service.hydrateCanonicalSessionTimelines(client: olderClient, projectRoot: projectRoot.path)
         XCTAssertEqual(older.paths.count, 2)
         XCTAssertEqual(manager.entries.first?.historyAnchor, checkpointID,
@@ -274,12 +274,12 @@ extension ChatHistoryTests {
             XCTAssertEqual(manager.entries.first?.historyAnchor, checkpointID,
                            "authority remains unchanged until the replacement response arrives")
         }
-        let omittedClient = LocalAgentServerClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: omitted)
+        let omittedClient = ProjectSessionClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: omitted)
         await service.hydrateCanonicalSessionTimelines(client: omittedClient, projectRoot: projectRoot.path)
         XCTAssertEqual(omitted.paths.count, 2)
         XCTAssertNil(manager.entries.first?.historyAnchor, "an authoritative omission must withdraw rewind")
         let valid = CanonicalHydrationHTTPClient(timeline: timelineData, boundaries: boundaries)
-        let validClient = LocalAgentServerClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: valid)
+        let validClient = ProjectSessionClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: valid)
         for changedField in ["node", "source", "caller"] {
             await service.hydrateCanonicalSessionTimelines(client: validClient, projectRoot: projectRoot.path)
             XCTAssertEqual(manager.entries.first?.historyAnchor, checkpointID)
@@ -294,7 +294,7 @@ extension ChatHistoryTests {
                              "a different \(changedField) must not inherit authority while loading")
                 if changedField != "node" { XCTAssertNil(manager.entries.first?.historyAnchor) }
             }
-            let changedClient = LocalAgentServerClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: changedStub)
+            let changedClient = ProjectSessionClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: changedStub)
             await service.hydrateCanonicalSessionTimelines(client: changedClient, projectRoot: projectRoot.path)
             XCTAssertEqual(changedStub.paths.count, 2)
             XCTAssertEqual(service.conversation(id: selected)?.messages.first?.historyAnchor,
@@ -318,7 +318,7 @@ extension ChatHistoryTests {
             XCTAssertEqual(manager.pendingTurnRewindPreview?.boundaryId, manager.entries.first?.callerMessageId,
                            "refreshing history must not interrupt the Native rewind action")
         }
-        let client = LocalAgentServerClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: unavailable)
+        let client = ProjectSessionClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: unavailable)
         await manager.chatHistory.hydrateCanonicalSessionTimelines(client: client, projectRoot: projectRoot.path)
         XCTAssertEqual(unavailable.paths.count, 2, "idle timeline and unavailable boundary request must both fire")
         XCTAssertNil(manager.entries.first?.historyAnchor, "idle hydration must still withdraw unavailable rewind authority")
@@ -339,7 +339,7 @@ extension ChatHistoryTests {
         let manager = ConversationManager(defaults: defaults, workspaceSideEffectsEnabled: false)
         let golden = try loadSessionTimelineGoldenFixture()
         let stub = CanonicalHydrationHTTPClient(timeline: try JSONEncoder().encode(golden))
-        let client = LocalAgentServerClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: stub)
+        let client = ProjectSessionClient(baseURL: URL(string: "http://localhost.invalid")!, httpClient: stub)
         for control in ["processing", "foreign-project", "side-pane", "newer-entries", "stale-selection"] {
             manager.isProcessing = false
             manager.usesChatHistorySessionGoal = true
@@ -581,7 +581,7 @@ extension ChatHistoryTests {
     private func loadChatsAnsweredOnlyByTheTest(at projectRoot: URL) async -> ChatHistoryService {
         project = .at(projectRoot.path)
         let service = project.chatHistory
-        service.sessionServer = { _ in throw LocalAgentServerError.transport("Only the test answers.") }
+        service.sessionServer = { _ in throw ProjectSessionError.transport("Only the test answers.") }
         // No clean-up either: when it ends it reads the list again, which selects a chat.
         await service.cleanUp?.makeWay()
         await service.load()

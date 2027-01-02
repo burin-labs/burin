@@ -123,6 +123,8 @@ fn generated_catalog_matches_burin_overlay_aliases_models_and_defaults() {
 
 #[test]
 fn local_vllm_gemma4_served_names_resolve_their_full_context_window() {
+    let _environment =
+        crate::test_env::EnvGuard::new(&[crate::workspace_authority::WORKSPACE_AUTHORITY_ENV]);
     // Every `--served-model-name` emitted by scripts/local-vllm-gemma4.sh must
     // have a `[models]` row in providers.toml so the provider-qualified
     // selector resolves the real 131072 served window. A missing row resolves

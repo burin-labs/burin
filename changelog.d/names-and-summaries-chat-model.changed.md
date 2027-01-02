@@ -1,0 +1,1 @@
+- Burin writes a chat's name and the summary in a notification with a local model when one is running, otherwise with the model the chat's last message ran on. Without either there is no name and no summary. A model you choose for this in the settings comes first.

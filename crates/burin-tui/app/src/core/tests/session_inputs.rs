@@ -54,16 +54,16 @@ fn disconnected_private_transport_preserves_a_submitted_message_for_retry() {
 }
 
 #[test]
-fn refused_private_transport_allows_discarding_a_submitted_message() {
+fn stop_hands_back_a_message_a_refused_private_transport_held() {
     failed_private_transfer_submission_case(PrivateTransferFailure::Untrusted, true);
 }
 
 #[test]
-fn disconnected_private_transport_allows_discarding_a_submitted_message() {
+fn stop_hands_back_a_message_a_disconnected_private_transport_held() {
     failed_private_transfer_submission_case(PrivateTransferFailure::Disconnected, true);
 }
 
-fn failed_private_transfer_submission_case(failure: PrivateTransferFailure, discard: bool) {
+fn failed_private_transfer_submission_case(failure: PrivateTransferFailure, stop: bool) {
     let directory = crate::core::tests::canonical_tempdir().unwrap();
     let (transport, mut frames) = ChannelTransport::for_test();
     let mut app = private_app(directory.path());
@@ -101,9 +101,10 @@ fn failed_private_transfer_submission_case(failure: PrivateTransferFailure, disc
     assert!(!app.request_queued_prompt_delivery(&transport).unwrap());
     assert!(frames.try_recv().is_err());
     assert!(refused_frames.try_recv().is_err());
-    if discard {
+    if stop {
         apply_action(&mut app, &transport, Action::CancelTurn).unwrap();
         assert!(app.queued_prompts.is_empty());
+        assert_eq!(app.composer.text(), text);
     }
     run_command(&mut app, &transport, "/secrets retry").unwrap();
     let retry = frames.try_recv().unwrap();
@@ -118,10 +119,10 @@ fn failed_private_transfer_submission_case(failure: PrivateTransferFailure, disc
     assert!(app.session_inputs_ready());
     assert_eq!(
         app.request_queued_prompt_delivery(&transport).unwrap(),
-        !discard
+        !stop
     );
     assert!(app.queued_prompts.is_empty());
-    if !discard {
+    if !stop {
         let prompt = frames.try_recv().unwrap();
         assert_eq!(prompt["method"], burin_tui_protocol::method::SESSION_PROMPT);
         assert_eq!(prompt["params"]["sessionId"], "s1");
@@ -133,12 +134,14 @@ fn failed_private_transfer_submission_case(failure: PrivateTransferFailure, disc
             .messages()
             .filter(|message| message.text == text)
             .count(),
-        1
+        usize::from(!stop)
     );
-    assert!(app
-        .timeline
-        .messages()
-        .any(|message| message.id == echoed_id));
+    assert_eq!(
+        app.timeline
+            .messages()
+            .any(|message| message.id == echoed_id),
+        !stop
+    );
 }
 
 #[test]
@@ -673,6 +676,9 @@ fn queued_session_load_case(fail_first: bool, discard: bool) {
             assert_eq!(action, Action::CancelTurn);
             apply_action(&mut app, &transport, action).unwrap();
             assert!(app.queued_prompts.is_empty());
+            assert!(app.composer.is_empty(), "it was for another conversation");
+            let notice = app.ui.notice().expect("a notice").text.clone();
+            assert!(notice.contains("discarded: 1"), "{notice}");
             assert!(std::iter::from_fn(|| frames.try_recv().ok())
                 .all(|frame| frame["method"] != burin_tui_protocol::method::SESSION_PROMPT));
             return;

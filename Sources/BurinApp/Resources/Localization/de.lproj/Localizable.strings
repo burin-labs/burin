@@ -72,13 +72,11 @@
 "%@ GiB mounted at %@" = "%1$@ GiB eingehängt unter %2$@";
 "%@ advisory: %@" = "%1$@ Warnhinweis: %2$@";
 "%@ advisory: %@. %@" = "%1$@ Warnhinweis: %2$@. %3$@";
-"%@ could not start on this Mac, so this run uses %@. Start it and reselect %@ for the higher-quality local model." = "%1$@ konnte auf diesem Mac nicht gestartet werden, daher verwendet dieser Lauf %2$@. Starten Sie es und wählen Sie %3$@ erneut aus, um das hochwertige lokale Modell zu verwenden.";
 "%@ credential" = "%1$@ Anmeldeinformation";
 "%@ hunk %lld of %lld" = "%1$@ Hunk %2$lld von %3$lld";
 "%@ in, %@ out" = "%1$@ rein, %2$@ raus";
 "%@ is a route its provider does not train on." = "%1$@ ist eine Route, auf der ihr Anbieter nicht trainiert.";
 "%@ is a route its provider trains on." = "%1$@ ist eine Route, auf der ihr Anbieter trainiert.";
-"%@ is not available on this Mac; using %@ instead." = "%1$@ ist auf diesem Mac nicht verfügbar; stattdessen wird %2$@ verwendet.";
 "%@ is required for %@ deploys." = "%1$@ ist für %2$@-Deploys erforderlich.";
 "%@ is required." = "%1$@ ist erforderlich.";
 "%@ is retired and cannot be selected for new conversations." = "%1$@ ist veraltet und kann nicht für neue Konversationen ausgewählt werden.";

@@ -81,6 +81,7 @@ fn a_steer_receipt_carries_harns_answer_or_says_it_never_came() {
         message_id: message_id.to_string(),
         delivery: burin_tui_protocol::PromptDelivery::Steer,
         text: String::new(),
+        blocks: Vec::new(),
         objective: None,
         withdrawn: false,
     };

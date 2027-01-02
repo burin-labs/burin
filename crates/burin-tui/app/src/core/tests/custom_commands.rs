@@ -74,6 +74,90 @@ fn custom_command_submits_rendered_template_as_prompt_turn() {
 }
 
 #[test]
+fn a_stopped_command_comes_back_as_it_was_typed() {
+    let app_with_command = || {
+        let mut app = App::new_with_project_root("/burin-test/nonexistent-worktree");
+        // The sent text looks like a command itself.
+        app.custom_commands = vec![custom("/fix-lint", "/usr/bin/lint $ARGUMENTS")];
+        app.session_id = Some("sess-1".into());
+        app
+    };
+    let line = "/fix-lint \"src/my file.rs\"";
+
+    // Held by Harn while a reply runs.
+    let (transport, mut req_rx) = ChannelTransport::for_test();
+    let mut app = app_with_command();
+    app.active_prompt_id = Some(7);
+    type_line(&mut app, line);
+    submit_prompt(&mut app, &transport).expect("steer");
+    let sent = req_rx.try_recv().expect("a delivery prompt")["params"]["prompt"].clone();
+    assert_eq!(sent[0]["text"], "/usr/bin/lint src/my file.rs");
+    super::super::events::cancel_turn(&mut app, &transport).expect("stop");
+    while req_rx.try_recv().is_ok() {}
+    app.forget_prompt_deliveries();
+    assert_eq!(app.composer.text(), line);
+    submit_prompt(&mut app, &transport).expect("send it again");
+    let again = req_rx.try_recv().expect("a prompt")["params"]["prompt"].clone();
+    assert_eq!(again, sent);
+
+    // Held by Burin until the chat is open.
+    let mut app = app_with_command();
+    app.session_id = None;
+    type_line(&mut app, line);
+    submit_prompt(&mut app, &transport).expect("hold");
+    assert_eq!(app.queued_prompts.len(), 1);
+    super::super::events::cancel_turn(&mut app, &transport).expect("stop");
+    assert_eq!(app.composer.text(), line);
+
+    // A command that waits for the reply to end sends its text later.
+    let mut app = app_with_command();
+    app.active_prompt_id = Some(7);
+    app.mid_turn_delivery = burin_tui_util::session_config::MidTurnDelivery::Queue;
+    type_line(&mut app, "first");
+    submit_prompt(&mut app, &transport).expect("queue");
+    type_line(&mut app, "/plan tidy the parser");
+    submit_prompt(&mut app, &transport).expect("defer");
+    app.active_prompt_id = None;
+    assert!(super::super::actions::run_deferred_conversation_command(
+        &mut app, &transport
+    ));
+    super::super::events::cancel_turn(&mut app, &transport).expect("stop");
+    app.forget_prompt_deliveries();
+    assert_eq!(app.composer.text(), "first\n\n/plan tidy the parser");
+}
+
+/// The same text can come from a command, from Burin itself, and from the
+/// keyboard. Only what was typed comes back, each in its own form.
+#[test]
+fn a_stop_tells_equal_texts_apart_by_who_wrote_them() {
+    let (transport, _req_rx) = ChannelTransport::for_test();
+    let mut app = App::new_with_project_root("/burin-test/nonexistent-worktree");
+    app.session_id = Some("sess-1".into());
+    app.active_prompt_id = Some(7);
+    app.custom_commands = vec![custom("/tests", "make the tests pass")];
+    for line in ["/tests", "make the tests pass"] {
+        type_line(&mut app, line);
+        submit_prompt(&mut app, &transport).expect("steer");
+    }
+    app.send_as_burin(|app| app.submit_text(&transport, "carry on"))
+        .expect("steer");
+    type_line(&mut app, "carry on");
+    submit_prompt(&mut app, &transport).expect("steer");
+    // The steer a running turn gets for a new goal is part of the command.
+    type_line(&mut app, "/goal set ship it");
+    submit_prompt(&mut app, &transport).expect("defer");
+    assert_eq!(app.prompt_deliveries.len(), 5);
+    super::super::events::cancel_turn(&mut app, &transport).expect("stop");
+    assert_eq!(app.notice_text(), Some("Turn cancelled."));
+    app.forget_prompt_deliveries();
+    assert_eq!(
+        app.composer.text(),
+        "/tests\n\nmake the tests pass\n\ncarry on\n\n/goal set ship it"
+    );
+    assert!(app.typed_for.is_empty());
+}
+
+#[test]
 fn builtin_command_wins_over_custom_with_same_name() {
     let (transport, mut req_rx) = ChannelTransport::for_test();
     let mut app = App::new();

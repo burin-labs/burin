@@ -87,20 +87,21 @@ final class BackgroundCompletionNotifier {
         UserDefaults.standard.set(deliveredIDs, forKey: Self.deliveredKey)
     }
 
-    private func deliver(for entry: HarnSessionEntry) {
+    func deliver(for entry: HarnSessionEntry, through notifications: NotificationManager = .shared) {
         // Route through the shared notification manager so the decision honors
         // the machine-global `notifications` config (master enabled, per-event
         // flag, channel, and real focus-gating). The manager's deliverer
         // applies the app-bundle guard and permission request.
         let outcome: NotificationManager.AgentRunOutcome = entry.state == .failed ? .failed : .completed
         let title = entry.state == .finished ? "Burin agent finished" : "Burin agent failed"
-        NotificationManager.shared.notifyAgentOutcome(
+        notifications.notifyAgentOutcome(
             outcome: outcome,
             isActive: NSApplication.shared.isActive,
             title: title,
             body: entry.label.isEmpty ? entry.projectRoot : entry.label,
             detail: Self.lastAssistantMessage(in: entry),
             elapsedSeconds: Self.turnDurationSeconds(for: entry),
+            sessionRoute: SessionTitleService.SessionRoute(entry),
             userInfo: [
                 "workflow_notification_id": entry.id.uuidString,
                 "session_id": entry.id.uuidString,

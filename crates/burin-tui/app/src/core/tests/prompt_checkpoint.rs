@@ -246,10 +246,10 @@ fn quit_withdraws_a_parked_prompt_without_cancelling_the_session() {
     );
 }
 
-/// A command deferred behind a parked prompt is discarded with that prompt,
+/// A command deferred behind a parked prompt comes back with that prompt,
 /// rather than running at the terminal boundary of a later turn.
 #[test]
-fn esc_discards_a_command_queued_behind_a_parked_prompt() {
+fn esc_hands_back_a_command_queued_behind_a_parked_prompt() {
     let repo = init_git_repo();
     let (transport, mut request_rx) = ChannelTransport::for_test();
     let mut app = app_in_repo(repo.path());
@@ -268,8 +268,9 @@ fn esc_discards_a_command_queued_behind_a_parked_prompt() {
     assert!(app.take_deferred_conversation_command().is_none());
     assert_eq!(
         app.ui.notice().map(|notice| notice.text.clone()),
-        Some("Message cancelled before it was sent. Discarded queued /compact.".to_string())
+        Some("Message cancelled before it was sent.".to_string())
     );
+    assert_eq!(app.composer.text(), "run the tests\n\n/compact");
 
     // A later turn reaching its terminal frame must not release the old command.
     app.ignore_late_turn_frames = false;
@@ -293,21 +294,24 @@ fn esc_discards_a_command_queued_behind_a_parked_prompt() {
     assert!(sent_methods(&mut request_rx).is_empty());
 }
 
-/// A draft typed while the checkpoint runs is the user's newest text; Esc
-/// must not overwrite it with the withdrawn prompt, which Up still recalls.
+/// Esc puts the parked prompt and its image in front of a draft typed while
+/// the checkpoint ran, and overwrites neither.
 #[test]
 fn esc_keeps_a_draft_typed_while_the_checkpoint_ran() {
     let repo = init_git_repo();
     let (transport, _request_rx) = ChannelTransport::for_test();
     let mut app = app_in_repo(repo.path());
     app.composer.set_text("run the tests");
+    app.composer
+        .attach_image("image/png", "AAAA", 3, "clipboard");
     submit_prompt(&mut app, &transport).expect("submit");
     app.composer.set_text("and then lint");
 
     apply_action(&mut app, &transport, Action::CancelTurn).expect("cancel");
 
     assert!(app.pending_checkpoint_submission.is_none());
-    assert_eq!(app.composer.text(), "and then lint");
+    assert_eq!(app.composer.text(), "run the tests\n\nand then lint");
+    assert_eq!(app.composer.images().len(), 1);
     assert_eq!(user_bubbles(&app, "run the tests"), 0);
 }
 

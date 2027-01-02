@@ -31,7 +31,7 @@ final class ProjectSessionServerTests: XCTestCase {
         XCTAssertEqual(tree.count { $0.arguments.contains("serve api") && !$0.arguments.contains("burin-session-server") }, 1)
         let key = try XCTUnwrap(clients[0].apiKey)
         XCTAssertFalse(tree.contains { $0.arguments.contains(key) }, "the key must not be an argument")
-        let stranger = LocalAgentServerClient(baseURL: clients[0].baseURL, apiKey: nil)
+        let stranger = ProjectSessionClient(baseURL: clients[0].baseURL, apiKey: nil)
         do {
             try await stranger.openStore()
             XCTFail("a request without the key must be refused")
@@ -135,7 +135,7 @@ final class ProjectSessionServerTests: XCTestCase {
         return process.terminationStatus
     }
 
-    private func port(_ client: LocalAgentServerClient) -> String { "127.0.0.1:\(client.baseURL.port ?? 0)" }
+    private func port(_ client: ProjectSessionClient) -> String { "127.0.0.1:\(client.baseURL.port ?? 0)" }
 
     private func launch() throws -> ProjectSessionServer.Launch {
         .init(

@@ -16,6 +16,8 @@
 //       last_message:     string?   (turn_complete / failed),
 //       pending_question: string?   (needs_input),
 //       model:            string?   (config `summary.model`; "auto"/"" = resolve)
+//       session_provider: string?   (what the chat runs on, with session_model)
+//       session_model:    string?
 //     }
 //   Output (pipeline_result, JSON string):
 //     { ok: true,  headline: string, urgency: "normal" | "attention" }
@@ -26,12 +28,16 @@
 // host never surfaces an error and never blocks turn completion on this call.
 //
 // Model resolution (auto): a concrete alias wins; otherwise prefer a reachable
-// on-device local endpoint, else the cheapest credentialed cloud provider's QC
-// default model, else `{ ok: false }`. Routing stays in Harn — the hosts only
-// pass the configured alias through.
+// on-device local endpoint, else the chat's own model, else `{ ok: false }`.
+// Routing stays in Harn — the hosts only pass the configured alias and the
+// chat's model through.
 import { EvaluationPolicy } from "std/predicate"
 import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
-import { AutoModelRoute, resolve_auto_model_route_live } from "../lib/runtime/auto-model-ladder"
+import {
+  AutoModelRoute,
+  resolve_auto_model_route_live,
+  session_route_from_input,
+} from "../lib/runtime/auto-model-ladder"
 import { NOTIFICATION_SUMMARY_CALL_ROLE, with_call_role } from "../lib/runtime/call-roles"
 import { cached_structured_call } from "../lib/runtime/llm-caller"
 import { apply_model_role_defaults, apply_selected_model } from "../lib/runtime/model-selection"
@@ -136,7 +142,11 @@ fn summarize_with_options(harness: Harness, input: dict, options: dict) -> dict 
  * resolve a model or complete the call degrades to `{ ok: false }`.
  */
 pub fn build_notification_summary(harness: Harness, input: dict) -> dict {
-  const route = resolve_auto_model_route_live(pick(harness, ["env", "llm"]), input?.model)
+  const route = resolve_auto_model_route_live(
+    pick(harness, ["env", "llm"]),
+    input?.model,
+    session_route_from_input(input),
+  )
   guard route else {
     return {ok: false}
   }

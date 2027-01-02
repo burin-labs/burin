@@ -5,6 +5,8 @@ use super::*;
 
 #[test]
 fn generated_catalog_preserves_harn_strict_tool_routes() {
+    let _environment =
+        crate::test_env::EnvGuard::new(&[crate::workspace_authority::WORKSPACE_AUTHORITY_ENV]);
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../..")
         .canonicalize()
@@ -83,6 +85,8 @@ fn generated_catalog_preserves_harn_strict_tool_routes() {
 /// so first run asks where requests may run; with nothing held, it is not.
 #[test]
 fn a_credential_chain_only_provider_counts_as_a_hosted_route() {
+    let _environment =
+        crate::test_env::EnvGuard::new(&[crate::workspace_authority::WORKSPACE_AUTHORITY_ENV]);
     struct Holds(&'static str);
     impl provider_env::DurableCredentialSource for Holds {
         fn credential(&self, account: &str) -> Result<Option<String>, String> {

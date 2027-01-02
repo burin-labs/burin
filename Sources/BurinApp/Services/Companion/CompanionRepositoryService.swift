@@ -18,7 +18,7 @@ enum CompanionRepositoryService {
         do {
             let runner = LightweightPipelineRunner(projectRoot: conversation.projectRoot)
             guard let text = try? await runner.run(pipeline: "companion/repository-status", timeout: 35),
-                  let data = text.data(using: .utf8) else { throw LocalAgentServerError.transport("Repository evidence is unavailable.") }
+                  let data = text.data(using: .utf8) else { throw ProjectSessionError.transport("Repository evidence is unavailable.") }
             let output = try JSONDecoder().decode(Output.self, from: data)
             return .init(requestID: request.id, target: request.target, repository: output.repository,
                          headSHA: output.headSHA, branch: output.branch, dirty: output.dirty,
