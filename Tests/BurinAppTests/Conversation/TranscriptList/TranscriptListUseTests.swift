@@ -119,9 +119,10 @@ final class TranscriptListUseTests: XCTestCase {
         pane.wait()
         pane.focusField(in: pane.id(61))
         for (index, back) in [62, 63, 64].map({ ($0, false) }) + [63, 62, 61, 60, 59].map({ ($0, true) }) {
+            pane.prepare()
             pane.tab(back: back)
             pane.wait()
-            XCTAssertEqual(pane.focusedRow()?.id, pane.id(index), pane.state())
+            XCTAssertEqual(pane.focusedRow()?.id, pane.id(index), "row \(index), \(pane.state())")
             let field = pane.focusedRow()?.field ?? .zero
             XCTAssertTrue(field.minY >= 0 && field.maxY <= pane.scrollView.contentView.bounds.height, "row \(index) at \(field)")
         }

@@ -142,6 +142,13 @@ final class ListPane {
         window.makeFirstResponder(rowHost(of: marker).flatMap { views(NSTextField.self, in: $0).first { $0.isEditable } })
     }
 
+    /// Asks for the rows next to the view, as AppKit does when it has time.
+    func prepare() {
+        guard let rows = scrollView.documentView else { return }
+        rows.prepareContent(in: rows.visibleRect.insetBy(dx: 0, dy: -size.height))
+        settle()
+    }
+
     /// As the window does it when the field has no use for the key itself.
     func tab(back: Bool) {
         let text = back ? "\u{19}" : "\t"
