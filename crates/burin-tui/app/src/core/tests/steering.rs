@@ -671,6 +671,27 @@ fn a_message_the_agent_already_has_does_not_come_back() {
     assert_eq!(user_message_texts(&app), ["one", "two"]);
 }
 
+#[test]
+fn a_replacement_comes_back_even_when_the_agent_has_the_old_message() {
+    for (agent_has_it, in_chat) in [(true, 1), (false, 0)] {
+        let (transport, mut req_rx) = ChannelTransport::for_test();
+        let mut app = App::new();
+        app.session_id = Some("sess-1".into());
+        app.active_prompt_id = Some(7);
+        type_line(&mut app, "use the old file");
+        submit_prompt_without_checkpoint(&mut app, &transport).expect("steer during turn");
+        let sent = req_rx.try_recv().expect("a delivery prompt");
+        let id = sent["id"].as_u64().expect("numeric request id");
+        app.replace_pending_prompt(&transport, None, "use the new file")
+            .expect("replace");
+        super::super::events::cancel_turn(&mut app, &transport).expect("cancel turn");
+        let answer = if agent_has_it { inserted } else { withdrawn };
+        apply_render_event(&mut app, &answer(id));
+        assert_eq!(app.composer.text(), "use the new file");
+        assert_eq!(user_message_texts(&app).len(), in_chat);
+    }
+}
+
 /// An accepted steer must leave a durable, classified mark on the timeline.
 ///
 /// The pending-steering widget is per-turn state and is cleared the moment the

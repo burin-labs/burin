@@ -203,12 +203,12 @@ fn submit_prompt_with_checkpoint_policy(
     // `git gc`) across the whole worktree: measured at ~2s on this repository
     // and unbounded when another Burin process holds the lock. Run inline, that
     // is exactly as long as the keyboard and the screen are dead.
-    start_prompt_checkpoint(app, text, blocks, typed_prompt);
+    start_prompt_checkpoint(app, text, blocks);
     Ok(())
 }
 
 /// Hand the pre-turn checkpoint to a worker and park the prompt until it lands.
-fn start_prompt_checkpoint(app: &mut App, text: String, blocks: Vec<Value>, typed_prompt: String) {
+fn start_prompt_checkpoint(app: &mut App, text: String, blocks: Vec<Value>) {
     // Answer Enter at once: the prompt goes on the transcript and the turn
     // clock starts now, not when the checkpoint lands a second or two later.
     // Until then the prompt looked swallowed. If the turn never starts, the
@@ -220,7 +220,6 @@ fn start_prompt_checkpoint(app: &mut App, text: String, blocks: Vec<Value>, type
     app.pending_checkpoint_submission = Some(PendingCheckpointSubmission {
         text,
         blocks,
-        typed_prompt,
         echoed_message_id,
         ticket,
     });
@@ -372,19 +371,13 @@ pub(in crate::core) fn cancel_pending_checkpoint_submission(
 }
 
 /// Undo the early echo of a prompt whose turn never started: drop its bubble,
-/// stop the turn clock, and hand the typed text back to the composer.
-///
-/// The composer stays live during the checkpoint, so it may hold a new draft
-/// by now. That draft wins: the withdrawn prompt was recorded in prompt
-/// history on Enter, so Up recalls it, while overwriting the draft would lose
-/// it for good.
+/// stop the turn clock, and hand the message back to the composer, in front of
+/// a draft written since.
 fn withdraw_echoed_prompt(app: &mut App, pending: &PendingCheckpointSubmission) {
     app.timeline.retract_message(&pending.echoed_message_id);
     app.runtime.set_running_phase(None);
     app.runtime.set_status(AgentStatus::Idle);
-    if app.composer.is_empty() && app.composer.images().is_empty() {
-        app.composer.set_text(&pending.typed_prompt);
-    }
+    put_back_in_composer(app, &pending.blocks);
 }
 
 /// Run the one conversation-mutating command that the dispatcher deferred

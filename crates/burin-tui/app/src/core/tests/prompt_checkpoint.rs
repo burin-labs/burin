@@ -293,21 +293,24 @@ fn esc_discards_a_command_queued_behind_a_parked_prompt() {
     assert!(sent_methods(&mut request_rx).is_empty());
 }
 
-/// A draft typed while the checkpoint runs is the user's newest text; Esc
-/// must not overwrite it with the withdrawn prompt, which Up still recalls.
+/// Esc puts the parked prompt and its image in front of a draft typed while
+/// the checkpoint ran, and overwrites neither.
 #[test]
 fn esc_keeps_a_draft_typed_while_the_checkpoint_ran() {
     let repo = init_git_repo();
     let (transport, _request_rx) = ChannelTransport::for_test();
     let mut app = app_in_repo(repo.path());
     app.composer.set_text("run the tests");
+    app.composer
+        .attach_image("image/png", "AAAA", 3, "clipboard");
     submit_prompt(&mut app, &transport).expect("submit");
     app.composer.set_text("and then lint");
 
     apply_action(&mut app, &transport, Action::CancelTurn).expect("cancel");
 
     assert!(app.pending_checkpoint_submission.is_none());
-    assert_eq!(app.composer.text(), "and then lint");
+    assert_eq!(app.composer.text(), "run the tests\n\nand then lint");
+    assert_eq!(app.composer.images().len(), 1);
     assert_eq!(user_bubbles(&app, "run the tests"), 0);
 }
 

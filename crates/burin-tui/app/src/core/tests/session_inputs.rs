@@ -672,6 +672,9 @@ fn queued_session_load_case(fail_first: bool, discard: bool) {
             assert_eq!(action, Action::CancelTurn);
             apply_action(&mut app, &transport, action).unwrap();
             assert!(app.queued_prompts.is_empty());
+            assert!(app.composer.is_empty(), "it was for another conversation");
+            let notice = app.ui.notice().expect("a notice").text.clone();
+            assert!(notice.contains("discarded: 1"), "{notice}");
             assert!(std::iter::from_fn(|| frames.try_recv().ok())
                 .all(|frame| frame["method"] != burin_tui_protocol::method::SESSION_PROMPT));
             return;

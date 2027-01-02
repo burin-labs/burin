@@ -38,8 +38,11 @@ impl PromptReplacement {
 pub(crate) struct StoppedMessage {
     /// The request Harn still has to answer.
     awaits: Option<u64>,
-    message_id: String,
+    /// The message to take out of the chat, unless the agent has it.
+    message_id: Option<String>,
     blocks: Vec<Value>,
+    /// The blocks are `/replace`'s new wording, which the agent never gets.
+    replaced: bool,
 }
 
 impl App {
@@ -137,11 +140,14 @@ impl App {
             .iter()
             .position(|m| m.awaits == awaits)
         {
+            let message = &mut self.stopped_messages[index];
+            message.awaits = None;
             if outcome == DeliveryOutcome::Inserted {
-                // The agent has it; putting it back would send it twice.
-                self.stopped_messages.remove(index);
-            } else {
-                self.stopped_messages[index].awaits = None;
+                message.message_id = None;
+                if !message.replaced {
+                    // The agent has it; putting it back would send it twice.
+                    self.stopped_messages.remove(index);
+                }
             }
             self.put_back_stopped_messages();
             return;
@@ -243,7 +249,8 @@ impl App {
             if wanted && !self.stopped_messages.iter().any(listed) {
                 self.stopped_messages.push(StoppedMessage {
                     awaits: Some(held.request_id),
-                    message_id: held.message_id.clone(),
+                    message_id: Some(held.message_id.clone()),
+                    replaced: replacement.is_some(),
                     blocks: replacement.map_or_else(|| held.blocks.clone(), |new| new.blocks()),
                 });
             }
@@ -252,7 +259,8 @@ impl App {
             self.stopped_messages.push(StoppedMessage {
                 awaits: None,
                 blocks: resend.blocks(),
-                message_id: resend.message_id,
+                message_id: Some(resend.message_id),
+                replaced: true,
             });
         }
         let _ = self
@@ -273,7 +281,8 @@ impl App {
         }
         // Each goes in front, so the oldest ends up first.
         for message in std::mem::take(&mut self.stopped_messages).iter().rev() {
-            if let Some(echo_id) = self.rewind.prompt_identities.get(&message.message_id) {
+            let id = message.message_id.as_ref();
+            if let Some(echo_id) = id.and_then(|id| self.rewind.prompt_identities.get(id)) {
                 self.timeline.retract_message(echo_id);
             }
             crate::core::actions::put_back_in_composer(self, &message.blocks);

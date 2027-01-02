@@ -122,12 +122,29 @@ impl App {
         Ok(true)
     }
 
+    /// Put this conversation's messages back in the message box, oldest first.
+    /// Those for another conversation stay here.
+    pub(crate) fn put_back_queued_prompts(&mut self) {
+        let next = self.queued_prompt_target();
+        let (here, elsewhere): (Vec<_>, Vec<_>) = std::mem::take(&mut self.queued_prompts)
+            .into_iter()
+            .partition(|prompt| {
+                let target = &prompt.target_session_id;
+                target.is_none() || *target == next || *target == self.session_id
+            });
+        self.queued_prompts = elsewhere;
+        for prompt in here.iter().rev() {
+            self.timeline.retract_message(&prompt.echoed_message_id);
+            crate::core::actions::put_back_in_composer(self, &prompt.blocks);
+        }
+    }
+
     /// Discard everything still held here, naming how much was dropped.
     ///
     /// A cancel is the user withdrawing the work in flight, and silently
     /// running whatever they had lined up behind it would be the opposite of
-    /// stopping. Messages Harn holds go back to the message box in
-    /// [`App::withdraw_pending_deliveries`].
+    /// stopping. A stop first takes back this conversation's messages with
+    /// [`App::put_back_queued_prompts`].
     pub fn discard_queued_prompts(&mut self) -> usize {
         let dropped = self.queued_prompts.len();
         self.queued_prompts.clear();
