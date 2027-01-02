@@ -2,19 +2,85 @@
 //  StudioRunList.swift
 //  burin
 //
-//  The Replay tab's runs: grouped under the task they ran, each by when it
-//  ran and whether it passed. The selected run opens out to its check, cost
-//  and time and one action, Open run, which shows it in the timeline window.
+//  What the debugger's sidebar shows while nothing is being debugged: the form
+//  that records a run, and the project's recorded runs, grouped under the task
+//  they ran, each by when it ran and whether it passed. The selected run opens
+//  out to its check, cost and time, Open run, which shows it in the timeline
+//  window, and Delete run.
 //
 
+import BurinCore
 import SwiftUI
 
 struct StudioRunList: View {
     @ObservedObject var store: TestbenchReplayStore
+    @ObservedObject var fileSystem: FileSystemModel
+    @StateObject private var modelRegistry = ModelRegistry.shared
+    @State private var showRecord = false
+    @State private var deleting: TestbenchTapeSummary?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if showRecord || store.tapes.isEmpty || store.recording?.isRunning == true
+                || store.studioResult?.checkPassedBefore == true {
+                StudioRecordPanel(store: store, fileSystem: fileSystem, modelRegistry: modelRegistry)
+            }
+            if let error = store.lastError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.burin(BurinFontSize.body))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(BurinSpacing.md)
+                    .background(BurinColors.warning.opacity(0.1))
+                    .borderBottom()
+            }
+            if store.tapes.isEmpty {
+                ContentUnavailableView(
+                    "No recorded runs", systemImage: "play.rectangle.on.rectangle",
+                    description: Text("Record a run above. Older runs in this project's .harn-runs folder are no longer listed.")
+                )
+            } else {
+                runs
+            }
+        }
+        .accessibilityIdentifier("studio.runs")
+        .confirmationDialog(
+            "Delete this run?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting
+        ) { tape in
+            Button("Delete run", role: .destructive) {
+                Task { await store.deleteRun(tape) { RunTimelineWindow.window(for: store)?.close() } }
+            }
+        } message: { tape in
+            Text(verbatim: [Self.title(tape), Self.subtitle(tape), String(localized: "This can't be undone.")].joined(separator: "\n"))
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: BurinSpacing.xs) {
+            Text("Recorded runs")
+                .font(.burin(BurinFontSize.bodyLarge, weight: .semibold))
+            Spacer(minLength: BurinSpacing.xs)
+            if !store.tapes.isEmpty {
+                BurinIconButton(
+                    title: showRecord ? String(localized: "Close the new run form") : String(localized: "Record a new run"),
+                    systemImage: showRecord ? "xmark.circle" : "plus.circle",
+                    help: showRecord ? String(localized: "Close the new run form") : String(localized: "Record a new run"),
+                    action: { showRecord.toggle() }
+                )
+                .accessibilityIdentifier("studio.record.toggle")
+            }
+            BurinIconButton(title: String(localized: "Refresh"), systemImage: "arrow.clockwise",
+                            help: String(localized: "Refresh"), action: { store.refresh() })
+        }
+        .padding(.horizontal, BurinSpacing.md)
+        .workbenchHeader()
+        .borderBottom()
+    }
 
     /// Runs grouped under the task they ran, newest first. The selected run
-    /// opens out to its check, cost and time and its one action, Open run.
-    var body: some View {
+    /// opens out to its check, cost and time, Open run and Delete run.
+    private var runs: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: BurinSpacing.md) {
                 ForEach(Self.groups(store.tapes), id: \.first?.path) { group in
@@ -79,8 +145,28 @@ struct StudioRunList: View {
         .help(tape.runID)
     }
 
-    @ViewBuilder
     private func selectedRun(_ tape: TestbenchTapeSummary) -> some View {
+        HStack(alignment: .top, spacing: BurinSpacing.xs) {
+            VStack(alignment: .leading, spacing: BurinSpacing.sm) { selectedRunDetail(tape) }
+            Spacer(minLength: 0)
+            if !tape.isRunning {
+                BurinIconButton(title: String(localized: "Delete run"), systemImage: "trash",
+                                help: String(localized: "Delete run"), action: { deleting = tape })
+                    .disabled(store.recording?.isRunning == true || store.replay?.isRunning == true)
+                    .accessibilityIdentifier("studio.sidebar.delete")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func selectedRunDetail(_ tape: TestbenchTapeSummary) -> some View {
+        if tape.isRunning {
+            Text("This run is still going. Refresh the list once it has ended.")
+                .font(.burin(BurinFontSize.label))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("studio.sidebar.running")
+        }
         if let result = tape.studioResult {
             Text([StudioCheckWords.words(result.check, unchecked: result.unchecked),
                   StudioCheckWords.cost(result.costUSD), StudioCheckWords.duration(result.wallMs)].metadataJoined())

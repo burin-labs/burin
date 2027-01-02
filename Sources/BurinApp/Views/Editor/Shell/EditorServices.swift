@@ -22,6 +22,8 @@ final class EditorServices: ObservableObject {
     let crystallizationInboxStore = CrystallizationInboxStore()
     let sliceService = FlowSliceService()
     let dashboardHomeViewModel = DashboardViewModel()
+    /// Outlives the debugger's sidebar, so hiding it loses no recording in progress.
+    let recordedRuns = TestbenchReplayStore()
     let harnNotebook = HarnNotebook()
     let harnNotebookRunner = HarnNotebookRunner()
     /// Starts auto-save with the window.

@@ -282,6 +282,7 @@ struct ViewMenuItems: View {
 
         commandItem(L10n.Menu.showDebugBar, notification: .toggleDebugBar)
         menuItem(notification: .toggleSessionPane, shortcut: "s", modifiers: [.command, .option])
+        menuItem(notification: .toggleDebugSidebar, shortcut: "r", modifiers: [.command, .option])
         menuItem(notification: .showHarnLogs, shortcut: "l", modifiers: [.command, .option])
         menuItem(notification: .togglePerformanceOverlay, shortcut: "p", modifiers: [.command, .option])
 
